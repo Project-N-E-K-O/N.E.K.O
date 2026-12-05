@@ -46,6 +46,18 @@ class FeaturePage(FakePage):
         #: Frames the next reply brings along, and the next reply's text.
         self.frames_with_reply: list[dict] = []
         self.reply_text = ""
+        #: What NEKO says on its own with the next proactive request.
+        self.proactive_text = "are you there?"
+        #: The server dropped the socket: the page is still there, not connected.
+        self.dropped = False
+
+    @property
+    def window_open(self) -> bool:
+        return self.connected or self.dropped
+
+    async def open(self) -> None:
+        self.dropped = False
+        await super().open()
 
     async def call(self, method, path, *, json_body=None, params=None, timeout=30.0):
         response = await self._http.request(method, path, json=json_body, params=params,
@@ -66,18 +78,20 @@ class FeaturePage(FakePage):
 
     async def close(self) -> list[Turn]:
         self._ui_frames = []
+        self.dropped = False
         return await super().close()
 
     async def reply_to(self, text: str, *, timeout: float = 0.0) -> Turn:
         self._ui_frames.extend(self.frames_with_reply)
         self.frames_with_reply = []
         reply, self.reply_text = self.reply_text or f"reply to {text}", ""
-        return Turn(kind="reply", request_id=f"r{len(self.sent)}", text=reply, real_seconds=1.0)
+        return Turn(kind="reply", request_id=f"r{len(self.sent)}", text=reply, real_seconds=1.0, end_marker="turn end")
 
     async def proactive_chat(self, *, enabled_modes, base_interval_seconds, now=None, **fields) -> dict:
         self.log.append("proactive")
         self.proactive_bodies.append({"enabled_modes": list(enabled_modes), "base": base_interval_seconds, **fields})
-        self._pushed.append(Turn(kind="unsolicited", text="are you there?", end_marker="turn end"))
+        # A proactive message ends as the server ends one, with ``turn end agent_callback``.
+        self._pushed.append(Turn(kind="unsolicited", text=self.proactive_text, end_marker="turn end agent_callback"))
         return {"status": 200, "body": dict(self.proactive_answer)}
 
 
@@ -465,7 +479,7 @@ async def test_songs_named_in_what_a_closed_window_got_are_not_searched_for_in_t
     engine, page, _ = _with_features(tmp_path, [OPEN, wait(3), leave("walk_away")], backend=backend, max_requests=None)
     _done_with_the_icebreaker(engine)
     # A reply the last window got as it closed named a song.
-    engine._visible('好呀 [play_music: {"name": "晴天", "artist": "周杰伦"}]')
+    engine._visible('好呀 [play_music: {"name": "晴天", "artist": "周杰伦"}]', end_marker="turn end")
     await engine._run_session(_session())
     assert not backend.sent("/api/music/search")
 
@@ -684,3 +698,69 @@ async def test_a_look_at_the_page_that_ran_past_the_stretch_sends_no_request_in_
     engine._idle, engine._feature_news = idle, slow_look
     await engine._run_session(_session())
     assert page.proactive_bodies == [], "the firing that was due belongs to no stretch any more"
+
+
+async def test_a_song_named_in_a_proactive_message_is_taken_out_and_not_searched_for(tmp_path):
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(3), leave("walk_away")], backend=backend, max_requests=1)
+    _done_with_the_icebreaker(engine)
+    page.proactive_text = '听这个 [play_music: {"name": "晴天", "artist": "周杰伦"}]'
+    await engine._run_session(_session())
+    # The page finishes a proactive turn with enableMusic false: the command is only taken out of the text.
+    assert not backend.sent("/api/music/search")
+    proactive = [row for row in engine.recorder.read_stream("conversation") if row["kind"] == "proactive"]
+    assert proactive and proactive[0]["text"] == "听这个" and "[play_music:" in proactive[0]["raw_text"]
+    assert not [event for event in _events(engine, "feature") if event["what"] == "music_command"]
+
+
+def _drop_after_the_first_open(engine, page) -> None:
+    original = engine._tool_open_app
+    opened = {"times": 0}
+
+    async def open_app(call, moment):
+        result = await original(call, moment)
+        opened["times"] += 1
+        if opened["times"] == 1:
+            # The server drops the socket: the page stays loaded and connects again when she looks.
+            page.connected, page.dropped, page.closed_by_server = False, True, "1006"
+        return result
+
+    engine._tool_open_app = open_app
+
+
+async def test_a_dropped_socket_reconnects_with_the_icebreaker_and_cards_as_they_were(tmp_path):
+    backend = Backend()
+    backend.interpretations = [{"action": "respond_and_keep_options", "reply": "嘿嘿", "topic_state": "on_topic"}]
+    engine, page, _ = _with_features(tmp_path, [OPEN, OPEN, say("你好呀"), leave("walk_away")], backend=backend)
+    _drop_after_the_first_open(engine, page)
+    await engine._run_session(_session())
+    assert _events(engine, "page_reconnecting") and "聊天窗口重新打开了" in results(engine)[1]
+    # Not a page load: nothing of the icebreaker ended, nothing shown twice, and what she typed still went to it.
+    assert not backend.sent("/api/icebreaker/route/end")[:1] or all(
+        item["body"]["reason"] != "icebreaker_page_exit" for item in backend.sent("/api/icebreaker/route/end"))
+    whats = [event["what"] for event in _events(engine, "feature")]
+    assert whats.count("persona_offered") == 1 and whats.count("icebreaker_started") == 1 and "icebreaker_left" not in whats
+    hers = [row for row in engine.recorder.read_stream("conversation") if row["role"] == "user" and row["kind"] == "message"]
+    assert hers and hers[0]["to"] == "icebreaker"
+
+
+async def test_a_reconnect_that_fails_ends_the_icebreaker_with_the_page(tmp_path):
+    from tests.nekobox.frontend.headless import FrontendError
+
+    backend = Backend()
+    engine, page, _ = _with_features(tmp_path, [OPEN, OPEN, leave("walk_away")], backend=backend)
+    _drop_after_the_first_open(engine, page)
+    original_open = page.open
+    opens = {"n": 0}
+
+    async def open_once():
+        opens["n"] += 1
+        if opens["n"] > 1:
+            raise FrontendError("the server would not take the socket")
+        await original_open()
+
+    page.open = open_once
+    await engine._run_session(_session())
+    assert not engine.features.icebreaker_active
+    assert any(item["body"]["reason"] == "icebreaker_page_exit" for item in backend.sent("/api/icebreaker/route/end"))

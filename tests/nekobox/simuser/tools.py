@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -234,15 +235,16 @@ def read_leave(args: dict[str, Any]) -> tuple[str, int | None]:
 def read_press(args: dict[str, Any]) -> str:
     """The label of what she pressed, as the window shows it (``b3``); empty when she named none.
 
-    Read leniently: brackets, spaces, a capital letter, a bare number for ``b<number>``.
+    Read leniently: brackets, spaces, a capital letter, a bare number for ``b<number>``, the button's words
+    written after it.
     """
     raw = args.get("button")
     if isinstance(raw, bool) or not isinstance(raw, (str, int)):
         return ""
-    label = str(raw).strip().strip("[]【】").strip().lower()
-    if label.isdigit():
-        label = "b" + label
-    return label
+    text = str(raw).strip().lower()
+    # The first label in it (``[b7] 只这一次``, the label with the button's words), or a bare number at its start.
+    found = re.search(r"b(\d+)", text) or re.match(r"[\[【\s]*(\d+)", text)
+    return f"b{found.group(1)}" if found else text.strip("[]【】").strip()
 
 
 def read_note(args: dict[str, Any]) -> dict[str, Any]:

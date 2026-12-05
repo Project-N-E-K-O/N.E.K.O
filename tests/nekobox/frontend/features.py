@@ -494,9 +494,15 @@ class Features:
         """A song card is up and nobody decided on it: the page counts the music as taken."""
         return bool(self._songs)
 
+    def _songs_waiting(self, now: float) -> list[dict[str, Any]]:
+        """Song cards still waiting at ``now``: the page stops counting one once it expired (``hasPending``)."""
+        return [song for song in self._songs.values() if song.get("expires_at") is None or now < song["expires_at"]]
+
     def music_taken(self, now: float | None = None) -> bool:
         """The music counts as taken: a song card waits, or (given the time) an accepted song would still be playing."""
-        return self.music_occupied or (now is not None and now < self._song_taken_until)
+        if now is None:
+            return self.music_occupied
+        return bool(self._songs_waiting(now)) or now < self._song_taken_until
 
     def countdown_due(self) -> float | None:
         """When the next song card's ten seconds are up (simulated epoch); None when no card counts down."""
@@ -566,8 +572,9 @@ class Features:
                 # The settings turn it all off: until they change.
                 return float("inf")
             # Only the music is taken (the only mode left): until the song would end, or a card's countdown decides.
+            expiries = [song["expires_at"] for song in self._songs_waiting(now) if song.get("expires_at") is not None]
             bounds = [bound for bound in (self._song_taken_until if self._song_taken_until > now else None,
-                                          self.countdown_due()) if bound is not None]
+                                          self.countdown_due(), min(expiries, default=None)) if bound is not None]
             return min(bounds) if bounds else float("inf")
         return self.storage.icebreaker_block_ends(now)
 
@@ -1254,7 +1261,11 @@ class Features:
             ("听听看", {"kind": "music", "id": recommendation_id, "decision": "accepted"}),
             ("这次不听", {"kind": "music", "id": recommendation_id, "decision": "skipped"}),
         ])
-        self._songs[recommendation_id] = {"name": name, "artist": artist, "shown_at": now}
+        try:
+            expires_at: float | None = float(music.get("expires_at")) if music.get("expires_at") else None
+        except (TypeError, ValueError):
+            expires_at = None
+        self._songs[recommendation_id] = {"name": name, "artist": artist, "shown_at": now, "expires_at": expires_at}
         self._note("song_offered", now, id=recommendation_id, name=name, artist=artist, shown_status=status)
         song = f"《{name}》" + (f"— {artist}" if artist else "")
         # The card's own words (``music.recommendation.autoPlayCountdown``); nothing plays here, she knows why.
@@ -1292,8 +1303,9 @@ class Features:
             return result, song
         self._songs.pop(recommendation_id, None)
         self.pressables.withdraw(f"music:{recommendation_id}")
-        if result in ("saved", "saved_other") and decision == "accepted":
-            # The page would play it now; it is not played here, but the player counts as busy for a song's length.
+        if decision == "accepted" and answer.get("playback_grant") is True:
+            # The page plays it only with the server's grant, which comes for this event's own decision; it is not
+            # played here, but the player counts as busy for a song's length.
             self._song_taken_until = max(self._song_taken_until, now + MUSIC_ASSUMED_PLAY_SECONDS)
         return result, song
 
@@ -1366,9 +1378,18 @@ class Features:
         for command in music_commands(text):
             query = f"{command['name']} {command['artist']}".strip()
             status, body = await self.page.call("GET", "/api/music/search", params={"query": query})
-            tracks = body.get("data") if status == 200 and isinstance(body, dict) and body.get("success") else None
-            chosen = best_track(tracks or [], command["name"], command["artist"]) if tracks else None
-            self._note("music_command", now, query=query, status=status, found=len(tracks or []),
+            if status is None or not isinstance(body, dict):
+                # A search that throws (no answer, or none the page can read) ends the page's loop, and says nothing.
+                self._note("music_command", now, query=query, status=status, failed=True, played=False)
+                break
+            if body.get("success") is not True:
+                message = str(body.get("message") or body.get("error") or "音乐搜索失败")
+                self._note("music_command", now, query=query, status=status, failed=True, played=False)
+                shown.append(Shown(UI, f"[{_clock(now)}] 提示：{message}", now, "music"))
+                continue
+            tracks = body.get("data") if isinstance(body.get("data"), list) else []
+            chosen = best_track(tracks, command["name"], command["artist"]) if tracks else None
+            self._note("music_command", now, query=query, status=status, found=len(tracks),
                        chosen=None if chosen is None else {"name": chosen.get("name"), "artist": chosen.get("artist")},
                        played=False)
             if chosen is None:

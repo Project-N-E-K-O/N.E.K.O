@@ -122,6 +122,7 @@ def test_press_names_what_she_presses_by_its_label_and_is_one_of_her_tools():
     for written, label in (
         ({"button": "b3"}, "b3"), ({"button": "[b3]"}, "b3"), ({"button": " B3 "}, "b3"),
         ({"button": "【b12】"}, "b12"), ({"button": 3}, "b3"), ({"button": "3"}, "b3"),
+        ({"button": "[b7] 只这一次"}, "b7"), ({"button": "b7 只这一次"}, "b7"),
         ({"button": True}, ""), ({"button": None}, ""), ({}, ""), ({"button": ["b3"]}, ""),
     ):
         assert tools.read_press(written) == label, written

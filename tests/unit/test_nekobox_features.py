@@ -1261,3 +1261,63 @@ def test_links_the_page_would_not_open_and_blank_titles():
         "proactive_recommendations": [{"id": "r-blank", "category": "video", "content": {"title": "  ", "url": "https://v.example/2"}}],
     }, DAY1_MORNING))
     assert "「（没有标题）」" in shown[0].text
+
+
+def test_a_song_card_counts_as_music_taken_until_it_expires_and_a_song_plays_only_on_a_grant():
+    backend = Backend()
+    features = _features(backend, enabled_modes=("music",))
+    backend.settings = {"proactiveMiniGameInviteEnabled": False, "proactiveTheaterInviteEnabled": False}
+    _run(features.read_settings(DAY1_MORNING))
+    expires = DAY1_MORNING + 1800
+    answer = {**ANSWER, "proactive_recommendations": [],
+              "music_recommendation": {**ANSWER["music_recommendation"], "expires_at": expires}}
+    shown = _run(features.on_proactive_answer(answer, DAY1_MORNING))
+    assert features.music_taken(DAY1_MORNING + 5) and not features.music_taken(expires)
+    # A decision that could not be saved leaves the card up: it holds the music until it expires, not for good.
+    backend.unavailable.add("m-1")
+    _run(features.press(_labels(shown)["听听看"], DAY1_MORNING + 4))
+    assert features.proactive_held_until(DAY1_MORNING + 60) == expires
+    # Saved, but the server granted no playback (it kept an earlier decision): nothing plays, nothing is taken.
+    backend2 = Backend()
+    features2 = _features(backend2)
+    original = backend2.__call__
+
+    def no_grant(request):
+        response = original(request)
+        if request.url.path.endswith("/events") and b"accepted" in request.content:
+            body = json.loads(response.content)
+            return httpx.Response(200, json={**body, "playback_grant": False})
+        return response
+
+    features2.page._http = httpx.AsyncClient(base_url=features2.page.main_url, transport=httpx.MockTransport(no_grant))
+    shown2 = _run(features2.on_proactive_answer({**ANSWER, "proactive_recommendations": []}, DAY1_MORNING))
+    _run(features2.press(_labels(shown2)["听听看"], DAY1_MORNING + 4))
+    assert not features2.music_taken(DAY1_MORNING + 10)
+
+
+def test_a_song_search_that_fails_says_what_the_page_says():
+    backend = Backend()
+    features = _features(backend)
+    original = backend.__call__
+
+    def failing(request):
+        if request.url.path == "/api/music/search":
+            return httpx.Response(200, json={"success": False, "error": "netease down"})
+        return original(request)
+
+    features.page._http = httpx.AsyncClient(base_url=features.page.main_url, transport=httpx.MockTransport(failing))
+    _text, shown = _run(features.on_reply('[play_music: {"name": "晴天"}]', DAY1_MORNING))
+    assert "netease down" in shown[0].text and "找不到歌曲" not in shown[0].text
+
+    tried = []
+
+    def thrown(request):
+        if request.url.path == "/api/music/search":
+            tried.append(request.url.params.get("query"))
+            raise httpx.ConnectError("gone")
+        return original(request)
+
+    features.page._http = httpx.AsyncClient(base_url=features.page.main_url, transport=httpx.MockTransport(thrown))
+    _text, shown = _run(features.on_reply('[play_music: {"name": "晴天"}] [play_music: {"name": "稻香"}]', DAY1_MORNING))
+    # A search that throws ends the page's loop, and nothing is said.
+    assert shown == [] and tried == ["晴天"]

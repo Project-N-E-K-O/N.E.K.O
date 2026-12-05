@@ -1858,18 +1858,27 @@ class Engine:
 
     # ------------------------------------------------------------------ sessions
 
-    async def _open_page(self, session: PlannedSession, *, greet: bool = True, attended: bool = True) -> None:
-        """Open the chat window. ``greet``: the page asks for its greeting (not when a resumed run puts back a window)."""
+    async def _open_page(
+        self, session: PlannedSession, *, greet: bool = True, attended: bool = True, reconnect: bool = False,
+    ) -> None:
+        """Open the chat window. ``greet``: the page asks for its greeting (not when a resumed run puts back a window).
+
+        ``reconnect``: the server dropped the socket and the page connects
+        again. The page was not loaded anew: its features go on as they were
+        (an icebreaker runs over HTTP, cards stay up), so nothing of a page
+        load is done for them.
+        """
         assert self.front is not None and self.stack is not None
         if self.front.connected:
             return
         self.front.vision_enabled = bool(self.config.proactive.vision and self.library is not None)
         await self.front.open()
-        # Songs named in what an earlier window received were that window's to search for: it is gone.
-        self._music_to_search = []
-        self._event("page_opened", session_id=session.session_id, greet=greet)
+        if not reconnect:
+            # Songs named in what an earlier window received were that window's to search for: it is gone.
+            self._music_to_search = []
+        self._event("page_opened", session_id=session.session_id, greet=greet, **({"reconnect": True} if reconnect else {}))
         await self._show_screen(session, attended=attended, touch=attended)
-        if self.features is not None:
+        if self.features is not None and not reconnect:
             # What the page does as it loads, before any greeting: the tour, the icebreaker, cards still waiting.
             self._show_features(await self.features.on_page_load(self.sim_epoch()), session)
         # A new window has a timer of its own, from the shortest interval of the settings it has just read.
@@ -1988,9 +1997,14 @@ class Engine:
         await self.features.on_page_closed(self.sim_epoch(), server_gone=server_gone)
         self._log_features()
 
-    def _visible(self, text: str) -> str:
-        """A reply as the page shows it: a song it names is taken out of the text, and searched for later."""
-        if music_commands(text):
+    def _visible(self, text: str, *, end_marker: str) -> str:
+        """A turn as the page shows it: a song it names is taken out of the text, always.
+
+        It is searched for later only when the turn ended as an answer to
+        her (``turn end``): the page finishes a proactive message or a
+        greeting (``turn end agent_callback``) with ``enableMusic: false``.
+        """
+        if end_marker == "turn end" and music_commands(text):
             self._music_to_search.append(text)
         return strip_music_commands(text) if "[play_music:" in text else text
 
@@ -2010,7 +2024,7 @@ class Engine:
         if not turn.text:
             self._event("empty_unsolicited_turn", session_id=session.session_id, kind=kind, turn=turn.to_dict())
             return False
-        text = self._visible(turn.text)
+        text = self._visible(turn.text, end_marker=turn.end_marker)
         if text != turn.text:
             extra = {**extra, "raw_text": turn.text}
         if not text:
@@ -2233,7 +2247,7 @@ class Engine:
             if limited:
                 self._counts["turns_rate_limited"] += 1
             return TurnOutcome(message=message, sent=True, limited=limited, reason=reason[:200], ledger=written)
-        shown_text = self._visible(reply.text)
+        shown_text = self._visible(reply.text, end_marker=reply.end_marker)
         self._say(
             role="assistant", kind="reply", text=shown_text, session=session, moment=self.sim_now(),
             turn_index=turn_index, real_seconds=round(reply.real_seconds, 2),
@@ -2296,7 +2310,7 @@ class Engine:
         """
         self._page_opening = True
         try:
-            await self._open_page(session)
+            await self._open_page(session, reconnect=after == "drop")
         except (FrontendError, httpx.HTTPError, OSError) as exc:
             self._event(
                 "open_failed", session_id=session.session_id, after=after,
@@ -2308,13 +2322,19 @@ class Engine:
         return True
 
     async def _reopen_after_drop(self, session: PlannedSession) -> bool:
+        """The server dropped the socket: the page reconnects, its features as they were; a reconnect that fails
+        leaves no page, and they finish with it."""
         assert self.front is not None
-        await self._page_goes()
         leftover = await self.front.close() or []
         for turn in leftover:
             self._record_unsolicited(turn, session, kind="proactive", taken_at="drop")
         self._event("page_reconnecting", session_id=session.session_id)
-        return await self._reopen_page(session, after="drop")
+        if await self._reopen_page(session, after="drop"):
+            return True
+        if self.features is not None:
+            await self.features.on_page_closed(self.sim_epoch())
+            self._log_features(session)
+        return False
 
     # ------------------------------------------------------------- her moments
 
