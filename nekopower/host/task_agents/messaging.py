@@ -1374,6 +1374,23 @@ class MessagingMixin:
         )
         return {"text": await framed(of, stretch.text) + "\n" + tail}
 
+    async def _governed_count_limit(self, limit_key: str, default: int) -> int:
+        """Return the effective global value of a registered count limit, at least 1.
+
+        Reads ``default`` plus the active temporary ``limit_bonuses`` from
+        governance. Without governance, or when reading it fails, ``default``
+        holds: a governance fault never blocks what ran before limits could
+        be raised.
+        """
+        governance = getattr(self, "_governance", None)
+        if governance is None or not callable(getattr(governance, "effective_limit", None)):
+            return max(1, int(default))
+        try:
+            return max(1, int(await governance.effective_limit(limit_key, scope_key="global")))
+        except Exception:  # noqa: BLE001 - fall back to the static default
+            logger.debug("reading the effective %s failed; using the default", limit_key, exc_info=True)
+            return max(1, int(default))
+
     async def _cb_session_send(
         self, session_id: str, payload: dict[str, Any], action: _SessionAction | None = None,
     ) -> dict[str, Any]:
@@ -1457,6 +1474,9 @@ class MessagingMixin:
         depth = int(caller.chain_depth or 0) + 1
         if depth > settings.SESSION_MESSAGE_MAX_DEPTH:
             raise RuntimeError(refusals["too_deep"])
+        # Read before the look at ``stopping`` below, which must have nothing
+        # awaited between it and the write.
+        per_hour = await self._governed_count_limit("session_messages_per_hour", settings.SESSION_MESSAGES_PER_HOUR)
         notify = bool(payload.get("notify_when_done"))
         if getattr(self._waker, "stopping", False):
             # Everything is being stopped, the caller with it. What it writes
@@ -1480,7 +1500,7 @@ class MessagingMixin:
             notice_after=settings.SESSION_NOTICE_WAIT_SECONDS,
             limits=MessageLimits(
                 target_interval=settings.SESSION_MESSAGE_TARGET_INTERVAL_SECONDS,
-                per_hour=settings.SESSION_MESSAGES_PER_HOUR,
+                per_hour=per_hour,
                 queue_max=settings.SESSION_MESSAGE_QUEUE_MAX,
                 dedup_seconds=settings.SESSION_MESSAGE_DEDUP_SECONDS,
             ),
@@ -1494,7 +1514,7 @@ class MessagingMixin:
                     name=target.name,
                     wait=math.ceil(wait),
                     interval=round(settings.SESSION_MESSAGE_TARGET_INTERVAL_SECONDS),
-                    limit=settings.SESSION_MESSAGES_PER_HOUR,
+                    limit=per_hour,
                 )
             )
         # (Whoever hands notes over is told by the ledger that one was
@@ -1950,6 +1970,7 @@ class MessagingMixin:
             # removed. One that was not asked does not count against what
             # may be asked. Returns why it was not asked, as whoever asked
             # is told; nothing where it was handed over.
+            asks_per_hour = await self._governed_count_limit("session_asks_per_hour", settings.SESSION_ASKS_PER_HOUR)
             if action is not None:
                 action.require()
             asked, refusal, wait = await self._ledger.ask_add(
@@ -1957,10 +1978,10 @@ class MessagingMixin:
                 from_commission=caller.id,
                 to_session=target.id,
                 body=question,
-                asks_per_hour=settings.SESSION_ASKS_PER_HOUR,
+                asks_per_hour=asks_per_hour,
             )
             if asked is None:
-                return refusals[refusal].format(name=target.name, wait=math.ceil(wait), limit=settings.SESSION_ASKS_PER_HOUR)
+                return refusals[refusal].format(name=target.name, wait=math.ceil(wait), limit=asks_per_hour)
 
             async def not_asked() -> None:
                 # Counted against nothing: it was not asked.

@@ -1268,13 +1268,16 @@ SESSION_MESSAGE_TARGET_INTERVAL_SECONDS = 60.0
 
 SESSION_MESSAGES_PER_HOUR = 20
 """Notes one session may write within an hour, to whomever. The questions it
-asks (``SESSION_ASKS_PER_HOUR``) are counted apart and take none of these."""
+asks (``SESSION_ASKS_PER_HOUR``) are counted apart and take none of these.
+The default of the registered limit ``session_messages_per_hour``, which
+temporary ``limit_bonuses`` can raise."""
 
 SESSION_ASKS_PER_HOUR = 10
 """Questions one session may ask other sessions within an hour (``ask_session``),
 counted apart from its notes. Each one has a copy of the other session's
 conversation answer it, and every request of that copy carries the whole of
-that conversation."""
+that conversation. The default of the registered limit
+``session_asks_per_hour``, which temporary ``limit_bonuses`` can raise."""
 
 SESSION_ASK_MAX_REQUESTS = 8
 """Model requests the copy that answers such a question may make; with them
@@ -2838,23 +2841,17 @@ MESSENGER_OWNER_INBOX_MAX_VIEWS = 3
 MESSENGER_CHANNEL_EXPERIENCE_MAX_ACTIVE = 40
 """Independent active card cap for ``kind='channel'`` shared experience cards."""
 
-MESSENGER_MESSAGE_SESSION_PER_HOUR = 20
-"""Default hourly cap on cross-session ``message_session`` sends per session."""
-
-MESSENGER_MESSAGE_SESSION_COOLDOWN_SECONDS = 60
-"""Default per-target cooldown (seconds) for cross-session ``message_session`` sends."""
+# Cross-session ``message_session`` / ``ask_session`` of messenger dialogue sessions
+# run through the same paths as task agents' and share their hourly caps, cooldown
+# and depth (``SESSION_MESSAGES_PER_HOUR``, ``SESSION_ASKS_PER_HOUR``,
+# ``SESSION_MESSAGE_TARGET_INTERVAL_SECONDS``, ``SESSION_MESSAGE_MAX_DEPTH``); the
+# hourly caps can be raised for a while through ``limit_bonuses``.
 
 MESSENGER_MESSAGE_SESSION_MAX_TOKENS = 1_500
 """Hard token ceiling for a single cross-session ``message_session`` or ``ask_session`` payload."""
 
-MESSENGER_ASK_SESSION_PER_HOUR = 10
-"""Default hourly cap on cross-session ``ask_session`` requests per session."""
-
 MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS = 3
 """Hard ceiling on model requests inside a forked dialogue session answering ``ask_session``."""
-
-MESSENGER_CROSS_SESSION_MAX_DEPTH = 2
-"""Default maximum relay depth for cross-session message chains."""
 
 MESSENGER_MAIN_SIDE_ANSWER_PER_HOUR = 10
 """Default hourly cap on main-session body-side side-answer calls, counted globally across all requester sessions."""

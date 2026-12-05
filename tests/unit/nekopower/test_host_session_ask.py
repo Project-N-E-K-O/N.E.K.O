@@ -23,7 +23,9 @@ counted with the notes it writes and on its own.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -405,9 +407,113 @@ def test_a_session_asks_ten_questions_an_hour_and_writes_twenty_notes_counted_ap
     assert (settings.SESSION_ASKS_PER_HOUR, settings.SESSION_MESSAGES_PER_HOUR) == (10, 20)
 
 
+def _hourly_caps(monkeypatch: pytest.MonkeyPatch, *, asks: int, notes: int) -> None:
+    """Set what a session may ask and write within the hour, as the settings and as the registered limits."""
+    from nekopower.host.governance_schema import LIMIT_REGISTRY
+
+    monkeypatch.setattr("config.nekopower_settings.SESSION_ASKS_PER_HOUR", asks)
+    monkeypatch.setattr("config.nekopower_settings.SESSION_MESSAGES_PER_HOUR", notes)
+    for key, value in (("session_asks_per_hour", asks), ("session_messages_per_hour", notes)):
+        monkeypatch.setitem(LIMIT_REGISTRY, key, dataclasses.replace(LIMIT_REGISTRY[key], default=float(value)))
+
+
+def _in_two_hours(host: Any) -> None:
+    """Move the clock of governance two hours on: a raise granted for an hour has run out."""
+    later = time.time() + 2 * 3600.0
+    host.governance._clock = lambda: later
+
+
+async def _fence_and_photos(host: Any, scripts: dict[str, ScriptedLLM]) -> Any:
+    """The photos and the fence resting, named so, and a commission of the build at work that asks or writes."""
+    photos = await _at_rest(host, scripts)
+    await host.ledger.update_session(photos.session_id, name="photos")
+    fence = (await _dispatch(host, "paint the fence")).commission_id
+    await wait_until(lambda: _resting(host, fence), what="the fence resting")
+    await host.ledger.update_session((await host.ledger.get(fence)).session_id, name="fence")
+    return await _asker_at_work(host, scripts)
+
+
+async def test_a_raise_of_the_hourly_questions_lets_more_be_asked_until_it_runs_out(hosts, tmp_path, monkeypatch):
+    _hourly_caps(monkeypatch, asks=1, notes=20)
+    release, held = _held()
+    scripts = {
+        QUESTION: ScriptedLLM([[say("An answer."), finish()]] * 3),
+        PHOTOS: _photos(),
+        BUILD: held,
+        "paint the fence": ScriptedLLM([[say("Painting."), *_rests()]]),
+    }
+    host = _host(hosts, tmp_path, scripts, max_task_agents=6)
+    asker = await _fence_and_photos(host, scripts)
+
+    assert (await _ask(host, asker))["message"].startswith('Asked "photos"')
+    with pytest.raises(RuntimeError, match="has asked 1 questions within the hour"):
+        await _ask(host, asker, "fence")
+    await host.governance.apply_limit_bonus(
+        limit_key="session_asks_per_hour", delta=1.0, duration_hours=1.0, reason="a busy afternoon"
+    )
+    assert (await _ask(host, asker, "fence"))["message"].startswith('Asked "fence"')
+    with pytest.raises(RuntimeError, match="has asked 2 questions within the hour"):
+        await _ask(host, asker, "fence")
+    # The raise has run out: what was set holds again.
+    _in_two_hours(host)
+    with pytest.raises(RuntimeError, match="has asked 1 questions within the hour"):
+        await _ask(host, asker, "fence")
+    release.set()
+
+
+async def test_a_raise_of_the_hourly_notes_lets_more_be_written_until_it_runs_out(hosts, tmp_path, monkeypatch):
+    _hourly_caps(monkeypatch, asks=10, notes=2)
+    monkeypatch.setattr("config.nekopower_settings.SESSION_MESSAGE_TARGET_INTERVAL_SECONDS", 0.0)
+    release, held = _held()
+    scripts = {
+        PHOTOS: _photos(),
+        BUILD: held,
+        "paint the fence": ScriptedLLM([[say("Painting."), *_rests()]]),
+    }
+    host = _host(hosts, tmp_path, scripts, max_task_agents=6)
+    asker = await _fence_and_photos(host, scripts)
+
+    def send(said: str) -> Any:
+        return host.task_agents._cb_session_send(asker.session_id, {"to": "fence", "message": said})
+
+    for said in ("the build is green", "and deployed"):
+        await send(said)
+    with pytest.raises(RuntimeError, match="has written 2 notes within the hour"):
+        await send("and tagged")
+    await host.governance.apply_limit_bonus(
+        limit_key="session_messages_per_hour", delta=1.0, duration_hours=1.0, reason="a busy afternoon"
+    )
+    await send("and tagged")
+    with pytest.raises(RuntimeError, match="has written 3 notes within the hour"):
+        await send("and announced")
+    # The raise has run out: what was set holds again.
+    _in_two_hours(host)
+    with pytest.raises(RuntimeError, match="has written 2 notes within the hour"):
+        await send("and announced")
+    release.set()
+
+
+async def test_the_hourly_caps_are_listed_with_the_limits_that_may_be_raised(hosts, tmp_path):
+    host = _host(hosts, tmp_path, {})
+    snapshot = await host.governance.get_limit_snapshot("global")
+    listed = {entry["key"]: entry for entry in snapshot["limits"]}
+    assert listed["session_messages_per_hour"]["effective"] == 20.0
+    assert listed["session_asks_per_hour"]["effective"] == 10.0
+
+
+async def test_the_hourly_caps_hold_when_governance_cannot_be_read(hosts, tmp_path, monkeypatch):
+    host = _host(hosts, tmp_path, {})
+
+    async def broken(*_args: Any, **_kwargs: Any) -> float:
+        raise RuntimeError("the ledger is locked")
+
+    monkeypatch.setattr(host.governance, "effective_limit", broken)
+    assert await host.task_agents._governed_count_limit("session_asks_per_hour", 10) == 10
+    assert await host.task_agents._governed_count_limit("session_messages_per_hour", 20) == 20
+
+
 async def test_a_session_asks_no_more_than_so_many_questions_an_hour_counted_apart_from_its_notes(hosts, tmp_path, monkeypatch):
-    monkeypatch.setattr("config.nekopower_settings.SESSION_ASKS_PER_HOUR", 2)
-    monkeypatch.setattr("config.nekopower_settings.SESSION_MESSAGES_PER_HOUR", 3)
+    _hourly_caps(monkeypatch, asks=2, notes=3)
     monkeypatch.setattr("config.nekopower_settings.SESSION_MESSAGE_TARGET_INTERVAL_SECONDS", 0.0)
     release, held = _held()
     scripts = {
