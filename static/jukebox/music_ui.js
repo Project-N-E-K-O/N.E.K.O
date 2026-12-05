@@ -375,6 +375,9 @@
                 const audio = localPlayer && localPlayer.audio;
                 const kind = state === 'error' ? 'failed'
                     : state === 'ended' && audio && !audio.ended ? 'stopped' : state;
+                // Recovering from buffering or re-confirming after a reconnect repeats
+                // the same state; only real transitions are recommendation evidence.
+                if (kind === evidenceContext.recommendationLastState) return;
                 if (['ended', 'stopped', 'failed'].includes(evidenceContext.recommendationLastState)) {
                     // The original business state stays terminal. A real replay
                     // can still contribute its newly observed elapsed interval.
@@ -501,6 +504,13 @@
         player._musicBuffering = false;
     }
 
+    function musicBufferedEnd(audio) {
+        try {
+            const ranges = audio && audio.buffered;
+            return ranges && ranges.length ? ranges.end(ranges.length - 1) : 0;
+        } catch (_) { return 0; }
+    }
+
     function enterMusicBuffering(player, forceReport) {
         const audio = player && player.audio;
         const context = localPlayer === player && getOwnedMusicPlaybackReportContext(player, 'buffering');
@@ -516,7 +526,7 @@
             setMusicBarVisualState(localMusicBar, 'loading');
             emitBarState();
         }
-        if (!player._musicStallTimer) armMusicStallTimer(player, audio.currentTime);
+        if (!player._musicStallTimer) armMusicStallTimer(player, audio.currentTime, musicBufferedEnd(audio));
         return true;
     }
 
@@ -530,20 +540,25 @@
         emitBarState();
     }
 
-    function armMusicStallTimer(player, positionAtArm) {
+    function armMusicStallTimer(player, positionAtArm, bufferedAtArm) {
         player._musicStallTimer = setTimeout(() => {
             player._musicStallTimer = null;
             if (localPlayer !== player || !player._musicBuffering || player._loadError) return;
             const context = getOwnedMusicPlaybackReportContext(player, 'buffering');
             const audio = player.audio;
-            if (!context || audio.paused || audio.ended) return;
+            // Ownership moved on, or playback stopped: this watch has nothing left to judge.
+            if (!context || audio.paused || audio.ended) {
+                stopMusicStallWatch(player);
+                return;
+            }
             if (audio.readyState >= MEDIA_HAVE_FUTURE_DATA) {
                 leaveMusicBuffering(player);
                 return;
             }
-            // Any movement of the playhead is progress: keep waiting from there.
-            if (audio.currentTime !== positionAtArm) {
-                armMusicStallTimer(player, audio.currentTime);
+            // Playhead movement or still-arriving data is progress: keep waiting from there.
+            const bufferedEnd = musicBufferedEnd(audio);
+            if (audio.currentTime !== positionAtArm || bufferedEnd > bufferedAtArm) {
+                armMusicStallTimer(player, audio.currentTime, bufferedEnd);
                 return;
             }
             failStalledMusicPlayback(player, context);
@@ -659,8 +674,8 @@
                 } else if (data.type === 'music_ended') {
                     if (sid === mirrorBarLeaderSender && !isCurrentMirrorPlayback(data)) return;
                     remoteMusicSenders.delete(sid);
-                    notifyMusicPlaybackChange();
                 }
+                notifyMusicPlaybackChange();
             };
             // 窗口关闭时通告一声 music_ended 并关闭 channel，避免对端等 30s TTL 才意识到我退出
             window.addEventListener('pagehide', (event) => {
@@ -1998,8 +2013,8 @@
         } else if (coordType === 'music_ended') {
             if (sender === mirrorBarLeaderSender && !isCurrentMirrorPlayback(payload)) return;
             remoteMusicSenders.delete(sender);
-            notifyMusicPlaybackChange();
         }
+        notifyMusicPlaybackChange();
     }
 
     function applyMusicPlayerBridgeEvent(event) {
@@ -3578,6 +3593,8 @@
                 setMusicBarVisualState(musicBar, 'loading');
             }
 
+            // A reused player switching tracks fires no 'pause': drop the old track's stall watch.
+            stopMusicStallWatch(localPlayer);
             // 【核心修复】同步更新实例的最新 Token，确保复用模式下事件回调中的 Token 校验依然有效
             localPlayer._latestToken = currentToken;
             localPlayer._musicPlaybackReportContext = playbackReportContext;

@@ -1705,3 +1705,79 @@ test('a same-track reuse that brings a song id updates the snapshot as well as t
     assert.equal(r.events.at(-1).track.netease_id, 123);
     assert.equal(r.s.w.getMusicPlaybackSnapshot().track.neteaseId, 123);
 });
+
+test('switching to another track on the same player drops the previous track stall watch', async t => {
+    const r = receiptSurface(t);
+    const player = await r.play();
+    r.starve(player);
+    await r.s.advance(5000);
+    // Like APlayer, switching the list item points the same <audio> at the new source.
+    player.list = { items: [], clear() { this.items = []; }, add(items) { this.items = items; },
+        switch() { player.audio.src = player.audio.currentSrc = this.items[0].url; } };
+    r.events.length = 0;
+    r.s.w.sendMusicMessageDetailed({ name: 'Other', artist: 'Band', url: 'https://music.163.com/other.mp3' }, true);
+    await r.s.advance(50);
+    assert.equal(r.s.players.length, 1, 'the player was reused for the new track');
+    assert.equal(player._musicBuffering, false);
+    assert.equal(player._musicStallTimer, null);
+    await r.s.advance(11000);
+    assert.ok(!r.events.some(e => e.state === 'error'), JSON.stringify(r.events.map(e => [e.state, e.reason, e.track.name])));
+});
+
+test('buffering recovery and reconnect do not add repeated playing evidence', async t => {
+    const s = createSurface(t), rec = await startRecommendation(s, 1);
+    const player = s.players[0];
+    const playingEvidence = () => rec.events.filter(e => e.kind === 'playing').length;
+    assert.equal(playingEvidence(), 1);
+    player.audio.readyState = 2;
+    player.emit('waiting');
+    player.audio.readyState = 4;
+    player.emit('playing');
+    s.w.dispatchEvent(new s.w.CustomEvent('voice-input-socket-open', { detail: { socket: s.w.appState.socket } }));
+    await s.advance(100);
+    assert.equal(rec.awareness.filter(e => e.state === 'playing').length >= 2, true, 'the awareness receipts are still re-confirmed');
+    assert.equal(playingEvidence(), 1, 'recommendation evidence records only real transitions');
+    player.pause();
+    await s.advance(100);
+    player.play();
+    await s.advance(100);
+    assert.equal(playingEvidence(), 2, 'pause then resume is still a real transition: ' + JSON.stringify(rec.events.map(e => e.kind)));
+});
+
+test('data still arriving while starved counts as progress', async t => {
+    const r = receiptSurface(t);
+    const player = await r.play();
+    let end = 1;
+    player.audio.buffered = { length: 1, end: () => end, start: () => 0 };
+    r.starve(player);
+    r.s.w.setTimeout(() => { end = 2; }, 10000);
+    await r.s.advance(15001);
+    assert.ok(!r.events.some(e => e.state === 'error'), 'download progress restarts the wait');
+    await r.s.advance(15001);
+    assert.equal(r.events.filter(e => e.reason === 'load_timeout').length, 1, 'no more data then fails');
+});
+
+for (const transport of ['ipc', 'broadcast']) test(`a mirrored owner coming alive after its state is announced as a change (${transport})`, async t => {
+    const hub = transport === 'broadcast' ? new Set() : null;
+    const s = createSurface(t, hub ? { channelHub: hub } : {});
+    let changes = 0;
+    s.w.addEventListener('neko-music-playback-change', () => changes++);
+    const state = { track: { name: 'Song', artist: 'Band', neteaseId: 5 }, playbackId: 'remote-1',
+        paused: false, ended: false, currentTime: 1, duration: 60, volume: 0.2 };
+    let peerBar, peerCoord;
+    if (hub) {
+        peerBar = new s.w.BroadcastChannel('neko_music_bar');
+        peerCoord = new s.w.BroadcastChannel('neko_music_coord');
+        peerBar.postMessage({ type: 'state', sender: 'remote-owner', ts: s.w.Date.now(), ...state });
+    } else {
+        s.receive(remoteEvent('bar_state', state));
+    }
+    await s.advance(20);
+    assert.equal(s.w.getMusicPlaybackSnapshot().source, 'mirror');
+    assert.equal(s.w.isMusicAudible(), false, 'no heartbeat yet');
+    const before = changes;
+    if (hub) peerCoord.postMessage({ type: 'music_started', sender: 'remote-owner', playbackId: 'remote-1' });
+    else s.receive(remoteEvent('coord', { coordType: 'music_started', playbackId: 'remote-1' }));
+    assert.equal(s.w.isMusicAudible(), true);
+    assert.equal(changes, before + 1);
+});
