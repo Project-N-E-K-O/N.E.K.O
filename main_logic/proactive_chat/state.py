@@ -18,6 +18,7 @@
 import asyncio
 import difflib
 import hashlib
+import json
 import math
 import re
 import time
@@ -495,10 +496,11 @@ def _format_recent_proactive_chats(lanlan_name: str, lang: str = "zh") -> str:
         # Filter vision-channel records to avoid hallucinations from citing expired screen content.
         if ch == "vision":
             continue
-        tag = _rel(ts)
+        record = {"time": _rel(ts)}
         if ch:
-            tag += f"·{cl.get(ch, ch)}"
-        lines.append(f"- [{tag}] {msg}")
+            record["source"] = cl.get(ch, ch)
+        record["text"] = msg
+        lines.append(json.dumps(record, ensure_ascii=False, separators=(",", ":")))
     if not lines:
         return ""
     return f"\n{header}\n" + "\n".join(lines) + f"\n{footer}\n"

@@ -16,6 +16,7 @@
 """Parsers and output guards for proactive Phase 1/2 generation."""
 
 import asyncio
+import json
 from contextlib import aclosing, suppress
 import logging
 import unicodedata
@@ -875,7 +876,7 @@ async def _finalize_messenger_phase2_output(
             )
         )
 
-    response_text = _strip_proactive_intent_label_leak(cleaned.strip())
+    response_text = _clean_proactive_reply(cleaned)
     if "[PASS]" in response_text.upper() or _text_is_pass_sentinel(response_text):
         await _release_proactive_turn(mgr, proactive_sid)
         return Phase2Generation(
@@ -1431,6 +1432,7 @@ async def _generate_phase2_stream(
     full_text = ""
     pipe_count = 0
     aborted = False
+    truncated = False
     abort_reason_code: str | None = None
     pass_probe = ""
     pass_probe_len = 5  # len("[PASS]") - 1
@@ -1487,6 +1489,8 @@ async def _generate_phase2_stream(
             ) as llm:
                 async with aclosing(llm.astream(messages)) as stream:
                     async for chunk in stream:
+                        metadata = getattr(chunk, "response_metadata", None) or {}
+                        truncated |= metadata.get("finish_reason") in {"length", "max_tokens"}
                         if on_model_reply is not None:
                             on_model_reply()
                             on_model_reply = None
@@ -1610,7 +1614,12 @@ async def _generate_phase2_stream(
         elif cleaned.strip():
             await _emit_safe(cleaned)
 
-    if not aborted and full_text.strip() and not source_tag and expects_source_tag:
+    invalid_reply = truncated or (
+        bool(full_text.strip()) and not _clean_proactive_reply(full_text)
+    )
+    if not aborted and (
+        invalid_reply or (full_text.strip() and not source_tag and expects_source_tag)
+    ):
         print(f"[{lanlan_name}] Phase 2 输出无合法来源标签，尝试格式自救 regen")
         if mgr.state.is_proactive_preempted(proactive_sid):
             _abort(PROACTIVE_REASON_DELIVERY_PREEMPTED)
@@ -1632,6 +1641,7 @@ async def _generate_phase2_stream(
             else:
                 fix_human_content = fix_human_text
             fix_text = ""
+            fix_truncated = False
             try:
                 async with asyncio.timeout(20.0):
                     async with await make_llm(
@@ -1647,6 +1657,8 @@ async def _generate_phase2_stream(
                             if hasattr(fix_response, "content")
                             else ""
                         ) or ""
+                        fix_metadata = getattr(fix_response, "response_metadata", None) or {}
+                        fix_truncated = fix_metadata.get("finish_reason") in {"length", "max_tokens"}
             except Exception as exc:
                 active_logger.warning(
                     "[%s] Phase 2 格式自救 regen 失败: %s",
@@ -1657,9 +1669,10 @@ async def _generate_phase2_stream(
             fixed = (fix_text or "").strip()
             fixed, fix_tag = _parse_proactive_phase2_prefix(fixed, final=True)
             if (
-                fix_tag
+                (fix_tag or not expects_source_tag)
+                and not fix_truncated
                 and fix_tag != "PASS"
-                and fixed.strip()
+                and _clean_proactive_reply(fixed)
                 and "[PASS]" not in fixed.upper()
             ):
                 source_tag = fix_tag
@@ -1708,7 +1721,7 @@ async def _generate_phase2_stream(
     full_text, leak_tag = _strip_proactive_screen_tag_leak(full_text)
     if leak_tag and not source_tag:
         source_tag = leak_tag
-    response_text = _strip_proactive_intent_label_leak(full_text.strip())
+    response_text = _clean_proactive_reply(full_text)
     if not response_text:
         if not await _release_proactive_turn(mgr, proactive_sid):
             active_logger.info(
@@ -2183,7 +2196,7 @@ async def _guard_phase2_output(
         cleaned, regen_leak_tag = _strip_proactive_screen_tag_leak(cleaned)
         if regen_leak_tag == "PASS" or not regen_source_tag:
             regen_source_tag = regen_leak_tag
-        cleaned = _strip_proactive_intent_label_leak(cleaned.strip())
+        cleaned = _clean_proactive_reply(cleaned)
         if (
             regen_source_tag == "PASS"
             or (expects_source_tag and not regen_source_tag)
@@ -2621,7 +2634,11 @@ _PROACTIVE_LEGAL_SOURCE_TAGS = frozenset({"CHAT", "WEB", "PASS", "MUSIC", "MEME"
 _PROACTIVE_SCREEN_TAG_LEAKS = frozenset({"SCREEN", "SCREENSHOT", "VISION", "WINDOW"})
 
 
-_PROACTIVE_BRACKET_TAG_RE = re.compile(r"^\[([A-Za-z][A-Za-z0-9_-]{0,31})\]\s*")
+_PROACTIVE_BRACKET_TAG_RE = re.compile(
+    r"^(?:\[(?P<square>[^\[\]\r\n]{1,64})\]"
+    r"|\((?P<ascii_paren>[^()\r\n]{1,64})\)"
+    r"|（(?P<wide_paren>[^（）\r\n]{1,64})）)"
+)
 
 
 _PROACTIVE_LEGAL_TAG_RE = re.compile(
@@ -2703,6 +2720,13 @@ _PROACTIVE_SOURCE_PREFIX_LABELS = (
     ("窗口标题", "CHAT"),
     ("当前界面", "CHAT"),
     ("屏幕", "CHAT"),
+    ("螢幕", "CHAT"),
+    ("插件", "CHAT"),
+    ("外掛", "CHAT"),
+    ("plugin", "CHAT"),
+    ("网络", "WEB"),
+    ("網路", "WEB"),
+    ("web", "WEB"),
     ("screenshot", "CHAT"),
     ("screen", "CHAT"),
     ("vision", "CHAT"),
@@ -2717,7 +2741,14 @@ _PROACTIVE_BARE_PREFIX_LABELS = frozenset(
     label
     for label, source_tag in _PROACTIVE_SOURCE_PREFIX_LABELS
     if source_tag == "CHAT"
-    and label not in {"screen", "screenshot", "vision", "window"}
+    and label not in {"screen", "screenshot", "vision", "window", "plugin", "插件", "外掛"}
+)
+
+_PROACTIVE_BRACKET_SOURCE_LABELS = {
+    label.casefold(): source_tag for label, source_tag in _PROACTIVE_SOURCE_PREFIX_LABELS
+}
+_PROACTIVE_BRACKET_SOURCE_LABELS.update(
+    (label.casefold(), "CHAT") for label in _PROACTIVE_SCREEN_TAG_LEAKS
 )
 
 
@@ -2816,12 +2847,38 @@ def _normalize_proactive_label_gap(rest: str) -> str:
 
 
 def _starts_with_proactive_source_tag(text: str) -> bool:
-    """Return whether text begins with a legal or known screen source tag."""
+    """Return whether text begins with a legal or known leaked source tag."""
     match = _PROACTIVE_BRACKET_TAG_RE.match(text)
     if not match:
         return False
-    tag = match.group(1).upper()
-    return tag in _PROACTIVE_LEGAL_SOURCE_TAGS or tag in _PROACTIVE_SCREEN_TAG_LEAKS
+    return (
+        (match.group("square") or "").upper() in _PROACTIVE_LEGAL_SOURCE_TAGS
+        or bool(_recover_proactive_bracket_source(match))
+    )
+
+
+def _recover_proactive_bracket_source(match: re.Match[str]) -> str:
+    """Recover only bracket labels made entirely of known source names."""
+    square, ascii_paren, wide_paren = match.groups()
+    label = square or ascii_paren or wide_paren
+    parts = re.split(r"[/／]", label)
+    if square is None and len(parts) == 1:
+        return ""
+    sources = [
+        _PROACTIVE_BRACKET_SOURCE_LABELS.get(part.strip().casefold(), "")
+        for part in parts
+    ]
+    if not all(sources):
+        return ""
+    return next((source for source in sources if source != "CHAT"), "CHAT")
+
+
+def _strip_proactive_source_separator(text: str) -> str:
+    return re.sub(
+        rf"^[\s{_PROACTIVE_LEADING_INVISIBLES}：:，,、；;。！？!?]+",
+        "",
+        text,
+    )
 
 
 def _strip_proactive_label_tail(rest: str) -> str:
@@ -3046,7 +3103,7 @@ def _strip_proactive_source_prefix(body: str) -> tuple[str, str] | None:
                 or matched_label == label
                 or matched_label.isupper()
             ):
-                return rest[colon.end() :].lstrip(), source_tag
+                return _strip_proactive_source_separator(rest[colon.end() :]), source_tag
 
             # Only the conservative bare-label subset may stand alone or as
             # an entire line. A glued phrase such as ``当前屏幕观察到……``
@@ -3146,11 +3203,11 @@ def _strip_proactive_known_prefix_tag_leak(text: str) -> tuple[str, str]:
 
     if not recovered_tag:
         return text, ""
-    return body, recovered_tag
+    return _strip_proactive_source_separator(body), recovered_tag
 
 
 def _strip_proactive_screen_tag_leak(text: str) -> tuple[str, str]:
-    """Strip mistakenly emitted screen-source tags (e.g. ``[Screen]``) from Phase 2 text.
+    """Strip mistakenly emitted source labels (e.g. ``[屏幕/插件]``) from Phase 2 text.
 
     In proactive screen-only scenarios the model occasionally spits the screen
     source out as a leading tag. Semantically such a tag just means "chatting
@@ -3183,10 +3240,10 @@ def _strip_proactive_screen_tag_leak(text: str) -> tuple[str, str]:
         normalized_body = _PROACTIVE_LEADING_IGNORABLE_RE.sub("", text, count=1)
         normalized_match = _PROACTIVE_BRACKET_TAG_RE.match(normalized_body)
         if normalized_match:
-            normalized_tag = normalized_match.group(1).upper()
+            normalized_tag = (normalized_match.group("square") or "").upper()
             if (
                 normalized_tag in _PROACTIVE_LEGAL_SOURCE_TAGS
-                or normalized_tag in _PROACTIVE_SCREEN_TAG_LEAKS
+                or _recover_proactive_bracket_source(normalized_match)
             ):
                 leading = ""
                 body = normalized_body
@@ -3194,14 +3251,15 @@ def _strip_proactive_screen_tag_leak(text: str) -> tuple[str, str]:
                 normalized_leading = True
     if not match:
         return text, prefix_tag
-    tag = match.group(1).upper()
+    tag = (match.group("square") or "").upper()
     if tag in _PROACTIVE_LEGAL_SOURCE_TAGS:
         if prefix_tag or normalized_leading:
-            return leading + body[match.end() :].lstrip(), tag
+            return leading + _strip_proactive_source_separator(body[match.end() :]), tag
         return text, ""
-    if tag not in _PROACTIVE_SCREEN_TAG_LEAKS:
+    bracket_source = _recover_proactive_bracket_source(match)
+    if not bracket_source:
         return text, prefix_tag
-    rest = body[match.end() :].lstrip()
+    rest = _strip_proactive_source_separator(body[match.end() :])
     rest, nested_prefix_tag = _strip_proactive_known_prefix_tag_leak(rest)
     normalized_rest = _PROACTIVE_LEADING_IGNORABLE_RE.sub("", rest, count=1)
     # Support [Screen][CHAT]: remove leaked label then adopt following valid source tag,
@@ -3209,10 +3267,117 @@ def _strip_proactive_screen_tag_leak(text: str) -> tuple[str, str]:
     legal = _PROACTIVE_LEGAL_TAG_RE.match(normalized_rest)
     if legal:
         return (
-            leading + normalized_rest[legal.end() :].lstrip(),
+            leading + _strip_proactive_source_separator(normalized_rest[legal.end() :]),
             legal.group(1).upper(),
         )
-    return leading + rest, nested_prefix_tag or prefix_tag or "CHAT"
+    return leading + rest, nested_prefix_tag or prefix_tag or bracket_source
+
+
+_PROACTIVE_SOURCE_LINE_RE = re.compile(r"^(?:来源|來源|source)\s*[：:]\s*(.*)$", re.I)
+_PROACTIVE_TEXT_FIELD_RE = re.compile(r"^text\s*[：:]\s*", re.I)
+_PROACTIVE_ANNOTATION_RE = re.compile(
+    r"^(?:\[(?P<square>[^\]\r\n]+)\]|［(?P<wide>[^］\r\n]+)］"
+    r"|【(?P<corner>[^】\r\n]+)】|\((?P<paren>[^()\r\n]+)\)"
+    r"|（(?P<full_paren>[^（）\r\n]+)）)"
+)
+_PROACTIVE_OBSERVATION_RE = re.compile(
+    r"^(?:(?:从|從)?(?:屏幕|螢幕)(?:感知|观察|觀察|画面读取|畫面讀取|上的)"
+    r"|观察到|觀察到|(?:看见|看見|看到)你|(?:画面中|畫面中)用户|(?:画面中|畫面中)用戶"
+    r"|(?:代码编辑器|程式碼編輯器)\s+(?:看见|看見|看到))"
+)
+_PROACTIVE_STATUS_LABEL_RE = re.compile(
+    r"^(?:光标停留位置|游標停留位置|字幕状态|字幕狀態)\s*[：:]"
+)
+_PROACTIVE_RESIDUAL_FRAMING_RE = re.compile(
+    r"^\s*(?:```json|\{\s*[\"']|text\s*[：:]"
+    r"|[\[［【（(]\s*(?:屏幕|螢幕|screen|source|插件|plugin)"
+    r"(?:\s*[/／：:]|\s*$)|[（(]\s*(?:屏幕感知|螢幕感知|观察到|觀察到))",
+    re.I,
+)
+_PROACTIVE_HISTORY_PREFIX_RE = re.compile(
+    r"^(?:刚刚|剛剛|\d+\s*(?:分钟|分鐘|小时|小時)前)\s*[·・]\s*"
+)
+
+
+def _unwrap_proactive_reply(text: str) -> str:
+    """Read known reply envelopes without treating arbitrary prose as a field."""
+    json_fence = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", text, re.I | re.S)
+    if json_fence:
+        text = json_fence.group(1).strip()
+    if text.startswith(("{", "[")):
+        try:
+            record = json.loads(text)
+        except (ValueError, RecursionError):
+            if json_fence or text.startswith(("{", "[{")):
+                return ""
+        else:
+            if isinstance(record, dict) and isinstance(record.get("text"), str):
+                return record["text"].strip()
+            return ""
+
+    if re.match(r"^source\s*[：:]", text, re.I):
+        source, _, rest = text.partition("\n")
+        if _PROACTIVE_SOURCE_LINE_RE.fullmatch(source):
+            field = _PROACTIVE_TEXT_FIELD_RE.match(rest.lstrip())
+            if field:
+                return rest.lstrip()[field.end() :].strip()
+        return ""
+    return text
+
+
+def _strip_proactive_annotation(line: str) -> str | None:
+    candidate = _strip_proactive_source_separator(line)
+    if _PROACTIVE_SOURCE_LINE_RE.fullmatch(candidate):
+        return ""
+    status = _PROACTIVE_STATUS_LABEL_RE.match(candidate)
+    if status:
+        return _strip_proactive_source_separator(candidate[status.end() :])
+    legal = _PROACTIVE_LEGAL_TAG_RE.match(candidate)
+    if legal and legal.group(1).upper() != "PASS":
+        return _strip_proactive_source_separator(candidate[legal.end() :])
+    cleaned, source = _strip_proactive_screen_tag_leak(candidate)
+    if source:
+        return cleaned
+    match = _PROACTIVE_ANNOTATION_RE.match(candidate)
+    if not match:
+        return None
+    label = next(part.strip() for part in match.groups() if part is not None)
+    label = _PROACTIVE_HISTORY_PREFIX_RE.sub("", label)
+    prefix = re.split(r"[：:]", label, maxsplit=1)[0]
+    known_label = all(
+        part.strip().casefold() in _PROACTIVE_BRACKET_SOURCE_LABELS
+        for part in re.split(r"[/／]", prefix)
+    )
+    parenthetical = match.group("paren") is not None or match.group("full_paren") is not None
+    if (
+        (known_label and (not parenthetical or prefix != label))
+        or _PROACTIVE_OBSERVATION_RE.match(label)
+    ):
+        return _strip_proactive_source_separator(candidate[match.end() :])
+    return None
+
+
+def _clean_proactive_reply(text: str) -> str:
+    """Return a speakable reply, or an empty string when its framing is unsafe."""
+    text = _unwrap_proactive_reply(text.strip())
+    lines = []
+    for line in text.splitlines():
+        for _ in range(4):
+            cleaned = _strip_proactive_annotation(line)
+            if cleaned is None or cleaned == line:
+                break
+            line = cleaned
+        if (
+            _strip_proactive_annotation(line) is not None
+            or _PROACTIVE_RESIDUAL_FRAMING_RE.match(line)
+        ):
+            return ""
+        if line.strip():
+            lines.append(line)
+    response = _strip_proactive_intent_label_leak("\n".join(lines).strip())
+    if response.endswith((",", "，", "、", ":", "：", ";", "；")):
+        return ""
+    return response
 
 
 # Decoration a model may wrap a leaked label in (markdown bold/heading/bullet,
