@@ -726,6 +726,7 @@ async def test_nonempty_conflicting_screen_targets_remain_invalid():
 
 
 @pytest.mark.parametrize("saved", [
+    {"proactiveVisionEnabled": False},
     {"proactiveVisionChatEnabled": False},
     {"proactiveVisionChatEnabled": "yes"},
     OSError("synthetic unreadable preferences"),
