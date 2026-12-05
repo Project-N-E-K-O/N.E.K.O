@@ -95,14 +95,16 @@ jobs:
           }
           exit $code
 
+      # The real-model enrollment acceptance (downloads RNNoise / Silero / CAM++,
+      # about four minutes) runs after merge only, like the browser jobs below.
       - name: Prepare pinned models for strict enrollment duration acceptance
-        if: matrix.marker == 'integration_serial'
+        if: matrix.marker == 'integration_serial' && github.event_name != 'pull_request'
         run: |
           uv run scripts/prepare_voice_turn_assets.py
           uv run scripts/prepare_speaker_model.py
 
       - name: Run strict enrollment acceptance with real RNNoise, Silero and CAM++
-        if: matrix.marker == 'integration_serial'
+        if: matrix.marker == 'integration_serial' && github.event_name != 'pull_request'
         run: uv run pytest tests/integration/test_voice_enrollment_duration_real.py -q --basetemp ".codex-tmp\voice-enrollment-duration-real"
 
   # 上面的分片只收集 select_shard_files.py 按文本选出的文件。这里收集一遍整个
@@ -139,8 +141,14 @@ jobs:
       - name: Compare shard selections with a full collection
         run: uv run python scripts/ci/select_shard_files.py audit
 
+  # This job and the five browser / Electron page jobs below run after merge
+  # only (push to main and manual runs), not on pull requests. Each of them used
+  # to start on its own runner for every push to every PR, so one review round
+  # re-ran them again and again. A failure on main is reported by
+  # main-red-reporter.yml, like the shard audit above.
   historical-review-audit:
     name: historical review audit
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -268,8 +276,17 @@ jobs:
           tests/frontend/cat_mind_scheduler_recheck.test.cjs
           tests/frontend/collision_deformation.test.cjs
 
+      # Moved here from the react-neko-chat job in unit-tests.yml (which now runs
+      # after merge only): plain node scripts, no npm install, a few seconds.
+      - name: Run click-guide, tutorial, VRM and Live2D emotion regressions
+        run: |
+          node --test --test-force-exit tests/frontend/click-guide.test.cjs tests/frontend/tutorial-seven-day-state.test.cjs
+          node --test tests/frontend/vrm_emotion_manager.test.cjs tests/frontend/vrm_emotion_source.test.cjs
+          node --test tests/frontend/pr23_live2d_emotion_manager.test.cjs
+
   cat-basic-interactions-browser:
     name: cat basic interactions (Chromium actual page)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # The Chromium install step is capped at 9 minutes (timeout-minutes on the
     # step); this budget covers that plus the job's normal run time.
@@ -316,6 +333,7 @@ jobs:
 
   social-hub-presence-browser:
     name: social hub presence (Chromium actual page)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # The Chromium install step is capped at 9 minutes (timeout-minutes on the
     # step); this budget covers that plus the job's normal run time.
@@ -346,6 +364,7 @@ jobs:
 
   remote-voice-chromium:
     name: remote voice manager (Chromium actual page)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # The Chromium install step is capped at 9 minutes (timeout-minutes on the
     # step); this budget covers that plus the job's normal run time.
@@ -404,6 +423,7 @@ jobs:
 
   voice-enrollment-browser:
     name: voice enrollment duration (Chromium actual page)
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     # The Chromium install step is capped at 9 minutes (timeout-minutes on the
     # step); this budget covers that plus the job's normal run time.
@@ -436,6 +456,7 @@ jobs:
 
   voice-readiness-electron:
     name: voice readiness (Electron actual page)
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 10
     steps:

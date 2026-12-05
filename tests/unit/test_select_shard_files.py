@@ -267,4 +267,57 @@ def test_audit_fails_when_nothing_is_selected_for_a_marker_that_has_tests(monkey
     assert "runtime: no file selected; full collection has 2 tests" in capsys.readouterr().out
 
 
+def test_historical_audit_and_page_jobs_run_after_merge_only():
+    jobs = yaml.safe_load(SHARDS_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    # These jobs used to start on every push to every PR; a review round then
+    # re-ran them again and again. They run after merge (and on demand) only.
+    post_merge_only = (
+        "historical-review-audit",
+        "cat-basic-interactions-browser",
+        "social-hub-presence-browser",
+        "remote-voice-chromium",
+        "voice-enrollment-browser",
+        "voice-readiness-electron",
+    )
+    for name in post_merge_only:
+        assert jobs[name]["if"] == "github.event_name != 'pull_request'", name
+    # The cheap node suites keep running on pull requests.
+    assert "if" not in jobs["frontend-node"]
+    assert "if" not in jobs["python-shard"]
+
+
+def test_real_model_enrollment_acceptance_runs_after_merge_only():
+    steps = yaml.safe_load(SHARDS_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["python-shard"]["steps"]
+    real = [
+        s for s in steps
+        if "prepare_voice_turn_assets.py" in s.get("run", "")
+        or "test_voice_enrollment_duration_real.py" in s.get("run", "")
+    ]
+    assert len(real) == 2
+    for step in real:
+        assert step["if"] == "matrix.marker == 'integration_serial' && github.event_name != 'pull_request'", step["name"]
+
+
+def test_node_regressions_moved_from_the_react_job_still_run_on_pull_requests():
+    # unit-tests.yml's react-neko-chat job runs after merge only, so the plain
+    # node suites it used to carry must live in a job that runs on PRs.
+    jobs = yaml.safe_load(SHARDS_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    runs = "\n".join(s.get("run", "") for s in jobs["frontend-node"]["steps"])
+    for test_file in (
+        "tests/frontend/click-guide.test.cjs",
+        "tests/frontend/tutorial-seven-day-state.test.cjs",
+        "tests/frontend/vrm_emotion_manager.test.cjs",
+        "tests/frontend/vrm_emotion_source.test.cjs",
+        "tests/frontend/pr23_live2d_emotion_manager.test.cjs",
+    ):
+        assert test_file in runs, test_file
+    unit_runs = _unit_workflow_runs()
+    assert "click-guide.test.cjs" not in unit_runs
+
+
+def _unit_workflow_runs() -> str:
+    jobs = yaml.safe_load(UNIT_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+    return "\n".join(s.get("run", "") for job in jobs.values() for s in job.get("steps", []))
+
+
 pytestmark = pytest.mark.unit_fast
