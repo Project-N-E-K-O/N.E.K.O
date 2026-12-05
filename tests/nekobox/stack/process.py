@@ -472,10 +472,14 @@ class StackProcess:
         return float((await self.state())["clock"]["sim_epoch"])
 
     async def advance(
-        self, *, to_epoch: float | None = None, by_seconds: float | None = None, max_real_seconds: float = 1800.0
+        self, *, to_epoch: float | None = None, by_seconds: float | None = None, max_real_seconds: float = 1800.0,
+        at_once: bool = False,
     ) -> dict[str, Any]:
-        """Fast-forward simulated time. Returns the child's stats and clock."""
-        body = {"to_epoch": to_epoch, "by_seconds": by_seconds, "max_real_seconds": max_real_seconds}
+        """Fast-forward simulated time. Returns the child's stats and clock.
+
+        ``at_once``: in one jump, waking nobody on the way (see ``SimEventLoop.advance_to``).
+        """
+        body = {"to_epoch": to_epoch, "by_seconds": by_seconds, "max_real_seconds": max_real_seconds, "at_once": at_once}
         response = await self._client.post(
             "/nekobox/advance", json=body, timeout=httpx.Timeout(max_real_seconds + 60.0, connect=10.0)
         )

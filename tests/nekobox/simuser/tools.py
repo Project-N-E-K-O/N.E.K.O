@@ -11,7 +11,7 @@ out and decides nothing for her beyond its safety net.
 | ``say`` | send one message, with what it told and whether it checks NEKO's memory | send it; NEKO's answer is the result |
 | ``say_nothing`` | read what NEKO said and not answer | send nothing; a little time goes by |
 | ``wait`` | do something else for a while, at the screen or away from it | move the simulated clock on, the proactive timer running |
-| ``leave`` | stop for now, and how: close the window, or walk away from it | close the page, or leave it open with nobody at it |
+| ``leave`` | stop for now, and how: walk away from the window, close it, quit the application, shut the computer down, close the lid | leave the page open with nobody at it, close it, stop the stack, put it to sleep |
 | ``note`` | write down a judgement only she sees | keep it in ``record/simuser_notes.jsonl`` |
 
 The definitions are part of every request and of the cached prefix: any
@@ -25,10 +25,11 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
-#: How she can leave, in this version: the ones the engine already knows how to carry out. Walking away with
-#: the window left open is how she leaves as a rule; she closes it only when she goes off to work (the owner's
-#: word, 12-05). It comes first, and a value she did not mean to give is read as it.
-LEAVE_HOW = ("walk_away", "close_window")
+#: How she can leave. Walking away with the window left open is how she leaves as a rule; she closes it only
+#: when she goes off to work (the owner's word, 12-05). It comes first, and a value she did not mean to give is
+#: read as it. Quitting the application, shutting the computer down and closing the lid of her laptop are hers
+#: too; the lid is carried out as one jump of the stack's clock that wakes nothing on the way.
+LEAVE_HOW = ("walk_away", "close_window", "close_lid", "quit_app", "shutdown")
 #: What she keeps an eye on (see the system prompt); ``note`` takes one of these.
 NOTE_ITEMS = ("R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8")
 NOTE_VERDICTS = ("pass", "partial", "fail")
@@ -96,7 +97,11 @@ TOOLS: list[dict[str, Any]] = [
         {
             "how": {
                 "type": "string", "enum": list(LEAVE_HOW),
-                "description": "walk_away 人走开，聊天窗口开着不关（休息一下、去忙别的、去睡觉、出门办事，平时都这样走）；close_window 关掉聊天窗口（只有出门去上班时才关）",
+                "description": (
+                    "walk_away 人走开，聊天窗口开着不关（休息一下、去忙别的、去睡觉、出门办事，平时都这样走）；"
+                    "close_window 关掉聊天窗口（只有出门去上班时才关）；close_lid 合上笔记本（带出门、或者放一边，软件不关，"
+                    "打开时一切照旧）；quit_app 退出软件（电脑开着，软件关掉）；shutdown 关机"
+                ),
             },
             "want_to_come_back": {
                 "type": "integer", "description": "1 到 5：此刻你还想不想再打开它，1 是不想了，5 是很想",

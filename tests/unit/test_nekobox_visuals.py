@@ -138,7 +138,8 @@ def test_the_shipped_scene_list_fits_the_persona(persona):
     # Both kinds exist, and every kind of session has a usual screen.
     assert {scene.source for scene in scenes} == {"template", "generated"}
     usual = {kind for scene in scenes if scene.screen and not scene.day for kind in scene.screen.kinds}
-    assert usual == {"morning", "noon", "evening", "late_night"}
+    # Every kind of moment the routine has, the weekend's late morning and afternoon at home included.
+    assert usual == {"morning", "late_morning", "noon", "afternoon", "evening", "late_night"}
     # What a template scene tells her about the picture agrees with the fact it belongs to.
     by_id = {scene.id: scene for scene in scenes}
     _image, depicts = templates.render(by_id["d04-badminton-score"].template, by_id["d04-badminton-score"].params)
@@ -456,3 +457,14 @@ def test_the_cost_of_a_request_is_taken_from_its_usage():
     assert generate.usage_usd({"input_tokens": 100, "output_tokens": 1000}) == pytest.approx(0.0305)
     assert generate.chat_usage_usd({"prompt_tokens": 1000, "completion_tokens": 0, "prompt_tokens_details": {"cached_tokens": 1000}}) == pytest.approx(0.0001)
     assert keys.scrub("nothing secret here") == "nothing secret here"
+
+
+def test_a_late_morning_or_an_afternoon_at_home_has_a_usual_screen_too(tmp_path):
+    from tests.nekobox.simuser.persona import load_persona
+
+    library = Library(load_persona("xiaoman"), directory=tmp_path / "library", samples_dir=tmp_path / "no-samples")
+    library.render_templates()
+    saturday = dt.datetime(2027, 3, 6, 10, 30)
+    for kind in ("late_morning", "afternoon"):
+        scene = library.screen_scene(sim_day=6, moment=saturday.replace(hour=10 if kind == "late_morning" else 15), session_kind=kind)
+        assert scene is not None and scene.screen is not None, kind
