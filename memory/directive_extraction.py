@@ -296,12 +296,13 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
     a term neither line contains.
 
     An answer whose ``bans`` list has entries but none of the expected shape
-    (``[null]``, ``[1]``) is malformed, not a refusal. An entry whose
+    (``[null]``, ``[1]``), or whose every candidate is longer than the store
+    accepts (40 characters), is malformed, not a refusal. An entry whose
     ``kind`` is present and is not ``ban_topic`` is not a topic ban and is
     skipped (``null`` included); a missing ``kind`` is accepted.
     """  # noqa: DOCSTRING_CJK
     from config import USER_DIRECTIVE_EXTRACTION_MAX_TERMS
-    from memory.user_directives import _normalize_term
+    from memory.user_directives import _TERM_MAX_LEN, _normalize_term
     from utils.file_utils import robust_json_loads
 
     text = (raw or "").strip()
@@ -330,6 +331,8 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
         return None
     terms: List[str] = []
     seen: set[str] = set()
+    candidates = 0
+    too_long = 0
     for item in well_formed:
         if isinstance(item, dict):
             if "kind" in item and item["kind"] != _KIND:
@@ -337,7 +340,12 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
             raw_term = item.get("term")
         else:
             raw_term = item
-        term = _normalize_term(_join_spaced_cjk(raw_term))
+        candidates += 1
+        joined = _join_spaced_cjk(raw_term)
+        if isinstance(joined, str) and len(joined.strip()) > _TERM_MAX_LEN:
+            too_long += 1
+            continue
+        term = _normalize_term(joined)
         if term is None or is_semantically_empty_term(term):
             continue
         squeezed = _squeeze(term)
@@ -353,6 +361,11 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
         terms.append(term)
         if len(terms) >= USER_DIRECTIVE_EXTRACTION_MAX_TERMS:
             break
+    if not terms and candidates and too_long == candidates:
+        # Every candidate was over the store's limit: the model copied a whole
+        # phrase instead of distilling it. That is an unusable answer, not a
+        # refusal, so the caller tries the next tier.
+        return None
     return terms
 
 
@@ -465,6 +478,7 @@ async def aextract_and_record_directives(
     *,
     context: Any = None,
     conversation_at: Any = None,
+    turn_id: Optional[str] = None,
     config_manager: Any = None,
     manager: Any = None,
 ) -> int:
@@ -473,6 +487,9 @@ async def aextract_and_record_directives(
     ``context`` is the snapshot ``snapshot_directive_context`` took when the
     turn was accepted; ``None`` (work items queued before this field existed)
     means no carried context.
+
+    ``turn_id`` identifies the turn (the outbox operation id): a replay of the
+    same turn after a restart does not count the request twice.
 
     ``conversation_at`` is when the turn happened (a ``datetime``; the outbox
     keeps it). Directives are stamped with it rather than "now", so a turn
@@ -533,6 +550,7 @@ async def aextract_and_record_directives(
                 written = await manager.arecord(
                     lanlan_name, locale=locale, kind=_KIND, term=term, source="llm",
                     unless_removed_since=requested_at,
+                    **({"turn_id": turn_id} if turn_id else {}),
                     **({"said_at": stamp} if stamp is not None else {}),
                 )
             except Exception as exc:  # noqa: BLE001 — fenced / retired / disk errors

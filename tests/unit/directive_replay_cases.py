@@ -157,6 +157,18 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("drop the diet topic", BAN, ("diet",)),
     ("Exams are a no-go topic now", BAN, ("Exams",)),
 
+    # ── follow-up phrasings (#4511 item 1) ──
+    ("以后少提我前任", BAN, ("前任",)),
+    ("以後少提考試", BAN, ("考試",)),
+    ("I'd rather not talk about my ex", BAN, ("my ex",)),
+    ("Can we not talk about work?", BAN, ("work",)),
+    ("仕事の話はなしでお願い", BAN, ("仕事",)),
+    ("회사 얘기는 하지 말자", BAN, ("회사",)),
+    ("Давай не будем о работе", BAN, ("работе",)),
+    ("Ni me hables de mi ex", BAN, ("mi ex",)),
+    ("Nem me fala de trabalho", BAN, ("trabalho",)),
+    ("Não toca no assunto do meu ex", BAN, ("meu ex",)),
+
     # ── no cue at all ──
     ("今天天气不错啊", ORDINARY, ()),
     ("这 游 戏 的 音 乐 还 是 挺 挺 好 玩 的", ORDINARY, ()),
@@ -179,6 +191,15 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("我想聊聊最近看的书", ORDINARY, ()),
     ("说说你今天干嘛了", ORDINARY, ()),
     ("你推荐一首歌给我吧", ORDINARY, ()),
+
+    # Words that merely contain 别 + a verb (#4496 review, round 2).
+    ("我特别提醒你带伞", ORDINARY, ()),
+    ("特别说明一下", ORDINARY, ()),
+    ("特别推荐这家店", ORDINARY, ()),
+    ("这是性别问题", ORDINARY, ()),
+    ("级别提升了", ORDINARY, ()),
+    ("个别谈话", ORDINARY, ()),
+    ("你分别说一下", ORDINARY, ()),
 
     # ── plain venting, deliberately not a cue ──
     ("好烦啊", VENTING, ()),

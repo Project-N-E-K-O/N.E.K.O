@@ -239,6 +239,7 @@ def _normalize_entry(raw: Any) -> Optional[Dict[str, Any]]:
             "hit_count": max(1, hit_count),
             "source": raw.get("source") or "regex",
             **_written_at_field(raw.get("written_at")),
+            **_turn_ids_field(raw.get("turn_ids")),
         }
     except Exception:
         return None
@@ -265,6 +266,19 @@ _RACY_WINDOW_SECONDS = 2.0
 # Smallest step between two ``written_at`` values of one file. Comfortably
 # above float resolution for current epoch seconds (~2.4e-7).
 _WRITE_MARK_STEP = 1e-5
+
+
+# Turns already counted per entry, newest last; enough to cover a replay of
+# the last few turns after a restart.
+_TURN_IDS_KEPT = 8
+
+
+def _turn_ids_field(raw: Any) -> Dict[str, List[str]]:
+    """``{"turn_ids": [...]}`` for a usable stored list, else ``{}``."""
+    if not isinstance(raw, list):
+        return {}
+    ids = [item for item in raw if isinstance(item, str) and item][-_TURN_IDS_KEPT:]
+    return {"turn_ids": ids} if ids else {}
 
 
 def _write_mark(entry: Dict[str, Any]) -> float:
@@ -332,13 +346,21 @@ def _english_plural_suffix(term: str) -> str:
 
 
 def _normalize_for_match(text: str) -> str:
-    """Unicode-normalize so composed and decomposed accents compare equal.
+    """Compatibility-normalize (NFKC) the copy used for comparison only.
 
-    A term stored from decomposed input (``e`` + combining acute) and a text
-    written in composed form (``é``) are different strings byte-for-byte, so an
-    accented Spanish/Portuguese ban would silently never match.
+    - Composed and decomposed accents compare equal (``e`` + combining acute
+      vs ``é``), or an accented Spanish/Portuguese ban would never match.
+    - Full-width and half-width forms compare equal (``ＰＳ５`` vs ``PS5``,
+      half-width ``ｶﾀｶﾅ`` vs ``カタカナ``), and compatibility ideographs fold
+      to their unified form: these are the same word written differently.
+    - Side effect: ``①`` / ``™`` / ``㎏`` / superscript digits fold to plain
+      ``1`` / ``TM`` / ``kg`` / digits, which can add a few matches. Acceptable
+      here because the hard gates already lean toward blocking (a false hit
+      costs one skipped line).
+
+    Stored terms, rendered prompts and logs never see this form.
     """
-    return unicodedata.normalize("NFC", text)
+    return unicodedata.normalize("NFKC", text)
 
 
 def _term_in_text(term: str, text_prepared: str, *, fold_case: bool = True) -> bool:
@@ -383,7 +405,7 @@ def find_directive_term_hits(text: str, terms: Iterable[str]) -> List[str]:
 
     - Traditional/Simplified folded on both sides (``memory.script_fold``): a
       ban typed as "遊戲" must still catch "游戏".
-    - Unicode NFC on both sides.
+    - Unicode NFKC on both sides, comparison copies only (``_normalize_for_match``).
     - Word boundaries for Latin/Cyrillic/Greek terms (an English plural
       ``s`` / ``es`` on the last word still counts), substrings for scripts
       written without spaces, ignoring whitespace between Han / kana
@@ -727,6 +749,7 @@ class UserDirectivesManager:
         now: Optional[float] = None,
         said_at: Optional[float] = None,
         unless_removed_since: Optional[float] = None,
+        turn_id: Optional[str] = None,
         raise_on_error: bool = False,
     ) -> Dict[str, Any]:
         """Register a directive; an existing ``(kind, term.casefold())`` hit refreshes it.
@@ -782,6 +805,10 @@ class UserDirectivesManager:
             target: Optional[Dict[str, Any]] = None
             for e in entries:
                 if (e["kind"], e["term"].casefold()) == key:
+                    if turn_id and turn_id in (e.get("turn_ids") or ()):
+                        # The same turn again (an outbox replay after a restart):
+                        # already counted, so no extra hit and no longer lifetime.
+                        return dict(e)
                     hits = int(e.get("hit_count", 1)) + 1
                     # Never moved backwards: an older turn confirmed after a newer
                     # one must not shorten a directive that is already longer-lived.
@@ -796,6 +823,8 @@ class UserDirectivesManager:
                     )
                     e["hit_count"] = hits
                     e["written_at"] = written_at
+                    if turn_id:
+                        e["turn_ids"] = (list(e.get("turn_ids") or ()) + [turn_id])[-_TURN_IDS_KEPT:]
                     if _SOURCE_RANK.get(source, 0) > _SOURCE_RANK.get(e.get("source"), 0):
                         e["source"] = source
                     target = e
@@ -811,6 +840,7 @@ class UserDirectivesManager:
                     "hit_count": 1,
                     "source": source,
                     "written_at": written_at,
+                    **({"turn_ids": [turn_id]} if turn_id else {}),
                 }
                 entries.append(target)
             # Rotate both refreshed and newly inserted entries to enforce storage cap.
@@ -1142,6 +1172,7 @@ class UserDirectivesManager:
         now: Optional[float] = None,
         said_at: Optional[float] = None,
         unless_removed_since: Optional[float] = None,
+        turn_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         import asyncio
 
@@ -1155,6 +1186,7 @@ class UserDirectivesManager:
                 now=now,
                 said_at=said_at,
                 unless_removed_since=unless_removed_since,
+                turn_id=turn_id,
                 raise_on_error=True,
             )
             if result:

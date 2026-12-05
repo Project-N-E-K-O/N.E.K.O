@@ -913,6 +913,34 @@ def test_clear_also_blocks_in_flight_writes(tmp_path):
     assert mgr.record(name, locale="zh", kind="ban_topic", term="加班", unless_removed_since=later)
 
 
+def test_clock_rollback_never_hides_a_write(tmp_path, monkeypatch):
+    """#4511 item 5: a clock moved back by an hour, then a writer restart. The
+    persisted write_mark keeps written_at increasing, so nothing is missed."""
+    clock = {"t": 1_800_000_000.0}
+    monkeypatch.setattr("memory.user_directives._now", lambda: clock["t"])
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm")
+    assert reader.take_pending_injection(name, now=clock["t"]) is True
+    clock["t"] -= 3600
+    writer.record(name, locale="zh", kind="ban_topic", term="加班", source="llm")
+    assert reader.take_pending_injection(name, now=clock["t"]) is True
+    clock["t"] -= 3600
+    restarted = _build_manager(tmp_path)
+    restarted.record(name, locale="zh", kind="ban_topic", term="股票", source="llm")
+    assert reader.take_pending_injection(name, now=clock["t"]) is True
+
+
+def test_turn_ids_survive_a_reload(tmp_path):
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0, turn_id="op-1")
+    reloaded = _build_manager(tmp_path)
+    reloaded.record(name, locale="zh", kind="ban_topic", term="考研", now=1001.0, turn_id="op-1")
+    assert reloaded.get_active(name, now=1002.0)[0]["hit_count"] == 1
+
+
 def test_reader_process_filters_but_never_rewrites(tmp_path, monkeypatch):
     """The main server must not write: its stale snapshot could overwrite a
     directive the memory server stored in between (no cross-process lock)."""
@@ -962,6 +990,10 @@ def test_manual_add_of_an_extracted_term_relabels_it(tmp_path):
     (["US"], "Want us to pick a movie?", []),
     (["US"], "The US economy is wild.", ["US"]),
     (["遊戲"], "这个游戏真好玩", ["遊戲"]),
+    # Width folded on both sides, comparison only (#4511 item 2).
+    (["ＰＳ５"], "Want to play PS5 tonight?", ["ＰＳ５"]),
+    (["PS5"], "今晚玩ＰＳ５吗", ["PS5"]),
+    (["ｶﾀｶﾅ"], "カタカナの練習", ["ｶﾀｶﾅ"]),
     # Whitespace between Han characters is ignored on both sides (ASR).
     (["工 作"], "今天工作累吗", ["工 作"]),
     (["工作"], "今天 工 作 累吗", ["工作"]),

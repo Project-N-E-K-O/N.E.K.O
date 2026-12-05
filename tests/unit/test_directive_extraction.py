@@ -244,6 +244,84 @@ def test_other_kinds_are_skipped_missing_kind_is_accepted():
     assert dx.parse_extracted_terms(raw, "别提加班") == []
 
 
+@pytest.mark.parametrize("text", [
+    "工作这个别提了", "关于模特别提了", "这种可能性别提了", "等级别提了",
+    "这部分别说了", "那个别再问了", "我特别不想聊工作", "特别讨厌，别提了",
+])
+def test_bie_word_masking_keeps_real_requests(text):
+    """特别 / 个别 masking must not swallow a request that only borders them."""
+    assert D.has_explicit_ban_cue(text)
+
+
+def test_an_answer_with_only_overlong_terms_is_a_failed_answer():
+    long_name = "超长的作品名称" * 7  # 49 characters
+    raw = json.dumps({"bans": [{"term": long_name}]}, ensure_ascii=False)
+    assert dx.parse_extracted_terms(raw, f"别再提{long_name}了") is None
+    # One usable term next to an overlong one: the usable one is kept.
+    raw = json.dumps({"bans": [{"term": long_name}, {"term": "加班"}]}, ensure_ascii=False)
+    assert dx.parse_extracted_terms(raw, f"别再提{long_name}和加班了") == ["加班"]
+
+
+def test_overlong_answer_falls_back_to_the_conversation_tier(monkeypatch):
+    long_name = "超长的作品名称" * 7
+    created = _install_llm(monkeypatch, [
+        json.dumps({"bans": [{"term": long_name}]}, ensure_ascii=False),
+        '{"bans": [{"term": "作品"}]}',
+    ])
+    config = _Config({"recognition": _USABLE, "conversation": dict(_USABLE, model="big")})
+    assert _confirm(config, judged=(f"别再提{long_name}这部作品了",)) == ["作品"]
+    assert [c.model for c in created] == ["m", "big"]
+
+
+@pytest.mark.parametrize("lang", ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"])
+def test_every_prompt_states_the_40_character_limit(lang):
+    assert "40" in D.DIRECTIVE_EXTRACTION_PROMPT[lang]
+
+
+def test_a_replayed_turn_is_counted_once(tmp_path, monkeypatch):
+    """Outbox replay of the same turn (same operation id) must not add a hit."""
+    from memory.user_directives import UserDirectivesManager
+
+    mgr = UserDirectivesManager()
+    mgr._config_manager = MagicMock(memory_dir=str(tmp_path))
+    for _ in range(2):
+        _install_llm(monkeypatch, ['{"bans": [{"term": "mc"}]}'])
+        asyncio.run(dx.aextract_and_record_directives(
+            "Neko", [HumanMessage(content="以后别聊mc了")], "zh", context=[],
+            turn_id="op-123",
+            config_manager=_Config({"recognition": _USABLE}), manager=mgr,
+        ))
+    entry = mgr.get_active("Neko")[0]
+    assert entry["hit_count"] == 1
+    # A different turn saying it again is a real repeat.
+    _install_llm(monkeypatch, ['{"bans": [{"term": "mc"}]}'])
+    asyncio.run(dx.aextract_and_record_directives(
+        "Neko", [HumanMessage(content="以后别聊mc了")], "zh", context=[],
+        turn_id="op-124",
+        config_manager=_Config({"recognition": _USABLE}), manager=mgr,
+    ))
+    assert mgr.get_active("Neko")[0]["hit_count"] == 2
+
+
+def test_post_turn_passes_the_outbox_operation_id(monkeypatch):
+    post_turn, spawned = _post_turn_env(monkeypatch, powerful=False)
+    seen = {}
+
+    async def _fake(lanlan_name, messages, lang, **kwargs):
+        seen.update(kwargs)
+
+    monkeypatch.setattr(dx, "aextract_and_record_directives", _fake)
+    asyncio.run(post_turn._run_post_turn_signals.__wrapped__(
+        [HumanMessage(content="以后别聊mc了")], "Neko", activity_op_id="op-9",
+    ))
+    for coro in spawned:
+        if getattr(coro, "__name__", "") == "_fake":
+            asyncio.run(coro)
+        else:
+            coro.close()
+    assert seen["turn_id"] == "op-9"
+
+
 def test_spaced_script_terms_must_appear_as_whole_words():
     raw = json.dumps({"bans": [{"term": "work"}]})
     assert dx.parse_extracted_terms(raw, "stop talking about my homework") == []

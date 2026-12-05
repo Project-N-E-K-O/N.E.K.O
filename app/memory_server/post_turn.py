@@ -630,6 +630,7 @@ async def _run_post_turn_signals(
                         lanlan_name, ordinary_messages, get_global_language_full(),
                         context=directive_context,
                         conversation_at=conversation_at,
+                        turn_id=activity_op_id,
                     ),
                 ),
             )
