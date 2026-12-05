@@ -9,6 +9,7 @@ const vm = require('node:vm');
 const PROJECT_ROOT = path.resolve(__dirname, '..', '..');
 const SOURCE_PATH = path.join(PROJECT_ROOT, 'static', 'js', 'api_key_settings.js');
 const TEMPLATE_PATH = path.join(PROJECT_ROOT, 'templates', 'api_key_settings.html');
+const SETTINGS_URL = 'http://127.0.0.1:50111/api_key';
 const source = fs.readFileSync(SOURCE_PATH, 'utf8');
 const template = fs.readFileSync(TEMPLATE_PATH, 'utf8');
 
@@ -27,22 +28,32 @@ const BOOT_SLICE = sourceBetween(
 );
 
 function createLink({ id = null, href = null, inAppWindow = false }) {
+    const url = href === null ? null : new URL(href, SETTINGS_URL);
     return {
         id,
         dataset: inAppWindow ? { inAppWindow: 'true' } : {},
-        attributes: href === null ? {} : { href },
+        href: url?.href,
+        origin: url?.origin,
+        protocol: url?.protocol,
         listeners: {},
         addEventListener(type, callback) {
             (this.listeners[type] ||= []).push(callback);
         },
-        getAttribute(name) {
-            return Object.prototype.hasOwnProperty.call(this.attributes, name) ? this.attributes[name] : null;
+        closest(selector) {
+            return url && selector === 'a[target="_blank"][href]' ? this : null;
         },
-        click() {
-            let prevented = false;
-            const event = { preventDefault() { prevented = true; } };
-            (this.listeners.click || []).forEach(callback => callback(event));
-            return { prevented };
+        click(document, { type = 'click', button = 0, target = this } = {}) {
+            const event = {
+                type,
+                button,
+                target,
+                defaultPrevented: false,
+                preventDefault() { this.defaultPrevented = true; },
+            };
+            for (const node of [this, document]) {
+                (node.listeners[type] || []).forEach(callback => callback(event));
+            }
+            return event;
         },
     };
 }
@@ -50,7 +61,7 @@ function createLink({ id = null, href = null, inAppWindow = false }) {
 function createStubWindow({ electronShell = null, openOrFocusWindow = null } = {}) {
     const openCalls = [];
     const win = {
-        location: { origin: 'http://127.0.0.1:50111', href: 'http://127.0.0.1:50111/api_key' },
+        location: new URL(SETTINGS_URL),
         openCalls,
         open(url, name, features) {
             const opened = {
@@ -71,26 +82,25 @@ function createStubWindow({ electronShell = null, openOrFocusWindow = null } = {
     return win;
 }
 
-function bootPage({ links = [], elements = new Map(), windowStub } = {}) {
+function bootPage({ elements = new Map(), windowStub } = {}) {
     const win = windowStub || createStubWindow();
     const context = vm.createContext({
         console,
         URL,
         screen: { width: 1920, height: 1080 },
         document: {
-            baseURI: 'http://127.0.0.1:50111/api_key',
+            baseURI: SETTINGS_URL,
             listeners: {},
             addEventListener(type, callback) {
                 (this.listeners[type] ||= []).push(callback);
             },
             getElementById: id => elements.get(id) || null,
-            querySelectorAll: () => links,
         },
         window: win,
     });
     vm.runInContext(BOOT_SLICE, context, { filename: SOURCE_PATH });
     (context.document.listeners.DOMContentLoaded || []).forEach(callback => callback());
-    return { context, win };
+    return { document: context.document, win };
 }
 
 const PLUGIN_LINK_HREF = '/api/agent/user_plugin/dashboard?page=model-api';
@@ -109,16 +119,14 @@ test('Plugin API link opens the in-app dashboard window instead of the system br
     const pluginLink = createLink({ id: 'plugin-api-settings-link', href: PLUGIN_LINK_HREF, inAppWindow: true });
     const externalLink = createLink({ href: 'https://myaccount.console.aliyun.com/overview' });
     const elements = new Map([['plugin-api-settings-link', pluginLink]]);
-    const { win } = bootPage({
-        links: [externalLink, pluginLink],
+    const { document, win } = bootPage({
         elements,
         windowStub: createStubWindow({
             electronShell: { openExternal: url => externalCalls.push(url) },
         }),
     });
 
-    const { prevented } = pluginLink.click();
-    assert.ok(prevented, 'anchor default navigation should be prevented');
+    assert.ok(pluginLink.click(document).defaultPrevented, 'anchor default navigation should be prevented');
     assert.deepEqual(externalCalls, [], 'Plugin API entry must not go through shell.openExternal');
     assert.equal(win.openCalls.length, 1);
 
@@ -134,19 +142,45 @@ test('Plugin API link opens the in-app dashboard window instead of the system br
     assert.equal(call.window.focusCalls, 1);
 
     // 普通外链仍走系统浏览器
-    externalLink.click();
+    assert.ok(externalLink.click(document).defaultPrevented);
     assert.deepEqual(externalCalls, ['https://myaccount.console.aliyun.com/overview']);
     assert.equal(win.openCalls.length, 1, 'external link must not open an in-app window');
+});
+
+test('middle-click on the contents of an external link inserted after initialization uses the system browser', () => {
+    const externalCalls = [];
+    const { document, win } = bootPage({
+        windowStub: createStubWindow({
+            electronShell: { openExternal: url => externalCalls.push(url) },
+        }),
+    });
+    const href = 'https://docs.qq.com/aio/tutorial';
+    const link = createLink({ href });
+    const target = { closest: selector => link.closest(selector) };
+
+    assert.equal(link.click(document, { type: 'auxclick', button: 2, target }).defaultPrevented, false);
+    assert.ok(link.click(document, { type: 'auxclick', button: 1, target }).defaultPrevented);
+    assert.deepEqual(externalCalls, [href]);
+    assert.equal(win.openCalls.length, 0);
+});
+
+test('external links use native anchor navigation in a browser', () => {
+    const { document, win } = bootPage();
+    const link = createLink({ href: 'https://chatgpt.com/settings/usage' });
+
+    assert.equal(link.click(document).defaultPrevented, false);
+    assert.equal(link.click(document, { type: 'auxclick', button: 1 }).defaultPrevented, false);
+    assert.equal(win.openCalls.length, 0);
 });
 
 test('reopening the Plugin API entry reuses and reloads the tracked dashboard window', () => {
     const pluginLink = createLink({ id: 'plugin-api-settings-link', href: PLUGIN_LINK_HREF, inAppWindow: true });
     const elements = new Map([['plugin-api-settings-link', pluginLink]]);
-    const { win } = bootPage({ links: [pluginLink], elements });
+    const { document, win } = bootPage({ elements });
 
-    pluginLink.click();
+    pluginLink.click(document);
     const first = win.openCalls[0].window;
-    pluginLink.click();
+    pluginLink.click(document);
 
     assert.equal(win.openCalls.length, 1, 'second click must not open another window');
     assert.ok(first.location.href, 'tracked window should be reloaded in place');
@@ -159,8 +193,7 @@ test('openOrFocusWindow is preferred when common_dialogs.js is loaded', () => {
     const focusCalls = [];
     const pluginLink = createLink({ id: 'plugin-api-settings-link', href: PLUGIN_LINK_HREF, inAppWindow: true });
     const elements = new Map([['plugin-api-settings-link', pluginLink]]);
-    const { win } = bootPage({
-        links: [pluginLink],
+    const { document, win } = bootPage({
         elements,
         windowStub: createStubWindow({
             openOrFocusWindow: (url, name, features, options) => {
@@ -170,7 +203,7 @@ test('openOrFocusWindow is preferred when common_dialogs.js is loaded', () => {
         }),
     });
 
-    pluginLink.click();
+    pluginLink.click(document);
     assert.equal(win.openCalls.length, 0);
     assert.equal(focusCalls.length, 1);
     assert.equal(focusCalls[0].name, 'neko_plugin_dashboard');

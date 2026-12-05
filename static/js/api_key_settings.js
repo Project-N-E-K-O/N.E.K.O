@@ -3971,23 +3971,21 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
-    // 拦截所有 target="_blank" 的外部链接，使用系统默认浏览器打开。
-    // data-in-app-window="true" 的链接除外：它们指向本地页面（插件面板 Plugin API 入口），
-    // 要走应用内窗口（openPluginApiSettingsInApp），不能甩给系统浏览器。
-    document.querySelectorAll('a[target="_blank"]').forEach(function (link) {
-        if (link.dataset && link.dataset.inAppWindow === 'true') return;
-        link.addEventListener('click', function (e) {
-            e.preventDefault();
-            var href = link.getAttribute('href');
-            if (!href) return;
-            if (window.electronShell && window.electronShell.openExternal) {
-                // shell.openExternal 不能解析相对路径，先转成绝对地址。
-                window.electronShell.openExternal(new URL(href, window.location.href).href);
-            } else {
-                window.open(href, '_blank', 'noopener,noreferrer');
-            }
-        });
-    });
+    // 在点击时查找链接，覆盖页面更新后插入的链接和鼠标中键。
+    const openSettingsExternalLink = (event) => {
+        const shell = window.electronShell;
+        if (event.defaultPrevented || typeof shell?.openExternal !== 'function') return;
+        if (event.type === 'auxclick' && event.button !== 1) return;
+
+        const link = event.target?.closest?.('a[target="_blank"][href]');
+        if (!link || link.dataset.inAppWindow === 'true' || link.origin === window.location.origin) return;
+        if (link.protocol !== 'https:' && link.protocol !== 'http:') return;
+
+        event.preventDefault();
+        shell.openExternal(link.href);
+    };
+    document.addEventListener('click', openSettingsExternalLink);
+    document.addEventListener('auxclick', openSettingsExternalLink);
 
     const pluginApiSettingsLink = document.getElementById('plugin-api-settings-link');
     if (pluginApiSettingsLink) {
