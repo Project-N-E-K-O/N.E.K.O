@@ -1541,17 +1541,15 @@ class Engine:
         requests = 0
         cap = proactive.max_requests_per_linger
         while True:
-            if timer.stopped:
-                # Nobody answered for long enough: the page sends nothing more until she writes.
-                self._event("proactive_stopped", session_id=session.session_id, unanswered=timer.unanswered)
-                break
             delay = timer.next_delay()
             earliest = self._last_user_message_epoch + MIN_SECONDS_AFTER_USER_INPUT
             fire_at = max(self.sim_epoch() + delay, earliest)
             if not proactive.enabled or (cap and requests >= cap) or fire_at >= end_epoch:
                 break
             if timer.stop_due(fire_at):
-                continue
+                # Nobody answered for long enough: the page sends nothing more until she writes.
+                self._event("proactive_stopped", session_id=session.session_id, unanswered=timer.unanswered)
+                break
             await self._control_point(f"lingering in {session.session_id}")
             await self._advance(to=dt.datetime.fromtimestamp(fire_at), why="proactive_timer")
             if self.sim_epoch() >= end_epoch:
