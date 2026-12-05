@@ -389,7 +389,7 @@ type HostedApi = {
 
   The time the user spends on the confirmation and the time a file waits in the queue count toward the timeout (30 seconds by default, measured from the call). Pass a larger `timeoutMs` if users may need longer to decide, if they parse several files at once, or if the documents are large.
 
-  Rejections carry `error.code`: `document_parse_permission_denied` (permission missing, not user initiated, or cancelled by the user), `document_parse_busy`, `document_parse_timeout`, `document_too_large` (over 16 MiB), `unsupported_document` (not a PDF or DOCX), or an error code from the parser. A call aborted through its own `signal` rejects with an error whose `name` is `"AbortError"` and that has no `code`, the same as `fetch()`; check `error.name` for that case.
+  Rejections carry `error.code`: `document_parse_permission_denied` (permission missing, not user initiated, or cancelled by the user), `document_parse_busy`, `document_parse_timeout`, `document_too_large` (over 16 MiB), `unsupported_document` (not a PDF or DOCX), or an error code from the parser. A call aborted through its own `signal` rejects with an error whose `name` is `"AbortError"` (the same name `fetch()` uses when aborted) and that has no `error.code`; check `error.name` for that case.
 - `api.refresh()` fetches the latest context and re-renders the surface.
 - If an action has `refresh_context=false`, it will not refresh automatically.
 

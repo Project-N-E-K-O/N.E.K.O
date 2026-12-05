@@ -78,7 +78,8 @@ type HostedApi = {
   toward `timeoutMs` (default 30 s from the call); pass a larger one if
   needed. Other codes: `document_parse_timeout`, `document_too_large`
   (16 MiB), `unsupported_document`. A call aborted through its own `signal`
-  rejects with `name === "AbortError"` and no `code`, like `fetch()`.
+  rejects with `name === "AbortError"` (same name as an aborted `fetch()`)
+  and no `code`.
 - `refresh`: reloads `@ui.context` state and re-renders.
 - `display`: `getState()`, `requestMode("focus" | "fullscreen")`, `exit()`,
   `onStateChange(listener)` (returns an unsubscribe function). Requests

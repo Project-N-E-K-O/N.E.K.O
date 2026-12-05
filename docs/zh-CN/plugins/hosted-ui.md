@@ -386,7 +386,7 @@ type HostedApi = {
 
   用户在确认框上花的时间和文件排队的时间都计入超时（默认 30 秒，从调用时开始计算）。如果用户可能需要更久才能决定、一次要解析多个文件，或文档较大，请传入更大的 `timeoutMs`。
 
-  拒绝时的 `error.code` 可能是：`document_parse_permission_denied`（缺少权限、不是用户发起或用户取消）、`document_parse_busy`、`document_parse_timeout`、`document_too_large`（超过 16 MiB）、`unsupported_document`（不是 PDF 或 DOCX），或解析器返回的错误码。通过自己的 `signal` 中止的调用，拒绝时的错误 `name` 为 `"AbortError"`、没有 `code`，和 `fetch()` 一样；这种情况请检查 `error.name`。
+  拒绝时的 `error.code` 可能是：`document_parse_permission_denied`（缺少权限、不是用户发起或用户取消）、`document_parse_busy`、`document_parse_timeout`、`document_too_large`（超过 16 MiB）、`unsupported_document`（不是 PDF 或 DOCX），或解析器返回的错误码。通过自己的 `signal` 中止的调用，拒绝时的错误 `name` 为 `"AbortError"`（和 `fetch()` 中止时的 `name` 相同），且不带 `error.code`；这种情况请检查 `error.name`。
 - `api.refresh()` 重新拉取 context 并重新渲染。
 - 如果 action 设置了 `refresh_context=false`，则不会自动刷新。
 

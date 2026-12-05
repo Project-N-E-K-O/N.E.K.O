@@ -36,8 +36,8 @@ export type HostedApi = {
    * app-wide; a panel can have at most 20 files waiting, queued, or parsing.
    * Confirmation and queue time count toward `timeoutMs` (default 30000).
    * Rejects with a `HostedDocumentError`; a call aborted through its own
-   * `signal` rejects with an `Error` whose `name` is `"AbortError"` and that
-   * has no `code`, like `fetch()`.
+   * `signal` rejects with an `Error` whose `name` is `"AbortError"` (the same
+   * name an aborted `fetch()` uses) and that has no `code`.
    */
   parseDocument: (file: File, options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<ParsedHostedDocument>
   refresh: () => Promise<any>
