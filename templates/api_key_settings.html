@@ -215,19 +215,31 @@
                                 autocomplete="off" spellcheck="false"
                                 aria-describedby="bailianWorkspaceIdHint bailianWorkspaceIdError bailianWorkspaceRegionNote"
                                 style="max-width: 600px; width: 100%;">
-                            <em id="bailianWorkspaceIdHint" style="font-weight: normal; color: #888; font-size: 0.85em;">
-                                <span data-i18n="api.bailianWorkspaceIdHint">没填时，决策模型用普通聊天模型代替。打开百炼控制台的「业务空间管理」页，复制「API Host」那一列（形如 ws-xxxx.cn-beijing.maas.aliyuncs.com）粘贴到这里；创建 API Key 的弹窗里也有。只填前面的业务空间 ID 也行，地域按 API Key 所在地域。</span>
-                                <a id="bailianWorkspaceConsoleLink" href="https://bailian.console.aliyun.com/cn-beijing/settings/workspace"
-                                    target="_blank" rel="noopener noreferrer"
-                                    data-i18n="api.bailianWorkspaceConsoleLink">打开业务空间管理页</a>
-                                <a id="bailianWorkspaceIdDocLink" href="https://help.aliyun.com/zh/model-studio/regions#h2_migrate_domain"
-                                    target="_blank" rel="noopener noreferrer"
-                                    data-i18n="api.bailianWorkspaceIdDocLink">查看官方说明</a>
-                            </em>
                             <em id="bailianWorkspaceIdError" role="alert" data-i18n="api.bailianWorkspaceIdInvalid"
                                 style="display: none; font-weight: normal; color: #c0392b; font-size: 0.85em;">百炼 API Host 格式不对：请粘贴控制台里的 API Host（如 ws-xxxx.cn-beijing.maas.aliyuncs.com），或只填业务空间 ID</em>
                             <em id="bailianWorkspaceRegionNote" role="status"
                                 style="display: none; font-weight: normal; color: #b9770e; font-size: 0.85em;"></em>
+                            <div class="bailian-host-help">
+                                <p id="bailianWorkspaceIdHint" data-i18n="api.bailianWorkspaceIdHint">使用阿里百炼或阿里国际版的专用决策模型时填写。留空时由普通聊天模型处理决策任务。</p>
+                                <details>
+                                    <summary data-i18n="api.bailianWorkspaceGuideTitle">如何填写</summary>
+                                    <div class="bailian-host-guide">
+                                        <ol>
+                                            <li>
+                                                <a id="bailianWorkspaceConsoleLink" href="https://bailian.console.aliyun.com/cn-beijing/settings/workspace"
+                                                    target="_blank" rel="noopener noreferrer"
+                                                    data-i18n="api.bailianWorkspaceConsoleLink">打开业务空间管理页</a>
+                                                <div data-i18n="api.bailianWorkspaceGuideFind">找到创建决策模型 API Key 时选的业务空间，通常是「默认业务空间」。</div>
+                                            </li>
+                                            <li data-i18n="api.bailianWorkspaceGuideSave">复制该空间「API Host」列的完整域名，粘贴到上方输入框，再点击「保存设置」。</li>
+                                        </ol>
+                                        <p data-i18n="api.bailianWorkspaceGuideAlternatives">创建 API Key 成功的弹窗里也能复制 API Host。这里也支持只填业务空间 ID。</p>
+                                        <a id="bailianWorkspaceIdDocLink" href="https://help.aliyun.com/zh/model-studio/regions#h2_migrate_domain"
+                                            target="_blank" rel="noopener noreferrer"
+                                            data-i18n="api.bailianWorkspaceIdDocLink">查看官方说明</a>
+                                    </div>
+                                </details>
+                            </div>
                         </div>
                         <div class="field-row" style="margin-top: 10px;">
                             <label class="disable-tts-toggle">
