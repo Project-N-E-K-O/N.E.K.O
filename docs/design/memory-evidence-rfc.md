@@ -160,9 +160,12 @@ browser.
 The tier is a decision result, not always the literal stored `status` field.
 With powerful memory enabled:
 
-- a pending reflection at score 0.95 or higher becomes confirmed; a confirmed
-  reflection whose score later decays below that stays confirmed (no pass
-  moves it back to pending);
+- a pending reflection at score 0.95 or higher becomes confirmed, unless it
+  rests only on the character's own words and the user never backed it (an
+  explicit confirmation or a reinforcement from the user's own words); such a
+  reflection stays pending whatever its score. A confirmed reflection whose
+  score later decays below 0.95 stays confirmed (no pass moves it back to
+  pending);
 - a confirmed reflection at score 2.0 or higher enters merge-on-promote;
 - merge-on-promote may create a persona entry, merge into an existing entry,
   reject the merge, or place repeated failures in a `promote_blocked` state;
