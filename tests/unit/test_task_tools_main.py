@@ -653,6 +653,85 @@ async def test_an_answer_that_comes_back_after_the_user_said_something_new_holds
     assert await manager._handle_dispatch_task_call({"task": "订闹钟"}) == "已受理。"
 
 
+@pytest.mark.asyncio
+async def test_a_late_transcript_and_a_turn_the_model_opened_on_its_own_do_not_lift_the_hold(agent_process):
+    # Gemini: the turn opens for the user (boundary), the ask is made, a late piece of the same
+    # transcript arrives, and the model goes on after the slow tool result in a turn of its own.
+    agent_process(_routes({"status": "answered", "external": True, "text": "答案"}))
+    manager = _manager()
+    manager.session = SimpleNamespace(turn_opened_without_user=False)
+    manager._note_user_input_boundary()
+
+    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
+    manager._publish_user_utterance_to_plugin_bus("问一下群里刚才聊了什么", is_voice_source=True)
+    manager.session.turn_opened_without_user = True
+    if manager._opened_for_the_user():
+        manager._note_user_input_boundary()
+    manager.session.turn_opened_without_user = False
+
+    assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
+    assert manager._close_turn_tool_state() is True
+
+
+@pytest.mark.parametrize(
+    ("session", "for_user"),
+    [
+        (None, True),
+        (SimpleNamespace(), True),
+        (SimpleNamespace(turn_opened_without_user=False), True),
+        (SimpleNamespace(turn_opened_without_user=True), False),
+    ],
+)
+def test_a_turn_is_taken_for_the_user_unless_the_client_says_otherwise(session, for_user):
+    manager = _manager()
+    manager.session = session
+
+    assert manager._opened_for_the_user() is for_user
+
+
+def test_gemini_says_so_while_it_opens_a_turn_with_no_user_speech():
+    import inspect
+
+    from main_logic.omni_realtime_client import _gemini_support
+
+    source = inspect.getsource(_gemini_support)
+    assert "self.turn_opened_without_user = not _user_spoke_after_ai" in source
+    assert source.index("self.turn_opened_without_user = not _user_spoke_after_ai") < source.index(
+        "await self.on_new_message()"
+    ) < source.index("self.turn_opened_without_user = False")
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_ask_coming_back_late_does_not_set_back_a_later_hold(monkeypatch):
+    manager = _manager()
+    first_back = asyncio.Event()
+
+    class _Process:
+        async def post(self, url, **kwargs):
+            body = kwargs["json"]
+            if url.endswith("/nekopower/ask_session") and body["question"] == "A":
+                # Ask A of input 1 is slow: it comes back after input 2 asked and was answered.
+                await first_back.wait()
+            if url.endswith("/nekopower/ask_session"):
+                return httpx.Response(200, json={"status": "answered", "external": True, "text": "答案"})
+            return httpx.Response(200, json={"kind": "accepted", "text": "已受理。"})
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: _Process())
+    _new_input(manager, "输入一", voice=False)
+    slow = asyncio.create_task(manager._handle_ask_task_agent_call({"target": "QQ群", "question": "A"}))
+    await asyncio.sleep(0)
+    _new_input(manager, "输入二", voice=False)
+    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "B"})
+    first_back.set()
+    await slow
+
+    # Input 2 was answered by an external chat: its dispatch stays held.
+    assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
+    # And the next input lifts it.
+    _new_input(manager, "输入三", voice=False)
+    assert await manager._handle_dispatch_task_call({"task": "订闹钟"}) == "已受理。"
+
+
 def test_both_entries_count_a_boundary_of_user_input():
     import inspect
 
@@ -660,7 +739,7 @@ def test_both_entries_count_a_boundary_of_user_input():
 
     # Voice: the realtime client opening a turn for the user (not a proactive turn, which passes still_owned).
     voice = inspect.getsource(TurnMixin.handle_new_message)
-    assert "if still_owned is None:\n            self._note_user_input_boundary()" in voice
+    assert "if still_owned is None and self._opened_for_the_user():\n            self._note_user_input_boundary()" in voice
     # Text: right where a typed message fires USER_INPUT.
     text = inspect.getsource(streaming)
     assert "SessionEvent.USER_INPUT, sid=new_user_sid)\n                    # A boundary of user input" in text

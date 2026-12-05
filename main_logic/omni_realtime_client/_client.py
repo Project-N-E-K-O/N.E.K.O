@@ -475,6 +475,9 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # prompt_ephemeral abandons injection during this window.
         self._user_recent_activity_time = 0.0
         self._user_recent_activity_window = 8.0
+        # Set by the Gemini path only while it opens a turn with no user speech since the last
+        # AI frame (on_new_message): the host does not take that turn for a user input.
+        self.turn_opened_without_user = False
         # AI-side counterpart to _user_recent_activity_time; timestamp every delivered AI-content frame.
         # Independent of _is_responding, which tracks response lifecycle from server
         # response.created/done or Gemini turn_complete; content streams

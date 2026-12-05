@@ -404,7 +404,7 @@ class TurnMixin:
         if self._takeover_active:
             logger.info("[%s] session takeover active: suppressing ordinary realtime new-message handling", self.lanlan_name)
             return False
-        if still_owned is None:
+        if still_owned is None and self._opened_for_the_user():
             self._note_user_input_boundary()
 
         # Reset streaming resampler; new-round audio must not continue the old round's state.
@@ -1360,6 +1360,17 @@ class TurnMixin:
         if reply_turn is not None:
             reply_turn.turn_ended = True
         return turn_end_msg
+
+    def _opened_for_the_user(self) -> bool:
+        """Whether the realtime client opens this turn for something the user said.
+
+        Gemini opens a turn for every model reply, also when the model goes
+        on after a slow tool result with no user speech in between; it says
+        so (``turn_opened_without_user``). Every other entry opens one for
+        the user (server VAD at ``speech_stopped``, independent ASR).
+        """
+        session = getattr(self, "session", None)
+        return getattr(session, "turn_opened_without_user", False) is not True
 
     def _note_user_input_boundary(self) -> None:
         """Count a boundary of user input: a text input, or the realtime client opening a turn for the user.

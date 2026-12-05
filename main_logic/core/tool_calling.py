@@ -988,7 +988,12 @@ class ToolCallingMixin:
         text = str((data or {}).get("text") or "").strip()
         if (data or {}).get("status") == "answered" and (data or {}).get("external") is True:
             # An answer out of an external chat: no dispatch for the rest of this user input.
-            self._asked_external_at_input = asked_at
+            # Keep the later of two holds: an earlier ask that comes back after a later one
+            # must not set the hold back to an input the user has already gone past.
+            held = getattr(self, "_asked_external_at_input", None)
+            self._asked_external_at_input = (
+                asked_at if held is None else (max(held[0], asked_at[0]), max(held[1], asked_at[1]))
+            )
         logger.info(
             "[ask_task_agent] called by name=%s mode=%s lang=%s → %s",
             self.lanlan_name, self.input_mode, _lang,
