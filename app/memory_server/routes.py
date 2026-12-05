@@ -133,6 +133,9 @@ class RecordSurfacedRequest(BaseModel):
     clarification_ids: list[str] = Field(default_factory=list)
     clarification_count_ask: bool = True
     reflection_ids: list[str] = Field(default_factory=list)
+    # The delivered line. Only the reflections it brings up wait for the
+    # user's feedback; omitted, every offered reflection counts as said.
+    spoken_text: str | None = None
 
     @field_validator("commitment_ids", "clarification_ids", "reflection_ids", mode="before")
     @classmethod
@@ -775,7 +778,10 @@ async def api_user_profile(
     dependencies=[Depends(_refuse_browsers), Depends(_require_json_content_type)],
 )
 async def api_record_surfaced(request: Request, lanlan_name: str):
-    """Record which reflections this proactive chat mentioned, refreshing the cooldown.
+    """Record the reflections this proactive chat was offered, refreshing the cooldown.
+
+    ``spoken_text`` is the delivered line: only the reflections it brings up
+    wait for the user's feedback.
 
     ``commitment_ids`` (the promise from /followup_topics, when it was
     offered) start that promise's own offer cooldown in the pinned section;
@@ -812,7 +818,9 @@ async def api_record_surfaced(request: Request, lanlan_name: str):
     if not reflection_ids:
         return result
     try:
-        await runtime.reflection_engine.arecord_surfaced(lanlan_name, reflection_ids)
+        await runtime.reflection_engine.arecord_surfaced(
+            lanlan_name, reflection_ids, spoken_text=payload.spoken_text,
+        )
     except Exception as e:
         logger.debug(f"[ReflectAPI] {lanlan_name}: record_surfaced 失败: {e}")
     return result

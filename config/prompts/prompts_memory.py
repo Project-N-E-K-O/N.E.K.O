@@ -6728,6 +6728,7 @@ MEMORY_REFINE_PROMPT = {
 
 约束：
 - fact 是原子素材，只能作为 merge / modify 的信息源（写入 absorbed_from_fact_ids），不能被 split / discard / modify
+- merge 的 source_ids 至少要有两条 reflection / persona，fact 的 id 不能放进 source_ids；群组里只有一条 reflection / persona 时，要把 fact 里的新信息写进去就用 modify，fact 没有它没写到的新信息就返回 []
 - merge / split 后产出新条目继承原 entity；reflection 还需提供 relation_type 和 temporal_scope，persona 不需要
 - modify / discard 必须给 reason（用于审计 history）
 - 同一 source_id 不能同时出现在多个 action 里
@@ -6763,6 +6764,7 @@ JSON 输出格式：
 
 約束：
 - fact 是原子素材，只能作為 merge / modify 的資訊來源（寫入 absorbed_from_fact_ids），不能被 split / discard / modify
+- merge 的 source_ids 至少要有兩條 reflection / persona，fact 的 id 不能放進 source_ids；群組裡只有一條 reflection / persona 時，要把 fact 裡的新資訊寫進去就用 modify，fact 沒有它沒寫到的新資訊就回傳 []
 - merge / split 後產出新條目繼承原 entity；reflection 還需提供 relation_type 和 temporal_scope，persona 不需要
 - modify / discard 必須給 reason（用於稽核 history）
 - 同一 source_id 不能同時出現在多個 action 裡
@@ -6799,6 +6801,7 @@ Available actions (four total):
 
 Constraints:
 - fact entries are atomic source material — they can only be referenced as info sources (absorbed_from_fact_ids) in merge / modify, and CANNOT be split / discarded / modified
+- a merge's source_ids must list at least two reflection / persona entries and never a fact id; with only one reflection / persona entry in the cluster, use modify to work in what a fact adds, or return [] if the facts add nothing it does not already say
 - produced entries from merge / split inherit the original entity; reflections also require relation_type and temporal_scope, persona entries do not
 - modify / discard MUST include a reason field (used for audit history)
 - the same source_id cannot appear in multiple actions
@@ -6835,6 +6838,7 @@ JSON output format:
 
 制約：
 - fact は原子的な素材であり、merge / modify の情報源（absorbed_from_fact_ids に記録）としてのみ使用可能。split / discard / modify はできない
+- merge の source_ids には reflection / persona を少なくとも 2 件入れ、fact の id は入れない。グループに reflection / persona が 1 件しかない場合、fact の新しい情報を書き加えるなら modify を使い、そのエントリーにまだ書かれていない情報が fact になければ [] を返す
 - merge / split で生成された新エントリは元の entity を継承。reflection は relation_type と temporal_scope も指定が必要、persona は不要
 - modify / discard は必ず reason フィールドを含む（履歴監査用）
 - 同じ source_id は複数のアクションに同時に出現してはならない
@@ -6871,6 +6875,7 @@ JSON 出力フォーマット：
 
 제약:
 - fact는 원자적 소재로, merge / modify의 정보 소스(absorbed_from_fact_ids에 기록)로만 사용 가능. split / discard / modify 불가
+- merge의 source_ids에는 reflection / persona를 최소 두 개 넣고 fact의 id는 넣지 않는다. 그룹에 reflection / persona가 하나뿐이면 fact의 새 정보를 반영할 때는 modify를 쓰고, 그 항목에 아직 없는 정보가 fact에 없으면 []를 반환
 - merge / split으로 생성된 새 항목은 원본 entity를 상속. reflection은 relation_type과 temporal_scope도 필요, persona는 불필요
 - modify / discard는 반드시 reason 필드를 포함 (감사 이력용)
 - 동일한 source_id는 여러 액션에 동시에 나타날 수 없음
@@ -6907,6 +6912,7 @@ JSON 출력 포맷:
 
 Ограничения:
 - записи fact являются атомарным исходным материалом — их можно использовать только как источники информации (absorbed_from_fact_ids) в merge / modify, и НЕЛЬЗЯ split / discard / modify
+- в source_ids у merge должно быть не меньше двух записей reflection / persona и никогда id записи fact; если в группе только одна запись reflection / persona, чтобы внести новое из fact, используйте modify, а если fact не добавляет ничего, чего в ней ещё нет, верните []
 - записи, созданные в результате merge / split, наследуют исходный entity; reflection также требуют relation_type и temporal_scope, persona — нет
 - modify / discard ДОЛЖНЫ содержать поле reason (используется для аудита истории)
 - один source_id не может появляться в нескольких действиях одновременно
@@ -6943,6 +6949,7 @@ Acciones disponibles (cuatro en total):
 
 Restricciones:
 - las entradas fact son material atómico — solo pueden referenciarse como fuentes de información (absorbed_from_fact_ids) en merge / modify, y NO pueden ser split / discarded / modified
+- los source_ids de un merge deben incluir al menos dos entradas reflection / persona y nunca el id de un fact; si en el grupo hay una sola entrada reflection / persona, usa modify para incorporar lo nuevo de un fact, o devuelve [] si los facts no añaden nada que ella no diga ya
 - las entradas producidas por merge / split heredan el entity original; las reflections además requieren relation_type y temporal_scope, las persona no
 - modify / discard DEBEN incluir un campo reason (usado para el historial de auditoría)
 - el mismo source_id no puede aparecer en múltiples acciones
@@ -6979,6 +6986,7 @@ Ações disponíveis (quatro no total):
 
 Restrições:
 - entradas fact são material atômico — só podem ser referenciadas como fontes de informação (absorbed_from_fact_ids) em merge / modify, e NÃO podem ser split / discarded / modified
+- os source_ids de um merge devem incluir pelo menos duas entradas reflection / persona e nunca o id de um fact; se o grupo tiver só uma entrada reflection / persona, use modify para incorporar o que um fact acrescenta, ou retorne [] se os facts não acrescentarem nada que ela ainda não diga
 - entradas produzidas por merge / split herdam o entity original; reflections também requerem relation_type e temporal_scope, persona não
 - modify / discard DEVEM incluir um campo reason (usado para histórico de auditoria)
 - o mesmo source_id não pode aparecer em múltiplas ações

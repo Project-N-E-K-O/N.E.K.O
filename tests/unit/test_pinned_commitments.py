@@ -859,7 +859,9 @@ def test_followup_topics_carry_the_due_promise_and_surfacing_is_split(tmp_path, 
     }))
     asyncio.run(routes.api_record_surfaced(request, _NAME))
 
-    reflections.arecord_surfaced.assert_awaited_once_with(_NAME, ["ref_1"])
+    reflections.arecord_surfaced.assert_awaited_once_with(
+        _NAME, ["ref_1"], spoken_text=None,
+    )
     assert asyncio.run(routes.api_followup_topics(_NAME))["commitment"] is None
 
     # Offered on its own: the reflections' surfaced log is not touched.

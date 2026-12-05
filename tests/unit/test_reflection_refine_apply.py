@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Phase A-3: ReflectionEngine.apply_refine_actions: immutable facts and the four-field set.
 
-Facts in clusters are read-only information sources; reject all split / discard / modify actions targeting fact IDs
-and merge actions whose source_ids include facts.
+Facts in clusters are read-only information sources; reject all split / discard / modify actions targeting fact IDs.
+A fact listed among a merge's source_ids is read as one of its absorbed facts.
 Facts may be absorbed_from_fact_ids for merge / modify, with their information entering the result's
 source_fact_ids."""
 from __future__ import annotations
@@ -130,8 +130,9 @@ async def test_fact_cannot_be_discard_source(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_merge_rejected_when_source_ids_contains_fact(tmp_path):
-    """Reject the entire merge action rather than applying it partially."""
+async def test_merge_reads_a_listed_fact_as_absorbed(tmp_path):
+    """A fact among a merge's source_ids is an information source: the merge
+    applies with the fact absorbed, and the fact itself is never consumed."""
     engine = _install(str(tmp_path))
     r1 = await _seed_refl(engine, "小天", id='r1', text='r1')
     r2 = await _seed_refl(engine, "小天", id='r2', text='r2')
@@ -146,10 +147,12 @@ async def test_merge_rejected_when_source_ids_contains_fact(tmp_path):
         'produce': {'text': 'merged'},
     }]
     applied = await engine.apply_refine_actions("小天", "master", cluster, actions, 'h2')
-    assert applied == 0
+    assert applied == 1
     refls = await engine.aload_reflections("小天")
     ids = [r.get('id') for r in refls]
-    assert 'r1' in ids and 'r2' in ids
+    assert 'r1' not in ids and 'r2' not in ids
+    merged = next(r for r in refls if r.get('text') == 'merged')
+    assert 'f1' in merged['source_fact_ids']
 
 
 @pytest.mark.asyncio
@@ -322,7 +325,9 @@ async def test_split_and_merge_preserve_disputation_sub_zero_days_and_signal_clo
     merged = next(r for r in await engine.aload_reflections("小天") if r['text'] == 'merged disputed')
     assert merged['reinforcement'] == pytest.approx(2.0)
     assert merged['disputation'] == pytest.approx(2.0)
-    assert merged['sub_zero_days'] == 5
+    # The archive countdown follows the liveliest source (5 vs 2), so a
+    # merge is not archived on the next day by its stalest source.
+    assert merged['sub_zero_days'] == 2
     assert merged['rein_last_signal_at'] == '2026-04-03T10:00:00'
     assert merged['disp_last_signal_at'] == '2026-04-05T10:00:00'
     assert merged['sub_zero_last_increment_date'] == '2026-04-06'

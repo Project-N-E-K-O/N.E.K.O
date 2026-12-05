@@ -495,9 +495,13 @@ def merged_evidence_state(sources: list[dict]) -> dict:
 
     Counters take the maximum and the signal / archive clocks the latest
     (ISO timestamps compare chronologically), so a merge keeps every
-    source's counter-evidence and archive countdown instead of resetting
-    them to defaults (CodeRabbit Major #1392). Shared by the persona merge
-    (refine and introspection) and the introspection reflection merge.
+    source's counter-evidence instead of resetting it to defaults
+    (CodeRabbit Major #1392). The archive countdown ``sub_zero_days`` takes
+    the minimum instead: the merged entry carries every source's text, so it
+    is as alive as its liveliest source; the maximum let one source a day
+    short of ``EVIDENCE_ARCHIVE_DAYS`` archive a fresh merge the next day.
+    Shared by the persona merge (refine and introspection) and the
+    introspection reflection merge.
     """
     rein_values = [
         float(src.get("reinforcement", 0) or 0) for src in sources
@@ -509,7 +513,10 @@ def merged_evidence_state(sources: list[dict]) -> dict:
         ),
         "disputation": 0.0,
         "user_fact_reinforce_count": 0,
-        "sub_zero_days": 0,
+        "sub_zero_days": min(
+            (int(src.get("sub_zero_days", 0) or 0) for src in sources),
+            default=0,
+        ),
         "rein_last_signal_at": None,
         "disp_last_signal_at": None,
         "sub_zero_last_increment_date": None,
@@ -521,9 +528,6 @@ def merged_evidence_state(sources: list[dict]) -> dict:
         state["user_fact_reinforce_count"] = max(
             state["user_fact_reinforce_count"],
             int(src.get("user_fact_reinforce_count", 0) or 0),
-        )
-        state["sub_zero_days"] = max(
-            state["sub_zero_days"], int(src.get("sub_zero_days", 0) or 0),
         )
         for key in (
             "rein_last_signal_at",

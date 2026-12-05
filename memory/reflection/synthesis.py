@@ -63,6 +63,7 @@ from memory.introspection import (
     retirement_blocks_restatement,
 )
 
+from memory.facts.recheck_manual import SYNTHESIS_CARRIED_KEY
 from utils.cloudsave_runtime import assert_cloudsave_writable
 from utils.file_utils import atomic_write_json_async
 
@@ -82,6 +83,19 @@ from .similarity import ascore_against_queries, vectors_ready
 # row is history; once the copy is rewritten or archived it must not absorb
 # new facts.
 _IMPRESSION_REFLECTION_STATUSES = ('pending', 'confirmed')
+
+
+def _fresh_fact_count(facts: list[dict]) -> int:
+    """How many of ``facts`` no synthesis batch has passed over yet.
+
+    Only these start a batch (``MIN_FACTS_FOR_REFLECTION``); a fact carried
+    over from an earlier batch rides along with the next one instead, so
+    carrying adds no synthesis call.
+    """
+    return sum(
+        1 for f in facts
+        if isinstance(f, dict) and not f.get(SYNTHESIS_CARRIED_KEY)
+    )
 
 
 def _oldest_fact_time(facts: list[dict]) -> str | None:
@@ -158,9 +172,10 @@ def _supporting_facts(based_on, facts: list[dict]) -> list[dict]:
 
     ``based_on`` holds 1-based numbers of the numbered fact list. Unusable
     entries are ignored; with none usable (field missing, older prompt, bad
-    shape) the whole batch counts, as before the field existed. Only the
-    head-start score and ``fact_source_counts`` use this; the reflection
-    still absorbs the whole batch (``source_fact_ids``).
+    shape) the whole batch counts, as before the field existed. Besides the
+    head-start score and ``fact_source_counts``, it decides which facts the
+    batch absorbs: the ones no line rests on are carried to the next batch
+    once (``ReflectionEngine._amark_synthesis_batch``).
     """
     if not isinstance(based_on, list):
         return list(facts)
@@ -263,7 +278,7 @@ class SynthesisMixin:
 
         ready = [
             bucket for bucket in grouped.values()
-            if len(bucket['facts']) >= MIN_FACTS_FOR_REFLECTION
+            if _fresh_fact_count(bucket['facts']) >= MIN_FACTS_FOR_REFLECTION
         ]
         if not ready:
             return []
@@ -361,7 +376,7 @@ class SynthesisMixin:
             unabsorbed = await self._fact_store.aget_unabsorbed_facts(
                 lanlan_name, subject=memory_subject,
             )
-        if len(unabsorbed) < MIN_FACTS_FOR_REFLECTION:
+        if _fresh_fact_count(unabsorbed) < MIN_FACTS_FOR_REFLECTION:
             return []
 
         # Backoff keys cover **all** unabsorbed facts, computed before capping.
@@ -577,7 +592,9 @@ class SynthesisMixin:
         if not new_drafts:
             if covered_any:
                 await self._aclear_synth_backoff(lanlan_name, backoff_key)
-                await self._fact_store.amark_absorbed(lanlan_name, source_fact_ids)
+                await self._amark_synthesis_batch(
+                    lanlan_name, source_fact_ids, drafts,
+                )
                 return []
             await self._abump_synth_backoff(lanlan_name, backoff_key, "empty reflection text")
             return []
@@ -650,10 +667,10 @@ class SynthesisMixin:
         # reentrant deadlock.
         await self._aclear_synth_backoff(lanlan_name, backoff_key)
 
-        # Always mark_absorbed idempotently, covering crashes after save before this step.
-        # The whole batch is absorbed, including facts no line rested on.
+        # Always mark idempotently, covering crashes after save before this step.
+        # Facts a landed line rests on are absorbed; the rest get one more batch.
         # fact_store owns locks; reflection locking unnecessary.
-        await self._fact_store.amark_absorbed(lanlan_name, source_fact_ids)
+        await self._amark_synthesis_batch(lanlan_name, source_fact_ids, drafts)
 
         # Concurrent branches persisted another object's version: return nothing
         # rather than unpersisted ghost reflections (returns are reflections
@@ -669,6 +686,33 @@ class SynthesisMixin:
             if memory_subject is None:
                 print(f"[Reflection] {lanlan_name}: 新反思 {reflection['id']}: {reflection['text'][:50]}...")
         return created
+
+    async def _amark_synthesis_batch(
+        self, lanlan_name: str, source_fact_ids: list[str], drafts: list[dict],
+    ) -> None:
+        """Absorb the batch facts a landed line rests on; carry the rest once.
+
+        A draft landed if it restated an existing impression (``covered``) or
+        has text (written, or the same text as one written). A fact none of
+        them rests on -- say a correction the model did not pick up -- is not
+        absorbed yet: ``FactStore.mark_synthesis_leftover`` keeps it for the
+        next batch once, then absorbs it. A draft without usable ``based_on``
+        rests on the whole batch, which absorbs everything as before.
+        """
+        used: set[str] = set()
+        for draft in drafts:
+            if not (draft.get('covered') or draft.get('text')):
+                continue
+            used.update(
+                f.get('id') for f in draft.get('supporting') or ()
+                if isinstance(f, dict) and f.get('id')
+            )
+        absorbed = [fid for fid in source_fact_ids if fid in used]
+        leftover = [fid for fid in source_fact_ids if fid not in used]
+        if absorbed:
+            await self._fact_store.amark_absorbed(lanlan_name, absorbed)
+        if leftover:
+            await self._fact_store.amark_synthesis_leftover(lanlan_name, leftover)
 
     def _parse_synthesis_draft(
         self, lanlan_name: str, item: dict, unabsorbed: list[dict],
