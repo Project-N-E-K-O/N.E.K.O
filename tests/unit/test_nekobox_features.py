@@ -513,7 +513,7 @@ def test_changed_settings_change_the_proactive_request_as_the_page_builds_it():
     features = _features(backend, enabled_modes=("video", "music", "meme"), base_interval_seconds=20.0)
     assert features.proactive_request() == {
         "enabled_modes": ["video", "music", "meme"], "base_interval_seconds": 20.0, "is_music_occupied": False,
-        "mini_game_invite_enabled": True, "theater_invite_enabled": True,
+        "mini_game_invite_enabled": True, "theater_invite_enabled": True, "vision_chat_enabled": True,
     }
 
     async def change(**settings):
@@ -529,6 +529,29 @@ def test_changed_settings_change_the_proactive_request_as_the_page_builds_it():
     # A mode the run's configuration leaves out stays out unless the settings turn it on.
     plain = _features(Backend(), enabled_modes=("video",))
     assert plain.proactive_request()["enabled_modes"] == ["video"]
+
+
+def test_the_screen_chat_switch_goes_with_the_request_and_alone_needs_screen_access():
+    backend = Backend()
+    features = _features(backend, enabled_modes=("video",))
+    assert features.proactive_request()["vision_chat_enabled"] is True
+    backend.settings = {"proactiveVisionChatEnabled": False}
+    _run(features.read_settings(DAY1_MORNING))
+    assert features.proactive_request()["vision_chat_enabled"] is False
+    # Chat about the screen the only thing on: a request only when the page may look at the screen.
+    backend.settings = {"proactiveVideoChatEnabled": False, "proactiveMiniGameInviteEnabled": False,
+                        "proactiveTheaterInviteEnabled": False}
+    _run(features.read_settings(DAY1_MORNING))
+    assert features.proactive_request() is None
+    assert features.proactive_held_until(DAY1_MORNING) == float("inf")
+    features.page.vision_enabled = True
+    assert features.proactive_request() == {
+        "enabled_modes": [], "base_interval_seconds": 15.0, "is_music_occupied": False,
+        "mini_game_invite_enabled": False, "theater_invite_enabled": False, "vision_chat_enabled": True,
+    }
+    backend.settings = {**backend.settings, "proactiveVisionChatEnabled": False}
+    _run(features.read_settings(DAY1_MORNING))
+    assert features.proactive_request() is None
 
 
 # ---------------------------------------------------------- recommendations

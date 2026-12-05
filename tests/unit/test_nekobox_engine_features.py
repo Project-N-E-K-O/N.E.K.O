@@ -196,6 +196,7 @@ async def test_a_song_card_from_a_proactive_answer_is_hers_to_press_and_holds_mu
     await engine._run_session(_session())
     assert page.proactive_bodies[0]["enabled_modes"] == ["video", "music", "meme"]
     assert page.proactive_bodies[0]["is_music_occupied"] is False
+    assert page.proactive_bodies[0]["vision_chat_enabled"] is True
     shown = results(engine)[1]
     assert "它推荐了一首歌：《晴天》— 周杰伦" in shown
     pressed = results(engine)[2]
@@ -386,3 +387,25 @@ async def test_a_song_cards_countdown_is_carried_out_at_its_time_in_a_long_stret
     decided = dt.datetime.fromisoformat(features["song_decision"]["sim_time"])
     assert features["song_decision"]["by"] == "countdown"
     assert abs((decided - offered).total_seconds() - 10) <= 1
+
+
+async def test_a_song_cards_countdown_is_carried_out_before_the_timer_stop_moves_the_clock_on(tmp_path, monkeypatch):
+    import datetime as dt
+
+    from tests.nekobox.frontend import proactive as proactive_module
+
+    # The next firing after the card is already past the stop: the stop moves the clock to that firing.
+    monkeypatch.setattr(proactive_module, "UNANSWERED_STOP_SECONDS", 1.0)
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(40), leave("walk_away")], backend=backend, max_requests=10)
+    _done_with_the_icebreaker(engine)
+    page.proactive_answer = {**ANSWER, "proactive_recommendations": []}
+    await engine._run_session(_session())
+    assert len(page.proactive_bodies) == 1 and _events(engine, "proactive_stopped")
+    features = {event["what"]: event for event in _events(engine, "feature")}
+    offered = dt.datetime.fromisoformat(features["song_offered"]["sim_time"])
+    decided = dt.datetime.fromisoformat(features["song_decision"]["sim_time"])
+    stopped = dt.datetime.fromisoformat(_events(engine, "proactive_stopped")[0]["sim_time"])
+    assert features["song_decision"]["by"] == "countdown"
+    assert abs((decided - offered).total_seconds() - 10) <= 1 and stopped > decided

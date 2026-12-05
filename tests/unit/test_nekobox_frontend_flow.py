@@ -551,6 +551,14 @@ async def test_a_proactive_request_carries_the_screen_only_when_she_lets_it_look
         page.set_screen(None)
         await page.proactive_chat(enabled_modes=["video"], base_interval_seconds=15.0, now=1200.0)
         assert seen[5]["body"]["enabled_modes"] == ["window", "video"] and "screenshot_data" not in seen[5]["body"]
+
+        # Chat about the screen turned off in the settings: the page does not look, access or not.
+        page.set_screen(JPEG)
+        result = await page.proactive_chat(enabled_modes=["video"], base_interval_seconds=15.0, now=1300.0,
+                                           vision_chat_enabled=False)
+        assert seen[6]["body"]["enabled_modes"] == ["video"]
+        assert "screenshot_data" not in seen[6]["body"] and "window_title" not in seen[6]["body"]
+        assert result["sent"]["screenshot"] is False
     finally:
         await page._http.aclose()
 

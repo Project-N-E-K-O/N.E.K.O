@@ -2923,7 +2923,10 @@ class Engine:
                 self._timer_stop_recorded = True
                 if not already and when > self.sim_epoch():
                     # Stopped by the thirty minutes: that is when the request would have come, and when it is on record.
-                    await self._advance(to=dt.datetime.fromtimestamp(when), why="proactive_timer")
+                    # A song card's ten seconds up before then are carried out at their time first.
+                    await self._countdowns_until(when, session)
+                    if when > self.sim_epoch():
+                        await self._advance(to=dt.datetime.fromtimestamp(when), why="proactive_timer")
                 self._event("proactive_stopped", session_id=session.session_id, unanswered=timer.unanswered)
             return True
 
@@ -3007,8 +3010,9 @@ class Engine:
                 enabled_modes=list(page_fields.get("enabled_modes", proactive.enabled_modes)),
                 base_interval_seconds=float(page_fields.get("base_interval_seconds", proactive.base_interval_seconds)),
                 now=self.sim_epoch(),
-                **{key: page_fields[key] for key in ("is_music_occupied", "mini_game_invite_enabled", "theater_invite_enabled")
-                   if key in page_fields},
+                **{key: page_fields[key] for key in (
+                    "is_music_occupied", "mini_game_invite_enabled", "theater_invite_enabled", "vision_chat_enabled",
+                ) if key in page_fields},
             )
             request_seconds = time.monotonic() - request_started
             self._counts["proactive_real_ms"] += int(request_seconds * 1000)

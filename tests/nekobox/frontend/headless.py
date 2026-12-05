@@ -689,23 +689,25 @@ class HeadlessFrontend:
     async def proactive_chat(
         self, *, enabled_modes: list[str], base_interval_seconds: float, now: float | None = None,
         is_music_occupied: bool = False, mini_game_invite_enabled: bool = True, theater_invite_enabled: bool = True,
+        vision_chat_enabled: bool = True,
     ) -> dict[str, Any]:
         """One firing of the page's proactive-chat timer. The message itself arrives on the websocket.
 
-        With screen access granted the modes ``vision`` and ``window`` are
+        With screen access granted and ``vision_chat_enabled`` (the settings'
+        switch for chat about the screen) the modes ``vision`` and ``window`` are
         added in front, as on the page, and dropped again one by one when
         there is no picture to capture or no window title to read, or when
         the last look at the screen was less than ten seconds ago. ``now`` is
         the caller's clock in seconds (the simulated one, in a run); without
-        it the machine's clock is used. ``is_music_occupied`` and the two
-        invitation switches are what the page's features say (see
+        it the machine's clock is used. ``is_music_occupied`` and the
+        switches are what the page's features say (see
         :mod:`tests.nekobox.frontend.features`); nothing plays here, ever.
         """
         modes = list(enabled_modes)
         screenshot: str | None = None
         title: str | None = None
         moment = time.time() if now is None else float(now)
-        if self.vision_enabled and moment - self._last_screen_look >= MIN_SECONDS_BETWEEN_SCREEN_LOOKS:
+        if self.vision_enabled and vision_chat_enabled and moment - self._last_screen_look >= MIN_SECONDS_BETWEEN_SCREEN_LOOKS:
             screenshot = self._screen
             title = await self.window_title()
             if screenshot is not None or title:
