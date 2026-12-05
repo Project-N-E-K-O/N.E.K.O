@@ -1156,7 +1156,11 @@
     <script>
         const apiQuickStartButton = document.getElementById('api-quick-start-button');
         const apiQuickStartDialog = document.getElementById('api-quick-start-dialog');
-        apiQuickStartButton.addEventListener('click', () => apiQuickStartDialog.showModal());
+        apiQuickStartButton.addEventListener('click', () => {
+            // 原生弹窗关闭时会把焦点交回打开前的元素。
+            apiQuickStartButton.focus({ preventScroll: true });
+            apiQuickStartDialog.showModal();
+        });
 
         document.addEventListener('DOMContentLoaded', function () {
             if (typeof initUniversalTutorialManager === 'function') {
