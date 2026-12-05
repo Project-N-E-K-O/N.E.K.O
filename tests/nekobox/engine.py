@@ -2442,6 +2442,26 @@ class Engine:
         base = self.features.base_interval_seconds if self.features is not None else proactive.base_interval_seconds
         self._timer = ProactiveTimer(base, self.rng, stop_when_unanswered=proactive.stop_when_unanswered)
 
+    def _retime_for_a_changed_interval(self, session: PlannedSession) -> bool:
+        """The interval in the settings is not the timer's: scheduled anew from it, as the page does.
+
+        The page reschedules as soon as it reads changed settings
+        (``scheduleProactiveChat``): the firing due on the old interval is
+        dropped, the stay's requests and who answered are as they were.
+        Returns whether the interval had changed.
+        """
+        if self.features is None or self._timer is None:
+            return False
+        interval = self.features.base_interval_seconds
+        if abs(self._timer.base - interval) <= 1e-9:
+            return False
+        self._event("proactive_interval_changed", session_id=session.session_id, seconds=interval)
+        retimed = ProactiveTimer(interval, self.rng, stop_when_unanswered=self.config.proactive.stop_when_unanswered)
+        retimed.restore(self._timer.state())
+        self._timer = retimed
+        self._timer_due = None
+        return True
+
     def _found(self) -> str:
         """How things stand as she sits down: the window open, dropped by the server, closed; the application off."""
         assert self.front is not None
@@ -3033,6 +3053,12 @@ class Engine:
             return True
 
         while True:
+            # Settings read since the next firing was worked out (with a reply, at the end of the last stretch)
+            # may have changed the interval: that firing is not waited for. From here on it is the window's
+            # timer as it is now, retimed here or with the last look.
+            self._retime_for_a_changed_interval(session)
+            assert self._timer is not None
+            timer = self._timer
             earliest = self._last_user_message_epoch + MIN_SECONDS_AFTER_USER_INPUT
             if self._timer_due is None:
                 self._timer_due = self.sim_epoch() + timer.next_delay()
@@ -3106,17 +3132,8 @@ class Engine:
                     )
                     self._timer_due = min(held_until, end_epoch)
                     continue
-                if abs(timer.base - self.features.base_interval_seconds) > 1e-9:
-                    # The interval in the settings changed: the page schedules anew from it.
-                    self._event("proactive_interval_changed", session_id=session.session_id,
-                                seconds=self.features.base_interval_seconds)
-                    # Scheduled anew from the new interval; the stay's requests and who answered are as they were.
-                    retimed = ProactiveTimer(
-                        self.features.base_interval_seconds, self.rng, stop_when_unanswered=proactive.stop_when_unanswered,
-                    )
-                    retimed.restore(timer.state())
-                    self._timer = timer = retimed
-                    self._timer_due = None
+                if self._retime_for_a_changed_interval(session):
+                    # Read with the look just now: the firing due on the old interval is not sent.
                     continue
                 page_fields = self.features.proactive_request(self.sim_epoch()) or {}
             request_started = time.monotonic()
@@ -3126,6 +3143,7 @@ class Engine:
                 now=self.sim_epoch(),
                 **{key: page_fields[key] for key in (
                     "is_music_occupied", "mini_game_invite_enabled", "theater_invite_enabled", "vision_chat_enabled",
+                    "vision_interval_seconds",
                 ) if key in page_fields},
             )
             if result.get("skipped"):

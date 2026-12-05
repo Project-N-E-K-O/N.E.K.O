@@ -214,6 +214,7 @@ async def test_a_song_card_from_a_proactive_answer_is_hers_to_press_and_holds_mu
     assert page.proactive_bodies[0]["enabled_modes"] == ["video", "music", "meme"]
     assert page.proactive_bodies[0]["is_music_occupied"] is False
     assert page.proactive_bodies[0]["vision_chat_enabled"] is True
+    assert page.proactive_bodies[0]["vision_interval_seconds"] == 10.0
     shown = results(engine)[1]
     assert "它推荐了一首歌：《晴天》— 周杰伦" in shown
     pressed = results(engine)[2]
@@ -418,6 +419,30 @@ async def test_a_changed_interval_keeps_the_stays_requests_and_its_cap(tmp_path,
     await engine._run_session(_session())
     assert _events(engine, "proactive_interval_changed")
     assert len(page.proactive_bodies) == 2 and page.proactive_bodies[1]["base"] == 20.0
+
+
+async def test_a_shorter_interval_read_with_a_reply_is_not_waited_for_on_the_old_one(tmp_path):
+    backend = Backend()
+    backend.onboarding = "completed"
+    backend.settings = {"proactiveChatInterval": 600}
+    engine, page, _ = _with_features(tmp_path, [OPEN, say("多找我聊聊"), wait(2), leave("walk_away")],
+                                     backend=backend, max_requests=1)
+    _done_with_the_icebreaker(engine)
+    original = page.reply_to
+
+    async def change_with_the_reply(text, *, timeout=0.0):
+        # NEKO changed the interval while it answered: the reply brings the notice along.
+        backend.settings = {"proactiveChatInterval": 15}
+        page.frames_with_reply = [{"type": "conversation_settings_changed", "revision": 2,
+                                   "changed_keys": ["proactiveChatInterval"]}]
+        return await original(text, timeout=timeout)
+
+    page.reply_to = change_with_the_reply
+    await engine._run_session(_session())
+    # Two minutes of waiting: on ten minutes nothing would have come.
+    assert _events(engine, "proactive_interval_changed")
+    assert len(page.proactive_bodies) == 1 and page.proactive_bodies[0]["base"] == 15.0
+    assert engine._timer.base == 15.0
 
 
 async def test_a_song_cards_countdown_is_carried_out_at_its_time_in_a_long_stretch(tmp_path):

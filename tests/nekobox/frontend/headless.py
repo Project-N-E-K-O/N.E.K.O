@@ -76,7 +76,8 @@ UI_FRAME_TYPES = frozenset({"nekopower_question", "conversation_settings_changed
 JPEG_DATA_URL_PREFIX = "data:image/jpeg;base64,"
 #: The page keeps an attached picture below this size (``PENDING_IMAGE_MAX_JPEG_BYTES``).
 MAX_ATTACHED_JPEG_BYTES = 700 * 1024
-#: The page looks at the screen for proactive chat at most this often (``proactiveVisionInterval``).
+#: The page looks at the screen for proactive chat at most this often, unless the settings say otherwise
+#: (``proactiveVisionInterval``, whose default this is).
 MIN_SECONDS_BETWEEN_SCREEN_LOOKS = 10.0
 
 
@@ -689,7 +690,7 @@ class HeadlessFrontend:
     async def proactive_chat(
         self, *, enabled_modes: list[str], base_interval_seconds: float, now: float | None = None,
         is_music_occupied: bool = False, mini_game_invite_enabled: bool = True, theater_invite_enabled: bool = True,
-        vision_chat_enabled: bool = True,
+        vision_chat_enabled: bool = True, vision_interval_seconds: float = MIN_SECONDS_BETWEEN_SCREEN_LOOKS,
     ) -> dict[str, Any]:
         """One firing of the page's proactive-chat timer. The message itself arrives on the websocket.
 
@@ -697,7 +698,8 @@ class HeadlessFrontend:
         switch for chat about the screen) the modes ``vision`` and ``window`` are
         added in front, as on the page, and dropped again one by one when
         there is no picture to capture or no window title to read, or when
-        the last look at the screen was less than ten seconds ago. When they
+        the last look at the screen was less than ``vision_interval_seconds``
+        ago (the settings' ``proactiveVisionInterval``). When they
         were added and no mode is left once they dropped out, the page sends
         nothing, whatever the invitation switches say: the answer then has
         ``skipped`` and no status. ``now`` is the caller's clock in seconds
@@ -710,7 +712,8 @@ class HeadlessFrontend:
         screenshot: str | None = None
         title: str | None = None
         moment = time.time() if now is None else float(now)
-        if self.vision_enabled and vision_chat_enabled and moment - self._last_screen_look >= MIN_SECONDS_BETWEEN_SCREEN_LOOKS:
+        looked_long_enough_ago = moment - self._last_screen_look >= vision_interval_seconds
+        if self.vision_enabled and vision_chat_enabled and looked_long_enough_ago:
             screenshot = self._screen
             title = await self.window_title()
             if screenshot is not None or title:

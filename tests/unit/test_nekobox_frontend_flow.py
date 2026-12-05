@@ -579,6 +579,33 @@ async def test_a_proactive_request_carries_the_screen_only_when_she_lets_it_look
         await page._http.aclose()
 
 
+async def test_a_proactive_request_looks_at_the_screen_only_as_often_as_the_settings_say():
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/get_window_title":
+            return httpx.Response(200, json={"success": True, "window_title": "Stardew Valley"})
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"success": True, "action": "chat", "reason_code": "CHAT_DELIVERED"})
+
+    page = _page_with_http(handler)
+    page.vision_enabled = True
+    page.set_screen(JPEG)
+    try:
+        await page.proactive_chat(enabled_modes=["video"], base_interval_seconds=15.0, now=1000.0,
+                                  vision_interval_seconds=600.0)
+        assert seen[0]["enabled_modes"] == ["vision", "window", "video"]
+        # A minute on: past the default ten seconds, not past the ten minutes the settings ask for.
+        await page.proactive_chat(enabled_modes=["video"], base_interval_seconds=15.0, now=1060.0,
+                                  vision_interval_seconds=600.0)
+        assert seen[1]["enabled_modes"] == ["video"] and "screenshot_data" not in seen[1]
+        await page.proactive_chat(enabled_modes=["video"], base_interval_seconds=15.0, now=1600.0,
+                                  vision_interval_seconds=600.0)
+        assert seen[2]["enabled_modes"] == ["vision", "window", "video"]
+    finally:
+        await page._http.aclose()
+
+
 async def test_a_proactive_request_that_cannot_be_sent_is_an_answer_not_an_exception():
     def handler(request: httpx.Request) -> httpx.Response:
         raise httpx.ConnectError("the stack is gone")
