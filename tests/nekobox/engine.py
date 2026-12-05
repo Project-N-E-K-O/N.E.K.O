@@ -1878,11 +1878,14 @@ class Engine:
         """The page's greeting check, unless an icebreaker holds it back: then it goes once the icebreaker ends."""
         assert self.front is not None and self.stack is not None
         if self.features is not None:
-            self.features.greeting_due = False
             if not self.features.greeting_allowed(self.sim_epoch()):
-                self._event("greeting_held", session_id=session.session_id)
-                self._counts["greetings_held"] += 1
+                if not self.features.greeting_due:
+                    self._event("greeting_held", session_id=session.session_id)
+                    self._counts["greetings_held"] += 1
+                # Kept for this window: it goes once the hold is over, looked at whenever the page is.
+                self.features.greeting_due = True
                 return
+            self.features.greeting_due = False
         self._event("greeting_check", session_id=session.session_id)
         await self.front.greeting_check()
         await asyncio.sleep(0.5)
@@ -2059,10 +2062,17 @@ class Engine:
         pictures = [] if icebreaker else self._pictures_for(message)
         limited_before = None if icebreaker else await self._rate_limited_total()
         request_id: str | None = None
+        ice_shown: list[Shown] = []
         try:
             if icebreaker:
+                assert self.features is not None
                 pending = None
                 request_id = self.front._next_request_id()
+                # Said only once the page has written it: a line it could not write was not said.
+                ice_shown = await self.features.icebreaker_text(message.text, self.sim_epoch(), request_id=request_id)
+                if not self.features.last_text_written:
+                    self._show_features(ice_shown, session)
+                    raise FrontendError("the icebreaker did not take what she typed")
             elif pictures:
                 pending = await self.front.begin_text(message.text, images=[picture.read() for picture in pictures])
             else:
@@ -2144,7 +2154,7 @@ class Engine:
         await self._set_desktop(self._screen_scene, attended=True, touch=True)
         if icebreaker:
             assert self.features is not None
-            shown = await self.features.icebreaker_text(message.text, self.sim_epoch(), request_id=request_id or "")
+            shown = ice_shown
             self._show_features(shown, session)
             if self.features.greeting_due and self.config.greeting:
                 await self._greet(session)
@@ -2538,6 +2548,39 @@ class Engine:
                 result = f"{result}\n{tail}" if result else tail
         return result
 
+    async def _reach_for(self, seconds: float, moment: "_Moment") -> str:
+        """The simulated seconds it takes her to press; what stopped her, if anything (empty when she presses).
+
+        As for typing: a restart or crash whose time comes first happens, and
+        so does the end of her time; then nothing is pressed.
+        """
+        pressed_at = self.sim_epoch() + seconds
+        timed = self._next_timed(pressed_at)
+        if timed is not None and float(timed["at"]) <= min(pressed_at, moment.deadline):
+            if float(timed["at"]) > self.sim_epoch():
+                await self._advance(to=dt.datetime.fromtimestamp(float(timed["at"])), why="press")
+            happened = await self._fire_timed(timed, present=True, moment=moment)
+            return happened.lstrip(NL_CHAR) + NL_CHAR + "（你正要点，没点成。）"
+        if pressed_at > moment.deadline:
+            if moment.deadline > self.sim_epoch():
+                await self._advance(to=dt.datetime.fromtimestamp(moment.deadline), why="press")
+            self._time_is_up(moment, why="time", tell=False)
+            return "（没点成：你得走了。）"
+        await self._advance(to=dt.datetime.fromtimestamp(pressed_at), why="press")
+        return ""
+
+    async def _countdowns_until(self, epoch: float, session: PlannedSession) -> None:
+        """Song cards whose ten seconds are up by ``epoch``: the page accepts each at its own time, not later."""
+        for _guard in range(32):
+            if self.features is None or self.front is None or not self.front.connected:
+                return
+            due = self.features.countdown_due()
+            if due is None or due > epoch:
+                return
+            if due > self.sim_epoch():
+                await self._advance(to=dt.datetime.fromtimestamp(due), why="song_countdown")
+            await self._feature_news(session)
+
     async def _tool_press(self, call: ToolCall, moment: "_Moment") -> str:
         """She presses something the window shows under a label: an icebreaker answer, a card's button, a preset."""
         assert self.front is not None
@@ -2550,8 +2593,13 @@ class Engine:
         # Reaching for it takes a few seconds, not the time of typing a message: long enough for a song
         # card's ten seconds to run out when she took her time before.
         rng = random.Random(f"{self.config.seed}:press:{session.session_id}:{moment.tools['press']}")
-        await self._advance(by=rng.uniform(*PRESS_SECONDS), why="press")
+        interrupted = await self._reach_for(rng.uniform(*PRESS_SECONDS), moment)
+        if interrupted:
+            return interrupted
         await self._feature_news(session)
+        if not self.front.connected:
+            # The window went while she reached for it: what it showed is gone with it.
+            return f"[{clock(self.sim_now())}] 聊天窗口断开了，没点成。"
         button = self.features.pressables.get(label)
         answers_a_card = button is not None and button.group.startswith("settings:")
         self._show_features(await self.features.press(label, self.sim_epoch()), session)
@@ -2903,7 +2951,11 @@ class Engine:
             if not proactive.enabled:
                 break
             await self._control_point(f"idle in {session.session_id}")
-            await self._advance(to=dt.datetime.fromtimestamp(fire_at), why="proactive_timer")
+            await self._countdowns_until(fire_at, session)
+            if not self.front.connected:
+                return delivered_total
+            if self.sim_epoch() < fire_at:
+                await self._advance(to=dt.datetime.fromtimestamp(fire_at), why="proactive_timer")
             if self.sim_epoch() >= end_epoch:
                 # Simulated time went on while the run was paused, and the stretch is
                 # over: the request that was due belongs to no stretch any more.
@@ -2923,6 +2975,9 @@ class Engine:
                 await self._feature_news(session)
                 if not self.front.connected:
                     return delivered_total
+                # A reload just now gave the window a timer of its own: from here on it is that one.
+                assert self._timer is not None
+                timer = self._timer
                 held_until = self.features.proactive_held_until(self.sim_epoch())
                 if held_until is not None:
                     # The page sends nothing now (an icebreaker, or proactive chat turned off): the next firing
@@ -2938,9 +2993,14 @@ class Engine:
                     # The interval in the settings changed: the page schedules anew from it.
                     self._event("proactive_interval_changed", session_id=session.session_id,
                                 seconds=self.features.base_interval_seconds)
-                    self._new_timer()
-                    assert self._timer is not None
-                    timer = self._timer
+                    # Scheduled anew from the new interval; the stay's requests and who answered are as they were.
+                    retimed = ProactiveTimer(
+                        self.features.base_interval_seconds, self.rng, stop_when_unanswered=proactive.stop_when_unanswered,
+                    )
+                    for name in ("level", "fixed_mode", "unanswered", "unanswered_since", "stopped"):
+                        setattr(retimed, name, getattr(timer, name))
+                    self._timer = timer = retimed
+                    self._timer_due = None
                     continue
                 page_fields = self.features.proactive_request(self.sim_epoch()) or {}
             request_started = time.monotonic()
@@ -3005,6 +3065,7 @@ class Engine:
                 if until_it_speaks:
                     self._take_what_came(session)
                     return delivered_total
+        await self._countdowns_until(end_epoch, session)
         if self.sim_epoch() < end_epoch:
             await self._advance(to=dt.datetime.fromtimestamp(end_epoch), why="idle_attended" if attended else "idle_away")
         self._take_what_came(session)

@@ -353,6 +353,20 @@ def best_track(tracks: list[dict[str, Any]], name: str, artist: str) -> dict[str
     return best
 
 
+def icebreaker_locale(language: str) -> str:
+    """The icebreaker's file name for a language, as the page reads it (``normalizeLocale``)."""
+    value = str(language or "").strip()
+    lower = value.lower()
+    if not value or lower in ("zh", "zh-cn", "zh-hans"):
+        return "zh-CN"
+    if lower in ("zh-tw", "zh-hk", "zh-hant"):
+        return "zh-TW"
+    for prefix in ("ja", "ko", "ru", "es", "pt", "en"):
+        if lower.startswith(prefix):
+            return prefix
+    return value
+
+
 def _clock(epoch: float) -> str:
     return dt.datetime.fromtimestamp(epoch).strftime("%H:%M")
 
@@ -403,8 +417,10 @@ class Features:
         self._song_taken_until = 0.0
         #: The page was told to reload (a persona change while a session was open).
         self.reload_requested = False
-        #: The icebreaker just ended: the greeting the page held back is due now.
+        #: The icebreaker just ended: the greeting the page held back is due now (or once its hold is over).
         self.greeting_due = False
+        #: Whether what she typed last into the icebreaker was written into the conversation.
+        self.last_text_written = False
 
     # ----------------------------------------------------------------- record
 
@@ -456,10 +472,19 @@ class Features:
         """The music counts as taken: a song card waits, or (given the time) an accepted song would still be playing."""
         return self.music_occupied or (now is not None and now < self._song_taken_until)
 
+    def countdown_due(self) -> float | None:
+        """When the next song card's ten seconds are up (simulated epoch); None when no card counts down."""
+        dues = [
+            float(song["shown_at"]) + MUSIC_COUNTDOWN_SECONDS for song in self._songs.values() if not song.get("countdown_done")
+        ]
+        return min(dues) if dues else None
+
     def proactive_request(self, now: float | None = None) -> dict[str, Any] | None:
         """The fields of the next proactive request as the page builds them; None when the page sends none."""
+        return self._request(taken=self.music_taken(now))
+
+    def _request(self, *, taken: bool) -> dict[str, Any] | None:
         settings = self.settings
-        taken = self.music_taken(now)
         if not self.proactive_on:
             return None
         modes = []
@@ -505,8 +530,16 @@ class Features:
         while proactive chat is off; for two hours after an icebreaker left
         unfinished, from its last step.
         """
-        if self._icebreaker is not None or self.proactive_request(now) is None:
+        if self._icebreaker is not None:
             return float("inf")
+        if self.proactive_request(now) is None:
+            if self._request(taken=False) is None:
+                # The settings turn it all off: until they change.
+                return float("inf")
+            # Only the music is taken (the only mode left): until the song would end, or a card's countdown decides.
+            bounds = [bound for bound in (self._song_taken_until if self._song_taken_until > now else None,
+                                          self.countdown_due()) if bound is not None]
+            return min(bounds) if bounds else float("inf")
         return self.storage.icebreaker_block_ends(now)
 
     def to_dict(self) -> dict[str, Any]:
@@ -569,6 +602,8 @@ class Features:
         self._recommendations.clear()
         self._songs.clear()
         self._song_taken_until = 0.0
+        # A greeting the page still held back goes with the window.
+        self.greeting_due = False
 
     # ------------------------------------------------------------ persona
 
@@ -602,12 +637,16 @@ class Features:
         return [Shown(UI, "\n".join(lines), now, "persona")]
 
     async def _press_persona(self, button: Button, now: float) -> list[Shown]:
-        self.pressables.withdraw("persona")
         if button.action["kind"] == "persona_skip":
             status, body = await self.page.call(
                 "POST", "/api/characters/persona-onboarding-state", json_body={"status": "skipped"}
             )
-            self._note("persona_skipped", now, status=status)
+            saved = status == 200 and isinstance(body, dict) and body.get("success") is True
+            self._note("persona_skipped", now, status=status, ok=saved)
+            if not saved:
+                # The page closes the window only once it is saved: it stays, to skip again or to choose.
+                return [Shown(UI, f"[{_clock(now)}] 你点了「先跳过喵」，但没保存上（出错了），窗口还在。", now, "persona")]
+            self.pressables.withdraw("persona")
             return [Shown(UI, f"[{_clock(now)}] 你点了「先跳过喵」，窗口关了。", now, "persona")]
         preset_id = button.action["preset_id"]
         status, body = await self.page.call(
@@ -617,21 +656,27 @@ class Features:
         ok = status == 200 and isinstance(body, dict) and body.get("success") is True
         self._note("persona_chosen", now, preset_id=preset_id, status=status, ok=ok)
         if not ok:
-            return [Shown(UI, f"[{_clock(now)}] 你选了「{button.action['name']}」，但没选上（出错了），窗口还在。", now, "persona")] + (
-                await self._offer_personas(now)
-            )
+            # The window and its buttons stay as they were.
+            return [Shown(UI, f"[{_clock(now)}] 你选了「{button.action['name']}」，但没选上（出错了），窗口还在。", now, "persona")]
+        self.pressables.withdraw("persona")
         return [Shown(UI, f"[{_clock(now)}] 你选了「{button.action['name']}」，它之后会照这个性格跟你说话。", now, "persona")]
 
     # ------------------------------------------------------------ icebreaker
 
     async def _icebreaker_texts(self) -> tuple[dict[str, Any], dict[str, Any]]:
+        """The icebreaker's script and lines. Only what was read is kept: a failed read is tried again next time."""
         if self._scripts is None:
             status, body = await self.page.call("GET", ICEBREAKER_SCRIPT_URL)
-            self._scripts = body if status == 200 and isinstance(body, dict) else {}
+            if status == 200 and isinstance(body, dict):
+                self._scripts = body
         if self._locale is None:
-            status, body = await self.page.call("GET", ICEBREAKER_LOCALE_URL.format(locale=self.language))
-            self._locale = body if status == 200 and isinstance(body, dict) else {}
-        return self._scripts, self._locale
+            # The page's language rule (``normalizeLocale``), and zh-CN when its own file cannot be read.
+            for locale in dict.fromkeys((icebreaker_locale(self.language), "zh-CN")):
+                status, body = await self.page.call("GET", ICEBREAKER_LOCALE_URL.format(locale=locale))
+                if status == 200 and isinstance(body, dict):
+                    self._locale = body
+                    break
+        return self._scripts or {}, self._locale or {}
 
     def _text(self, key: str) -> str:
         return str((self._locale or {}).get(key) or "").strip()
@@ -853,9 +898,11 @@ class Features:
         request_id = request_id or self.page._next_request_id()
         node_id = session.node_id
         node = session.node()
+        self.last_text_written = False
         answer = await self._context("user", text, now, free_text=True, request_id=request_id)
         if not answer.get("ok"):
             return await self._abandon(now, step="context", answer=answer)
+        self.last_text_written = True
         body = {
             "lanlan_name": self.page.character_name, "session_id": session.session_id, "day": str(session.day),
             "node_id": node_id, "assistant_line": self._text(str(node.get("lineKey") or "")),
@@ -1148,7 +1195,11 @@ class Features:
                       now, "music")]
 
     async def _decide_song(self, recommendation_id: str, decision: str, now: float, *, by: str) -> tuple[str, dict[str, Any]]:
-        """Report a decision on a song card: ``("saved" | "gone" | "failed", the song)``. A failed one leaves the card up."""
+        """Report a decision on a song card: ``("saved" | "saved_other" | "gone" | "failed", the song)``.
+
+        ``saved_other``: the server kept an earlier decision of the other kind (the first one wins); the song's
+        ``decided`` says which. A failed one leaves the card up.
+        """
         song = self._songs[recommendation_id]
         extra = {"reason": "countdown_elapsed"} if by == "countdown" else {}
         body = self._decision_event(song, decision, now, **extra)
@@ -1158,6 +1209,12 @@ class Features:
             })
         status, answer = await self._event(recommendation_id, decision, now, body=body)
         result = "saved" if status == 200 else "gone" if status == 409 else "failed"
+        # What the server keeps: the first decision on the card wins, so a later one may come back as the other.
+        stored = str(answer.get("state") or decision) if result == "saved" else ""
+        if result == "saved" and stored in ("accepted", "skipped") and stored != decision:
+            decision = stored
+            result = "saved_other"
+        song["decided"] = decision
         # Whatever the answer grants, nothing is played: no audio is fetched and no playback is reported.
         self._note("song_decision", now, id=recommendation_id, name=song["name"], decision=decision, by=by, status=status,
                    result=result, playback_grant=answer.get("playback_grant"), played=False)
@@ -1168,7 +1225,7 @@ class Features:
             return result, song
         self._songs.pop(recommendation_id, None)
         self.pressables.withdraw(f"music:{recommendation_id}")
-        if result == "saved" and decision == "accepted":
+        if result in ("saved", "saved_other") and decision == "accepted":
             # The page would play it now; it is not played here, but the player counts as busy for a song's length.
             self._song_taken_until = max(self._song_taken_until, now + MUSIC_ASSUMED_PLAY_SECONDS)
         return result, song
@@ -1184,6 +1241,9 @@ class Features:
             return [Shown(UI, f"{stamp}，但选择保存失败，请重试（卡片还在）。", now, "music")]
         if result == "gone":
             return [Shown(UI, f"{stamp}，但这首推荐已经失效了。", now, "music")]
+        if result == "saved_other":
+            kept = "听听看" if song.get("decided") == "accepted" else "这次不听"
+            return [Shown(UI, f"{stamp}，但这张卡片之前已经定成「{kept}」了，卡片收起了。", now, "music")]
         if decision == "accepted":
             return [Shown(UI, f"{stamp}：选了《{song['name']}》。（这台电脑一直静音，歌其实没有放出来。）", now, "music")]
         return [Shown(UI, f"{stamp}，卡片收起了。", now, "music")]
@@ -1213,7 +1273,8 @@ class Features:
         and a settings card whose answer's fate was not known is looked into again."""
         shown: list[Shown] = await self._look_into_unsure_cards(now)
         for recommendation_id, song in list(self._songs.items()):
-            if song.get("countdown_done") or now - float(song["shown_at"]) < MUSIC_COUNTDOWN_SECONDS:
+            # A hair of tolerance: the clock moved to the very second it is due may stop a float short of it.
+            if song.get("countdown_done") or now + 1e-6 < float(song["shown_at"]) + MUSIC_COUNTDOWN_SECONDS:
                 continue
             due = float(song["shown_at"]) + MUSIC_COUNTDOWN_SECONDS
             result, song = await self._decide_song(recommendation_id, "accepted", due, by="countdown")
@@ -1224,6 +1285,8 @@ class Features:
                 ))
             elif result == "failed":
                 shown.append(Shown(UI, f"{stamp}，但自动选择没保存上（出错了），卡片还在。", due, "music"))
+            elif result == "saved_other":
+                shown.append(Shown(UI, f"{stamp}，但这张卡片之前已经定成「这次不听」了，卡片收起了。", due, "music"))
         return shown
 
     # ---------------------------------------------------------- music in replies

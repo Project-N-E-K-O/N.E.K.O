@@ -265,3 +265,123 @@ async def test_the_page_storage_goes_into_the_checkpoint(tmp_path):
     assert kept["storage"]["completed_rounds"] == [1] and kept["storage"]["icebreaker_days"]["1"]["started"] is True
     assert kept["pressables"]["next"] > 1
 
+
+
+# ------------------------------------------------------------ third round
+
+
+def _icebreaker_left_unfinished(engine, *, hold_left_seconds: float) -> None:
+    """Day 1's round was watched and its icebreaker left unfinished: the page holds back for two hours from its
+    last step, of which ``hold_left_seconds`` are left when she sits down (her moment begins at engine time)."""
+    import datetime as dt
+
+    from tests.nekobox.frontend.features import ICEBREAKER_BLOCKING_SECONDS
+
+    day = dt.date.fromtimestamp(engine.sim_epoch())
+    engine.features.storage.first_seen_date = day.isoformat()
+    engine.features.storage.settle_round(1, day)
+    last_step = engine.sim_epoch() - ICEBREAKER_BLOCKING_SECONDS + hold_left_seconds
+    engine.features.storage.mark_day(1, started=True, completed=False, updated_at=last_step)
+
+
+async def test_a_greeting_held_back_goes_once_the_hold_is_over_with_the_window_still_open(tmp_path):
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(30), leave("walk_away")], backend=backend,
+                                     max_requests=None, greeting="早呀")
+    _icebreaker_left_unfinished(engine, hold_left_seconds=600)
+    await engine._run_session(_session(hours=0.0))
+    assert len(_events(engine, "greeting_held")) == 1, "held once, not at every look"
+    checks = _events(engine, "greeting_check")
+    assert len(checks) == 1 and ("assistant", "greeting", "早呀") in _conversation(engine)
+
+
+async def test_what_she_typed_that_the_icebreaker_did_not_take_is_not_on_record(tmp_path):
+    backend = Backend()
+    backend.refuse_user_context = True
+    engine, page, _ = _with_features(tmp_path, [OPEN, say("我叫小满", about=["p-name"]), leave("walk_away")], backend=backend)
+    await engine._run_session(_session())
+    assert not [row for row in _conversation(engine) if row[:2] == ("user", "message")]
+    assert "p-name" not in engine.ledger.disclosed_ids()
+    assert _events(engine, "send_failed")
+
+
+async def test_a_press_her_time_runs_out_on_presses_nothing(tmp_path, monkeypatch):
+    from tests.nekobox import engine as engine_module
+
+    monkeypatch.setattr(engine_module, "PRESS_SECONDS", (10.0**6, 10.0**6))
+    engine, page, backend = _with_features(tmp_path, [OPEN, press("b5")])
+    await engine._run_session(_session())
+    assert "没点成：你得走了" in results(engine)[1]
+    assert not backend.sent("/api/icebreaker/choice")
+
+
+async def test_a_press_after_the_window_went_while_she_reached_for_it_presses_nothing(tmp_path):
+    engine, page, backend = _with_features(tmp_path, [OPEN, press("b5"), leave("walk_away")])
+
+    async def window_goes(seconds, moment):
+        page.connected = False
+        return ""
+
+    engine._reach_for = window_goes
+    await engine._run_session(_session())
+    assert "聊天窗口断开了，没点成" in results(engine)[1]
+    assert not backend.sent("/api/icebreaker/choice")
+
+
+async def test_a_request_after_a_reload_is_counted_on_the_new_windows_timer(tmp_path):
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(3), leave("walk_away")], backend=backend, max_requests=1)
+    _done_with_the_icebreaker(engine)
+    original = engine._feature_news
+    reloaded = {"done": False}
+
+    async def reload_once(session):
+        await original(session)
+        if not reloaded["done"] and engine._timer is not None and engine.front.connected and engine.features is not None:
+            # As a reload does: the window's new timer, before the request is sent.
+            reloaded["done"] = True
+            engine._new_timer()
+
+    engine._feature_news = reload_once
+    await engine._run_session(_session())
+    assert reloaded["done"] and page.proactive_bodies
+    assert engine._timer.level == 1, "the request went on the timer of the window that sent it"
+
+
+async def test_a_changed_interval_keeps_the_stays_requests_and_its_cap(tmp_path):
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(60), leave("walk_away")], backend=backend, max_requests=2)
+    _done_with_the_icebreaker(engine)
+    original = page.proactive_chat
+
+    async def change_after_the_first(**kwargs):
+        answer = await original(**kwargs)
+        if len(page.proactive_bodies) == 1:
+            backend.settings = {"proactiveChatInterval": 20}
+            page._ui_frames.append({"type": "conversation_settings_changed", "revision": 2,
+                                    "changed_keys": ["proactiveChatInterval"]})
+        return answer
+
+    page.proactive_chat = change_after_the_first
+    await engine._run_session(_session())
+    assert _events(engine, "proactive_interval_changed")
+    assert len(page.proactive_bodies) == 2 and page.proactive_bodies[1]["base"] == 20.0
+
+
+async def test_a_song_cards_countdown_is_carried_out_at_its_time_in_a_long_stretch(tmp_path):
+    import datetime as dt
+
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(40), leave("walk_away")], backend=backend, max_requests=1)
+    _done_with_the_icebreaker(engine)
+    page.proactive_answer = {**ANSWER, "proactive_recommendations": []}
+    await engine._run_session(_session())
+    features = {event["what"]: event for event in _events(engine, "feature")}
+    offered = dt.datetime.fromisoformat(features["song_offered"]["sim_time"])
+    decided = dt.datetime.fromisoformat(features["song_decision"]["sim_time"])
+    assert features["song_decision"]["by"] == "countdown"
+    assert abs((decided - offered).total_seconds() - 10) <= 1

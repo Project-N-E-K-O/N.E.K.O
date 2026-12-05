@@ -67,7 +67,9 @@ def test_she_starts_as_a_new_user_and_nothing_about_later_is_decided_for_her():
     # No longer a familiar chat partner from the start (owner, 12-05: start from the new-user stage).
     assert "熟悉的聊天对象" not in prompt
     assert "# 你和这个软件" in prompt
-    assert "第 1 天（周一）第一次坐到电脑前时才装上它的" in prompt
+    assert "你是第一次坐到电脑前要用它的时候才装上的" in prompt
+    # Not tied to a day: her first moment may come after day 1, and it is then that she installs it.
+    assert "第 1 天" not in su.install_text(persona)
     assert persona.install.why in prompt and persona.install.device in prompt
     assert "没用过这类东西" in prompt and "试试看" in prompt and "完全不知道你是谁" in prompt
     # Whether she warms to it or keeps it is hers to find out, not written down.
@@ -94,10 +96,10 @@ def test_she_is_told_what_the_software_can_do_and_left_to_use_it_as_she_likes():
     assert "静音" in su.FEATURES_TEXT and "只知道标题" in su.FEATURES_TEXT
 
 
-def test_the_install_line_follows_the_calendar_weekday_and_works_without_an_install():
-    assert su.install_text(_persona()).startswith("你是第 1 天（周三）才装上它的。")
+def test_the_install_line_says_why_and_on_what_and_works_without_an_install():
+    assert su.install_text(_persona()).startswith("你是第一次坐到电脑前要用它的时候才装上的。")
     text = su.install_text(_persona({"day": 1, "why": "朋友推荐", "device": "台式机"}))
-    assert text.startswith("你是第 1 天（周三）第一次坐到电脑前时才装上它的，装在台式机上。为什么装：朋友推荐。")
+    assert text.startswith("你是第一次坐到电脑前要用它的时候才装上的，装在台式机上。为什么装：朋友推荐。")
     assert text.endswith(su.NEW_USER_TEXT)
 
 

@@ -85,6 +85,7 @@ class Backend:
         self.unavailable: set[str] = set()
         self.settings_read_fails = False
         self.questions_unreadable = False
+        self.refuse_user_context = False
 
     def sent(self, path: str, method: str | None = None) -> list[dict]:
         return [item for item in self.requests if item["path"] == path and (method is None or item["method"] == method)]
@@ -173,6 +174,8 @@ class Backend:
         if path == "/choice" and self.choice_failures:
             self.choice_failures -= 1
             return httpx.Response(200, json={"ok": False, "reason": "choice_write_failed"})
+        if path == "/context" and self.refuse_user_context and body.get("role") == "user":
+            return httpx.Response(200, json={"ok": False, "reason": "context_write_failed"})
         if path == "/context":
             writes = len(self.sent("/api/icebreaker/context"))
             if self.context_fails_from and writes >= self.context_fails_from:
@@ -1019,3 +1022,97 @@ def test_the_same_card_coming_again_leaves_a_greyed_card_greyed_and_a_card_up_as
     first, second = _run(twice())
     assert len(first) == 1 and second == [] and _labels(first)["只这一次"] == "b1"
     assert up.pressables.get("b1") is not None
+
+
+# ------------------------------------------------------------ third round
+
+
+def test_a_failed_read_of_the_icebreakers_files_is_tried_again_on_the_next_load():
+    backend = Backend()
+    original = backend.__call__
+    failing = {"on": True}
+
+    def flaky(request):
+        if failing["on"] and request.url.path == ft.ICEBREAKER_SCRIPT_URL:
+            return httpx.Response(503, json={"error": "busy"})
+        return original(request)
+
+    features = _features(backend)
+    features.page._http = httpx.AsyncClient(base_url=features.page.main_url, transport=httpx.MockTransport(flaky))
+    first = _run(features.on_page_load(DAY1_MORNING))
+    assert not any(item.source == "icebreaker" for item in first)
+    _run(features.on_page_closed(DAY1_MORNING + 60))
+    failing["on"] = False
+    second = _run(features.on_page_load(DAY1_MORNING + 86400))
+    assert any(item.text == "第2天的开场白" for item in second)
+
+
+@pytest.mark.parametrize("language, file", [
+    ("zh-CN", "zh-CN"), ("zh", "zh-CN"), ("zh-HK", "zh-TW"), ("en-US", "en"), ("en", "en"), ("ja-JP", "ja"),
+    ("pt-BR", "pt"), ("", "zh-CN"),
+])
+def test_the_icebreakers_language_file_is_named_the_way_the_page_names_it(language, file):
+    assert ft.icebreaker_locale(language) == file
+
+
+def test_a_language_file_that_cannot_be_read_falls_back_to_zh_cn_as_on_the_page():
+    backend = Backend()
+    features = _features(backend, language="en-US")
+    shown = _run(features.on_page_load(DAY1_MORNING))
+    asked = [item["path"] for item in backend.requests if "/icebreaker/locales/" in item["path"]]
+    # The stand-in has no en.json: the page reads en.json first, then zh-CN.json.
+    assert asked == ["/static/tutorial/icebreaker/locales/en.json", "/static/tutorial/icebreaker/locales/zh-CN.json"]
+    assert any(item.text == "第1天的开场白" for item in shown)
+
+
+def test_a_skip_of_the_presets_that_did_not_save_leaves_the_window_up():
+    backend = Backend()
+    features = _features(backend)
+    original = backend.__call__
+
+    def refuse(request):
+        if request.method == "POST" and request.url.path == "/api/characters/persona-onboarding-state":
+            return httpx.Response(503, json={"success": False})
+        return original(request)
+
+    shown = _run(features.on_page_load(DAY1_MORNING))
+    features.page._http = httpx.AsyncClient(base_url=features.page.main_url, transport=httpx.MockTransport(refuse))
+    skipped = _run(features.press(_labels(shown)["先跳过喵"], DAY1_MORNING + 5))
+    assert "没保存上" in skipped[0].text and features.pressables.has("persona")
+    features.page._http = httpx.AsyncClient(base_url=features.page.main_url, transport=httpx.MockTransport(backend))
+    chosen = _run(features.press(_labels(shown)["知心姐姐"], DAY1_MORNING + 9))
+    assert "你选了「知心姐姐」" in chosen[0].text and not features.pressables.has("persona")
+
+
+def test_a_song_the_server_had_decided_otherwise_is_put_down_as_that_and_takes_no_music():
+    backend = Backend()
+    features = _features(backend)
+    original = backend.__call__
+
+    def kept_skipped(request):
+        if request.url.path.endswith("/m-1/events") and json.loads(request.content)["kind"] == "accepted":
+            return httpx.Response(200, json={"success": True, "applied": False, "state": "skipped",
+                                              "playback_grant": False, "action_grant": False})
+        return original(request)
+
+    features.page._http = httpx.AsyncClient(base_url=features.page.main_url, transport=httpx.MockTransport(kept_skipped))
+    shown = _run(features.on_proactive_answer({**ANSWER, "proactive_recommendations": []}, DAY1_MORNING))
+    pressed = _run(features.press(_labels(shown)["听听看"], DAY1_MORNING + 4))
+    assert "之前已经定成「这次不听」" in pressed[0].text
+    assert features.proactive_request(DAY1_MORNING + 60)["is_music_occupied"] is False
+
+
+def test_with_music_the_only_mode_the_hold_ends_when_the_song_would_and_settings_off_hold_for_good():
+    backend = Backend()
+    features = _features(backend, enabled_modes=("music",))
+    backend.settings = {"proactiveMiniGameInviteEnabled": False, "proactiveTheaterInviteEnabled": False}
+    _run(features.read_settings(DAY1_MORNING))
+    shown = _run(features.on_proactive_answer({**ANSWER, "proactive_recommendations": []}, DAY1_MORNING))
+    # A card counting down: held until its ten seconds are up.
+    assert features.proactive_held_until(DAY1_MORNING + 1) == DAY1_MORNING + ft.MUSIC_COUNTDOWN_SECONDS
+    _run(features.press(_labels(shown)["听听看"], DAY1_MORNING + 4))
+    assert features.proactive_held_until(DAY1_MORNING + 5) == DAY1_MORNING + 4 + ft.MUSIC_ASSUMED_PLAY_SECONDS
+    assert features.proactive_held_until(DAY1_MORNING + 4 + ft.MUSIC_ASSUMED_PLAY_SECONDS) is None
+    backend.settings = {"proactiveChatEnabled": False}
+    _run(features.read_settings(DAY1_MORNING + 300))
+    assert features.proactive_held_until(DAY1_MORNING + 300) == float("inf")

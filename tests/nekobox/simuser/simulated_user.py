@@ -246,12 +246,16 @@ FEATURES_TEXT = (
 
 
 def install_text(persona: Persona) -> str:
-    """How she came to have the companion, for her system prompt: on day 1, why, on what, and that she is new to it."""
-    weekday = WEEKDAYS[persona.starts_on_weekday]
+    """How she came to have the companion, for her system prompt: why, on what, and that she is new to it.
+
+    Not tied to a day: she installs it the first time she sits down to use
+    it, which is day 1 of the calendar unless the plan gives her no moment
+    that day. Her first moment says she has just installed it.
+    """
     install = persona.install
     if install is None:
-        return f"你是第 1 天（{weekday}）才装上它的。" + NEW_USER_TEXT
-    return f"你是第 1 天（{weekday}）第一次坐到电脑前时才装上它的，装在{install.device}上。为什么装：{install.why}。" + NEW_USER_TEXT
+        return "你是第一次坐到电脑前要用它的时候才装上的。" + NEW_USER_TEXT
+    return f"你是第一次坐到电脑前要用它的时候才装上的，装在{install.device}上。为什么装：{install.why}。" + NEW_USER_TEXT
 
 
 def build_system_prompt(persona: Persona, *, character_name: str) -> str:
