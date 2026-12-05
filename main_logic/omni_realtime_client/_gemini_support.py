@@ -1143,21 +1143,7 @@ class _GeminiMixin:
                         self._is_first_text_chunk = True  # Reset the first-chunk flag.
                         self._gemini_current_transcript = ""  # Clear accumulation.
                         if not self._skip_until_next_response and not self._interrupted and self.on_new_message:
-                            # A turn opened with no user speech since the last AI frame (the
-                            # model going on after a slow tool result) is not a user input,
-                            # even when it brings a late transcript along: the host reads
-                            # this while opening the turn (TurnMixin._opened_for_the_user).
-                            # When the user's speech that opens it was last heard goes along
-                            # (turn_user_speech_at): a hold the host set after that speech began
-                            # is not lifted by it, so the first words of a reply that sent its
-                            # tool call before them are not taken for a new input.
-                            self.turn_opened_without_user = not _user_spoke_after_ai
-                            self.turn_user_speech_at = float(self._user_recent_activity_time or 0.0)
-                            try:
-                                await self.on_new_message()
-                            finally:
-                                self.turn_opened_without_user = False
-                                self.turn_user_speech_at = 0.0
+                            await self.on_new_message()
                             if not event_owner_is_current():
                                 return
                             # Core rotates the host speech id while opening the

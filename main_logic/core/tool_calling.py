@@ -973,14 +973,6 @@ class ToolCallingMixin:
         target = target.strip() if isinstance(target, str) else ""
         question = args_dict.get("question")
         question = question.strip() if isinstance(question, str) else ""
-        # Where the user's input stood when she asked: the answer may come back after the user
-        # has said something new, and the hold is for the input she asked in, not that one.
-        asked_at = (
-            int(getattr(self, "_user_input_seq", 0)),
-            int(getattr(self, "_user_boundary_seq", 0)),
-            int(getattr(self, "_turn_end_seq", 0)),
-            time.time(),
-        )
         data, may_have_arrived = await self._post_to_task_system(
             "/nekopower/ask_session",
             {
@@ -993,13 +985,12 @@ class ToolCallingMixin:
         )
         text = str((data or {}).get("text") or "").strip()
         if (data or {}).get("status") == "answered" and (data or {}).get("external") is True:
-            # An answer out of an external chat: no dispatch for the rest of this user input.
-            # Keep the later of two holds: an earlier ask that comes back after a later one
-            # must not set the hold back to an input the user has already gone past.
-            held = getattr(self, "_asked_external_at_input", None)
-            self._asked_external_at_input = (
-                asked_at if held is None else tuple(max(pair) for pair in zip(held, asked_at, strict=True))
-            )
+            # An answer out of an external chat: no dispatch until the user speaks again after she
+            # has said something since it came back. Keep the later of two answers: one that
+            # comes back after another must not set the hold back.
+            answered_at = time.monotonic()
+            held = getattr(self, "_external_answer_at", None)
+            self._external_answer_at = answered_at if held is None else max(held, answered_at)
         logger.info(
             "[ask_task_agent] called by name=%s mode=%s lang=%s → %s",
             self.lanlan_name, self.input_mode, _lang,
@@ -1010,48 +1001,32 @@ class ToolCallingMixin:
         return _loc(ASK_TOOL_NO_ANSWER_IN_TIME if may_have_arrived else ASK_TOOL_UNREACHABLE, _lang)
 
     def _asked_external_this_input(self) -> bool:
-        """Whether she was handed an answer from an external chat in the user input still under way.
+        """Whether she was handed an answer from an external chat and the user has not spoken since.
 
-        Counted by user input, not by turn: a realtime reply that goes on
-        after a tool result is a turn of its own, and must stay held. No
-        provider names the input a voice transcript belongs to, so the hold
-        lifts only once all three have happened since she asked:
+        "Since" is counted by what she says, not by turns or transcripts:
+        the hold lifts at the first user utterance (text, or a transcript)
+        that follows a turn end at which she had said something after the
+        answer came back. A new input follows her reply to the old one; the
+        reply that asked has not said anything after the answer yet when
+        a dispatch of its own comes, and no provider names the input a
+        transcript belongs to or ends its turns where the reply ends (Gemini
+        may send ``turn_complete`` right after a tool call, the free and
+        livestream routes rotate turns at ``response.done`` with no
+        ``speech_stopped``). Host-side only, so the same on every route.
 
-        - a user utterance was published (``_user_input_seq``: text, or a
-          transcript);
-        - a user-input boundary was counted (``_user_boundary_seq``: text
-          input, or the realtime client opening a turn for the user);
-        - that boundary came after a turn had ended
-          (``_boundary_after_turn_end`` past ``_turn_end_seq`` as it stood):
-          a new input begins after the reply before it ended, finished or
-          interrupted, while the reply to the input she asked in is still
-          that reply;
-        - and the user's speech behind that boundary was heard after she
-          asked (``_boundary_spoken_at``): Gemini opens a turn only at the
-          reply's first words, which may follow a tool call of the same reply
-          and an early ``turn_complete``; the speech of the input she asked
-          in was heard before she asked, a new input's after.
-
-        So none of these lifts it: the late transcript of the same input (an
-        utterance alone); a Gemini turn the model opens after a slow tool
-        result (no boundary, ``turn_opened_without_user``); the first words
-        of the very reply that asked, when Gemini sent its tool call before
-        them (no turn ended since, or, after an early ``turn_complete``, its
-        speech was heard before she asked). A new input whose tool
-        call comes before its own transcript stays held until that
-        transcript is in, and one that cut in where no turn end was sent
-        stays held until the next: the safe side.
+        So none of these lifts it: the late transcript of the input she
+        asked in; a turn end before she has relayed the answer; a sound the
+        user makes while the answer is on its way; the next words she says
+        in that same reply. On the safe side, these stay held for one more
+        input: a new input whose reply calls ``dispatch_task`` before its
+        transcript is in; one that cuts in before she has said anything
+        after the answer; the reply to an input the user gave while the
+        answer was on its way (that reply has the answer in front of it).
         """
-        at = getattr(self, "_asked_external_at_input", None)
+        at = getattr(self, "_external_answer_at", None)
         if at is None:
             return False
-        utterances, boundaries, turn_ends, asked_at = at
-        return not (
-            int(getattr(self, "_user_input_seq", 0)) > utterances
-            and int(getattr(self, "_user_boundary_seq", 0)) > boundaries
-            and int(getattr(self, "_boundary_after_turn_end", 0)) > turn_ends
-            and float(getattr(self, "_boundary_spoken_at", 0.0)) > asked_at
-        )
+        return not float(getattr(self, "_utterance_after_said_at", 0.0)) > at
 
     # ------------------------------------------------------------------
     # Built-in tool: query_public_knowledge

@@ -404,8 +404,6 @@ class TurnMixin:
         if self._takeover_active:
             logger.info("[%s] session takeover active: suppressing ordinary realtime new-message handling", self.lanlan_name)
             return False
-        if still_owned is None:
-            self._note_realtime_turn_opened()
 
         # Reset streaming resampler; new-round audio must not continue the old round's state.
         self.audio_resampler.clear()
@@ -1361,39 +1359,9 @@ class TurnMixin:
             reply_turn.turn_ended = True
         return turn_end_msg
 
-    def _opened_for_the_user(self) -> bool:
-        """Whether the realtime client opens this turn for something the user said.
-
-        Gemini opens a turn for every model reply, also when the model goes
-        on after a slow tool result with no user speech in between; it says
-        so (``turn_opened_without_user``). Every other entry opens one for
-        the user (server VAD at ``speech_stopped``, independent ASR).
-        """
-        session = getattr(self, "session", None)
-        return getattr(session, "turn_opened_without_user", False) is not True
-
-    def _note_realtime_turn_opened(self) -> None:
-        """Count the realtime client opening a turn as a boundary of user input, when it is one."""
-        if self._opened_for_the_user():
-            self._note_user_input_boundary(spoke_at=self._turn_user_speech_at())
-
-    def _turn_user_speech_at(self) -> float | None:
-        """When the user's speech that the realtime client opens this turn for was heard, if it says (Gemini)."""
-        spoke_at = getattr(getattr(self, "session", None), "turn_user_speech_at", 0.0)
-        return float(spoke_at) if isinstance(spoke_at, (int, float)) and spoke_at > 0 else None
-
-    def _note_user_input_boundary(self, *, spoke_at: float | None = None) -> None:
-        """Count a boundary of user input: a text input, or the realtime client opening a turn for the user.
-
-        One of the things that lift the hold on dispatch after an external
-        chat answered (``ToolCallingMixin._asked_external_this_input``).
-        ``spoke_at`` is when the user's speech it stands for was heard, where
-        the client says (Gemini opens the turn at the reply's first words,
-        which may come after a tool call of that same reply); otherwise now.
-        """
-        self._user_boundary_seq = int(getattr(self, "_user_boundary_seq", 0)) + 1
-        self._boundary_after_turn_end = int(getattr(self, "_turn_end_seq", 0))
-        self._boundary_spoken_at = float(spoke_at) if spoke_at is not None else time.time()
+    def _note_she_said(self) -> None:
+        """Note when she last said something (published text): see ToolCallingMixin._asked_external_this_input."""
+        self._last_said_at = time.monotonic()
 
     def _close_turn_tool_state(self) -> bool:
         """Reset what a turn noted about its tool calls; returns whether it acted through one.
@@ -1407,8 +1375,8 @@ class TurnMixin:
         # external chat is not checked afterwards either: the check could file what
         # outsiders said there as work she agreed to, which dispatch itself refuses then.
         acted = acted or bool(getattr(self, "_asked_external_this_input", lambda: False)())
-        # A turn ended: a boundary counted from now on begins a new input (see there).
-        self._turn_end_seq = int(getattr(self, "_turn_end_seq", 0)) + 1
+        # A turn ended: what the user says from now on follows what she said up to here.
+        self._turn_end_said_at = float(getattr(self, "_last_said_at", 0.0))
         self._turn_acted_through_tools = False
         self._turn_has_spoken = False
         # The user's words belong to the turn they started. A later turn she
@@ -2347,9 +2315,10 @@ class TurnMixin:
         # the plugin bus event still publishes ``cleaned``.
         self._latest_user_utterance = text
         # A user utterance, by text or by voice (a transcript may come late, after the reply of
-        # its own input began): one of the two things that lift the hold on dispatch after an
-        # external chat answered (``ToolCallingMixin._asked_external_this_input``).
-        self._user_input_seq = int(getattr(self, "_user_input_seq", 0)) + 1
+        # its own input began): it follows what she had said by the last turn end, which lifts
+        # the hold on dispatch after an external chat answered once that came after the answer
+        # (``ToolCallingMixin._asked_external_this_input``).
+        self._utterance_after_said_at = float(getattr(self, "_turn_end_said_at", 0.0))
         published_at = time.time() if ts is None else ts
         event_id = uuid4().hex
         # Plugin conversations bus: original user wording, paired with _publish_ai_message_to_plugin_bus;
@@ -3278,6 +3247,7 @@ class TurnMixin:
             # longer leaves the user facing silence. Not before the check
             # above: text it turns away was never said.
             self._turn_has_spoken = True
+            self._note_she_said()
 
         # Append to current AI text buffer, later flushed for activity-tracker
         # unfinished_thread detection. Rejected guarded publishing must not pollute buffers,

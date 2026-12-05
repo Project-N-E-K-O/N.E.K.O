@@ -819,8 +819,6 @@ class StreamingMixin:
                     # State machine: text-mode stream_text must emit USER_INPUT too.
                     # handle_new_message runs only in voice mode; this is its text-mode counterpart.
                     await self.state.fire(SessionEvent.USER_INPUT, sid=new_user_sid)
-                    # A boundary of user input, as handle_new_message counts one for voice.
-                    self._note_user_input_boundary()
                     # Activity tracker: real text-mode user input. Deliberately avoid placing it in handle_new_message,
                     # which proactive-abort cleanup also calls (see
                     # main_routers/system_router.py), not representing user activity.

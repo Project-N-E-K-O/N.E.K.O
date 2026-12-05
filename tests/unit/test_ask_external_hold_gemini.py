@@ -66,7 +66,8 @@ def _content(*, text: str = "", transcript: str = "", turn_complete: bool = Fals
         voice_activity_detection_signal=None,
         server_content=SimpleNamespace(
             input_transcription=SimpleNamespace(text=transcript) if transcript else None,
-            output_transcription=None,
+            # What she says arrives as the transcript of her audio.
+            output_transcription=SimpleNamespace(text=text) if text else None,
             model_turn=model_turn,
             interrupted=False,
             turn_complete=turn_complete,
@@ -84,13 +85,14 @@ def _tool_call(call_id: str, name: str, args: dict):
 
 
 class _Clock:
-    """The real time, nudged so that no two readings are equal (a coarse clock may give the same twice).
+    """The real clocks, nudged so that no two readings are equal (a coarse clock may give the same twice).
 
-    Shared by the core modules, the Gemini handler and the test's own readings: what the hold
-    compares (speech heard after she asked, strictly) then follows the order things happen in.
+    Shared by the core modules and the Gemini handler: what the hold compares (she said something
+    after the answer came back, strictly) then follows the order things happen in.
     """
 
     last = 0.0
+    last_monotonic = 0.0
 
     def __getattr__(self, name):
         return getattr(time, name)
@@ -98,6 +100,10 @@ class _Clock:
     def time(self) -> float:
         _Clock.last = max(time.time(), _Clock.last + 1e-6)
         return _Clock.last
+
+    def monotonic(self) -> float:
+        _Clock.last_monotonic = max(time.monotonic(), _Clock.last_monotonic + 1e-6)
+        return _Clock.last_monotonic
 
 
 async def _setup(monkeypatch):
@@ -121,9 +127,9 @@ async def _setup(monkeypatch):
     monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: _AgentProcess())
     manager._register_task_tools()
 
-    async def on_new_message():
-        # What handle_new_message does for the dispatch hold, without the rest of a session.
-        manager._note_realtime_turn_opened()
+    async def on_text_delta(text, *args, **kwargs):
+        # What send_lanlan_response notes for the dispatch hold once the chunk is published.
+        manager._note_she_said()
 
     async def on_input_transcript(text, *args, **kwargs):
         manager._publish_user_utterance_to_plugin_bus(text, is_voice_source=True)
@@ -139,7 +145,7 @@ async def _setup(monkeypatch):
         "test-key",
         model="gemini-live",
         api_type="gemini",
-        on_new_message=on_new_message,
+        on_text_delta=on_text_delta,
         on_input_transcript=on_input_transcript,
         on_response_done=on_response_done,
         on_tool_call=on_tool_call,
@@ -237,19 +243,23 @@ async def test_the_next_input_whose_reply_starts_with_a_tool_call_lifts_the_hold
     assert _dispatches(sent) == 1
 
 
-async def test_gemini_says_when_the_speech_it_opens_a_turn_for_was_heard(monkeypatch):
+async def test_a_short_sound_while_the_answer_is_on_its_way_does_not_let_dispatch_through(monkeypatch):
+    # The user asks; the tool call; an early turn_complete; a short "嗯" (local VAD hears it) while
+    # the external chat answers; then the reply's first words open a turn with the late transcript.
     manager, client, feed, user_speaks, quiet, sent, session = await _setup(monkeypatch)
-    seen: list[tuple[bool, float]] = []
-
-    async def on_new_message():
-        seen.append((client.turn_opened_without_user, client.turn_user_speech_at))
-
-    client.on_new_message = on_new_message
     user_speaks()
-    heard = client._user_recent_activity_time
-    quiet()
+    await feed(_content(transcript="你好"))
+    await feed(_content(text="你好呀"))
+    await feed(_content(turn_complete=True))
 
-    await feed(_content(text="你好"))
+    await asyncio.sleep(0.01)
+    user_speaks()
+    await feed(_tool_call("c1", "ask_task_agent", {"target": "QQ群", "question": "刚才怎么回事"}))
+    await feed(_content(turn_complete=True))
+    await asyncio.sleep(0.01)
+    user_speaks()
+    await feed(_content(transcript="问问 QQ 群里刚才怎么回事，然后照那个去办"))
+    await feed(_content(text="群里说……"))
+    await feed(_tool_call("c2", "dispatch_task", {"task": "照群里说的去办"}))
 
-    assert seen == [(False, heard)]
-    assert (client.turn_opened_without_user, client.turn_user_speech_at) == (False, 0.0)
+    assert _dispatches(sent) == 0

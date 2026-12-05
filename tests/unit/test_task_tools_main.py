@@ -54,9 +54,9 @@ class _Manager(ToolCallingMixin, TurnMixin, NotifyMixin):
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch):
-    # The dispatch hold compares when speech was heard with when she asked, strictly: on a
-    # coarse clock two readings in a row can be equal. The two modules that read it get a
-    # clock that never gives the same reading twice (the real time, nudged forward).
+    # The dispatch hold compares when she last said something with when the answer came back,
+    # strictly: on a coarse clock two readings in a row can be equal. The two modules that read
+    # it get a clock that never gives the same reading twice (the real one, nudged forward).
     import time as real_time
 
     class _Clock:
@@ -65,8 +65,8 @@ def _isolated(monkeypatch):
         def __getattr__(self, name):
             return getattr(real_time, name)
 
-        def time(self) -> float:
-            _Clock.last = max(real_time.time(), _Clock.last + 1e-6)
+        def monotonic(self) -> float:
+            _Clock.last = max(real_time.monotonic(), _Clock.last + 1e-6)
             return _Clock.last
 
     monkeypatch.setattr("main_logic.core.tool_calling.time", _Clock())
@@ -593,10 +593,10 @@ def _paths(process) -> list[str]:
 
 
 def _new_input(manager, text: str, *, voice: bool) -> None:
-    """A user input as the session sees one: the reply before it ends (finished or cut off), then
-    its boundary, then its words (text or transcript)."""
+    """A user input as the session sees one: she says something, her reply ends (finished or cut
+    off), then the user's words (text or transcript)."""
+    manager._note_she_said()
     manager._close_turn_tool_state()
-    manager._note_user_input_boundary()
     manager._publish_user_utterance_to_plugin_bus(text, is_voice_source=voice)
 
 
@@ -629,38 +629,60 @@ async def test_after_an_external_chat_answered_dispatch_waits_for_the_users_next
 async def test_the_late_transcript_of_the_same_input_does_not_lift_the_hold(agent_process):
     agent_process(_routes({"status": "answered", "external": True, "text": "答案"}))
     manager = _manager()
-    # Realtime: the turn opens for the user; the transcript of what they said comes later.
-    manager._note_user_input_boundary()
+    _new_input(manager, "上一句", voice=True)
 
     await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
+    # The transcript of what the user said comes after the ask, before or after an early turn end.
     manager._publish_user_utterance_to_plugin_bus("问一下群里刚才聊了什么", is_voice_source=True)
-
+    assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
+    manager._close_turn_tool_state()
+    manager._publish_user_utterance_to_plugin_bus("问一下群里刚才聊了什么", is_voice_source=True)
     assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
 
 
 @pytest.mark.asyncio
-async def test_a_turn_opened_after_the_tool_result_does_not_lift_the_hold(agent_process):
-    # Gemini opens a turn of its own for what she says after a slow tool result.
+async def test_a_turn_end_and_a_user_sound_before_she_relayed_the_answer_do_not_lift_the_hold(agent_process):
+    # Gemini: the tool call, an early turn_complete, a short sound from the user while the answer
+    # is on its way (taken for speech: a new turn and a transcript), then she relays the answer.
     agent_process(_routes({"status": "answered", "external": True, "text": "答案"}))
     manager = _manager()
-    _new_input(manager, "问一下群里", voice=True)
+    _new_input(manager, "问问群里，然后照那个去办", voice=True)
 
     await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
-    manager._note_user_input_boundary()
+    manager._close_turn_tool_state()
+    manager._publish_user_utterance_to_plugin_bus("嗯", is_voice_source=True)
+    manager._note_she_said()
 
     assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
     assert manager._close_turn_tool_state() is True
+    # Once the reply that relayed it has ended, the user's next words lift it.
+    manager._publish_user_utterance_to_plugin_bus("好，派吧", is_voice_source=True)
+    assert await manager._handle_dispatch_task_call({"task": "整理成文档"}) == "已受理。"
 
 
 @pytest.mark.asyncio
-async def test_an_answer_that_comes_back_after_the_user_said_something_new_holds_nothing(agent_process):
+async def test_she_must_have_said_something_after_the_answer_before_the_turn_end(agent_process):
+    agent_process(_routes({"status": "answered", "external": True, "text": "答案"}))
+    manager = _manager()
+    _new_input(manager, "问一下群里", voice=False)
+    manager._note_she_said()  # "让我问问" before the tool call
+
+    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
+    manager._close_turn_tool_state()
+    manager._publish_user_utterance_to_plugin_bus("好", is_voice_source=False)
+
+    assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
+
+
+@pytest.mark.asyncio
+async def test_the_reply_to_an_input_given_while_the_answer_was_on_its_way_stays_held(agent_process):
+    # That reply has the outsiders' answer in front of it.
     manager = _manager()
     _new_input(manager, "问一下群里", voice=False)
     answer = {"status": "answered", "external": True, "text": "答案"}
 
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/nekopower/ask_session"):
-            # The user goes on while the answer is still on its way.
             _new_input(manager, "算了，帮我订个闹钟", voice=False)
             return httpx.Response(200, json=answer)
         return httpx.Response(200, json={"kind": "accepted", "text": "已受理。"})
@@ -669,97 +691,9 @@ async def test_an_answer_that_comes_back_after_the_user_said_something_new_holds
 
     await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
 
+    assert await manager._handle_dispatch_task_call({"task": "订闹钟"}) == ASK_TOOL_DISPATCH_HELD["zh"]
+    _new_input(manager, "订闹钟吧", voice=False)
     assert await manager._handle_dispatch_task_call({"task": "订闹钟"}) == "已受理。"
-
-
-@pytest.mark.asyncio
-async def test_a_late_transcript_and_a_turn_the_model_opened_on_its_own_do_not_lift_the_hold(agent_process):
-    # Gemini: the turn opens for the user (boundary), the ask is made, a late piece of the same
-    # transcript arrives, and the model goes on after the slow tool result in a turn of its own.
-    agent_process(_routes({"status": "answered", "external": True, "text": "答案"}))
-    manager = _manager()
-    manager.session = SimpleNamespace(turn_opened_without_user=False)
-    manager._note_user_input_boundary()
-
-    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
-    manager._publish_user_utterance_to_plugin_bus("问一下群里刚才聊了什么", is_voice_source=True)
-    manager.session.turn_opened_without_user = True
-    manager._note_realtime_turn_opened()
-    manager.session.turn_opened_without_user = False
-
-    assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
-    assert manager._close_turn_tool_state() is True
-
-
-@pytest.mark.asyncio
-async def test_gemini_sending_the_tool_call_before_any_words_does_not_lift_the_hold(agent_process):
-    # The order Gemini can take: the tool call comes on its own, before any text or audio, so no
-    # turn was opened (no boundary) when she asked; the answer comes back; the late transcript of
-    # the same input is delivered; then the first AI content opens the turn, for the user.
-    agent_process(_routes({"status": "answered", "external": True, "text": "答案"}))
-    manager = _manager()
-    manager.session = SimpleNamespace(turn_opened_without_user=False)
-    _new_input(manager, "上一句", voice=True)
-    manager._close_turn_tool_state()  # the reply to the sentence before ends
-
-    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
-    manager._publish_user_utterance_to_plugin_bus("问问 QQ 群里刚才怎么回事，然后照那个去办", is_voice_source=True)
-    manager._note_realtime_turn_opened()
-
-    assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
-    assert manager._close_turn_tool_state() is True
-    # Once that reply has ended, the user's next input lifts it.
-    _new_input(manager, "好，派吧", voice=True)
-    assert await manager._handle_dispatch_task_call({"task": "整理成文档"}) == "已受理。"
-
-
-@pytest.mark.asyncio
-async def test_a_boundary_for_speech_heard_before_she_asked_does_not_lift_the_hold(agent_process):
-    # Gemini: the speech that the turn is opened for was heard before the ask, even after an early
-    # turn_complete ended a turn in between.
-    agent_process(_routes({"status": "answered", "external": True, "text": "答案"}))
-    manager = _manager()
-    spoke_at = 1.0  # long before she asked
-    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
-    manager._publish_user_utterance_to_plugin_bus("问问群里", is_voice_source=True)
-    manager._close_turn_tool_state()
-    manager._note_user_input_boundary(spoke_at=spoke_at)
-
-    assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
-    # Speech heard after she asked, behind a boundary after a turn ended: a new input.
-    manager._close_turn_tool_state()
-    asked_at = manager._asked_external_at_input[3]
-    manager._note_user_input_boundary(spoke_at=asked_at + 1.0)
-    manager._publish_user_utterance_to_plugin_bus("好，派吧", is_voice_source=True)
-    assert await manager._handle_dispatch_task_call({"task": "整理成文档"}) == "已受理。"
-
-
-@pytest.mark.parametrize(
-    ("session", "for_user"),
-    [
-        (None, True),
-        (SimpleNamespace(), True),
-        (SimpleNamespace(turn_opened_without_user=False), True),
-        (SimpleNamespace(turn_opened_without_user=True), False),
-    ],
-)
-def test_a_turn_is_taken_for_the_user_unless_the_client_says_otherwise(session, for_user):
-    manager = _manager()
-    manager.session = session
-
-    assert manager._opened_for_the_user() is for_user
-
-
-def test_gemini_says_so_while_it_opens_a_turn_with_no_user_speech():
-    import inspect
-
-    from main_logic.omni_realtime_client import _gemini_support
-
-    source = inspect.getsource(_gemini_support)
-    assert "self.turn_opened_without_user = not _user_spoke_after_ai" in source
-    assert source.index("self.turn_opened_without_user = not _user_spoke_after_ai") < source.index(
-        "self.turn_user_speech_at = float(self._user_recent_activity_time or 0.0)"
-    ) < source.index("await self.on_new_message()") < source.index("self.turn_user_speech_at = 0.0")
 
 
 @pytest.mark.asyncio
@@ -771,7 +705,7 @@ async def test_an_earlier_ask_coming_back_late_does_not_set_back_a_later_hold(mo
         async def post(self, url, **kwargs):
             body = kwargs["json"]
             if url.endswith("/nekopower/ask_session") and body["question"] == "A":
-                # Ask A of input 1 is slow: it comes back after input 2 asked and was answered.
+                # Ask A is slow: it comes back after ask B was answered and she relayed that.
                 await first_back.wait()
             if url.endswith("/nekopower/ask_session"):
                 return httpx.Response(200, json={"status": "answered", "external": True, "text": "答案"})
@@ -781,30 +715,28 @@ async def test_an_earlier_ask_coming_back_late_does_not_set_back_a_later_hold(mo
     _new_input(manager, "输入一", voice=False)
     slow = asyncio.create_task(manager._handle_ask_task_agent_call({"target": "QQ群", "question": "A"}))
     await asyncio.sleep(0)
-    _new_input(manager, "输入二", voice=False)
     await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "B"})
+    manager._note_she_said()
     first_back.set()
     await slow
+    manager._close_turn_tool_state()
+    manager._publish_user_utterance_to_plugin_bus("输入二", is_voice_source=False)
 
-    # Input 2 was answered by an external chat: its dispatch stays held.
+    # She has said nothing since A came back: still held.
     assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
-    # And the next input lifts it.
     _new_input(manager, "输入三", voice=False)
     assert await manager._handle_dispatch_task_call({"task": "订闹钟"}) == "已受理。"
 
 
-def test_both_entries_count_a_boundary_of_user_input():
+def test_the_hold_is_read_only_from_what_the_host_itself_notes():
     import inspect
 
-    from main_logic.core import streaming
-
-    # Voice: the realtime client opening a turn for the user (not a proactive turn, which passes still_owned).
-    voice = inspect.getsource(TurnMixin.handle_new_message)
-    assert "if still_owned is None:\n            self._note_realtime_turn_opened()" in voice
-    # Text: right where a typed message fires USER_INPUT.
-    text = inspect.getsource(streaming)
-    assert "SessionEvent.USER_INPUT, sid=new_user_sid)\n                    # A boundary of user input" in text
-    assert text.count("self._note_user_input_boundary()") == 1
+    # When she said something: right where a published chunk marks the turn as spoken.
+    send = inspect.getsource(TurnMixin.send_lanlan_response)
+    assert "self._turn_has_spoken = True\n            self._note_she_said()" in send
+    # No provider signal goes into it.
+    hold = inspect.getsource(ToolCallingMixin._asked_external_this_input)
+    assert "session" not in hold.split('"""')[-1]
 
 
 @pytest.mark.asyncio
@@ -1638,6 +1570,8 @@ async def test_only_text_that_was_published_counts_as_having_spoken(published):
 
     assert (result is None) is (not published)
     assert manager._turn_has_spoken is published
+    # And when she said it, for the hold on dispatch after an external chat answered.
+    assert (getattr(manager, "_last_said_at", 0.0) > 0) is published
 
 
 @pytest.mark.asyncio

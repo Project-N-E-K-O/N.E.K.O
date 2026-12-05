@@ -229,9 +229,12 @@ def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
     to the session last in use.
 
     A kind of session or a chat platform the description names is more
-    than a word: a candidate not of that kind or not on that platform does
-    not meet the description (``Ranked.meets``) whatever else it shares
-    with it, also when no candidate is on that platform at all.
+    than a word. Those it names are hard constraints, any one of each will
+    do: a candidate of none of the kinds named, or on none of the platforms
+    named, does not meet the description (``meets``) whatever else it
+    shares with it, also when no candidate is on such a platform at all.
+    In the score the kinds named count as one word, and the platforms as
+    another.
     """
     import math
 
@@ -428,7 +431,7 @@ class MainAsk:
         text = words.get(reason) or words["failed"]
         return MainAskAnswer(
             REFUSED,
-            text.format(name=_shown_name(session), days=settings.SESSION_SINGLE_LIFETIME_DAYS),
+            text.format(name=_shown_name(session)),
             reason,
             session_id=session.id,
         )
