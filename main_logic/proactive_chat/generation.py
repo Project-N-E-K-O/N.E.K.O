@@ -1624,7 +1624,10 @@ async def _generate_phase2_stream(
     if not aborted and (
         invalid_reply or (full_text.strip() and not source_tag and expects_source_tag)
     ):
-        print(f"[{lanlan_name}] Phase 2 输出无合法来源标签，尝试格式自救 regen")
+        fix_trigger = (
+            "truncated" if truncated else "invalid_reply" if invalid_reply else "missing_tag"
+        )
+        print(f"[{lanlan_name}] Phase 2 输出格式不合格（{fix_trigger}），尝试格式自救 regen")
         if mgr.state.is_proactive_preempted(proactive_sid):
             _abort(PROACTIVE_REASON_DELIVERY_PREEMPTED)
         else:
@@ -1726,9 +1729,10 @@ async def _generate_phase2_stream(
     if leak_tag and not source_tag:
         source_tag = leak_tag
     response_text = _clean_proactive_reply(full_text)
-    if _text_is_pass_sentinel(response_text):
-        # An envelope such as ``{"text":"PASS"}`` only reveals the sentinel
-        # after unwrapping, so the in-stream PASS probes never saw it.
+    if "[PASS]" in response_text.upper() or _text_is_pass_sentinel(response_text):
+        # An envelope such as ``{"text":"PASS"}`` or an escaped ``[PASS]``
+        # only reveals the sentinel after unwrapping, so the in-stream PASS
+        # probes never saw it.
         await _release_proactive_turn(mgr, proactive_sid)
         return Phase2Generation(
             result=ProactiveChatResult(
@@ -3355,6 +3359,9 @@ def _unwrap_proactive_reply(text: str) -> str:
 
 def _strip_proactive_annotation(line: str) -> str | None:
     candidate = _strip_proactive_source_separator(line)
+    if _PROACTIVE_MARKDOWN_LINK_RE.match(candidate):
+        # Keep ``[屏幕/插件](url)`` intact; only a bare label is framing.
+        return None
     if _PROACTIVE_SOURCE_LINE_RE.fullmatch(candidate):
         return ""
     status = _PROACTIVE_STATUS_LABEL_RE.match(candidate)
@@ -3403,7 +3410,9 @@ def _clean_proactive_reply(text: str) -> str:
         if line.strip():
             lines.append(line)
     response = _strip_proactive_intent_label_leak("\n".join(lines).strip())
-    if response.endswith((",", "，", "、", ":", "：", ";", "；")):
+    # A trailing colon / semicolon is a normal lead-in to an attached song or
+    # link card; only comma-like endings still read as a cut-off half sentence.
+    if response.endswith((",", "，", "、")):
         return ""
     return response
 
