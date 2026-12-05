@@ -522,6 +522,7 @@ def test_changed_settings_change_the_proactive_request_as_the_page_builds_it():
     assert features.proactive_request() == {
         "enabled_modes": ["video", "music", "meme"], "base_interval_seconds": 20.0, "is_music_occupied": False,
         "mini_game_invite_enabled": True, "theater_invite_enabled": True, "vision_chat_enabled": True,
+        "vision_interval_seconds": 10.0,
     }
 
     async def change(**settings):
@@ -556,10 +557,26 @@ def test_the_screen_chat_switch_goes_with_the_request_and_alone_needs_screen_acc
     assert features.proactive_request() == {
         "enabled_modes": [], "base_interval_seconds": 15.0, "is_music_occupied": False,
         "mini_game_invite_enabled": False, "theater_invite_enabled": False, "vision_chat_enabled": True,
+        "vision_interval_seconds": 10.0,
     }
     backend.settings = {**backend.settings, "proactiveVisionChatEnabled": False}
     _run(features.read_settings(DAY1_MORNING))
     assert features.proactive_request() is None
+
+
+def test_the_screen_chat_interval_in_the_settings_goes_with_the_request():
+    backend = Backend()
+    features = _features(backend, enabled_modes=("video",))
+    assert features.proactive_request()["vision_interval_seconds"] == 10.0
+    # NEKO was asked to look at the screen less often.
+    backend.settings = {"proactiveVisionInterval": 600}
+    _run(features.read_settings(DAY1_MORNING))
+    assert features.proactive_request()["vision_interval_seconds"] == 600.0
+    # Not one the server stores (it allows 1 to 3600 seconds): the sandbox falls back to the page's default,
+    # where the page would take the value as it is.
+    backend.settings = {"proactiveVisionInterval": 0}
+    _run(features.read_settings(DAY1_MORNING))
+    assert features.proactive_request()["vision_interval_seconds"] == 10.0
 
 
 # ---------------------------------------------------------- recommendations
