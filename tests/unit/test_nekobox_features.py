@@ -187,9 +187,13 @@ def test_the_tour_gives_one_round_a_day_round_one_first():
     storage.settle_round(1, monday)
     assert storage.next_auto_round(monday) is None  # one round a day
     assert storage.next_auto_round(monday + dt.timedelta(days=1)) == 2
-    # Days she did not open it are not made up: the next round, one a day.
-    assert storage.next_auto_round(monday + dt.timedelta(days=5)) == 2
-    for number in range(2, 8):
+    # Days she did not open it are not made up: the next round, one a day, even with several due.
+    saturday = monday + dt.timedelta(days=5)
+    assert storage.next_auto_round(saturday) == 2
+    storage.settle_round(2, saturday)
+    assert storage.next_auto_round(saturday) is None
+    assert storage.next_auto_round(saturday + dt.timedelta(days=1)) == 3
+    for number in range(3, 8):
         storage.settle_round(number, monday + dt.timedelta(days=number - 1))
     assert storage.next_auto_round(monday + dt.timedelta(days=20)) is None
     again = ft.PageStorage.from_dict(json.loads(json.dumps(storage.to_dict())))

@@ -30,6 +30,13 @@ What it mirrors from ``static/app``:
   asks for a fresh screenshot over the websocket and the page answers
   (``static/app/app-proactive.js``, ``app-websocket.js``).
 
+The page's features (the new-user tour and icebreaker, persona presets,
+settings cards, recommendations, songs) live in
+:mod:`tests.nekobox.frontend.features`. This module only carries their
+requests (:meth:`HeadlessFrontend.call`) and keeps the frames meant for them
+apart from the conversation (:meth:`HeadlessFrontend.take_ui_frames`); the
+turn end of a spoken icebreaker line is not a reply and is dropped.
+
 There is no screen here: :meth:`HeadlessFrontend.set_screen` is given the
 picture that is on the simulated user's screen, from the run's picture
 library, and that is what "capturing the screen" returns.

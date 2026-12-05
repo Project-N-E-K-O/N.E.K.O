@@ -195,6 +195,23 @@ NEW_USER_TEXT = (
 )
 
 
+#: What the software can do, as she read it when she installed it (owner, 12-05: she uses features now and
+#: then, as she likes, with no quota). Only the first batch is here: what the headless page can carry out.
+FEATURES_TEXT = (
+    "# 这个软件能做什么\n"
+    "装的时候看了介绍，大概知道这些。用不用、什么时候用，你自己看着办，没人规定你要用；你是来用它的，不是来挨个试功能的。\n"
+    "- 跟它聊天。介绍里说它会记住你说过的事。\n"
+    "- 头一个星期，每天第一次打开会先放一小段新手引导，然后它说几句开场白，给两个回答让你点；不想点也可以直接打字回它。"
+    "第一天还会弹出一个窗口让你给它挑一种性格，也可以跳过。\n"
+    "- 它会时不时主动找你说话，有时附上推荐的视频、表情包或者一首歌的卡片。卡片可以点开、跳过，或者不理；"
+    "歌的卡片不点的话过 10 秒会自动放。\n"
+    "- 想让它改改自己的习惯（比如少主动找你、别主动推歌、换个搭话的频率），直接跟它说；"
+    "有的改动它会弹一张确认卡片，让你点「只这一次」或者「拒绝」。\n"
+    "- 窗口里能点的东西前面有方括号编号，比如 [b3]，用 press 点。\n"
+    "- 这台电脑一直是静音的，放歌你也听不到声音；点开的视频、网页在这里看不到内容，你只知道标题。"
+)
+
+
 def install_text(persona: Persona) -> str:
     """How she came to have the companion, for her system prompt: on day 1, why, on what, and that she is new to it."""
     weekday = WEEKDAYS[persona.starts_on_weekday]
@@ -213,6 +230,7 @@ def build_system_prompt(persona: Persona, *, character_name: str) -> str:
         "你是用户这一边，不是助手。\n\n"
         f"# 你是谁\n{persona.card}\n\n"
         f"# 你和这个软件\n{install_text(persona)}\n\n"
+        f"{FEATURES_TEXT}\n\n"
         f"# 关于你的固定事实（每条前面是 id）\n{stable}\n\n"
         f"# 你怎么说话\n{style}\n\n"
         "# 这是怎么进行的\n"

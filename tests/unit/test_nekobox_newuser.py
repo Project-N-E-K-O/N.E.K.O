@@ -73,6 +73,22 @@ def test_she_starts_as_a_new_user_and_nothing_about_later_is_decided_for_her():
         assert decided not in prompt
 
 
+def test_she_is_told_what_the_software_can_do_and_left_to_use_it_as_she_likes():
+    prompt = su.build_system_prompt(load_persona("xiaoman"), character_name="奈奈")
+    assert su.FEATURES_TEXT in prompt
+    # The first batch only (owner, 12-05): icebreaker and presets, recommendations and songs, settings cards.
+    for feature in ("开场白", "挑一种性格", "推荐的视频", "一首歌", "改改自己的习惯", "只这一次", "press"):
+        assert feature in su.FEATURES_TEXT, feature
+    for not_now in ("小游戏", "一起看", "串门", "提醒", "操作电脑"):
+        assert not_now not in su.FEATURES_TEXT, not_now
+    # No quota: whether and when is hers.
+    assert "没人规定你要用" in su.FEATURES_TEXT
+    for quota in ("至少", "每天要", "配额", "必须"):
+        assert quota not in su.FEATURES_TEXT, quota
+    # Nothing is ever played or shown: she knows, so she does not talk about a song she "heard".
+    assert "静音" in su.FEATURES_TEXT and "只知道标题" in su.FEATURES_TEXT
+
+
 def test_the_install_line_follows_the_calendar_weekday_and_works_without_an_install():
     assert su.install_text(_persona()).startswith("你是第 1 天（周三）才装上它的。")
     text = su.install_text(_persona({"day": 1, "why": "朋友推荐", "device": "台式机"}))
