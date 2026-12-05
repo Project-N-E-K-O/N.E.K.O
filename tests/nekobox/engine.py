@@ -1588,12 +1588,13 @@ class Engine:
             self._lid_virtual = max(self._lid_virtual, epoch)
         elif not self.stack_up:
             self._frozen_sim = max(self.sim_epoch(), epoch)
-        elif self.front is not None and self.front.connected and self._page_session is not None:
-            if epoch > self.sim_epoch():
+        else:
+            if self.front is not None and self.front.connected and self._page_session is not None and epoch > self.sim_epoch():
                 await self._idle(self._page_session, epoch - self.sim_epoch(), attended=False, until=epoch)
-            self._fold_unseen()
-        elif epoch > self.sim_epoch():
-            await self._advance(to=when, why=why)
+                self._fold_unseen()
+            # The rest of the way, or all of it: no window, or one the server dropped in the meantime.
+            if epoch > self.sim_epoch():
+                await self._advance(to=when, why=why)
         self._drop_missed_timed()
 
     def _fold_unseen(self) -> None:

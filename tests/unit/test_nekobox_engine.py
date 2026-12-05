@@ -1681,3 +1681,19 @@ async def test_the_hours_the_stack_was_awake_leave_out_the_hours_it_was_off_or_a
     awake = (lid_at - START.timestamp()) + (stopped_at - second.start.timestamp())
     assert engine._counts["awake_sim_seconds"] == pytest.approx(awake, abs=3)
     assert engine._awake_from is None and not engine.stack_up
+
+
+async def test_a_window_the_server_drops_while_nobody_is_there_does_not_stop_time_short(tmp_path):
+    class DropsAfterTheFirstRequest(FakePage):
+        async def proactive_chat(self, *, enabled_modes, base_interval_seconds, now=None) -> dict:
+            result = await super().proactive_chat(enabled_modes=enabled_modes, base_interval_seconds=base_interval_seconds)
+            self.connected = False
+            return result
+
+    page = DropsAfterTheFirstRequest()
+    engine = _engine(tmp_path, page=page, max_requests=0, steps=talk("m1", how="walk_away"))
+    session = _session()
+    await _away(engine, session, hours=3.0)
+    # The timer stopped with the window; the rest of the way time went on all the same.
+    assert page.log.count("proactive") == 1 and _events(engine, "page_lost_during_linger")
+    assert engine.sim_epoch() >= (session.start + dt.timedelta(hours=3)).timestamp() - 1.0
