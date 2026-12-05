@@ -1789,6 +1789,26 @@ def test_a_report_built_again_goes_by_the_run_as_it_is_now(run_dir, monkeypatch)
     assert tasks_module.task_by_id(run_dir, "probe-14")["digest"] != before
 
 
+def test_a_judge_preferred_for_a_report_built_again_gives_way_when_none_of_its_verdicts_stand(run_dir, monkeypatch):
+    monkeypatch.setattr(vectors, "load_embedder", lambda **_kwargs: (None, "not in this test"))
+    pipeline.evaluate_run(run_dir, use_vectors=False, log=lambda _line: None)
+    tasks_module.submit_verdict(run_dir, "probe-14", "mcp:me", {"verdict": "correct"})
+    assert pipeline.rebuild_report(run_dir, prefer="mcp:me")["judge_used"] == "mcp:me"
+    # The run was taken up again and she answered otherwise: what the agent judged is not what the run shows.
+    path = run_dir / "record" / "conversation.jsonl"
+    rows = [json.loads(line) for line in path.read_text("utf-8").splitlines()]
+    next(row for row in rows if row["seq"] == 15)["text"] = "下周三，去杭州出差"
+    _jsonl(path, rows)
+    assert pipeline.rebuild_report(run_dir)["judge_used"] is None
+    # The model judge judges the task as it is now; the agent's verdict stays on file and stands for nothing.
+    tasks_module.submit_verdict(run_dir, "probe-14", "model:m", {"verdict": "wrong"})
+    preferred = pipeline.rebuild_report(run_dir, prefer="mcp:me")
+    assert preferred["judge_used"] == "model:m" and preferred["scores"]["parts"]["probes"] == 0.0
+    # Asked for by name, the agent is still used, with nothing of its in the report.
+    named = pipeline.rebuild_report(run_dir, judge="mcp:me")
+    assert named["judge_used"] == "mcp:me" and named["scores"]["parts"]["probes"] is None
+
+
 def test_what_a_verdict_was_given_on_takes_in_the_pictures_and_what_she_had_told(run_dir, box):
     by_id = _prepared(run_dir, box)
     first = by_id["conv-d01-evening"]["digest"]

@@ -630,15 +630,16 @@ def test_a_baseline_whose_report_an_earlier_version_wrote_is_read_again_before_i
 
     def rebuild_report(run_dir, **kwargs):
         rebuilt.append(run_dir.name)
-        judges.append(kwargs.get("judge"))
+        judges.append(kwargs.get("prefer"))
         path.write_bytes(json.dumps({**earlier, "format": report_module.REPORT_FORMAT}).encode("utf-8"))
+        return {"run": run_dir.name, "judge_used": earlier.get("judge_used")}
 
     monkeypatch.setattr(patrol.pipeline, "rebuild_report", rebuild_report, raising=False)
     second = _go(patrolled, 60.0, {"retention_active": 0.5})
     # Built again with what is on file, then compared like any other.
     assert rebuilt == ["smoke-run1"] and second["baseline_report_rebuilt"] == "smoke-run1"
     # With the judge the report was made with, not whoever judged most.
-    assert judges == [earlier.get("judge_used") or "auto"]
+    assert judges == [earlier.get("judge_used")]
     assert second["comparison"]["regressions"] == ["retention_active"] and second["exit_code"] == patrol.EXIT_REGRESSION
     third = _go(patrolled, 80.0, {"retention_active": 0.8})
     assert rebuilt == ["smoke-run1"] and "baseline_report_rebuilt" not in third, "a report of this make is read as it is"
@@ -664,18 +665,33 @@ def test_a_baseline_built_again_keeps_its_judge_and_falls_back_when_that_judge_h
     run_dir = tmp_path / "smoke-old"
     report_path = tasks_module.eval_dir(run_dir) / report_module.REPORT_JSON
     report_path.parent.mkdir(parents=True)
-    report_path.write_bytes(json.dumps({"run": run_dir.name, "format": 1, "judge_used": "mcp:claude"}).encode("utf-8"))
     asked = []
+    left = {"mcp:claude": True}
 
-    def rebuild_report(run_dir, *, judge="auto"):
-        asked.append(judge)
-        if judge == "mcp:claude":
-            raise tasks_module.TaskError("no verdicts by 'mcp:claude'")
-        report_path.write_bytes(json.dumps({"run": run_dir.name, "format": report_module.REPORT_FORMAT, "judge_used": "model:m"}).encode("utf-8"))
+    def rebuild_report(run_dir, *, judge="auto", prefer=None):
+        asked.append(prefer)
+        used = prefer if prefer and left.get(prefer) else "model:m"
+        report_path.write_bytes(json.dumps({"run": run_dir.name, "format": report_module.REPORT_FORMAT, "judge_used": used}).encode("utf-8"))
+        return {"run": run_dir.name, "judge_used": used}
 
     monkeypatch.setattr(patrol.pipeline, "rebuild_report", rebuild_report)
+
+    def old_report(judge):
+        report_path.write_bytes(json.dumps({"run": run_dir.name, "format": 1, "judge_used": judge}).encode("utf-8"))
+
+    # Its verdicts still stand: built again with the judge it was made with, and nothing to say about it.
+    old_report("mcp:claude")
+    said, result = [], {}
+    assert patrol._baseline_report(run_dir, result, said.append)["judge_used"] == "mcp:claude"
+    assert asked == ["mcp:claude"] and result["baseline_report_rebuilt"] == run_dir.name
+    assert not any("none of the verdicts" in line for line in said)
+    # None of them do any more: built with whoever judged most, and the patrol says so.
+    left["mcp:claude"] = False
+    old_report("mcp:claude")
     said = []
-    result = {}
-    rebuilt = patrol._baseline_report(run_dir, result, said.append)
-    assert asked == ["mcp:claude", "auto"] and rebuilt["judge_used"] == "model:m"
-    assert result["baseline_report_rebuilt"] == run_dir.name and any("mcp:claude" in line for line in said)
+    assert patrol._baseline_report(run_dir, {}, said.append)["judge_used"] == "model:m"
+    assert asked[-1] == "mcp:claude" and any("none of the verdicts of mcp:claude" in line for line in said)
+    # A report made without a judge prefers none.
+    old_report(None)
+    patrol._baseline_report(run_dir, {}, said.append)
+    assert asked[-1] is None
