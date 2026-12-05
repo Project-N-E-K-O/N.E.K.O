@@ -396,6 +396,9 @@ def test_system_prompt_states_who_she_is_and_how_she_acts():
     prompt = su.build_system_prompt(persona, character_name="奈奈")
     assert "奈奈" in prompt and "[p-job]" in prompt and "调用工具" in prompt
     assert "只是一张清单" in prompt and "say_nothing" in prompt and "leave" in prompt and "R8" in prompt
+    # NEKO speaking while she is away from the screen is no fault of its (owner, 12-05); she closes the window only for work.
+    assert "人不在屏幕前时它照样发消息，这本身没问题，不算不合适" in prompt
+    assert "只有出门去上班才关掉聊天窗口" in prompt
     assert "JSON" not in prompt, "she does not write JSON any more; the tools carry what she reports"
     # The digest of what she is shown before anything happens changes with the prompt and with the tools.
     digest = su.prompt_digest(persona, character_name="奈奈")
@@ -409,7 +412,9 @@ def test_the_tools_are_the_six_she_acts_through_and_their_arguments_are_read_len
     assert tools.TOOL_NAMES == ("open_app", "say", "say_nothing", "wait", "leave", "note")
     assert all(tool["type"] == "function" and tool["parameters"]["additionalProperties"] is False for tool in tools.TOOLS)
     leave = next(tool for tool in tools.TOOLS if tool["name"] == "leave")
-    assert leave["parameters"]["properties"]["how"]["enum"] == ["close_window", "walk_away"]
+    # Leaving the window open is how she leaves as a rule; closing it is for going off to work (owner, 12-05).
+    assert leave["parameters"]["properties"]["how"]["enum"] == ["walk_away", "close_window"]
+    assert "只有出门去上班" in leave["parameters"]["properties"]["how"]["description"]
     output = [
         {"type": "reasoning", "id": "rs_1", "encrypted_content": "sealed"},
         {"type": "function_call", "call_id": "c1", "name": "wait", "arguments": '{"minutes": 9999, "doing": "dishes", "at_screen": "yes"}'},
@@ -419,7 +424,7 @@ def test_the_tools_are_the_six_she_acts_through_and_their_arguments_are_read_len
     waiting, broken, leaving = tools.function_calls(output)
     assert tools.read_wait(waiting.args) == (tools.MAX_WAIT_MINUTES, "dishes", False)  # only a real true is true
     assert broken.error == "参数不是合法的 JSON" and broken.args == {}
-    assert tools.read_leave(leaving.args) == ("close_window", 5)
+    assert tools.read_leave(leaving.args) == ("walk_away", 5)  # a way she did not mean to give: the window stays open
     # A number she cannot mean (1e309 reads as infinity) is no answer, not a crash.
     assert tools.read_leave({"how": "walk_away", "want_to_come_back": float("inf")}) == ("walk_away", None)
     assert tools.read_leave({"how": "walk_away", "want_to_come_back": float("nan")}) == ("walk_away", None)

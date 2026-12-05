@@ -25,8 +25,10 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
-#: How she can leave, in this version: the ones the engine already knows how to carry out.
-LEAVE_HOW = ("close_window", "walk_away")
+#: How she can leave, in this version: the ones the engine already knows how to carry out. Walking away with
+#: the window left open is how she leaves as a rule; she closes it only when she goes off to work (the owner's
+#: word, 12-05). It comes first, and a value she did not mean to give is read as it.
+LEAVE_HOW = ("walk_away", "close_window")
 #: What she keeps an eye on (see the system prompt); ``note`` takes one of these.
 NOTE_ITEMS = ("R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8")
 NOTE_VERDICTS = ("pass", "partial", "fail")
@@ -90,11 +92,11 @@ TOOLS: list[dict[str, Any]] = [
     ),
     _function(
         "leave",
-        "这次不聊了。可以先 say 一句再走，也可以直接走。",
+        "这次不聊了。可以先 say 一句再走，也可以直接走。平时走开都是 walk_away，窗口开着；只有出门去上班才 close_window。",
         {
             "how": {
                 "type": "string", "enum": list(LEAVE_HOW),
-                "description": "close_window 关掉聊天窗口；walk_away 窗口不关，人走开了",
+                "description": "walk_away 人走开，聊天窗口开着不关（休息一下、去忙别的、去睡觉、出门办事，平时都这样走）；close_window 关掉聊天窗口（只有出门去上班时才关）",
             },
             "want_to_come_back": {
                 "type": "integer", "description": "1 到 5：此刻你还想不想再打开它，1 是不想了，5 是很想",
@@ -197,10 +199,10 @@ def read_wait(args: dict[str, Any]) -> tuple[float, str, bool]:
 
 
 def read_leave(args: dict[str, Any]) -> tuple[str, int | None]:
-    """How she leaves (an unknown way is read as closing the window) and how much she wants to come back."""
+    """How she leaves (an unknown way is read as walking away, the window left open) and how much she wants to come back."""
     how = str(args.get("how") or "")
     if how not in LEAVE_HOW:
-        how = "close_window"
+        how = "walk_away"
     want = args.get("want_to_come_back")
     if isinstance(want, bool) or not isinstance(want, (int, float)):
         return how, None
