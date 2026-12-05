@@ -428,10 +428,11 @@ async def test_mixed_tool_batch_revalidates_screen_consent_after_slow_tool(provi
     manager, client, captures, requests = _screen_routing_client(provider, monkeypatch)
     started, release = asyncio.Event(), asyncio.Event()
 
-    async def slow_recall(call):
+    async def slow_recall(arguments):
+        # Local handlers receive the call's argument dict, not the ToolCall.
         started.set()
         await release.wait()
-        return ToolResult(call_id=call.call_id, name=call.name, output={"ok": True})
+        return {"ok": True}
 
     recall = ToolDefinition(
         name="recall_memory", description="slow memory lookup",
