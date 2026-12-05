@@ -8,7 +8,12 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Callable, Literal
 
 from plugin.server.application.plugin_cli.paths import PluginCliPathPolicy
+from plugin.server.application.plugins.code_catalog import (
+    PluginCodeCatalog,
+    is_symlink_or_reparse_point,
+)
 from plugin.server.application.plugins.project_sources import ProjectSourceFailure
+from plugin.server.infrastructure.host_state_store import HostStateStore
 
 # ``project``: a workbench project, an external source outside the managed roots.
 PluginSourceRootId = Literal["builtin", "user", "project"]
@@ -67,6 +72,19 @@ def _registered_project_sources() -> tuple[list[Path], list[ProjectSourceFailure
     return [source.source_dir for source in sources], failures
 
 
+def _resolve_host_state_store() -> HostStateStore | None:
+    try:
+        from plugin.server.application.install_source import get_install_source_manager
+
+        mgr = get_install_source_manager()
+        store = getattr(mgr, "host_state_store", None) if mgr is not None else None
+        if isinstance(store, HostStateStore):
+            return store
+    except Exception:
+        pass
+    return None
+
+
 class PluginSourceResolver:
     """Resolve plugin build sources from the builtin/user roots and workbench projects."""
 
@@ -74,9 +92,47 @@ class PluginSourceResolver:
         self,
         policy: PluginCliPathPolicy,
         project_sources: Callable[[], tuple[list[Path], list[ProjectSourceFailure]]] = _registered_project_sources,
+        host_state_store: HostStateStore | None = None,
     ) -> None:
         self.policy = policy
         self._project_sources = project_sources
+        self._host_state_store = host_state_store
+
+    def _catalog(self) -> PluginCodeCatalog:
+        return PluginCodeCatalog(
+            user_exec_root=self.policy.user_plugins_root,
+            builtin_root=self.policy.builtin_plugins_root,
+            host_state_store=self._host_state_store or _resolve_host_state_store(),
+        )
+
+    def _active_user_dirs(self, catalog: PluginCodeCatalog) -> list[Path]:
+        """Collect active tracked user dirs (``.g/<8hex>/<id>`` & flat) plus unmanaged drop-ins."""
+        dirs: list[Path] = []
+        seen: set[str] = set()
+
+        def _append(path: Path) -> None:
+            resolved = path.resolve(strict=False)
+            key = _compare_key(resolved)
+            if key in seen:
+                return
+            seen.add(key)
+            dirs.append(resolved)
+
+        snap = catalog.healthy_snapshot()
+        pending_gc_keys = catalog.pending_gc_rel_keys(snap)
+        for pid, inst in catalog.active_user_install_records(snap):
+            candidate = catalog.candidate_from_user_install(
+                pid,
+                inst,
+                pending_gc_keys=pending_gc_keys,
+            )
+            if candidate is not None:
+                _append(candidate.plugin_dir)
+
+        for dropin_dir in catalog.scan_unmanaged_manual_dropins():
+            _append(dropin_dir)
+
+        return dirs
 
     def list_plugins(self) -> list[ResolvedPluginSource]:
         sources, _failures = self.list_plugins_with_failures()
@@ -105,11 +161,20 @@ class PluginSourceResolver:
             return self._project_source(safe_directory_name)
         root = self.policy.plugin_root(root_id)  # type: ignore[arg-type]
         candidate = root / safe_directory_name
-        if candidate.is_symlink():
+        if candidate.is_symlink() or is_symlink_or_reparse_point(candidate):
             raise ValueError(
                 f"plugin_ref must point to a real plugin directory under {root_id}, "
                 f"symlinks are not allowed: {root_id}/{safe_directory_name}"
             )
+        if root_id == "user":
+            catalog = self._catalog()
+            for active_dir in self._active_user_dirs(catalog):
+                if active_dir.name == safe_directory_name and catalog.is_user_managed_code_path(active_dir):
+                    return self._source_from_dir(
+                        root_id="user",
+                        directory_name=safe_directory_name,
+                        plugin_dir=active_dir,
+                    )
         resolved_candidate = candidate.resolve(strict=False)
         resolved_root = root.resolve(strict=False)
         if not _path_is_within(resolved_candidate, resolved_root):
@@ -156,6 +221,16 @@ class PluginSourceResolver:
         for project_dir in self._project_dirs():
             if _compare_key(project_dir) == _compare_key(resolved):
                 return self._project_source(project_dir.name)
+        catalog = self._catalog()
+        if catalog.classify_path(raw.expanduser()) == "user_gen" and any(
+            rid == "user" for rid, _ in self.policy.build_source_roots
+        ):
+            directory_name = _require_safe_directory_name(resolved.name)
+            return self._source_from_dir(
+                root_id="user",
+                directory_name=directory_name,
+                plugin_dir=resolved,
+            )
         for root_id, root in self.policy.build_source_roots:
             root_resolved = root.resolve(strict=False)
             if not _path_is_within(resolved, root_resolved):
@@ -202,7 +277,11 @@ class PluginSourceResolver:
             return snapshot
 
         # One lazy snapshot per bulk resolution; explicit managed refs do not read it.
-        resolver = PluginSourceResolver(self.policy, project_sources=project_sources)
+        resolver = PluginSourceResolver(
+            self.policy,
+            project_sources=project_sources,
+            host_state_store=self._host_state_store,
+        )
         out: list[ResolvedPluginSource] = []
         for ref in refs or []:
             out.append(resolver.resolve_plugin_ref(ref))
@@ -212,8 +291,23 @@ class PluginSourceResolver:
 
     def list_plugins_with_failures(self) -> tuple[list[ResolvedPluginSource], list[ProjectSourceFailure]]:
         sources: list[ResolvedPluginSource] = []
+        catalog = self._catalog()
         for root_id, root in self.policy.build_source_roots:
             if not root.exists() or not root.is_dir():
+                continue
+            if root_id == "user":
+                for plugin_dir in self._active_user_dirs(catalog):
+                    plugin_toml = plugin_dir / "plugin.toml"
+                    if not plugin_toml.is_file():
+                        continue
+                    sources.append(
+                        ResolvedPluginSource(
+                            root_id="user",
+                            directory_name=plugin_dir.name,
+                            plugin_id=self._load_plugin_id(plugin_toml),
+                            plugin_dir=plugin_dir,
+                        )
+                    )
                 continue
             try:
                 children = sorted(root.iterdir(), key=lambda item: item.name)

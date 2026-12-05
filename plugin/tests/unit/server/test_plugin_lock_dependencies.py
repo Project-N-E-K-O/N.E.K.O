@@ -63,9 +63,11 @@ class FakeUv:
 
 
 @pytest.fixture
-def plugin_dir(tmp_path):
-    directory = tmp_path / "plugins" / "demo"
+def plugin_dir(tmp_path, monkeypatch):
+    exec_root = tmp_path / "plugins"
+    directory = exec_root / "demo"
     directory.mkdir(parents=True)
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(exec_root))
     (directory / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
     (directory / "pyproject.toml").write_text(
         '[project]\nname = "demo"\nversion = "1"\ndependencies = ["orjson>=3"]\n', encoding="utf-8",
@@ -111,7 +113,14 @@ async def _run(confirm: str | None = None) -> dict[str, object]:
 
 
 def _leftovers(plugin_dir: Path) -> list[str]:
-    return sorted(path.name for path in plugin_dir.iterdir() if path.name.startswith(".vendor."))
+    vendor_root = plugin_dir.parent / ".v"
+    if not vendor_root.is_dir():
+        return []
+    return sorted(
+        path.name
+        for path in vendor_root.iterdir()
+        if path.name.startswith((".staging-", ".backup-"))
+    )
 
 
 def test_plan_lists_packages_with_sizes_and_waits_for_confirmation(uv, plugin_dir):
@@ -173,12 +182,15 @@ def test_confirmed_install_swaps_vendor_in_and_records_the_lock(uv, plugin_dir):
 
     assert status["state"] == "completed"
     assert status["pending"] is False
-    vendor = plugin_dir / "vendor"
+    assert not (plugin_dir / "vendor").exists()
+    vendor = deps.resolve_effective_vendor_dir(plugin_dir, plugin_id="demo")
+    assert vendor is not None
+    assert vendor.parent == plugin_dir.parent / ".v"
     assert (vendor / "orjson-3.13.0.dist-info" / "METADATA").is_file()
     assert lock_install.read_lock_marker(vendor) == planned["lock_sha256"]
     install = uv.commands[-1]
     assert "--dry-run" not in install and "--require-hashes" in install
-    assert Path(install[install.index("--target") + 1]).name.startswith(".vendor.staging-")
+    assert Path(install[install.index("--target") + 1]).name.startswith(".staging-")
     assert _leftovers(plugin_dir) == []
     assert uv.refreshed == ["demo"]
 
@@ -351,24 +363,26 @@ def test_plugin_without_lock_is_not_pending(uv, plugin_dir):
 
 
 def test_swap_restores_the_old_vendor_when_the_rename_fails(plugin_dir, monkeypatch):
-    vendor = plugin_dir / "vendor"
-    vendor.mkdir()
+    vendor_root = plugin_dir.parent / ".v"
+    vendor_key = deps.make_vendor_key("a" * 64)
+    vendor = vendor_root / vendor_key
+    vendor.mkdir(parents=True)
     (vendor / "old.txt").write_text("old", encoding="utf-8")
-    staging = plugin_dir / ".vendor.staging-0123abcd"
+    staging = vendor_root / ".staging-0123abcd"
     staging.mkdir()
-    real_rename = Path.rename
+    real_replace = deps.replace_long
 
-    def failing_rename(self, target):
-        if self == staging:
+    def failing_replace(src, dst):
+        if Path(src) == staging:
             raise OSError("disk full")
-        return real_rename(self, target)
+        return real_replace(src, dst)
 
-    monkeypatch.setattr(Path, "rename", failing_rename)
+    monkeypatch.setattr(deps, "replace_long", failing_replace)
     with pytest.raises(OSError):
-        deps._swap_in(plugin_dir, staging)
+        deps._swap_in_external_vendor(vendor_root, vendor_key, staging, "b" * 64)
 
     assert (vendor / "old.txt").read_text(encoding="utf-8") == "old"
-    assert not any(path.name.startswith(".vendor.backup-") for path in plugin_dir.iterdir())
+    assert not any(path.name.startswith(".backup-") for path in vendor_root.iterdir())
 
 
 @pytest.mark.parametrize(
@@ -403,45 +417,46 @@ def test_builtin_plugin_reads_as_not_pending_without_an_error(monkeypatch):
 
 
 def test_uninstall_during_install_leaves_no_recreated_plugin_dir(tmp_path):
-    plugin_dir = tmp_path / "plugins" / "gone"
-    staging = plugin_dir / ".vendor.staging-0123abcd"
-    staging.mkdir(parents=True)  # what uv --target does after the plugin was removed
+    exec_root = tmp_path / "plugins"
+    plugin_dir = exec_root / "gone"
+    staging = exec_root / ".v" / ".staging-0123abcd"
+    staging.mkdir(parents=True)
 
-    deps._discard_staging(plugin_dir, staging)
+    deps._discard_staging(staging)
 
+    assert not staging.exists()
     assert not plugin_dir.exists()
 
 
 def test_discarding_staging_never_removes_an_installed_plugin(plugin_dir):
-    staging = plugin_dir / ".vendor.staging-0123abcd"
-    staging.mkdir()
+    staging = plugin_dir.parent / ".v" / ".staging-0123abcd"
+    staging.mkdir(parents=True)
 
-    deps._discard_staging(plugin_dir, staging)
+    deps._discard_staging(staging)
 
     assert (plugin_dir / "plugin.toml").is_file() and not staging.exists()
 
 
 
 def test_plugin_dir_replaced_during_install_is_not_swapped_in(uv, plugin_dir):
-    """An upgrade with the same uv.lock renames the plugin away while uv runs."""
+    """Uninstalling or replacing the staging directory during install aborts commit."""
     planned = asyncio.run(_run())
     original = uv.__call__
-    moved = plugin_dir.parent / "demo.bak"
 
-    def upgrade_while_installing(cmd, **kwargs):
+    def tamper_staging_while_installing(cmd, **kwargs):
+        result = original(cmd, **kwargs)
         if "--target" in cmd and "--dry-run" not in cmd:
-            plugin_dir.rename(moved)  # what the replace transaction does
-            plugin_dir.mkdir()
-            for name in ("plugin.toml", "pyproject.toml", "uv.lock"):
-                (plugin_dir / name).write_bytes((moved / name).read_bytes())
-        return original(cmd, **kwargs)  # uv keeps writing at the same path
+            target = Path(cmd[cmd.index("--target") + 1])
+            (target / deps._STAGING_TOKEN_NAME).write_text("tampered", encoding="utf-8")
+        return result
 
-    deps.run_tool_command = upgrade_while_installing  # restored by monkeypatch
+    deps.run_tool_command = tamper_staging_while_installing  # restored by monkeypatch
     status = asyncio.run(_run(planned["lock_sha256"]))
 
     assert status["state"] == "failed"
     assert status["error_code"] == "lock_changed"
     assert not (plugin_dir / "vendor").exists()
+    assert deps.resolve_effective_vendor_dir(plugin_dir, plugin_id="demo") is None
     assert _leftovers(plugin_dir) == []
 
 
@@ -518,7 +533,9 @@ def test_registry_refresh_failure_after_the_swap_still_completes(uv, plugin_dir,
     status = asyncio.run(_run(planned["lock_sha256"]))
 
     assert status["state"] == "completed"
-    assert (plugin_dir / "vendor" / "orjson-3.13.0.dist-info").is_dir()
+    vendor = deps.resolve_effective_vendor_dir(plugin_dir, plugin_id="demo")
+    assert vendor is not None
+    assert (vendor / "orjson-3.13.0.dist-info").is_dir()
 
 
 def test_status_reads_the_package_list_once():
@@ -579,7 +596,7 @@ def test_a_swap_failing_for_a_local_reason_is_an_install_failure(uv, plugin_dir,
     def locked(*_args):
         raise PermissionError("vendor/ is in use by another program")
 
-    monkeypatch.setattr(deps, "_swap_in", locked)
+    monkeypatch.setattr(deps, "_swap_in_external_vendor", locked)
     status = asyncio.run(_run(planned["lock_sha256"]))
 
     assert status["error_code"] == "install_failed"
@@ -693,3 +710,90 @@ def test_a_failure_publishes_its_reason_before_the_failed_state(uv, plugin_dir, 
     asyncio.run(deps._execute(task, install=False))
 
     assert seen == [("network", "offline")]
+
+
+def test_b18_vendor_binding_and_lookup_use_aux_entries_without_synthetic_manual(
+    tmp_path: Path,
+) -> None:
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+    )
+
+    exec_root = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    exec_root.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=builtin_root,
+        host_state_store=store,
+        project_records_provider=list,
+    )
+
+    rel_primary, primary_dir = catalog.allocate_generation_dir("demo")
+    (primary_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+    alias_dir = exec_root / "demo_1"
+    alias_dir.mkdir(parents=True)
+    (alias_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+
+    def _seed(draft: dict) -> None:
+        installs = draft.setdefault("installs", {})
+        installs[make_install_key("user", rel_primary)] = {
+            "root_id": "user",
+            "rel_code_path": rel_primary,
+            "channel": "market",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": None,
+            "installed_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+            "last_seen_at": "2026-01-01T00:00:00.000000Z",
+            "plugin_id": "demo",
+            "removed": False,
+        }
+        installs[make_install_key("user", "demo_1")] = {
+            "root_id": "user",
+            "rel_code_path": "demo_1",
+            "channel": "imported",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": None,
+            "installed_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+            "last_seen_at": "2026-01-01T00:00:00.000000Z",
+            "plugin_id": "demo",
+            "removed": False,
+        }
+
+    store.mutate(_seed)
+
+    digest = "a" * 64
+    vendor_key = deps.make_vendor_key(digest)
+    deps._bind_vendor_in_host_state(
+        plugin_id="demo_1",
+        plugin_dir=alias_dir,
+        vendor_key=vendor_key,
+        lock_digest=digest,
+        store=store,
+        catalog=catalog,
+    )
+
+    snap = store.snapshot()
+    # Must NOT have created a synthetic manual entry under demo_1 or touched primary!
+    assert "demo_1" not in snap["plugins"]
+    assert snap["installs"][make_install_key("user", rel_primary)]["vendor_key"] is None
+    alias_inst = snap["installs"][make_install_key("user", "demo_1")]
+    assert alias_inst["channel"] == "imported"
+    assert alias_inst["vendor_key"] == vendor_key
+    assert (
+        deps._lookup_bound_vendor_key(
+            alias_dir,
+            plugin_id="demo_1",
+            store=store,
+            user_exec_root=exec_root,
+        )
+        == vendor_key
+    )

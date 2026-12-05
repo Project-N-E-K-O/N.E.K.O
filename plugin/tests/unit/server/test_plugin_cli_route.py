@@ -745,8 +745,14 @@ async def test_plugin_cli_route_workflow_pack_analyze_inspect_verify_and_unpack(
         assert unpack_body["package_type"] == "bundle"
         assert unpack_body["unpacked_plugin_count"] == 2
         assert unpack_body["payload_hash_verified"] is True
-        assert (plugins_root / "bundle_alpha" / "plugin.toml").is_file()
-        assert (plugins_root / "bundle_beta" / "plugin.toml").is_file()
+        unpacked_by_id = {
+            item["target_plugin_id"]: Path(item["target_dir"])
+            for item in unpack_body["unpacked_plugins"]
+        }
+        assert (unpacked_by_id["bundle_alpha"] / "plugin.toml").is_file()
+        assert (unpacked_by_id["bundle_beta"] / "plugin.toml").is_file()
+        assert unpacked_by_id["bundle_alpha"].parent.parent == plugins_root / ".g"
+        assert unpacked_by_id["bundle_beta"].parent.parent == plugins_root / ".g"
         assert not profiles_root.exists()
 
 
@@ -781,7 +787,10 @@ async def test_plugin_cli_unpack_route_uses_default_roots_when_fields_omitted(
         assert response.status_code == 200
         body = response.json()
         assert body["plugins_root"] == str(default_plugins_root.resolve())
-        assert (default_plugins_root / "simple_plugin" / "plugin.toml").is_file()
+        installed_dir = Path(body["unpacked_plugins"][0]["target_dir"])
+        assert installed_dir.name == "simple_plugin"
+        assert installed_dir.parent.parent == default_plugins_root.resolve() / ".g"
+        assert (installed_dir / "plugin.toml").is_file()
 
 
 @pytest.mark.asyncio
@@ -870,8 +879,14 @@ async def test_plugin_cli_installs_over_manifestless_state_without_losing_state_
     )
 
     assert result["operation"] == "reinstall"
-    assert (state_target / "plugin.toml").is_file()
-    assert state_file.read_bytes() == b"existing-user-state"
+    installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+    assert installed_dir.name == plugin_id
+    assert installed_dir.parent.parent == user_root / ".g"
+    assert (installed_dir / "plugin.toml").is_file()
+    from plugin.core.plugin_layout import resolve_plugin_layout
+
+    migrated_state = resolve_plugin_layout(plugin_id, installed_dir).data_dir / "user.db"
+    assert migrated_state.read_bytes() == b"existing-user-state"
     assert profile_file.read_bytes() == b"existing-profile"
 
 
@@ -953,8 +968,12 @@ async def test_plugin_cli_route_upgrades_in_place_after_confirmation(
             )
             assert install_response.status_code == 200, install_response.text
             assert install_response.json()["operation"] == "install"
+            v1_installed_dir = Path(
+                install_response.json()["installed_plugins"][0]["target_dir"]
+            )
+            assert v1_installed_dir.parent.parent == user_root / ".g"
             manager.record_import(
-                directory_path=user_root / plugin_id,
+                directory_path=v1_installed_dir,
                 package_filename=v1_package.name,
                 package_sha256="a" * 64,
                 package_id=plugin_id,
@@ -990,8 +1009,13 @@ async def test_plugin_cli_route_upgrades_in_place_after_confirmation(
         set_global_manager(None)
 
     assert upgrade_response.status_code == 200, upgrade_response.text
-    assert upgrade_response.json()["operation"] == "upgrade"
-    installed_manifest = (user_root / plugin_id / "plugin.toml").read_text(encoding="utf-8")
+    upgrade_body = upgrade_response.json()
+    assert upgrade_body["operation"] == "upgrade"
+    v2_installed_dir = Path(upgrade_body["installed_plugins"][0]["target_dir"])
+    assert v2_installed_dir.name == plugin_id
+    assert v2_installed_dir.parent.parent == user_root / ".g"
+    assert v2_installed_dir != v1_installed_dir
+    installed_manifest = (v2_installed_dir / "plugin.toml").read_text(encoding="utf-8")
     assert 'version = "2.0.0"' in installed_manifest
     for relative_path, payload in preserved_state.items():
         assert (
@@ -1057,8 +1081,11 @@ async def test_plugin_cli_route_preserves_replacement_operation_after_confirmati
                 json={"package": str(installed_package)},
             )
             assert install_response.status_code == 200, install_response.text
+            installed_dir = Path(
+                install_response.json()["installed_plugins"][0]["target_dir"]
+            )
             manager.record_import(
-                directory_path=user_root / plugin_id,
+                directory_path=installed_dir,
                 package_filename=installed_package.name,
                 package_sha256="a" * 64,
                 package_id=plugin_id,
@@ -1085,8 +1112,12 @@ async def test_plugin_cli_route_preserves_replacement_operation_after_confirmati
         set_global_manager(None)
 
     assert replacement_response.status_code == 200, replacement_response.text
-    assert replacement_response.json()["operation"] == expected_operation
-    installed_manifest = (user_root / plugin_id / "plugin.toml").read_text(encoding="utf-8")
+    replacement_body = replacement_response.json()
+    assert replacement_body["operation"] == expected_operation
+    replaced_dir = Path(replacement_body["installed_plugins"][0]["target_dir"])
+    assert replaced_dir.name == plugin_id
+    assert replaced_dir.parent.parent == user_root / ".g"
+    installed_manifest = (replaced_dir / "plugin.toml").read_text(encoding="utf-8")
     assert f'version = "{package_version}"' in installed_manifest
 
 
@@ -1172,13 +1203,12 @@ async def test_plugin_cli_install_records_uploaded_package_as_imported(
         set_global_manager(None)
 
     assert response.status_code == 200, response.text
-    installed_dir = user_root / plugin_id
-    source_view = manager.to_api_view(plugin_id, directory_path=installed_dir)
-    assert source_view["source"] == "imported"
-    assert source_view["source_detail"] == {
-        "package_filename": package_path.name,
-        "package_sha256": hashlib.sha256(package_bytes).hexdigest(),
-    }
+    entry = manager.find_active_user_entry(plugin_id)
+    assert entry is not None
+    assert entry.channel == "imported"
+    assert entry.source_detail is not None
+    assert entry.source_detail.package_filename == package_path.name
+    assert entry.source_detail.package_sha256 == hashlib.sha256(package_bytes).hexdigest()
 
 
 @pytest.mark.asyncio
@@ -1222,7 +1252,10 @@ async def test_plugin_cli_install_remains_successful_when_import_hashing_fails(
     assert result["install_source_warning"] == (
         "install_source_prepare_failed: package archive disappeared"
     )
-    assert (user_root / plugin_id / "plugin.toml").is_file()
+    installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+    assert installed_dir.name == plugin_id
+    assert installed_dir.parent.parent == user_root / ".g"
+    assert (installed_dir / "plugin.toml").is_file()
 
 
 @pytest.mark.asyncio
@@ -1304,7 +1337,11 @@ async def test_fresh_install_leaves_verified_retained_profile_unclaimed(
         package_id=plugin_id,
         profile_dir=str(profile_dir),
     )
-    manager.mark_removed(directory_path=previous_target)
+    manager.host_state_store.mutate(
+        lambda draft: draft["installs"][f"user:{previous_target.name}"].update(
+            {"removed": True, "removed_at": "2026-01-01T00:00:00Z"}
+        )
+    )
     shutil.rmtree(previous_target)
     set_global_manager(manager)
     try:
@@ -1315,7 +1352,10 @@ async def test_fresh_install_leaves_verified_retained_profile_unclaimed(
     assert result["installed_plugin_count"] == 1
     assert result["profile_reused"] is False
     assert result["profile_dir"] is None
-    assert (user_root / plugin_id / "plugin.toml").is_file()
+    installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+    assert installed_dir.name == plugin_id
+    assert installed_dir.parent.parent == user_root / ".g"
+    assert (installed_dir / "plugin.toml").is_file()
     assert {path.name: path.read_bytes() for path in profile_dir.iterdir()} == before
 
 
@@ -1357,7 +1397,11 @@ async def test_fresh_install_ignores_profile_owned_by_another_plugin(
         package_id=incoming_id,
         profile_dir=str(profile_dir),
     )
-    manager.mark_removed(directory_path=previous_target)
+    manager.host_state_store.mutate(
+        lambda draft: draft["installs"][f"user:{previous_target.name}"].update(
+            {"removed": True, "removed_at": "2026-01-01T00:00:00Z"}
+        )
+    )
     shutil.rmtree(previous_target)
     set_global_manager(manager)
     try:
@@ -1366,7 +1410,10 @@ async def test_fresh_install_ignores_profile_owned_by_another_plugin(
         set_global_manager(None)
 
     assert result["profile_dir"] is None
-    assert (user_root / incoming_id / "plugin.toml").is_file()
+    installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+    assert installed_dir.name == incoming_id
+    assert installed_dir.parent.parent == user_root / ".g"
+    assert (installed_dir / "plugin.toml").is_file()
     assert sentinel.read_bytes() == b"belongs-to-another-plugin\n"
 
 
@@ -1433,7 +1480,10 @@ async def test_fresh_install_ignores_legacy_profile_with_unknown_ownership(
 
     assert result["profile_dir"] is None
     assert sentinel.read_bytes() == b"legacy-owner-unknown\n"
-    assert (user_root / plugin_id / "plugin.toml").is_file()
+    installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+    assert installed_dir.name == plugin_id
+    assert installed_dir.parent.parent == user_root / ".g"
+    assert (installed_dir / "plugin.toml").is_file()
 
 
 
@@ -1476,7 +1526,11 @@ async def test_legacy_profile_survives_failure_after_code_promotion(
         package_id=plugin_id,
         profile_dir=str(profile_dir),
     )
-    manager.mark_removed(directory_path=previous_target)
+    manager.host_state_store.mutate(
+        lambda draft: draft["installs"][f"user:{previous_target.name}"].update(
+            {"removed": True, "removed_at": "2026-01-01T00:00:00Z"}
+        )
+    )
     shutil.rmtree(previous_target)
     set_global_manager(manager)
     monkeypatch.setattr(
@@ -1538,7 +1592,10 @@ async def test_fresh_install_ignores_linked_legacy_profile_without_touching_targ
     result = await PluginCliService().install(package=str(package_path))
 
     assert result["profile_dir"] is None
-    assert (user_root / plugin_id / "plugin.toml").is_file()
+    installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+    assert installed_dir.name == plugin_id
+    assert installed_dir.parent.parent == user_root / ".g"
+    assert (installed_dir / "plugin.toml").is_file()
     assert sentinel.read_bytes() == b"outside-must-survive"
 
 
@@ -1580,18 +1637,18 @@ async def test_market_record_failure_removes_new_code_but_preserves_legacy_profi
         package_id=plugin_id,
         profile_dir=str(profile_dir),
     )
-    owner_manager.mark_removed(directory_path=previous_target)
+    owner_manager.host_state_store.mutate(
+        lambda draft: draft["installs"][f"user:{previous_target.name}"].update(
+            {"removed": True, "removed_at": "2026-01-01T00:00:00Z"}
+        )
+    )
     shutil.rmtree(previous_target)
 
-    class _FailingManager:
-        def record_market_install(self, **_kwargs: object) -> None:
-            raise InstallSourceError("lock_write_failed", "injected source failure")
+    def _fail_mutate(*_args: object, **_kwargs: object) -> object:
+        raise InstallSourceError("lock_write_failed", "injected source failure")
 
+    monkeypatch.setattr(owner_manager.host_state_store, "mutate", _fail_mutate)
     service = PluginCliService()
-    failing_manager = _FailingManager()
-    failing_manager.builtin_root = tmp_path / "builtin"
-    failing_manager.user_root = user_root
-    monkeypatch.setattr(service, "_require_install_source_manager", lambda: failing_manager)
 
     set_global_manager(owner_manager)
     try:
@@ -1648,9 +1705,19 @@ async def test_market_fresh_install_refreshes_after_source_row_commit(
     refresh_calls: list[str] = []
 
     async def refresh_plugin(requested_id: str) -> dict[str, object]:
-        installed_dir = user_root / plugin_id
-        source_view = manager.to_api_view(plugin_id, directory_path=installed_dir)
-        assert source_view["source"] == "market"
+        from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+
+        catalog = PluginCodeCatalog(
+            user_exec_root=user_root,
+            builtin_root=builtin_root,
+            host_state_store=manager.host_state_store,
+        )
+        installed_dir = catalog.resolve_active_dir(plugin_id, include_projects=False)
+        assert installed_dir is not None
+        assert installed_dir.name == plugin_id
+        assert installed_dir.parent.parent == user_root / ".g"
+        entry = manager.entry_for_directory(installed_dir)
+        assert entry is not None and entry.channel == "market"
         assert installed_dir.joinpath("plugin.toml").is_file()
         refresh_calls.append(requested_id)
         return {"success": True, "plugin": {"id": requested_id}}
@@ -1842,9 +1909,12 @@ async def test_market_fresh_refresh_failure_keeps_committed_install_and_warns(
     finally:
         set_global_manager(None)
 
-    installed_dir = user_root / plugin_id
+    installed_dir = Path(result["unpack"]["installed_plugins"][0]["target_dir"])
+    assert installed_dir.name == plugin_id
+    assert installed_dir.parent.parent == user_root / ".g"
     assert installed_dir.joinpath("plugin.toml").is_file()
-    assert manager.to_api_view(plugin_id, directory_path=installed_dir)["source"] == "market"
+    entry = manager.entry_for_directory(installed_dir)
+    assert entry is not None and entry.channel == "market"
     assert "registry refresh" in str(result["install_source_warning"]).lower()
     assert "injected registry refresh failure" in str(result["install_source_warning"])
 
@@ -1878,10 +1948,17 @@ async def test_market_fresh_cancellation_waits_for_post_commit_refresh(
     release_refresh = asyncio.Event()
 
     async def refresh_plugin(_plugin_id: str) -> dict[str, object]:
-        assert manager.to_api_view(
-            plugin_id,
-            directory_path=user_root / plugin_id,
-        )["source"] == "market"
+        from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+
+        catalog = PluginCodeCatalog(
+            user_exec_root=user_root,
+            builtin_root=builtin_root,
+            host_state_store=manager.host_state_store,
+        )
+        installed_dir = catalog.resolve_active_dir(plugin_id, include_projects=False)
+        assert installed_dir is not None
+        entry = manager.entry_for_directory(installed_dir)
+        assert entry is not None and entry.channel == "market"
         refresh_started.set()
         await release_refresh.wait()
         return {"success": True}
@@ -1911,4 +1988,13 @@ async def test_market_fresh_cancellation_waits_for_post_commit_refresh(
     finally:
         set_global_manager(None)
 
-    assert (user_root / plugin_id / "plugin.toml").is_file()
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+
+    final_dir = PluginCodeCatalog(
+        user_exec_root=user_root,
+        builtin_root=builtin_root,
+        host_state_store=manager.host_state_store,
+    ).resolve_active_dir(plugin_id, include_projects=False)
+    assert final_dir is not None
+    assert final_dir.parent.parent == user_root / ".g"
+    assert (final_dir / "plugin.toml").is_file()

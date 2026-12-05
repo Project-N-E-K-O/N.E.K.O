@@ -17,7 +17,6 @@ from plugin.server.application.plugins import query_service as query_module
 from plugin.server.application.plugins import lifecycle_service as module
 from plugin.server.application.plugins.metadata_scanner import IsolatedPluginMetadata
 from plugin.server.application.plugins import operation_lock as operation_lock_module
-import plugin.server.application.plugins.installation_transactions.uninstall as uninstall_module
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure import runtime_overrides as runtime_overrides_module
 from plugin.sdk.plugin.decorators import plugin_entry
@@ -215,12 +214,6 @@ class _FakeInstallSourceManager:
         del include_removed
         return self.package_id
 
-    def mark_removed(self, *, directory_path: Path) -> None:
-        self.marked_removed.append(directory_path)
-
-    def restore_entry_for_rollback(self, entry: object) -> None:
-        self.restored_entries.append(entry)
-
     def entry_for_directory(
         self,
         directory_path: Path,
@@ -238,15 +231,6 @@ class _FakeInstallSourceManager:
             directory_name=directory_path.name,
             removed=False,
         )
-
-    def profile_dir_for_directory(
-        self,
-        _directory_path: Path,
-        *,
-        include_removed: bool = False,
-    ) -> str:
-        del include_removed
-        return self.profile_dir
 
     def list_entries(self) -> list[SimpleNamespace]:
         if self.list_entries_error is not None:
@@ -640,6 +624,71 @@ async def test_start_plugin_refreshes_registry_before_loading(
             module.state._snapshot_cache = cache_backup
 
 
+def _setup_host_state_for_delete(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    *,
+    exec_root: Path,
+    builtin_root: Path | None = None,
+    state_root: Path | None = None,
+    plugin_id: str | None = None,
+    rel_code_path: str | None = None,
+    channel: str = "market",
+    runtime_enabled: bool | None = None,
+    runtime_auto_start: bool | None = None,
+):
+    from plugin import settings as plugin_settings
+    from plugin.server.application.plugins import code_catalog as code_catalog_module
+    from plugin.server.application.plugins import gc as gc_module
+    from plugin.server.application.plugins.installation_transactions import (
+        ownership as ownership_module,
+        transaction as tx_module,
+    )
+    from plugin.server.infrastructure import host_state_store as hss_module
+
+    resolved_builtin = builtin_root if builtin_root is not None else (tmp_path / "_empty_builtin")
+    resolved_state = state_root if state_root is not None else (tmp_path / "_state" / "plugins")
+    store_path = tmp_path / "plugin_host_state.json"
+    host_store = hss_module.HostStateStore(path=store_path)
+
+    if plugin_id is not None:
+        rel_path = rel_code_path or plugin_id
+
+        def _seed(draft: dict) -> None:
+            draft.setdefault("installs", {})[
+                hss_module.make_install_key("user", rel_path)
+            ] = {
+                "root_id": "user",
+                "rel_code_path": rel_path,
+                "plugin_id": plugin_id,
+                "channel": channel,
+                "reason": "user_requested",
+                "removed": False,
+            }
+            if runtime_enabled is not None or runtime_auto_start is not None:
+                entry = hss_module.make_default_plugin_entry()
+                if runtime_enabled is not None:
+                    entry["runtime"]["enabled"] = runtime_enabled
+                if runtime_auto_start is not None:
+                    entry["runtime"]["auto_start"] = runtime_auto_start
+                draft["plugins"][plugin_id] = entry
+
+        host_store.mutate(_seed)
+
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(store_path))
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(exec_root))
+    monkeypatch.setattr(plugin_settings, "USER_PLUGIN_EXEC_ROOT", exec_root)
+    monkeypatch.setattr(plugin_settings, "BUILTIN_PLUGIN_CONFIG_ROOT", resolved_builtin)
+    monkeypatch.setattr(plugin_settings, "PLUGIN_CONFIG_ROOTS", (exec_root, resolved_builtin))
+    monkeypatch.setattr(plugin_settings, "get_plugin_state_root", lambda: resolved_state)
+    monkeypatch.setattr(hss_module, "get_host_state_store", lambda: host_store)
+    monkeypatch.setattr(code_catalog_module, "get_host_state_store", lambda: host_store)
+    monkeypatch.setattr(gc_module, "get_host_state_store", lambda: host_store)
+    monkeypatch.setattr(tx_module, "get_host_state_store", lambda: host_store)
+    monkeypatch.setattr(ownership_module, "get_host_state_store", lambda: host_store)
+    return host_store
+
+
 @pytest.mark.plugin_unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize("start_fails", [False, True])
@@ -648,12 +697,15 @@ async def test_delete_user_override_restores_running_builtin_and_preserves_state
     tmp_path: Path,
     start_fails: bool,
 ) -> None:
+    from plugin.server.application.plugins.registry_service import PluginRegistryService
+
     exec_root = tmp_path / "exec" / "plugins"
     user_dir = exec_root / "study_companion"
     user_config = user_dir / "plugin.toml"
     user_dir.mkdir(parents=True)
     user_config.write_text("[plugin]\nid='study_companion'\n", encoding="utf-8")
-    builtin_config = tmp_path / "builtin" / "study_companion" / "plugin.toml"
+    builtin_root = tmp_path / "builtin"
+    builtin_config = builtin_root / "study_companion" / "plugin.toml"
     builtin_config.parent.mkdir(parents=True)
     builtin_config.write_text("[plugin]\nid='study_companion'\n", encoding="utf-8")
     state_dir = tmp_path / "state" / "plugins" / "study_companion" / "data"
@@ -675,6 +727,15 @@ async def test_delete_user_override_restores_running_builtin_and_preserves_state
     cache_backup = copy.deepcopy(module.state._snapshot_cache)
     start_calls: list[str] = []
     try:
+        _setup_host_state_for_delete(
+            monkeypatch,
+            tmp_path,
+            exec_root=exec_root,
+            builtin_root=builtin_root,
+            state_root=tmp_path / "state" / "plugins",
+            plugin_id="study_companion",
+            channel="market",
+        )
         with module.state.acquire_plugins_write_lock():
             module.state.plugins.clear()
             module.state.plugins["study_companion"] = {
@@ -701,7 +762,7 @@ async def test_delete_user_override_restores_running_builtin_and_preserves_state
                 )
             return {"success": True}
 
-        async def refresh_registry() -> dict[str, object]:
+        async def refresh_registry(self) -> dict[str, object]:
             with module.state.acquire_plugins_write_lock():
                 module.state.plugins["study_companion"] = {
                     "id": "study_companion",
@@ -710,30 +771,9 @@ async def test_delete_user_override_restores_running_builtin_and_preserves_state
                 }
             return {"success": True}
 
-        monkeypatch.setattr(
-            uninstall_module, "get_user_plugin_exec_root", lambda: exec_root
-        )
-        monkeypatch.setattr(
-            uninstall_module,
-            "get_plugin_state_root",
-            lambda: tmp_path / "state" / "plugins",
-        )
-        monkeypatch.setattr(
-            uninstall_module,
-            "PLUGIN_CONFIG_ROOTS",
-            (exec_root, builtin_config.parent.parent),
-        )
         monkeypatch.setattr(module.PluginLifecycleService, "stop_plugin", stop_plugin)
         monkeypatch.setattr(module.PluginLifecycleService, "start_plugin", start_plugin)
-        monkeypatch.setattr(
-            uninstall_module.plugin_registry_service,
-            "refresh_registry",
-            refresh_registry,
-        )
-        install_source_manager = _FakeInstallSourceManager(package_id="")
-        monkeypatch.setattr(
-            uninstall_module, "get_install_source_manager", lambda: install_source_manager
-        )
+        monkeypatch.setattr(PluginRegistryService, "refresh_registry", refresh_registry)
         monkeypatch.setattr(module, "emit_lifecycle_event", lambda _event: None)
 
         response = await module.PluginLifecycleService().delete_plugin("study_companion")
@@ -776,19 +816,32 @@ async def test_delete_user_override_restores_running_builtin_and_preserves_state
 async def test_delete_user_override_preserves_disabled_preference_for_restored_builtin(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
+    from plugin.server.application.plugins.registry_service import PluginRegistryService
+
     exec_root = tmp_path / "exec"
     user_dir = exec_root / "study_companion"
     user_config = user_dir / "plugin.toml"
     user_dir.mkdir(parents=True)
     user_config.write_text("[plugin]\nid='study_companion'\n", encoding="utf-8")
-    builtin_config = tmp_path / "builtin" / "study_companion" / "plugin.toml"
+    builtin_root = tmp_path / "builtin"
+    builtin_config = builtin_root / "study_companion" / "plugin.toml"
     builtin_config.parent.mkdir(parents=True)
     builtin_config.write_text("[plugin]\nid='study_companion'\n", encoding="utf-8")
     plugins_backup = copy.deepcopy(module.state.plugins)
     hosts_backup = dict(module.state.plugin_hosts)
     try:
+        host_store = _setup_host_state_for_delete(
+            monkeypatch,
+            tmp_path,
+            exec_root=exec_root,
+            builtin_root=builtin_root,
+            state_root=tmp_path / "state",
+            plugin_id="study_companion",
+            channel="market",
+            runtime_enabled=False,
+            runtime_auto_start=False,
+        )
         with module.state.acquire_plugins_write_lock():
             module.state.plugins.clear()
             module.state.plugins["study_companion"] = {
@@ -797,13 +850,8 @@ async def test_delete_user_override_preserves_disabled_preference_for_restored_b
             }
         with module.state.acquire_plugin_hosts_write_lock():
             module.state.plugin_hosts.clear()
-        runtime_overrides_module.set_runtime_override(
-            "study_companion",
-            False,
-            auto_start=False,
-        )
 
-        async def refresh_registry() -> dict[str, object]:
+        async def refresh_registry(self) -> dict[str, object]:
             with module.state.acquire_plugins_write_lock():
                 module.state.plugins["study_companion"] = {
                     "config_path": str(builtin_config),
@@ -813,26 +861,7 @@ async def test_delete_user_override_preserves_disabled_preference_for_restored_b
                 }
             return {"success": True}
 
-        monkeypatch.setattr(
-            uninstall_module, "get_user_plugin_exec_root", lambda: exec_root
-        )
-        monkeypatch.setattr(
-            uninstall_module, "get_plugin_state_root", lambda: tmp_path / "state"
-        )
-        monkeypatch.setattr(
-            uninstall_module,
-            "PLUGIN_CONFIG_ROOTS",
-            (exec_root, builtin_config.parent.parent),
-        )
-        monkeypatch.setattr(
-            uninstall_module.plugin_registry_service,
-            "refresh_registry",
-            refresh_registry,
-        )
-        install_source_manager = _FakeInstallSourceManager(package_id="")
-        monkeypatch.setattr(
-            uninstall_module, "get_install_source_manager", lambda: install_source_manager
-        )
+        monkeypatch.setattr(PluginRegistryService, "refresh_registry", refresh_registry)
         monkeypatch.setattr(module, "emit_lifecycle_event", lambda _event: None)
 
         response = await module.PluginLifecycleService().delete_plugin("study_companion")
@@ -840,9 +869,9 @@ async def test_delete_user_override_preserves_disabled_preference_for_restored_b
         assert response["restored_builtin"] is True
         assert response["restored_builtin_started"] is False
         assert response["preference_action"] == "preserved"
-        assert _isolate_runtime_overrides == {
-            "study_companion": {"enabled": False, "auto_start": False},
-        }
+        snap = host_store.snapshot()
+        assert snap["plugins"]["study_companion"]["runtime"]["enabled"] is False
+        assert snap["plugins"]["study_companion"]["runtime"]["auto_start"] is False
     finally:
         with module.state.acquire_plugins_write_lock():
             module.state.plugins.clear()
@@ -858,13 +887,20 @@ async def test_delete_manual_plugin_fails_before_runtime_or_filesystem_mutation(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    plugin_dir = tmp_path / "manual_plugin"
-    plugin_dir.mkdir()
+    exec_root = tmp_path / "exec"
+    plugin_dir = exec_root / "manual_plugin"
+    plugin_dir.mkdir(parents=True)
     (plugin_dir / "plugin.toml").write_text(
         "[plugin]\nid='manual_plugin'\nentry='tests.fake:Plugin'\n",
         encoding="utf-8",
     )
-    manager = _FakeInstallSourceManager(package_id="", channel="manual")
+    host_store = _setup_host_state_for_delete(
+        monkeypatch,
+        tmp_path,
+        exec_root=exec_root,
+        plugin_id="manual_plugin",
+        channel="manual",
+    )
     runtime_checks: list[str] = []
 
     monkeypatch.setattr(
@@ -877,7 +913,6 @@ async def test_delete_manual_plugin_fails_before_runtime_or_filesystem_mutation(
         "_resolve_plugin_config_path_sync",
         lambda _plugin_id, _meta: plugin_dir / "plugin.toml",
     )
-    monkeypatch.setattr(uninstall_module, "get_install_source_manager", lambda: manager)
     monkeypatch.setattr(
         module,
         "_plugin_is_running_sync",
@@ -892,7 +927,7 @@ async def test_delete_manual_plugin_fails_before_runtime_or_filesystem_mutation(
     assert captured.value.details["plugin_id"] == "manual_plugin"
     assert captured.value.details["stage"] == "ownership"
     assert runtime_checks == []
-    assert manager.marked_removed == []
+    assert host_store.get_install_record("manual_plugin")["channel"] == "manual"
     assert plugin_dir.is_dir()
 
 
@@ -902,24 +937,30 @@ async def test_delete_reloads_install_source_before_ownership_gate(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    plugin_dir = tmp_path / "managed_plugin"
-    plugin_dir.mkdir()
+    import json
+
+    exec_root = tmp_path / "exec"
+    plugin_dir = exec_root / "managed_plugin"
+    plugin_dir.mkdir(parents=True)
     config_path = plugin_dir / "plugin.toml"
     config_path.write_text(
         "[plugin]\nid='managed_plugin'\nentry='tests.fake:Plugin'\n",
         encoding="utf-8",
     )
-    manager = _FakeInstallSourceManager(package_id="", channel="imported")
-    load_calls = 0
+    host_store = _setup_host_state_for_delete(
+        monkeypatch,
+        tmp_path,
+        exec_root=exec_root,
+        plugin_id="managed_plugin",
+        channel="imported",
+    )
+    # Simulate an out-of-process update flipping ownership to manual on disk.
+    raw = json.loads(host_store.path.read_text(encoding="utf-8"))
+    raw["installs"]["user:managed_plugin"]["channel"] = "manual"
+    raw["state_rev"] += 1
+    host_store.path.write_text(json.dumps(raw), encoding="utf-8")
 
-    def reload_stale_snapshot() -> None:
-        nonlocal load_calls
-        load_calls += 1
-        manager.channel = "manual"
-
-    manager.load = reload_stale_snapshot  # type: ignore[attr-defined]
     runtime_checks: list[str] = []
-
     monkeypatch.setattr(
         module,
         "_get_plugin_meta_sync",
@@ -930,7 +971,6 @@ async def test_delete_reloads_install_source_before_ownership_gate(
         "_resolve_plugin_config_path_sync",
         lambda _plugin_id, _meta: config_path,
     )
-    monkeypatch.setattr(uninstall_module, "get_install_source_manager", lambda: manager)
     monkeypatch.setattr(
         module,
         "_plugin_is_running_sync",
@@ -941,7 +981,6 @@ async def test_delete_reloads_install_source_before_ownership_gate(
         await module.PluginLifecycleService().delete_plugin("managed_plugin")
 
     assert captured.value.code == "PLUGIN_MANUAL_NOT_MANAGED"
-    assert load_calls == 1
     assert runtime_checks == []
     assert plugin_dir.is_dir()
 
@@ -954,6 +993,8 @@ async def test_delete_runtime_alias_uses_declared_id_for_managed_ownership(
     tmp_path: Path,
     channel: str,
 ) -> None:
+    from plugin.server.application.plugins.registry_service import PluginRegistryService
+
     root = tmp_path / "plugins"
     plugin_dir = root / "demo_1"
     config_path = plugin_dir / "plugin.toml"
@@ -962,10 +1003,13 @@ async def test_delete_runtime_alias_uses_declared_id_for_managed_ownership(
         "[plugin]\nid='demo'\nentry='tests.fake:Plugin'\n",
         encoding="utf-8",
     )
-    manager = _FakeInstallSourceManager(
-        package_id="",
-        channel=channel,
+    host_store = _setup_host_state_for_delete(
+        monkeypatch,
+        tmp_path,
+        exec_root=root,
         plugin_id="demo",
+        rel_code_path="demo_1",
+        channel=channel,
     )
     plugins_backup = copy.deepcopy(module.state.plugins)
     hosts_backup = dict(module.state.plugin_hosts)
@@ -985,16 +1029,10 @@ async def test_delete_runtime_alias_uses_declared_id_for_managed_ownership(
         with module.state.acquire_event_handlers_write_lock():
             module.state.event_handlers.clear()
 
-        async def _refresh_registry() -> dict[str, object]:
+        async def _refresh_registry(self) -> dict[str, object]:
             return {"success": True}
 
-        monkeypatch.setattr(uninstall_module, "PLUGIN_CONFIG_ROOTS", (root,))
-        monkeypatch.setattr(uninstall_module, "get_install_source_manager", lambda: manager)
-        monkeypatch.setattr(
-            uninstall_module.plugin_registry_service,
-            "refresh_registry",
-            _refresh_registry,
-        )
+        monkeypatch.setattr(PluginRegistryService, "refresh_registry", _refresh_registry)
         monkeypatch.setattr(module, "emit_lifecycle_event", lambda _event: None)
 
         response = await module.PluginLifecycleService().delete_plugin("demo_1")
@@ -1004,7 +1042,7 @@ async def test_delete_runtime_alias_uses_declared_id_for_managed_ownership(
         assert response["deleted_from_disk"] is True
         assert response["preference_action"] == "cleared"
         assert plugin_dir.exists() is False
-        assert manager.marked_removed == [plugin_dir]
+        assert host_store.snapshot()["pending_gc"] == []
     finally:
         with module.state.acquire_plugins_write_lock():
             module.state.plugins.clear()
@@ -1021,28 +1059,19 @@ async def test_delete_runtime_alias_uses_declared_id_for_managed_ownership(
 
 @pytest.mark.plugin_unit
 def test_delete_path_guard_rejects_builtin_and_state_roots(
-    monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+
     exec_root = tmp_path / "exec"
     builtin_root = tmp_path / "builtin"
     state_root = tmp_path / "plugins"
-    monkeypatch.setattr(uninstall_module, "get_user_plugin_exec_root", lambda: exec_root)
-    monkeypatch.setattr(uninstall_module, "get_plugin_state_root", lambda: state_root)
-    monkeypatch.setattr(uninstall_module, "BUILTIN_PLUGIN_CONFIG_ROOT", builtin_root)
-    monkeypatch.setattr(
-        uninstall_module, "PLUGIN_CONFIG_ROOTS", (exec_root, builtin_root)
-    )
+    catalog = PluginCodeCatalog(user_exec_root=exec_root, builtin_root=builtin_root)
 
-    assert uninstall_module._path_within_plugin_roots_sync(exec_root / "demo") is True
-    assert uninstall_module._path_within_plugin_roots_sync(builtin_root / "demo") is False
-    assert uninstall_module._path_within_plugin_roots_sync(state_root / "demo") is False
-
-    monkeypatch.setattr(uninstall_module, "get_user_plugin_exec_root", lambda: state_root)
-    monkeypatch.setattr(
-        uninstall_module, "PLUGIN_CONFIG_ROOTS", (state_root, builtin_root)
-    )
-    assert uninstall_module._path_within_plugin_roots_sync(state_root / "demo") is False
+    assert catalog.is_user_managed_code_path(exec_root / "demo") is True
+    assert catalog.is_user_managed_code_path(exec_root / ".g" / "1234abcd" / "demo") is True
+    assert catalog.is_user_managed_code_path(builtin_root / "demo") is False
+    assert catalog.is_user_managed_code_path(state_root / "demo") is False
 
 
 @pytest.mark.plugin_unit
@@ -1059,7 +1088,6 @@ def test_delete_path_guard_rejects_builtin_and_state_roots(
 async def test_start_plugin_persists_intent_after_success_and_migrates_resolved_ids(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
     persist_fails: bool,
     refreshed_plugin_id: str,
     resolved_plugin_id: str,
@@ -1150,12 +1178,12 @@ async def test_start_plugin_persists_intent_after_success_and_migrates_resolved_
         assert response["success"] is True
         assert seen["override_at_refresh"] is False
         if persist_fails:
-            assert _isolate_runtime_overrides == {"demo_plugin": False}
+            assert runtime_overrides_module.load_runtime_overrides() == {"demo_plugin": False}
             assert response["partial_success"] is True
             assert response["preference_persisted"] is False
             assert response["runtime_state_changed"] is True
         else:
-            assert _isolate_runtime_overrides == {
+            assert runtime_overrides_module.load_runtime_overrides() == {
                 resolved_plugin_id: {"enabled": True, "auto_start": True},
             }
             assert response["preference_persisted"] is True
@@ -1178,7 +1206,6 @@ async def test_start_plugin_persists_intent_after_success_and_migrates_resolved_
 @pytest.mark.asyncio
 async def test_start_plugin_refresh_failure_does_not_persist_user_intent(
     monkeypatch: pytest.MonkeyPatch,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     runtime_overrides_module.set_runtime_override(
         "failed_plugin",
@@ -1202,7 +1229,7 @@ async def test_start_plugin_refresh_failure_does_not_persist_user_intent(
         )
 
     assert exc_info.value.code == "PLUGIN_REGISTRY_CONFLICT"
-    assert _isolate_runtime_overrides == {
+    assert runtime_overrides_module.load_runtime_overrides() == {
         "failed_plugin": {"enabled": False, "auto_start": False},
     }
 
@@ -2844,7 +2871,10 @@ async def test_delete_plugin_removes_directory_and_metadata(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    plugin_dir = tmp_path / "demo_plugin"
+    from plugin.server.application.plugins.registry_service import PluginRegistryService
+
+    exec_root = tmp_path / "exec"
+    plugin_dir = exec_root / "demo_plugin"
     config_path = plugin_dir / "plugin.toml"
     plugin_dir.mkdir(parents=True, exist_ok=True)
     config_path.write_text("[plugin]\nid='demo_plugin'\nentry='tests.fake:Plugin'\n", encoding="utf-8")
@@ -2859,7 +2889,13 @@ async def test_delete_plugin_removes_directory_and_metadata(
     profile_dir = profiles_root / "demo_package"
     profile_dir.mkdir(parents=True)
     (profile_dir / "default.toml").write_text("[profile]\n", encoding="utf-8")
-    install_source_manager = _FakeInstallSourceManager(package_id="demo_package")
+    host_store = _setup_host_state_for_delete(
+        monkeypatch,
+        tmp_path,
+        exec_root=exec_root,
+        plugin_id="demo_plugin",
+        channel="market",
+    )
 
     try:
         with module.state.acquire_plugins_write_lock():
@@ -2877,20 +2913,12 @@ async def test_delete_plugin_removes_directory_and_metadata(
             module.state.event_handlers.clear()
             module.state.event_handlers["demo_plugin.plugin_entry:run"] = object()
 
-        async def _refresh_registry() -> dict[str, object]:
+        async def _refresh_registry(self) -> dict[str, object]:
             refresh_calls.append("refresh")
             return {"success": True}
 
-        monkeypatch.setattr(uninstall_module, "PLUGIN_CONFIG_ROOTS", (tmp_path,))
-        monkeypatch.setattr(
-            uninstall_module.plugin_registry_service,
-            "refresh_registry",
-            _refresh_registry,
-        )
+        monkeypatch.setattr(PluginRegistryService, "refresh_registry", _refresh_registry)
         monkeypatch.setattr(module, "emit_lifecycle_event", lambda event: events.append(dict(event)))
-        monkeypatch.setattr(
-            uninstall_module, "get_install_source_manager", lambda: install_source_manager
-        )
 
         service = module.PluginLifecycleService()
         response = await service.delete_plugin("demo_plugin")
@@ -2903,7 +2931,7 @@ async def test_delete_plugin_removes_directory_and_metadata(
         assert refresh_calls == ["refresh"]
         assert plugin_dir.exists() is False
         assert profile_dir.exists() is True
-        assert install_source_manager.marked_removed == [plugin_dir]
+        assert "demo_plugin" not in host_store.snapshot()["plugins"]
         with module.state.acquire_plugins_read_lock():
             assert "demo_plugin" not in module.state.plugins
         with module.state.acquire_event_handlers_read_lock():
@@ -2929,7 +2957,8 @@ async def test_delete_plugin_retains_profile_and_restarts_after_code_staging_fai
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    plugin_dir = tmp_path / "running_plugin"
+    exec_root = tmp_path / "exec"
+    plugin_dir = exec_root / "running_plugin"
     config_path = plugin_dir / "plugin.toml"
     plugin_dir.mkdir(parents=True)
     config_path.write_text("[plugin]\nid='running_plugin'\nentry='tests.fake:Plugin'\n", encoding="utf-8")
@@ -2937,7 +2966,13 @@ async def test_delete_plugin_retains_profile_and_restarts_after_code_staging_fai
     profile_dir = profiles_root / "running_package"
     profile_dir.mkdir(parents=True)
     (profile_dir / "settings.toml").write_text("[settings]\nvalue='keep'\n", encoding="utf-8")
-    install_source_manager = _FakeInstallSourceManager(package_id="running_package")
+    host_store = _setup_host_state_for_delete(
+        monkeypatch,
+        tmp_path,
+        exec_root=exec_root,
+        plugin_id="running_plugin",
+        channel="market",
+    )
     plugins_backup = copy.deepcopy(module.state.plugins)
     hosts_backup = dict(module.state.plugin_hosts)
     restart_calls: list[str] = []
@@ -2963,24 +2998,17 @@ async def test_delete_plugin_retains_profile_and_restarts_after_code_staging_fai
             restart_calls.append(plugin_id)
             return {"success": True}
 
-        def _fail_code_staging(path: Path) -> object:
-            assert path == plugin_dir
-            raise PermissionError("plugin is in use")
+        def _fail_commit_flip(*_args: object, **_kwargs: object) -> object:
+            raise PermissionError("host state locked")
 
-        monkeypatch.setattr(uninstall_module, "PLUGIN_CONFIG_ROOTS", (tmp_path,))
-        monkeypatch.setattr(
-            uninstall_module, "get_install_source_manager", lambda: install_source_manager
-        )
         monkeypatch.setattr(module.PluginLifecycleService, "stop_plugin", _stop_plugin)
         monkeypatch.setattr(module.PluginLifecycleService, "start_plugin", _start_plugin)
-        monkeypatch.setattr(
-            uninstall_module, "_stage_plugin_code_sync", _fail_code_staging
-        )
+        monkeypatch.setattr(host_store, "mutate", _fail_commit_flip)
 
         with pytest.raises(ServerDomainError, match="Failed to delete plugin") as captured:
             await module.PluginLifecycleService().delete_plugin("running_plugin")
 
-        assert captured.value.details["stage"] == "stage_code"
+        assert captured.value.details["stage"] == "commit_flip"
         assert captured.value.details["filesystem_rollback"] == "not_needed"
         assert captured.value.details["runtime_restart"] == "succeeded"
         assert profile_dir.is_dir()
@@ -2988,8 +3016,7 @@ async def test_delete_plugin_retains_profile_and_restarts_after_code_staging_fai
         assert plugin_dir.is_dir()
         assert config_path.is_file()
         assert restart_calls == ["running_plugin"]
-        assert install_source_manager.marked_removed == []
-        assert install_source_manager.restored_entries == []
+        assert host_store.get_install_record("running_plugin")["channel"] == "market"
     finally:
         with module.state.acquire_plugins_write_lock():
             module.state.plugins.clear()
@@ -3004,30 +3031,32 @@ def test_deferred_profile_cleanup_migrates_legacy_record(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    record_path = tmp_path / "stable" / "package_profile_cleanup.json"
-    legacy_record_path = tmp_path / "legacy" / "package_profile_cleanup.json"
-    staged_dir = tmp_path / "profiles" / (".demo.deleting-" + "a" * 32)
-    staged_dir.mkdir(parents=True)
-    legacy_record_path.parent.mkdir(parents=True)
-    uninstall_module._save_deferred_profile_cleanup_paths_sync(
-        legacy_record_path,
-        [str(staged_dir)],
-    )
-    monkeypatch.setattr(
-        uninstall_module,
-        "_deferred_profile_cleanup_record_path_sync",
-        lambda: record_path,
-    )
-    monkeypatch.setattr(
-        uninstall_module,
-        "_legacy_deferred_profile_cleanup_record_path_sync",
-        lambda: legacy_record_path,
+    from plugin.server.application.plugins.gc import PluginGarbageCollector
+
+    exec_root = tmp_path / "exec"
+    stale_dir = exec_root / ".g" / "deadbeef" / "demo"
+    stale_dir.mkdir(parents=True)
+    (stale_dir / "plugin.toml").write_text('[plugin]\nid="demo"\n', encoding="utf-8")
+    host_store = _setup_host_state_for_delete(
+        monkeypatch,
+        tmp_path,
+        exec_root=exec_root,
     )
 
-    assert uninstall_module.retry_deferred_profile_cleanup_sync() == 1
-    assert staged_dir.exists() is False
-    assert legacy_record_path.exists() is False
-    assert record_path.exists() is False
+    def _enqueue(draft: dict) -> None:
+        draft["pending_gc"].append(
+            {
+                "kind": "code_gen",
+                "rel_path": ".g/deadbeef/demo",
+                "enqueued_at": "2026-01-01T00:00:00Z",
+            }
+        )
+
+    host_store.mutate(_enqueue)
+    report = PluginGarbageCollector(user_exec_root=exec_root, host_state_store=host_store).run()
+    assert report.total_deleted >= 1
+    assert stale_dir.exists() is False
+    assert host_store.snapshot()["pending_gc"] == []
 
 
 @pytest.mark.plugin_unit
@@ -3036,10 +3065,20 @@ async def test_delete_plugin_stops_running_host_before_removing(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    plugin_dir = tmp_path / "running_plugin"
+    from plugin.server.application.plugins.registry_service import PluginRegistryService
+
+    exec_root = tmp_path / "exec"
+    plugin_dir = exec_root / "running_plugin"
     config_path = plugin_dir / "plugin.toml"
     plugin_dir.mkdir(parents=True, exist_ok=True)
     config_path.write_text("[plugin]\nid='running_plugin'\nentry='tests.fake:Plugin'\n", encoding="utf-8")
+    _setup_host_state_for_delete(
+        monkeypatch,
+        tmp_path,
+        exec_root=exec_root,
+        plugin_id="running_plugin",
+        channel="market",
+    )
 
     plugins_backup = copy.deepcopy(module.state.plugins)
     hosts_backup = dict(module.state.plugin_hosts)
@@ -3067,7 +3106,7 @@ async def test_delete_plugin_stops_running_host_before_removing(
         with module.state.acquire_event_handlers_write_lock():
             module.state.event_handlers.clear()
 
-        async def _refresh_registry() -> dict[str, object]:
+        async def _refresh_registry(self) -> dict[str, object]:
             return {"success": True}
 
         original_stop_plugin = module.PluginLifecycleService.stop_plugin
@@ -3076,18 +3115,9 @@ async def test_delete_plugin_stops_running_host_before_removing(
             stop_calls.append(plugin_id)
             return await original_stop_plugin(self, plugin_id)
 
-        monkeypatch.setattr(uninstall_module, "PLUGIN_CONFIG_ROOTS", (tmp_path,))
         monkeypatch.setattr(module.PluginLifecycleService, "stop_plugin", _tracked_stop)
-        monkeypatch.setattr(
-            uninstall_module.plugin_registry_service,
-            "refresh_registry",
-            _refresh_registry,
-        )
+        monkeypatch.setattr(PluginRegistryService, "refresh_registry", _refresh_registry)
         monkeypatch.setattr(module, "emit_lifecycle_event", lambda event: None)
-        install_source_manager = _FakeInstallSourceManager(package_id="")
-        monkeypatch.setattr(
-            uninstall_module, "get_install_source_manager", lambda: install_source_manager
-        )
 
         service = module.PluginLifecycleService()
         response = await service.delete_plugin("running_plugin")
@@ -3116,14 +3146,24 @@ async def test_delete_plugin_stops_running_host_before_removing(
 async def test_delete_plugin_clears_runtime_override(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
-    plugin_dir = tmp_path / "demo_plugin"
+    from plugin.server.application.plugins.registry_service import PluginRegistryService
+
+    exec_root = tmp_path / "exec"
+    plugin_dir = exec_root / "demo_plugin"
     config_path = plugin_dir / "plugin.toml"
     plugin_dir.mkdir(parents=True, exist_ok=True)
     config_path.write_text(
         "[plugin]\nid='demo_plugin'\nentry='tests.fake:Plugin'\n",
         encoding="utf-8",
+    )
+    host_store = _setup_host_state_for_delete(
+        monkeypatch,
+        tmp_path,
+        exec_root=exec_root,
+        plugin_id="demo_plugin",
+        channel="market",
+        runtime_enabled=False,
     )
 
     plugins_backup = copy.deepcopy(module.state.plugins)
@@ -3146,29 +3186,18 @@ async def test_delete_plugin_clears_runtime_override(
         with module.state.acquire_event_handlers_write_lock():
             module.state.event_handlers.clear()
 
-        runtime_overrides_module.set_runtime_override("demo_plugin", False)
-        assert _isolate_runtime_overrides == {"demo_plugin": False}
+        assert host_store.snapshot()["plugins"]["demo_plugin"]["runtime"]["enabled"] is False
 
-        async def _refresh_registry() -> dict[str, object]:
+        async def _refresh_registry(self) -> dict[str, object]:
             return {"success": True}
 
-        monkeypatch.setattr(uninstall_module, "PLUGIN_CONFIG_ROOTS", (tmp_path,))
-        monkeypatch.setattr(
-            uninstall_module.plugin_registry_service,
-            "refresh_registry",
-            _refresh_registry,
-        )
+        monkeypatch.setattr(PluginRegistryService, "refresh_registry", _refresh_registry)
         monkeypatch.setattr(module, "emit_lifecycle_event", lambda event: None)
-        install_source_manager = _FakeInstallSourceManager(package_id="")
-        monkeypatch.setattr(
-            uninstall_module, "get_install_source_manager", lambda: install_source_manager
-        )
 
         service = module.PluginLifecycleService()
         await service.delete_plugin("demo_plugin")
 
-        assert _isolate_runtime_overrides == {}
-        assert runtime_overrides_module.get_runtime_override("demo_plugin") is None
+        assert "demo_plugin" not in host_store.snapshot()["plugins"]
     finally:
         with module.state.acquire_plugins_write_lock():
             module.state.plugins.clear()
@@ -3278,7 +3307,6 @@ async def test_concurrent_stops_do_not_teardown_the_same_host_twice(
 async def test_stop_plugin_persist_user_intent_writes_runtime_override(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     config_path = tmp_path / "demo_plugin" / "plugin.toml"
     config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3297,7 +3325,7 @@ async def test_stop_plugin_persist_user_intent_writes_runtime_override(
 
         service = module.PluginLifecycleService()
         await service.stop_plugin("demo_plugin", persist_user_intent=True)
-        assert _isolate_runtime_overrides == {
+        assert runtime_overrides_module.load_runtime_overrides() == {
             "demo_plugin": {"enabled": False, "auto_start": False},
         }
         assert runtime_overrides_module.get_runtime_override("demo_plugin") is False
@@ -3321,7 +3349,6 @@ async def test_stop_plugin_persist_user_intent_writes_runtime_override(
 async def test_stop_plugin_internal_call_does_not_touch_override(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     config_path = tmp_path / "demo_plugin" / "plugin.toml"
     config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3339,7 +3366,7 @@ async def test_stop_plugin_internal_call_does_not_touch_override(
 
         service = module.PluginLifecycleService()
         await service.stop_plugin("demo_plugin")
-        assert _isolate_runtime_overrides == {"demo_plugin": True}
+        assert runtime_overrides_module.load_runtime_overrides() == {"demo_plugin": True}
         assert runtime_overrides_module.get_runtime_override("demo_plugin") is True
     finally:
         with module.state.acquire_plugins_write_lock():
@@ -3360,7 +3387,6 @@ async def test_stop_plugin_internal_call_does_not_touch_override(
 async def test_stop_plugin_can_leave_auto_start_unchanged_when_sync_is_disabled(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     config_path = tmp_path / "demo_plugin" / "plugin.toml"
     config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -3386,7 +3412,7 @@ async def test_stop_plugin_can_leave_auto_start_unchanged_when_sync_is_disabled(
             persist_user_intent=True,
         )
 
-        assert _isolate_runtime_overrides == {
+        assert runtime_overrides_module.load_runtime_overrides() == {
             "demo_plugin": {"enabled": True, "auto_start": True},
         }
     finally:
@@ -3917,13 +3943,14 @@ async def test_a_stale_package_is_upgraded_in_place_by_its_first_start(
     assert scans == ["packaged_adapter"]
 
     meta_path = plugin_dir / packaged_metadata.PACKAGED_METADATA_FILENAME
-    written = json.loads(meta_path.read_text(encoding="utf-8"))
-    assert written["schema_version"] == packaged_metadata.PACKAGED_METADATA_SCHEMA_VERSION
-    assert written["handlers"]["packaged_adapter.list_servers"] == scanned
-    assert written["entries"][0]["id"] == "list_servers"
-    # The reader must accept written files unchanged so the next startup really skips scanning.
+    shipped = json.loads(meta_path.read_text(encoding="utf-8"))
+    # The shipped file inside the immutable code tree is left untouched; the
+    # upgraded metadata lives in the host cache and is returned by readers.
+    assert shipped["schema_version"] == 3
     packaged = packaged_metadata.read_packaged_metadata(plugin_dir)
     assert packaged is not None
+    assert packaged.handlers["packaged_adapter.list_servers"] == scanned
+    assert packaged.entries[0]["id"] == "list_servers"
     assert packaged.handlers["packaged_adapter.list_servers"]["name"] == "Scanned"
     manifest = {"plugin": {"id": "packaged_adapter"}}
     reused = module._read_packaged_isolated_metadata(
@@ -4063,7 +4090,6 @@ def test_sync_auto_start_on_toggle_defaults_to_false(monkeypatch: pytest.MonkeyP
 )
 def test_manual_toggle_auto_start_follows_sync_flag(
     monkeypatch: pytest.MonkeyPatch,
-    _isolate_runtime_overrides: dict,
     sync_enabled: bool,
     enabled: bool,
     expected: dict[str, bool],
@@ -4078,7 +4104,7 @@ def test_manual_toggle_auto_start_follows_sync_flag(
     persisted = module._persist_user_runtime_intent("demo_plugin", enabled)
 
     assert persisted is (enabled or sync_enabled)
-    assert _isolate_runtime_overrides == {"demo_plugin": expected}
+    assert runtime_overrides_module.load_runtime_overrides() == {"demo_plugin": expected}
 
 
 @pytest.mark.plugin_unit
@@ -4086,7 +4112,6 @@ def test_manual_toggle_auto_start_follows_sync_flag(
 async def test_stop_plugin_leaves_auto_start_unchanged_by_default(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     config_path = _demo_config(tmp_path)
     backup = _backup_lifecycle_state()
@@ -4104,7 +4129,7 @@ async def test_stop_plugin_leaves_auto_start_unchanged_by_default(
 
         assert response["preference_persisted"] is False
         # Nothing is persisted, so the next launch still autostarts it.
-        assert _isolate_runtime_overrides == {
+        assert runtime_overrides_module.load_runtime_overrides() == {
             "demo_plugin": {"enabled": True, "auto_start": True},
         }
     finally:
@@ -4118,7 +4143,6 @@ async def test_stop_plugin_leaves_auto_start_unchanged_by_default(
 async def test_set_plugin_auto_start_keeps_process_and_unblocks_next_launch(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
     auto_start: bool,
     has_enabled_override: bool,
 ) -> None:
@@ -4156,7 +4180,7 @@ async def test_set_plugin_auto_start_keeps_process_and_unblocks_next_launch(
         assert response["auto_start"] is auto_start
         # Turning auto-start on lifts the enabled=false a stop left behind and
         # the pending approval, or the next launch would still skip it.
-        assert _isolate_runtime_overrides == {
+        assert runtime_overrides_module.load_runtime_overrides() == {
             "demo_plugin": {
                 **({"enabled": auto_start} if has_enabled_override or auto_start else {}),
                 "auto_start": auto_start,
@@ -4203,34 +4227,35 @@ def test_auto_start_registry_publication_updates_both_fields_before_invalidating
 async def test_auto_start_toggle_with_unreadable_approval_store(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
     auto_start: bool,
 ) -> None:
     from plugin.server.infrastructure import autostart_approvals
-    from utils import config_manager
+    from plugin.server.infrastructure.host_state_store import HostStateStore
 
-    def _unreadable_config():
-        raise OSError("approval store unavailable")
-
-    monkeypatch.setattr(config_manager, "get_config_manager", _unreadable_config)
+    corrupt_path = tmp_path / "corrupt_host_state.json"
+    corrupt_path.write_text("{corrupt json", encoding="utf-8")
+    corrupt_store = HostStateStore(path=corrupt_path)
+    corrupt_store.refresh_if_changed()
+    assert corrupt_store.corrupt_locked is True
+    monkeypatch.setattr(autostart_approvals, "_store", lambda: corrupt_store)
     autostart_approvals._reset_cache_for_testing()
     backup = _backup_lifecycle_state()
     try:
         _seed_running_plugin("demo_plugin", _demo_config(tmp_path))
         with module.state.acquire_plugins_write_lock():
             module.state.plugins["demo_plugin"]["runtime_auto_start"] = False
-        # The boot path intentionally falls back to approved on a failed read.
-        assert autostart_approvals.is_autostart_approved("demo_plugin") is True
+        # HostStateStore fail-closed mode denies autostart when corrupt_locked.
+        assert autostart_approvals.is_autostart_approved("demo_plugin") is False
         if auto_start:
             with pytest.raises(ServerDomainError) as exc_info:
                 await module.PluginLifecycleService().set_plugin_auto_start("demo_plugin", True)
             assert exc_info.value.code == "PLUGIN_AUTOSTART_APPROVAL_PERSIST_FAILED"
             assert exc_info.value.status_code == 500
-            assert _isolate_runtime_overrides == {}
+            assert runtime_overrides_module.load_runtime_overrides() == {}
         else:
             result = await module.PluginLifecycleService().set_plugin_auto_start("demo_plugin", False)
             assert result["success"] is True
-            assert _isolate_runtime_overrides == {"demo_plugin": {"auto_start": False}}
+            assert runtime_overrides_module.load_runtime_overrides() == {"demo_plugin": {"auto_start": False}}
         with module.state.acquire_plugins_read_lock():
             assert module.state.plugins["demo_plugin"]["runtime_auto_start"] is False
     finally:
@@ -4242,7 +4267,6 @@ async def test_auto_start_toggle_with_unreadable_approval_store(
 @pytest.mark.asyncio
 async def test_set_plugin_auto_start_without_enabled_override_stores_auto_start_only(
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     config_path = _demo_config(tmp_path)
     backup = _backup_lifecycle_state()
@@ -4251,7 +4275,7 @@ async def test_set_plugin_auto_start_without_enabled_override_stores_auto_start_
 
         await module.PluginLifecycleService().set_plugin_auto_start("demo_plugin", False)
 
-        assert _isolate_runtime_overrides == {"demo_plugin": {"auto_start": False}}
+        assert runtime_overrides_module.load_runtime_overrides() == {"demo_plugin": {"auto_start": False}}
         assert runtime_overrides_module.get_runtime_override("demo_plugin") is None
         assert runtime_overrides_module.get_runtime_auto_start_override("demo_plugin") is False
     finally:
@@ -4260,9 +4284,7 @@ async def test_set_plugin_auto_start_without_enabled_override_stores_auto_start_
 
 @pytest.mark.plugin_unit
 @pytest.mark.asyncio
-async def test_set_plugin_auto_start_unknown_plugin_is_404(
-    _isolate_runtime_overrides: dict,
-) -> None:
+async def test_set_plugin_auto_start_unknown_plugin_is_404() -> None:
     backup = _backup_lifecycle_state()
     try:
         with module.state.acquire_plugins_write_lock():
@@ -4271,7 +4293,7 @@ async def test_set_plugin_auto_start_unknown_plugin_is_404(
             await module.PluginLifecycleService().set_plugin_auto_start("missing", True)
         assert exc_info.value.code == "PLUGIN_NOT_FOUND"
         assert exc_info.value.status_code == 404
-        assert _isolate_runtime_overrides == {}
+        assert runtime_overrides_module.load_runtime_overrides() == {}
     finally:
         _restore_lifecycle_state(*backup)
 
@@ -4311,7 +4333,6 @@ async def test_set_plugin_auto_start_persist_failure_keeps_registry(
 async def test_set_plugin_auto_start_rolls_back_preference_when_approval_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     config_path = _demo_config(tmp_path)
     backup = _backup_lifecycle_state()
@@ -4340,7 +4361,6 @@ async def test_set_plugin_auto_start_rolls_back_preference_when_approval_fails(
 async def test_set_plugin_auto_start_keeps_pending_when_rollback_also_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     config_path = _demo_config(tmp_path)
     backup = _backup_lifecycle_state()
@@ -4368,7 +4388,6 @@ async def test_set_plugin_auto_start_keeps_pending_when_rollback_also_fails(
 async def test_set_plugin_auto_start_leaves_approval_pending_when_preference_write_fails(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     config_path = _demo_config(tmp_path)
     backup = _backup_lifecycle_state()
@@ -4399,7 +4418,6 @@ async def test_set_plugin_auto_start_leaves_approval_pending_when_preference_wri
 async def test_start_plugins_batch_with_refresh_registry_uses_borrowed_lock_without_deadlock(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
-    _isolate_runtime_overrides: dict,
 ) -> None:
     from plugin.server.application.plugins import registry_service as registry_service_module
 

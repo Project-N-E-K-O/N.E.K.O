@@ -16,6 +16,24 @@ from plugin.neko_plugin_cli.core.archive_utils import (
     validate_archive_structure,
 )
 from plugin.neko_plugin_cli.public import inspect_package
+from plugin.server.application.plugins.code_catalog import (
+    PluginCodeCatalog,
+    is_symlink_or_reparse_point,
+)
+from plugin.server.infrastructure.host_state_store import HostStateStore
+
+
+def _resolve_host_state_store() -> HostStateStore | None:
+    try:
+        from plugin.server.application.install_source import get_install_source_manager
+
+        mgr = get_install_source_manager()
+        store = getattr(mgr, "host_state_store", None) if mgr is not None else None
+        if isinstance(store, HostStateStore):
+            return store
+    except Exception:
+        pass
+    return None
 
 
 InstallAction = Literal[
@@ -125,9 +143,18 @@ def build_install_plan(
     )
     target_version = _plugin_text(packaged_manifest, "version") or inspected.version
     previous_ids = _previous_ids(packaged_manifest)
-    installed = _installed_plugins(plugins_root)
+    resolved_store = _resolve_host_state_store()
+    catalog = PluginCodeCatalog(
+        user_exec_root=plugins_root,
+        builtin_root=builtin_plugins_root.expanduser().resolve() if builtin_plugins_root is not None else None,
+        host_state_store=resolved_store,
+    )
+    installed = _installed_plugins(plugins_root, is_user_root=True, host_state_store=resolved_store)
     builtin_installed = (
-        _installed_plugins(builtin_plugins_root.expanduser().resolve())
+        _installed_plugins(
+            builtin_plugins_root.expanduser().resolve(),
+            is_user_root=False,
+        )
         if builtin_plugins_root is not None
         else {}
     )
@@ -153,8 +180,34 @@ def build_install_plan(
             legacy_plugin_ids=legacy_ids,
         )
 
-    target_dir = plugins_root / directory_name
+    flat_target_dir = plugins_root / directory_name
     matching = installed.get(plugin_id, [])
+    if len(matching) > 1:
+        return _blocked(
+            inspected.package_id,
+            plugin_id,
+            target_version,
+            reason="multiple_installations",
+            directory_name=directory_name,
+        )
+    if len(matching) == 1:
+        existing_dir = matching[0].resolve()
+        is_canonical_gen = (
+            catalog.classify_path(existing_dir) == "user_gen"
+            and existing_dir.name == directory_name
+        )
+        if existing_dir != flat_target_dir.resolve() and not is_canonical_gen:
+            return _blocked(
+                inspected.package_id,
+                plugin_id,
+                target_version,
+                reason="multiple_installations",
+                directory_name=directory_name,
+            )
+        target_dir = existing_dir
+    else:
+        target_dir = flat_target_dir
+
     manifestless_state = False
     if target_dir.exists():
         target_manifest = _read_manifest(target_dir / "plugin.toml")
@@ -169,14 +222,6 @@ def build_install_plan(
                     reason="directory_identity_conflict",
                     directory_name=directory_name,
                 )
-    if len(matching) > 1 or (matching and matching[0].resolve() != target_dir.resolve()):
-        return _blocked(
-            inspected.package_id,
-            plugin_id,
-            target_version,
-            reason="multiple_installations",
-            directory_name=directory_name,
-        )
     builtin_matches = _matching_builtins(
         plugin_id=plugin_id,
         builtin_plugins_root=builtin_plugins_root,
@@ -294,7 +339,10 @@ def _replacement_action(*, current_version: str, target_version: str) -> Install
 def _matching_builtins(*, plugin_id: str, builtin_plugins_root: Path | None) -> list[Path]:
     if builtin_plugins_root is None:
         return []
-    return _installed_plugins(builtin_plugins_root.expanduser().resolve()).get(plugin_id, [])
+    return _installed_plugins(
+        builtin_plugins_root.expanduser().resolve(),
+        is_user_root=False,
+    ).get(plugin_id, [])
 
 
 def _plan_builtin_override(
@@ -479,13 +527,18 @@ def _bundle_conflicts(
     *,
     builtin_plugins_root: Path | None = None,
 ) -> bool:
-    installed = _installed_plugins(plugins_root)
+    resolved_store = _resolve_host_state_store()
+    installed = _installed_plugins(plugins_root, is_user_root=True, host_state_store=resolved_store)
     builtin_root = (
         builtin_plugins_root.expanduser().resolve()
         if builtin_plugins_root is not None
         else None
     )
-    builtin_installed = _installed_plugins(builtin_root) if builtin_root is not None else {}
+    builtin_installed = (
+        _installed_plugins(builtin_root, is_user_root=False)
+        if builtin_root is not None
+        else {}
+    )
     for packaged in plugins:
         plugin_id = getattr(packaged, "plugin_id", "")
         archive_path = getattr(packaged, "archive_path", "")
@@ -500,17 +553,58 @@ def _bundle_conflicts(
     return False
 
 
-def _installed_plugins(plugins_root: Path) -> dict[str, list[Path]]:
+def _installed_plugins(
+    plugins_root: Path,
+    *,
+    is_user_root: bool = True,
+    host_state_store: HostStateStore | None = None,
+) -> dict[str, list[Path]]:
     installed: dict[str, list[Path]] = {}
     if not plugins_root.is_dir():
         return installed
-    for manifest_path in plugins_root.glob("*/plugin.toml"):
-        if manifest_path.parent.name.startswith("."):
-            continue
+
+    seen_dirs: set[Path] = set()
+
+    def _record(plugin_dir: Path) -> None:
+        resolved_dir = plugin_dir.resolve(strict=False)
+        if resolved_dir in seen_dirs:
+            return
+        if is_symlink_or_reparse_point(plugin_dir):
+            return
+        manifest_path = resolved_dir / "plugin.toml"
+        if not manifest_path.is_file() or is_symlink_or_reparse_point(manifest_path):
+            return
         manifest = _read_manifest(manifest_path)
         plugin_id = _plugin_text(manifest, "id")
         if plugin_id:
-            installed.setdefault(plugin_id, []).append(manifest_path.parent)
+            seen_dirs.add(resolved_dir)
+            installed.setdefault(plugin_id, []).append(resolved_dir)
+
+    if is_user_root:
+        store = host_state_store or _resolve_host_state_store()
+        catalog = PluginCodeCatalog(
+            user_exec_root=plugins_root,
+            builtin_root=plugins_root,
+            host_state_store=store,
+        )
+        snap = catalog.healthy_snapshot()
+        pending_gc_keys = catalog.pending_gc_rel_keys(snap)
+        for pid, inst in catalog.active_user_install_records(snap):
+            candidate = catalog.candidate_from_user_install(
+                pid,
+                inst,
+                pending_gc_keys=pending_gc_keys,
+            )
+            if candidate is not None:
+                _record(candidate.plugin_dir)
+        for dropin_dir in catalog.scan_unmanaged_manual_dropins():
+            _record(dropin_dir)
+        return installed
+
+    for manifest_path in plugins_root.glob("*/plugin.toml"):
+        if manifest_path.parent.name.startswith("."):
+            continue
+        _record(manifest_path.parent)
     return installed
 
 

@@ -60,6 +60,11 @@ def deep_merge(
                     result[key] = deep_merge(current_mapping, value_mapping)
                 continue
 
+            # Intentionally preserve nested `__DELETE__` / `__replace__` markers when
+            # the target key is absent or non-mapping (mirrors
+            # frontend/plugin-manager/src/utils/configEditor.ts): sparse runtime
+            # overlays and profiles must retain markers until merged against a base
+            # table that actually defines the section.
             result[key] = value_mapping
             continue
 

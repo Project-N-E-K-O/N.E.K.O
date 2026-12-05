@@ -1,20 +1,27 @@
 from __future__ import annotations
 
 import asyncio
+import copy
+import inspect
 from collections.abc import Mapping
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
+from plugin._types.exceptions import PluginError
 from plugin.logging_config import get_logger
 from plugin.server.domain import IO_RUNTIME_ERRORS
 from plugin.server.domain.errors import ServerDomainError
-from plugin.server.infrastructure.config_queries import load_plugin_config
 from plugin.server.infrastructure.config_access import get_config_access
+from plugin.server.infrastructure.config_fingerprint import fingerprint_config
+from plugin.server.infrastructure.config_locking import get_plugin_update_lock
 from plugin.server.infrastructure.config_merge import strip_reserved_sections
 from plugin.server.infrastructure.config_profiles_write import update_profile_config
+from plugin.server.infrastructure.config_resolver import resolve_plugin_config
 from plugin.server.infrastructure.config_updates import update_plugin_config
 
 logger = get_logger("server.application.config.hot_update")
 _QUARANTINED_HOST_ATTR = "_neko_startup_quarantined"
+_VALID_MODES = frozenset({"temporary", "permanent", "sync"})
+
 
 class _SupportsConfigUpdate(Protocol):
     async def send_config_update(
@@ -23,7 +30,8 @@ class _SupportsConfigUpdate(Protocol):
         mode: str = "temporary",
         profile: str | None = None,
         timeout: float = 10.0,
-        replace: bool = False,
+        replace: bool = True,
+        config_rev: int | None = None,
     ) -> dict[str, object]:
         ...
 
@@ -63,17 +71,155 @@ def _get_host_sync(plugin_id: str) -> object | None:
         return host
 
 
+def _resolve_effective_snapshot(plugin_id: str) -> tuple[dict[str, object], str]:
+    resolved = resolve_plugin_config(
+        plugin_id,
+        include_effective_config=True,
+        validate_schema=False,
+    )
+    full_obj = resolved.get("effective_config")
+    if not isinstance(full_obj, Mapping):
+        raise ServerDomainError(
+            code="INVALID_DATA_SHAPE",
+            message=f"Plugin {plugin_id} config payload has invalid shape",
+            status_code=500,
+            details={"plugin_id": plugin_id, "payload_type": type(full_obj).__name__},
+        )
+    full_snapshot = copy.deepcopy(_ensure_mapping(full_obj, field="config"))
+    fp_obj = resolved.get("config_fingerprint")
+    snapshot_fingerprint = (
+        fp_obj if isinstance(fp_obj, str) and fp_obj else fingerprint_config(full_snapshot)
+    )
+    return full_snapshot, snapshot_fingerprint
+
+
+def _prepare_hot_update_snapshot_sync(
+    *,
+    plugin_id: str,
+    host: object,
+    mode: str,
+    profile_name: str | None,
+    normalized_updates: dict[str, object],
+) -> dict[str, Any]:
+    """Persist (when permanent), compute full effective snapshot, bump ``_config_rev``.
+
+    Holds ``get_plugin_update_lock(plugin_id)`` ONLY for this prepare step so the
+    lock is released BEFORE sending ZMQ ``CONFIG_UPDATE`` (preventing re-entrancy
+    deadlock if ``@lifecycle("config_change")`` invokes host RPCs).
+    """
+    with get_plugin_update_lock(plugin_id):
+        if mode == "permanent":
+            if profile_name is not None:
+                persisted = update_profile_config(
+                    plugin_id=plugin_id,
+                    profile_name=profile_name,
+                    updates=normalized_updates,
+                )
+                affected_active_obj = persisted.get("affected_active")
+                affected_active = (
+                    affected_active_obj
+                    if isinstance(affected_active_obj, bool)
+                    else (profile_name == persisted.get("active_profile"))
+                )
+                if not affected_active:
+                    return {
+                        "skip_push": True,
+                        "response": {
+                            "success": True,
+                            "plugin_id": plugin_id,
+                            "mode": mode,
+                            "profile": profile_name,
+                            "hot_reloaded": False,
+                            "requires_reload": False,
+                            "handler_called": False,
+                            "message": f"Profile '{profile_name}' updated; live plugin active profile is unchanged",
+                        },
+                    }
+            else:
+                update_plugin_config(plugin_id, normalized_updates)
+
+        if mode == "temporary":
+            from plugin.core.host import merge_live_config_overlay
+
+            prev_live_obj = getattr(host, "_live_config", None)
+            if isinstance(prev_live_obj, dict):
+                base_snapshot: Mapping[str, object] = prev_live_obj
+            else:
+                base_snapshot, _ = _resolve_effective_snapshot(plugin_id)
+            full_snapshot = merge_live_config_overlay(base_snapshot, normalized_updates)
+            snapshot_fingerprint = fingerprint_config(full_snapshot)
+        else:
+            full_snapshot, snapshot_fingerprint = _resolve_effective_snapshot(plugin_id)
+
+        from plugin.core.host import apply_host_live_config_state
+
+        rev, prev_live_config = apply_host_live_config_state(
+            host,
+            mode=mode,
+            full_snapshot=full_snapshot,
+        )
+        return {
+            "skip_push": False,
+            "full_snapshot": full_snapshot,
+            "snapshot_fingerprint": snapshot_fingerprint,
+            "config_rev": rev,
+            "prev_live_config": prev_live_config,
+        }
+
+
+async def _send_config_update_to_host(
+    host_adapter: _SupportsConfigUpdate,
+    *,
+    config: dict[str, object],
+    mode: str,
+    profile: str | None,
+    timeout: float,
+    replace: bool,
+    config_rev: int,
+) -> object:
+    send_fn = host_adapter.send_config_update
+    kwargs: dict[str, Any] = {
+        "config": config,
+        "mode": mode,
+        "profile": profile,
+        "timeout": timeout,
+        "replace": replace,
+    }
+    try:
+        sig = inspect.signature(send_fn)
+        accepts_rev = "config_rev" in sig.parameters or any(
+            param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
+        )
+    except (TypeError, ValueError):
+        accepts_rev = True
+    if accepts_rev:
+        kwargs["config_rev"] = config_rev
+    return await send_fn(**kwargs)
+
+
 async def hot_update_plugin_config(
     *,
     plugin_id: str,
-    updates: dict[str, object],
+    updates: dict[str, object] | None = None,
     mode: str = "temporary",
     profile: str | None = None,
     timeout: float = 10.0,
 ) -> dict[str, object]:
+    normalized_mode = mode.strip().lower() if isinstance(mode, str) else ""
+    if normalized_mode not in _VALID_MODES:
+        raise ServerDomainError(
+            code="INVALID_ARGUMENT",
+            message="mode must be 'temporary', 'permanent', or 'sync'",
+            status_code=400,
+            details={"field": "mode"},
+        )
     # Reserved tables are never part of the effective config, so a temporary
     # update must not push them into the running plugin either.
-    normalized_updates = strip_reserved_sections(_ensure_mapping(updates, field="updates"))
+    normalized_updates = (
+        {}
+        if normalized_mode == "sync" and updates is None
+        else strip_reserved_sections(_ensure_mapping(updates, field="updates"))
+    )
     profile_name: str | None = None
     if profile is not None:
         if not isinstance(profile, str) or not profile.strip():
@@ -94,12 +240,12 @@ async def hot_update_plugin_config(
     host = await asyncio.to_thread(_get_host_sync, plugin_id)
 
     if host is None:
-        if mode == "temporary":
+        if normalized_mode in {"temporary", "sync"}:
             raise ServerDomainError(
                 code="PLUGIN_NOT_RUNNING",
-                message=f"Plugin {plugin_id} is not running. Cannot apply temporary config update.",
+                message=f"Plugin {plugin_id} is not running. Cannot apply {normalized_mode} config update.",
                 status_code=400,
-                details={"plugin_id": plugin_id, "mode": mode},
+                details={"plugin_id": plugin_id, "mode": normalized_mode},
             )
         if profile_name is not None:
             persisted = await asyncio.to_thread(
@@ -112,36 +258,8 @@ async def hot_update_plugin_config(
         else:
             persisted = await asyncio.to_thread(update_plugin_config, plugin_id, normalized_updates)
         persisted["hot_reloaded"] = False
-        persisted["mode"] = mode
+        persisted["mode"] = normalized_mode
         return persisted
-
-    if mode == "permanent":
-        if profile_name is not None:
-            persisted = await asyncio.to_thread(
-                update_profile_config,
-                plugin_id=plugin_id,
-                profile_name=profile_name,
-                updates=normalized_updates,
-            )
-            affected_active_obj = persisted.get("affected_active")
-            affected_active = (
-                affected_active_obj
-                if isinstance(affected_active_obj, bool)
-                else (profile_name == persisted.get("active_profile"))
-            )
-            if not affected_active:
-                return {
-                    "success": True,
-                    "plugin_id": plugin_id,
-                    "mode": mode,
-                    "profile": profile_name,
-                    "hot_reloaded": False,
-                    "requires_reload": False,
-                    "handler_called": False,
-                    "message": f"Profile '{profile_name}' updated; live plugin active profile is unchanged",
-                }
-        else:
-            await asyncio.to_thread(update_plugin_config, plugin_id, normalized_updates)
 
     if not hasattr(host, "send_config_update"):
         raise ServerDomainError(
@@ -151,39 +269,41 @@ async def hot_update_plugin_config(
             details={"plugin_id": plugin_id},
         )
 
-    if mode == "permanent":
-        config_payload = await asyncio.to_thread(load_plugin_config, plugin_id)
-        full_config_obj = config_payload.get("config")
-        if not isinstance(full_config_obj, Mapping):
-            raise ServerDomainError(
-                code="INVALID_DATA_SHAPE",
-                message=f"Plugin {plugin_id} config payload has invalid shape",
-                status_code=500,
-                details={"plugin_id": plugin_id, "payload_type": type(full_config_obj).__name__},
-            )
-        full_config = _ensure_mapping(full_config_obj, field="config")
-        update_mode = "temporary"
-        replace_snapshot = True
-    else:
-        full_config = normalized_updates
-        update_mode = mode
-        replace_snapshot = False
+    prepared = await asyncio.to_thread(
+        _prepare_hot_update_snapshot_sync,
+        plugin_id=plugin_id,
+        host=host,
+        mode=normalized_mode,
+        profile_name=profile_name,
+        normalized_updates=normalized_updates,
+    )
+    if prepared.get("skip_push"):
+        return cast(dict[str, object], prepared["response"])
+
+    full_snapshot: dict[str, object] = prepared["full_snapshot"]
+    snapshot_fingerprint: str = prepared["snapshot_fingerprint"]
+    config_rev: int = prepared["config_rev"]
+    prev_live_config: dict[str, Any] | None = prepared["prev_live_config"]
 
     host_adapter = cast(_SupportsConfigUpdate, host)
     try:
-        result_obj = await host_adapter.send_config_update(
-            config=full_config,
-            mode=update_mode,
+        result_obj = await _send_config_update_to_host(
+            host_adapter,
+            config=full_snapshot,
+            mode=normalized_mode,
             profile=profile_name,
             timeout=timeout,
-            replace=replace_snapshot,
+            replace=True,
+            config_rev=config_rev,
         )
     except TimeoutError:
         logger.warning("Timeout waiting for CONFIG_UPDATE response from plugin {}", plugin_id)
+        # Do NOT advance applied_config_fingerprint without confirmed child ACK.
         response_payload: dict[str, object] = {
             "success": True,
             "plugin_id": plugin_id,
-            "mode": mode,
+            "mode": normalized_mode,
+            "config_rev": config_rev,
             "hot_reloaded": True,
             "requires_reload": False,
             "message": "Config update sent (response timeout, may have been applied)",
@@ -191,7 +311,17 @@ async def hot_update_plugin_config(
         if profile_name is not None:
             response_payload["profile"] = profile_name
         return response_payload
-    except IO_RUNTIME_ERRORS as exc:
+    except (PluginError, *IO_RUNTIME_ERRORS) as exc:
+        if normalized_mode == "temporary":
+            from plugin.core.host import restore_host_live_config_sync
+
+            await asyncio.to_thread(
+                restore_host_live_config_sync,
+                plugin_id=plugin_id,
+                host=host,
+                expected_rev=config_rev,
+                prev_live_config=prev_live_config,
+            )
         logger.warning(
             "CONFIG_UPDATE command failed for plugin {}: err_type={}, err={}",
             plugin_id,
@@ -200,21 +330,82 @@ async def hot_update_plugin_config(
         )
         raise ServerDomainError(
             code="PLUGIN_CONFIG_HOT_UPDATE_FAILED",
-            message="Plugin config update failed",
+            message=str(exc) or "Plugin config update failed",
             status_code=500,
-            details={"plugin_id": plugin_id, "error_type": type(exc).__name__},
+            details={"plugin_id": plugin_id, "mode": normalized_mode, "error_type": type(exc).__name__},
         ) from exc
 
+    if isinstance(result_obj, Mapping) and result_obj.get("success") is False:
+        if normalized_mode == "temporary":
+            from plugin.core.host import restore_host_live_config_sync
+
+            await asyncio.to_thread(
+                restore_host_live_config_sync,
+                plugin_id=plugin_id,
+                host=host,
+                expected_rev=config_rev,
+                prev_live_config=prev_live_config,
+            )
+        error_msg = result_obj.get("error")
+        raise ServerDomainError(
+            code="PLUGIN_CONFIG_HOT_UPDATE_FAILED",
+            message=str(error_msg) if isinstance(error_msg, str) and error_msg else "Plugin config update failed",
+            status_code=500,
+            details={"plugin_id": plugin_id, "mode": normalized_mode},
+        )
+
+    is_stale = False
+    config_applied = True
     handler_called = False
     if isinstance(result_obj, Mapping):
-        handler_called_obj = result_obj.get("handler_called")
+        nested_data = result_obj.get("data")
+        payload_view = nested_data if isinstance(nested_data, Mapping) else result_obj
+        is_stale = result_obj.get("stale") is True or payload_view.get("stale") is True
+        if result_obj.get("config_applied") is False or payload_view.get("config_applied") is False:
+            config_applied = False
+        handler_called_obj = payload_view.get("handler_called")
+        if not isinstance(handler_called_obj, bool):
+            handler_called_obj = result_obj.get("handler_called")
         if isinstance(handler_called_obj, bool):
             handler_called = handler_called_obj
+
+    if is_stale or not config_applied:
+        response_payload = {
+            "success": True,
+            "plugin_id": plugin_id,
+            "mode": normalized_mode,
+            "config_rev": config_rev,
+            "hot_reloaded": False,
+            "requires_reload": False,
+            "handler_called": handler_called,
+            "stale": is_stale,
+            "config_applied": False,
+            "message": (
+                "Config update superseded by a newer revision; skipped stale apply"
+                if is_stale
+                else "Config update was not applied by plugin"
+            ),
+        }
+        if profile_name is not None:
+            response_payload["profile"] = profile_name
+        return response_payload
+
+    from plugin.core.host import commit_host_applied_config_sync
+
+    await asyncio.to_thread(
+        commit_host_applied_config_sync,
+        plugin_id=plugin_id,
+        host=host,
+        snapshot_fingerprint=snapshot_fingerprint,
+        effective_rev=config_rev,
+    )
 
     response_payload = {
         "success": True,
         "plugin_id": plugin_id,
-        "mode": mode,
+        "mode": normalized_mode,
+        "config_rev": config_rev,
+        "config_fingerprint": snapshot_fingerprint,
         "hot_reloaded": True,
         "requires_reload": False,
         "handler_called": handler_called,

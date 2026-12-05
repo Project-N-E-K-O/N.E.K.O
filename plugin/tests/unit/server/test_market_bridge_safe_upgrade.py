@@ -20,9 +20,15 @@ from fastapi import HTTPException
 from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.server.application.install_source import InstallSourceManager
 from plugin.server.application.install_source.scanner import PluginDirectoryScanner
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.installation_transactions import (
-    replace as replacement_transaction,
+    InstallTransactionError,
+    InstallTransactionRequest,
+    InstallTransactionResult,
+    PluginInstallationTransaction,
+    transaction as replacement_transaction,
 )
+from plugin.server.infrastructure.host_state_store import HOST_STATE_FILENAME, HostStateStore
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.routes import _market_bridge_install, market_bridge
 from plugin.server.routes._market_upgrade_preview import InstalledUpgradeInputs, build_upgrade_preview
@@ -702,10 +708,17 @@ async def test_market_upgrade_preview_holds_the_replacement(
     monkeypatch.setattr(market_bridge, "bind_entry_permission_source", bind_permission)
     monkeypatch.setattr(market_bridge, "notify_install_committed_async", AsyncMock())
     monkeypatch.setattr(market_bridge, "_report_market_install_best_effort", AsyncMock())
-    replacement = AsyncMock(return_value=SimpleNamespace(
-        install_result={}, restarted=True, rollback_status="not_needed", backup_dir=tmp_path / "backup",
+    replacement = AsyncMock(return_value=InstallTransactionResult(
+        plugin_id="demo",
+        rel_code_path=".g/12345678/demo",
+        plugin_dir=plugins_root / ".g/12345678/demo",
+        old_rel_code_path="demo",
+        vendor_key=None,
+        restarted=True,
+        rollback_status="not_needed",
+        payload_result={},
     ))
-    monkeypatch.setattr(market_bridge, "replace_plugin", replacement)
+    monkeypatch.setattr(PluginInstallationTransaction, "install_or_replace", replacement)
     build_override = Mock(wraps=market_bridge._build_market_override)
     monkeypatch.setattr(market_bridge, "_build_market_override", build_override)
 
@@ -1012,28 +1025,43 @@ async def test_market_upgrade_delegates_file_replacement_to_shared_transaction(
 
     calls: list[dict[str, Any]] = []
 
-    async def shared_replace(**kwargs: Any) -> SimpleNamespace:
-        calls.append(kwargs)
-        return SimpleNamespace(
-            install_result={"operation": "upgrade"},
+    async def shared_install_or_replace(
+        self: PluginInstallationTransaction,
+        request: InstallTransactionRequest,
+        **kwargs: Any,
+    ) -> InstallTransactionResult:
+        calls.append({"tx": self, "request": request, **kwargs})
+        return InstallTransactionResult(
+            plugin_id=request.plugin_id,
+            rel_code_path=".g/12345678/demo",
+            plugin_dir=plugins_root / ".g/12345678/demo",
+            old_rel_code_path="demo",
+            vendor_key=None,
             restarted=False,
             rollback_status="not_needed",
-            backup_dir=tmp_path / "backup",
+            payload_result={"operation": "upgrade"},
         )
 
-    monkeypatch.setattr(market_bridge, "replace_plugin", shared_replace, raising=False)
+    monkeypatch.setattr(
+        PluginInstallationTransaction,
+        "install_or_replace",
+        shared_install_or_replace,
+    )
 
     task: dict[str, Any] = {}
     await market_bridge._do_upgrade(task, _payload(), {})
 
     assert len(calls) == 1
-    assert calls[0]["layout"].installed_dir == plugin_dir.resolve()
-    assert calls[0]["additional_targets"] == ()
-    assert calls[0]["preserve_targets"] == ()
+    assert calls[0]["tx"].catalog.user_exec_root == plugins_root.resolve(strict=False)
+    assert calls[0]["request"].plugin_id == "demo"
+    assert calls[0]["request"].channel == "market"
+    assert calls[0]["request"].migrate_profiles is True
+    assert calls[0]["request"].displaced_rel_code_path == "demo"
     assert task["result"] == {
         "operation": "upgrade",
         "restarted": False,
         "rollback_status": "not_needed",
+        "rel_code_path": ".g/12345678/demo",
     }
 
 
@@ -1150,19 +1178,31 @@ async def test_market_upgrade_holds_operation_lock_for_entire_replacement(
 
     monkeypatch.setattr(operation_lock._PROCESS_LOCK, "acquire", observed_acquire)
 
-    async def blocked_replace(**kwargs: Any) -> SimpleNamespace:
-        calls.append(kwargs)
+    async def blocked_install_or_replace(
+        self: PluginInstallationTransaction,
+        request: InstallTransactionRequest,
+        **kwargs: Any,
+    ) -> InstallTransactionResult:
+        calls.append({"tx": self, "request": request, **kwargs})
         if len(calls) == 1:
             entered.set()
             await release.wait()
-        return SimpleNamespace(
-            install_result={"operation": "upgrade"},
+        return InstallTransactionResult(
+            plugin_id=request.plugin_id,
+            rel_code_path=".g/12345678/demo",
+            plugin_dir=plugins_root / ".g/12345678/demo",
+            old_rel_code_path="demo",
+            vendor_key=None,
             restarted=False,
             rollback_status="not_needed",
-            backup_dir=tmp_path / "backup",
+            payload_result={"operation": "upgrade"},
         )
 
-    monkeypatch.setattr(market_bridge, "replace_plugin", blocked_replace)
+    monkeypatch.setattr(
+        PluginInstallationTransaction,
+        "install_or_replace",
+        blocked_install_or_replace,
+    )
     first = asyncio.create_task(market_bridge._do_upgrade({}, _payload(), {}))
     await entered.wait()
     second = asyncio.create_task(market_bridge._do_upgrade({}, _payload(), {}))
@@ -1200,14 +1240,18 @@ async def test_market_upgrade_does_not_hold_operation_lock_while_downloading(
     monkeypatch.setattr(market_bridge, "_verify_sha256_file", lambda *args, **kwargs: "passed")
     monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda _path: None)
     monkeypatch.setattr(
-        market_bridge,
-        "replace_plugin",
-        lambda **_kwargs: _async_value(
-            SimpleNamespace(
-                install_result={"operation": "upgrade"},
+        PluginInstallationTransaction,
+        "install_or_replace",
+        lambda _self, request, **_kwargs: _async_value(
+            InstallTransactionResult(
+                plugin_id=request.plugin_id,
+                rel_code_path=".g/12345678/demo",
+                plugin_dir=plugins_root / ".g/12345678/demo",
+                old_rel_code_path="demo",
+                vendor_key=None,
                 restarted=False,
                 rollback_status="not_needed",
-                backup_dir=tmp_path / "backup",
+                payload_result={"operation": "upgrade"},
             )
         ),
     )
@@ -1253,34 +1297,48 @@ async def test_market_upgrade_ignores_profile_at_recorded_custom_location(
     monkeypatch.setattr(market_bridge, "_verify_sha256_file", lambda *args, **kwargs: "passed")
     monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda _path: None)
     calls: list[dict[str, Any]] = []
-    upload_calls: list[dict[str, Any]] = []
+    extract_calls: list[dict[str, Any]] = []
 
-    async def fake_replace(**kwargs: Any) -> SimpleNamespace:
-        calls.append(kwargs)
-        await kwargs["install_new"]()
-        return SimpleNamespace(
-            install_result={"operation": "upgrade"},
+    async def fake_install_or_replace(
+        self: PluginInstallationTransaction,
+        request: InstallTransactionRequest,
+        **kwargs: Any,
+    ) -> InstallTransactionResult:
+        calls.append({"tx": self, "request": request, **kwargs})
+        gen_dir = plugins_root / ".g/12345678/demo"
+        await kwargs["prepare_payload"](gen_dir)
+        return InstallTransactionResult(
+            plugin_id=request.plugin_id,
+            rel_code_path=".g/12345678/demo",
+            plugin_dir=gen_dir,
+            old_rel_code_path="demo",
+            vendor_key=None,
             restarted=False,
             rollback_status="not_needed",
-            backup_dir=tmp_path / "backup",
+            payload_result={"operation": "upgrade"},
         )
 
-    monkeypatch.setattr(market_bridge, "replace_plugin", fake_replace)
+    def fake_extract(**kwargs: Any) -> dict[str, object]:
+        extract_calls.append(kwargs)
+        return {"installed_plugins": [{"target_plugin_id": "demo", "target_dir": str(kwargs["dest_dir"])}]}
+
+    monkeypatch.setattr(
+        PluginInstallationTransaction,
+        "install_or_replace",
+        fake_install_or_replace,
+    )
     monkeypatch.setattr(
         plugin_cli_application,
         "_service",
-        SimpleNamespace(
-            upload_and_install=lambda **kwargs: (
-                upload_calls.append(kwargs) or _async_value({"operation": "upgrade"})
-            )
-        ),
+        SimpleNamespace(_extract_single_plugin_into_dir_sync=fake_extract),
     )
     await market_bridge._do_upgrade({}, _payload(), {})
 
-    assert calls[0]["additional_targets"] == ()
-    assert calls[0]["preserve_targets"] == ()
-    assert "profiles_root" not in upload_calls[0]
-    assert "_allow_external_profiles_root" not in upload_calls[0]
+    assert calls[0]["request"].profile_installed is False
+    assert calls[0]["request"].displaced_rel_code_path == "demo"
+    assert "profiles_root" not in extract_calls[0]
+    assert "_allow_external_profiles_root" not in extract_calls[0]
+    assert list(custom_profile_dir.iterdir()) == []
 
 
 @pytest.mark.asyncio
@@ -1317,17 +1375,27 @@ async def test_market_upgrade_ignores_symlinked_recorded_profile_ancestor(
 
     calls = []
 
-    async def replace_code(**kwargs):
-        calls.append(kwargs)
-        return SimpleNamespace(
-            install_result={"operation": "upgrade"}, restarted=False,
-            rollback_status="not_needed", backup_dir=tmp_path / "backup",
+    async def replace_code(
+        _self: PluginInstallationTransaction,
+        request: InstallTransactionRequest,
+        **kwargs: Any,
+    ) -> InstallTransactionResult:
+        calls.append({"request": request, **kwargs})
+        return InstallTransactionResult(
+            plugin_id=request.plugin_id,
+            rel_code_path=".g/12345678/demo",
+            plugin_dir=plugins_root / ".g/12345678/demo",
+            old_rel_code_path="demo",
+            vendor_key=None,
+            restarted=False,
+            rollback_status="not_needed",
+            payload_result={"operation": "upgrade"},
         )
 
-    monkeypatch.setattr(market_bridge, "replace_plugin", replace_code)
+    monkeypatch.setattr(PluginInstallationTransaction, "install_or_replace", replace_code)
     await market_bridge._do_upgrade({}, _payload(), {})
-    assert calls[0]["additional_targets"] == ()
-    assert calls[0]["preserve_targets"] == ()
+    assert calls[0]["request"].profile_installed is False
+    assert calls[0]["request"].displaced_rel_code_path == "demo"
 
 
 @pytest.mark.asyncio
@@ -1352,7 +1420,7 @@ async def test_market_upgrade_rejects_stale_lock_snapshot(
 
     manager = ReloadingManager()
 
-    async def install_new() -> dict[str, object]:
+    async def prepare_payload(_new_dir: Path) -> dict[str, object]:
         return {}
 
     plugin_dir = tmp_path / "plugins" / "demo"
@@ -1366,7 +1434,12 @@ async def test_market_upgrade_rejects_stale_lock_snapshot(
             installed_package_id="demo",
             plugin_dir=plugin_dir,
             layout=resolve_plugin_layout("demo", plugin_dir),
-            install_new=install_new,
+            prepare_payload=prepare_payload,
+            transaction_request=InstallTransactionRequest(
+                plugin_id="demo",
+                channel="market",
+                profile_installed=False,
+            ),
         )
 
     assert exc_info.value.code == "plugin_upgrade_plan_changed"
@@ -1395,11 +1468,9 @@ async def test_market_manual_takeover_revalidates_backup_after_stop(
         entry=entry,
         target_dir=plugin_dir,
     )
-    install_called = False
-
-    async def install_new() -> dict[str, object]:
-        nonlocal install_called
-        install_called = True
+    async def prepare_payload(new_dir: Path) -> dict[str, object]:
+        new_dir.mkdir(parents=True, exist_ok=True)
+        (new_dir / "plugin.toml").write_text(DEMO_MANIFEST_V2, encoding="utf-8")
         return {}
 
     async def is_running(_plugin_id: str) -> bool:
@@ -1411,16 +1482,22 @@ async def test_market_manual_takeover_revalidates_backup_after_stop(
     async def start(_plugin_id: str) -> None:
         return None
 
-    monkeypatch.setattr(replacement_transaction, "_plugin_is_running", is_running)
-    monkeypatch.setattr(replacement_transaction, "_stop_plugin", stop)
-    monkeypatch.setattr(replacement_transaction, "_start_plugin", start)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", is_running)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", stop)
+    monkeypatch.setattr(replacement_transaction, "start_plugin", start)
 
+    host_store = HostStateStore(path=tmp_path / "runtime_data" / HOST_STATE_FILENAME)
+    catalog = PluginCodeCatalog(
+        user_exec_root=tmp_path / "plugins",
+        builtin_root=tmp_path / "builtin",
+        host_state_store=host_store,
+    )
     layout = resolve_plugin_layout(
         "demo",
         plugin_dir,
         storage_root=tmp_path / "runtime_data",
     )
-    with pytest.raises(market_bridge.ReplacePluginError) as exc_info:
+    with pytest.raises(InstallTransactionError) as exc_info:
         await market_bridge._replace_market_plugin_transaction(
             manager=manager,
             expected_plugin_id="demo",
@@ -1429,13 +1506,23 @@ async def test_market_manual_takeover_revalidates_backup_after_stop(
             installed_package_id="demo",
             plugin_dir=plugin_dir,
             layout=layout,
-            install_new=install_new,
+            prepare_payload=prepare_payload,
+            transaction_request=InstallTransactionRequest(
+                plugin_id="demo",
+                channel="market",
+                profile_installed=False,
+            ),
+            catalog=catalog,
+            host_state_store=host_store,
             manual_snapshot_sha256=expected_snapshot,
         )
 
+    assert exc_info.value.stage == "post_stop_pre_commit"
+    assert exc_info.value.rollback_status == "completed"
     assert isinstance(exc_info.value.cause, market_bridge.ServerDomainError)
     assert exc_info.value.cause.code == "MANUAL_TAKEOVER_PLAN_CHANGED"
-    assert install_called is False
+    assert not host_store.snapshot().get("installs")
+    assert not list((tmp_path / "plugins" / ".g").glob("*/demo"))
     assert sentinel.read_text(encoding="utf-8") == "edited_during_stop = true\n"
 
 
@@ -1493,17 +1580,27 @@ async def test_market_manual_takeover_ignores_unowned_existing_package_profile(
 
     calls = []
 
-    async def replace_code(**kwargs):
-        calls.append(kwargs)
-        return SimpleNamespace(
-            install_result={"operation": "upgrade"}, restarted=False,
-            rollback_status="not_needed", backup_dir=tmp_path / "backup",
+    async def replace_code(
+        _self: PluginInstallationTransaction,
+        request: InstallTransactionRequest,
+        **kwargs: Any,
+    ) -> InstallTransactionResult:
+        calls.append({"request": request, **kwargs})
+        return InstallTransactionResult(
+            plugin_id=request.plugin_id,
+            rel_code_path=".g/12345678/demo",
+            plugin_dir=plugins_root / ".g/12345678/demo",
+            old_rel_code_path="demo",
+            vendor_key=None,
+            restarted=False,
+            rollback_status="not_needed",
+            payload_result={"operation": "upgrade"},
         )
 
-    monkeypatch.setattr(market_bridge, "replace_plugin", replace_code)
+    monkeypatch.setattr(PluginInstallationTransaction, "install_or_replace", replace_code)
     await market_bridge._do_upgrade({}, payload, {})
-    assert calls[0]["additional_targets"] == ()
-    assert calls[0]["preserve_targets"] == ()
+    assert calls[0]["request"].profile_installed is False
+    assert calls[0]["request"].displaced_rel_code_path == "demo"
     assert sentinel.read_text(encoding="utf-8") == "belongs_to_user = true\n"
     assert plugin_dir.is_dir()
 
@@ -1531,24 +1628,22 @@ async def test_market_upgrade_rolls_back_code_and_leaves_package_profile_untouch
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda plugin_id: _async_false(),
     )
     monkeypatch.setattr(market_bridge, "_download_package", lambda url, task: _async_value(package_path))
     monkeypatch.setattr(market_bridge, "_verify_sha256_file", lambda *args, **kwargs: "passed")
     monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda path: None)
 
-    async def install_then_fail(**kwargs: Any) -> dict[str, object]:
-        if plugin_dir.exists():
-            shutil.rmtree(plugin_dir)
-        plugin_dir.mkdir(parents=True)
-        (plugin_dir / "plugin.toml").write_text(DEMO_MANIFEST_V2, encoding="utf-8")
+    def extract_then_fail(*, dest_dir: Path, **_kwargs: Any) -> dict[str, object]:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        (dest_dir / "plugin.toml").write_text(DEMO_MANIFEST_V2, encoding="utf-8")
         raise RuntimeError("install failed after promotion")
 
     monkeypatch.setattr(
         plugin_cli_application,
         "_service",
-        SimpleNamespace(upload_and_install=install_then_fail),
+        SimpleNamespace(_extract_single_plugin_into_dir_sync=extract_then_fail),
     )
 
     with pytest.raises(market_bridge._TaskError, match="install failed after promotion"):
@@ -1563,6 +1658,10 @@ async def test_market_upgrade_exposes_rollback_while_files_are_being_restored(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from plugin.server.application.plugins.installation_transactions import (
+        transaction as tx_module,
+    )
+
     plugins_root = tmp_path / "plugins"
     profiles_root = tmp_path / "profiles"
     plugin_dir = plugins_root / "demo"
@@ -1574,38 +1673,47 @@ async def test_market_upgrade_exposes_rollback_while_files_are_being_restored(
     _configure_paths(monkeypatch, plugins_root=plugins_root, profiles_root=profiles_root)
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
-        lambda _plugin_id: _async_false(),
+        "plugin_is_running",
+        lambda _plugin_id: _async_true(),
+    )
+    monkeypatch.setattr(
+        replacement_transaction,
+        "stop_plugin",
+        lambda _plugin_id: _async_none(),
     )
     monkeypatch.setattr(market_bridge, "_download_package", lambda _url, _task: _async_value(package_path))
     monkeypatch.setattr(market_bridge, "_verify_sha256_file", lambda *args, **kwargs: "passed")
     monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda _path: None)
+
+    def extract_v2(*, dest_dir: Path, **_kwargs: Any) -> dict[str, object]:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        (dest_dir / "plugin.toml").write_text(DEMO_MANIFEST_V2, encoding="utf-8")
+        return {"installed_plugins": [{"target_plugin_id": "demo", "target_dir": str(dest_dir)}]}
+
     monkeypatch.setattr(
         plugin_cli_application,
         "_service",
-        SimpleNamespace(
-            upload_and_install=lambda **_kwargs: _async_raise(RuntimeError("install failed")),
-        ),
+        SimpleNamespace(_extract_single_plugin_into_dir_sync=extract_v2),
     )
 
     rollback_started = asyncio.Event()
     allow_rollback = asyncio.Event()
-    remove_directory = replacement_transaction.remove_directory
+    start_calls = 0
 
-    async def pause_during_rollback(path: Path) -> None:
+    async def fail_then_pause_on_rollback(_plugin_id: str) -> None:
+        nonlocal start_calls
+        start_calls += 1
+        if start_calls == 1:
+            raise RuntimeError("install failed")
         rollback_started.set()
         await allow_rollback.wait()
-        await remove_directory(path)
 
-    monkeypatch.setattr(
-        replacement_transaction,
-        "remove_directory",
-        pause_during_rollback,
-    )
+    monkeypatch.setattr(replacement_transaction, "start_plugin", fail_then_pause_on_rollback)
+    _ = tx_module
 
     task: dict[str, Any] = {}
     operation = asyncio.create_task(market_bridge._do_upgrade(task, _payload(), {}))
-    await asyncio.wait_for(rollback_started.wait(), timeout=1)
+    await asyncio.wait_for(rollback_started.wait(), timeout=2)
 
     assert task["stage"] == "rollback"
     assert task["rollback"]["running"] is True
@@ -1689,20 +1797,19 @@ async def test_market_upgrade_preserves_install_source_error_after_rollback(
     _configure_paths(monkeypatch, plugins_root=plugins_root, profiles_root=profiles_root)
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_false(),
     )
     monkeypatch.setattr(market_bridge, "_download_package", lambda _url, _task: _async_value(package_path))
     monkeypatch.setattr(market_bridge, "_verify_sha256_file", lambda *args, **kwargs: "passed")
     monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda _path: None)
+    def fail_lock_write(**_kwargs: Any) -> dict[str, object]:
+        raise market_bridge.InstallSourceError("lock_write_failed", "lock is read-only")
+
     monkeypatch.setattr(
         plugin_cli_application,
         "_service",
-        SimpleNamespace(
-            upload_and_install=lambda **_kwargs: _async_raise(
-                market_bridge.InstallSourceError("lock_write_failed", "lock is read-only")
-            ),
-        ),
+        SimpleNamespace(_extract_single_plugin_into_dir_sync=fail_lock_write),
     )
 
     task: dict[str, Any] = {}
@@ -1739,27 +1846,33 @@ async def test_market_upgrade_preserves_existing_profile_files_on_success(
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda plugin_id: _async_false(),
     )
     monkeypatch.setattr(market_bridge, "_download_package", lambda url, task: _async_value(package_path))
     monkeypatch.setattr(market_bridge, "_verify_sha256_file", lambda *args, **kwargs: "passed")
     monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda path: None)
 
-    async def install_new(**kwargs: Any) -> dict[str, object]:
-        plugin_dir.mkdir(parents=True)
-        (plugin_dir / "plugin.toml").write_text(DEMO_MANIFEST_V2, encoding="utf-8")
-        return {"operation": "upgrade"}
+    def extract_v2(*, dest_dir: Path, **_kwargs: Any) -> dict[str, object]:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        (dest_dir / "plugin.toml").write_text(DEMO_MANIFEST_V2, encoding="utf-8")
+        return {
+            "installed_plugins": [{"target_plugin_id": "demo", "target_dir": str(dest_dir)}],
+        }
 
     monkeypatch.setattr(
         plugin_cli_application,
         "_service",
-        SimpleNamespace(upload_and_install=install_new),
+        SimpleNamespace(_extract_single_plugin_into_dir_sync=extract_v2),
     )
 
-    await market_bridge._do_upgrade({}, _payload(), {})
+    task: dict[str, Any] = {}
+    await market_bridge._do_upgrade(task, _payload(), {})
 
-    assert (plugin_dir / "plugin.toml").read_text(encoding="utf-8") == DEMO_MANIFEST_V2
+    rel_code_path = task["result"]["rel_code_path"]
+    assert rel_code_path.startswith(".g/")
+    new_plugin_dir = plugins_root / rel_code_path
+    assert (new_plugin_dir / "plugin.toml").read_text(encoding="utf-8") == DEMO_MANIFEST_V2
     assert (profile_dir / "default.toml").read_text(encoding="utf-8") == "user_value = true\n"
     assert (profile_dir / "custom.toml").read_text(encoding="utf-8") == "custom = true\n"
     assert not (profile_dir / "new.toml").exists()
@@ -1797,7 +1910,7 @@ async def test_market_upgrade_leaves_differently_named_package_profile_untouched
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda plugin_id: _async_false(),
     )
     monkeypatch.setattr(market_bridge, "_download_package", lambda url, task: _async_value(package_path))
@@ -1810,16 +1923,18 @@ async def test_market_upgrade_leaves_differently_named_package_profile_untouched
         raising=False,
     )
 
-    async def install_new(**kwargs: Any) -> dict[str, object]:
+    def extract_v2(*, dest_dir: Path, **_kwargs: Any) -> dict[str, object]:
         assert profile_dir.is_dir()
-        plugin_dir.mkdir(parents=True)
-        (plugin_dir / "plugin.toml").write_text(DEMO_MANIFEST_V2, encoding="utf-8")
-        return {"operation": "upgrade"}
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        (dest_dir / "plugin.toml").write_text(DEMO_MANIFEST_V2, encoding="utf-8")
+        return {
+            "installed_plugins": [{"target_plugin_id": plugin_id, "target_dir": str(dest_dir)}],
+        }
 
     monkeypatch.setattr(
         plugin_cli_application,
         "_service",
-        SimpleNamespace(upload_and_install=install_new),
+        SimpleNamespace(_extract_single_plugin_into_dir_sync=extract_v2),
     )
 
     await market_bridge._do_upgrade({}, _payload(plugin_id), {})
@@ -1855,7 +1970,7 @@ async def test_market_upgrade_rejects_legacy_rename_despite_stale_incoming_profi
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_false(),
     )
     monkeypatch.setattr(market_bridge, "_download_package", lambda _url, _task: _async_value(package_path))
@@ -1917,7 +2032,7 @@ async def test_market_upgrade_blocks_package_id_change_and_preserves_old_profile
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_false(),
     )
     monkeypatch.setattr(market_bridge, "_download_package", lambda _url, _task: _async_value(package_path))
@@ -1972,24 +2087,46 @@ async def test_market_restart_failure_restores_previous_install_source_entry(
     package_path = tmp_path / "demo.neko-plugin"
     package_path.write_bytes(b"package")
 
-    old_entry = _entry("demo", "demo", channel=original_channel)
+    from plugin.server.application.install_source import (
+        InstallSourceManager,
+        PluginDirectoryScanner,
+    )
 
-    class FakeManager:
-        def __init__(self) -> None:
-            self.current = old_entry
-            self.restore_calls: list[SimpleNamespace] = []
+    builtin_root = tmp_path / "builtin"
+    builtin_root.mkdir()
+    (plugin_dir / "plugin.toml").write_text(
+        '[plugin]\nid = "demo"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=plugins_root,
+        scanner=PluginDirectoryScanner(builtin_root, plugins_root),
+    )
+    if original_channel == "market":
+        manager.record_market_install(
+            root_id="user",
+            directory_name="demo",
+            plugin_id="demo",
+            package_id="demo",
+            market_detail={
+                "plugin_market_id": "42",
+                "version": "1.0.0",
+                "channel": "stable",
+                "package_url": "https://market.invalid/demo-1.0.0.neko-plugin",
+                "package_sha256": "b" * 64,
+                "payload_hash": None,
+                "published_at": "2026-08-26T00:00:00Z",
+            },
+        )
+    else:
+        manager.load()
+        manager.reconcile()
+    old_entry = manager.find_active_user_entry("demo")
+    assert old_entry is not None
+    assert old_entry.channel == original_channel
 
-        def find_active_market_entry(self, _plugin_id: str) -> SimpleNamespace:
-            return self.current
-
-        def find_active_user_entry(self, _plugin_id: str) -> SimpleNamespace:
-            return self.current
-
-        def restore_entry_for_rollback(self, entry: SimpleNamespace) -> None:
-            self.restore_calls.append(entry)
-            self.current = entry
-
-    manager = FakeManager()
     _configure_paths(monkeypatch, plugins_root=plugins_root, profiles_root=profiles_root)
     monkeypatch.setattr(market_bridge, "get_install_source_manager", lambda: manager)
     monkeypatch.setattr(
@@ -2003,12 +2140,12 @@ async def test_market_restart_failure_restores_previous_install_source_entry(
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_true(),
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_stop_plugin",
+        "stop_plugin",
         lambda _plugin_id: _async_none(),
     )
     monkeypatch.setattr(
@@ -2019,12 +2156,10 @@ async def test_market_restart_failure_restores_previous_install_source_entry(
     monkeypatch.setattr(market_bridge, "_verify_sha256_file", lambda *args, **kwargs: "passed")
     monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda _path: None)
 
-    async def install_new(**_kwargs: Any) -> dict[str, object]:
-        plugin_dir.mkdir(parents=True)
-        (plugin_dir / "plugin.toml").write_text(DEMO_MANIFEST_V2, encoding="utf-8")
-        manager.current = _entry("demo", "demo", channel="market")
-        manager.current.source_detail = SimpleNamespace(version="2.0.0")
-        return {"operation": "upgrade"}
+    def extract_v2(*, dest_dir: Path, **_kwargs: Any) -> dict[str, object]:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        (dest_dir / "plugin.toml").write_text(DEMO_MANIFEST_V2, encoding="utf-8")
+        return {"installed_plugins": [{"target_plugin_id": "demo", "target_dir": str(dest_dir)}]}
 
     start_calls = 0
 
@@ -2038,9 +2173,9 @@ async def test_market_restart_failure_restores_previous_install_source_entry(
     monkeypatch.setattr(
         plugin_cli_application,
         "_service",
-        SimpleNamespace(upload_and_install=install_new),
+        SimpleNamespace(_extract_single_plugin_into_dir_sync=extract_v2),
     )
-    monkeypatch.setattr(replacement_transaction, "_start_plugin", fail_new_start)
+    monkeypatch.setattr(replacement_transaction, "start_plugin", fail_new_start)
 
     payload = _payload()
     if original_channel == "manual":
@@ -2055,9 +2190,14 @@ async def test_market_restart_failure_restores_previous_install_source_entry(
         await market_bridge._do_upgrade({}, payload, {})
 
     assert exc_info.value.code == "upgrade_rollback_completed"
-    assert manager.restore_calls == [old_entry]
-    assert manager.current is old_entry
-    assert (plugin_dir / "plugin.toml").read_text(encoding="utf-8") == "version = '1.0.0'\n"
+    restored_entry = manager.find_active_user_entry("demo")
+    assert restored_entry is not None
+    assert restored_entry.channel == original_channel
+    assert restored_entry.directory_name == "demo"
+    assert (plugin_dir / "plugin.toml").read_text(encoding="utf-8") == (
+        '[plugin]\nid = "demo"\nversion = "1.0.0"\n'
+    )
+    assert not list((plugins_root / ".g").glob("*/demo"))
     if original_channel == "market":
         assert (profile_dir / "default.toml").read_text(encoding="utf-8") == "user_value = true\n"
         assert not (profile_dir / "generated.toml").exists()
@@ -2082,17 +2222,17 @@ async def test_market_backup_failure_reports_incomplete_when_old_plugin_cannot_r
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda plugin_id: _async_true(),
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_stop_plugin",
+        "stop_plugin",
         lambda plugin_id: _async_none(),
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_start_plugin",
+        "start_plugin",
         lambda plugin_id: _async_raise(RuntimeError("old plugin restart failed")),
     )
     package_path = tmp_path / "demo.neko-plugin"
@@ -2104,10 +2244,16 @@ async def test_market_backup_failure_reports_incomplete_when_old_plugin_cannot_r
     )
     monkeypatch.setattr(market_bridge, "_verify_sha256_file", lambda *args, **kwargs: "passed")
     monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda _path: None)
+
+    def extract_v2(*, dest_dir: Path, **_kwargs: Any) -> dict[str, object]:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        (dest_dir / "plugin.toml").write_text(DEMO_MANIFEST_V2, encoding="utf-8")
+        return {"installed_plugins": [{"target_plugin_id": "demo", "target_dir": str(dest_dir)}]}
+
     monkeypatch.setattr(
-        replacement_transaction.os,
-        "rename",
-        lambda source, target: _raise_permission_error(),
+        plugin_cli_application,
+        "_service",
+        SimpleNamespace(_extract_single_plugin_into_dir_sync=extract_v2),
     )
 
     with pytest.raises(market_bridge._TaskError) as exc_info:
@@ -2211,20 +2357,22 @@ async def test_stopped_builtin_override_upgrade_validates_runtime_and_rolls_back
     monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda _path: None)
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_false(),
     )
 
-    captured_override: dict[str, Any] = {}
+    extracted_dirs: list[Path] = []
 
-    async def install_invalid_runtime(**kwargs: Any) -> dict[str, object]:
-        captured_override.update(kwargs["install_source_override"])
-        plugin_dir.mkdir(parents=True)
-        (plugin_dir / "plugin.toml").write_text(
+    def extract_invalid_runtime(*, dest_dir: Path, **_kwargs: Any) -> dict[str, object]:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        (dest_dir / "plugin.toml").write_text(
             '[plugin]\nid = "demo"\nentry = "plugin.plugins.demo:Plugin"\n',
             encoding="utf-8",
         )
-        return {"operation": "upgrade"}
+        extracted_dirs.append(dest_dir)
+        return {
+            "installed_plugins": [{"target_plugin_id": "demo", "target_dir": str(dest_dir)}],
+        }
 
     validation_calls: list[tuple[str, Path]] = []
 
@@ -2235,7 +2383,7 @@ async def test_stopped_builtin_override_upgrade_validates_runtime_and_rolls_back
     monkeypatch.setattr(
         plugin_cli_application,
         "_service",
-        SimpleNamespace(upload_and_install=install_invalid_runtime),
+        SimpleNamespace(_extract_single_plugin_into_dir_sync=extract_invalid_runtime),
     )
     monkeypatch.setattr(
         lifecycle_service.plugin_registry_service,
@@ -2247,12 +2395,11 @@ async def test_stopped_builtin_override_upgrade_validates_runtime_and_rolls_back
         await market_bridge._do_upgrade({}, _payload("demo"), {})
 
     assert exc_info.value.code == "upgrade_rollback_completed"
-    assert validation_calls == [("demo", plugin_dir / "plugin.toml")]
+    assert len(extracted_dirs) == 1
+    assert extracted_dirs[0].parent.parent == plugins_root / ".g"
+    assert validation_calls == [("demo", extracted_dirs[0] / "plugin.toml")]
+    assert not extracted_dirs[0].exists()
     assert (plugin_dir / "plugin.toml").read_text(encoding="utf-8") == original_manifest
-    assert captured_override["market_detail"] == {
-        **authoritative_release,
-        "expected_plugin_toml_id": "demo",
-    }
 
 
 async def _async_none() -> None:
@@ -2277,3 +2424,262 @@ async def _async_raise(error: Exception) -> None:
 
 def _raise_permission_error() -> None:
     raise PermissionError("backup denied")
+
+
+@pytest.mark.asyncio
+async def test_market_full_lifecycle_install_upgrade_override_uninstall_preserves_state_and_binds_vendor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """End-to-end Stage D2 lifecycle: market install -> upgrade -> builtin switch -> uninstall.
+
+    Verifies compact ``.g/<8hex>/<id>/`` generations, external ``.v/<vendor_key>/`` reuse,
+    preservation of persistent ``state_dir`` (``config/``, ``data/``, ``cache/``), and that
+    profiles are never written into ``installed_dir``.
+    """
+    import hashlib
+    from plugin import settings as plugin_settings
+    from plugin.core.plugin_layout import resolve_plugin_layout
+    from plugin.core.state import state
+    from plugin.neko_plugin_cli.public import build_plugin
+    from plugin.server.application.install_source import (
+        InstallSourceManager,
+        PluginDirectoryScanner,
+        set_global_manager,
+    )
+    from plugin.server.application.plugin_cli.service import PluginCliService
+    from plugin.server.application.plugins import lifecycle_service, source_switch
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.installation_transactions.transaction import (
+        PluginInstallationTransaction,
+    )
+    from plugin.neko_plugin_cli.core.uv_lock_install import (
+        lock_sha256,
+        write_lock_marker,
+    )
+    from plugin.server.application.plugin_lock_dependencies import make_vendor_key
+    from plugin.server.infrastructure import authoring_project_store
+
+    plugin_id = "lifecycle_demo"
+    builtin_root = tmp_path / "builtin"
+    user_root = tmp_path / "plugins"
+    packages_root = tmp_path / "packages"
+    profiles_root = tmp_path / "profiles"
+    state_root = tmp_path / "state"
+    for p in (builtin_root, user_root, packages_root, profiles_root, state_root):
+        p.mkdir(parents=True, exist_ok=True)
+
+    lock_content = 'version = 1\nrevision = 1\nrequires-python = ">=3.11"\n'
+
+    def _build_pkg(version: str) -> tuple[Path, str]:
+        import zipfile
+
+        src = tmp_path / f"src_{version}" / plugin_id
+        src.mkdir(parents=True)
+        (src / "plugin.toml").write_text(
+            f'[plugin]\nid = "{plugin_id}"\nname = "Lifecycle Demo"\n'
+            f'version = "{version}"\ntype = "plugin"\n'
+            f'entry = "plugin.plugins.{plugin_id}:Plugin"\n',
+            encoding="utf-8",
+        )
+        (src / "__init__.py").write_text("class Plugin: pass\n", encoding="utf-8")
+        (src / "pyproject.toml").write_text(
+            f'[project]\nname = "{plugin_id}"\nversion = "{version}"\n'
+            'dependencies = ["demo-lib==1"]\n',
+            encoding="utf-8",
+        )
+        (src / "uv.lock").write_text(lock_content, encoding="utf-8")
+        # Include dummy vendor/ during pack so offline lock check passes, then strip vendor/ + metadata.toml
+        # so the resulting package is a lock-only archive relying on external .v/<vendor_key>/.
+        dist = src / "vendor" / "demo_lib-1.dist-info"
+        dist.mkdir(parents=True)
+        (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: demo-lib\nVersion: 1\n", encoding="utf-8")
+        (src / "vendor" / "demo_lib.py").write_text("", encoding="utf-8")
+        pkg = packages_root / f"{plugin_id}-{version}.neko-plugin"
+        build_plugin(src, pkg, include_vendor=True)
+        with zipfile.ZipFile(pkg, "r") as zin:
+            kept = [
+                (info, zin.read(info.filename))
+                for info in zin.infolist()
+                if f"/{plugin_id}/vendor/" not in info.filename and info.filename != "metadata.toml"
+            ]
+        with zipfile.ZipFile(pkg, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+            for info, data in kept:
+                zout.writestr(info, data)
+        return pkg, hashlib.sha256(pkg.read_bytes()).hexdigest()
+
+    v1_pkg, v1_sha = _build_pkg("1.0.0")
+    v2_pkg, v2_sha = _build_pkg("2.0.0")
+
+    monkeypatch.setattr(plugin_settings, "BUILTIN_PLUGIN_CONFIG_ROOT", builtin_root)
+    monkeypatch.setattr(plugin_settings, "USER_PLUGIN_CONFIG_ROOT", user_root)
+    monkeypatch.setattr(plugin_settings, "USER_PLUGIN_PACKAGES_ROOT", packages_root)
+    monkeypatch.setattr(plugin_settings, "USER_PACKAGE_PROFILES_ROOT", profiles_root)
+    monkeypatch.setattr(plugin_settings, "PLUGIN_STATE_ROOT", state_root)
+    monkeypatch.setattr(authoring_project_store, "list_records", lambda: [])
+
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=user_root,
+        scanner=PluginDirectoryScanner(builtin_root, user_root),
+    )
+    set_global_manager(manager)
+    monkeypatch.setattr(market_bridge, "get_install_source_manager", lambda: manager)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", lambda _pid: _async_false())
+    monkeypatch.setattr(replacement_transaction, "evict_replaced_plugin_modules", lambda _pid: None)
+    monkeypatch.setattr(replacement_transaction, "revoke_hot_reload_recovery", lambda _pid: None)
+
+    service = PluginCliService()
+    monkeypatch.setattr(plugin_cli_application, "_service", service)
+    catalog = PluginCodeCatalog(
+        user_exec_root=user_root,
+        builtin_root=builtin_root,
+        host_state_store=manager.host_state_store,
+    )
+
+    # Pre-seed a ready external .v/<vendor_key>/ matching lock_content so install & upgrade reuse it.
+    tmp_lock_probe = tmp_path / "lock_probe"
+    tmp_lock_probe.mkdir()
+    (tmp_lock_probe / "uv.lock").write_text(lock_content, encoding="utf-8")
+    expected_lock_sha = lock_sha256(tmp_lock_probe)
+    expected_vendor_key = make_vendor_key(expected_lock_sha)
+    v_dir = catalog.resolve_vendor_dir(expected_vendor_key)
+    v_dir.mkdir(parents=True, exist_ok=True)
+    dist = v_dir / "demo_lib-1.dist-info"
+    dist.mkdir(parents=True, exist_ok=True)
+    (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: demo-lib\nVersion: 1\n", encoding="utf-8")
+    (v_dir / "demo_lib.py").write_text("READY = True\n", encoding="utf-8")
+    write_lock_marker(v_dir, expected_lock_sha)
+
+    try:
+        # 1. Fresh Market Install -> .g/<8hex>/<id>/ + binds external .v/<vendor_key>/
+        install_res = await service.upload_and_install(
+            filename=v1_pkg.name,
+            package_path=str(v1_pkg),
+            install_source_override={
+                "channel": "market",
+                "mode": "install",
+                "market_detail": {
+                    "plugin_market_id": plugin_id,
+                    "version": "1.0.0",
+                    "package_url": f"https://market.invalid/{v1_pkg.name}",
+                    "package_sha256": v1_sha,
+                    "expected_plugin_toml_id": plugin_id,
+                },
+            },
+        )
+        gen1_dir = Path(install_res["unpack"]["installed_plugins"][0]["target_dir"])
+        assert gen1_dir.name == plugin_id
+        assert gen1_dir.parent.parent == user_root / ".g"
+        assert not (gen1_dir / "profiles").exists()
+        from plugin.server.infrastructure.host_state_store import get_install_record_in_doc
+
+        snap1 = manager.host_state_store.snapshot()
+        assert get_install_record_in_doc(snap1, plugin_id)["vendor_key"] == expected_vendor_key
+
+        # Populate persistent state_dir (config/, data/, cache/)
+        layout1 = resolve_plugin_layout(plugin_id, gen1_dir, storage_root=state_root)
+        state_sentinels = {
+            layout1.config_path.parent / "user.toml": b"cfg = 1\n",
+            layout1.data_dir / "db.bin": b"data-bytes",
+            layout1.cache_dir / "cache.bin": b"cache-bytes",
+        }
+        for path, data in state_sentinels.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+
+        # 2. Market Upgrade v1 -> v2 (new .g/<8hex>/<id>/, preserves state_dir & external .v/)
+        monkeypatch.setattr(market_bridge, "_download_package", lambda _url, _task: _async_value(v2_pkg))
+        monkeypatch.setattr(market_bridge, "_verify_sha256_file", lambda *a, **k: "passed")
+        monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda _p: None)
+        upgrade_task: dict[str, Any] = {}
+        await market_bridge._do_upgrade(
+            upgrade_task,
+            market_bridge.MarketInstallRequest(
+                plugin_id=plugin_id,
+                expected_plugin_toml_id=plugin_id,
+                package_url=f"https://market.invalid/{v2_pkg.name}",
+                package_sha256=v2_sha,
+                version="2.0.0",
+                mode="upgrade",
+            ),
+            {},
+        )
+        gen2_dir = catalog.resolve_active_dir(plugin_id, include_projects=False)
+        assert gen2_dir is not None
+        assert gen2_dir != gen1_dir
+        assert gen2_dir.name == plugin_id
+        assert gen2_dir.parent.parent == user_root / ".g"
+        assert 'version = "2.0.0"' in (gen2_dir / "plugin.toml").read_text(encoding="utf-8")
+        assert not (gen2_dir / "profiles").exists()
+        snap2 = manager.host_state_store.snapshot()
+        assert get_install_record_in_doc(snap2, plugin_id)["vendor_key"] == expected_vendor_key
+        for path, data in state_sentinels.items():
+            assert path.read_bytes() == data
+
+        # 3. Uninstall user install -> state_dir preserved
+        uninstall_tx = PluginInstallationTransaction(
+            catalog=catalog,
+            host_state_store=manager.host_state_store,
+            is_running=lambda _pid: _async_false(),
+            evict_modules=lambda _pid: None,
+            revoke_hot_reload_recovery=lambda _pid: None,
+        )
+        uninstall_res = await uninstall_tx.uninstall(
+            plugin_id,
+            config_path=gen2_dir / "plugin.toml",
+            verify_ownership=True,
+        )
+        assert uninstall_res.plugin_id == plugin_id
+        assert catalog.resolve_active_dir(plugin_id, include_projects=False) is None
+        for path, data in state_sentinels.items():
+            assert path.read_bytes() == data
+
+        # 4. Builtin -> Market Override Switch -> new .g/<8hex>/<id>/ + state_dir preserved
+        builtin_dir = builtin_root / plugin_id
+        builtin_dir.mkdir(parents=True)
+        (builtin_dir / "plugin.toml").write_text(
+            f'[plugin]\nid = "{plugin_id}"\nname = "Builtin"\nversion = "0.5.0"\ntype = "plugin"\n'
+            f'entry = "plugin.plugins.{plugin_id}:Plugin"\n',
+            encoding="utf-8",
+        )
+        (builtin_dir / "__init__.py").write_text("class Plugin: pass\n", encoding="utf-8")
+
+        async def refresh_registry() -> dict[str, object]:
+            active = catalog.resolve_active_dir(plugin_id, include_projects=False) or builtin_dir
+            with state.acquire_plugins_write_lock():
+                state.plugins[plugin_id] = {"config_path": str(active / "plugin.toml"), "status": "stopped"}
+            return {"ok": True}
+
+        monkeypatch.setattr(lifecycle_service.plugin_registry_service, "refresh_registry", refresh_registry)
+        monkeypatch.setattr(source_switch, "plugin_is_running_for_source_switch", lambda _pid: _async_false())
+        override_res = await service.install_builtin_override(
+            package=str(v2_pkg),
+            market_override={
+                "channel": "market",
+                "mode": "override_builtin",
+                "override_confirmation": {
+                    "builtin_manifest_sha256": hashlib.sha256(
+                        (builtin_dir / "plugin.toml").read_bytes()
+                    ).hexdigest(),
+                },
+                "market_detail": {
+                    "plugin_market_id": plugin_id,
+                    "version": "2.0.0",
+                    "package_url": f"https://market.invalid/{v2_pkg.name}",
+                    "package_sha256": v2_sha,
+                    "expected_plugin_toml_id": plugin_id,
+                },
+            },
+        )
+        gen3_dir = Path(override_res["installed_plugins"][0]["target_dir"])
+        assert gen3_dir.name == plugin_id
+        assert gen3_dir.parent.parent == user_root / ".g"
+        assert not (gen3_dir / "profiles").exists()
+        for path, data in state_sentinels.items():
+            assert path.read_bytes() == data
+    finally:
+        set_global_manager(None)
+        with state.acquire_plugins_write_lock():
+            state.plugins.pop(plugin_id, None)

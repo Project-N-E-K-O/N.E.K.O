@@ -16,11 +16,14 @@ import pytest
 from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.server.application.install_source.models import SourceDetailMarket
 from plugin.server.application.plugins import permission_service
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.installation_transactions import (
-    replace as replacement_transaction,
+    InstallTransactionRequest,
+    transaction as replacement_transaction,
 )
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure import config_paths
+from plugin.server.infrastructure.host_state_store import HostStateStore
 from plugin.server.infrastructure.plugin_permissions import PluginSource
 from plugin.server.routes import market_bridge
 
@@ -79,10 +82,17 @@ async def _replace(
     calls: list[str],
     entry: object,
 ):
-    plugin_dir = tmp_path / "plugins" / PLUGIN_ID
+    plugins_root = tmp_path / "plugins"
+    plugin_dir = plugins_root / PLUGIN_ID
     plugin_dir.mkdir(parents=True, exist_ok=True)
     manifest = plugin_dir / "plugin.toml"
     manifest.write_text(f'[plugin]\nid = "{PLUGIN_ID}"\nversion = "1.0.0"\n', encoding="utf-8")
+    host_state_store = HostStateStore(path=tmp_path / "runtime-data" / "host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=plugins_root,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=host_state_store,
+    )
     manager = type(
         "Manager",
         (),
@@ -92,16 +102,28 @@ async def _replace(
     async def not_running(_plugin_id: str) -> bool:
         return False
 
-    monkeypatch.setattr(replacement_transaction, "_plugin_is_running", not_running)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", not_running)
 
-    async def install_new() -> dict[str, object]:
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, object]:
         calls.append("install_new")
         record = permission_service.permission_store.read(PLUGIN_ID)
         calls.append(f"source_at_install={record.get('source')}")
-        plugin_dir.mkdir()
-        manifest.write_text(f'[plugin]\nid = "{PLUGIN_ID}"\nversion = "2.0.0"\n', encoding="utf-8")
+        new_plugin_dir.mkdir(parents=True, exist_ok=True)
+        (new_plugin_dir / "plugin.toml").write_text(
+            f'[plugin]\nid = "{PLUGIN_ID}"\nversion = "2.0.0"\n',
+            encoding="utf-8",
+        )
         return {"installed": True}
 
+    transaction_request = InstallTransactionRequest(
+        plugin_id=PLUGIN_ID,
+        channel="market",
+        reason="user_requested",
+        source_detail={"plugin_market_id": MARKET_ID, "version": "2.0.0"},
+        package_id=PLUGIN_ID,
+        reset_permissions_on_channel_change=(entry.channel == "manual"),
+        migrate_profiles=False,
+    )
     result = await market_bridge._replace_market_plugin_transaction(
         manager=manager,  # type: ignore[arg-type]
         expected_plugin_id=PLUGIN_ID,
@@ -114,10 +136,13 @@ async def _replace(
             plugin_dir,
             storage_root=tmp_path / "runtime-data",
         ),
-        install_new=install_new,
+        prepare_payload=prepare_payload,
+        transaction_request=transaction_request,
+        catalog=catalog,
+        host_state_store=host_state_store,
         manual_snapshot_sha256=SNAPSHOT if entry.channel == "manual" else "",
     )
-    return result, manifest
+    return result, result.plugin_dir / "plugin.toml"
 
 
 def _grant_without_source() -> None:
@@ -137,7 +162,7 @@ async def test_market_takeover_binds_a_source_less_record_before_replacing(
 
     result, _manifest = await _replace(tmp_path, monkeypatch, calls, _entry("manual"))
 
-    assert result.install_result == {"installed": True}
+    assert result.payload_result == {"installed": True}
     assert calls == ["install_new", f"source_at_install={PluginSource('manual').to_dict()}"]
     # The plugin starts with its new Market source: a source change.
     record = permission_service.permission_store.sync_source(
@@ -188,7 +213,7 @@ async def test_market_upgrade_of_an_incomplete_entry_stops_only_for_a_source_les
 
     if record != "source_less":
         result, _manifest = await _replace(tmp_path, monkeypatch, calls, entry)
-        assert result.install_result == {"installed": True}
+        assert result.payload_result == {"installed": True}
         return
 
     with pytest.raises(market_bridge._TaskError) as raised:
@@ -226,7 +251,7 @@ async def test_market_replacement_stops_unchanged_when_the_binding_cannot_be_sav
 
     if proceeds:
         result, manifest = await _replace(tmp_path, monkeypatch, calls, _entry("manual"))
-        assert result.install_result == {"installed": True}
+        assert result.payload_result == {"installed": True}
         assert calls[0] == "install_new"
         assert 'version = "2.0.0"' in manifest.read_text(encoding="utf-8")
         return
@@ -264,7 +289,7 @@ async def test_incomplete_entry_check_handles_an_unreadable_store(
 
     if proceeds:
         result, _manifest = await _replace(tmp_path, monkeypatch, calls, entry)
-        assert result.install_result == {"installed": True}
+        assert result.payload_result == {"installed": True}
         assert calls[0] == "install_new"
         return
 

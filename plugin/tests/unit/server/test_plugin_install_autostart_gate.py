@@ -25,6 +25,19 @@ from plugin.server.infrastructure import packaged_metadata
 pytestmark = pytest.mark.plugin_unit
 
 
+@pytest.fixture(autouse=True)
+def _isolate_host_state_store(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> None:
+    from plugin.server.infrastructure import autostart_approvals
+
+    state_dir = tmp_path_factory.mktemp("autostart_gate_state")
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(state_dir / "plugin_host_state.json"))
+    autostart_approvals._reset_cache_for_testing()
+    yield
+    autostart_approvals._reset_cache_for_testing()
+
+
 @pytest.mark.asyncio
 async def test_a_plain_install_marks_the_plugin_pending(
     monkeypatch: pytest.MonkeyPatch,
@@ -224,7 +237,7 @@ def test_the_gate_records_the_manifest_id_not_the_directory_name(
 
 
 def test_a_fresh_install_persists_auto_start_off(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _isolate_runtime_overrides: dict
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The switch must be off the first time a plugin lands on disk.
 
@@ -248,6 +261,7 @@ def test_a_fresh_install_persists_auto_start_off(
     )
     from plugin.server.infrastructure.runtime_overrides import (
         get_runtime_auto_start_override,
+        load_runtime_overrides,
     )
 
     monkeypatch.setattr(
@@ -260,7 +274,7 @@ def test_a_fresh_install_persists_auto_start_off(
 
     assert unrecorded == []
     assert get_runtime_auto_start_override("shipped_on") is False
-    assert _isolate_runtime_overrides["shipped_on"]["auto_start"] is False
+    assert load_runtime_overrides()["shipped_on"]["auto_start"] is False
 
 
 def test_packaging_probes_the_tree_it_ships(
@@ -524,19 +538,19 @@ def test_approval_is_not_granted_when_the_preference_fails_to_persist(
 def test_the_override_gate_is_written_before_the_source_switch() -> None:
     """Third-party code must not be promoted and started before it is gated.
 
-    ``switch_builtin_source`` commits the new install-source lock, refreshes the
-    registry and can start the replacement while the builtin is running. A
+    ``switch_builtin_to_generation`` commits the new install-source state, refreshes
+    the registry and can start the replacement while the builtin is running. A
     pending record written only after it returns leaves a window where the
     process can die with the new code already promoted — and it then inherits
     the builtin's autostart eligibility (greptile and coderabbit, independently).
 
-    Mutation: move the mark back below the ``switch_builtin_source`` call.
+    Mutation: move the mark back below the ``switch_builtin_to_generation`` call.
     """
     import inspect
 
     source = inspect.getsource(cli_service.PluginCliService.install_builtin_override)
     mark_at = source.find("mark_autostart_pending")
-    switch_at = source.find("switched = await switch_builtin_source(")
+    switch_at = source.find("switched = await switch_builtin_to_generation(")
     assert -1 not in (mark_at, switch_at), "前提没成立：两个调用点都要在"
     assert mark_at < switch_at, (
         "待批准登记排在源切换之后，中间那段窗口里第三方代码已经被提升甚至启动了"
@@ -548,25 +562,111 @@ def test_the_override_gate_is_written_before_the_source_switch() -> None:
     )
 
 
-def test_uninstalling_clears_the_pending_record() -> None:
+@pytest.mark.asyncio
+@pytest.mark.parametrize("has_builtin", [True, False], ids=["restore-builtin", "remove-only"])
+async def test_uninstalling_clears_the_pending_record(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, has_builtin: bool
+) -> None:
     """The record belongs to the code that was just removed.
 
     Uninstalling an override restores the builtin — which the user had
-    autostarting before — but a leftover pending record keyed on that id keeps
-    holding it back. When the plugin is removed outright the record is equally
-    stale and would ambush a later reinstall (codex).
-
-    Mutation: drop the ``clear_autostart_pending`` call from the uninstall
-    transaction.
+    autostarting before — so the atomic ``HostStateStore`` commit flip must
+    clear the pending gate (setting ``autostart_approved=True`` when restoring
+    a builtin, or dropping the plugin entry when removing outright) so neither
+    the restored builtin nor a later reinstall inherits a stale pending record.
     """
-    import inspect
-
-    from plugin.server.application.plugins.installation_transactions import uninstall
-
-    source = inspect.getsource(uninstall.uninstall_plugin)
-    assert "clear_autostart_pending" in source, (
-        "卸载没有清掉待批准记录：恢复出来的内置插件会被一条属于已删除代码的记录拦住"
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.installation_transactions.transaction import (
+        PluginInstallationTransaction,
     )
+    from plugin.server.infrastructure import autostart_approvals
+    from plugin.server.infrastructure.host_state_store import (
+        get_host_state_store,
+        make_install_key,
+    )
+
+    user_exec = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    state_root = tmp_path / "state" / "plugins"
+    user_exec.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
+    state_root.mkdir(parents=True)
+
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(tmp_path / "plugin_host_state.json"))
+    autostart_approvals._reset_cache_for_testing()
+
+    rel_code_path = ".g/11223344/demo"
+    gen_dir = user_exec / rel_code_path
+    gen_dir.mkdir(parents=True)
+    (gen_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+    if has_builtin:
+        builtin_dir = builtin_root / "demo"
+        builtin_dir.mkdir(parents=True)
+        (builtin_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+
+    store = get_host_state_store()
+
+    def _seed(draft: dict) -> None:
+        draft.setdefault("installs", {})[make_install_key("user", rel_code_path)] = {
+            "root_id": "user",
+            "rel_code_path": rel_code_path,
+            "plugin_id": "demo",
+            "channel": "imported",
+            "reason": "user_requested",
+            "installed_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+            "source_detail": {
+                "package_filename": "demo.neko-plugin",
+                "package_sha256": "a" * 64,
+                "package_id": "demo",
+            },
+            "removed": False,
+        }
+
+    store.mutate(_seed)
+    assert autostart_approvals.mark_autostart_pending("demo")
+    assert not autostart_approvals.is_autostart_approved("demo")
+
+    async def _not_running(_pid: str) -> bool:
+        return False
+
+    async def _noop_async(*_args, **_kwargs) -> None:
+        return None
+
+    catalog = PluginCodeCatalog(
+        user_exec_root=user_exec,
+        builtin_root=builtin_root,
+        host_state_store=store,
+        project_records_provider=lambda: [],
+    )
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=_not_running,
+        refresh_registry=_noop_async,
+        remove_runtime_metadata=lambda _pid: None,
+        clear_llm_tools=lambda _pid: None,
+        evict_modules=lambda _pid: None,
+        forget_consent=lambda _pid: None,
+        forget_capability_analysis=lambda _pid: None,
+        schedule_capability_analysis=lambda _pid: None,
+        revoke_hot_reload_recovery=lambda _pid: None,
+        check_root_separation=False,
+        runtime_data_root=tmp_path / "runtime",
+    )
+    try:
+        result = await tx.uninstall("demo", verify_ownership=True)
+        assert result.restored_builtin is has_builtin
+        assert autostart_approvals.is_autostart_approved("demo"), (
+            "卸载没有清掉待批准记录：恢复出来的内置插件或后续重装会被属于已删除代码的记录拦住"
+        )
+        snapshot = store.snapshot()
+        if has_builtin:
+            assert snapshot["plugins"]["demo"]["runtime"]["autostart_gate"] == "approved"
+        else:
+            assert "demo" not in snapshot["plugins"]
+    finally:
+        autostart_approvals._reset_cache_for_testing()
 
 
 def test_a_failed_rollback_keeps_the_override_gated() -> None:
@@ -594,7 +694,7 @@ def test_a_failed_rollback_keeps_the_override_gated() -> None:
 def test_the_override_refuses_to_promote_without_a_durable_gate() -> None:
     """A lost gate write must stop the promotion, not just get logged.
 
-    The mark now precedes ``switch_builtin_source``, so refusing is clean —
+    The mark now precedes ``switch_builtin_to_generation``, so refusing is clean —
     nothing has been promoted yet. Proceeding would put third-party code in
     place as the effective source with no pending record, and it would autostart
     unapproved at the next boot (coderabbit).
@@ -612,33 +712,104 @@ def test_the_override_refuses_to_promote_without_a_durable_gate() -> None:
         "登记写盘失败时仍然继续切换：第三方代码会成为有效源却没有待批准记录"
     )
     refuse_at = source.find("PLUGIN_AUTOSTART_GATE_UNAVAILABLE")
-    switch_at = source.find("switched = await switch_builtin_source(")
+    switch_at = source.find("switched = await switch_builtin_to_generation(")
     assert -1 not in (refuse_at, switch_at) and refuse_at < switch_at, (
         "拒绝发生在切换之后就不干净了——那时第三方源已经被提升"
     )
 
 
-def test_uninstall_fails_when_the_approval_record_cannot_be_cleared() -> None:
-    """A stale record outlives the code it was written for.
+@pytest.mark.asyncio
+async def test_uninstall_fails_when_the_approval_record_cannot_be_cleared(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Uninstall must fail atomically when ``HostStateStore`` cannot persist the clear.
 
-    If the clear does not reach disk, the restored builtin keeps being held back
-    from autostart on every subsequent start, and a later reinstall under the
-    same id inherits the record too. Committing the uninstall and reporting
-    success hides that (coderabbit); raising hands it to the existing
-    pre-commit rollback instead.
-
-    Mutation: ignore ``clear_autostart_pending``'s return value in the uninstall
-    transaction.
+    Under ``PluginInstallationTransaction``, clearing the autostart pending flag
+    happens inside the single atomic ``HostStateStore.mutate`` flip. If disk
+    persistence fails, uninstall must raise ``UninstallTransactionError`` at
+    ``commit_flip``, leave the plugin code intact, and preserve the pending gate
+    instead of reporting success with stale state on disk.
     """
-    import inspect
-
-    from plugin.server.application.plugins.installation_transactions import uninstall
-
-    source = inspect.getsource(uninstall.uninstall_plugin)
-    assert "if not await asyncio.to_thread(clear_autostart_pending" in source, (
-        "卸载忽略了批准清除的失败，会带着一条过时记录报成功"
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.installation_transactions.transaction import (
+        PluginInstallationTransaction,
+        UninstallTransactionError,
     )
-    assert "PLUGIN_AUTOSTART_APPROVAL_PERSIST_FAILED" in source
+    from plugin.server.infrastructure import autostart_approvals, host_state_store as hss
+    from plugin.server.infrastructure.host_state_store import (
+        HOST_STATE_WRITE_FAILED,
+        get_host_state_store,
+        make_install_key,
+    )
+
+    user_exec = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    user_exec.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
+
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(tmp_path / "plugin_host_state.json"))
+    autostart_approvals._reset_cache_for_testing()
+
+    rel_code_path = ".g/aabbccdd/demo"
+    gen_dir = user_exec / rel_code_path
+    gen_dir.mkdir(parents=True)
+    (gen_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+
+    store = get_host_state_store()
+
+    def _seed(draft: dict) -> None:
+        draft.setdefault("installs", {})[make_install_key("user", rel_code_path)] = {
+            "root_id": "user",
+            "rel_code_path": rel_code_path,
+            "plugin_id": "demo",
+            "channel": "imported",
+            "reason": "user_requested",
+            "installed_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+            "source_detail": {
+                "package_filename": "demo.neko-plugin",
+                "package_sha256": "a" * 64,
+                "package_id": "demo",
+            },
+            "removed": False,
+        }
+
+    store.mutate(_seed)
+    assert autostart_approvals.mark_autostart_pending("demo")
+    assert not autostart_approvals.is_autostart_approved("demo")
+
+    def _persist_fails(*_args, **_kwargs) -> None:
+        raise OSError("simulated host state write failure")
+
+    monkeypatch.setattr(hss, "atomic_write_json", _persist_fails)
+
+    async def _not_running(_pid: str) -> bool:
+        return False
+
+    catalog = PluginCodeCatalog(
+        user_exec_root=user_exec,
+        builtin_root=builtin_root,
+        host_state_store=store,
+        project_records_provider=lambda: [],
+    )
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=_not_running,
+        check_root_separation=False,
+        runtime_data_root=tmp_path / "runtime",
+    )
+    try:
+        with pytest.raises(UninstallTransactionError) as excinfo:
+            await tx.uninstall("demo", verify_ownership=True)
+        assert excinfo.value.code == HOST_STATE_WRITE_FAILED
+        assert excinfo.value.stage == "commit_flip"
+        assert (gen_dir / "plugin.toml").is_file()
+        assert not autostart_approvals.is_autostart_approved("demo"), (
+            "持久化失败后内存态未回滚，批准位被误清"
+        )
+    finally:
+        autostart_approvals._reset_cache_for_testing()
 
 
 @pytest.mark.asyncio
@@ -881,19 +1052,17 @@ async def test_every_plugin_in_a_bundle_is_gated_before_promotion(
 )
 async def test_bundle_gate_failure_restores_exact_runtime_preferences(
     monkeypatch: pytest.MonkeyPatch,
-    _isolate_runtime_overrides: dict,
     previous: object,
 ) -> None:
     """A later gate failure must undo preferences written before promotion."""
-    from copy import deepcopy
-
     from plugin.server.domain.errors import ServerDomainError
     from plugin.server.infrastructure import runtime_overrides
 
-    initial = {"beta": {"auto_start": True}}
+    initial: dict[str, object] = {"beta": {"auto_start": True}}
     if previous is not None:
         initial["alpha"] = previous
-    _isolate_runtime_overrides.update(deepcopy(initial))
+    for pid, value in initial.items():
+        assert runtime_overrides.restore_runtime_override(pid, value, expected_current=None)
     monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: None)
     monkeypatch.setattr(cli_service, "is_autostart_approved", lambda plugin_id: True)
     monkeypatch.setattr(
@@ -931,7 +1100,7 @@ async def test_bundle_gate_failure_restores_exact_runtime_preferences(
     assert excinfo.value.details["plugin_id"] == "gamma"
     assert installed == []
     assert restored_approvals == ["alpha", "beta", "gamma"]
-    assert _isolate_runtime_overrides == initial
+    assert runtime_overrides.load_runtime_overrides() == initial
     runtime_overrides.reset_cache_for_testing()
     assert runtime_overrides.load_runtime_overrides() == initial
 
@@ -940,27 +1109,34 @@ async def test_bundle_gate_failure_restores_exact_runtime_preferences(
 @pytest.mark.parametrize("failure_stage", ["gate", "preference"])
 async def test_bundle_preference_restore_failure_preserves_install_error_and_continues(
     monkeypatch: pytest.MonkeyPatch,
-    _isolate_runtime_overrides: dict,
     failure_stage: str,
 ) -> None:
     """One failed rollback write must not prevent restoring later bundle entries."""
-    from copy import deepcopy
-
     from plugin.server.domain.errors import ServerDomainError
     from plugin.server.infrastructure import runtime_overrides
 
     initial = {"alpha": {"enabled": True, "auto_start": True}, "beta": False}
-    _isolate_runtime_overrides.update(deepcopy(initial))
-    save_to_disk = runtime_overrides._save_to_disk
+    for pid, value in initial.items():
+        assert runtime_overrides.restore_runtime_override(pid, value, expected_current=None)
+    real_mutate_host_state = runtime_overrides._mutate_host_state
 
-    def _save(overrides):
-        if "gamma" in overrides:
-            raise runtime_overrides.RuntimeOverrideWriteError("gamma preference failed")
-        if overrides.get("alpha") == initial["alpha"]:
-            raise runtime_overrides.RuntimeOverrideWriteError("alpha restore failed")
-        save_to_disk(overrides)
+    def _mutate_host_state(fn):
+        def _checked(draft):
+            result = fn(draft)
+            overrides = {
+                pid: ov
+                for pid in (draft.get("plugins") or {})
+                if (ov := runtime_overrides._extract_single_override(draft, pid)) is not None
+            }
+            if "gamma" in overrides:
+                raise runtime_overrides.RuntimeOverrideWriteError("gamma preference failed")
+            if overrides.get("alpha") == initial["alpha"]:
+                raise runtime_overrides.RuntimeOverrideWriteError("alpha restore failed")
+            return result
 
-    monkeypatch.setattr(runtime_overrides, "_save_to_disk", _save)
+        return real_mutate_host_state(_checked)
+
+    monkeypatch.setattr(runtime_overrides, "_mutate_host_state", _mutate_host_state)
     monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: None)
     monkeypatch.setattr(cli_service, "is_autostart_approved", lambda plugin_id: True)
     monkeypatch.setattr(
@@ -997,7 +1173,7 @@ async def test_bundle_preference_restore_failure_preserves_install_error_and_con
     )
     assert excinfo.value.details["plugin_id"] == "gamma"
     assert installed == []
-    assert _isolate_runtime_overrides == {
+    assert runtime_overrides.load_runtime_overrides() == {
         "alpha": {"enabled": True, "auto_start": False},
         "beta": False,
     }
@@ -1246,166 +1422,243 @@ def test_the_gate_root_helper_swallows_a_broken_path_policy(
     )
 
 
-def test_a_lost_pending_restore_shows_up_in_the_uninstall_result() -> None:
-    """A compensation failure belongs in the result, not only in the log.
+@pytest.mark.asyncio
+async def test_a_lost_pending_restore_shows_up_in_the_uninstall_result(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Atomic ``HostStateStore`` flip eliminates split-brain gate rollback and surfaces recovery failures.
 
-    Re-raising would replace the uninstall's real failure cause, so it does not;
-    but staying silent leaves the caller believing the rollback was complete
-    (coderabbit). It rides along the same way ``preference_rollback`` does.
-
-    CodeRabbit also asked for a persisted blocking state; that half is not
-    implemented, and the reason is in the code: the only thing available to
-    persist it is the store whose write just failed.
-
-    Mutation: drop ``autostart_gate_rollback`` from the raised details.
+    In ``PluginInstallationTransaction.uninstall``, the autostart pending flag is
+    never cleared in a separate pre-commit step — it is updated inside the single
+    atomic ``HostStateStore.mutate`` commit flip. When that atomic commit fails
+    after stopping a running plugin, the pending record stays intact without
+    needing a second write, and any failure to restart the stopped plugin is
+    explicitly reported via ``UninstallTransactionError.runtime_restart == "failed"``
+    and ``details["runtime_restart"]``.
     """
-    import inspect
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.installation_transactions.transaction import (
+        PluginInstallationTransaction,
+        UninstallTransactionError,
+    )
+    from plugin.server.infrastructure import autostart_approvals, host_state_store as hss
+    from plugin.server.infrastructure.host_state_store import (
+        HOST_STATE_WRITE_FAILED,
+        get_host_state_store,
+        make_install_key,
+    )
 
-    from plugin.server.application.plugins.installation_transactions import uninstall
+    user_exec = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    user_exec.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
 
-    source = inspect.getsource(uninstall.uninstall_plugin)
-    assert 'autostart_gate_rollback = "incomplete"' in source, (
-        "补偿失败没有被记下来"
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(tmp_path / "plugin_host_state.json"))
+    autostart_approvals._reset_cache_for_testing()
+
+    rel_code_path = ".g/55667788/demo"
+    gen_dir = user_exec / rel_code_path
+    gen_dir.mkdir(parents=True)
+    (gen_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+
+    store = get_host_state_store()
+
+    def _seed(draft: dict) -> None:
+        draft.setdefault("installs", {})[make_install_key("user", rel_code_path)] = {
+            "root_id": "user",
+            "rel_code_path": rel_code_path,
+            "plugin_id": "demo",
+            "channel": "imported",
+            "reason": "user_requested",
+            "installed_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+            "source_detail": {
+                "package_filename": "demo.neko-plugin",
+                "package_sha256": "a" * 64,
+                "package_id": "demo",
+            },
+            "removed": False,
+        }
+
+    store.mutate(_seed)
+    assert autostart_approvals.mark_autostart_pending("demo")
+
+    def _persist_fails(*_args, **_kwargs) -> None:
+        raise OSError("disk full during atomic commit_flip")
+
+    monkeypatch.setattr(hss, "atomic_write_json", _persist_fails)
+
+    async def _is_running(_pid: str) -> bool:
+        return True
+
+    async def _stop_ok(_pid: str) -> None:
+        return None
+
+    async def _start_fails(_pid: str) -> None:
+        raise RuntimeError("restart failed during rollback")
+
+    catalog = PluginCodeCatalog(
+        user_exec_root=user_exec,
+        builtin_root=builtin_root,
+        host_state_store=store,
+        project_records_provider=lambda: [],
     )
-    assert source.count("**gate_details,") == 2, (
-        "两个构造出来的 UninstallPluginError 必须都带上它，只带一个等于看运气"
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=_is_running,
+        stop_plugin=_stop_ok,
+        start_plugin=_start_fails,
+        check_root_separation=False,
+        runtime_data_root=tmp_path / "runtime",
     )
-    assert "exc.details.update(gate_details)" in source, (
-        "直接透传的 UninstallPluginError 没有带上补偿失败，那条路占了卸载失败的大头"
-    )
+    try:
+        with pytest.raises(UninstallTransactionError) as excinfo:
+            await tx.uninstall("demo", verify_ownership=True)
+        err = excinfo.value
+        assert err.stage == "commit_flip"
+        assert err.runtime_restart == "failed"
+        assert err.details["stage"] == "commit_flip"
+        assert err.details["runtime_restart"] == "failed"
+        assert not autostart_approvals.is_autostart_approved("demo")
+    finally:
+        autostart_approvals._reset_cache_for_testing()
 
 
 async def _drive_failed_uninstall(
     monkeypatch: pytest.MonkeyPatch,
-    plugin_dir: Path,
+    tmp_path: Path,
     plugin_id: str,
     *,
     seed_pending: bool,
     code_survives_the_failure: bool = True,
-) -> tuple[dict, Exception]:
-    """Run ``uninstall_plugin`` into its pre-commit rollback branch.
+) -> tuple[Path, Exception | None]:
+    """Run ``PluginInstallationTransaction.uninstall`` through failure or post-commit cleanup.
 
-    Everything before the commit is stubbed; the parts under test — clearing the
-    pending record, and putting it back when the rollback restores the plugin —
-    are the real code.
+    - When ``code_survives_the_failure=True``, the atomic ``HostStateStore`` commit
+      fails before any code is deleted: ``UninstallTransactionError`` is raised, the
+      generation directory remains on disk, and the autostart gate state is unchanged.
+    - When ``code_survives_the_failure=False``, the atomic commit succeeds and GC
+      deletes the generation directory even if a post-commit hook raises: the code
+      is gone from disk and no stale pending gate remains.
     """
-    from plugin.server.application.plugins.installation_transactions import uninstall
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.installation_transactions.transaction import (
+        PluginInstallationTransaction,
+        UninstallTransactionError,
+    )
+    from plugin.server.infrastructure import autostart_approvals, host_state_store as hss
+    from plugin.server.infrastructure.host_state_store import (
+        HOST_STATE_WRITE_FAILED,
+        get_host_state_store,
+        make_install_key,
+    )
 
-    store: dict[str, object] = {}
+    user_exec = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    user_exec.mkdir(parents=True, exist_ok=True)
+    builtin_root.mkdir(parents=True, exist_ok=True)
 
-    class _FakeConfigManager:
-        def load_json_config(self, name):
-            if name not in store:
-                raise FileNotFoundError(name)
-            return store[name]
-
-        def save_json_config(self, name, payload):
-            store[name] = payload
-
-    import utils.config_manager as config_manager_module
-
-    from plugin.server.infrastructure import autostart_approvals
-
-    monkeypatch.setattr(
-        config_manager_module, "get_config_manager", _FakeConfigManager
+    monkeypatch.setenv(
+        "NEKO_PLUGIN_HOST_STATE_PATH", str(tmp_path / "plugin_host_state.json")
     )
     autostart_approvals._reset_cache_for_testing()
+
+    rel_code_path = f".g/12345678/{plugin_id}"
+    plugin_dir = user_exec / rel_code_path
+    plugin_dir.mkdir(parents=True, exist_ok=True)
+    (plugin_dir / "plugin.toml").write_text(
+        f'[plugin]\nid = "{plugin_id}"\n', encoding="utf-8"
+    )
+
+    store = get_host_state_store()
+
+    def _seed(draft: dict) -> None:
+        draft.setdefault("installs", {})[make_install_key("user", rel_code_path)] = {
+            "root_id": "user",
+            "rel_code_path": rel_code_path,
+            "plugin_id": plugin_id,
+            "channel": "imported",
+            "reason": "user_requested",
+            "installed_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+            "source_detail": {
+                "package_filename": f"{plugin_id}.neko-plugin",
+                "package_sha256": "a" * 64,
+                "package_id": plugin_id,
+            },
+            "removed": False,
+        }
+
+    store.mutate(_seed)
     if seed_pending:
         # The user had never started this plugin before uninstall.
         assert autostart_approvals.mark_autostart_pending(plugin_id)
+    else:
+        assert autostart_approvals.clear_autostart_pending(plugin_id)
 
-    class _Manager:
-        def load(self):
-            return None
+    async def _not_running(_pid: str) -> bool:
+        return False
 
-        def mark_removed(self, *, directory_path):
-            return None
+    async def _refresh_fails() -> None:
+        raise RuntimeError("post-commit registry refresh failed")
 
-        def restore_entry_for_rollback(self, entry):
-            return None
-
-    config_path = plugin_dir / "plugin.toml"
-
-    def _noop(*_args, **_kwargs):
+    async def _refresh_noop() -> None:
         return None
 
-    async def _anoop(*_args, **_kwargs):
-        return None
-
-    monkeypatch.setattr(uninstall, "ensure_plugin_exec_state_roots_separated", _noop)
-    monkeypatch.setattr(
-        uninstall, "_get_plugin_meta_sync", lambda _pid: {"id": plugin_id}
+    catalog = PluginCodeCatalog(
+        user_exec_root=user_exec,
+        builtin_root=builtin_root,
+        host_state_store=store,
+        project_records_provider=lambda: [],
     )
-    monkeypatch.setattr(
-        uninstall, "_resolve_plugin_config_path_sync", lambda _pid, _meta: config_path
+
+    if code_survives_the_failure:
+        def _commit_fails(*_args, **_kwargs) -> None:
+            raise OSError("commit_flip write failed")
+
+        monkeypatch.setattr(hss, "atomic_write_json", _commit_fails)
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=_not_running,
+        refresh_registry=_refresh_noop if code_survives_the_failure else _refresh_fails,
+        remove_runtime_metadata=lambda _pid: None,
+        clear_llm_tools=lambda _pid: None,
+        evict_modules=lambda _pid: None,
+        forget_consent=lambda _pid: None,
+        forget_capability_analysis=lambda _pid: None,
+        schedule_capability_analysis=lambda _pid: None,
+        revoke_hot_reload_recovery=lambda _pid: None,
+        check_root_separation=False,
+        runtime_data_root=tmp_path / "runtime",
     )
-    monkeypatch.setattr(uninstall, "_path_within_plugin_roots_sync", lambda _p: True)
-    monkeypatch.setattr(uninstall, "get_install_source_manager", _Manager)
-    monkeypatch.setattr(uninstall, "require_uninstall_ownership", _noop)
-    monkeypatch.setattr(uninstall, "_registry_refresh_target", _noop)
-    monkeypatch.setattr(uninstall, "_plugin_is_running_sync", lambda _pid: False)
-    monkeypatch.setattr(uninstall, "_snapshot_runtime_preference", _noop)
-    monkeypatch.setattr(uninstall, "_stage_plugin_code_sync", _noop)
-    monkeypatch.setattr(uninstall, "_remove_runtime_metadata_sync", _noop)
-    monkeypatch.setattr(uninstall, "_refresh_registry", _anoop)
-    monkeypatch.setattr(uninstall, "clear_runtime_override", _noop)
 
-    def _commit_fails(_staged):
-        if not code_survives_the_failure:
-            # Partial commit: code is already deleted; finalization alone failed. Rollback restores nothing.
-            import shutil
+    if code_survives_the_failure:
+        with pytest.raises(UninstallTransactionError) as excinfo:
+            await tx.uninstall(plugin_id, verify_ownership=True)
+        return plugin_dir, excinfo.value
 
-            shutil.rmtree(plugin_dir, ignore_errors=True)
-        raise RuntimeError("commit blew up after the approval record was cleared")
-
-    monkeypatch.setattr(uninstall, "_commit_staged_plugin_code_sync", _commit_fails)
-
-    async def _rollback(**_kwargs):
-        # Real rollback restores files; here they were never deleted, equivalent to successful restoration.
-        return uninstall._RollbackOutcome(
-            filesystem_rollback="restored",
-            runtime_restart="not_needed",
-            preference_restored=True,
-        )
-
-    monkeypatch.setattr(uninstall, "_rollback_precommit", _rollback)
-
-    with pytest.raises(uninstall.UninstallPluginError) as excinfo:
-        await uninstall.uninstall_plugin(plugin_id)
-    return store, excinfo.value
+    await tx.uninstall(plugin_id, verify_ownership=True)
+    return plugin_dir, None
 
 
 @pytest.mark.asyncio
 async def test_a_rolled_back_uninstall_puts_the_pending_record_back(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Behavioural: the plugin comes back, so its gate comes back with it.
-
-    The record is cleared partway through the pre-commit steps. When a later
-    step fails, ``_rollback_precommit`` restores the plugin's files and
-    preferences and knows nothing about the approval record — a plugin the user
-    had never started would come back approved and autostart at the next boot
-    (codex).
-
-    This replaces a source-text guard that only pinned the order of a few
-    strings; renaming a variable broke it and a real inversion could slip past
-    it (coderabbit).
-
-    Mutation: drop the ``mark_autostart_pending`` call from the except branch.
-    """
+    """Behavioural: the plugin stays installed on failed commit, so its pending gate stays too."""
     from plugin.server.infrastructure import autostart_approvals
 
-    plugin_dir = tmp_path / "demo"
-    plugin_dir.mkdir()
-    (plugin_dir / "plugin.toml").write_text(
-        "\n".join(["[plugin]", 'id = "demo"', ""]), encoding="utf-8"
-    )
     try:
-        await _drive_failed_uninstall(
-            monkeypatch, plugin_dir, "demo", seed_pending=True
+        plugin_dir, exc = await _drive_failed_uninstall(
+            monkeypatch, tmp_path, "demo", seed_pending=True
         )
+        assert exc is not None
+        assert (plugin_dir / "plugin.toml").is_file()
         assert not autostart_approvals.is_autostart_approved("demo"), (
-            "回滚把插件放回来了，批准位却没跟着回来：一个用户从没启动过的插件"
+            "卸载原子翻转失败后插件仍在盘上，批准位却丢了：一个用户从没启动过的插件"
             "在一次失败的卸载之后变成了已批准"
         )
     finally:
@@ -1416,24 +1669,15 @@ async def test_a_rolled_back_uninstall_puts_the_pending_record_back(
 async def test_a_rolled_back_uninstall_leaves_a_started_plugin_alone(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The restore is conditional on the record having been there.
-
-    A plugin the user had already started carries no pending record. Writing one
-    during a rollback would take away an autostart the user had earned.
-
-    Mutation: re-mark unconditionally, ignoring ``autostart_was_pending``.
-    """
+    """A plugin the user already approved remains approved after a failed uninstall."""
     from plugin.server.infrastructure import autostart_approvals
 
-    plugin_dir = tmp_path / "demo"
-    plugin_dir.mkdir()
-    (plugin_dir / "plugin.toml").write_text(
-        "\n".join(["[plugin]", 'id = "demo"', ""]), encoding="utf-8"
-    )
     try:
-        await _drive_failed_uninstall(
-            monkeypatch, plugin_dir, "demo", seed_pending=False
+        plugin_dir, exc = await _drive_failed_uninstall(
+            monkeypatch, tmp_path, "demo", seed_pending=False
         )
+        assert exc is not None
+        assert (plugin_dir / "plugin.toml").is_file()
         assert autostart_approvals.is_autostart_approved("demo"), (
             "用户早就启动过的插件在一次失败的卸载之后被拦下来了"
         )
@@ -1445,34 +1689,20 @@ async def test_a_rolled_back_uninstall_leaves_a_started_plugin_alone(
 async def test_a_rollback_that_lost_the_code_writes_no_record(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """When the code really is gone, the gate must not be re-armed.
-
-    A pending record outlives the code it was written for: whatever later takes
-    that plugin id inherits it and has to be started by hand once, for a plugin
-    the user never installed under that id. Same judgement as everywhere else in
-    this gate — look at the disk, not at what we intended.
-
-    Mutation: re-mark on ``autostart_was_pending`` alone, without checking that
-    the directory came back.
-    """
+    """When the code is gone after commit, no stale pending gate remains behind."""
     from plugin.server.infrastructure import autostart_approvals
 
-    plugin_dir = tmp_path / "demo"
-    plugin_dir.mkdir()
-    (plugin_dir / "plugin.toml").write_text(
-        "\n".join(["[plugin]", 'id = "demo"', ""]), encoding="utf-8"
-    )
     try:
-        await _drive_failed_uninstall(
+        plugin_dir, _exc = await _drive_failed_uninstall(
             monkeypatch,
-            plugin_dir,
+            tmp_path,
             "demo",
             seed_pending=True,
             code_survives_the_failure=False,
         )
         assert not plugin_dir.exists(), "前提没成立：这个用例要的是代码真的没了"
         assert autostart_approvals.is_autostart_approved("demo"), (
-            "代码已经不在盘上了还补了一条待批准记录：将来占用这个 id 的插件"
+            "代码已经不在盘上了还留着一条待批准记录：将来占用这个 id 的插件"
             "会被它误伤，第一次得手动启动"
         )
     finally:
@@ -1534,7 +1764,7 @@ def test_a_manifestless_state_replacement_is_gated() -> None:
     source = inspect.getsource(cli_service.PluginCliService.install)
     gate_at = source.find("if plan.manifestless_state:")
     mark_at = source.find("mark_autostart_pending, plan.plugin_id")
-    replace_at = source.find("replacement_transaction.replace_plugin(")
+    replace_at = source.find("self._replace_with_generation_transaction(")
     assert -1 not in (gate_at, mark_at, replace_at), (
         "无 manifest 的遗留状态目录没有过闸：那里从没装过插件代码，这次是全新"
         "把可执行代码放进去，默认设置会让它在下次开机自己跑起来"
@@ -1546,7 +1776,7 @@ def test_a_manifestless_state_replacement_is_gated() -> None:
         "登记写盘失败时没有拒绝，等于放一份没有待批准记录的第三方代码上盘"
     )
     restore_at = source.find("clear_autostart_pending, plan.plugin_id")
-    manifest_check_at = source.find('(target_dir / "plugin.toml").exists')
+    manifest_check_at = source.find("_plugin_manifest_exists")
     assert -1 not in (restore_at, manifest_check_at), (
         "回滚没有还原批准位，或者还原时没看盘"
     )
@@ -1751,30 +1981,21 @@ def test_a_failed_gate_move_refuses_to_register_the_rename(
     """
     from plugin.server.application.plugins import registry_service
     from plugin.server.domain.errors import ServerDomainError
-    from plugin.server.infrastructure import autostart_approvals
+    from plugin.server.infrastructure import autostart_approvals, host_state_store as hss
 
-    store: dict[str, object] = {}
+    sealed = {"value": False}
+    orig_write = hss.atomic_write_json
 
-    class _WriteOnceConfigManager:
-        def load_json_config(self, name):
-            if name not in store:
-                raise FileNotFoundError(name)
-            return store[name]
+    def _sealed_write(*args, **kwargs):
+        if sealed["value"]:
+            raise OSError("disk full")
+        return orig_write(*args, **kwargs)
 
-        def save_json_config(self, name, payload):
-            if store.get("_sealed"):
-                raise OSError("disk full")
-            store[name] = payload
-
-    import utils.config_manager as config_manager_module
-
-    monkeypatch.setattr(
-        config_manager_module, "get_config_manager", _WriteOnceConfigManager
-    )
+    monkeypatch.setattr(hss, "atomic_write_json", _sealed_write)
     autostart_approvals._reset_cache_for_testing()
     try:
         assert autostart_approvals.mark_autostart_pending("demo")
-        store["_sealed"] = True
+        sealed["value"] = True
 
         with pytest.raises(ServerDomainError) as excinfo:
             registry_service._move_autostart_gate_to_runtime_id("demo", "demo_1")
@@ -1925,45 +2146,40 @@ def test_a_failed_load_refuses_to_persist(monkeypatch: pytest.MonkeyPatch) -> No
 
     Mutation: drop the ``_reload_after_failure_locked`` guard from ``_save_locked``.
     """
-    from plugin.server.infrastructure import autostart_approvals
+    from plugin.server.infrastructure import autostart_approvals, host_state_store as hss
 
-    store: dict[str, object] = {"plugin_autostart_pending.json": {"pending": ["old"]}}
+    autostart_approvals._reset_cache_for_testing()
+    assert autostart_approvals.mark_autostart_pending("old")
+    state_path = hss.get_host_state_store().path
+    original_bytes = state_path.read_bytes()
+
     readable = {"value": False}
+    orig_read = hss.read_json_tolerating_replace
 
-    class _FlakyConfigManager:
-        def load_json_config(self, name):
-            if not readable["value"]:
-                raise OSError("transient read failure")
-            return store[name]
+    def _flaky_read(path, *args, **kwargs):
+        if not readable["value"]:
+            raise OSError("transient read failure")
+        return orig_read(path, *args, **kwargs)
 
-        def save_json_config(self, name, payload):
-            store[name] = payload
-
-    import utils.config_manager as config_manager_module
-
-    monkeypatch.setattr(
-        config_manager_module, "get_config_manager", _FlakyConfigManager
-    )
+    monkeypatch.setattr(hss, "read_json_tolerating_replace", _flaky_read)
     autostart_approvals._reset_cache_for_testing()
     try:
-        assert autostart_approvals.is_autostart_approved("anything"), (
-            "读侧应当照常 fail-open"
-        )
+        # Uniform fail-closed: unreadable host state blocks autostart AND refuses overwrites.
+        assert not autostart_approvals.is_autostart_approved("anything")
         assert not autostart_approvals.mark_autostart_pending("brand_new"), (
             "读盘失败之后仍然写了盘：那次写是整文件替换，会把盘上已有的记录全抹掉"
         )
-        assert store["plugin_autostart_pending.json"] == {"pending": ["old"]}, (
-            f"盘上的记录被覆盖了：{store}"
-        )
+        assert state_path.read_bytes() == original_bytes, "盘上的记录被覆盖了"
 
         readable["value"] = True
+        hss.get_host_state_store().refresh_if_changed(force=True)
         assert autostart_approvals.mark_autostart_pending("brand_new"), (
             "读盘恢复之后应该能正常写入"
         )
-        assert set(store["plugin_autostart_pending.json"]["pending"]) == {
+        assert autostart_approvals.get_autostart_pending_snapshot() == {
             "old",
             "brand_new",
-        }, f"重读之后没有把已有记录保留下来：{store}"
+        }
     finally:
         autostart_approvals._reset_cache_for_testing()
 

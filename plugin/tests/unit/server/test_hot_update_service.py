@@ -53,11 +53,6 @@ async def test_permanent_update_persists_without_reloading_quarantined_host(
             or {"success": True, "plugin_id": plugin_id}
         ),
     )
-    monkeypatch.setattr(
-        module,
-        "load_plugin_config",
-        lambda _plugin_id: {"config": {"runtime": {"enabled": True}}},
-    )
 
     result = await module.hot_update_plugin_config(
         plugin_id="demo",
@@ -95,8 +90,8 @@ async def test_hot_update_drops_reserved_permissions_table(
     )
     monkeypatch.setattr(
         module,
-        "load_plugin_config",
-        lambda _plugin_id: {"config": {"runtime": {"enabled": True}}},
+        "resolve_plugin_config",
+        lambda _plugin_id, **_kwargs: {"effective_config": {"runtime": {"enabled": True}}},
     )
 
     await module.hot_update_plugin_config(
@@ -153,7 +148,11 @@ async def test_permanent_update_with_profile_targets_profile_not_base_config(
 
     monkeypatch.setattr(module, "update_plugin_config", lambda *a, **k: base_calls.append((a, k)))
     monkeypatch.setattr(module, "update_profile_config", _fake_update_profile)
-    monkeypatch.setattr(module, "load_plugin_config", lambda _pid: {"config": {"feature": {"x": 2, "y": 3}}})
+    monkeypatch.setattr(
+        module,
+        "resolve_plugin_config",
+        lambda _pid, **_kwargs: {"effective_config": {"feature": {"x": 2, "y": 3}}},
+    )
 
     # 1. Host stopped -> writes profile, does not touch base config.
     monkeypatch.setattr(state, "plugin_hosts", {})
@@ -192,7 +191,7 @@ async def test_permanent_update_with_profile_targets_profile_not_base_config(
     assert active_res["hot_reloaded"] is True
     assert active_res["profile"] == "work"
     assert host.sent == [
-        {"config": {"feature": {"x": 2, "y": 3}}, "mode": "temporary", "profile": "work", "timeout": 10.0, "replace": True}
+        {"config": {"feature": {"x": 2, "y": 3}}, "mode": "permanent", "profile": "work", "timeout": 10.0, "replace": True}
     ]
     assert base_calls == []
 
@@ -231,3 +230,55 @@ async def test_permanent_update_with_profile_targets_profile_not_base_config(
             )
         assert exc_info.value.code == "INVALID_ARGUMENT"
         assert exc_info.value.status_code == 400
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "child_result",
+    [
+        {"mode": "permanent", "config_applied": False, "stale": True, "handler_called": False},
+        {"mode": "permanent", "config_applied": False, "handler_called": False},
+    ],
+)
+async def test_hot_update_stale_or_unapplied_child_reply_skips_fingerprint_and_returns_false(
+    monkeypatch: pytest.MonkeyPatch,
+    child_result: dict[str, object],
+) -> None:
+    from plugin.server.infrastructure.config_fingerprint import fingerprint_config
+
+    initial_fp = fingerprint_config({"feature": {"x": 1}})
+
+    class _StaleHost:
+        def __init__(self) -> None:
+            self._config_rev = 1
+            self._live_config: dict[str, object] | None = None
+            self.applied_config_fingerprint: str | None = initial_fp
+            self.applied_config_loaded_at: str | None = None
+
+        async def send_config_update(self, **_kwargs: object) -> dict[str, object]:
+            return dict(child_result)
+
+    host = _StaleHost()
+    monkeypatch.setattr(module, "_get_host_sync", lambda _pid: host)
+    monkeypatch.setattr(module, "update_plugin_config", lambda _pid, _u: {"success": True})
+    monkeypatch.setattr(
+        module,
+        "resolve_plugin_config",
+        lambda _pid, **_kwargs: {
+            "effective_config": {"feature": {"x": 2}},
+            "config_fingerprint": fingerprint_config({"feature": {"x": 2}}),
+        },
+    )
+
+    resp = await module.hot_update_plugin_config(
+        plugin_id="demo",
+        updates={"feature": {"x": 2}},
+        mode="permanent",
+    )
+
+    assert resp["success"] is True
+    assert resp["hot_reloaded"] is False
+    assert resp["config_applied"] is False
+    assert host.applied_config_fingerprint == initial_fp
+    assert host.applied_config_loaded_at is None

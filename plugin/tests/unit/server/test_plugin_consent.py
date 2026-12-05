@@ -30,11 +30,9 @@ class ConfigManager:
     def get_runtime_config_path(self, name):
         return self.root / name
 
-    def save_json_config(self, name, data):
+    def assert_json_config_writable(self, name):
         if self.fail:
             raise OSError("disk full")
-        self.root.mkdir(parents=True, exist_ok=True)
-        (self.root / name).write_text(json.dumps(data), encoding="utf-8")
 
 
 @pytest.fixture(autouse=True)
@@ -374,13 +372,14 @@ def test_legacy_store_only_deletes_entries(store):
 
 def test_failed_save_does_not_overwrite_invalid_store(store):
     seed_legacy(store, {"demo": {"decision": "approved", "approved_capabilities": []}})
+    assert store.read("demo")["decision"] == "approved"
     store._manager_override.fail = True
     with pytest.raises(ServerDomainError) as error:
         store.delete("demo")
     assert error.value.code == "PLUGIN_CONSENT_WRITE_FAILED"
     assert store.read("demo")["decision"] == "approved"
     store._manager_override.fail = False
-    path = store._manager_override.get_runtime_config_path("plugin_consents.json")
+    path = store._manager_override.get_runtime_config_path("plugin_host_state.json")
     path.write_text("not json")
     restored = PluginConsentStore(store._manager_override)
     with pytest.raises(ServerDomainError) as error:
@@ -1297,25 +1296,53 @@ async def test_forget_plugin_removes_report_and_consent_record(
 async def test_market_replacement_notifies_only_after_real_transaction_commit(
     monkeypatch, tmp_path, fail_validation
 ):
-    from plugin.server.routes import market_bridge as market
-    from plugin.server.application.plugins.installation_transactions import replace
     from plugin.core.plugin_layout import resolve_plugin_layout
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.installation_transactions import transaction
+    from plugin.server.application.plugins.installation_transactions.transaction import (
+        InstallTransactionError,
+        InstallTransactionRequest,
+    )
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+    )
+    from plugin.server.routes import market_bridge as market
 
-    root = tmp_path / "demo"
+    exec_root = tmp_path / "plugins"
+    store = HostStateStore(path=tmp_path / "host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+    old_rel, root = catalog.allocate_generation_dir("demo")
     manifest(root)
+    store.mutate(
+        lambda draft: draft.setdefault("installs", {}).__setitem__(
+            make_install_key("user", old_rel),
+            {
+                "root_id": "user",
+                "rel_code_path": old_rel,
+                "channel": "market",
+                "reason": "user_requested",
+                "plugin_id": "demo",
+                "removed": False,
+            },
+        )
+    )
     notifications = []
     monkeypatch.setattr(
         analysis, "analysis_service", SimpleNamespace(installed=notifications.append)
     )
-    monkeypatch.setattr(replace, "ensure_plugin_layout_runtime_config", lambda *_: None)
 
     async def not_running(_):
         return False
 
-    monkeypatch.setattr(replace, "_plugin_is_running", not_running)
+    monkeypatch.setattr(transaction, "plugin_is_running", not_running)
     entry = SimpleNamespace(
         plugin_id="demo",
-        directory_name="demo",
+        directory_name=old_rel,
         package_id="demo",
         channel="market",
         removed=False,
@@ -1324,12 +1351,12 @@ async def test_market_replacement_notifies_only_after_real_transaction_commit(
     )
     manager = SimpleNamespace(find_active_user_entry=lambda _: entry)
 
-    async def install_new():
-        manifest(root, "2")
+    async def prepare_payload(new_plugin_dir: Path):
+        manifest(new_plugin_dir, "2")
         assert notifications == []
-        return {"installed_plugins": [{"target_dir": str(root)}]}
+        return {"installed_plugins": [{"target_dir": str(new_plugin_dir)}]}
 
-    async def validate():
+    async def validate(_new_plugin_dir: Path):
         assert notifications == []
         if fail_validation:
             raise RuntimeError("post-install validation failed")
@@ -1342,17 +1369,25 @@ async def test_market_replacement_notifies_only_after_real_transaction_commit(
         installed_package_id="demo",
         plugin_dir=root,
         layout=resolve_plugin_layout("demo", root, storage_root=tmp_path / "state"),
-        install_new=install_new,
-        validate_channel_specific=validate,
+        prepare_payload=prepare_payload,
+        transaction_request=InstallTransactionRequest(
+            plugin_id="demo",
+            channel="market",
+        ),
+        catalog=catalog,
+        host_state_store=store,
+        post_commit_validate_channel=validate,
     )
     if fail_validation:
-        with pytest.raises(replace.ReplacePluginError):
+        with pytest.raises(InstallTransactionError):
             await operation
         assert notifications == []
+        assert catalog.resolve_active_dir("demo", include_projects=False) == root
         assert 'version="1"' in (root / "plugin.toml").read_text()
     else:
-        await operation
-        assert notifications == [root]
+        result = await operation
+        assert result.plugin_dir != root
+        assert notifications == [result.plugin_dir]
 
 
 def test_v1_consent_document_is_rejected(store):
@@ -1592,3 +1627,48 @@ def test_summary_without_a_readable_store_reports_no_blind_spots(monkeypatch):
     summary = service.consent_summary("demo", {})
     assert summary["blind_spots"] == 0
     assert summary["analysis_incomplete"] is False
+
+
+def test_consent_store_delete_notifies_permissions_changed_and_handles_maintenance_mode(
+    monkeypatch, tmp_path
+):
+    import utils.cloudsave_runtime as cloudsave_runtime
+    from plugin.server.infrastructure import plugin_permissions as pp
+    from utils.cloudsave_runtime import MaintenanceModeError
+
+    class FencedConfigManager(ConfigManager):
+        def load_root_state(self):
+            return {"mode": "normal"}
+
+        def assert_json_config_writable(self, name):
+            cloudsave_runtime.assert_cloudsave_writable(self, operation="save", target=name)
+
+    mgr = FencedConfigManager(tmp_path)
+    store = PluginConsentStore(mgr)
+    seed_legacy(
+        store,
+        {
+            "demo": {"decision": "denied", "approved_capabilities": []},
+            "other": {"decision": "denied", "approved_capabilities": []},
+        },
+    )
+
+    notifications: list[frozenset[str] | None] = []
+    pp.add_change_listener(notifications.append)
+    try:
+        store.delete("demo")
+        assert notifications == [frozenset({"demo"})]
+        # Deleting again when nothing changed does not notify.
+        store.delete("demo")
+        assert notifications == [frozenset({"demo"})]
+    finally:
+        pp.remove_change_listener(notifications.append)
+
+    def _blocked(_cm, *, operation="write", target=""):
+        raise MaintenanceModeError("maintenance_readonly", operation=operation, target=target)
+
+    monkeypatch.setattr(cloudsave_runtime, "assert_cloudsave_writable", _blocked)
+    with pytest.raises(ServerDomainError) as err:
+        store.delete("other")
+    assert err.value.code == "PLUGIN_CONSENT_WRITE_FAILED"
+    assert err.value.status_code == 503

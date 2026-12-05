@@ -69,9 +69,14 @@ ACTIVE_STORAGE_MIGRATION_STATUSES = frozenset(
     }
 )
 
-_PLUGIN_INSTALLATION_ENTRIES = (".neko-plugin-installations/plugins", "plugins.lock.json")
+_PLUGIN_EXEC_ENTRY = ".neko-plugin-installations/plugins"
+_PLUGIN_HOST_STATE_ENTRY = "plugin_host_state.json"
+_PLUGIN_STATE_ENTRIES = (_PLUGIN_HOST_STATE_ENTRY, "plugins.lock.json")
+_PLUGIN_INSTALLATION_ENTRIES = (_PLUGIN_EXEC_ENTRY, *_PLUGIN_STATE_ENTRIES)
 _MODEL_WORKSHOP_ENTRIES = ("model_workshop", "live2d", "vrm", "mmd")
-_PLUGIN_SCOPED_LOCK_NAME = re.compile(r"plugins\.[0-9a-f]{16}\.lock\.json")
+_PLUGIN_SCOPED_LOCK_NAME = re.compile(
+    r"(?:plugin_host_state\.[0-9a-f]{16}\.json|plugins\.[0-9a-f]{16}\.lock\.json)"
+)
 _PLUGIN_AUTOSTART_ENTRIES = (
     "config/plugin_runtime_overrides.json",
     "config/plugin_autostart_pending.json",
@@ -226,13 +231,15 @@ def _is_migrated_runtime_entry(name: str) -> bool:
 
 
 def migrated_runtime_entry_names(root: Path) -> tuple[str, ...]:
-    """List fixed migration entries and the root's execution-scoped install records."""
+    """List fixed migration entries and the root's execution-scoped host-state and lock records."""
     try:
         with os.scandir(root) as entries:
-            scoped_locks = sorted(entry.name for entry in entries if _PLUGIN_SCOPED_LOCK_NAME.fullmatch(entry.name))
+            scoped_records = sorted(
+                entry.name for entry in entries if _PLUGIN_SCOPED_LOCK_NAME.fullmatch(entry.name)
+            )
     except (FileNotFoundError, NotADirectoryError):
-        scoped_locks = []
-    return (*MIGRATED_RUNTIME_ENTRY_NAMES, *scoped_locks)
+        scoped_records = []
+    return (*MIGRATED_RUNTIME_ENTRY_NAMES, *scoped_records)
 
 # Top-level runtime entries the app recreates by itself. They are not
 # migrated (logs follow the new root from the first start), and cleaning a
@@ -240,6 +247,9 @@ def migrated_runtime_entry_names(root: Path) -> tuple[str, ...]:
 REGENERABLE_RUNTIME_ENTRY_NAMES = (
     "logs",
     "plugin-runtime",
+    # One-time archive of legacy plugin control-plane JSON files moved aside
+    # after importing into plugin_host_state.json.
+    ".migrated-v1-archive",
     # Scratch space of character edits and of config_manager's own data
     # migration; its ledger names paths under this root's memory only.
     ".rollback_tmp",
@@ -1787,18 +1797,157 @@ def _iter_existing_runtime_entries(
     ]
 
 
-def _plugin_autostart_settings_match(source_root: Path, target_root: Path) -> bool:
+def _is_strict_schema_version(value: Any, expected: int = 1) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value == expected
+
+
+_LEGAL_HOST_STATE_AUTOSTART_GATES = frozenset({"none", "pending", "approved"})
+
+
+def _read_plugin_autostart_settings(root: Path) -> dict[str, dict[str, bool | None]] | None:
+    """Read normalized ``{plugin_id: {enabled, auto_start, autostart_approved}}`` for ``root``.
+
+    Prefers ``plugin_host_state.json`` when present and falls back to legacy
+    ``config/plugin_runtime_overrides.json`` + ``config/plugin_autostart_pending.json``
+    when ``plugin_host_state.json`` is absent. Returns ``None`` (fail-closed)
+    on any symlinked parent/file, unreadable file, or malformed JSON/schema.
+    """
+    if _has_linked_parent(root, _PLUGIN_HOST_STATE_ENTRY):
+        return None
+    host_state_path = root / _PLUGIN_HOST_STATE_ENTRY
+    try:
+        has_host_state = _entry_exists(host_state_path)
+    except StorageMigrationError:
+        return None
+    if has_host_state:
+        if classify_entry_no_follow(host_state_path) != "file":
+            return None
+        try:
+            payload = read_json(host_state_path)
+        except Exception:
+            return None
+        if not isinstance(payload, dict):
+            return None
+        if not _is_strict_schema_version(payload.get("schema_version"), 1):
+            return None
+        if not isinstance(payload.get("installs"), dict):
+            return None
+        plugins = payload.get("plugins")
+        if not isinstance(plugins, dict):
+            return None
+        normalized: dict[str, dict[str, bool | None]] = {}
+        for plugin_id, record in plugins.items():
+            if not isinstance(plugin_id, str) or not plugin_id or not isinstance(record, dict):
+                return None
+            runtime = record.get("runtime")
+            if not isinstance(runtime, dict):
+                return None
+            enabled = runtime.get("enabled")
+            auto_start = runtime.get("auto_start")
+            if enabled is not None and not isinstance(enabled, bool):
+                return None
+            if auto_start is not None and not isinstance(auto_start, bool):
+                return None
+            gate = runtime.get("autostart_gate")
+            if not isinstance(gate, str) or gate not in _LEGAL_HOST_STATE_AUTOSTART_GATES:
+                return None
+            is_pending = gate == "pending"
+            if enabled is None and auto_start is None and not is_pending:
+                continue
+            normalized[plugin_id] = {
+                "enabled": enabled,
+                "auto_start": auto_start,
+                "autostart_approved": not is_pending,
+            }
+        return normalized
+
+    overrides_entry, pending_entry = _PLUGIN_AUTOSTART_ENTRIES
     for name in _PLUGIN_AUTOSTART_ENTRIES:
-        if _has_linked_parent(source_root, name) or _has_linked_parent(target_root, name):
-            return False
-        source = source_root / name
-        target = target_root / name
-        if _entry_exists(source):
-            if not _entry_exists(target) or _snapshot_path(source) != _snapshot_path(target):
-                return False
-        elif _entry_exists(target):
-            return False
-    return True
+        if _has_linked_parent(root, name):
+            return None
+
+    overrides: dict[str, dict[str, bool | None]] = {}
+    overrides_path = root / overrides_entry
+    try:
+        has_overrides = _entry_exists(overrides_path)
+    except StorageMigrationError:
+        return None
+    if has_overrides:
+        if classify_entry_no_follow(overrides_path) != "file":
+            return None
+        try:
+            raw_overrides = read_json(overrides_path)
+        except Exception:
+            return None
+        if not isinstance(raw_overrides, dict):
+            return None
+        if "schema_version" in raw_overrides and not _is_strict_schema_version(
+            raw_overrides["schema_version"], 1
+        ):
+            return None
+        for plugin_id, value in raw_overrides.items():
+            if plugin_id == "schema_version":
+                continue
+            if not isinstance(plugin_id, str) or not plugin_id:
+                return None
+            if isinstance(value, bool):
+                overrides[plugin_id] = {"enabled": value, "auto_start": None}
+            elif isinstance(value, dict):
+                if not value or set(value.keys()) - {"enabled", "auto_start"}:
+                    return None
+                enabled = value.get("enabled")
+                auto_start = value.get("auto_start")
+                if "enabled" in value and not isinstance(enabled, bool):
+                    return None
+                if "auto_start" in value and not isinstance(auto_start, bool):
+                    return None
+                overrides[plugin_id] = {"enabled": enabled, "auto_start": auto_start}
+            else:
+                return None
+
+    pending: set[str] = set()
+    pending_path = root / pending_entry
+    try:
+        has_pending = _entry_exists(pending_path)
+    except StorageMigrationError:
+        return None
+    if has_pending:
+        if classify_entry_no_follow(pending_path) != "file":
+            return None
+        try:
+            raw_pending = read_json(pending_path)
+        except Exception:
+            return None
+        if not isinstance(raw_pending, dict):
+            return None
+        if "schema_version" in raw_pending and not _is_strict_schema_version(
+            raw_pending["schema_version"], 1
+        ):
+            return None
+        if not isinstance(raw_pending.get("pending"), list):
+            return None
+        for item in raw_pending["pending"]:
+            if not isinstance(item, str) or not item.strip():
+                return None
+            pending.add(item.strip())
+
+    normalized = {}
+    for plugin_id in set(overrides) | pending:
+        entry = overrides.get(plugin_id, {})
+        normalized[plugin_id] = {
+            "enabled": entry.get("enabled"),
+            "auto_start": entry.get("auto_start"),
+            "autostart_approved": plugin_id not in pending,
+        }
+    return normalized
+
+
+def _plugin_autostart_settings_match(source_root: Path, target_root: Path) -> bool:
+    source_settings = _read_plugin_autostart_settings(source_root)
+    target_settings = _read_plugin_autostart_settings(target_root)
+    if source_settings is None or target_settings is None:
+        return False
+    return source_settings == target_settings
 
 
 def _is_ignorable_content_name(name: str) -> bool:
@@ -1835,23 +1984,29 @@ def _published_copy_has_files_source_lost(published: Path, source: Path) -> bool
     return False
 
 
-def _tree_has_user_file(path: Path) -> bool:
+def _tree_has_user_file(
+    path: Path, *, allowed_dot_dirs: frozenset[str] = frozenset()
+) -> bool:
     """Whether a directory holds a user file anywhere below it.
 
     Empty subdirectories (an interrupted download, scaffolding) do not count;
-    a link does, and so does a tree that cannot be read.
+    a link does, and so does a tree that cannot be read. ``allowed_dot_dirs``
+    whitelists specific top-level dot-directories directly under ``path``
+    (such as Tier-3 ``.g``/``.v`` under ``.neko-plugin-installations/plugins``).
     """
 
     def _raise(error: OSError) -> None:
         raise error
 
+    root_path = Path(path)
     try:
-        for dirpath, dirnames, filenames in os.walk(path, onerror=_raise):
+        for dirpath, dirnames, filenames in os.walk(root_path, onerror=_raise):
             if any(not _is_ignorable_content_name(name) for name in filenames):
                 return True
+            at_root = Path(dirpath) == root_path
             kept: list[str] = []
             for name in dirnames:
-                if _is_ignorable_content_name(name):
+                if _is_ignorable_content_name(name) and not (at_root and name in allowed_dot_dirs):
                     continue
                 if os.path.islink(os.path.join(dirpath, name)):
                     return True
@@ -1893,7 +2048,10 @@ def root_has_migrated_entry_content(root: Path, names: Any = MIGRATED_RUNTIME_EN
                     return True
             except OSError:
                 return True
-        if _tree_has_user_file(entry):
+        allowed_dot_dirs = (
+            frozenset({".g", ".v"}) if entry_name == _PLUGIN_EXEC_ENTRY else frozenset()
+        )
+        if _tree_has_user_file(entry, allowed_dot_dirs=allowed_dot_dirs):
             return True
     return False
 
@@ -3177,13 +3335,13 @@ def run_pending_storage_migration(
         target_entries_before_staging = set(_iter_existing_runtime_entries(target_root))
         source_entries_before_staging = _iter_existing_runtime_entries(source_root)
         excluded_source_entries: tuple[str, ...] = ()
-        plugin_exec_entry, plugin_lock_entry = _PLUGIN_INSTALLATION_ENTRIES
+        plugin_exec_entry = _PLUGIN_EXEC_ENTRY
         if use_existing_target and plugin_exec_entry in target_entries_before_staging:
             # Keep the recovered target's installation and approval state together.
             excluded_source_entries = _PLUGIN_INSTALLATION_ENTRIES
         elif plugin_exec_entry in target_entries_before_staging and plugin_exec_entry not in source_entries_before_staging:
-            # A target-only install tree keeps its own source records.
-            excluded_source_entries = (plugin_lock_entry,)
+            # A target-only install tree keeps its own host-state and lock records.
+            excluded_source_entries = _PLUGIN_STATE_ENTRIES
 
         def _companion_conflict(companion_entry: str) -> StorageMigrationError:
             return StorageMigrationError(
@@ -3215,10 +3373,11 @@ def run_pending_storage_migration(
                 # and nothing takes away an entry the source does not have).
                 raise _companion_conflict(companion_entry)
         existing_entries = [name for name in source_entries_before_staging if name not in excluded_source_entries]
+        copied_install_entries = set(_PLUGIN_INSTALLATION_ENTRIES) & set(existing_entries)
         uncopied_install_entries = set(_PLUGIN_INSTALLATION_ENTRIES) - set(existing_entries)
 
         def _require_no_unpaired_target_installation() -> None:
-            if len(uncopied_install_entries) == 1 and any(
+            if copied_install_entries and any(
                 _entry_exists(target_root / name) for name in uncopied_install_entries
             ):
                 raise StorageMigrationError(
@@ -3431,6 +3590,13 @@ def run_pending_storage_migration(
                 if (
                     plugin_exec_entry in entries_to_publish
                     and "config" not in entries_to_publish
+                    and not (
+                        _PLUGIN_HOST_STATE_ENTRY in entries_to_publish
+                        and not any(
+                            _has_linked_parent(target_root, name) or _entry_exists(target_root / name)
+                            for name in _PLUGIN_AUTOSTART_ENTRIES
+                        )
+                    )
                     and not _plugin_autostart_settings_match(source_root, target_root)
                 ):
                     raise StorageMigrationError(

@@ -70,7 +70,7 @@ class _Lock:
 
 def _store_path(tmp_path: Path) -> Path:
     # Location used by the isolated store from plugin/tests/conftest.py.
-    return tmp_path / "consent" / "plugin_permissions.json"
+    return tmp_path / "consent" / "plugin_host_state.json"
 
 
 def _grant(plugin_id: str) -> None:
@@ -121,9 +121,9 @@ def test_several_uninstalled_plugins_are_dropped_in_one_write(
         _grant(plugin_id)
     saves = []
     store = permission_service.permission_store
-    original = store._save
+    original = store._mutate_store
     monkeypatch.setattr(
-        store, "_save", lambda manager, document: saves.append(1) or original(manager, document)
+        store, "_mutate_store", lambda *args, **kwargs: saves.append(1) or original(*args, **kwargs)
     )
     lock = _Lock(
         _entry("a", removed_at=removed_after_grants),
@@ -232,7 +232,12 @@ def test_tombstone_whose_directory_still_exists_keeps_the_grants(
     (plugin_roots / "user" / "demo").mkdir()
     target = tmp_path / "elsewhere"
     target.mkdir()
-    (plugin_roots / "user" / "linked").symlink_to(target, target_is_directory=True)
+    try:
+        (plugin_roots / "user" / "linked").symlink_to(target, target_is_directory=True)
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("needs unprivileged symlinks on Windows")
+        raise
     lock = _Lock(
         _entry("demo", removed_at=removed_after_grants),
         _entry("linked", removed_at=removed_after_grants),
@@ -308,7 +313,7 @@ def test_nothing_to_prune_writes_nothing(tmp_path, monkeypatch, removed_after_gr
     before = _store_path(tmp_path).read_bytes()
     saves = []
     monkeypatch.setattr(
-        permission_service.permission_store, "_save", lambda *args: saves.append(1)
+        permission_service.permission_store, "_mutate_store", lambda *args, **kwargs: saves.append(1)
     )
     # "gone" was uninstalled but holds no grant record.
     lock = _Lock(_entry("gone", removed_at=removed_after_grants))
@@ -502,7 +507,12 @@ def test_dangling_manifest_link_in_unreadable_entry_skips_the_pass(
     _grant("demo")
     broken = plugin_roots / "user" / "renamed"
     broken.mkdir()
-    (broken / "plugin.toml").symlink_to(tmp_path / "missing.toml")
+    try:
+        (broken / "plugin.toml").symlink_to(tmp_path / "missing.toml")
+    except OSError as exc:
+        if getattr(exc, "winerror", None) == 1314:
+            pytest.skip("needs unprivileged symlinks on Windows")
+        raise
     lock = _Lock(
         _entry("demo", removed_at=removed_after_grants),
         _entry("", directory_name="renamed"),
@@ -512,33 +522,35 @@ def test_dangling_manifest_link_in_unreadable_entry_skips_the_pass(
     assert _grants_on_disk(tmp_path) == {"demo"}
 
 
-def test_forget_many_keeps_an_unsaved_import_unsaved_when_nothing_drops(monkeypatch):
+def test_forget_many_does_not_write_when_nothing_drops(monkeypatch):
     store = permission_service.permission_store
     _grant("kept")
-    store._unsaved = True  # as after a first-use import whose save failed
+    rev_before = store._resolve_store()[0].state_rev
     saves = []
-    monkeypatch.setattr(store, "_save", lambda *args: saves.append(1))
+    monkeypatch.setattr(store, "_mutate_store", lambda *args, **kwargs: saves.append(1))
 
     assert store.forget_many(["absent"]) == []
     assert store.forget_many(["kept"], should_forget=lambda *_: False) == []
     assert saves == []
-    assert store._unsaved is True
+    assert store._resolve_store()[0].state_rev == rev_before
 
 
 def test_forget_many_drop_saves_the_whole_document_once(tmp_path, monkeypatch):
     store = permission_service.permission_store
     _grant("kept")
     _grant("gone")
-    store._unsaved = True
+    rev_before = store._resolve_store()[0].state_rev
     saved = []
-    original = store._save
+    original = store._mutate_store
     monkeypatch.setattr(
-        store, "_save", lambda manager, document: saved.append(document) or original(manager, document)
+        store,
+        "_mutate_store",
+        lambda *args, **kwargs: saved.append(1) or original(*args, **kwargs),
     )
 
     assert store.forget_many(["gone"]) == ["gone"]
-    assert len(saved) == 1 and set(saved[0]["plugins"]) == {"kept"}
-    assert store._unsaved is False
+    assert len(saved) == 1
+    assert store._resolve_store()[0].state_rev == rev_before + 1
     assert _grants_on_disk(tmp_path) == {"kept"}
 
 
@@ -674,3 +686,88 @@ def test_unavailable_root_hides_the_manifest_id_and_skips_the_pass(
 
     assert permission_service.prune_uninstalled_plugin_grants(lock) == []
     assert _grants_on_disk(tmp_path) == {"demo"}
+
+
+def test_grant_pruning_and_source_binding_work_for_compact_generations(
+    tmp_path: Path,
+    plugin_roots: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    removed_after_grants: datetime,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+    )
+
+    user_root = plugin_roots / "user"
+    gen_dir = user_root / ".g" / "1234abcd" / "compact_demo"
+    gen_dir.mkdir(parents=True)
+    (gen_dir / "plugin.toml").write_text('[plugin]\nid = "compact_demo"\n', encoding="utf-8")
+
+    store = HostStateStore(path=tmp_path / "compact_host_state.json")
+    install_key = make_install_key("user", ".g/1234abcd/compact_demo")
+
+    def _seed_active(doc: dict) -> None:
+        doc.setdefault("installs", {})[install_key] = {
+            "root_id": "user",
+            "rel_code_path": ".g/1234abcd/compact_demo",
+            "plugin_id": "compact_demo",
+            "channel": "market",
+            "reason": "user_requested",
+            "removed": False,
+            "source_detail": {
+                "package_sha256": "abc123",
+                "plugin_market_id": "mkt-compact-demo",
+            },
+        }
+
+    store.mutate(_seed_active)
+    _grant("compact_demo")
+
+    class _CompactLock(_Lock):
+        def __init__(self, *entries: LockEntry) -> None:
+            super().__init__(*entries, root=plugin_roots)
+            self.host_state_store = store
+
+    # While active in HostStateStore under .g/1234abcd/compact_demo, source resolves and grants stay protected.
+    active_lock = _CompactLock(
+        _entry(
+            "compact_demo",
+            directory_name=".g/1234abcd/compact_demo",
+            removed_at=removed_after_grants,
+        )
+    )
+    monkeypatch.setattr(
+        "plugin.server.application.install_source.get_install_source_manager",
+        lambda: active_lock,
+    )
+    monkeypatch.setattr(
+        state,
+        "plugins",
+        {"compact_demo": {"id": "compact_demo", "config_path": str((gen_dir / "plugin.toml").resolve())}},
+    )
+    source = permission_service.current_source("compact_demo")
+    assert source is not None
+    assert source.channel == "market"
+    assert source.fingerprint == "mkt-compact-demo"
+
+    monkeypatch.setattr(state, "plugins", {})
+    assert permission_service.prune_uninstalled_plugin_grants(active_lock) == []
+    assert _grants_on_disk(tmp_path) == {"compact_demo"}
+
+    # Once uninstalled and queued in pending_gc (even while gen_dir still lingers on disk), grants prune cleanly.
+    def _mark_pending_gc(doc: dict) -> None:
+        doc["installs"][install_key]["removed"] = True
+        doc["installs"][install_key]["removed_at"] = _iso(removed_after_grants)
+        doc["pending_gc"] = [
+            {
+                "kind": "code",
+                "rel_path": ".g/1234abcd/compact_demo",
+                "plugin_id": "compact_demo",
+                "enqueued_at": _iso(removed_after_grants),
+            }
+        ]
+
+    store.mutate(_mark_pending_gc)
+    assert permission_service.prune_uninstalled_plugin_grants(active_lock) == ["compact_demo"]
+    assert _grants_on_disk(tmp_path) == set()

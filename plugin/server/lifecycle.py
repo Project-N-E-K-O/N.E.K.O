@@ -20,6 +20,7 @@ from plugin.server.application.plugins import PluginLifecycleService, PluginRegi
 from plugin.server.application.plugins.capability_analysis_service import (
     schedule_analysis_many,
 )
+from plugin.server.application.plugins.gc import PluginGarbageCollector
 from plugin.server.application.plugins.hot_reload_service import hot_reload_service
 from plugin.server.application.plugins.layout_migration import migrate_legacy_plugin_layout
 from plugin.server.application.plugins.operation_lock import (
@@ -554,6 +555,23 @@ class ServerLifecycleService:
             )
             return
 
+        # Drain deferred pending_gc entries and sweep orphaned .g/.v dirs BEFORE
+        # StartupReconciler scans disk so uninstalled generations never linger.
+        try:
+            gc_report = await asyncio.to_thread(PluginGarbageCollector().run)
+            if gc_report.total_deleted:
+                logger.info(
+                    "startup plugin garbage collection completed: deleted={}, pending_failed={}",
+                    gc_report.total_deleted,
+                    len(gc_report.pending_gc_failed),
+                )
+        except Exception as exc:
+            logger.warning(
+                "startup plugin garbage collection failed: err_type={}, err={}",
+                type(exc).__name__,
+                str(exc),
+            )
+
         # In embedded-agent mode the HTTP lifespan starts before the
         # externally managed plugin lifecycle. Its install-source manager has
         # therefore already reconciled the pre-migration layout and may have
@@ -594,10 +612,31 @@ class ServerLifecycleService:
         record_coverage_start()
         # Keeps last uses past audit rotation and lost entries (usage_summary.json).
         start_summary_saver()
+        # Ensure plugin_host_state.json is imported from legacy files (or loaded)
+        # once before switch_store.load() and StartupReconciler run.
+        try:
+            from plugin.server.infrastructure.host_state_store import get_host_state_store
+            from plugin.server.infrastructure.legacy_host_state_import import (
+                ensure_imported_or_load,
+            )
+
+            await asyncio.to_thread(ensure_imported_or_load, get_host_state_store())
+        except Exception as exc:
+            if getattr(exc, "code", None) == "CLOUDSAVE_WRITE_FENCE_ACTIVE":
+                logger.warning(
+                    "host state legacy import deferred at startup due to maintenance mode: {}",
+                    exc,
+                )
+            else:
+                logger.error(
+                    "host state legacy import/load failed at startup: err_type={}, err={}",
+                    type(exc).__name__,
+                    str(exc),
+                )
         # Load the master switch's host setting before anything asks for it;
         # checks only ever read the cached value.
         from plugin.server.infrastructure.permission_switch import switch_store
-        switch_store.load()
+        await asyncio.to_thread(switch_store.load)
         from plugin.core.capability_policy import startup_notices
         for notice in startup_notices():
             logger.warning("{}", notice)
@@ -619,17 +658,6 @@ class ServerLifecycleService:
         # module singleton instead, which is the same object in production and a
         # second message plane anywhere else.
         await _ensure_plugin_router_started()
-
-        try:
-            cleaned_profiles = await self._plugin_lifecycle_service.retry_deferred_profile_cleanup()
-            if cleaned_profiles:
-                logger.info("retried deferred package profile cleanup: cleaned={}", cleaned_profiles)
-        except Exception as exc:
-            logger.warning(
-                "deferred package profile cleanup retry failed at startup: err_type={}, err={}",
-                type(exc).__name__,
-                str(exc),
-            )
 
         await self.ensure_delivery_path_started()
 

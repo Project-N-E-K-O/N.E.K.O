@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Mapping
+from pathlib import Path
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -41,6 +42,32 @@ from plugin.utils.time_utils import now_iso
 
 _T = TypeVar("_T")
 STARTUP_RESULT_REQ_ID = "__plugin_startup__"
+
+
+def _resolve_contained_static_dir(
+    directory_obj: Any,
+    config_path_obj: Any,
+) -> Path | None:
+    if not isinstance(directory_obj, str) or not directory_obj.strip():
+        return None
+    if not isinstance(config_path_obj, (str, Path)) or not str(config_path_obj).strip():
+        return None
+    try:
+        config_path = Path(config_path_obj)
+        resolved_config_path = config_path.resolve(strict=True)
+        if not resolved_config_path.is_file():
+            return None
+        plugin_dir = config_path.parent.resolve(strict=True)
+        if not plugin_dir.is_dir():
+            return None
+        resolved_dir = Path(directory_obj).resolve(strict=True)
+        if not resolved_dir.is_dir():
+            return None
+        if not resolved_dir.is_relative_to(plugin_dir):
+            return None
+    except (OSError, RuntimeError, ValueError):
+        return None
+    return resolved_dir
 
 
 async def _cancel_and_wait(task: asyncio.Task[Any]) -> None:
@@ -1060,19 +1087,69 @@ class PluginCommunicationResourceManager:
         try:
             from plugin.core.state import state
             plugin_id = self.plugin_id
+            incoming_pid = msg.get("plugin_id")
+            if incoming_pid and incoming_pid != plugin_id:
+                self.logger.warning(
+                    "STATIC_UI_REGISTER plugin_id mismatch: expected={}, got={}",
+                    plugin_id,
+                    incoming_pid,
+                )
+                return
             config = msg.get("config")
-            if not config:
-                self.logger.warning("STATIC_UI_REGISTER missing config from plugin {}", plugin_id)
+            if not isinstance(config, Mapping) or not config:
+                self.logger.warning("STATIC_UI_REGISTER missing or invalid config from plugin {}", plugin_id)
+                return
+            directory_obj = config.get("directory")
+            if not isinstance(directory_obj, str) or not directory_obj.strip():
+                self.logger.warning(
+                    "STATIC_UI_REGISTER rejected for plugin {}: missing or invalid directory {!r}",
+                    plugin_id,
+                    directory_obj,
+                )
                 return
             self.logger.info("Processing STATIC_UI_REGISTER: plugin_id={}", plugin_id)
+            config_path_obj: Any = None
+            with state.acquire_plugins_read_lock():
+                plugin_meta_snapshot = state.plugins.get(plugin_id)
+                if isinstance(plugin_meta_snapshot, Mapping):
+                    config_path_obj = plugin_meta_snapshot.get("config_path")
+            if config_path_obj is None:
+                with state.acquire_plugin_hosts_read_lock():
+                    host = state.plugin_hosts.get(plugin_id)
+                    if host is not None:
+                        config_path_obj = getattr(host, "config_path", None)
+
+            resolved_dir = _resolve_contained_static_dir(directory_obj, config_path_obj)
+            if resolved_dir is None:
+                self.logger.warning(
+                    "STATIC_UI_REGISTER rejected for plugin {}: directory {!r} is outside plugin directory or invalid (config_path={!r})",
+                    plugin_id,
+                    directory_obj,
+                    config_path_obj,
+                )
+                return
+
+            validated_config = dict(config)
+            validated_config["directory"] = str(resolved_dir)
+
             updated = False
             with state.acquire_plugins_write_lock():
                 plugin_meta = state.plugins.get(plugin_id)
                 if isinstance(plugin_meta, dict):
-                    plugin_meta["static_ui_config"] = config
+                    current_config_path = plugin_meta.get("config_path")
+                    if current_config_path is not None and current_config_path != config_path_obj:
+                        revalidated_dir = _resolve_contained_static_dir(directory_obj, current_config_path)
+                        if revalidated_dir is None:
+                            self.logger.warning(
+                                "STATIC_UI_REGISTER rejected for plugin {}: config_path changed during registration",
+                                plugin_id,
+                            )
+                            return
+                        validated_config["directory"] = str(revalidated_dir)
+                    plugin_meta["static_ui_config"] = validated_config
                     state.plugins[plugin_id] = plugin_meta
                     updated = True
-                    self.logger.info("Static UI registered for plugin {}: {}", plugin_id, config.get("directory"))
+                    self.logger.info("Static UI registered for plugin {}: {}", plugin_id, validated_config.get("directory"))
                 else:
                     self.logger.warning("Plugin {} not found in state.plugins", plugin_id)
                 if updated:
