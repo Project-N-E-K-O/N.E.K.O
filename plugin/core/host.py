@@ -1899,6 +1899,10 @@ def _plugin_process_runner(
                     _pending_downlink.append((ch, msg))
 
         async def _run_with_downlink(awaitable: Any) -> Any:
+            # A plain ``def`` lifecycle handler has already run and returned its
+            # result (e.g. ``Ok(...)``); only coroutines need awaiting, as on shutdown.
+            if not inspect.isawaitable(awaitable):
+                return awaitable
             # Lifecycle callbacks may await host replies while the ordinary
             # command reader is paused. Defer commands to preserve their order;
             # even a queued STOP must not cut off the shutdown callback's replies.
