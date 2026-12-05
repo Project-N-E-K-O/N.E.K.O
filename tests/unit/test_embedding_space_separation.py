@@ -176,8 +176,8 @@ async def test_worker_re_embeds_archived_facts_after_the_model_id_changes(fact_s
 
     service = _Service(NEW_ID)
     worker = EmbeddingWarmupWorker(
-        get_persona_manager=lambda: _EmptyOwner(),
-        get_reflection_engine=lambda: _EmptyOwner(),
+        get_persona_manager=_EmptyOwner,
+        get_reflection_engine=_EmptyOwner,
         get_fact_store=lambda: fact_store,
         get_character_names=lambda: [name],
         warmup_delay_seconds=0,
@@ -279,8 +279,8 @@ async def test_an_unreadable_shard_fails_the_collect_and_is_not_marked_clean(fac
     with pytest.raises(RuntimeError):
         await fact_store.aarchived_embedding_backlog(name, NEW_ID, 10)
     worker = EmbeddingWarmupWorker(
-        get_persona_manager=lambda: _EmptyOwner(),
-        get_reflection_engine=lambda: _EmptyOwner(),
+        get_persona_manager=_EmptyOwner,
+        get_reflection_engine=_EmptyOwner,
         get_fact_store=lambda: fact_store,
         get_character_names=lambda: [name],
         warmup_delay_seconds=0,
@@ -353,8 +353,8 @@ async def test_rows_sharing_a_text_are_all_stamped_in_one_pass(fact_store):
     append_fact_archive_sync(char_dir, rows)
     service = _Service(NEW_ID)
     worker = EmbeddingWarmupWorker(
-        get_persona_manager=lambda: _EmptyOwner(),
-        get_reflection_engine=lambda: _EmptyOwner(),
+        get_persona_manager=_EmptyOwner,
+        get_reflection_engine=_EmptyOwner,
         get_fact_store=lambda: fact_store,
         get_character_names=lambda: [name],
         warmup_delay_seconds=0,
