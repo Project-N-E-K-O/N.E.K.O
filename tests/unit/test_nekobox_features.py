@@ -86,6 +86,8 @@ class Backend:
         self.settings_read_fails = False
         self.questions_unreadable = False
         self.refuse_user_context = False
+        #: Context writes answered as for a session that is over (``skipped: stale_session``).
+        self.stale_context = False
         #: Reads of the page's own locale file that fail before one is answered.
         self.page_locale_failures = 0
 
@@ -179,6 +181,8 @@ class Backend:
         if path == "/choice" and self.choice_failures:
             self.choice_failures -= 1
             return httpx.Response(200, json={"ok": False, "reason": "choice_write_failed"})
+        if path == "/context" and self.stale_context:
+            return httpx.Response(200, json={"ok": True, "skipped": "stale_session", "handled": False})
         if path == "/context" and self.refuse_user_context and body.get("role") == "user":
             return httpx.Response(200, json={"ok": False, "reason": "context_write_failed"})
         if path == "/context":
@@ -563,7 +567,7 @@ def test_the_screen_chat_switch_goes_with_the_request_and_alone_needs_screen_acc
 
 
 ANSWER = {
-    "success": True, "action": "chat", "turn_id": "t1",
+    "success": True, "action": "chat", "turn_id": "t1", "source_mode": "music",
     "proactive_recommendations": [
         {"id": "r-video", "category": "video", "state": "pending", "content": {"title": "猫猫合集", "source": "B站", "url": "https://v.example/1"}},
         {"id": "r-meme", "category": "meme", "state": "pending", "content": {"title": "震惊猫", "source": "x", "url": "https://m.example/1.gif"}},
@@ -769,8 +773,8 @@ def test_a_failed_settings_read_keeps_what_the_page_had():
 
 def test_an_icebreaker_given_up_ends_its_route_now_or_when_the_window_closes():
     backend = Backend()
-    backend.context_fails_from = 1  # the route starts, its first line is refused
     features = _features(backend)
+    features._text = lambda key: ""  # the route starts, and its first line cannot be put together
     shown = _run(features.on_page_load(DAY1_MORNING))
     assert not features.icebreaker_active and not any(item.source == "icebreaker" for item in shown)
     ends = backend.sent("/api/icebreaker/route/end")
@@ -778,8 +782,8 @@ def test_an_icebreaker_given_up_ends_its_route_now_or_when_the_window_closes():
 
     # One that will not end at once is ended at the latest when the window closes.
     backend2 = Backend()
-    backend2.context_fails_from = 1
     features2 = _features(backend2)
+    features2._text = lambda key: ""
     original = backend2._icebreaker
 
     def refuse_end_once(path, body, request, refused=[False]):
@@ -1164,3 +1168,58 @@ def test_a_song_card_gone_by_the_time_its_countdown_ran_out_says_so():
     shown = _run(features.tick(DAY1_MORNING + ft.MUSIC_COUNTDOWN_SECONDS))
     assert len(shown) == 1 and "这首推荐已经失效了，卡片收起了" in shown[0].text
     assert not features.music_occupied and not features.pressables.groups()
+
+
+def test_a_context_write_that_fails_is_noted_and_the_icebreaker_goes_on_as_on_the_page():
+    backend = Backend()
+    backend.context_fails_from = 1  # every line after the route started is refused, as a plain failure
+    features = _features(backend)
+    shown = _run(features.on_page_load(DAY1_MORNING))
+    assert features.icebreaker_active and any(item.kind == ft.NEKO_LINE for item in shown)
+    assert any(entry["what"] == "icebreaker_context_failed" for entry in features.log)
+    assert not backend.sent("/api/icebreaker/route/end")
+    # What she types is asked about all the same; it is only not in the conversation.
+    backend.interpretations = [{"action": "respond_and_keep_options", "reply": "嗯嗯", "topic_state": "on_topic"}]
+    shown = _run(features.icebreaker_text("随便", DAY1_MORNING + 5))
+    assert features.last_text_written is False and backend.sent("/api/icebreaker/free-text/interpret")
+    assert any(item.text == "嗯嗯" for item in shown) and features.icebreaker_active
+
+
+def test_a_session_the_server_says_is_over_is_dropped_and_its_route_left_alone():
+    backend = Backend()
+    backend.stale_context = True
+    features = _features(backend)
+    shown = _run(features.on_page_load(DAY1_MORNING))
+    assert not features.icebreaker_active and not any(item.source == "icebreaker" for item in shown)
+    failed = [entry for entry in features.log if entry["what"] == "icebreaker_failed"]
+    assert failed and failed[0]["reason"] == "stale_session"
+    assert not backend.sent("/api/icebreaker/route/end") and not features._routes_to_end
+
+
+def test_recommendation_cards_are_offered_as_the_page_offers_them():
+    backend = Backend()
+    features = _features(backend)
+    answer = {
+        "success": True, "action": "chat", "source_mode": "chat",
+        "proactive_recommendations": [
+            {"id": "r-odd", "category": "horoscope", "content": {"title": "星座", "url": "https://h.example/1"}},
+            {"id": "r-none", "content": {"title": "没写种类", "url": "https://n.example/1"}},
+            {"id": "r-login", "category": "news", "content": {"title": "带密码", "url": "https://u:p@x.example/1"}},
+        ],
+        "music_recommendation": ANSWER["music_recommendation"],
+    }
+    shown = _run(features.on_proactive_answer(answer, DAY1_MORNING))
+    no_link = {"success": True, "action": "chat", "source_mode": "chat", "proactive_recommendations": [
+        {"id": "r-nolink", "category": "video", "content": {"title": "没链接", "url": ""}},
+    ]}
+    shown += _run(features.on_proactive_answer(no_link, DAY1_MORNING))
+    # None of these is shown, nor reported shown; and a song comes only with a message that came from music.
+    assert shown == [] and not [path for path in backend.paths() if path.endswith("/events")]
+    assert not features.music_occupied
+    observed = {"success": True, "action": "chat", "source_mode": "vision", "proactive_recommendations": [
+        {"id": "r-seen", "category": "vision", "content": {"title": "你在改活动页的海报", "url": ""}},
+    ]}
+    shown = _run(features.on_proactive_answer(observed, DAY1_MORNING + 1))
+    # What NEKO saw on the screen is a card of its own, delivered as it is: shown, nothing to press.
+    assert len(shown) == 1 and "你在改活动页的海报" in shown[0].text and "[b" not in shown[0].text
+    assert [item["body"]["kind"] for item in backend.sent("/api/proactive/recommendations/r-seen/events")] == ["shown"]

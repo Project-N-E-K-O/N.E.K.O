@@ -53,7 +53,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 from tests.nekobox.frontend.headless import HeadlessFrontend
 
@@ -73,11 +73,19 @@ MUSIC_ASSUMED_PLAY_SECONDS = 210.0
 SETTINGS_TASK_PREFIX = "self-settings:"
 #: Recommendation categories delivered as they are: no accept or skip, only "shown".
 DIRECT_CATEGORIES = frozenset({"meme"})
-#: Categories that show nothing at all.
-HIDDEN_CATEGORIES = frozenset({"vision"})
+#: The categories the page shows a card of (``contentCategories`` in ``static/app/app-recommendations.js``);
+#: anything else is not shown, and not reported shown.
+CONTENT_CATEGORIES = frozenset({
+    "news", "community", "video", "personal", "meme", "vision", "window", "web", "work_break", "anti_slack",
+})
 RECOMMENDATION_CATEGORY_TEXT = {
     "video": "视频", "news": "新闻", "community": "社区", "personal": "动态", "web": "网页", "meme": "表情包",
 }
+#: Sources of a proactive message whose song the page offers (``source_mode`` in ``app-proactive.js``).
+MUSIC_SOURCE_MODES = frozenset({"music", "both"})
+#: What the page takes for an icebreaker route that is no longer this session's
+#: (``isIcebreakerRouteInactiveError``): the session is dropped, its route left alone.
+ROUTE_INACTIVE_REASONS = frozenset({"route_not_active", "stale_session", "session_id_mismatch", "missing_session_id"})
 #: The page's defaults for a first start (``static/app/app-state.js``), as far as the proactive request goes.
 PAGE_DEFAULT_SETTINGS: dict[str, Any] = {
     "proactiveChatEnabled": True,
@@ -170,6 +178,19 @@ class Pressables:
         """A resumed run: labels go on from where they were. The window is new, so nothing is up."""
         self._next = max(1, int(data.get("next") or 1))
         self._buttons.clear()
+
+
+def content_url(value: Any) -> str:
+    """A link the page shows a card with (``contentUrl``): http(s), no user name or password; empty otherwise."""
+    if not isinstance(value, str) or not value:
+        return ""
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return ""
+    if parts.scheme not in ("http", "https") or not parts.netloc or parts.username or parts.password:
+        return ""
+    return value
 
 
 def buttons_text(buttons: list[Button]) -> str:
@@ -709,7 +730,24 @@ class Features:
         status, answer = await self.page.call("POST", ICEBREAKER_API + path, json_body=sent)
         if status != 200 or not isinstance(answer, dict):
             return {"ok": False, "reason": f"http {status}", "status": status}
+        if answer.get("skipped") == "stale_session":
+            # Answered "ok" with nothing done: the page takes the session for one that is over.
+            return {**answer, "ok": False, "reason": "stale_session"}
         return answer
+
+    def _context_failed(self, answer: dict[str, Any], now: float, *, step: str) -> bool:
+        """Whether a context write that did not go through ends the icebreaker: only when its session is over.
+
+        Any other failure the page notes and goes on from (``appendLlmContext`` resolves to false).
+        """
+        if answer.get("ok"):
+            return False
+        if str(answer.get("reason")) in ROUTE_INACTIVE_REASONS:
+            return True
+        session = self._icebreaker
+        self._note("icebreaker_context_failed", now, step=step, reason=str(answer.get("reason") or ""),
+                   day=session.day if session else None)
+        return False
 
     async def _context(self, role: str, text: str, now: float, **event: Any) -> dict[str, Any]:
         session = self._icebreaker
@@ -752,7 +790,8 @@ class Features:
             return []
         self._note("icebreaker_failed", now, day=session.day, node=session.node_id, step=step,
                    reason=str(answer.get("reason") or ""))
-        if str(answer.get("reason")) != "route_not_active":
+        # A route that is not this session's any more is not ended: the page only drops the session.
+        if str(answer.get("reason")) not in ROUTE_INACTIVE_REASONS:
             self._routes_to_end.append(session.session_id)
             await self._end_routes(now, reason="icebreaker_abandoned")
         return []
@@ -798,7 +837,7 @@ class Features:
         if not line:
             return await self._abandon(now, step="line", answer={"reason": f"no line for node {node_id}"})
         answer = await self._context("assistant", line, now, node_id=node_id, voice_key=str(node.get("voiceKey") or ""))
-        if not answer.get("ok"):
+        if self._context_failed(answer, now, step="line"):
             return await self._abandon(now, step="context", answer=answer)
         session.node_id = node_id
         self.storage.mark_day(
@@ -836,7 +875,7 @@ class Features:
         self._note("icebreaker_choice", now, day=session.day, node=choice_node, choice=choice, by=by,
                    recorded=answer.get("ok") is True)
         if not answer.get("ok"):
-            if str(answer.get("reason")) == "route_not_active":
+            if str(answer.get("reason")) in ROUTE_INACTIVE_REASONS:
                 return await self._abandon(now, step="choice", answer=answer)
             # The page puts the same answers up again.
             return [self._options_shown(now)]
@@ -851,7 +890,7 @@ class Features:
         shown: list[Shown] = []
         if line:
             answer = await self._context("assistant", line, now, voice_key=voice_key, handoff=how == "handoff", **event)
-            if not answer.get("ok"):
+            if self._context_failed(answer, now, step="finish"):
                 return await self._abandon(now, step="context", answer=answer)
             shown.append(Shown(NEKO_LINE, line, now, "icebreaker"))
             await self._speak(line, voice_key, now)
@@ -889,7 +928,7 @@ class Features:
             return [Shown(UI, f"（[{button.label}] 已经不能点了。）", now, "icebreaker")]
         self.pressables.withdraw("icebreaker")
         answer = await self._context("user", button.text, now, choice=choice)
-        if not answer.get("ok"):
+        if self._context_failed(answer, now, step="press"):
             return await self._abandon(now, step="context", answer=answer)
         shown = [Shown(HER_LINE, button.text, now, "icebreaker")]
         return shown + await self._choose(option, choice, button.text, now, by="press")
@@ -910,11 +949,12 @@ class Features:
         request_id = request_id or self.page._next_request_id()
         node_id = session.node_id
         node = session.node()
-        self.last_text_written = False
         answer = await self._context("user", text, now, free_text=True, request_id=request_id)
-        if not answer.get("ok"):
+        if self._context_failed(answer, now, step="free_text"):
+            self.last_text_written = False
             return await self._abandon(now, step="context", answer=answer)
-        self.last_text_written = True
+        # Shown in the window either way, and asked about; in the conversation only when the write went through.
+        self.last_text_written = answer.get("ok") is True
         body = {
             "lanlan_name": self.page.character_name, "session_id": session.session_id, "day": str(session.day),
             "node_id": node_id, "assistant_line": self._text(str(node.get("lineKey") or "")),
@@ -927,7 +967,7 @@ class Features:
         if interpreted.get("ok") is True:
             decision = normalize_interpretation(interpreted)
         else:
-            if str(interpreted.get("reason")) == "route_not_active":
+            if str(interpreted.get("reason")) in ROUTE_INACTIVE_REASONS:
                 return await self._abandon(now, step="interpret", answer=interpreted)
             decision = {"action": "respond_and_keep_options", "choice": "", "reply": "", "topic_state": "soft_derail"}
             decision["reply"] = self._text(str(fallback.get("redirectKey") or ""))
@@ -960,7 +1000,7 @@ class Features:
             return [self._options_shown(now)]
         answer = await self._context("assistant", line, now, fallback="respond_and_keep_options", free_text=True,
                                      request_id=request_id)
-        if not answer.get("ok"):
+        if self._context_failed(answer, now, step="reply"):
             return await self._abandon(now, step="context", answer=answer)
         session.derail[node_id] = 1 if decision["topic_state"] == "soft_derail" else 0
         await self._speak(line, "", now)
@@ -1139,22 +1179,31 @@ class Features:
             if isinstance(item, dict) and item.get("id"):
                 shown.extend(await self._offer_recommendation(item, now))
         music = answer.get("music_recommendation")
-        if isinstance(music, dict) and music.get("id"):
+        # The page offers a song only with a message that came from music.
+        if isinstance(music, dict) and music.get("id") and answer.get("source_mode") in MUSIC_SOURCE_MODES:
             shown.extend(await self._offer_song(music, now))
         return shown
 
     async def _offer_recommendation(self, item: dict[str, Any], now: float) -> list[Shown]:
         recommendation_id = str(item["id"])
-        category = str(item.get("category") or "web")
-        if category in HIDDEN_CATEGORIES:
-            return []
+        category = str(item.get("category") or "")
         content = item.get("content") if isinstance(item.get("content"), dict) else {}
-        title = str(content.get("title") or "（没有标题）")
+        raw_title = content.get("title")
+        # As ``offerContent`` does: a category it knows, and a link it may open, or what NEKO saw on the screen.
+        screen_observation = (
+            category == "vision" and not content.get("url") and isinstance(raw_title, str) and bool(raw_title.strip())
+        )
+        if category not in CONTENT_CATEGORIES or (not content_url(content.get("url")) and not screen_observation):
+            self._note("recommendation_not_shown", now, id=recommendation_id, category=category)
+            return []
+        title = str(raw_title or "（没有标题）").strip()
         source = str(content.get("source") or "")
         status, answer = await self._event(recommendation_id, "shown", now)
         self._note("recommendation_offered", now, id=recommendation_id, category=category, title=title,
                    shown_status=status)
         label = RECOMMENDATION_CATEGORY_TEXT.get(category, "推荐")
+        if screen_observation:
+            return [Shown(UI, f"[{_clock(now)}] 它附上一张卡片，写着它看到的你屏幕上的东西：「{title}」", now, "recommendation")]
         if category in DIRECT_CATEGORIES:
             return [Shown(UI, f"[{_clock(now)}] 它附上一张{label}：「{title}」（图在这里看不到，你只知道标题）", now, "recommendation")]
         buttons = self.pressables.offer(f"rec:{recommendation_id}", [

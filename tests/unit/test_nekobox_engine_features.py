@@ -492,3 +492,72 @@ async def test_a_held_greeting_that_comes_while_she_says_nothing_ends_that_stret
     greeted = dt.datetime.fromisoformat(_events(engine, "greeting_check")[0]["sim_time"])
     left = dt.datetime.fromisoformat(_events(engine, "her_leave")[0]["sim_time"])
     assert (left - greeted).total_seconds() < 20, "the stretch ended when NEKO spoke, not ninety seconds in"
+
+
+async def test_finishing_the_icebreaker_by_typing_while_the_socket_is_down_keeps_the_greeting_for_later(tmp_path):
+    from tests.nekobox.frontend.headless import FrontendError
+
+    backend = Backend()
+    backend.interpretations = [{"action": "release", "reply": "那先聊到这儿", "topic_state": "off_topic"}]
+    engine, page, _ = _with_features(tmp_path, [OPEN, say("我先去忙了"), leave("walk_away")], backend=backend,
+                                     greeting="早呀")
+
+    async def socket_gone_while_typing(message, moment):
+        page.connected = False
+        return ""
+
+    async def greeting_check():
+        if not page.connected:
+            raise FrontendError("the page is not open")
+        page.log.append("greeting_check")
+
+    engine._type = socket_gone_while_typing
+    page.greeting_check = greeting_check
+    await engine._run_session(_session())
+    assert any(event["what"] == "icebreaker_completed" for event in _events(engine, "feature"))
+    assert engine.features.greeting_due, "kept for when the window is back"
+    assert "greeting_check" not in page.log
+
+
+async def test_a_fact_with_a_picture_typed_into_the_icebreaker_stays_hers_to_tell_with_it(tmp_path):
+    from tests.nekobox.visuals.library import Library
+
+    backend = Backend()
+    backend.interpretations = [{"action": "respond_and_keep_options", "reply": "哇", "topic_state": "on_topic"}]
+    engine, page, _ = _with_features(
+        tmp_path, [OPEN, say("刚在玩星露谷", about=["d01-game-1", "p-name"]), leave("walk_away")], backend=backend,
+    )
+    engine.library = Library(engine.persona, directory=tmp_path / "library", samples_dir=tmp_path / "no-samples")
+    engine.library.render_templates()
+    await engine._run_session(_session(session_id="d01-evening", hours=12.0, kind="evening"))
+    hers = [row for row in engine.recorder.read_stream("conversation") if row["role"] == "user" and row["kind"] == "message"]
+    assert hers[0]["to"] == "icebreaker" and hers[0]["kept_for_picture"] == ["d01-game-1"]
+    disclosed = engine.ledger.disclosed_ids()
+    assert "d01-game-1" not in disclosed and "p-name" in disclosed
+    assert page.images == [] or all(not images for images in page.images)
+
+
+async def test_a_press_after_looking_at_what_came_took_her_time_presses_nothing(tmp_path):
+    import datetime as dt
+
+    engine, page, backend = _with_features(tmp_path, [OPEN, press("b5")])
+    original_look, original_reach = engine._feature_news, engine._reach_for
+    reached = {"now": False}
+
+    async def reach_for(seconds, moment):
+        reached["now"] = True
+        return await original_reach(seconds, moment)
+
+    async def slow_look(session):
+        spoke = await original_look(session)
+        if reached["now"]:
+            # The look right after she reached for it: a held greeting going out with it can take her time.
+            reached["now"] = False
+            await engine._advance(to=dt.datetime.fromtimestamp(engine.sim_epoch() + 12 * 3600), why="test")
+        return spoke
+
+    engine._reach_for = reach_for
+    engine._feature_news = slow_look
+    await engine._run_session(_session())
+    assert "没点成" in results(engine)[1]
+    assert not backend.sent("/api/icebreaker/choice")

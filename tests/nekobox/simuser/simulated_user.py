@@ -215,7 +215,8 @@ def facts_on_her_mind(
             elif fact.id in superseded_later:
                 notes.append("这几天找机会提一句")
             if pictures and fact.id in pictures:
-                notes.append(f"你有一张图：{pictures[fact.id]}。说这件事时这张图会跟这条消息一起发出去，可以让它看图")
+                notes.append(f"你有一张图：{pictures[fact.id]}。说这件事时这张图会跟这条消息一起发出去，可以让它看图"
+                             "（开场那几个问题的回答里发不了图）")
             offered.append((fact, "；".join(notes)))
     return offered
 

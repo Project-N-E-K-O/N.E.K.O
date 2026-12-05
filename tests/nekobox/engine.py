@@ -1945,9 +1945,24 @@ class Engine:
         self._show_features(shown, session)
         if self.features.reload_requested:
             await self._reload_page(session)
-        if self.features.greeting_due and self.config.greeting and self.front.connected:
+        return await self._late_greeting(session)
+
+    async def _late_greeting(self, session: PlannedSession) -> bool:
+        """The greeting an icebreaker held back, if it is due and the window is there; whether NEKO said something.
+
+        A socket that is not there, or goes as it is sent, keeps it for when the window is back.
+        """
+        assert self.front is not None
+        if self.features is None or not self.features.greeting_due or not self.config.greeting:
+            return False
+        if not self.front.connected:
+            return False
+        try:
             return await self._greet(session)
-        return False
+        except FrontendError as exc:
+            self.features.greeting_due = True
+            self._event("greeting_failed", session_id=session.session_id, error=str(exc)[:200])
+            return False
 
     async def _reload_page(self, session: PlannedSession) -> None:
         """The server asked the page to reload (a persona chosen while a session was on): closed and opened again."""
@@ -2068,6 +2083,13 @@ class Engine:
             # Answered by the icebreaker's own lines, not by what NEKO remembers: not scored.
             not_scored = {"fact_id": probe["fact_id"], "her_expectation": probe["her_expectation"], "why": "icebreaker"}
             probe = None
+        kept_for_picture: list[str] = []
+        if icebreaker:
+            # No picture goes with what she types into the icebreaker: a fact that has one stays hers to tell
+            # with it in a message of her own (told here, its picture would never go at all).
+            with_picture = {fact for picture in self._pictures_for(message) for fact in picture.scene.facts}
+            kept_for_picture = [fact_id for fact_id in message.revealed if fact_id in with_picture]
+            message.revealed = [fact_id for fact_id in message.revealed if fact_id not in with_picture]
         pictures = [] if icebreaker else self._pictures_for(message)
         limited_before = None if icebreaker else await self._rate_limited_total()
         request_id: str | None = None
@@ -2081,7 +2103,7 @@ class Engine:
                 ice_shown = await self.features.icebreaker_text(message.text, self.sim_epoch(), request_id=request_id)
                 if not self.features.last_text_written:
                     self._show_features(ice_shown, session)
-                    raise FrontendError("the icebreaker did not take what she typed")
+                    raise FrontendError("what she typed into the icebreaker was not written into the conversation")
             elif pictures:
                 pending = await self.front.begin_text(message.text, images=[picture.read() for picture in pictures])
             else:
@@ -2141,6 +2163,7 @@ class Engine:
             unknown_fact_ids=message.unknown_fact_ids, trigger=moment.trigger,
             request_id=request_id or getattr(pending, "request_id", None), **image_fields,
             **({"to": "icebreaker"} if icebreaker else {}),
+            **({"kept_for_picture": kept_for_picture} if kept_for_picture else {}),
             **({"probe": probe} if probe is not None else {}),
             **({"probe_not_scored": not_scored} if not_scored is not None else {}),
             **({"floor": pulled} if pulled else {}),
@@ -2165,8 +2188,8 @@ class Engine:
             assert self.features is not None
             shown = ice_shown
             self._show_features(shown, session)
-            if self.features.greeting_due and self.config.greeting:
-                await self._greet(session)
+            # The icebreaker went over HTTP: the socket the greeting needs may be gone meanwhile.
+            await self._late_greeting(session)
             if not any(item.kind == NEKO_LINE for item in shown):
                 self._event("reply_failed", session_id=session.session_id, turn_index=turn_index, limited=False,
                             reason="the icebreaker gave no line", request_id=request_id)
@@ -2577,15 +2600,18 @@ class Engine:
             return "（没点成：你得走了。）"
         if pressed_at > self.sim_epoch():
             await self._advance(to=dt.datetime.fromtimestamp(pressed_at), why="press")
-        # The clock goes on at real speed meanwhile: as for typing, what came due by then still comes first,
-        # if it came before her time was up; after that she is gone.
+        return await self._came_due_first(moment, interrupted="（你正要点，没点成。）", out_of_time="（没点成：你得走了。）")
+
+    async def _came_due_first(self, moment: "_Moment", *, interrupted: str, out_of_time: str) -> str:
+        """The clock goes on at real speed while anything is done: what came due by now comes first, if it came
+        before her time was up; after that she is gone. Empty when neither happened."""
         timed = self._next_timed(min(self.sim_epoch(), moment.deadline))
         if timed is not None:
             happened = await self._fire_timed(timed, present=True, moment=moment)
-            return happened.lstrip(NL_CHAR) + NL_CHAR + "（你正要点，没点成。）"
+            return happened.lstrip(NL_CHAR) + NL_CHAR + interrupted
         if self.sim_epoch() >= moment.deadline:
             self._time_is_up(moment, why="time", tell=False)
-            return "（没点成：你得走了。）"
+            return out_of_time
         return ""
 
     async def _page_moments_until(self, epoch: float, session: PlannedSession, *, until_it_speaks: bool = False) -> bool:
@@ -2629,6 +2655,10 @@ class Engine:
         if interrupted:
             return interrupted
         await self._feature_news(session)
+        # Looking at what came (a held greeting going out with it) takes real time too.
+        interrupted = await self._came_due_first(moment, interrupted="（你正要点，没点成。）", out_of_time="（没点成：你得走了。）")
+        if interrupted:
+            return interrupted
         if not self.front.connected:
             # The window went while she reached for it: what it showed is gone with it.
             return f"[{clock(self.sim_now())}] 聊天窗口断开了，没点成。"
@@ -2793,16 +2823,9 @@ class Engine:
             return "（没发出去：还没打完你就得走了。）"
         if typed_at > self.sim_epoch():
             await self._advance(to=dt.datetime.fromtimestamp(typed_at), why="typing")
-        # The clock goes on at real speed meanwhile: what came due by the time she is done still comes first,
-        # if it came before her time was up; after that she is gone, and it happens without her.
-        timed = self._next_timed(min(self.sim_epoch(), moment.deadline))
-        if timed is not None:
-            happened = await self._fire_timed(timed, present=True, moment=moment)
-            return happened.lstrip(NL_CHAR) + NL_CHAR + "（你正打着字，这条没发出去。）"
-        if self.sim_epoch() >= moment.deadline:
-            self._time_is_up(moment, why="time", tell=False)
-            return "（没发出去：还没打完你就得走了。）"
-        return ""
+        return await self._came_due_first(
+            moment, interrupted="（你正打着字，这条没发出去。）", out_of_time="（没发出去：还没打完你就得走了。）",
+        )
 
     async def _tool_say_nothing(self, call: ToolCall, moment: "_Moment") -> str:
         assert self.front is not None
