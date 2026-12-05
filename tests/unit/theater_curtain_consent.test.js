@@ -83,12 +83,19 @@ function createHost({ sources, avatar = 'live2d', confirmAnswer = true, badImage
             if (url === '/api/theater-numeric/stage/sources' && method === 'POST') {
                 if (postReply) return json(postReply(sent));
                 if (heldPosts) {
-                    // The test answers each write itself, in any order; an answer is the stored
-                    // state right after that write.
-                    Object.assign(current, sent);
-                    const snap = JSON.parse(JSON.stringify(current));
-                    snap.effective = { image: snap.image === 'api', music: snap.music === 'plugin' };
-                    return new Promise((resolve) => heldPosts.push({ ok: () => resolve(json(snap)), fail: () => resolve(json({ ok: false }, 500)) }));
+                    // The test answers each write itself: ok() stores it and answers the stored
+                    // state, fail() stores nothing.
+                    return new Promise((resolve) => heldPosts.push({
+                        body: sent,
+                        ok: () => {
+                            Object.assign(current, sent);
+                            current.effective = { image: current.image === 'api', music: current.music === 'plugin' };
+                            resolve(json(current));
+                        },
+                        fail: () => resolve(json({ ok: false }, 500)),
+                        // Stored, but the answer is lost on the way back.
+                        lost: () => { Object.assign(current, sent); resolve(json({ ok: false }, 502)); },
+                    }));
                 }
                 Object.assign(current, sent);
                 current.effective = { image: current.image === 'api', music: current.music === 'plugin' };
@@ -737,33 +744,64 @@ test("with the page's own theater on another show, the curtain's choices go to t
     h.stage({ kind: 'choices', sessionId: 'b', options: ['right'] });
     choose();
     assert.equal(local.length, 1, 'not handed to the runtime that would drop it');
-    assert.deepEqual(h.channelPosts.filter((m) => m.kind === 'choose').map((m) => [m.text, m.sessionId]), [['right', 'b']]);
+    // A runtime with no session yet does not take a named input of the show on the curtain either.
+    runtimeSession = '';
+    h.stage({ kind: 'choices', sessionId: 'b', options: ['up'] });
+    choose();
+    assert.equal(local.length, 1);
+    assert.deepEqual(h.channelPosts.filter((m) => m.kind === 'choose').map((m) => [m.text, m.sessionId]), [['right', 'b'], ['up', 'b']]);
     h.stage({ kind: 'end', reason: 't', sessionId: 'b' });
 });
 
-test('answers to two quick source writes that arrive out of order keep the later write', async () => {
+test('quick source writes go one at a time, and a failed last write reads back what the server holds', async () => {
     const held = [];
     const h = createHost({ sources: IMAGE_OFF, confirmAnswer: false, heldPosts: held });
     await h.curtain.setSources({});   // nothing to write: just loads the stored state
     const first = h.curtain.setSources({ image: true });
     const second = h.curtain.setSources({ music: true });
     await settle();
-    assert.equal(held.length, 2);
-    held[1].ok();                     // the later write answers first...
-    await second;
-    held[0].ok();                     // ...the earlier one's answer (without music) arrives last
+    assert.equal(held.length, 1, 'the second write waits for the first');
+    held[0].ok();
     await first;
-    const now = JSON.parse(JSON.stringify(await h.curtain.setSources({})));
-    assert.equal(now.music, 'plugin', 'the older answer did not turn music back off');
+    await settle();
+    assert.equal(held.length, 2, 'then it is sent');
+    assert.deepEqual(JSON.parse(JSON.stringify(held[1].body)), { music: 'plugin' });
+    held[1].ok();
+    await second;
+    let now = JSON.parse(JSON.stringify(await h.curtain.setSources({})));
     assert.equal(now.image, 'api');
-    // An older write that fails does not report a failure over the newer state either.
+    assert.equal(now.music, 'plugin');
+    // Images off (stored, but its answer is lost), then music off (fails): the panel shows what
+    // the server holds.
     const third = h.curtain.setSources({ image: false });
     const fourth = h.curtain.setSources({ music: false });
     await settle();
-    held[3].ok(); await fourth;
-    held[2].fail();
-    assert.notEqual(await third, null);
-    assert.equal(JSON.parse(JSON.stringify(await h.curtain.setSources({}))).music, 'off');
+    held[2].lost();
+    assert.notEqual(await third, null, 'not the last write: the next one settles the state');
+    await settle();
+    held[3].fail();
+    assert.equal(await fourth, null, 'the failed write reports its failure');
+    now = JSON.parse(JSON.stringify(await h.curtain.setSources({})));
+    assert.equal(now.image, 'off', 'the earlier write that landed is shown');
+    assert.equal(now.music, 'plugin', 'the failed one changed nothing');
+});
+
+test('a show seen while the curtain was off leaves no session behind', async () => {
+    const h = createHost({ sources: IMAGE_OFF, confirmAnswer: false });
+    const store = {};
+    h.window.localStorage = { getItem: (k) => (k in store ? store[k] : null), setItem: (k, v) => { store[k] = String(v); } };
+    h.curtain.setEnabled(false);
+    h.stage({ kind: 'performance', storyId: 's1', sessionId: 'a', revision: 1, groups: [{ type: 'narration', text: '车站' }] });
+    await settle();
+    assert.equal(h.curtain.state().active, false);
+    assert.equal(h.curtain.state().sessionId, '', 'nothing started: no session kept');
+    // Switched on in the middle of show B (no snapshot): B's next message opens it.
+    h.curtain.setEnabled(true);
+    h.stage({ kind: 'performance', storyId: 's2', sessionId: 'b', revision: 4, groups: [{ type: 'narration', text: '教室' }] });
+    await settle();
+    assert.equal(h.curtain.state().active, true);
+    assert.equal(h.curtain.state().sessionId, 'b');
+    h.stage({ kind: 'end', reason: 't', sessionId: 'b' });
 });
 
 test('a click on the box in the pet window goes to the theater also while the line is still typing', async () => {

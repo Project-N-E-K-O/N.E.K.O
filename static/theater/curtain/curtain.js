@@ -188,8 +188,9 @@
     m = Object.assign({ sessionId: S.sessionId || '' }, m);
     // The page's own runtime only when it runs the show on the curtain: a show of another
     // theater window (a later snapshot moved the curtain to it) gets its inputs over the channel.
+    // A runtime that has no session yet takes only unnamed inputs.
     var own = rt && rt.isActive && rt.isActive() ? runtimeSession(rt) : null;
-    if (own !== null && (!own || !m.sessionId || own === m.sessionId)) {
+    if (own !== null && (!m.sessionId || own === m.sessionId)) {
       try { global.dispatchEvent(new CustomEvent('neko:gal-stage-input', { detail: m })); } catch (e) { }
       return;
     }
@@ -414,24 +415,34 @@
     return out;
   }
   // Store a choice server-side (sources.json); when a source just became usable, redo the scene.
-  // Writes are numbered: the server stores them in order, but each answer is read back outside
-  // its lock, so answers can arrive out of order. Only the latest write's answer is applied; an
-  // older one (success or failure) leaves the newer state alone.
-  var srcPostSeq = 0;
+  // Writes go one at a time, in the order they were made: the transport may await its headers
+  // before sending, and the server's lock does not keep arrival order, so overlapping writes
+  // could land in either order. In turn, each answer is newer than the ones before and is applied.
+  // When the latest write fails, earlier ones may still have landed: read what the server holds.
+  var srcPostSeq = 0, srcQueue = Promise.resolve();
+  function applySources(b) {
+    srcWriteSeq += 1;   // a read already under way is stale
+    var had = { image: canGenImage(), music: canGenMusic() };
+    S.sources = b; sourcesP = Promise.resolve(b);
+    renderSourcesPanel();
+    if (S.active && S.sceneArgs && ((!had.image && canGenImage()) || (!had.music && canGenMusic()))) {
+      var a = S.sceneArgs; S.sceneKey = ''; S.chapter = ''; applyScene(a[0], a[1]);
+    }
+  }
   function postSources(body) {
     var my = ++srcPostSeq;
-    return api('/sources', 'POST', body).then(function (b) {
-        if (b && b.ok) srcWriteSeq += 1;   // a write landed: a read already under way is stale
-        if (my !== srcPostSeq) return S.sources;
-        if (!b || !b.ok) return null;
-        var had = { image: canGenImage(), music: canGenMusic() };
-        S.sources = b; sourcesP = Promise.resolve(b);
-        renderSourcesPanel();
-        if (S.active && S.sceneArgs && ((!had.image && canGenImage()) || (!had.music && canGenMusic()))) {
-          var a = S.sceneArgs; S.sceneKey = ''; S.chapter = ''; applyScene(a[0], a[1]);
-        }
-        return b;
-      }).catch(function () { return my === srcPostSeq ? null : S.sources; });
+    var run = srcQueue.then(function () {
+      return api('/sources', 'POST', body).then(function (b) { return b && b.ok ? b : null; }, function () { return null; });
+    }).then(function (b) {
+      if (b) { applySources(b); return b; }
+      if (my !== srcPostSeq) return S.sources;   // a later write follows and settles the state
+      return api('/sources').then(function (g) {
+        if (g && g.ok && my === srcPostSeq) applySources(g);
+        return null;   // this write failed
+      }, function () { return null; });
+    });
+    srcQueue = run.catch(function () { });
+    return run;
   }
   // Generation stays off until the user agrees: images send scene text and lines to the image
   // service filled in under API settings (may charge per image, at most one quality redraw per
@@ -907,7 +918,10 @@
   // userLaunch: the player started this show from the selector just now (stage.js may then
   // call her back if she was sent away).
   function start(resumed, userLaunch) {
-    if (S.active || !enabled()) return;
+    if (S.active) return;
+    // Curtain off: no show starts here, so keep no show's session either (a show switched on
+    // mid-way without its snapshot would otherwise be filtered against an older one).
+    if (!enabled()) { S.sessionId = ''; S.storyId = ''; return; }
     ensure();
     S.showId = (S.showId || 0) + 1;
     S.active = true; S.cgCount = 0; S.cgShown = {}; S.lines = []; S.sceneKey = ''; S.sceneArgs = null; S.bg = ''; S.bgm = ''; S.chapter = ''; S.quiet = CG_QUIET_LINES - 2;
