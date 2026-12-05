@@ -220,6 +220,13 @@ async def test_plugin_config_replace_uses_replace_command(
         "replace_plugin_config",
         _replace,
     )
+    monkeypatch.setattr(
+        plugin_config_module,
+        "resolve_plugin_config",
+        lambda _plugin_id, **_kwargs: {
+            "effective_config": {"replacement": {"enabled": True}},
+        },
+    )
 
     await _invoke(plugin_config_module.handle_plugin_config_replace, {'from_plugin': 'p1', 'request_id': 'r-replace', 'config': {'replacement': {'enabled': True}}}, send)
 

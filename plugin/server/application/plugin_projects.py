@@ -601,11 +601,11 @@ def _installed_root_owns_id(
         builtin_root=resolved_root,
         host_state_store=host_state_store or _resolve_host_state_store(),
     )
-    snap = catalog._healthy_snapshot()
-    pending_gc_keys = catalog._pending_gc_rel_keys(snap)
+    snap = catalog.healthy_snapshot()
+    pending_gc_keys = catalog.pending_gc_rel_keys(snap)
 
     # 1. Tracked active user installations under ``root`` (``.g/<8hex>/<id>`` and legacy flat).
-    for pid, inst in catalog._active_user_install_records(snap):
+    for pid, inst in catalog.active_user_install_records(snap):
         rel_raw = inst.get("rel_code_path")
         if not isinstance(rel_raw, str) or not rel_raw:
             continue

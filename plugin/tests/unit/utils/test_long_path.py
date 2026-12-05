@@ -140,3 +140,69 @@ def test_extract_zip_long_rejects_unsafe_member_paths(
 def test_validated_zip_member_parts_rejects_nul_byte() -> None:
     with pytest.raises(ValueError, match="NUL"):
         long_path._validated_zip_member_parts("bad\x00name.txt")
+
+
+def test_clear_readonly_and_retry_rejects_symlinks_and_parent_at_or_above_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "tree"
+    sub = root / "sub"
+    sub.mkdir(parents=True)
+    file_in_root = root / "top.txt"
+    file_in_root.write_text("hi", encoding="utf-8")
+    file_in_sub = sub / "nested.txt"
+    file_in_sub.write_text("hi", encoding="utf-8")
+
+    chmod_calls: list[tuple[str, int]] = []
+    monkeypatch.setattr(long_path.os, "chmod", lambda p, m: chmod_calls.append((str(p), m)))
+
+    # 1. Symlink path: never chmods symlink or parent
+    monkeypatch.setattr(long_path.os.path, "islink", lambda p: str(p) == str(file_in_sub))
+    with pytest.raises(PermissionError):
+        long_path._clear_readonly_and_retry(
+            lambda _p: None,
+            str(file_in_sub),
+            PermissionError("denied"),
+            ignore_errors=False,
+            root_target=str(root),
+        )
+    assert chmod_calls == []
+
+    # 2. Failed path directly under root: parent == root (at root) MUST NOT be chmodded
+    monkeypatch.setattr(long_path.os.path, "islink", lambda _p: False)
+    long_path._clear_readonly_and_retry(
+        lambda _p: None,
+        str(file_in_root),
+        PermissionError("denied"),
+        ignore_errors=False,
+        root_target=str(root),
+    )
+    assert [p for p, _ in chmod_calls] == [str(file_in_root)]
+    assert chmod_calls[0][1] & (stat.S_IRUSR | stat.S_IWUSR) == (stat.S_IRUSR | stat.S_IWUSR)
+
+    # 3. Failed dir inside sub: chmods dir with S_IRWXU and parent strictly under root
+    chmod_calls.clear()
+    inner_dir = sub / "inner"
+    inner_dir.mkdir()
+    long_path._clear_readonly_and_retry(
+        lambda _p: None,
+        str(inner_dir),
+        PermissionError("denied"),
+        ignore_errors=False,
+        root_target=str(root),
+    )
+    assert [p for p, _ in chmod_calls] == [str(inner_dir), str(sub)]
+    assert (chmod_calls[0][1] & stat.S_IRWXU) == stat.S_IRWXU
+    assert (chmod_calls[1][1] & stat.S_IRWXU) == stat.S_IRWXU
+
+    # 4. Failed path IS root: parent is above root -> MUST NOT chmod parent
+    chmod_calls.clear()
+    long_path._clear_readonly_and_retry(
+        lambda _p: None,
+        str(root),
+        PermissionError("denied"),
+        ignore_errors=False,
+        root_target=str(root),
+    )
+    assert [p for p, _ in chmod_calls] == [str(root)]
+    assert (chmod_calls[0][1] & stat.S_IRWXU) == stat.S_IRWXU

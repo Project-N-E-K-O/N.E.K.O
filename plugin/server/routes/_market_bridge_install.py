@@ -33,10 +33,6 @@ from plugin.server.application.install_source import (
     SourceDetailMarket,
 )
 from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
-from plugin.server.application.plugins.gc import (
-    PluginGarbageCollector,
-    enqueue_pending_gc_in_draft,
-)
 from plugin.server.application.plugins.operation_lock import serialized_plugin_operation
 from plugin.server.application.plugins.installation_transactions import (
     ReplacePluginError,
@@ -862,13 +858,21 @@ async def _replace_market_plugin_transaction(
                     plugin_dir,
                 )
 
-        async def _post_commit_validate(new_plugin_dir: Path) -> None:
+        async def _post_stop_pre_commit(_new_plugin_dir: Path) -> None:
             if original_is_manual and validate_manual_backup is not None:
                 await validate_manual_backup(plugin_dir)
+
+        async def _post_commit_validate(new_plugin_dir: Path) -> None:
             if post_commit_validate_channel is not None:
                 await post_commit_validate_channel(new_plugin_dir)
             elif validate_channel_specific is not None:
                 await validate_channel_specific()
+
+        effective_request = (
+            dataclasses.replace(transaction_request, displaced_rel_code_path=old_rel_code_path)
+            if old_rel_code_path is not None and transaction_request.displaced_rel_code_path is None
+            else transaction_request
+        )
 
         tx = PluginInstallationTransaction(
             catalog=resolved_catalog,
@@ -881,8 +885,9 @@ async def _replace_market_plugin_transaction(
         )
         try:
             tx_result = await tx.install_or_replace(
-                transaction_request,
+                effective_request,
                 prepare_payload=prepare_payload,
+                post_stop_pre_commit=_post_stop_pre_commit if original_is_manual else None,
                 post_commit_validate=_post_commit_validate,
                 on_rollback_start=on_rollback_start,
             )
@@ -897,28 +902,6 @@ async def _replace_market_plugin_transaction(
                 rollback_status=exc.rollback_status,
                 cause=exc.cause,
             ) from exc
-
-        if (
-            old_rel_code_path is not None
-            and old_rel_code_path != tx_result.rel_code_path
-            and plugin_dir.exists()
-            and not resolved_store.corrupt_locked
-        ):
-            with suppress(Exception):
-                await _mb.asyncio.to_thread(
-                    resolved_store.mutate,
-                    lambda draft: enqueue_pending_gc_in_draft(
-                        draft,
-                        old_rel_code_path,
-                        kind="code_gen",
-                    ),
-                )
-                await _mb.asyncio.to_thread(
-                    PluginGarbageCollector(
-                        catalog=resolved_catalog,
-                        host_state_store=resolved_store,
-                    ).run
-                )
 
         if callable(reload_install_source) and isinstance(
             getattr(manager, "host_state_store", None), HostStateStore

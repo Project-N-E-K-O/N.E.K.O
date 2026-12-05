@@ -424,7 +424,7 @@ def _collect_catalog_manifest_paths_sync(
 ) -> list[Path]:
     """Enumerate managed manifest paths via :class:`PluginCodeCatalog` in priority order."""
     catalog = _catalog_for_roots(roots, read_cache=read_cache)
-    candidates = catalog._collect_all_candidates(include_projects=False)
+    candidates = catalog.list_all_candidates(include_projects=False)
     ordered_paths: list[Path] = []
     seen: set[Path] = set()
     for candidate in candidates:
@@ -450,7 +450,7 @@ def _collect_catalog_manifest_paths_sync(
             user_exec_root=resolved_root,
             builtin_root=builtin_root if resolved_root == builtin_root else resolved_root / ".__no_builtin__",
         )
-        for candidate in extra_catalog._collect_all_candidates(include_projects=False):
+        for candidate in extra_catalog.list_all_candidates(include_projects=False):
             manifest = candidate.manifest_path
             if read_cache is not None and manifest.is_absolute():
                 read_cache.paths.setdefault((manifest, False), manifest)

@@ -125,6 +125,30 @@ def _norm_compare(path: Path) -> str:
     return os.path.normcase(text)
 
 
+def _norm_segment(segment: str) -> str:
+    text = unicodedata.normalize("NFC", segment)
+    return os.path.normcase(text) if os.name == "nt" else text
+
+
+def _extract_lexical_rel_parts(path_abs: Path, base: Path) -> tuple[str, ...] | None:
+    try:
+        parts = path_abs.relative_to(base).parts
+    except ValueError:
+        path_parts = path_abs.parts
+        base_parts = base.parts
+        if len(path_parts) <= len(base_parts):
+            return None
+        if any(
+            _norm_segment(p_part) != _norm_segment(b_part)
+            for p_part, b_part in zip(path_parts[: len(base_parts)], base_parts)
+        ):
+            return None
+        parts = path_parts[len(base_parts) :]
+    if not parts or any(part in {"", ".", ".."} for part in parts):
+        return None
+    return parts
+
+
 def _relative_parts_strictly_under(path: Path, root: Path) -> tuple[str, ...] | None:
     """Return relative parts of ``path`` under ``root`` rejecting escapes & symlinks.
 
@@ -136,24 +160,15 @@ def _relative_parts_strictly_under(path: Path, root: Path) -> tuple[str, ...] | 
         return None
 
     root_resolved = root.resolve(strict=False)
-    path_resolved = path.resolve(strict=False)
-
-    root_key = _norm_compare(root_resolved)
-    path_key = _norm_compare(path_resolved)
-    if path_key == root_key:
+    if is_symlink_or_reparse_point(root_resolved):
         return None
 
-    sep = os.sep
-    prefix = root_key if root_key.endswith(sep) else root_key + sep
-    if not path_key.startswith(prefix):
-        return None
+    path_abs = Path(os.path.abspath(str(path)))
+    root_abs = Path(os.path.abspath(str(root)))
 
-    try:
-        rel_parts = path_resolved.relative_to(root_resolved).parts
-    except ValueError:
-        rel_str = path_key[len(prefix) :]
-        rel_parts = tuple(part for part in rel_str.split(sep) if part)
-
+    rel_parts = _extract_lexical_rel_parts(path_abs, root_abs)
+    if rel_parts is None:
+        rel_parts = _extract_lexical_rel_parts(path_abs, root_resolved)
     if not rel_parts or any(part in {"", ".", ".."} for part in rel_parts):
         return None
 
@@ -163,6 +178,13 @@ def _relative_parts_strictly_under(path: Path, root: Path) -> tuple[str, ...] | 
         cursor = cursor / part
         if is_symlink_or_reparse_point(cursor):
             return None
+
+    if cursor == root_resolved:
+        return None
+
+    cursor_resolved = cursor.resolve(strict=False)
+    if _extract_lexical_rel_parts(cursor_resolved, root_resolved) is None:
+        return None
 
     return rel_parts
 
@@ -199,12 +221,24 @@ def _has_regular_manifest(plugin_dir: Path) -> bool:
     return stat.S_ISREG(metadata.st_mode)
 
 
-def _normalize_rel_key(rel_path: str) -> str:
+def normalize_rel_key(rel_path: str) -> str:
     """Normalize a validated relative path for cross-platform set comparisons."""
     normalized = unicodedata.normalize("NFC", rel_path.replace("\\", "/").strip("/"))
     if os.name == "nt":
         return normalized.casefold()
     return normalized
+
+
+_normalize_rel_key = normalize_rel_key
+
+
+def _is_active_user_install(inst: Any) -> bool:
+    if not isinstance(inst, Mapping) or bool(inst.get("removed", False)):
+        return False
+    if inst.get("root_id") != "user":
+        return False
+    rel = inst.get("rel_code_path")
+    return isinstance(rel, str) and bool(rel.strip())
 
 
 class PluginCodeCatalog:
@@ -274,7 +308,7 @@ class PluginCodeCatalog:
         except Exception:
             return []
 
-    def _healthy_snapshot(self) -> dict[str, Any] | None:
+    def healthy_snapshot(self) -> dict[str, Any] | None:
         store = self.host_state_store
         try:
             store.refresh_if_changed()
@@ -283,6 +317,9 @@ class PluginCodeCatalog:
             return store.snapshot()
         except Exception:
             return None
+
+    def _healthy_snapshot(self) -> dict[str, Any] | None:
+        return self.healthy_snapshot()
 
     # ------------------------------------------------------------------
     # Path classification & containment
@@ -442,7 +479,9 @@ class PluginCodeCatalog:
     # Discovery & unmanaged manual drop-in scanning
     # ------------------------------------------------------------------
 
-    def _pending_gc_rel_keys(self, snap: dict[str, Any] | None) -> set[str]:
+    def pending_gc_rel_keys(self, snap: dict[str, Any] | None = None) -> set[str]:
+        if snap is None:
+            snap = self.healthy_snapshot()
         if snap is None:
             return set()
         result: set[str] = set()
@@ -450,41 +489,88 @@ class PluginCodeCatalog:
             if isinstance(item, Mapping):
                 rel = item.get("rel_path")
                 if isinstance(rel, str) and rel:
-                    result.add(_normalize_rel_key(rel))
+                    result.add(normalize_rel_key(rel))
         return result
 
-    def _active_user_install_records(
+    def _pending_gc_rel_keys(self, snap: dict[str, Any] | None) -> set[str]:
+        if snap is None:
+            return set()
+        return self.pending_gc_rel_keys(snap)
+
+    def active_user_install_records(
         self,
-        snap: dict[str, Any] | None,
+        snap: dict[str, Any] | None = None,
     ) -> list[tuple[str, dict[str, Any]]]:
         """Return ``[(plugin_id, install_dict), ...]`` for active user installs."""
         if snap is None:
+            snap = self.healthy_snapshot()
+        if snap is None:
             return []
         records: list[tuple[str, dict[str, Any]]] = []
+        seen_rel_keys: set[str] = set()
+
         plugins = snap.get("plugins")
         if isinstance(plugins, Mapping):
             for pid, entry in sorted(plugins.items()):
                 if not isinstance(pid, str) or not isinstance(entry, Mapping):
                     continue
                 inst = entry.get("install")
-                if not isinstance(inst, Mapping):
+                if not _is_active_user_install(inst):
                     continue
-                if inst.get("root_id") != "user" or bool(inst.get("removed", False)):
+                rel_key = normalize_rel_key(inst["rel_code_path"])
+                if rel_key in seen_rel_keys:
                     continue
-                records.append((pid, dict(inst)))
+                seen_rel_keys.add(rel_key)
+                raw_pid = inst.get("plugin_id")
+                effective_pid = (
+                    raw_pid.strip()
+                    if isinstance(raw_pid, str) and raw_pid.strip()
+                    else pid
+                )
+                records.append((effective_pid, dict(inst)))
+
+        aux_entries = snap.get("install_source_aux_entries")
+        if isinstance(aux_entries, list):
+            for inst in aux_entries:
+                if not _is_active_user_install(inst):
+                    continue
+                rel_raw = str(inst["rel_code_path"])
+                rel_key = normalize_rel_key(rel_raw)
+                if rel_key in seen_rel_keys:
+                    continue
+                seen_rel_keys.add(rel_key)
+                raw_pid = inst.get("plugin_id")
+                stem = Path(rel_raw.replace("\\", "/")).name
+                effective_pid = (
+                    raw_pid.strip()
+                    if isinstance(raw_pid, str) and raw_pid.strip()
+                    else stem
+                )
+                records.append((effective_pid, dict(inst)))
+
         return records
 
-    def _candidate_from_user_install(
+    def _active_user_install_records(
+        self,
+        snap: dict[str, Any] | None,
+    ) -> list[tuple[str, dict[str, Any]]]:
+        if snap is None:
+            return []
+        return self.active_user_install_records(snap)
+
+    def candidate_from_user_install(
         self,
         plugin_id: str,
         inst: Mapping[str, Any],
         *,
-        pending_gc_keys: set[str],
+        pending_gc_keys: set[str] | None = None,
     ) -> PluginCodeCandidate | None:
+        if pending_gc_keys is None:
+            pending_gc_keys = self.pending_gc_rel_keys()
         rel_raw = inst.get("rel_code_path")
         if not isinstance(rel_raw, str) or not rel_raw:
             return None
-        if _normalize_rel_key(rel_raw) in pending_gc_keys:
+        if normalize_rel_key(rel_raw) in pending_gc_keys:
             return None
         try:
             abs_dir = self.resolve_rel_code_path(rel_raw, root_id="user")
@@ -505,7 +591,7 @@ class PluginCodeCatalog:
             if len(parts) == 3:
                 gen_id = parts[1]
 
-        declared_id = _read_manifest_plugin_id(abs_dir) or plugin_id
+        declared_id = _read_manifest_plugin_id(abs_dir) or plugin_id or abs_dir.name
         raw_vendor = inst.get("vendor_key")
         vendor_key = raw_vendor if isinstance(raw_vendor, str) and raw_vendor else None
         raw_channel = inst.get("channel")
@@ -523,6 +609,19 @@ class PluginCodeCatalog:
             channel=channel,
         )
 
+    def _candidate_from_user_install(
+        self,
+        plugin_id: str,
+        inst: Mapping[str, Any],
+        *,
+        pending_gc_keys: set[str],
+    ) -> PluginCodeCandidate | None:
+        return self.candidate_from_user_install(
+            plugin_id,
+            inst,
+            pending_gc_keys=pending_gc_keys,
+        )
+
     def scan_unmanaged_manual_dropins(self) -> list[Path]:
         """Scan immediate ``<exec_root>/<dir>/plugin.toml`` for untracked manual drop-ins.
 
@@ -538,11 +637,12 @@ class PluginCodeCatalog:
         if not exec_root.is_dir() or is_symlink_or_reparse_point(exec_root):
             return []
 
-        snap = self._healthy_snapshot()
-        pending_gc_keys = self._pending_gc_rel_keys(snap)
+        snap = self.healthy_snapshot()
+        pending_gc_keys = self.pending_gc_rel_keys(snap) if snap is not None else set()
+        user_records = self.active_user_install_records(snap) if snap is not None else []
         tracked_user_rel_keys = {
-            _normalize_rel_key(str(inst.get("rel_code_path") or ""))
-            for _pid, inst in self._active_user_install_records(snap)
+            normalize_rel_key(str(inst.get("rel_code_path") or ""))
+            for _pid, inst in user_records
             if inst.get("rel_code_path")
         }
 
@@ -565,7 +665,7 @@ class PluginCodeCatalog:
                     continue
             except OSError:
                 continue
-            rel_key = _normalize_rel_key(name)
+            rel_key = normalize_rel_key(name)
             if rel_key in pending_gc_keys or rel_key in tracked_user_rel_keys:
                 continue
             if not _has_regular_manifest(child):
@@ -643,14 +743,16 @@ class PluginCodeCatalog:
             )
         return candidates
 
-    def _collect_all_candidates(
+    def _collect_candidates(
         self,
         *,
-        include_projects: bool = True,
+        include_builtins: bool,
+        include_projects: bool,
     ) -> list[PluginCodeCandidate]:
-        """Collect all valid candidates across all roots in priority order."""
-        snap = self._healthy_snapshot()
-        pending_gc_keys = self._pending_gc_rel_keys(snap)
+        """Collect valid candidates across selected roots in priority order."""
+        snap = self.healthy_snapshot()
+        pending_gc_keys = self.pending_gc_rel_keys(snap) if snap is not None else set()
+        user_records = self.active_user_install_records(snap) if snap is not None else []
 
         ordered: list[PluginCodeCandidate] = []
         seen_paths: set[str] = set()
@@ -665,9 +767,9 @@ class PluginCodeCatalog:
             ordered.append(candidate)
 
         # 1. Tracked active user installs (both .g/<8hex>/<id> and legacy flat)
-        for pid, inst in self._active_user_install_records(snap):
+        for pid, inst in user_records:
             _append(
-                self._candidate_from_user_install(
+                self.candidate_from_user_install(
                     pid,
                     inst,
                     pending_gc_keys=pending_gc_keys,
@@ -690,8 +792,9 @@ class PluginCodeCatalog:
             )
 
         # 3. Built-in plugins
-        for builtin_candidate in self._scan_builtin_candidates():
-            _append(builtin_candidate)
+        if include_builtins:
+            for builtin_candidate in self._scan_builtin_candidates():
+                _append(builtin_candidate)
 
         # 4. Authoring workbench projects (lowest precedence; never shadows managed)
         if include_projects:
@@ -699,6 +802,35 @@ class PluginCodeCatalog:
                 _append(project_candidate)
 
         return ordered
+
+    def list_user_candidates(
+        self,
+        *,
+        include_projects: bool = False,
+    ) -> list[PluginCodeCandidate]:
+        """Collect all valid user-space candidates (and optionally projects)."""
+        return self._collect_candidates(
+            include_builtins=False,
+            include_projects=include_projects,
+        )
+
+    def list_all_candidates(
+        self,
+        *,
+        include_projects: bool = True,
+    ) -> list[PluginCodeCandidate]:
+        """Collect all valid candidates across all roots in priority order."""
+        return self._collect_candidates(
+            include_builtins=True,
+            include_projects=include_projects,
+        )
+
+    def _collect_all_candidates(
+        self,
+        *,
+        include_projects: bool = True,
+    ) -> list[PluginCodeCandidate]:
+        return self.list_all_candidates(include_projects=include_projects)
 
     def list_effective_plugins(
         self,
@@ -793,4 +925,5 @@ __all__ = [
     "get_plugin_code_catalog",
     "is_symlink_or_reparse_point",
     "is_valid_vendor_key",
+    "normalize_rel_key",
 ]

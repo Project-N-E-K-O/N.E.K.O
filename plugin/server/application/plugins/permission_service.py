@@ -730,8 +730,8 @@ def _uninstalled_plugin_cutoffs(manager) -> dict[str, datetime] | None:
     roots = {"builtin": manager.builtin_root, "user": manager.user_root}
     catalog = _catalog_for_manager(manager)
     host_store = getattr(manager, "host_state_store", None)
-    host_snap = catalog._healthy_snapshot() if host_store is not None else None
-    pending_gc_keys = catalog._pending_gc_rel_keys(host_snap)
+    host_snap = catalog.healthy_snapshot() if host_store is not None else None
+    pending_gc_keys = catalog.pending_gc_rel_keys(host_snap)
 
     active: set[str] = set()
     removed_at: dict[str, datetime] = {}
@@ -739,7 +739,7 @@ def _uninstalled_plugin_cutoffs(manager) -> dict[str, datetime] | None:
     # Protect every active HostStateStore user install (.g/<8hex>/<id> & flat)
     # whose rel_code_path is not in pending_gc.
     if host_snap is not None:
-        for pid, inst in catalog._active_user_install_records(host_snap):
+        for pid, inst in catalog.active_user_install_records(host_snap):
             rel = inst.get("rel_code_path")
             if isinstance(rel, str) and rel and _norm_rel_key(rel) in pending_gc_keys:
                 continue

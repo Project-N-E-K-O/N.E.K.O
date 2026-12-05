@@ -2196,3 +2196,56 @@ def test_a_source_change_within_the_call_keeps_the_denial_lifted(manager):
     record = store.decide("x", MEMORY_READ, "denied", source=MANUAL)
 
     assert record[LEGACY_DENIAL_SUPERSEDED] is True
+
+
+def test_b17_mutators_refresh_before_no_op_check_and_export_draft_helpers(manager):
+    from plugin.server.infrastructure import host_state_store as hss
+    from plugin.server.infrastructure import plugin_permissions as pp
+
+    store = PluginPermissionStore(manager)
+    # Initial load sees empty state (initialized_path cached).
+    assert store.read("x") == {}
+
+    # External writer adds a grant for "x" and "y" directly to plugin_host_state.json.
+    ext = hss.HostStateStore(path=manager.root / hss.HOST_STATE_FILENAME)
+    ext_store = PluginPermissionStore(host_state_store=ext)
+    ext_store.decide("x", MEMORY_READ, "granted", source=None)
+    ext_store.decide("y", MEMORY_READ, "granted", source=MARKET)
+
+    # Stale snapshot in `store` must not cause early no-op return before store.mutate().
+    assert store.bind_unbound_source("x", MANUAL) is True
+    assert store.read("x")["source"] == MANUAL.to_dict()
+
+    assert store.clear("x", MEMORY_READ)["permissions"][MEMORY_READ]["state"] == "undecided"
+    assert store.drop_grants("y")["permissions"][MEMORY_READ]["state"] == "granted"
+    assert store.read("y")["permissions"] == {}
+    assert store.forget("x") is not None
+    assert store.read("x") == {}
+
+    # Draft helpers & notify helper
+    notified: list[frozenset[str] | None] = []
+    pp.add_change_listener(notified.append)
+    try:
+        draft = hss.make_empty_host_state()
+        entry = hss.make_default_plugin_entry()
+        entry["permissions"] = {
+            "source": MARKET.to_dict(),
+            "grants": {MEMORY_READ: {"state": "granted", "condition": "in_use", "scope": "all"}},
+            "legacy_denied": False,
+            "legacy_denial_superseded": False,
+            "grants_reset": False,
+            "source_changed_at": None,
+        }
+        draft["plugins"]["z"] = entry
+
+        assert pp.reset_permissions_for_source_change_in_draft(draft, "z") is True
+        assert draft["plugins"]["z"]["permissions"]["grants"] == {}
+        assert draft["plugins"]["z"]["permissions"]["grants_reset"] is True
+        assert pp.forget_permissions_in_draft(draft, "z") is True
+        assert "z" not in draft["plugins"]
+        assert pp.forget_permissions_in_draft(draft, "z") is False
+
+        pp.notify_permissions_changed(frozenset({"z"}))
+        assert frozenset({"z"}) in notified
+    finally:
+        pp.remove_change_listener(notified.append)

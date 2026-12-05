@@ -114,6 +114,7 @@ class PermissionSwitchStore:
         # Serializes writes (and the disk access of a write).
         self._write_lock = threading.Lock()
         self._value: bool | None = None
+        self._cache_key: tuple[Path, int] | None = None
         self._failed_at: float | None = None
         # What callers were told last (False until a value is known).
         self._effective = False
@@ -145,9 +146,56 @@ class PermissionSwitchStore:
         """Whether the host config switches the checks off. Never raises and
         never touches the disk: an unknown value counts as off (checks on)
         while it is loaded in the background."""
-        with self._lock:
-            if self._value is not None:
+        store, _ = self._resolve_store()
+        store_path = store.path
+        loaded_path, loaded_rev, corrupt_locked = store.loaded_cache_state()
+        if corrupt_locked:
+            with self._lock:
+                self._value = None
+                self._cache_key = None
+                due = not self._loading and (
+                    self._failed_at is None
+                    or self._clock() - self._failed_at >= RETRY_SECONDS
+                )
+                if due:
+                    self._loading = True
+            if due:
+                try:
+                    self._spawn(self._load_claimed)
+                except Exception:
+                    with self._lock:
+                        self._loading = False
+            with self._lock:
+                return bool(self._value)
+
+        in_memory_fresh = (
+            loaded_path == store_path
+            and loaded_rev is not None
+        )
+        if in_memory_fresh:
+            assert loaded_rev is not None
+            current_key = (store_path, loaded_rev)
+            with self._lock:
+                if self._value is not None and self._cache_key is not None:
+                    cached_path, cached_rev = self._cache_key
+                    if cached_path == store_path and loaded_rev <= cached_rev:
+                        return self._value
+            # HostStateStore holds a newer valid snapshot in memory (O(1) read,
+            # zero disk I/O); sync our cached value with its current state_rev.
+            fresh_value = store.is_permission_checks_disabled()
+            with self._lock:
+                self._value = fresh_value
+                self._cache_key = current_key
+                self._failed_at = None
+                self._effective = fresh_value
                 return self._value
+
+        with self._lock:
+            if self._cache_key is not None:
+                # Store cache was reset or its path changed: invalidate stale cache.
+                self._value = None
+                self._cache_key = None
+                self._failed_at = None
             due = not self._loading and (
                 self._failed_at is None
                 or self._clock() - self._failed_at >= RETRY_SECONDS
@@ -176,6 +224,7 @@ class PermissionSwitchStore:
         with self._lock:
             generation, failed_before = self._generation, self._failed_at
         value: bool | None = None
+        cache_key: tuple[Path, int] | None = None
         problem: str | None = None
         try:
             store, config_dir = self._resolve_store()
@@ -192,6 +241,9 @@ class PermissionSwitchStore:
                 problem = err.code if err is not None else "corrupt_locked"
             else:
                 value = store.is_permission_checks_disabled()
+                loaded_path, loaded_rev, is_corrupt = store.loaded_cache_state()
+                if not is_corrupt and loaded_path is not None and loaded_rev is not None:
+                    cache_key = (loaded_path, loaded_rev)
         except Exception as exc:
             problem = type(exc).__name__
 
@@ -202,10 +254,10 @@ class PermissionSwitchStore:
                 return self._value if self._value is not None else False
             if value is None:
                 # Unreadable / corrupt_locked means checks on, also over an earlier value.
-                self._value, self._failed_at = None, self._clock()
+                self._value, self._cache_key, self._failed_at = None, None, self._clock()
                 result = False
             else:
-                self._value, self._failed_at = value, None
+                self._value, self._cache_key, self._failed_at = value, cache_key, None
                 result = value
             changed, self._effective = result != self._effective, result
         if problem is not None and failed_before is None:
@@ -276,9 +328,20 @@ class PermissionSwitchStore:
                     503,
                     details={"file": HOST_STATE_FILENAME, "retryable": True},
                 ) from exc
+            loaded_path, loaded_rev, is_corrupt = store.loaded_cache_state()
+            new_key = (
+                (loaded_path, loaded_rev)
+                if not is_corrupt and loaded_path is not None and loaded_rev is not None
+                else None
+            )
             with self._lock:
                 self._generation += 1
-                self._value, self._failed_at, self._effective = disabled, None, disabled
+                self._value, self._cache_key, self._failed_at, self._effective = (
+                    disabled,
+                    new_key,
+                    None,
+                    disabled,
+                )
 
 
 switch_store = PermissionSwitchStore()

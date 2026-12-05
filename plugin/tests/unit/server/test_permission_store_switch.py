@@ -673,3 +673,74 @@ def test_listeners_with_the_same_name_are_tracked_apart(manager, logged, monkeyp
 
     assert not any(level == "info" for level, _ in logged.lines)  # the working one recovers nothing
     assert sum(1 for level, _ in logged.lines if level == "error") == 1  # still rate-limited
+
+
+def test_b5_switch_reflects_host_state_rev_updates_and_fails_closed_on_corrupt_lock(
+    manager, monkeypatch
+):
+    store = _switch(manager)
+    _write_host_state(manager, checks_disabled=False)
+    assert store.load() is False
+
+    # Mutate underlying HostStateStore directly (bumping state_rev): disabled() must see it.
+    host_store, _ = store._resolve_store()
+    host_store.mutate(
+        lambda d: d["permission_switch"].__setitem__("checks_disabled", True)
+    )
+    assert store.disabled() is True
+
+    # External write picked up via refresh_if_changed(): disabled() tracks state_rev.
+    doc = host_store.snapshot()
+    doc["state_rev"] += 5
+    doc["permission_switch"]["checks_disabled"] = False
+    host_store.path.write_text(json.dumps(doc), encoding="utf-8")
+    host_store.refresh_if_changed()
+    assert store.disabled() is False
+
+    # Turning on again, then corrupt_locked -> must immediately fail closed (False).
+    host_store.mutate(
+        lambda d: d["permission_switch"].__setitem__("checks_disabled", True)
+    )
+    assert store.disabled() is True
+    host_store.path.write_text("{broken", encoding="utf-8")
+    host_store.refresh_if_changed()
+    assert host_store.corrupt_locked is True
+    assert store.disabled() is False
+
+
+def test_b15_permission_store_maps_maintenance_mode_error_on_import_and_mutate(
+    manager, monkeypatch
+):
+    import utils.cloudsave_runtime as cloudsave_runtime
+    from utils.cloudsave_runtime import MaintenanceModeError
+
+    _legacy(manager)
+
+    def _blocked(_cm, *, operation="write", target=""):
+        raise MaintenanceModeError("maintenance_readonly", operation=operation, target=target)
+
+    class FenceManager(ConfigManager):
+        def load_root_state(self):
+            return {"mode": "normal"}
+
+        def assert_json_config_writable(self, name):
+            cloudsave_runtime.assert_cloudsave_writable(self, operation="save", target=name)
+
+    fenced = FenceManager(manager.root)
+    monkeypatch.setattr(cloudsave_runtime, "assert_cloudsave_writable", _blocked)
+    perm_store = PluginPermissionStore(fenced)
+
+    with pytest.raises(ServerDomainError) as import_exc:
+        perm_store.read("a")
+    assert import_exc.value.code == plugin_permissions.WRITE_FAILED
+    assert import_exc.value.status_code == 503
+    assert not (manager.root / hss.HOST_STATE_FILENAME).exists()
+
+    # Now allow import, then block subsequent mutate.
+    monkeypatch.undo()
+    assert perm_store.read("a")["permissions"][MEMORY]["state"] == "granted"
+    monkeypatch.setattr("utils.cloudsave_runtime.assert_cloudsave_writable", _blocked)
+    with pytest.raises(ServerDomainError) as mut_exc:
+        perm_store.decide("b", MEMORY, "granted")
+    assert mut_exc.value.code == plugin_permissions.WRITE_FAILED
+    assert mut_exc.value.status_code == 503

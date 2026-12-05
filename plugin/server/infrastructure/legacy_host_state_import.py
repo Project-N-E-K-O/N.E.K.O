@@ -56,6 +56,7 @@ Fail-closed invariants:
 from __future__ import annotations
 
 import copy
+import json
 import os
 import shutil
 import stat
@@ -86,7 +87,11 @@ from plugin.server.infrastructure.host_state_store import (
     make_empty_host_state,
     validate_relative_path,
 )
-from utils.file_utils import read_bytes_tolerating_replace, read_json_tolerating_replace
+from utils.file_utils import (
+    read_bytes_tolerating_replace,
+    read_json_tolerating_replace,
+    replace_with_busy_retry,
+)
 
 logger = get_logger("server.infrastructure.legacy_host_state_import")
 
@@ -476,17 +481,26 @@ def _parse_legacy_runtime_overrides(path: Path) -> dict[str, dict[str, bool]]:
     if not isinstance(raw, dict):
         raise _abort_corrupt(LEGACY_RUNTIME_OVERRIDES_FILENAME, "top-level value is not an object")
 
-    if "schema_version" in raw and _is_strict_int(raw["schema_version"]):
+    if "schema_version" in raw:
         version = raw["schema_version"]
+        if not _is_strict_int(version):
+            raise _abort_corrupt(LEGACY_RUNTIME_OVERRIDES_FILENAME, "invalid schema_version")
         if version > 1:
             raise _abort_unsupported_version(
                 LEGACY_RUNTIME_OVERRIDES_FILENAME,
                 found=version,
                 supported=1,
             )
+        if version != 1:
+            raise _abort_corrupt(
+                LEGACY_RUNTIME_OVERRIDES_FILENAME,
+                f"unsupported schema_version={version}",
+            )
 
     overrides: dict[str, dict[str, bool]] = {}
     for plugin_id, value in raw.items():
+        if plugin_id == "schema_version":
+            continue
         if not isinstance(plugin_id, str) or not plugin_id:
             raise _abort_corrupt(LEGACY_RUNTIME_OVERRIDES_FILENAME, "invalid plugin id key")
         if isinstance(value, bool):
@@ -553,8 +567,44 @@ def _parse_legacy_permission_switch(path: Path) -> dict[str, Any]:
     }
 
 
-def _parse_legacy_lock_file(path: Path) -> dict[str, dict[str, Any]]:
-    """Parse ``plugins.lock.json`` into ``{plugin_id: install_record}``."""
+def _install_priority(record: dict[str, Any]) -> tuple[int, int, str]:
+    """Match ``InstallSourceManager._entry_priority`` for primary/aux ordering."""
+    return (
+        1 if not bool(record.get("removed", False)) else 0,
+        1 if record.get("root_id") == "user" else 0,
+        str(record.get("updated_at") or ""),
+    )
+
+
+def _source_from_install_record(install: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Build a ``PluginPermissionStore`` source dict from an active install record."""
+    if not isinstance(install, dict) or bool(install.get("removed", False)):
+        return None
+    channel = str(install.get("channel") or "")
+    detail = install.get("source_detail")
+    if channel == "market":
+        fingerprint = (
+            str(detail.get("plugin_market_id") or "")
+            if isinstance(detail, dict)
+            else ""
+        )
+        return {"channel": "market", "fingerprint": fingerprint} if fingerprint else None
+    if channel == "imported":
+        fingerprint = (
+            str(detail.get("package_sha256") or "")
+            if isinstance(detail, dict)
+            else ""
+        )
+        return {"channel": "imported", "fingerprint": fingerprint} if fingerprint else None
+    if channel in ("builtin", "manual"):
+        return {"channel": channel, "fingerprint": None}
+    return None
+
+
+def _parse_legacy_lock_file(
+    path: Path,
+) -> tuple[dict[str, dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, Any]]:
+    """Parse ``plugins.lock.json`` into ``(primary_installs, aux_by_pid, install_source_meta)``."""
     try:
         raw_bytes = read_bytes_tolerating_replace(path)
     except OSError as exc:
@@ -563,17 +613,21 @@ def _parse_legacy_lock_file(path: Path) -> dict[str, dict[str, Any]]:
     try:
         lock_file = _parse_lock(raw_bytes)
     except InstallSourceError as exc:
-        logger.warning(
-            "legacy_host_state_import: skipping corrupt lock file {}: {}",
-            path.name,
-            exc.message,
-        )
-        return {}
+        raise _abort_corrupt(path.name, exc.message or exc.code) from exc
 
-    installs: dict[str, dict[str, Any]] = {}
+    # Extract optional bundle_ref from raw JSON entries (not carried by LockEntry).
+    bundle_refs: dict[tuple[str, str], Any] = {}
+    try:
+        raw_json = json.loads(raw_bytes.decode("utf-8"))
+        for raw_entry in raw_json.get("entries") or ():
+            if isinstance(raw_entry, dict) and "bundle_ref" in raw_entry and raw_entry["bundle_ref"] is not None:
+                key = (str(raw_entry.get("root_id") or ""), str(raw_entry.get("directory_name") or ""))
+                bundle_refs[key] = copy.deepcopy(raw_entry["bundle_ref"])
+    except Exception:
+        pass
+
+    grouped: dict[str, list[dict[str, Any]]] = {}
     for entry in lock_file.entries:
-        if entry.removed:
-            continue
         plugin_id = (entry.plugin_id or entry.directory_name).strip()
         if not plugin_id:
             continue
@@ -590,11 +644,6 @@ def _parse_legacy_lock_file(path: Path) -> dict[str, dict[str, Any]]:
             )
             continue
 
-        existing = installs.get(plugin_id)
-        # User installs take precedence over builtin entries for the same plugin_id.
-        if existing is not None and existing["root_id"] == "user" and entry.root_id != "user":
-            continue
-
         install_record: dict[str, Any] = {
             "root_id": entry.root_id,
             "rel_code_path": rel_code_path,
@@ -604,14 +653,39 @@ def _parse_legacy_lock_file(path: Path) -> dict[str, dict[str, Any]]:
             "vendor_key": None,
             "installed_at": entry.installed_at,
             "updated_at": entry.updated_at,
+            "last_seen_at": entry.last_seen_at,
+            "plugin_id": entry.plugin_id,
+            "removed": entry.removed,
         }
+        if entry.removed:
+            install_record["removed_at"] = entry.removed_at
         if entry.package_id:
             install_record["package_id"] = entry.package_id
         if entry.profile_installed is not None:
             install_record["profile_installed"] = entry.profile_installed
-        installs[plugin_id] = install_record
+        if entry.primary_key in bundle_refs:
+            install_record["bundle_ref"] = bundle_refs[entry.primary_key]
+        grouped.setdefault(plugin_id, []).append(install_record)
 
-    return installs
+    primary_installs: dict[str, dict[str, Any]] = {}
+    aux_by_pid: dict[str, list[dict[str, Any]]] = {}
+    for pid, candidates in sorted(grouped.items()):
+        ordered = sorted(candidates, key=_install_priority, reverse=True)
+        # Removed-only tombstones stay in install_source_aux_entries so
+        # plugins[pid].install remains None for uninstalled plugins while
+        # preserving tombstone metadata for InstallSourceManager & grant pruning.
+        if bool(ordered[0].get("removed", False)):
+            aux_by_pid[pid] = ordered
+        else:
+            primary_installs[pid] = ordered[0]
+            if len(ordered) > 1:
+                aux_by_pid[pid] = ordered[1:]
+
+    meta: dict[str, Any] = {
+        "updated_at": lock_file.updated_at,
+        "created_at": lock_file.created_at,
+    }
+    return primary_installs, aux_by_pid, meta
 
 
 def _parse_legacy_layout_ledger(path: Path) -> list[str]:
@@ -811,7 +885,7 @@ def _archive_migrated_files(
         dst.parent.mkdir(parents=True, exist_ok=True)
         try:
             try:
-                os.replace(src, dst)
+                replace_with_busy_retry(src, dst)
             except OSError:
                 shutil.move(str(src), str(dst))
             archived.append(dst)
@@ -865,7 +939,52 @@ def ensure_imported_or_load(
         store.refresh_if_changed()
         if store.corrupt_locked:
             return LegacyImportResult(status="corrupt_locked", error=store.corrupt_error)
-        return LegacyImportResult(status="already_exists")
+        # Best-effort sweep of leftover legacy files from an interrupted archive step.
+        archive_dir: Path | None = None
+        archived_files: tuple[Path, ...] = ()
+        try:
+            (
+                resolved_data_root,
+                resolved_config_dir,
+                resolved_lock_path,
+                resolved_ledger_path,
+                _resolved_user_exec_root,
+            ) = _resolve_legacy_paths(
+                store,
+                data_root=data_root,
+                config_dir=config_dir,
+                lock_path=lock_path,
+                user_exec_root=user_exec_root,
+            )
+            leftover: list[Path] = []
+            for candidate in (
+                resolved_lock_path,
+                resolved_config_dir / LEGACY_PERMISSIONS_FILENAME,
+                resolved_config_dir / LEGACY_CONSENTS_FILENAME,
+                resolved_config_dir / LEGACY_CONSENTS_MARKER_FILENAME,
+                resolved_config_dir / LEGACY_AUTOSTART_PENDING_FILENAME,
+                resolved_config_dir / LEGACY_RUNTIME_OVERRIDES_FILENAME,
+                resolved_config_dir / LEGACY_PERMISSION_SWITCH_FILENAME,
+                resolved_ledger_path,
+            ):
+                if candidate.exists():
+                    leftover.append(candidate)
+            if leftover:
+                store._assert_writable(host_state_path.name)
+                archive_dir, archived_files = _archive_migrated_files(
+                    data_root=resolved_data_root,
+                    files=leftover,
+                )
+        except Exception as exc:
+            logger.warning(
+                "legacy_host_state_import: leftover legacy archive skipped: err_type={}",
+                type(exc).__name__,
+            )
+        return LegacyImportResult(
+            status="already_exists",
+            archive_dir=archive_dir,
+            archived_files=archived_files,
+        )
 
     # 2. Discover all legacy files.
     (
@@ -934,14 +1053,51 @@ def ensure_imported_or_load(
         doc = make_empty_host_state(exec_root_scope=store.exec_root_scope)
         doc["state_rev"] = 1
 
-        # 3a. Permission master switch
+        # 3a. Install lock + flat user installs (parsed BEFORE legacy consents
+        #     so migrated consent records bind to their install source).
+        lock_installs: dict[str, dict[str, Any]] = {}
+        aux_by_pid: dict[str, list[dict[str, Any]]] = {}
+        install_source_meta: dict[str, Any] | None = None
+        if has_lock:
+            lock_installs, aux_by_pid, install_source_meta = _parse_legacy_lock_file(
+                resolved_lock_path
+            )
+            imported_sources.append(resolved_lock_path.name)
+
+        merged_installs: dict[str, dict[str, Any]] = dict(lock_installs)
+        for pid, flat_record in flat_user_installs.items():
+            existing = merged_installs.get(pid)
+            if existing is None or existing["root_id"] != "user":
+                if existing is not None:
+                    aux_by_pid.setdefault(pid, []).append(existing)
+                    aux_by_pid[pid] = sorted(
+                        aux_by_pid[pid], key=_install_priority, reverse=True
+                    )
+                merged_installs[pid] = flat_record
+
+        aux_entries: list[dict[str, Any]] = []
+        for pid in sorted(aux_by_pid):
+            aux_entries.extend(aux_by_pid[pid])
+        if aux_entries:
+            doc["install_source_aux_entries"] = aux_entries
+        if install_source_meta is not None:
+            doc["install_source_meta"] = install_source_meta
+
+        # 3b. Permission master switch
         if has_perm_switch:
             doc["permission_switch"] = _parse_legacy_permission_switch(perm_switch_path)
             imported_sources.append(LEGACY_PERMISSION_SWITCH_FILENAME)
 
-        # 3b. 3-way matrix: plugin_permissions.json x plugin_consents.json x plugin_consents.imported.json
+        # 3c. 3-way matrix: plugin_permissions.json x plugin_consents.json x plugin_consents.imported.json
         # Import plugin_consents.json ONLY when BOTH plugin_permissions.json and
         # plugin_consents.imported.json are absent.
+        def _consent_source_resolver(plugin_id: str) -> Any:
+            if source_resolver is not None:
+                resolved = source_resolver(plugin_id)
+                if resolved is not None:
+                    return resolved
+            return _source_from_install_record(merged_installs.get(plugin_id))
+
         imported_permissions: dict[str, dict[str, Any]] = {}
         if has_perms:
             imported_permissions, perms_meta = _parse_legacy_permissions(perms_path)
@@ -952,7 +1108,7 @@ def ensure_imported_or_load(
                 doc["legacy_import"] = perms_meta["legacy_import"]
         elif has_consents and not has_marker:
             imported_permissions = _parse_legacy_consents(
-                consents_path, source_resolver=source_resolver
+                consents_path, source_resolver=_consent_source_resolver
             )
             imported_sources.append(LEGACY_CONSENTS_FILENAME)
             doc["imported_at"] = _now_iso()
@@ -969,29 +1125,17 @@ def ensure_imported_or_load(
                 "skipped": 0,
             }
 
-        # 3c. Autostart pending list (negative -> positive conversion below)
+        # 3d. Autostart pending list (negative -> positive conversion below)
         pending_autostart: set[str] = set()
         if has_autostart_pending:
             pending_autostart = _parse_legacy_autostart_pending(autostart_pending_path)
             imported_sources.append(LEGACY_AUTOSTART_PENDING_FILENAME)
 
-        # 3d. Runtime overrides
+        # 3e. Runtime overrides
         runtime_overrides: dict[str, dict[str, bool]] = {}
         if has_runtime_overrides:
             runtime_overrides = _parse_legacy_runtime_overrides(runtime_overrides_path)
             imported_sources.append(LEGACY_RUNTIME_OVERRIDES_FILENAME)
-
-        # 3e. Install lock + flat user installs (in-place lazy convergence)
-        lock_installs: dict[str, dict[str, Any]] = {}
-        if has_lock:
-            lock_installs = _parse_legacy_lock_file(resolved_lock_path)
-            imported_sources.append(resolved_lock_path.name)
-
-        merged_installs: dict[str, dict[str, Any]] = dict(lock_installs)
-        for pid, flat_record in flat_user_installs.items():
-            existing = merged_installs.get(pid)
-            if existing is None or existing["root_id"] != "user":
-                merged_installs[pid] = flat_record
 
         # 3f. Layout migration ledger IDs
         if has_layout_ledger:
@@ -1020,12 +1164,17 @@ def ensure_imported_or_load(
                     entry["runtime"]["auto_start"] = override["auto_start"]
 
             # Convert negative pending list -> positive autostart_approved:
-            # - pending list -> False
-            # - non-builtin user installs NOT in pending -> True
+            # - pending list -> False (and autostart_pending=True)
+            # - non-builtin active user installs NOT in pending -> True
             # - builtin or non-installed plugins -> False
             if pid in pending_autostart:
                 entry["runtime"]["autostart_approved"] = False
-            elif install is not None and install.get("root_id") == "user":
+                entry["runtime"]["autostart_pending"] = True
+            elif (
+                install is not None
+                and install.get("root_id") == "user"
+                and not bool(install.get("removed", False))
+            ):
                 entry["runtime"]["autostart_approved"] = True
             else:
                 entry["runtime"]["autostart_approved"] = False

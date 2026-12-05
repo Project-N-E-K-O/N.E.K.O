@@ -430,6 +430,42 @@ async def hot_update_plugin_config(
             details={"plugin_id": plugin_id, "mode": normalized_mode},
         )
 
+    is_stale = False
+    config_applied = True
+    handler_called = False
+    if isinstance(result_obj, Mapping):
+        nested_data = result_obj.get("data")
+        payload_view = nested_data if isinstance(nested_data, Mapping) else result_obj
+        is_stale = result_obj.get("stale") is True or payload_view.get("stale") is True
+        if result_obj.get("config_applied") is False or payload_view.get("config_applied") is False:
+            config_applied = False
+        handler_called_obj = payload_view.get("handler_called")
+        if not isinstance(handler_called_obj, bool):
+            handler_called_obj = result_obj.get("handler_called")
+        if isinstance(handler_called_obj, bool):
+            handler_called = handler_called_obj
+
+    if is_stale or not config_applied:
+        response_payload = {
+            "success": True,
+            "plugin_id": plugin_id,
+            "mode": normalized_mode,
+            "config_rev": config_rev,
+            "hot_reloaded": False,
+            "requires_reload": False,
+            "handler_called": handler_called,
+            "stale": is_stale,
+            "config_applied": False,
+            "message": (
+                "Config update superseded by a newer revision; skipped stale apply"
+                if is_stale
+                else "Config update was not applied by plugin"
+            ),
+        }
+        if profile_name is not None:
+            response_payload["profile"] = profile_name
+        return response_payload
+
     await asyncio.to_thread(
         _record_applied_fingerprint_sync,
         plugin_id=plugin_id,
@@ -437,12 +473,6 @@ async def hot_update_plugin_config(
         config_rev=config_rev,
         snapshot_fingerprint=snapshot_fingerprint,
     )
-
-    handler_called = False
-    if isinstance(result_obj, Mapping):
-        handler_called_obj = result_obj.get("handler_called")
-        if isinstance(handler_called_obj, bool):
-            handler_called = handler_called_obj
 
     response_payload = {
         "success": True,

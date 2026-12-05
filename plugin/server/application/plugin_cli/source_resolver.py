@@ -118,10 +118,10 @@ class PluginSourceResolver:
             seen.add(key)
             dirs.append(resolved)
 
-        snap = catalog._healthy_snapshot()
-        pending_gc_keys = catalog._pending_gc_rel_keys(snap)
-        for pid, inst in catalog._active_user_install_records(snap):
-            candidate = catalog._candidate_from_user_install(
+        snap = catalog.healthy_snapshot()
+        pending_gc_keys = catalog.pending_gc_rel_keys(snap)
+        for pid, inst in catalog.active_user_install_records(snap):
+            candidate = catalog.candidate_from_user_install(
                 pid,
                 inst,
                 pending_gc_keys=pending_gc_keys,

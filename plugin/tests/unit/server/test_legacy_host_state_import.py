@@ -66,7 +66,8 @@ def test_import_skipped_when_host_state_already_exists(tmp_path: Path):
     existing["permission_switch"]["checks_disabled"] = False
     _write_json(store.path, existing)
 
-    # Legacy file says checks_disabled=True, but must be ignored because host state exists.
+    # Legacy file says checks_disabled=True, but must be ignored because host state exists;
+    # leftover legacy files from an interrupted archive step are best-effort archived.
     legacy_switch = _write_json(
         config_dir / LEGACY_PERMISSION_SWITCH_FILENAME,
         {"schema_version": 1, "checks_disabled": True, "updated_at": "2026-01-01T00:00:00Z"},
@@ -77,8 +78,9 @@ def test_import_skipped_when_host_state_already_exists(tmp_path: Path):
     assert result.status == "already_exists"
     assert store.state_rev == 4
     assert store.is_permission_checks_disabled() is False
-    assert legacy_switch.exists()
-    assert not (data_root / ARCHIVE_DIRNAME).exists()
+    assert not legacy_switch.exists()
+    assert result.archive_dir is not None
+    assert (result.archive_dir / "config" / LEGACY_PERMISSION_SWITCH_FILENAME).is_file()
 
 
 def test_no_legacy_files_initializes_empty_healthy_store(tmp_path: Path):
@@ -274,6 +276,7 @@ def test_full_legacy_import_converts_all_files_and_archives(tmp_path: Path):
         "enabled": True,
         "auto_start": False,
         "autostart_approved": False,
+        "autostart_pending": True,
     }
 
     # Install provenance (in-place rel_code_path, stripped profile_dir)
@@ -657,3 +660,278 @@ def test_import_race_does_not_overwrite_or_archive(monkeypatch, tmp_path: Path):
     assert store.is_permission_checks_disabled() is False
     assert legacy_switch.exists()
     assert not (data_root / ARCHIVE_DIRNAME).exists()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for B1, V2, B6, B14
+# ---------------------------------------------------------------------------
+
+
+def test_b1_runtime_overrides_with_schema_version_1_imports_cleanly_and_invalid_aborts(
+    tmp_path: Path,
+):
+    data_root, config_dir, store = _make_store(tmp_path)
+    _write_json(
+        config_dir / LEGACY_RUNTIME_OVERRIDES_FILENAME,
+        {"schema_version": 1, "alpha": True, "beta": {"auto_start": False}},
+    )
+
+    result = ensure_imported_or_load(store, data_root=data_root, config_dir=config_dir)
+
+    assert result.status == "imported"
+    snap = store.snapshot()
+    assert "schema_version" not in snap["plugins"]
+    assert snap["plugins"]["alpha"]["runtime"]["enabled"] is True
+    assert snap["plugins"]["beta"]["runtime"]["auto_start"] is False
+
+    for bad_version in ("1", True, 0, -1):
+        sub_root = tmp_path / f"bad_{type(bad_version).__name__}_{bad_version}"
+        sub_cfg = sub_root / "config"
+        sub_store = HostStateStore(path=sub_root / HOST_STATE_FILENAME)
+        _write_json(
+            sub_cfg / LEGACY_RUNTIME_OVERRIDES_FILENAME,
+            {"schema_version": bad_version, "alpha": True},
+        )
+        res = ensure_imported_or_load(sub_store, data_root=sub_root, config_dir=sub_cfg)
+        assert res.status == "corrupt_locked"
+        assert res.error is not None
+        assert res.error.code == HOST_STATE_CORRUPT
+        assert not sub_store.path.exists()
+
+
+def test_v2_legacy_consents_bind_install_sources_from_lock_and_flat_installs(tmp_path: Path):
+    data_root, config_dir, store = _make_store(tmp_path)
+    user_exec_root = data_root / ".neko-plugin-installations" / "plugins"
+    (user_exec_root / "flat_manual").mkdir(parents=True)
+    (user_exec_root / "flat_manual" / "plugin.toml").write_text(
+        '[plugin]\nid = "flat_manual"\nentry = "flat_manual:Main"\n',
+        encoding="utf-8",
+    )
+
+    _write_json(
+        data_root / LEGACY_LOCK_FILENAME,
+        {
+            "schema_version": 2,
+            "updated_at": "2026-01-10T00:00:00.000000Z",
+            "entries": [
+                {
+                    "root_id": "user",
+                    "directory_name": "mkt_dir",
+                    "plugin_id": "mkt_plugin",
+                    "channel": "market",
+                    "source": "market",
+                    "reason": "user_requested",
+                    "installed_at": "2026-01-01T00:00:00.000000Z",
+                    "updated_at": "2026-01-01T00:00:00.000000Z",
+                    "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                    "removed": False,
+                    "source_detail": {
+                        "plugin_market_id": "market-id-123",
+                        "version": "1.0.0",
+                        "channel": "stable",
+                        "package_url": "https://market.example/p.zip",
+                        "package_sha256": "a" * 64,
+                        "payload_hash": None,
+                        "published_at": "2026-01-01T00:00:00.000000Z",
+                    },
+                },
+                {
+                    "root_id": "user",
+                    "directory_name": "imp_dir",
+                    "plugin_id": "imp_plugin",
+                    "channel": "imported",
+                    "source": "imported",
+                    "reason": "user_requested",
+                    "installed_at": "2026-01-01T00:00:00.000000Z",
+                    "updated_at": "2026-01-01T00:00:00.000000Z",
+                    "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                    "removed": False,
+                    "source_detail": {
+                        "package_filename": "imp.neko-plugin",
+                        "package_sha256": "f" * 64,
+                    },
+                },
+                {
+                    "root_id": "builtin",
+                    "directory_name": "core_p",
+                    "plugin_id": "core_p",
+                    "channel": "builtin",
+                    "source": "builtin",
+                    "reason": "user_requested",
+                    "installed_at": "2026-01-01T00:00:00.000000Z",
+                    "updated_at": "2026-01-01T00:00:00.000000Z",
+                    "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                    "removed": False,
+                    "source_detail": None,
+                },
+            ],
+        },
+    )
+    _write_json(
+        config_dir / LEGACY_CONSENTS_FILENAME,
+        {
+            "schema_version": 2,
+            "plugins": {
+                "mkt_plugin": {"decision": "approved", "approved_capabilities": ["memory.read"]},
+                "imp_plugin": {"decision": "approved", "approved_capabilities": ["messages.push"]},
+                "core_p": {"decision": "approved", "approved_capabilities": ["memory.read"]},
+                "flat_manual": {"decision": "approved", "approved_capabilities": ["memory.read"]},
+            },
+        },
+    )
+
+    result = ensure_imported_or_load(
+        store,
+        data_root=data_root,
+        config_dir=config_dir,
+        user_exec_root=user_exec_root,
+    )
+
+    assert result.status == "imported"
+    assert store.get_permissions_record("mkt_plugin")["source"] == {
+        "channel": "market",
+        "fingerprint": "market-id-123",
+    }
+    assert store.get_permissions_record("imp_plugin")["source"] == {
+        "channel": "imported",
+        "fingerprint": "f" * 64,
+    }
+    assert store.get_permissions_record("core_p")["source"] == {
+        "channel": "builtin",
+        "fingerprint": None,
+    }
+    assert store.get_permissions_record("flat_manual")["source"] == {
+        "channel": "manual",
+        "fingerprint": None,
+    }
+
+
+def test_b6_pending_autostart_without_install_record_stays_pending(monkeypatch, tmp_path: Path):
+    from plugin.server.infrastructure import autostart_approvals
+
+    data_root, config_dir, store = _make_store(tmp_path)
+    _write_json(config_dir / LEGACY_AUTOSTART_PENDING_FILENAME, {"pending": ["orphan_p"]})
+    _write_json(config_dir / LEGACY_RUNTIME_OVERRIDES_FILENAME, {"orphan_p": True})
+
+    result = ensure_imported_or_load(store, data_root=data_root, config_dir=config_dir)
+    assert result.status == "imported"
+
+    monkeypatch.setattr(autostart_approvals, "_store", lambda: store)
+    assert autostart_approvals.is_autostart_approved("orphan_p") is False
+    assert "orphan_p" in autostart_approvals.get_autostart_pending_snapshot()
+
+
+def test_b14_corrupt_lock_aborts_fail_closed_and_preserves_tombstones_and_aux_entries(
+    monkeypatch, tmp_path: Path
+):
+    from utils.cloudsave_runtime import MaintenanceModeError
+
+    # 1. Corrupt lock file aborts import fail-closed.
+    bad_root = tmp_path / "bad_lock"
+    bad_cfg = bad_root / "config"
+    bad_store = HostStateStore(path=bad_root / HOST_STATE_FILENAME)
+    _write_json(bad_root / LEGACY_LOCK_FILENAME, "{broken lock json")
+    bad_res = ensure_imported_or_load(bad_store, data_root=bad_root, config_dir=bad_cfg)
+    assert bad_res.status == "corrupt_locked"
+    assert bad_res.error is not None
+    assert bad_res.error.code == HOST_STATE_CORRUPT
+    assert not bad_store.path.exists()
+
+    # 2. Preserves removed tombstones, last_seen_at, bundle_ref, and secondary entries.
+    data_root, config_dir, store = _make_store(tmp_path)
+    _write_json(
+        data_root / LEGACY_LOCK_FILENAME,
+        {
+            "schema_version": 2,
+            "created_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-10T00:00:00.000000Z",
+            "entries": [
+                {
+                    "root_id": "user",
+                    "directory_name": "shared_user",
+                    "plugin_id": "shared_p",
+                    "channel": "manual",
+                    "source": "manual",
+                    "reason": "user_requested",
+                    "installed_at": "2026-01-01T00:00:00.000000Z",
+                    "updated_at": "2026-01-02T00:00:00.000000Z",
+                    "last_seen_at": "2026-01-09T00:00:00.000000Z",
+                    "removed": False,
+                    "bundle_ref": "bundle-123",
+                    "source_detail": None,
+                },
+                {
+                    "root_id": "builtin",
+                    "directory_name": "shared_builtin",
+                    "plugin_id": "shared_p",
+                    "channel": "builtin",
+                    "source": "builtin",
+                    "reason": "user_requested",
+                    "installed_at": "2026-01-01T00:00:00.000000Z",
+                    "updated_at": "2026-01-01T00:00:00.000000Z",
+                    "last_seen_at": "2026-01-08T00:00:00.000000Z",
+                    "removed": False,
+                    "source_detail": None,
+                },
+                {
+                    "root_id": "user",
+                    "directory_name": "gone_dir",
+                    "plugin_id": "gone_p",
+                    "channel": "manual",
+                    "source": "manual",
+                    "reason": "user_requested",
+                    "installed_at": "2026-01-01T00:00:00.000000Z",
+                    "updated_at": "2026-01-01T00:00:00.000000Z",
+                    "last_seen_at": "2026-01-03T00:00:00.000000Z",
+                    "removed": True,
+                    "removed_at": "2026-01-04T00:00:00.000000Z",
+                    "source_detail": None,
+                },
+            ],
+        },
+    )
+
+    replace_calls: list[Path] = []
+    orig_replace = importer.replace_with_busy_retry
+
+    def _spy_replace(src, dst):
+        replace_calls.append(Path(src))
+        return orig_replace(src, dst)
+
+    monkeypatch.setattr(importer, "replace_with_busy_retry", _spy_replace)
+    res = ensure_imported_or_load(store, data_root=data_root, config_dir=config_dir)
+    assert res.status == "imported"
+    assert len(replace_calls) == 1
+
+    snap = store.snapshot()
+    primary = snap["plugins"]["shared_p"]["install"]
+    assert primary["root_id"] == "user"
+    assert primary["last_seen_at"] == "2026-01-09T00:00:00.000000Z"
+    assert primary["bundle_ref"] == "bundle-123"
+    assert snap["plugins"].get("gone_p") is None
+    aux = snap["install_source_aux_entries"]
+    assert len(aux) == 2
+    assert {(row["plugin_id"], row["root_id"], row["removed"]) for row in aux} == {
+        ("gone_p", "user", True),
+        ("shared_p", "builtin", False),
+    }
+    assert snap["install_source_meta"] == {
+        "created_at": "2026-01-01T00:00:00.000000Z",
+        "updated_at": "2026-01-10T00:00:00.000000Z",
+    }
+
+    # 3. Leftover legacy file under maintenance mode is non-fatal on already_exists.
+    leftover = _write_json(
+        config_dir / LEGACY_PERMISSION_SWITCH_FILENAME,
+        {"schema_version": 1, "checks_disabled": True, "updated_at": None},
+    )
+    monkeypatch.setattr(
+        store,
+        "_assert_writable",
+        lambda *_a, **_k: (_ for _ in ()).throw(
+            MaintenanceModeError("maintenance_readonly", operation="save", target="plugin_host_state.json")
+        ),
+    )
+    already = ensure_imported_or_load(store, data_root=data_root, config_dir=config_dir)
+    assert already.status == "already_exists"
+    assert leftover.exists()

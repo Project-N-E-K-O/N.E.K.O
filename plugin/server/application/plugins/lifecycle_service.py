@@ -78,7 +78,6 @@ from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.installation_transactions import (
     UninstallOwnershipError,
     UninstallPluginError,
-    require_uninstall_ownership,
     uninstall_plugin,
 )
 from plugin.server.application.plugins._env_budgets import env_seconds

@@ -162,6 +162,20 @@ def remove_change_listener(listener: ChangeListener) -> None:
             _change_listeners.remove(listener)
 
 
+def _maintenance_mode_error_types() -> tuple[type[BaseException], ...]:
+    try:
+        from utils.cloudsave_runtime._shared import MaintenanceModeError
+
+        return (MaintenanceModeError,)
+    except Exception:
+        return ()
+
+
+def notify_permissions_changed(plugin_ids: "frozenset[str] | None") -> None:
+    """Notify permission change listeners for ``plugin_ids``."""
+    _notify_change(plugin_ids)
+
+
 def _notify_change(plugin_ids: "frozenset[str] | None") -> None:
     if plugin_ids is not None and not plugin_ids:
         return
@@ -561,7 +575,7 @@ class PluginPermissionStore:
                     mapped.code,
                 )
                 raise mapped from exc
-            except OSError as exc:
+            except (OSError, *_maintenance_mode_error_types()) as exc:
                 _errors.failed(
                     "save",
                     type(exc).__name__,
@@ -574,9 +588,28 @@ class PluginPermissionStore:
                     503,
                     details={"file": HOST_STATE_FILENAME, "retryable": True},
                 ) from exc
-        elif store.corrupt_locked:
-            # Allow recovery when a damaged file on disk has been repaired.
-            store.refresh_if_changed()
+        else:
+            # Refresh on disk changes (fast stat no-op when untouched) so
+            # cross-process mutations and corrupt-file recovery stay visible.
+            try:
+                store.refresh_if_changed()
+            except ServerDomainError as exc:
+                mapped = _map_host_state_error(exc)
+                _errors.failed(
+                    "read",
+                    mapped.code,
+                    "plugin permission store could not be loaded: error={}",
+                    mapped.code,
+                )
+                raise mapped from exc
+            except (OSError, *_maintenance_mode_error_types()) as exc:
+                _errors.failed(
+                    "read",
+                    type(exc).__name__,
+                    "plugin permission store could not be read: error={}",
+                    type(exc).__name__,
+                )
+                raise _read_failed("Plugin permission storage is unavailable") from exc
 
         try:
             snap = store.snapshot()
@@ -607,6 +640,8 @@ class PluginPermissionStore:
     ) -> Any:
         try:
             result = store.mutate(fn, skip_if_unchanged=skip_if_unchanged)
+        except ValueError:
+            raise
         except ServerDomainError as exc:
             mapped = _map_host_state_error(exc)
             op = "save" if mapped.code == WRITE_FAILED else "read"
@@ -617,7 +652,7 @@ class PluginPermissionStore:
                 mapped.code,
             )
             raise mapped from exc
-        except Exception as exc:
+        except (OSError, *_maintenance_mode_error_types(), Exception) as exc:
             _errors.failed(
                 "save",
                 type(exc).__name__,
@@ -702,59 +737,59 @@ class PluginPermissionStore:
     def sync_source(self, plugin_id: str, current: PluginSource | None) -> dict:
         """Reconcile a record with the plugin's current source and return it."""
         with self._lock:
-            store, snap = self._ensure_loaded()
-            cached = self._record_from_snapshot(snap, plugin_id)
-            if cached is None or current is None:
-                return copy.deepcopy(cached or {})
-            known = PluginSource.from_dict(cached.get("source"))
-            if known == current:
-                return copy.deepcopy(cached)
+            store, _snap = self._ensure_loaded()
+            if current is None:
+                store.refresh_if_changed()
+                return copy.deepcopy(
+                    self._record_from_snapshot(store.snapshot(), plugin_id) or {}
+                )
 
-            updated = copy.deepcopy(cached)
-            self._apply_source(updated, current)
+            first_binding_fallback: dict[str, Any] | None = None
+            was_first_binding = False
+            changed = False
 
             def _apply(draft: dict[str, Any]) -> dict[str, Any]:
+                nonlocal first_binding_fallback, was_first_binding, changed
                 existing = self._record_from_snapshot(draft, plugin_id)
                 if existing is None:
                     return {}
+                known = PluginSource.from_dict(existing.get("source"))
+                if known == current:
+                    return existing
+                was_first_binding = known is None
                 rec = copy.deepcopy(existing)
                 self._apply_source(rec, current)
+                first_binding_fallback = copy.deepcopy(rec)
                 self._write_record_into_draft(draft, plugin_id, rec)
+                changed = True
                 return rec
 
-            if known is None:
-                # First binding is not a source change; a failed write must not
-                # turn a read into an error. The next call retries.
-                try:
-                    result = self._mutate_store(
-                        store, _apply, changed_ids=frozenset({plugin_id})
-                    )
-                except ServerDomainError as exc:
+            try:
+                result = self._mutate_store(
+                    store, _apply, skip_if_unchanged=True
+                )
+            except ServerDomainError as exc:
+                if was_first_binding and first_binding_fallback is not None:
+                    # First binding is not a source change; a failed write must not
+                    # turn a read into an error. The next call retries.
                     _errors.failed(
                         "bind",
                         exc.code,
                         "plugin source binding was not saved: plugin_id={}",
                         plugin_id,
                     )
-                    return copy.deepcopy(updated)
-                else:
+                    return first_binding_fallback
+                raise
+            if changed:
+                if was_first_binding:
                     _errors.recovered("bind", "plugin source bindings are saved again")
-                    return copy.deepcopy(result)
-
-            result = self._mutate_store(
-                store, _apply, changed_ids=frozenset({plugin_id})
-            )
+                _notify_change(frozenset({plugin_id}))
             return copy.deepcopy(result)
 
     def bind_unbound_source(self, plugin_id: str, source: PluginSource) -> bool:
         """Bind a record that has no source yet to ``source`` and save it."""
         with self._lock:
-            store, snap = self._ensure_loaded()
-            cached = self._record_from_snapshot(snap, plugin_id)
-            if cached is None:
-                return False
-            if PluginSource.from_dict(cached.get("source")) is not None:
-                return False
+            store, _snap = self._ensure_loaded()
 
             def _apply(draft: dict[str, Any]) -> bool:
                 existing = self._record_from_snapshot(draft, plugin_id)
@@ -873,35 +908,44 @@ class PluginPermissionStore:
         if not plugin_id:
             raise ValueError("plugin_id is required")
         with self._lock:
-            store, snap = self._ensure_loaded()
-            record = self._record_from_snapshot(snap, plugin_id)
-            if known_id is None:
-                if record is None or permission_id not in record.get("permissions", {}):
-                    raise ValueError(f"Unknown permission: {permission_id!r}")
-            if record is None and not (answer and known_id is not None):
-                return {}
-            known = (
-                PluginSource.from_dict(record.get("source"))
-                if record is not None
-                else None
-            )
-            source_changes = source is not None and known != source
-            if known_id is not None and not source_changes and not answer:
-                entry = (record.get("permissions") or {}).get(known_id)
-                if isinstance(entry, dict) and entry.get("state") == STATE_UNDECIDED:
-                    return copy.deepcopy(record)
-                if entry is None and not (
-                    record.get(LEGACY_DENIED) and known_id in LEGACY_IDS
-                ):
-                    return copy.deepcopy(record)
+            store, _snap = self._ensure_loaded()
+            changed = False
 
             def _apply(draft: dict[str, Any]) -> dict[str, Any]:
-                rec = self._record_from_snapshot(draft, plugin_id)
-                if rec is None:
-                    rec = {
+                nonlocal changed
+                record = self._record_from_snapshot(draft, plugin_id)
+                if known_id is None:
+                    if record is None or permission_id not in record.get("permissions", {}):
+                        raise ValueError(f"Unknown permission: {permission_id!r}")
+                if record is None and not (answer and known_id is not None):
+                    return {}
+                known = (
+                    PluginSource.from_dict(record.get("source"))
+                    if record is not None
+                    else None
+                )
+                source_changes = source is not None and known != source
+                if (
+                    known_id is not None
+                    and not source_changes
+                    and not answer
+                    and record is not None
+                ):
+                    entry = (record.get("permissions") or {}).get(known_id)
+                    if isinstance(entry, dict) and entry.get("state") == STATE_UNDECIDED:
+                        return record
+                    if entry is None and not (
+                        record.get(LEGACY_DENIED) and known_id in LEGACY_IDS
+                    ):
+                        return record
+                rec = (
+                    copy.deepcopy(record)
+                    if record is not None
+                    else {
                         "source": source.to_dict() if source is not None else None,
                         "permissions": {},
                     }
+                )
                 self._apply_source(rec, source)
                 now = _now()
                 rec.pop(GRANTS_RESET, None)
@@ -918,11 +962,14 @@ class PluginPermissionStore:
                 _restore_legacy_denial(rec, was_granted)
                 rec["updated_at"] = now
                 self._write_record_into_draft(draft, plugin_id, rec)
+                changed = True
                 return rec
 
             result = self._mutate_store(
-                store, _apply, changed_ids=frozenset({plugin_id})
+                store, _apply, skip_if_unchanged=True
             )
+            if changed:
+                _notify_change(frozenset({plugin_id}))
             return copy.deepcopy(result)
 
     def apply_legacy_decision(
@@ -957,11 +1004,7 @@ class PluginPermissionStore:
                     continue
                 approved.add(permission_id)
         with self._lock:
-            store, snap = self._ensure_loaded()
-            existing_before = self._record_from_snapshot(snap, plugin_id)
-            if existing_before is None and decision is None:
-                return {}
-
+            store, _snap = self._ensure_loaded()
             changed = False
 
             def _apply(draft: dict[str, Any]) -> dict[str, Any]:
@@ -1030,11 +1073,7 @@ class PluginPermissionStore:
     def drop_grants(self, plugin_id: str) -> dict | None:
         """Drop what a source change drops, without changing the source."""
         with self._lock:
-            store, snap = self._ensure_loaded()
-            cached = self._record_from_snapshot(snap, plugin_id)
-            if cached is None:
-                return None
-
+            store, _snap = self._ensure_loaded()
             changed = False
 
             def _apply(draft: dict[str, Any]) -> dict[str, Any] | None:
@@ -1042,23 +1081,7 @@ class PluginPermissionStore:
                 prior = self._record_from_snapshot(draft, plugin_id)
                 if prior is None:
                     return None
-                record = copy.deepcopy(prior)
-                now = _now()
-                if _had_decisions(record):
-                    _mark_reset(record, now)
-                    record["source_changed_at"] = now
-                _drop_for_source_change(record)
-                if not any(record.get(marker) for marker in KEPT_ON_SOURCE_CHANGE):
-                    if not record.get(GRANTS_RESET):
-                        changed = True
-                        self._write_record_into_draft(draft, plugin_id, None)
-                        return prior
-                    record["source"] = None
-                if record == prior:
-                    return prior
-                record["updated_at"] = now
-                changed = True
-                self._write_record_into_draft(draft, plugin_id, record)
+                changed = reset_permissions_for_source_change_in_draft(draft, plugin_id)
                 return prior
 
             result = self._mutate_store(store, _apply, skip_if_unchanged=True)
@@ -1069,15 +1092,13 @@ class PluginPermissionStore:
     def forget(self, plugin_id: str) -> dict | None:
         """Drop every grant of ``plugin_id``; returns the removed record."""
         with self._lock:
-            store, snap = self._ensure_loaded()
-            if self._record_from_snapshot(snap, plugin_id) is None:
-                return None
+            store, _snap = self._ensure_loaded()
 
             def _apply(draft: dict[str, Any]) -> dict[str, Any] | None:
                 removed = self._record_from_snapshot(draft, plugin_id)
                 if removed is None:
                     return None
-                self._write_record_into_draft(draft, plugin_id, None)
+                forget_permissions_in_draft(draft, plugin_id)
                 return removed
 
             removed = self._mutate_store(store, _apply, skip_if_unchanged=True)
@@ -1095,17 +1116,20 @@ class PluginPermissionStore:
         with self._lock:
             store, snap = self._ensure_loaded()
             target_ids = sorted(set(plugin_ids))
-
-            # Pre-check so we skip write fence & disk write when nothing is dropped.
-            to_drop: list[str] = []
+            if not target_ids:
+                return []
+            # Skip disk/store mutation completely when the freshly synced snapshot
+            # already shows nothing to drop.
+            would_drop = False
             for plugin_id in target_ids:
                 record = self._record_from_snapshot(snap, plugin_id)
                 if record is None:
                     continue
                 if should_forget is not None and not should_forget(plugin_id, record):
                     continue
-                to_drop.append(plugin_id)
-            if not to_drop:
+                would_drop = True
+                break
+            if not would_drop:
                 return []
 
             def _apply(draft: dict[str, Any]) -> list[str]:
@@ -1130,16 +1154,60 @@ class PluginPermissionStore:
     def restore(self, plugin_id: str, record: dict | None) -> None:
         """Put back an earlier record (rollback only); ``None`` removes it."""
         with self._lock:
-            store, snap = self._ensure_loaded()
-            current = self._record_from_snapshot(snap, plugin_id)
-            if current == (record or None):
-                return
+            store, _snap = self._ensure_loaded()
+            target = copy.deepcopy(record) if record else None
+            changed = False
 
             def _apply(draft: dict[str, Any]) -> None:
+                nonlocal changed
+                current = self._record_from_snapshot(draft, plugin_id)
+                if current == target:
+                    return
                 self._write_record_into_draft(
-                    draft, plugin_id, copy.deepcopy(record) if record else None
+                    draft, plugin_id, copy.deepcopy(target)
                 )
+                changed = True
 
-            self._mutate_store(
-                store, _apply, changed_ids=frozenset({plugin_id})
-            )
+            self._mutate_store(store, _apply, skip_if_unchanged=True)
+            if changed:
+                _notify_change(frozenset({plugin_id}))
+
+
+def reset_permissions_for_source_change_in_draft(
+    draft: dict[str, Any], plugin_id: str
+) -> bool:
+    """Drop a plugin's grants for a source change inside a ``HostStateStore`` draft.
+
+    Preserves ``KEPT_ON_SOURCE_CHANGE`` markers; removes the record when no kept
+    markers or reset metadata remain. Returns True iff ``draft`` changed.
+    """
+    prior = PluginPermissionStore._record_from_snapshot(draft, plugin_id)
+    if prior is None:
+        return False
+    record = copy.deepcopy(prior)
+    now = _now()
+    if _had_decisions(record):
+        _mark_reset(record, now)
+        record["source_changed_at"] = now
+    _drop_for_source_change(record)
+    if not any(record.get(marker) for marker in KEPT_ON_SOURCE_CHANGE):
+        if not record.get(GRANTS_RESET):
+            PluginPermissionStore._write_record_into_draft(draft, plugin_id, None)
+            return True
+        record["source"] = None
+    if record == prior:
+        return False
+    record["updated_at"] = now
+    PluginPermissionStore._write_record_into_draft(draft, plugin_id, record)
+    return True
+
+
+def forget_permissions_in_draft(draft: dict[str, Any], plugin_id: str) -> bool:
+    """Drop every permission record for ``plugin_id`` inside a ``HostStateStore`` draft.
+
+    Returns True iff ``draft`` changed.
+    """
+    if PluginPermissionStore._record_from_snapshot(draft, plugin_id) is None:
+        return False
+    PluginPermissionStore._write_record_into_draft(draft, plugin_id, None)
+    return True

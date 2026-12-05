@@ -622,15 +622,21 @@ class ServerLifecycleService:
 
             await asyncio.to_thread(ensure_imported_or_load, get_host_state_store())
         except Exception as exc:
-            logger.error(
-                "host state legacy import/load failed at startup: err_type={}, err={}",
-                type(exc).__name__,
-                str(exc),
-            )
+            if getattr(exc, "code", None) == "CLOUDSAVE_WRITE_FENCE_ACTIVE":
+                logger.warning(
+                    "host state legacy import deferred at startup due to maintenance mode: {}",
+                    exc,
+                )
+            else:
+                logger.error(
+                    "host state legacy import/load failed at startup: err_type={}, err={}",
+                    type(exc).__name__,
+                    str(exc),
+                )
         # Load the master switch's host setting before anything asks for it;
         # checks only ever read the cached value.
         from plugin.server.infrastructure.permission_switch import switch_store
-        switch_store.load()
+        await asyncio.to_thread(switch_store.load)
         from plugin.core.capability_policy import startup_notices
         for notice in startup_notices():
             logger.warning("{}", notice)

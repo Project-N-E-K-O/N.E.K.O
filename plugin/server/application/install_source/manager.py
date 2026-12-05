@@ -1,15 +1,13 @@
-"""InstallSourceManager module-level helpers.
+"""InstallSourceManager module-level helpers and manager class.
 
-This module implements the path-resolution, error type, atomic-write,
-and parser / serializer primitives used by :class:`InstallSourceManager`.
-The class itself is added in a later task; for now this file exposes only
-the module-level helpers described in design §4.1 / §5.1 / §5.2 / §5.3:
+This module implements the path-resolution, error type, HostStateStore
+projection helpers, and parser / serializer primitives used by
+:class:`InstallSourceManager`:
 
 * :func:`resolve_lock_path` — resolves the on-disk lock file path (Req 1.1 / 1.2).
 * :func:`classify_plugin_path` — reverse-maps a plugin directory path to its
   ``(root_id, directory_name)`` primary key (design Fix 3).
 * :class:`InstallSourceError` — the module's structured exception type.
-* :func:`_atomic_write` — POSIX-style atomic file write (Req 1.3 / 1.4 / 12.1 / 12.3).
 * :func:`_normalize_ts` — timestamp normalization to ``%Y-%m-%dT%H:%M:%S.%fZ``
   with graceful fallback (design §3.6 / Fix 7).
 * :func:`_parse_lock` — tolerant ``bytes → LockFile`` parser following the
@@ -185,43 +183,6 @@ def resolve_lock_path(*, state_root: Path | None = None) -> Path:
     return shared_path.with_name(f"plugins.{scope}.lock.json")
 
 
-def _resolve_legacy_lock_path(lock_path: Path) -> Path | None:
-    """Return the root-local predecessor of an execution-root-scoped lock.
-
-    Before executable plugin code and persistent state were separated, an
-    explicit ``PLUGIN_CONFIG_ROOT`` also moved ``plugins.lock.json`` beside
-    that root. That path carries enough identity to migrate into the scoped
-    state-root filename. The briefly-used unscoped state-root lock is
-    deliberately not a migration source: its rows cannot be attributed to one
-    of several execution roots safely.
-
-    Compatibility lookup is deliberately disabled for an explicit
-    ``NEKO_PLUGIN_INSTALL_LOCK_PATH`` and for managers using a caller-supplied
-    non-canonical path.  This keeps both override contracts authoritative and
-    prevents tests or embedded callers from unexpectedly reading process-wide
-    legacy state.
-    """
-
-    if os.environ.get("NEKO_PLUGIN_INSTALL_LOCK_PATH", "").strip():
-        return None
-
-    legacy_config_root = os.environ.get("PLUGIN_CONFIG_ROOT", "").strip()
-    if not legacy_config_root:
-        return None
-
-    canonical_path = resolve_lock_path()
-    if lock_path.expanduser().resolve(strict=False) != canonical_path:
-        return None
-
-    legacy_path = (
-        Path(legacy_config_root).expanduser().resolve(strict=False).parent
-        / "plugins.lock.json"
-    ).resolve(strict=False)
-    if legacy_path != canonical_path and legacy_path.exists():
-        return legacy_path
-    return None
-
-
 # ---------------------------------------------------------------------------
 # Plugin path classification (design Fix 3)
 # ---------------------------------------------------------------------------
@@ -353,58 +314,8 @@ def classify_plugin_path(
 
 
 # ---------------------------------------------------------------------------
-# Atomic write (Req 1.3, 1.4, 12.1, 12.3)
+# Atomic exclusive create helper (used by legacy import & integration tests)
 # ---------------------------------------------------------------------------
-
-
-def _atomic_write(lock_path: Path, payload: bytes) -> None:
-    """Write ``payload`` to ``lock_path`` atomically via a ``tmp + rename`` dance.
-
-    Steps:
-
-    1. Ensure the parent directory exists.
-    2. Write ``payload`` to ``<parent>/plugins.lock.json.<pid>.<uuid>.tmp``.
-    3. ``os.replace`` the temp file over ``lock_path``. POSIX rename is
-       atomic by kernel guarantee. Windows is atomic for same-volume
-       renames but can transiently fail with WinError 32 when another
-       process (antivirus, Explorer preview, OneDrive) has the target
-       file open — we retry a few times with a short backoff.
-    4. On any exception, unlink the temp file best-effort and re-raise.
-    """
-
-    parent = lock_path.parent
-    parent.mkdir(parents=True, exist_ok=True)
-
-    tmp_name = f"plugins.lock.json.{os.getpid()}.{uuid.uuid4().hex}.tmp"
-    tmp_path = parent / tmp_name
-
-    try:
-        tmp_path.write_bytes(payload)
-        # Windows AV / Explorer can briefly hold an open handle on the
-        # target, causing os.replace → PermissionError (WinError 32).
-        # Retry 3 times with 50/100/200 ms backoff before giving up.
-        # POSIX doesn't need this but the retry is cheap there too.
-        last_exc: BaseException | None = None
-        for attempt_ms in (0, 50, 100, 200):
-            if attempt_ms:
-                time.sleep(attempt_ms / 1000.0)
-            try:
-                os.replace(tmp_path, lock_path)
-                return
-            except PermissionError as exc:
-                last_exc = exc
-                continue
-        # Exhausted retries — re-raise the last PermissionError.
-        assert last_exc is not None
-        raise last_exc
-    except BaseException:
-        # suppress(OSError), not just FileNotFoundError: when a handle holds the target,
-        # os.replace raises PermissionError, and the following unlink is often denied for the same reason.
-        # Suppressing only FileNotFoundError exposes the unlink exception to callers while relegating the real cause
-        # to __context__. Match utils/file_utils.atomic_write_text.
-        with suppress(OSError):
-            tmp_path.unlink()
-        raise
 
 
 def _atomic_create_if_missing(lock_path: Path, payload: bytes) -> bool:
@@ -465,29 +376,6 @@ def _atomic_create_if_missing(lock_path: Path, payload: bytes) -> bool:
         with suppress(OSError):
             tmp_path.unlink()
         raise
-
-
-def _sweep_stale_tmp_files(lock_path: Path) -> None:
-    """Remove ``plugins.lock.json.*.tmp`` leftovers from previous runs.
-
-    A hard process kill (SIGKILL, taskkill, power loss) between
-    ``write_bytes`` and ``os.replace`` leaves the tmp file behind. These
-    are harmless (nothing ever reads them) but they accumulate and
-    confuse users browsing the config directory. We sweep once at
-    startup; never fatal — any error is swallowed.
-    """
-
-    parent = lock_path.parent
-    if not parent.is_dir():
-        return
-    pattern = f"{lock_path.name}.*.tmp"
-    try:
-        stale = list(parent.glob(pattern))
-    except OSError:
-        return
-    for path in stale:
-        with suppress(OSError):
-            path.unlink()
 
 
 # ---------------------------------------------------------------------------
@@ -1112,7 +1000,7 @@ def _serialize_entry_for_json(entry: LockEntry) -> dict[str, Any]:
 def _serialize_lock(lock: LockFile) -> bytes:
     """Serialize a :class:`LockFile` snapshot to UTF-8 JSON bytes.
 
-    Deterministic output, suitable for atomic write via :func:`_atomic_write`.
+    Deterministic output across writes.
     Entries are sorted by ``(root_id, directory_name)`` lexicographically
     so identical input produces identical output regardless of in-memory
     iteration order.
@@ -1413,6 +1301,152 @@ def _apply_lock_file_to_host_state(draft: dict[str, Any], lock: LockFile) -> Non
     }
 
 
+def _apply_single_entry_to_host_state(
+    draft: dict[str, Any],
+    entry: LockEntry,
+    *,
+    updated_at: str,
+    created_at: str | None = None,
+    superseded_key: tuple[str, str] | None = None,
+) -> None:
+    """Update only the affected ``(root_id, directory_name)`` / ``plugin_id`` in ``draft``."""
+    from plugin.server.infrastructure.host_state_store import (
+        make_default_permissions_entry,
+        make_default_plugin_entry,
+        make_default_runtime_entry,
+    )
+
+    plugins = draft["plugins"]
+    target_key = entry.primary_key
+    target_pid = (entry.plugin_id or entry.directory_name).strip()
+    drop_keys: set[tuple[str, str]] = {target_key}
+    if superseded_key is not None:
+        drop_keys.add(superseded_key)
+
+    vendor_keys: dict[tuple[str, str], str] = {}
+    affected_entries: list[LockEntry] = []
+
+    def _collect_vendor_key(inst: dict[str, Any]) -> tuple[str, str] | None:
+        root_id_val = inst.get("root_id")
+        rel_val = inst.get("rel_code_path")
+        if not isinstance(root_id_val, str) or not isinstance(rel_val, str):
+            return None
+        key = (root_id_val, rel_val)
+        vkey = inst.get("vendor_key")
+        if isinstance(vkey, str) and vkey:
+            vendor_keys[key] = vkey
+        return key
+
+    default_runtime = make_default_runtime_entry()
+    default_perms = make_default_permissions_entry()
+    for pid in list(plugins.keys()):
+        p_entry = plugins.get(pid)
+        if not isinstance(p_entry, dict):
+            continue
+        inst = p_entry.get("install")
+        if not isinstance(inst, dict):
+            continue
+        inst_key = _collect_vendor_key(inst)
+        raw_inst_pid = inst.get("plugin_id")
+        inst_pid = (
+            raw_inst_pid.strip()
+            if isinstance(raw_inst_pid, str) and raw_inst_pid.strip()
+            else pid
+        )
+        if pid == target_pid or inst_pid == target_pid or (inst_key is not None and inst_key in drop_keys):
+            p_entry["install"] = None
+            if p_entry.get("runtime") == default_runtime and p_entry.get("permissions") == default_perms:
+                del plugins[pid]
+            if inst_key not in drop_keys:
+                converted = _host_install_dict_to_lock_entry(
+                    inst,
+                    fallback_plugin_id=pid,
+                    now=updated_at,
+                    profile_dirs={},
+                )
+                if converted is not None:
+                    affected_entries.append(converted)
+
+    kept_aux: list[dict[str, Any]] = []
+    raw_aux = draft.get("install_source_aux_entries")
+    if isinstance(raw_aux, list):
+        for inst in raw_aux:
+            if not isinstance(inst, dict):
+                continue
+            inst_key = _collect_vendor_key(inst)
+            raw_pid = inst.get("plugin_id")
+            inst_pid = (
+                raw_pid.strip()
+                if isinstance(raw_pid, str) and raw_pid.strip()
+                else str(inst.get("rel_code_path") or "").strip()
+            )
+            if inst_pid == target_pid or (inst_key is not None and inst_key in drop_keys):
+                if inst_key not in drop_keys:
+                    converted = _host_install_dict_to_lock_entry(
+                        inst,
+                        fallback_plugin_id=inst_pid,
+                        now=updated_at,
+                        profile_dirs={},
+                    )
+                    if converted is not None:
+                        affected_entries.append(converted)
+            else:
+                kept_aux.append(inst)
+
+    affected_entries.append(entry)
+    grouped: dict[str, list[LockEntry]] = {}
+    for item in affected_entries:
+        group_key = (item.plugin_id or item.directory_name).strip()
+        if not group_key:
+            continue
+        grouped.setdefault(group_key, []).append(item)
+
+    for group_pid, candidates in sorted(grouped.items()):
+        candidates_sorted = sorted(candidates, key=_entry_priority, reverse=True)
+        primary = candidates_sorted[0]
+        p_entry = plugins.setdefault(group_pid, make_default_plugin_entry())
+        existing_inst = p_entry.get("install")
+        existing_vkey = (
+            existing_inst.get("vendor_key")
+            if isinstance(existing_inst, dict) and isinstance(existing_inst.get("vendor_key"), str)
+            else vendor_keys.get(primary.primary_key)
+        )
+        p_entry["install"] = _lock_entry_to_host_install_dict(
+            primary,
+            existing_vendor_key=existing_vkey,
+        )
+        for extra in candidates_sorted[1:]:
+            kept_aux.append(
+                _lock_entry_to_host_install_dict(
+                    extra,
+                    existing_vendor_key=vendor_keys.get(extra.primary_key),
+                )
+            )
+
+    if kept_aux:
+        draft["install_source_aux_entries"] = kept_aux
+    else:
+        draft.pop("install_source_aux_entries", None)
+
+    prev_meta = draft.get("install_source_meta")
+    effective_created = created_at
+    if effective_created is None and isinstance(prev_meta, dict):
+        effective_created = prev_meta.get("created_at")
+    draft["install_source_meta"] = {
+        "updated_at": updated_at,
+        "created_at": effective_created,
+    }
+
+
+def _maintenance_mode_error_types() -> tuple[type[BaseException], ...]:
+    """Lazily return ``(MaintenanceModeError,)`` when cloudsave_runtime is importable."""
+    try:
+        from utils.cloudsave_runtime import MaintenanceModeError
+    except ImportError:
+        return ()
+    return (MaintenanceModeError,)
+
+
 # ---------------------------------------------------------------------------
 # InstallSourceManager (backed by HostStateStore)
 # ---------------------------------------------------------------------------
@@ -1562,6 +1596,40 @@ class InstallSourceManager:
         self._synced_state_rev = int(self._host_store.state_rev)
         self._synced_store_path = self._host_store.path
 
+    def _persist_single_entry_to_host_store_locked(
+        self,
+        entry: LockEntry,
+        *,
+        updated_at: str,
+        created_at: str | None = None,
+        superseded_key: tuple[str, str] | None = None,
+    ) -> None:
+        if superseded_key is not None and superseded_key != entry.primary_key:
+            self._profile_dirs.pop(superseded_key, None)
+        if entry.profile_dir:
+            self._profile_dirs[entry.primary_key] = entry.profile_dir
+        else:
+            self._profile_dirs.pop(entry.primary_key, None)
+
+        self._host_store.mutate(
+            lambda draft: _apply_single_entry_to_host_state(
+                draft,
+                entry,
+                updated_at=updated_at,
+                created_at=created_at,
+                superseded_key=superseded_key,
+            )
+        )
+        snap = self._host_store.snapshot()
+        self._current = _lock_file_from_host_state(
+            snap,
+            now=updated_at,
+            profile_dirs=self._profile_dirs,
+        )
+        self._synced_state_rev = int(self._host_store.state_rev)
+        self._synced_store_path = self._host_store.path
+        self._has_verified_snapshot = True
+
     def _refresh_projection_if_stale_locked(self) -> None:
         """Keep ``self._current`` aligned with ``self._host_store`` when ``state_rev`` advances.
 
@@ -1574,9 +1642,10 @@ class InstallSourceManager:
         if self._read_only:
             return
 
+        maintenance_errors = _maintenance_mode_error_types()
         try:
             self._host_store.refresh_if_changed()
-        except (ServerDomainError, OSError) as exc:
+        except (ServerDomainError, OSError, *maintenance_errors) as exc:
             self._has_verified_snapshot = False
             self._enter_read_only_degrade(reason=f"host_state_load_failed: {exc}")
             return
@@ -1601,7 +1670,7 @@ class InstallSourceManager:
 
         try:
             snap = self._host_store.snapshot()
-        except (ServerDomainError, OSError) as exc:
+        except (ServerDomainError, OSError, *maintenance_errors) as exc:
             self._has_verified_snapshot = False
             self._enter_read_only_degrade(reason=f"host_state_snapshot_failed: {exc}")
             return
@@ -1633,9 +1702,9 @@ class InstallSourceManager:
 
     @property
     def current_updated_at(self) -> str:
-        """``updated_at`` of the current in-memory :class:`LockFile` snapshot."""
+        """``updated_at`` of the current :class:`LockFile` snapshot."""
 
-        return self._current.updated_at
+        return self.snapshot().updated_at
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -1654,6 +1723,7 @@ class InstallSourceManager:
             ensure_imported_or_load,
         )
 
+        maintenance_errors = _maintenance_mode_error_types()
         with self._lock:
             now = self._now_iso()
             state_path = self._host_store.path
@@ -1667,7 +1737,7 @@ class InstallSourceManager:
                     )
                 else:
                     self._host_store.refresh_if_changed()
-            except (ServerDomainError, OSError) as exc:
+            except (ServerDomainError, OSError, *maintenance_errors) as exc:
                 self._has_verified_snapshot = False
                 self._enter_read_only_degrade(reason=f"host_state_load_failed: {exc}")
                 return
@@ -1681,7 +1751,7 @@ class InstallSourceManager:
 
             try:
                 snap = self._host_store.snapshot()
-            except (ServerDomainError, OSError) as exc:
+            except (ServerDomainError, OSError, *maintenance_errors) as exc:
                 self._has_verified_snapshot = False
                 self._enter_read_only_degrade(reason=f"host_state_snapshot_failed: {exc}")
                 return
@@ -1692,7 +1762,7 @@ class InstallSourceManager:
                     # self-heal by persisting the current verified snapshot.
                     try:
                         self._persist_lock_to_host_store(self._current)
-                    except (ServerDomainError, OSError) as exc:
+                    except (ServerDomainError, OSError, *maintenance_errors) as exc:
                         self._enter_read_only_degrade(
                             reason=f"host_state_missing: {state_path} ({exc})",
                             missing_lock=True,
@@ -1877,10 +1947,30 @@ class InstallSourceManager:
         """Persist ``new_lock`` to :class:`HostStateStore` before publishing."""
         if self.is_degraded:
             logger.debug("InstallSourceManager: save skipped (degraded)")
-        else:
-            self._persist_lock_to_host_store(new_lock)
-            self._has_verified_snapshot = True
+            return True
+        self._persist_lock_to_host_store(new_lock)
+        self._has_verified_snapshot = True
         self._current = new_lock
+        return True
+
+    def _publish_single_entry_locked(
+        self,
+        entry: LockEntry,
+        *,
+        updated_at: str,
+        created_at: str | None = None,
+        superseded_key: tuple[str, str] | None = None,
+    ) -> bool:
+        """Persist a single entry to :class:`HostStateStore` before publishing."""
+        if self.is_degraded:
+            logger.debug("InstallSourceManager: save skipped (degraded)")
+            return True
+        self._persist_single_entry_to_host_store_locked(
+            entry,
+            updated_at=updated_at,
+            created_at=created_at,
+            superseded_key=superseded_key,
+        )
         return True
 
     def _publish(self, new_lock: LockFile) -> None:
@@ -2021,6 +2111,7 @@ class InstallSourceManager:
             for _attempt in range(2):
                 if self._missing_lock_degraded and self._host_store.path.exists():
                     self.load()
+                self._refresh_projection_if_stale_locked()
                 old_lock = self._current
                 now = self._now_iso()
                 existing = self._find_entry(old_lock, root_id, directory_name)
@@ -2082,10 +2173,11 @@ class InstallSourceManager:
                         ),
                     )
 
-                new_lock = self._replace_entry(
-                    old_lock, new_entry, updated_at=now
-                )
-                if self._publish_or_reload_locked(new_lock):
+                if self._publish_single_entry_locked(
+                    new_entry,
+                    updated_at=now,
+                    created_at=old_lock.created_at,
+                ):
                     return
             raise OSError(f"lock file concurrently reappeared at {self.lock_path}")
 
@@ -2188,6 +2280,7 @@ class InstallSourceManager:
             for _attempt in range(2):
                 if self._missing_lock_degraded and self._host_store.path.exists():
                     self.load()
+                self._refresh_projection_if_stale_locked()
                 old_lock = self._current
                 now = self._now_iso()
                 existing = self._find_entry(old_lock, root_id, directory_name)
@@ -2265,10 +2358,11 @@ class InstallSourceManager:
                         profile_installed=bool(profile_dir),
                     )
 
-                new_lock = self._replace_entry(
-                    old_lock, new_entry, updated_at=now
-                )
-                if self._publish_or_reload_locked(new_lock):
+                if self._publish_single_entry_locked(
+                    new_entry,
+                    updated_at=now,
+                    created_at=old_lock.created_at,
+                ):
                     return
             raise OSError(f"lock file concurrently reappeared at {self.lock_path}")
 
@@ -2368,6 +2462,7 @@ class InstallSourceManager:
         with self._lock:
             if self._missing_lock_degraded and self._host_store.path.exists():
                 self.load()
+            self._refresh_projection_if_stale_locked()
             if self.is_degraded:
                 raise InstallSourceError(
                     "INSTALL_SOURCE_READ_ONLY",
@@ -2461,18 +2556,12 @@ class InstallSourceManager:
             )
 
             try:
-                base_lock = old_lock
-                if superseded_key is not None and superseded_key != new_entry.primary_key:
-                    base_lock = dataclasses.replace(
-                        old_lock,
-                        entries=tuple(
-                            e for e in old_lock.entries if e.primary_key != superseded_key
-                        ),
-                    )
-                new_lock = self._replace_entry(base_lock, new_entry, updated_at=now)
-                self._persist_lock_to_host_store(new_lock)
-                self._current = new_lock
-                self._has_verified_snapshot = True
+                self._persist_single_entry_to_host_store_locked(
+                    new_entry,
+                    updated_at=now,
+                    created_at=old_lock.created_at,
+                    superseded_key=superseded_key,
+                )
             except Exception as exc:
                 self._current = old_lock
                 raise InstallSourceError(
@@ -2594,15 +2683,19 @@ class InstallSourceManager:
             for _attempt in range(2):
                 if self._missing_lock_degraded and self._host_store.path.exists():
                     self.load()
+                self._refresh_projection_if_stale_locked()
                 old_lock = self._current
                 if self._find_entry(old_lock, entry.root_id, entry.directory_name) == entry:
                     # Never changed (e.g. the replacement's own write failed):
                     # nothing to write back.
                     return
                 now = self._now_iso()
-                new_lock = self._replace_entry(old_lock, entry, updated_at=now)
                 try:
-                    if self._publish_or_reload_locked(new_lock):
+                    if self._publish_single_entry_locked(
+                        entry,
+                        updated_at=now,
+                        created_at=old_lock.created_at,
+                    ):
                         return
                 except Exception as exc:
                     self._current = old_lock
@@ -2642,7 +2735,7 @@ class InstallSourceManager:
             builtin_root=self.builtin_root,
             user_root=self.user_root,
         )
-        entry = self._find_entry(self._current, root_id, directory_name)
+        entry = self._find_entry(self.snapshot(), root_id, directory_name)
         if entry is None or (entry.removed and not include_removed):
             return ""
         return entry.package_id
@@ -2688,7 +2781,7 @@ class InstallSourceManager:
             builtin_root=self.builtin_root,
             user_root=self.user_root,
         )
-        entry = self._find_entry(self._current, root_id, directory_name)
+        entry = self._find_entry(self.snapshot(), root_id, directory_name)
         if entry is None or (entry.removed and not include_removed):
             return ""
         return entry.profile_dir
@@ -2703,7 +2796,7 @@ class InstallSourceManager:
 
         if not plugin_ref:
             return None
-        for entry in self._current.entries:
+        for entry in self.snapshot().entries:
             if entry.removed:
                 continue
             if entry.channel != "market":
@@ -2729,7 +2822,7 @@ class InstallSourceManager:
         if not plugin_ref:
             return None
         matches: list[LockEntry] = []
-        for entry in self._current.entries:
+        for entry in self.snapshot().entries:
             if entry.removed or entry.root_id != "user":
                 continue
             matches_declared_id = entry.plugin_id == plugin_ref
@@ -2806,6 +2899,7 @@ class InstallSourceManager:
             for _attempt in range(2):
                 if self._missing_lock_degraded and self._host_store.path.exists():
                     self.load()
+                self._refresh_projection_if_stale_locked()
                 old_lock = self._current
                 existing = self._find_entry(old_lock, root_id, directory_name)
                 if existing is None:
@@ -2825,8 +2919,11 @@ class InstallSourceManager:
                     removed_at=now,
                     updated_at=now,
                 )
-                new_lock = self._replace_entry(old_lock, new_entry, updated_at=now)
-                if self._publish_or_reload_locked(new_lock):
+                if self._publish_single_entry_locked(
+                    new_entry,
+                    updated_at=now,
+                    created_at=old_lock.created_at,
+                ):
                     return
             raise OSError(f"lock file concurrently reappeared at {self.lock_path}")
 
@@ -2908,7 +3005,7 @@ class InstallSourceManager:
           / 15.5 / design §5.2).
         """
 
-        snapshot = self._current  # Fix 2 — no lock.
+        snapshot = self.snapshot()
         entry: LockEntry | None = None
 
         # —— Step 1: path-priority lookup (Fix 1) ——
@@ -3007,7 +3104,6 @@ __all__ = [
     "InstallSourceManager",
     "resolve_lock_path",
     "classify_plugin_path",
-    "_atomic_write",
     "_normalize_ts",
     "_parse_lock",
     "_serialize_lock",

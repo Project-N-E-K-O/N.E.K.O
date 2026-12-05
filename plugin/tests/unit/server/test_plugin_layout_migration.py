@@ -633,3 +633,55 @@ async def test_host_state_legacy_layout_migrated_ids_prevents_resurrection(
     assert second.migrated == ()
     assert second.skipped == ("study_companion",)
     assert not (exec_root / "study_companion").exists()
+
+
+@pytest.mark.asyncio
+async def test_migration_skips_legacy_plugin_when_generation_install_already_exists(
+    tmp_path: Path,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_default_plugin_entry,
+    )
+
+    state_root = tmp_path / "user" / "plugins"
+    exec_root = tmp_path / "exec" / "plugins"
+    builtin_root = tmp_path / "builtin" / "plugins"
+    _write_plugin(state_root, "study_companion")
+    gen_dir = _write_plugin(exec_root / ".g" / "1234abcd", "study_companion")
+    assert gen_dir.is_dir()
+
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+
+    def _seed(draft: dict[str, object]) -> None:
+        plugins = draft["plugins"]
+        assert isinstance(plugins, dict)
+        entry = make_default_plugin_entry()
+        entry["install"] = {
+            "root_id": "user",
+            "rel_code_path": ".g/1234abcd/study_companion",
+            "channel": "market",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": None,
+            "installed_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+            "last_seen_at": "2026-01-01T00:00:00.000000Z",
+            "plugin_id": "study_companion",
+            "removed": False,
+        }
+        plugins["study_companion"] = entry
+
+    store.mutate(_seed)
+
+    result = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        builtin_root=builtin_root,
+        host_state_store=store,
+    )
+
+    assert result.migrated == ()
+    assert result.blocked == ()
+    assert result.skipped == ("study_companion",)
+    assert not (exec_root / "study_companion").exists()

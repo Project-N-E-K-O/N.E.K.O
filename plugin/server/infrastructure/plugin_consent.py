@@ -8,6 +8,7 @@ deletions now operate against :class:`HostStateStore`.
 
 from __future__ import annotations
 
+import copy
 import threading
 from pathlib import Path
 from typing import Any
@@ -121,6 +122,15 @@ def _read_error(exc: Exception, *, corrupt_locked: bool = False) -> ServerDomain
     )
 
 
+def _maintenance_mode_error_types() -> tuple[type[BaseException], ...]:
+    try:
+        from utils.cloudsave_runtime._shared import MaintenanceModeError
+
+        return (MaintenanceModeError,)
+    except Exception:
+        return ()
+
+
 def _write_error(exc: Exception, *, corrupt_locked: bool = False) -> ServerDomainError:
     details: dict[str, Any] = {"file": HOST_STATE_FILENAME}
     if corrupt_locked:
@@ -190,7 +200,7 @@ class PluginConsentStore:
             if exc.code == "PLUGIN_HOST_STATE_WRITE_FAILED":
                 raise _write_error(exc) from exc
             raise _read_error(exc, corrupt_locked=store.corrupt_locked) from exc
-        except OSError as exc:
+        except (OSError, *_maintenance_mode_error_types()) as exc:
             raise _write_error(exc) from exc
         if store.corrupt_locked:
             raise _read_error(
@@ -212,13 +222,14 @@ class PluginConsentStore:
         with self._lock:
             store = self._ensure_ready()
 
-            def _remove(draft: dict[str, Any]) -> None:
+            def _remove(draft: dict[str, Any]) -> bool:
                 entry = draft["plugins"].get(plugin_id)
                 if not isinstance(entry, dict):
-                    return
+                    return False
                 perms = entry.get("permissions")
                 if not isinstance(perms, dict):
-                    return
+                    return False
+                before = copy.deepcopy(perms)
                 grants = perms.get("grants")
                 if isinstance(grants, dict):
                     for key in [
@@ -231,21 +242,30 @@ class PluginConsentStore:
                 perms["legacy_denial_superseded"] = False
                 perms.pop("legacy_approved", None)
                 perms.pop("legacy_decided_at", None)
+                if perms == before:
+                    return False
                 if (
                     entry.get("install") is None
                     and entry.get("runtime") == make_default_runtime_entry()
                     and perms == make_default_permissions_entry()
                 ):
                     del draft["plugins"][plugin_id]
+                return True
 
             try:
-                store.mutate(_remove, skip_if_unchanged=True)
+                changed = bool(store.mutate(_remove, skip_if_unchanged=True))
             except ServerDomainError as exc:
                 if store.corrupt_locked:
                     raise _read_error(exc, corrupt_locked=True) from exc
                 raise _write_error(exc) from exc
-            except OSError as exc:
+            except (OSError, *_maintenance_mode_error_types()) as exc:
                 raise _write_error(exc) from exc
+            if changed:
+                from plugin.server.infrastructure.plugin_permissions import (
+                    notify_permissions_changed,
+                )
+
+                notify_permissions_changed(frozenset({plugin_id}))
 
 
 consent_store = PluginConsentStore()

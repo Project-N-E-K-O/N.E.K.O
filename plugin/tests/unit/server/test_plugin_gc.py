@@ -302,6 +302,7 @@ class TestPluginInstallationTransaction:
             host_state_store=store,
             gc=gc,
             is_running=lambda _pid: _async_val(False),
+            refresh_registry=None,
             evict_modules=lambda _pid: None,
             dependencies_pending_fn=lambda *_a, **_kw: False,
             reusable_vendor_key_fn=lambda *_a, **_kw: None,
@@ -357,6 +358,7 @@ class TestPluginInstallationTransaction:
             is_running=lambda _pid: _async_val(True),
             stop_plugin=lambda _pid: _async_val(None),
             start_plugin=_start,
+            refresh_registry=None,
             evict_modules=lambda _pid: None,
             dependencies_pending_fn=lambda *_a, **_kw: False,
             reusable_vendor_key_fn=lambda *_a, **_kw: None,
@@ -583,3 +585,396 @@ async def _async_val(value):
 
 async def _async_append(target: list[str], item: str) -> None:
     target.append(item)
+
+
+class TestTransactionHardeningTrack1B:
+    @pytest.mark.asyncio
+    async def test_b2_failed_rollback_flip_does_not_run_gc(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _exec, _builtin, rt_root, store, catalog, gc = _make_env(tmp_path)
+        old_rel, old_dir = _seed_active_gen(store, catalog, "demo", version="1.0.0")
+        gc_calls = 0
+
+        def _counting_gc() -> object:
+            nonlocal gc_calls
+            gc_calls += 1
+            return gc.run()
+
+        monkeypatch.setattr(gc, "run", _counting_gc)
+
+        real_mutate = store.mutate
+        mutate_calls = 0
+
+        def _fail_second_mutate(fn, **kwargs):
+            nonlocal mutate_calls
+            mutate_calls += 1
+            if mutate_calls == 2:
+                raise OSError("rollback disk full")
+            return real_mutate(fn, **kwargs)
+
+        monkeypatch.setattr(store, "mutate", _fail_second_mutate)
+
+        tx = PluginInstallationTransaction(
+            catalog=catalog,
+            host_state_store=store,
+            gc=gc,
+            is_running=lambda _pid: _async_val(False),
+            refresh_registry=None,
+            evict_modules=lambda _pid: None,
+            dependencies_pending_fn=lambda *_a, **_kw: False,
+            reusable_vendor_key_fn=lambda *_a, **_kw: None,
+            migrate_profiles_fn=lambda _pid, _mp: False,
+            runtime_data_root=rt_root,
+            check_root_separation=False,
+        )
+
+        async def _prepare(new_dir: Path) -> dict:
+            _write_manifest(new_dir, "demo", version="2.0.0")
+            return {}
+
+        async def _fail_post(_new_dir: Path) -> None:
+            raise RuntimeError("post commit failed")
+
+        with pytest.raises(InstallTransactionError) as exc_info:
+            await tx.install_or_replace(
+                InstallTransactionRequest(plugin_id="demo", channel="market"),
+                prepare_payload=_prepare,
+                post_commit_validate=_fail_post,
+            )
+
+        assert exc_info.value.rollback_status == "incomplete"
+        assert gc_calls == 0
+        # old_dir MUST NOT be deleted when RollbackFlip failed!
+        assert old_dir.is_dir()
+        assert store.get_install_record("demo")["rel_code_path"] != old_rel
+
+    @pytest.mark.asyncio
+    async def test_b8_refresh_registry_default_vs_explicit_none(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import plugin.server.application.plugins.installation_transactions.transaction as tx_mod
+
+        _exec, _builtin, rt_root, store, catalog, gc = _make_env(tmp_path)
+        default_calls = 0
+
+        async def _fake_default_refresh() -> None:
+            nonlocal default_calls
+            default_calls += 1
+
+        monkeypatch.setattr(tx_mod, "_default_refresh_registry", _fake_default_refresh)
+
+        async def _prepare(new_dir: Path) -> dict:
+            _write_manifest(new_dir, "demo", version="1.0.0")
+            return {}
+
+        tx_default = PluginInstallationTransaction(
+            catalog=catalog,
+            host_state_store=store,
+            gc=gc,
+            is_running=lambda _pid: _async_val(False),
+            evict_modules=lambda _pid: None,
+            dependencies_pending_fn=lambda *_a, **_kw: False,
+            reusable_vendor_key_fn=lambda *_a, **_kw: None,
+            migrate_profiles_fn=lambda _pid, _mp: False,
+            runtime_data_root=rt_root,
+            check_root_separation=False,
+        )
+        await tx_default.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=_prepare,
+        )
+        assert default_calls == 1
+
+        tx_none = PluginInstallationTransaction(
+            catalog=catalog,
+            host_state_store=store,
+            gc=gc,
+            is_running=lambda _pid: _async_val(False),
+            refresh_registry=None,
+            evict_modules=lambda _pid: None,
+            dependencies_pending_fn=lambda *_a, **_kw: False,
+            reusable_vendor_key_fn=lambda *_a, **_kw: None,
+            migrate_profiles_fn=lambda _pid, _mp: False,
+            runtime_data_root=rt_root,
+            check_root_separation=False,
+        )
+        await tx_none.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=_prepare,
+        )
+        assert default_calls == 1
+
+    @pytest.mark.asyncio
+    async def test_b9_channel_change_resets_and_notifies_on_commit_and_rollback(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from plugin.server.infrastructure import plugin_permissions
+
+        _exec, _builtin, rt_root, store, catalog, gc = _make_env(tmp_path)
+        _seed_active_gen(store, catalog, "demo", channel="imported", version="1.0.0")
+
+        reset_calls: list[str] = []
+        notified: list[frozenset[str]] = []
+
+        def _fake_reset(draft: dict, pid: str) -> bool:
+            reset_calls.append(pid)
+            draft["plugins"][pid]["permissions"]["grants"] = {}
+            draft["plugins"][pid]["permissions"]["grants_reset"] = True
+            return True
+
+        def _fake_notify(pids: frozenset[str]) -> None:
+            notified.append(pids)
+
+        monkeypatch.setattr(
+            plugin_permissions,
+            "reset_permissions_for_source_change_in_draft",
+            _fake_reset,
+            raising=False,
+        )
+        monkeypatch.setattr(
+            plugin_permissions,
+            "notify_permissions_changed",
+            _fake_notify,
+            raising=False,
+        )
+
+        tx = PluginInstallationTransaction(
+            catalog=catalog,
+            host_state_store=store,
+            gc=gc,
+            is_running=lambda _pid: _async_val(False),
+            refresh_registry=None,
+            evict_modules=lambda _pid: None,
+            dependencies_pending_fn=lambda *_a, **_kw: False,
+            reusable_vendor_key_fn=lambda *_a, **_kw: None,
+            migrate_profiles_fn=lambda _pid, _mp: False,
+            runtime_data_root=rt_root,
+            check_root_separation=False,
+        )
+
+        async def _prepare(new_dir: Path) -> dict:
+            _write_manifest(new_dir, "demo", version="2.0.0")
+            return {}
+
+        # Post-commit fails -> reset on commit, then restored on rollback -> notified twice!
+        async def _fail_post(_new_dir: Path) -> None:
+            assert store.get_permissions_record("demo")["grants"] == {}
+            assert notified == [frozenset({"demo"})]
+            raise RuntimeError("reject upgrade")
+
+        with pytest.raises(InstallTransactionError):
+            await tx.install_or_replace(
+                InstallTransactionRequest(
+                    plugin_id="demo",
+                    channel="market",
+                    reset_permissions_on_channel_change=True,
+                ),
+                prepare_payload=_prepare,
+                post_commit_validate=_fail_post,
+            )
+
+        assert reset_calls == ["demo"]
+        assert notified == [frozenset({"demo"}), frozenset({"demo"})]
+        assert (
+            store.get_permissions_record("demo")["grants"]["system.network:connect"]["state"]
+            == "granted"
+        )
+
+        # Same-channel upgrade with reset_permissions_on_channel_change=True does NOT reset
+        reset_calls.clear()
+        notified.clear()
+        await tx.install_or_replace(
+            InstallTransactionRequest(
+                plugin_id="demo",
+                channel="imported",
+                reset_permissions_on_channel_change=True,
+            ),
+            prepare_payload=_prepare,
+        )
+        assert reset_calls == []
+        assert notified == []
+
+    @pytest.mark.asyncio
+    async def test_b16_post_stop_pre_commit_deferred_profile_migration_and_displaced_gc(
+        self, tmp_path: Path
+    ) -> None:
+        exec_root, _builtin, rt_root, store, catalog, gc = _make_env(tmp_path)
+        old_rel, old_dir = _seed_active_gen(store, catalog, "demo", version="1.0.0")
+        displaced_dir = exec_root / "demo"
+        _write_manifest(displaced_dir, "demo", version="0.5.0")
+
+        migrated_manifests: list[Path] = []
+        events: list[str] = []
+
+        def _record_migrate(_pid: str, manifest_path: Path) -> bool:
+            migrated_manifests.append(manifest_path)
+            events.append(f"migrate:{manifest_path.parent.name}")
+            return True
+
+        async def _stop(pid: str) -> None:
+            events.append(f"stop:{pid}")
+
+        async def _start(pid: str) -> None:
+            events.append(f"start:{pid}")
+
+        tx = PluginInstallationTransaction(
+            catalog=catalog,
+            host_state_store=store,
+            gc=gc,
+            is_running=lambda _pid: _async_val(True),
+            stop_plugin=_stop,
+            start_plugin=_start,
+            refresh_registry=None,
+            evict_modules=lambda _pid: events.append("evict"),
+            dependencies_pending_fn=lambda *_a, **_kw: False,
+            reusable_vendor_key_fn=lambda *_a, **_kw: None,
+            migrate_profiles_fn=_record_migrate,
+            revoke_hot_reload_recovery=lambda _pid: None,
+            runtime_data_root=rt_root,
+            check_root_separation=False,
+        )
+
+        async def _prepare(new_dir: Path) -> dict:
+            _write_manifest(new_dir, "demo", version="2.0.0")
+            return {}
+
+        # 1. Fail in post_stop_pre_commit -> new_manifest_path NEVER migrated, displaced_dir kept, plugin restarted!
+        async def _failing_hook(new_dir: Path) -> None:
+            events.append("post_stop_pre_commit")
+            assert store.get_install_record("demo")["rel_code_path"] == old_rel
+            assert new_dir.is_dir()
+            raise RuntimeError("pre-commit hook failed")
+
+        with pytest.raises(InstallTransactionError) as exc_info:
+            await tx.install_or_replace(
+                InstallTransactionRequest(
+                    plugin_id="demo",
+                    channel="market",
+                    displaced_rel_code_path="demo",
+                ),
+                prepare_payload=_prepare,
+                post_stop_pre_commit=_failing_hook,
+            )
+
+        assert exc_info.value.stage == "post_stop_pre_commit"
+        assert exc_info.value.rollback_status == "completed"
+        assert migrated_manifests == [old_dir / "plugin.toml"]
+        assert events == ["migrate:demo", "stop:demo", "post_stop_pre_commit", "start:demo"]
+        assert displaced_dir.is_dir()
+
+        # 2. Fail post-commit -> displaced_rel_code_path is removed from pending_gc on rollback!
+        migrated_manifests.clear()
+        events.clear()
+
+        async def _ok_hook(_new_dir: Path) -> None:
+            events.append("post_stop_pre_commit")
+
+        async def _fail_post(_new_dir: Path) -> None:
+            pending_rels = [item["rel_path"] for item in store.list_pending_gc()]
+            assert "demo" in pending_rels
+            assert old_rel in pending_rels
+            raise RuntimeError("post commit reject")
+
+        with pytest.raises(InstallTransactionError):
+            await tx.install_or_replace(
+                InstallTransactionRequest(
+                    plugin_id="demo",
+                    channel="market",
+                    displaced_rel_code_path="demo",
+                ),
+                prepare_payload=_prepare,
+                post_stop_pre_commit=_ok_hook,
+                post_commit_validate=_fail_post,
+            )
+
+        assert store.list_pending_gc() == []
+        assert displaced_dir.is_dir()
+
+        # 3. Succeed -> both old_dir and displaced_dir are GC'd, new_manifest_path migrated after commit!
+        migrated_manifests.clear()
+        events.clear()
+        res = await tx.install_or_replace(
+            InstallTransactionRequest(
+                plugin_id="demo",
+                channel="market",
+                displaced_rel_code_path="demo",
+            ),
+            prepare_payload=_prepare,
+            post_stop_pre_commit=_ok_hook,
+        )
+        assert not old_dir.exists()
+        assert not displaced_dir.exists()
+        assert migrated_manifests == [old_dir / "plugin.toml", res.plugin_dir / "plugin.toml"]
+        assert events.index("post_stop_pre_commit") > events.index("stop:demo")
+
+    @pytest.mark.asyncio
+    async def test_b25_cancelled_error_triggers_full_rollback_and_reraises(
+        self, tmp_path: Path
+    ) -> None:
+        import asyncio
+
+        _exec, _builtin, rt_root, store, catalog, gc = _make_env(tmp_path)
+        old_rel, old_dir = _seed_active_gen(store, catalog, "demo", version="1.0.0")
+        restarted: list[str] = []
+
+        assert not hasattr(PluginInstallationTransaction.install_or_replace, "__wrapped__")
+
+        tx = PluginInstallationTransaction(
+            catalog=catalog,
+            host_state_store=store,
+            gc=gc,
+            is_running=lambda _pid: _async_val(True),
+            stop_plugin=lambda _pid: _async_val(None),
+            start_plugin=lambda pid: _async_append(restarted, pid),
+            refresh_registry=None,
+            evict_modules=lambda _pid: None,
+            dependencies_pending_fn=lambda *_a, **_kw: False,
+            reusable_vendor_key_fn=lambda *_a, **_kw: None,
+            migrate_profiles_fn=lambda _pid, _mp: False,
+            runtime_data_root=rt_root,
+            check_root_separation=False,
+        )
+
+        created_dirs: list[Path] = []
+
+        async def _prepare(new_dir: Path) -> dict:
+            created_dirs.append(new_dir)
+            _write_manifest(new_dir, "demo", version="2.0.0")
+            return {}
+
+        # 1. Pre-commit cancellation cleans uncommitted generation, restarts plugin, re-raises
+        async def _cancel_pre_commit(_new_dir: Path) -> None:
+            raise asyncio.CancelledError()
+
+        with pytest.raises(asyncio.CancelledError):
+            await tx.install_or_replace(
+                InstallTransactionRequest(plugin_id="demo", channel="market"),
+                prepare_payload=_prepare,
+                post_stop_pre_commit=_cancel_pre_commit,
+            )
+
+        assert store.get_install_record("demo")["rel_code_path"] == old_rel
+        assert old_dir.is_dir()
+        assert not created_dirs[0].exists()
+        assert restarted == ["demo"]
+
+        # 2. Post-commit cancellation triggers full rollback and re-raises CancelledError
+        created_dirs.clear()
+        restarted.clear()
+
+        async def _cancel_post(_new_dir: Path) -> None:
+            raise asyncio.CancelledError()
+
+        with pytest.raises(asyncio.CancelledError):
+            await tx.install_or_replace(
+                InstallTransactionRequest(plugin_id="demo", channel="market"),
+                prepare_payload=_prepare,
+                post_commit_validate=_cancel_post,
+            )
+
+        assert store.get_install_record("demo")["rel_code_path"] == old_rel
+        assert old_dir.is_dir()
+        assert not created_dirs[0].exists()
+        assert restarted == ["demo"]
+        assert store.list_pending_gc() == []

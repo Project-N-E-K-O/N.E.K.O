@@ -379,3 +379,95 @@ async def test_send_request_and_wait_async_waits_for_downlink_ready_and_respects
     assert res2 == {"ok": True}
     assert len(sent) == 2
     assert 0.0 < sent[1][1] < 1.0
+
+
+@pytest.mark.plugin_unit
+def test_context_notify_lock_skips_stale_notification_and_guards_rollback(tmp_path: Path) -> None:
+    ctx = _make_ctx(tmp_path)
+    instance = _Instance()
+    ctx._instance = instance
+
+    assert hasattr(ctx, "_config_notify_lock")
+    assert ctx._last_notified_config_rev == 0
+
+    ctx._apply_config_snapshot({"v": 1}, config_rev=1)
+    assert ctx._last_notified_config_rev == 1
+
+    # Simulate Thread A applying rev=2 under _config_lock, then pausing before acquiring
+    # _config_notify_lock while Thread B applies and notifies rev=3.
+    entered_notify_lock = threading.Event()
+    release_rev2 = threading.Event()
+    rev3_notified = threading.Event()
+
+    class _BlockingNotifyLock:
+        def __init__(self, inner: threading.Lock) -> None:
+            self._inner = inner
+            self._first_wait = True
+
+        def __enter__(self) -> None:
+            if threading.current_thread().name == "rev2-thread" and self._first_wait:
+                self._first_wait = False
+                entered_notify_lock.set()
+                assert release_rev2.wait(timeout=5.0)
+            self._inner.acquire()
+
+        def __exit__(self, *args: object) -> None:
+            self._inner.release()
+
+    ctx._config_notify_lock = _BlockingNotifyLock(threading.Lock())
+
+    def _apply_rev2() -> None:
+        ctx._apply_config_snapshot({"v": 2}, config_rev=2)
+
+    t2 = threading.Thread(target=_apply_rev2, name="rev2-thread")
+    t2.start()
+    assert entered_notify_lock.wait(timeout=5.0)
+
+    # Thread B applies and notifies rev=3 while Thread A hasn't entered _config_notify_lock yet.
+    ctx._apply_config_snapshot({"v": 3}, config_rev=3)
+    rev3_notified.set()
+    release_rev2.set()
+    t2.join(timeout=5.0)
+    assert not t2.is_alive()
+
+    assert ctx._config_rev == 3
+    assert ctx._last_notified_config_rev == 3
+    assert instance.refreshed == [{"v": 1}, {"v": 3}]
+
+    # Rollback matching current rev=3 notifies, while stale expected_rev=2 is ignored.
+    assert ctx._rollback_config_snapshot({"v": 1}, expected_rev=2) is False
+    assert ctx._rollback_config_snapshot({"v": 1}, expected_rev=3) is True
+    assert instance.refreshed == [{"v": 1}, {"v": 3}, {"v": 1}]
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_context_unversioned_get_own_config_does_not_overwrite_concurrent_config_update(
+    tmp_path: Path,
+) -> None:
+    ctx = _make_ctx(tmp_path)
+    instance = _Instance()
+    ctx._instance = instance
+    entered_rpc = asyncio.Event()
+    release_rpc = asyncio.Event()
+
+    async def _slow_unversioned_get(**_kwargs: object) -> dict[str, object]:
+        entered_rpc.set()
+        await release_rpc.wait()
+        # No config_rev in reply
+        return {"plugin_id": "demo", "config": {"source": "stale_unversioned_get"}}
+
+    ctx._send_request_and_wait_async = _slow_unversioned_get  # type: ignore[method-assign]
+
+    get_task = asyncio.create_task(ctx.get_own_config())
+    await entered_rpc.wait()
+
+    # While get_own_config is in flight, a versioned CONFIG_UPDATE (rev=1) arrives.
+    applied, _, _ = ctx._apply_config_snapshot({"source": "config_update_rev1"}, config_rev=1)
+    assert applied is True
+    release_rpc.set()
+    await get_task
+
+    assert ctx._config_rev == 1
+    assert ctx._effective_config == {"source": "config_update_rev1"}
+    assert instance.refreshed == [{"source": "config_update_rev1"}]

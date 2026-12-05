@@ -206,13 +206,13 @@ class PluginDirectoryScanner:
             builtin_root=self._builtin_root,
             host_state_store=self._host_state_store,
         )
-        snap = catalog._healthy_snapshot()
-        pending_gc_keys = catalog._pending_gc_rel_keys(snap)
+        snap = catalog.healthy_snapshot()
+        pending_gc_keys = catalog.pending_gc_rel_keys(snap)
 
         by_rel_key: dict[str, DiscoveredPlugin] = {}
 
         # 1. Active HostStateStore rel_code_path entries (.g/<8hex>/<id> & tracked flat)
-        for _pid, inst in catalog._active_user_install_records(snap):
+        for _pid, inst in catalog.active_user_install_records(snap):
             rel_raw = inst.get("rel_code_path")
             if not isinstance(rel_raw, str) or not rel_raw:
                 continue

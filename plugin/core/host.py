@@ -613,6 +613,22 @@ def resolve_child_plugin_external_vendor_dir(
         if plugin_dir.name and plugin_dir.name not in candidate_ids:
             candidate_ids.append(plugin_dir.name)
 
+        def _match_install_vendor_key(inst: object) -> str | None:
+            if not isinstance(inst, dict) or bool(inst.get("removed", False)):
+                return None
+            if inst.get("root_id") != "user":
+                return None
+            rel = inst.get("rel_code_path")
+            vk = inst.get("vendor_key")
+            if not isinstance(rel, str) or not isinstance(vk, str) or not is_valid_vendor_key(vk):
+                return None
+            try:
+                if catalog.resolve_rel_code_path(rel, root_id="user") == plugin_dir:
+                    return vk
+            except ValueError:
+                return None
+            return None
+
         try:
             from plugin.server.infrastructure.host_state_store import get_host_state_store
 
@@ -620,21 +636,19 @@ def resolve_child_plugin_external_vendor_dir(
             store.refresh_if_changed()
             if not store.corrupt_locked:
                 for pid in candidate_ids:
-                    inst = store.get_install_record(pid)
-                    if not isinstance(inst, dict) or bool(inst.get("removed", False)):
-                        continue
-                    if inst.get("root_id") != "user":
-                        continue
-                    rel = inst.get("rel_code_path")
-                    vk = inst.get("vendor_key")
-                    if not isinstance(rel, str) or not isinstance(vk, str) or not is_valid_vendor_key(vk):
-                        continue
-                    try:
-                        if catalog.resolve_rel_code_path(rel, root_id="user") == plugin_dir:
-                            resolved_key = vk
-                            break
-                    except ValueError:
-                        continue
+                    matched = _match_install_vendor_key(store.get_install_record(pid))
+                    if matched is not None:
+                        resolved_key = matched
+                        break
+                if resolved_key is None and callable(getattr(store, "snapshot", None)):
+                    snap = store.snapshot()
+                    aux_entries = snap.get("install_source_aux_entries", []) if isinstance(snap, dict) else []
+                    if isinstance(aux_entries, list):
+                        for aux in aux_entries:
+                            matched = _match_install_vendor_key(aux)
+                            if matched is not None:
+                                resolved_key = matched
+                                break
         except Exception:
             return None
 
@@ -1776,14 +1790,41 @@ def _plugin_process_runner(
         # Lifecycle: startup.
         lifecycle_events = events_by_type.get("lifecycle", {})
 
+        def _resolve_startup_config_fingerprint() -> str | None:
+            current_cfg: dict[str, Any] | None = None
+            get_copy = getattr(ctx, "get_effective_config_copy", None)
+            if callable(get_copy):
+                candidate = get_copy()
+                if isinstance(candidate, Mapping):
+                    current_cfg = copy.deepcopy(dict(candidate))
+            else:
+                lock = getattr(ctx, "_config_lock", None)
+                if lock is not None:
+                    with lock:
+                        eff = getattr(ctx, "_effective_config", None)
+                        if isinstance(eff, Mapping):
+                            current_cfg = copy.deepcopy(dict(eff))
+                else:
+                    eff = getattr(ctx, "_effective_config", None)
+                    if isinstance(eff, Mapping):
+                        current_cfg = copy.deepcopy(dict(eff))
+            if current_cfg is not None:
+                from plugin.server.infrastructure.config_fingerprint import (
+                    fingerprint_config,
+                )
+
+                return fingerprint_config(current_cfg)
+            return startup_config_fingerprint
+
         def _send_startup_result(startup_error: str | None) -> None:
             try:
                 startup_success = startup_error is None
                 startup_data: dict[str, Any] = {
                     "status": "ready" if startup_success else "failed",
                 }
-                if startup_config_fingerprint:
-                    startup_data["config_fingerprint"] = startup_config_fingerprint
+                effective_fp = _resolve_startup_config_fingerprint()
+                if effective_fp:
+                    startup_data["config_fingerprint"] = effective_fp
                 if startup_success and ctx._service_enabled:
                     svc = (
                         instance.__dict__.get("service")
@@ -2696,8 +2737,14 @@ class PluginHost:
                 ):
                     fingerprint = startup_result.get("config_fingerprint")
                     if isinstance(fingerprint, str) and fingerprint:
-                        self.applied_config_fingerprint = fingerprint
-                        self.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
+                        from plugin.server.infrastructure.config_locking import (
+                            get_plugin_update_lock,
+                        )
+
+                        with get_plugin_update_lock(self.plugin_id):
+                            if int(getattr(self, "_config_rev", 0) or 0) <= 1:
+                                self.applied_config_fingerprint = fingerprint
+                                self.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
                     service_port = startup_result.get("service_port")
                     if (
                         self._service_enabled
@@ -2993,6 +3040,35 @@ class PluginHost:
             if self._config_rev == expected_rev:
                 self._live_config = prev_live
 
+    def _read_config_rev_sync(self) -> int:
+        from plugin.server.infrastructure.config_locking import get_plugin_update_lock
+
+        with get_plugin_update_lock(self.plugin_id):
+            return int(getattr(self, "_config_rev", 0) or 0)
+
+    def _commit_config_update_applied_sync(
+        self,
+        *,
+        effective_config: Mapping[str, Any],
+        effective_rev: int | None,
+        expected_start_rev: int | None = None,
+    ) -> None:
+        from plugin.server.infrastructure.config_fingerprint import fingerprint_config
+        from plugin.server.infrastructure.config_locking import get_plugin_update_lock
+
+        snapshot_fp = fingerprint_config(dict(effective_config))
+        with get_plugin_update_lock(self.plugin_id):
+            current_rev = int(getattr(self, "_config_rev", 0) or 0)
+            if effective_rev is not None:
+                if current_rev <= effective_rev:
+                    self._config_rev = effective_rev
+                    self.applied_config_fingerprint = snapshot_fp
+                    self.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
+            elif expected_start_rev is not None and current_rev == expected_start_rev:
+                self._config_rev = current_rev + 1
+                self.applied_config_fingerprint = snapshot_fp
+                self.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
+
     async def send_config_update(
         self,
         config: Dict[str, Any],
@@ -3032,6 +3108,7 @@ class PluginHost:
         )
         merged_temporarily = False
         prev_live: dict[str, Any] | None = None
+        start_rev: int | None = None
         if not replace:
             effective_config, effective_rev, prev_live = await asyncio.to_thread(
                 self._prepare_direct_config_update_sync,
@@ -3040,6 +3117,8 @@ class PluginHost:
                 config_rev=effective_rev,
             )
             merged_temporarily = mode == "temporary"
+        elif effective_rev is None:
+            start_rev = await asyncio.to_thread(self._read_config_rev_sync)
 
         req_id = str(uuid.uuid4())
         cmd: Dict[str, Any] = {
@@ -3060,6 +3139,10 @@ class PluginHost:
             cmd["timeout"] = float(timeout)
         try:
             result = await self.comm_manager._send_command_and_wait(req_id, cmd, timeout, "CONFIG_UPDATE")
+        except TimeoutError:
+            # Child may still apply or already have applied the update; keep _live_config intact
+            # and leave applied_config_fingerprint unchanged without confirmed child ACK.
+            raise
         except Exception:
             if merged_temporarily and effective_rev is not None:
                 await asyncio.to_thread(
@@ -3078,6 +3161,25 @@ class PluginHost:
                 self._restore_direct_live_config_sync,
                 expected_rev=effective_rev,
                 prev_live=prev_live,
+            )
+        is_failed = isinstance(result, Mapping) and result.get("success") is False
+        is_stale = isinstance(result, Mapping) and (
+            result.get("stale") is True
+            or (isinstance(result.get("data"), Mapping) and result["data"].get("stale") is True)
+        )
+        config_not_applied = isinstance(result, Mapping) and (
+            result.get("config_applied") is False
+            or (
+                isinstance(result.get("data"), Mapping)
+                and result["data"].get("config_applied") is False
+            )
+        )
+        if not is_failed and not is_stale and not config_not_applied:
+            await asyncio.to_thread(
+                self._commit_config_update_applied_sync,
+                effective_config=effective_config,
+                effective_rev=effective_rev,
+                expected_start_rev=start_rev,
             )
         return result
 

@@ -131,3 +131,85 @@ def test_cleanup_orphan_files_preserves_active_sessions(tmp_path: Path) -> None:
         assert sess.tmp_path.exists()
     finally:
         store.close()
+
+
+def test_cleanup_expired_blobs_respects_active_runs_and_releases_on_demand(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    store = BlobStore(
+        base_dir=tmp_path,
+        upload_ttl_seconds=60.0,
+        blob_ttl_seconds=0.05,
+        start_janitor=False,
+    )
+    try:
+        active_sess = store.create_upload(
+            run_id="run-active",
+            filename="active.bin",
+            mime="application/octet-stream",
+            max_bytes=128,
+        )
+        active_sess.tmp_path.write_bytes(b"active")
+        store.finalize_upload(active_sess.upload_id)
+
+        done_sess = store.create_upload(
+            run_id="run-done",
+            filename="done.bin",
+            mime="application/octet-stream",
+            max_bytes=128,
+        )
+        done_sess.tmp_path.write_bytes(b"done")
+        store.finalize_upload(done_sess.upload_id)
+
+        monkeypatch.setattr(
+            BlobStore,
+            "_is_run_active",
+            staticmethod(lambda rid: rid == "run-active"),
+        )
+        old_ts = time.time() - 10.0
+        os.utime(active_sess.final_path, (old_ts, old_ts))
+        os.utime(done_sess.final_path, (old_ts, old_ts))
+        with store._lock:
+            store._blob_recorded_at[active_sess.blob_id] = old_ts
+            store._blob_recorded_at[done_sess.blob_id] = old_ts
+
+        removed = store.cleanup_expired_blobs()
+        assert removed == 1
+        assert active_sess.final_path.exists()
+        assert not done_sess.final_path.exists()
+        assert store.get_blob_path(run_id="run-active", blob_id=active_sess.blob_id) == active_sess.final_path
+        assert store.get_blob_path(run_id="run-done", blob_id=done_sess.blob_id) is None
+
+        released = store.release_run_blobs("run-active")
+        assert released == 1
+        assert not active_sess.final_path.exists()
+        assert store.get_blob_path(run_id="run-active", blob_id=active_sess.blob_id) is None
+    finally:
+        store.close()
+
+
+def test_janitor_loop_cleans_orphan_files(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    store = BlobStore(base_dir=tmp_path, upload_ttl_seconds=60.0, start_janitor=False)
+    try:
+        orphan = tmp_path / "stray.upload"
+        orphan.write_bytes(b"stray")
+        old_ts = time.time() - 7200.0
+        os.utime(orphan, (old_ts, old_ts))
+
+        calls = {"wait": 0}
+
+        def _wait(_timeout: float) -> bool:
+            calls["wait"] += 1
+            return calls["wait"] > 1
+
+        monkeypatch.setattr(store._janitor_stop, "wait", _wait)
+        store._janitor_loop()
+        assert not orphan.exists()
+    finally:
+        store.close()

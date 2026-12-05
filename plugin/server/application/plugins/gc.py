@@ -35,7 +35,6 @@ import hashlib
 import os
 import re
 import time
-import unicodedata
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -50,6 +49,7 @@ from plugin.server.application.plugins.code_catalog import (
     PluginCodeCatalog,
     _relative_parts_strictly_under,
     is_symlink_or_reparse_point,
+    normalize_rel_key,
 )
 from plugin.server.application.plugins.operation_lock import plugin_operation_lock
 from plugin.server.infrastructure.host_state_store import (
@@ -90,11 +90,7 @@ def _utc_now_iso() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _norm_rel_key(rel_path: str) -> str:
-    normalized = unicodedata.normalize("NFC", rel_path.replace("\\", "/").strip("/"))
-    if os.name == "nt":
-        return normalized.casefold()
-    return normalized
+_norm_rel_key = normalize_rel_key
 
 
 def enqueue_pending_gc_in_draft(

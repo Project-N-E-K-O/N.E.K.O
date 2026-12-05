@@ -373,6 +373,81 @@ def test_refresh_if_changed_uses_stat_signature_and_picks_up_external_writes(mon
     assert store.list_legacy_layout_migrated_ids() == ["p1"]
 
 
+def test_b15_validate_install_source_aux_entries_and_meta(tmp_path: Path):
+    doc = make_empty_host_state()
+    doc["install_source_meta"] = {
+        "updated_at": "2026-01-01T00:00:00Z",
+        "created_at": None,
+    }
+    doc["install_source_aux_entries"] = [
+        {
+            "root_id": "builtin",
+            "rel_code_path": "demo_builtin",
+            "channel": "builtin",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": None,
+            "installed_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "last_seen_at": "2026-01-01T00:00:00Z",
+            "removed": False,
+        }
+    ]
+    assert hss.validate_host_state_document(doc) is doc
+
+    bad_aux_type = make_empty_host_state()
+    bad_aux_type["install_source_aux_entries"] = {}
+    with pytest.raises(ValueError, match="install_source_aux_entries must be a list"):
+        hss.validate_host_state_document(bad_aux_type)
+
+    bad_aux_path = make_empty_host_state()
+    bad_aux_path["install_source_aux_entries"] = [
+        {
+            "root_id": "user",
+            "rel_code_path": "../escape",
+            "channel": "manual",
+            "reason": "user_requested",
+        }
+    ]
+    with pytest.raises(ValueError, match="rel_code_path"):
+        hss.validate_host_state_document(bad_aux_path)
+
+    bad_meta = make_empty_host_state()
+    bad_meta["install_source_meta"] = {"updated_at": 123}
+    with pytest.raises(ValueError, match="install_source_meta.updated_at"):
+        hss.validate_host_state_document(bad_meta)
+
+
+def test_b15_mutate_does_not_bypass_deferred_legacy_import(monkeypatch, tmp_path: Path):
+    data_root = tmp_path / "data"
+    config_dir = data_root / "config"
+    config_dir.mkdir(parents=True)
+    legacy_switch = config_dir / "plugin_permission_switch.json"
+    legacy_switch.write_text(
+        json.dumps({"schema_version": 1, "checks_disabled": True, "updated_at": None}),
+        encoding="utf-8",
+    )
+
+    state_path = data_root / HOST_STATE_FILENAME
+    store = HostStateStore(path=state_path)
+
+    def _blocked(_cm, *, operation="write", target=""):
+        raise MaintenanceModeError("maintenance_readonly", operation=operation, target=target)
+
+    monkeypatch.setattr("utils.cloudsave_runtime.assert_cloudsave_writable", _blocked)
+    with pytest.raises(MaintenanceModeError):
+        store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("p1"))
+    assert not state_path.exists()
+    assert legacy_switch.exists()
+
+    # Once maintenance mode clears, mutate imports legacy files BEFORE applying mutation.
+    monkeypatch.undo()
+    store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("p1"))
+    assert state_path.exists()
+    assert store.is_permission_checks_disabled() is True
+    assert store.list_legacy_layout_migrated_ids() == ["p1"]
+
+
 # ---------------------------------------------------------------------------
 # Write fence (assert_cloudsave_writable) & rollback on write failure
 # ---------------------------------------------------------------------------

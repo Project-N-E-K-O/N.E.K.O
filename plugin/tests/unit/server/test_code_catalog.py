@@ -356,3 +356,132 @@ class TestExternalVendorMountAndAudit:
             assert auditor._exempt(norm_data, read=False) is False
         finally:
             reset_host_state_store_for_testing()
+
+
+class TestCodeCatalogSecurityAndAuxEntries:
+    def test_normalize_rel_key_normalizes_nfc_slashes_and_windows_case(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import unicodedata
+        from plugin.server.application.plugins import code_catalog as cc_mod
+
+        nfd = unicodedata.normalize("NFD", "café\\Plugin_A/")
+        nfc = unicodedata.normalize("NFC", "café/Plugin_A")
+        assert cc_mod.normalize_rel_key(nfd) == (
+            nfc.casefold() if os.name == "nt" else nfc
+        )
+        monkeypatch.setattr(cc_mod.os, "name", "posix")
+        assert cc_mod.normalize_rel_key(nfd) == nfc
+
+    def test_relative_parts_rejects_intermediate_symlink_even_inside_root(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import plugin.server.application.plugins.code_catalog as cc_mod
+
+        exec_root = tmp_path / "exec"
+        real_gen = exec_root / ".g" / "11223344" / "DemoPlugin"
+        real_gen.mkdir(parents=True)
+        sym_gen_parent = exec_root / ".g" / "deadbeef"
+        sym_target_dir = sym_gen_parent / "DemoPlugin"
+        sym_target_dir.mkdir(parents=True)
+
+        real_check = cc_mod.is_symlink_or_reparse_point
+
+        def fake_is_link(p: Path) -> bool:
+            if Path(p) == sym_gen_parent:
+                return True
+            return real_check(p)
+
+        monkeypatch.setattr(cc_mod, "is_symlink_or_reparse_point", fake_is_link)
+        # Even if resolve() maps sym_target_dir cleanly under exec_root, intermediate symlink fails!
+        assert cc_mod._relative_parts_strictly_under(sym_target_dir, exec_root) is None
+        # Real path preserves exact component casing (not lowercased on Windows).
+        parts = cc_mod._relative_parts_strictly_under(real_gen, exec_root)
+        assert parts == (".g", "11223344", "DemoPlugin")
+        if os.name == "nt":
+            mixed_root = Path(str(exec_root).lower())
+            assert cc_mod._relative_parts_strictly_under(real_gen, mixed_root) == (
+                ".g",
+                "11223344",
+                "DemoPlugin",
+            )
+
+    def test_active_user_install_records_and_public_api_include_aux_entries(
+        self, tmp_path: Path
+    ) -> None:
+        exec_root = tmp_path / "exec"
+        builtin_root = tmp_path / "builtin"
+        store = _make_store(tmp_path)
+        catalog = PluginCodeCatalog(
+            user_exec_root=exec_root,
+            builtin_root=builtin_root,
+            host_state_store=store,
+            project_records_provider=list,
+        )
+
+        rel_primary, primary_dir = catalog.allocate_generation_dir("demo")
+        _write_manifest(primary_dir, "demo", version="1.0.0")
+        alias_dir = exec_root / "demo_1"
+        _write_manifest(alias_dir, "demo", version="1.1.0")
+        _write_manifest(builtin_root / "core_only", "core_only")
+
+        _record_user_install(store, "demo", rel_primary, channel="market")
+        store.mutate(
+            lambda d: d.__setitem__(
+                "install_source_aux_entries",
+                [
+                    {
+                        "root_id": "user",
+                        "rel_code_path": "demo_1",
+                        "channel": "market",
+                        "reason": "user_requested",
+                        "source_detail": None,
+                        "vendor_key": None,
+                        "installed_at": "2026-01-01T00:00:00.000000Z",
+                        "updated_at": "2026-01-01T00:00:00.000000Z",
+                        "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                        "plugin_id": "demo",
+                        "removed": False,
+                    },
+                    {
+                        "root_id": "user",
+                        "rel_code_path": "demo_removed",
+                        "channel": "market",
+                        "reason": "user_requested",
+                        "source_detail": None,
+                        "vendor_key": None,
+                        "installed_at": "2026-01-01T00:00:00.000000Z",
+                        "updated_at": "2026-01-01T00:00:00.000000Z",
+                        "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                        "plugin_id": "demo",
+                        "removed": True,
+                    },
+                ],
+            )
+        )
+
+        # Also verify defensive filtering on snapshots with invalid rel_code_path
+        assert (
+            catalog.active_user_install_records(
+                {
+                    "plugins": {},
+                    "install_source_aux_entries": [
+                        {"root_id": "user", "rel_code_path": "", "removed": False},
+                        {"root_id": "user", "rel_code_path": None, "removed": False},
+                    ],
+                }
+            )
+            == []
+        )
+
+        assert catalog.healthy_snapshot() is not None
+        assert catalog.pending_gc_rel_keys() == set()
+        records = catalog.active_user_install_records()
+        assert [r[1]["rel_code_path"] for r in records] == [rel_primary, "demo_1"]
+        # demo_1 is tracked via aux_entries, so it is NOT scanned as an unmanaged manual drop-in!
+        assert catalog.scan_unmanaged_manual_dropins() == []
+        user_candidates = catalog.list_user_candidates()
+        assert [c.rel_code_path for c in user_candidates] == [rel_primary, "demo_1"]
+        assert all(c.root_id == "user" for c in user_candidates)
+        all_candidates = catalog.list_all_candidates()
+        assert [c.plugin_id for c in all_candidates] == ["demo", "demo", "core_only"]

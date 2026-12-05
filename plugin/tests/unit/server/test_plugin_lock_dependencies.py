@@ -710,3 +710,91 @@ def test_a_failure_publishes_its_reason_before_the_failed_state(uv, plugin_dir, 
     asyncio.run(deps._execute(task, install=False))
 
     assert seen == [("network", "offline")]
+
+
+def test_b18_vendor_binding_and_lookup_use_aux_entries_without_synthetic_manual(
+    tmp_path: Path,
+) -> None:
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_default_plugin_entry,
+    )
+
+    exec_root = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    exec_root.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=builtin_root,
+        host_state_store=store,
+        project_records_provider=list,
+    )
+
+    rel_primary, primary_dir = catalog.allocate_generation_dir("demo")
+    (primary_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+    alias_dir = exec_root / "demo_1"
+    alias_dir.mkdir(parents=True)
+    (alias_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+
+    def _seed(draft: dict) -> None:
+        entry = draft["plugins"].setdefault("demo", make_default_plugin_entry())
+        entry["install"] = {
+            "root_id": "user",
+            "rel_code_path": rel_primary,
+            "channel": "market",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": None,
+            "installed_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+            "last_seen_at": "2026-01-01T00:00:00.000000Z",
+            "plugin_id": "demo",
+            "removed": False,
+        }
+        draft["install_source_aux_entries"] = [
+            {
+                "root_id": "user",
+                "rel_code_path": "demo_1",
+                "channel": "imported",
+                "reason": "user_requested",
+                "source_detail": None,
+                "vendor_key": None,
+                "installed_at": "2026-01-01T00:00:00.000000Z",
+                "updated_at": "2026-01-01T00:00:00.000000Z",
+                "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                "plugin_id": "demo",
+                "removed": False,
+            }
+        ]
+
+    store.mutate(_seed)
+
+    digest = "a" * 64
+    vendor_key = deps.make_vendor_key(digest)
+    deps._bind_vendor_in_host_state(
+        plugin_id="demo_1",
+        plugin_dir=alias_dir,
+        vendor_key=vendor_key,
+        lock_digest=digest,
+        store=store,
+        catalog=catalog,
+    )
+
+    snap = store.snapshot()
+    # Must NOT have created a synthetic manual entry under demo_1 or touched primary!
+    assert "demo_1" not in snap["plugins"]
+    assert snap["plugins"]["demo"]["install"]["vendor_key"] is None
+    assert snap["install_source_aux_entries"][0]["channel"] == "imported"
+    assert snap["install_source_aux_entries"][0]["vendor_key"] == vendor_key
+    assert (
+        deps._lookup_bound_vendor_key(
+            alias_dir,
+            plugin_id="demo_1",
+            store=store,
+            user_exec_root=exec_root,
+        )
+        == vendor_key
+    )

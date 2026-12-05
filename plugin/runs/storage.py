@@ -45,6 +45,7 @@ class BlobStore:
         base_dir: Path | str | None = None,
         *,
         upload_ttl_seconds: float | None = None,
+        blob_ttl_seconds: float | None = None,
         start_janitor: bool = True,
     ) -> None:
         self._lock = threading.Lock()
@@ -53,12 +54,15 @@ class BlobStore:
         )
         self._uploads: Dict[str, UploadSession] = {}
         self._blob_to_run: Dict[str, str] = {}
+        self._blob_recorded_at: Dict[str, float] = {}
         raw_ttl = (
             BLOB_UPLOAD_SESSION_TTL_SECONDS
             if upload_ttl_seconds is None
             else upload_ttl_seconds
         )
         self._upload_ttl_seconds = max(1.0, float(raw_ttl))
+        raw_blob_ttl = self._upload_ttl_seconds if blob_ttl_seconds is None else blob_ttl_seconds
+        self._blob_ttl_seconds = max(0.01, float(raw_blob_ttl))
         self._janitor_stop = threading.Event()
         self._janitor_interval_seconds = min(60.0, max(5.0, self._upload_ttl_seconds / 4.0))
         # Resolve base_dir dynamically (via get_blob_store_dir when base_dir is
@@ -89,8 +93,20 @@ class BlobStore:
         while not self._janitor_stop.wait(self._janitor_interval_seconds):
             try:
                 self.cleanup_expired_uploads()
+                self.cleanup_expired_blobs()
+                self.cleanup_orphan_files()
             except Exception:
                 logger.debug("blob upload janitor error", exc_info=True)
+
+    @staticmethod
+    def _is_run_active(run_id: str) -> bool:
+        try:
+            from plugin.runs.manager import get_run
+
+            rec = get_run(run_id)
+            return rec is not None and rec.status in ("queued", "running", "cancel_requested")
+        except Exception:
+            return False
 
     def cleanup_orphan_files(self, *, max_age_seconds: float | None = None) -> int:
         """Sweep stale untracked ``.upload`` and ``.blob`` files from the store dir.
@@ -161,6 +177,7 @@ class BlobStore:
                 self._uploads.pop(upload_id, None)
                 if self._blob_to_run.get(sess.blob_id) == sess.run_id:
                     self._blob_to_run.pop(sess.blob_id, None)
+                    self._blob_recorded_at.pop(sess.blob_id, None)
 
         for sess in expired:
             for path in (sess.tmp_path, sess.final_path):
@@ -172,6 +189,82 @@ class BlobStore:
                 except Exception:
                     logger.warning("Failed to remove expired blob {}: {}", path, sess.upload_id, exc_info=True)
         return len(expired)
+
+    def cleanup_expired_blobs(self, *, max_age_seconds: float | None = None) -> int:
+        """Evict finalized blobs whose idle age exceeds TTL for inactive runs."""
+        ttl = (
+            self._blob_ttl_seconds
+            if max_age_seconds is None
+            else max(0.0, float(max_age_seconds))
+        )
+        deadline = float(time.time()) - ttl
+        with self._lock:
+            candidates = [
+                (bid, rid)
+                for bid, rid in self._blob_to_run.items()
+                if bid not in self._uploads
+                and self._blob_recorded_at.get(bid, 0.0) <= deadline
+            ]
+
+        base = self.base_dir
+        removed = 0
+        for bid, rid in candidates:
+            if self._is_run_active(rid):
+                continue
+            final_path = base / f"{bid}.blob"
+            try:
+                if final_path.exists() and final_path.stat().st_mtime > deadline:
+                    continue
+            except OSError:
+                pass
+            with self._lock:
+                if bid in self._uploads or self._blob_to_run.get(bid) != rid:
+                    continue
+                if self._blob_recorded_at.get(bid, 0.0) > deadline:
+                    continue
+                self._blob_to_run.pop(bid, None)
+                self._blob_recorded_at.pop(bid, None)
+            try:
+                if final_path.exists():
+                    final_path.unlink()
+                removed += 1
+            except FileNotFoundError:
+                removed += 1
+            except Exception:
+                logger.warning("Failed to remove expired finalized blob {}: {}", final_path, bid, exc_info=True)
+        return removed
+
+    def release_run_blobs(self, run_id: str) -> int:
+        """Release and delete all upload sessions and finalized blobs owned by ``run_id``."""
+        rid = str(run_id)
+        paths_to_unlink: list[Path] = []
+        released_ids: set[str] = set()
+        base = self.base_dir
+        with self._lock:
+            for upload_id, sess in list(self._uploads.items()):
+                if sess.run_id == rid:
+                    self._uploads.pop(upload_id, None)
+                    released_ids.add(sess.blob_id)
+                    paths_to_unlink.extend((sess.tmp_path, sess.final_path))
+            for bid, owner in list(self._blob_to_run.items()):
+                if owner == rid:
+                    self._blob_to_run.pop(bid, None)
+                    self._blob_recorded_at.pop(bid, None)
+                    released_ids.add(bid)
+                    paths_to_unlink.append(base / f"{bid}.blob")
+
+        seen_paths: set[Path] = set()
+        for path in paths_to_unlink:
+            if path in seen_paths:
+                continue
+            seen_paths.add(path)
+            try:
+                path.unlink(missing_ok=True)
+            except FileNotFoundError:
+                pass
+            except Exception:
+                logger.warning("Failed to remove released run blob {} for run {}", path, rid, exc_info=True)
+        return len(released_ids)
 
     def _ensure_dirs(self) -> Path:
         p = self.base_dir
@@ -224,17 +317,20 @@ class BlobStore:
             if sess.final_path.exists():
                 if self._uploads.get(upload_id) == sess:
                     self._uploads.pop(upload_id, None)
+                self._blob_recorded_at[sess.blob_id] = float(time.time())
                 return sess
             if sess.tmp_path.exists():
                 replace_long(sess.tmp_path, sess.final_path)
                 if self._uploads.get(upload_id) == sess:
                     self._uploads.pop(upload_id, None)
+                self._blob_recorded_at[sess.blob_id] = float(time.time())
                 return sess
             logger.warning("finalize_upload: both paths missing for upload_id={}", upload_id)
             if self._uploads.get(upload_id) == sess:
                 self._uploads.pop(upload_id, None)
             if self._blob_to_run.get(sess.blob_id) == sess.run_id:
                 self._blob_to_run.pop(sess.blob_id, None)
+                self._blob_recorded_at.pop(sess.blob_id, None)
             raise UploadNotFoundError(upload_id, reason="both tmp and final paths missing")
 
     def get_blob_path(self, *, run_id: str, blob_id: str) -> Optional[Path]:
@@ -242,6 +338,8 @@ class BlobStore:
         bid = str(blob_id)
         with self._lock:
             owner = self._blob_to_run.get(bid)
+            if owner == rid:
+                self._blob_recorded_at[bid] = float(time.time())
         if owner != rid:
             return None
         base = self._ensure_dirs()

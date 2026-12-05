@@ -314,7 +314,9 @@ class PluginContext:
     _restored_from_freeze: bool = False  # Whether restored from frozen state
     _effective_config: Optional[Dict[str, Any]] = None
     _config_rev: int = 0
+    _last_notified_config_rev: int = 0
     _config_lock: Any = field(default_factory=threading.Lock, init=False, repr=False)
+    _config_notify_lock: Any = field(default_factory=threading.Lock, init=False, repr=False)
     _current_lanlan: Optional[str] = None
     _permissions: Optional[Any] = field(default=None, init=False, repr=False)
 
@@ -657,6 +659,13 @@ class PluginContext:
             return raw
         return None
 
+    def get_effective_config_copy(self) -> Optional[Dict[str, Any]]:
+        """Return a deep copy of the cached effective config under ``_config_lock``."""
+        with self._config_lock:
+            if isinstance(self._effective_config, dict):
+                return copy.deepcopy(self._effective_config)
+            return None
+
     def _apply_config_snapshot(
         self,
         config_obj: Mapping[str, Any],
@@ -664,6 +673,7 @@ class PluginContext:
         config_rev: int | None = None,
         allow_equal_rev: bool = False,
         force: bool = False,
+        only_if_uninitialized: bool = False,
         notify: bool = True,
     ) -> tuple[bool, Dict[str, Any], Dict[str, Any]]:
         """Atomically install a host-authoritative config snapshot when rev is monotonic.
@@ -678,6 +688,10 @@ class PluginContext:
                 else {}
             )
             current_rev = self._config_rev
+            if only_if_uninitialized and (
+                current_rev != 0 or isinstance(self._effective_config, dict)
+            ):
+                return False, old_config, old_config
             if not force and config_rev is not None:
                 if allow_equal_rev:
                     if config_rev < current_rev:
@@ -687,9 +701,16 @@ class PluginContext:
             self._effective_config = incoming_copy
             if config_rev is not None:
                 self._config_rev = config_rev
+            effective_rev = self._config_rev
             snapshot_for_notify = copy.deepcopy(incoming_copy)
         if notify:
-            self._refresh_instance_runtime_config(snapshot_for_notify)
+            with self._config_notify_lock:
+                notify_rev = config_rev if config_rev is not None else effective_rev
+                if notify_rev < self._last_notified_config_rev:
+                    return True, old_config, snapshot_for_notify
+                if notify_rev > self._last_notified_config_rev:
+                    self._last_notified_config_rev = notify_rev
+                self._refresh_instance_runtime_config(snapshot_for_notify)
         return True, old_config, snapshot_for_notify
 
     def _rollback_config_snapshot(
@@ -708,9 +729,20 @@ class PluginContext:
             if expected_rev is not None and self._config_rev != expected_rev:
                 return False
             self._effective_config = restored
+            rollback_rev = self._config_rev
             snapshot_for_notify = copy.deepcopy(restored)
         if notify:
-            self._refresh_instance_runtime_config(snapshot_for_notify)
+            with self._config_notify_lock:
+                with self._config_lock:
+                    current_rev = self._config_rev
+                if expected_rev is not None:
+                    if current_rev != expected_rev:
+                        return True
+                elif rollback_rev < self._last_notified_config_rev:
+                    return True
+                if rollback_rev > self._last_notified_config_rev:
+                    self._last_notified_config_rev = rollback_rev
+                self._refresh_instance_runtime_config(snapshot_for_notify)
         return True
 
     @contextlib.contextmanager
@@ -1926,7 +1958,8 @@ class PluginContext:
                     config_obj,
                     config_rev=incoming_rev,
                     allow_equal_rev=(incoming_rev == 1),
-                    force=(incoming_rev is None and self._config_rev == 0),
+                    force=(incoming_rev is None),
+                    only_if_uninitialized=(incoming_rev is None),
                     notify=True,
                 )
             return payload

@@ -62,10 +62,6 @@ from plugin.server.application.plugins.code_catalog import (
     PluginCodeCatalog,
     is_symlink_or_reparse_point,
 )
-from plugin.server.application.plugins.gc import (
-    PluginGarbageCollector,
-    enqueue_pending_gc_in_draft,
-)
 from plugin.server.application.plugins.project_sources import ProjectSourceFailure
 from plugin.server.application.plugin_cli.install_plan import (
     REPLACEMENT_ACTIONS,
@@ -1139,6 +1135,7 @@ class PluginCliService:
                 install_source is not None or manual_manager is not None
             ),
             migrate_profiles=not plan.manifestless_state,
+            displaced_rel_code_path=old_rel_code_path,
         )
 
         async def prepare_payload(new_plugin_dir: Path) -> dict[str, Any]:
@@ -1152,8 +1149,7 @@ class PluginCliService:
                 forced_directory_name=forced_directory_name,
             )
 
-        async def post_commit_validate(new_plugin_dir: Path) -> None:
-            nonlocal mock_manual_recorded
+        async def post_stop_pre_commit(new_plugin_dir: Path) -> None:
             if manual_manager is not None:
                 assert manual_entry is not None
                 staged_snapshot = await asyncio.to_thread(
@@ -1168,19 +1164,29 @@ class PluginCliService:
                         status_code=409,
                         details=asdict(plan),
                     )
-                if mock_manual_manager is not None:
-                    mock_manual_recorded = True
-                    await asyncio.to_thread(
-                        mock_manual_manager.record_import,
-                        directory_path=new_plugin_dir,
-                        package_filename=package_path.name,
-                        package_sha256=package_sha256,
-                        package_id=plan.package_id,
-                        profile_dir="",
-                    )
             elif plan.manifestless_state:
                 if not await asyncio.to_thread(is_manifestless_state_directory, target_dir):
                     raise ValueError("manifest-less plugin state changed before installation")
+                if target_dir.is_dir():
+                    await asyncio.to_thread(
+                        self._migrate_manifestless_state_to_state_dir_sync,
+                        plugin_id=plan.plugin_id,
+                        legacy_state_dir=target_dir,
+                        new_plugin_dir=new_plugin_dir,
+                    )
+
+        async def post_commit_validate(new_plugin_dir: Path) -> None:
+            nonlocal mock_manual_recorded
+            if mock_manual_manager is not None:
+                mock_manual_recorded = True
+                await asyncio.to_thread(
+                    mock_manual_manager.record_import,
+                    directory_path=new_plugin_dir,
+                    package_filename=package_path.name,
+                    package_sha256=package_sha256,
+                    package_id=plan.package_id,
+                    profile_dir="",
+                )
 
         tx = PluginInstallationTransaction(
             catalog=catalog,
@@ -1195,7 +1201,8 @@ class PluginCliService:
             tx_result = await tx.install_or_replace(
                 tx_request,
                 prepare_payload=prepare_payload,
-                post_commit_validate=post_commit_validate,
+                post_stop_pre_commit=post_stop_pre_commit,
+                post_commit_validate=post_commit_validate if mock_manual_manager is not None else None,
             )
         except InstallTransactionError as exc:
             rollback_status = exc.rollback_status
@@ -1213,37 +1220,6 @@ class PluginCliService:
                 rollback_status=rollback_status,
                 cause=exc.cause,
             ) from exc
-
-        # Post-commit: migrate any legacy manifestless state into state_dir and
-        # enqueue untracked old user directory (e.g. legacy flat dir) for GC.
-        if plan.manifestless_state and target_dir.is_dir():
-            await asyncio.to_thread(
-                self._migrate_manifestless_state_to_state_dir_sync,
-                plugin_id=plan.plugin_id,
-                legacy_state_dir=target_dir,
-                new_plugin_dir=tx_result.plugin_dir,
-            )
-        if (
-            old_rel_code_path is not None
-            and old_rel_code_path != tx_result.rel_code_path
-            and target_dir.exists()
-            and not host_store.corrupt_locked
-        ):
-            with suppress(Exception):
-                await asyncio.to_thread(
-                    host_store.mutate,
-                    lambda draft: enqueue_pending_gc_in_draft(
-                        draft,
-                        old_rel_code_path,
-                        kind="code_gen",
-                    ),
-                )
-                await asyncio.to_thread(
-                    PluginGarbageCollector(
-                        catalog=catalog,
-                        host_state_store=host_store,
-                    ).run
-                )
 
         await asyncio.to_thread(self._sync_install_source_manager_sync, install_source_manager)
         return replacement_transaction.ReplacePluginResult(

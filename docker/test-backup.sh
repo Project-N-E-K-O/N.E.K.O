@@ -42,7 +42,7 @@ make_home() {
              "$state/cloudsave" "$state/.cloudsave_staging" "$state/cloudsave_backups" \
              "$state/.neko-plugin-installations/plugins/demo/vendor" \
              "$state/.neko-plugin-installations/plugins/.v/sharedkey" \
-             "$state/.neko-plugin-installations/plugins/.g/demo/g1/vendor" "$home/ssl"
+             "$state/.neko-plugin-installations/plugins/.g/deadbeef/demo/vendor" "$home/ssl"
     printf 'core\n'      > "$state/config/core_config.json"
     printf 'sync\n'      > "$state/chat_sync/sync.db"
     printf 'ledger\n'    > "$state/nekopower/ledger.db"
@@ -78,7 +78,8 @@ make_home() {
     printf '[plugin]\nid = "demo"\n' > "$state/.neko-plugin-installations/plugins/demo/plugin.toml"
     printf 'big\n'    > "$state/.neko-plugin-installations/plugins/demo/vendor/lib.py"
     printf 'pool\n'   > "$state/.neko-plugin-installations/plugins/.v/sharedkey/pkg.py"
-    printf 'gen\n'    > "$state/.neko-plugin-installations/plugins/.g/demo/g1/vendor/genlib.py"
+    printf '[plugin]\nid = "demo"\n' > "$state/.neko-plugin-installations/plugins/.g/deadbeef/demo/plugin.toml"
+    printf 'gen\n'    > "$state/.neko-plugin-installations/plugins/.g/deadbeef/demo/vendor/genlib.py"
     mkdir -p "$state/memory/__pycache__"
     printf 'noise\n'  > "$state/memory/__pycache__/x.pyc"
     # 不该被打包的东西（不在清单里）
@@ -126,7 +127,8 @@ if sh "$BACKUP" --home "$WORK/t2home" --out "$WORK/t2out" --no-stop >"$WORK/t2.l
                     .local/share/N.E.K.O/.neko-plugin-installations/plugins/demo/plugin.toml \
                     .local/share/N.E.K.O/.neko-plugin-installations/plugins/demo/vendor/lib.py \
                     .local/share/N.E.K.O/.neko-plugin-installations/plugins/.v/sharedkey/pkg.py \
-                    .local/share/N.E.K.O/.neko-plugin-installations/plugins/.g/demo/g1/vendor/genlib.py \
+                    .local/share/N.E.K.O/.neko-plugin-installations/plugins/.g/deadbeef/demo/plugin.toml \
+                    .local/share/N.E.K.O/.neko-plugin-installations/plugins/.g/deadbeef/demo/vendor/genlib.py \
                     .local/share/N.E.K.O/character_cards/cat.json \
                     .local/share/N.E.K.O/chat_avatars/a.png \
                     .local/share/N.E.K.O/live2d/model.moc3 \
@@ -326,6 +328,8 @@ if [ -n "$archive" ]; then
         fail "--slim 仍然打进了 .v/"
     elif ! printf '%s\n' "$slim_entries" | grep -qxF '.local/share/N.E.K.O/.neko-plugin-installations/plugins/demo/plugin.toml'; then
         fail "--slim 误删了插件本体 plugin.toml"
+    elif ! printf '%s\n' "$slim_entries" | grep -qxF '.local/share/N.E.K.O/.neko-plugin-installations/plugins/.g/deadbeef/demo/plugin.toml'; then
+        fail "--slim 误删了 .g/ 世代插件本体 plugin.toml"
     else
         pass "--slim 排除了 vendor/ 与 .v/ 且保留了插件本体（恢复后需重新安装插件依赖）"
     fi

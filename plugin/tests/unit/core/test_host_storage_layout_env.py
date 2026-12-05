@@ -1136,7 +1136,7 @@ async def test_plugin_host_start_precomputes_startup_config_snapshot_and_cleans_
 
     await plugin_host.start(startup_timeout=2.0, startup_failure="warn")
 
-    assert lock_events == ["enter", "exit"]
+    assert lock_events == ["enter", "exit", "enter", "exit"]
     assert len(captured_startup_options) == 1
     assert captured_startup_options[0]["initial_config"] == expected_cfg
     assert captured_startup_options[0]["initial_config_rev"] == 1
@@ -1673,6 +1673,13 @@ async def test_plugin_config_rpc_handlers_bump_rev_fingerprint_and_serve_tempora
         return {"success": True, "plugin_id": plugin_id, "config": host_module.copy.deepcopy(updated_cfg)}
 
     monkeypatch.setattr(rpc_handlers.config_command_service, "update_plugin_config", _fake_update_plugin_config)
+    monkeypatch.setattr(
+        rpc_handlers,
+        "resolve_plugin_config",
+        lambda _plugin_id, **_kwargs: {
+            "effective_config": host_module.copy.deepcopy(updated_cfg),
+        },
+    )
 
     updated = await rpc_handlers.handle_plugin_config_update(rpc_ctx, {"updates": {"feature": {"saved": 42}}})
     assert updated["config_rev"] == 3

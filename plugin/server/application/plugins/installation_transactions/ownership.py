@@ -9,7 +9,10 @@ from typing import Any, Protocol
 from plugin.server.application.install_source.manager import InstallSourceError
 from plugin.server.application.install_source.models import LockEntry
 from plugin.server.application.install_source.scanner import PluginDirectoryScanner
-from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+from plugin.server.application.plugins.code_catalog import (
+    PluginCodeCatalog,
+    normalize_rel_key,
+)
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
     get_host_state_store,
@@ -212,7 +215,7 @@ def _find_matching_host_install_record(
             inst_path = catalog.resolve_rel_code_path(rel, root_id=target_root_id)
         except ValueError:
             return False
-        return inst_path == resolved_dir or rel.replace("\\", "/") == target_rel
+        return inst_path == resolved_dir or normalize_rel_key(rel) == normalize_rel_key(target_rel)
 
     seen: set[str] = set()
     for pid in candidate_ids:
@@ -234,6 +237,15 @@ def _find_matching_host_install_record(
             if _matches(inst):
                 result = dict(inst)
                 result.setdefault("plugin_id", pid)
+                return result
+
+    aux_entries = snap.get("install_source_aux_entries")
+    if isinstance(aux_entries, list):
+        for inst in aux_entries:
+            if _matches(inst):
+                result = dict(inst)
+                if "plugin_id" not in result or result["plugin_id"] is None:
+                    result["plugin_id"] = ""
                 return result
     return None
 

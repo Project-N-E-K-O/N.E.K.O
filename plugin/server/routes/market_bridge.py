@@ -1294,8 +1294,8 @@ async def market_installed(
             builtin_root=path_policy.builtin_plugins_root,
             host_state_store=host_store if isinstance(host_store, HostStateStore) else None,
         )
-        snap = catalog._healthy_snapshot()
-        pending_gc_keys = catalog._pending_gc_rel_keys(snap)
+        snap = catalog.healthy_snapshot()
+        pending_gc_keys = catalog.pending_gc_rel_keys(snap)
         seen_plugin_dirs: set[Path] = set()
 
         def _record_discovered_dir(root_kind: str, plugin_dir: Path) -> None:
@@ -1349,8 +1349,8 @@ async def market_installed(
             root_kind = "builtin" if root.resolve() == path_policy.builtin_plugins_root.resolve() else "user"
             if root_kind == "user":
                 # 1. Active tracked generation installs (.g/<8hex>/<id>) in HostStateStore
-                for pid, inst in catalog._active_user_install_records(snap):
-                    candidate = catalog._candidate_from_user_install(
+                for pid, inst in catalog.active_user_install_records(snap):
+                    candidate = catalog.candidate_from_user_install(
                         pid,
                         inst,
                         pending_gc_keys=pending_gc_keys,

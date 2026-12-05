@@ -539,6 +539,14 @@ def _migrate_legacy_plugin_layout_sync(
             # uninstalled; this prevents the legacy copy from resurrecting.
             skipped.append(directory_id)
             continue
+        if any(
+            candidate.kind == "user_gen"
+            for candidate in catalog.resolve_all_candidates(directory_id, include_projects=False)
+        ):
+            # An active .g/<8hex>/<directory_id> installation already occupies
+            # the user execution root; skip flat migration cleanly.
+            skipped.append(directory_id)
+            continue
         destination = exec_root / directory_id
         staging = exec_root / f"{_STAGING_PREFIX}{directory_id}-{uuid.uuid4().hex}{_STAGING_SUFFIX}"
         promoted = False

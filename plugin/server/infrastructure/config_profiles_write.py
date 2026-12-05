@@ -472,12 +472,12 @@ def _plan_copy_forward_from_installed(
     Returns ``(profiles_toml_data, dst_path -> src_path)`` without performing any disk writes.
     Verifies zero symlinks/reparse points and strict containment inside ``installed_dir``.
     """
-    installed_dir = manifest_path.parent.resolve()
-    if is_symlink_or_reparse_point(installed_dir):
+    if is_symlink_or_reparse_point(manifest_path.parent):
         raise HTTPException(
             status_code=400,
             detail=f"Plugin '{plugin_id}' installed directory must not be a symlink or reparse point",
         )
+    installed_dir = manifest_path.parent.resolve()
 
     installed_profiles_path = installed_dir / "profiles.toml"
     data: dict[str, object] = {}
@@ -512,6 +512,10 @@ def _plan_copy_forward_from_installed(
     src_to_rel: dict[Path, str] = {}
     used_rels: set[str] = set()
 
+    def _rel_key(rel_path: str) -> str:
+        return rel_path.casefold() if os.name == "nt" else rel_path
+
+    resolved_entries: list[tuple[str, Path, Path]] = []
     for name, raw_path in files_map.items():
         if not raw_path.strip():
             # Preserve blank placeholder entries so numeric alias fallback stays identical.
@@ -532,23 +536,48 @@ def _plan_copy_forward_from_installed(
                 detail=f"Invalid legacy profile path for '{name}': outside installed_dir",
             ) from exc
 
+        resolved_entries.append((name, src_path, rel_from_installed))
+        if len(rel_from_installed.parts) >= 2 and rel_from_installed.parts[0] == "profiles":
+            candidate_rel = rel_from_installed.as_posix()
+            if src_path not in src_to_rel:
+                key = _rel_key(candidate_rel)
+                if key in used_rels:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=f"Conflicting legacy profile destination path for '{name}': {candidate_rel}",
+                    )
+                dst_path = resolve_profile_path(candidate_rel, state_config_dir, reject_symlinks=True)
+                if dst_path is None:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Invalid destination profile path for '{name}'",
+                    )
+                src_to_rel[src_path] = candidate_rel
+                used_rels.add(key)
+                if src_path.is_file():
+                    dst_to_src[dst_path] = src_path
+
+    for name, src_path, rel_from_installed in resolved_entries:
         if src_path in src_to_rel:
             dest_rel = src_to_rel[src_path]
         else:
-            if len(rel_from_installed.parts) >= 2 and rel_from_installed.parts[0] == "profiles":
-                candidate_rel = rel_from_installed.as_posix()
-            else:
-                safe_leaf = (
-                    rel_from_installed.name
-                    if rel_from_installed.suffix == ".toml"
-                    else f"{name}.toml"
-                )
-                candidate_rel = f"profiles/{safe_leaf}"
-                if candidate_rel in used_rels:
-                    safe_name = name.replace("/", "_").replace("\\", "_")
-                    candidate_rel = f"profiles/{safe_name}.toml"
-                if candidate_rel in used_rels:
-                    candidate_rel = f"profiles/{rel_from_installed.as_posix()}"
+            safe_leaf = (
+                rel_from_installed.name
+                if rel_from_installed.suffix == ".toml"
+                else f"{name}.toml"
+            )
+            candidate_rel = f"profiles/{safe_leaf}"
+            if _rel_key(candidate_rel) in used_rels:
+                safe_name = name.replace("/", "_").replace("\\", "_")
+                candidate_rel = f"profiles/{safe_name}.toml"
+            if _rel_key(candidate_rel) in used_rels:
+                candidate_rel = f"profiles/{rel_from_installed.as_posix()}"
+            if _rel_key(candidate_rel) in used_rels:
+                safe_name = name.replace("/", "_").replace("\\", "_")
+                suffix = 2
+                while _rel_key(f"profiles/{safe_name}__{suffix}.toml") in used_rels:
+                    suffix += 1
+                candidate_rel = f"profiles/{safe_name}__{suffix}.toml"
 
             dst_path = resolve_profile_path(candidate_rel, state_config_dir, reject_symlinks=True)
             if dst_path is None:
@@ -557,7 +586,7 @@ def _plan_copy_forward_from_installed(
                     detail=f"Invalid destination profile path for '{name}'",
                 )
             src_to_rel[src_path] = candidate_rel
-            used_rels.add(candidate_rel)
+            used_rels.add(_rel_key(candidate_rel))
             if src_path.is_file():
                 dst_to_src[dst_path] = src_path
             dest_rel = candidate_rel

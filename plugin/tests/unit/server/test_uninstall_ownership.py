@@ -298,3 +298,73 @@ def test_top_level_manifest_id_keeps_installer_owned_entry_uninstallable(
         )
         is entry
     )
+
+
+@pytest.mark.plugin_unit
+def test_require_uninstall_ownership_for_host_state_finds_aux_entry(
+    tmp_path: Path,
+) -> None:
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.installation_transactions.ownership import (
+        require_uninstall_ownership_for_host_state,
+    )
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_default_plugin_entry,
+    )
+
+    exec_root = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    exec_root.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=builtin_root,
+        host_state_store=store,
+        project_records_provider=list,
+    )
+    rel_primary, primary_dir = catalog.allocate_generation_dir("demo")
+    _config_path(primary_dir.parent, declared_plugin_id="demo", directory_name="demo")
+    alias_cfg = _config_path(exec_root, declared_plugin_id="demo", directory_name="demo_1")
+
+    def _seed(draft: dict) -> None:
+        entry = draft["plugins"].setdefault("demo", make_default_plugin_entry())
+        entry["install"] = {
+            "root_id": "user",
+            "rel_code_path": rel_primary,
+            "channel": "market",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": None,
+            "installed_at": "2026-08-29T00:00:00.000000Z",
+            "updated_at": "2026-08-29T00:00:00.000000Z",
+            "last_seen_at": "2026-08-29T00:00:00.000000Z",
+            "plugin_id": "demo",
+            "removed": False,
+        }
+        draft["install_source_aux_entries"] = [
+            {
+                "root_id": "user",
+                "rel_code_path": "demo_1",
+                "channel": "imported",
+                "reason": "user_requested",
+                "source_detail": None,
+                "vendor_key": None,
+                "installed_at": "2026-08-29T00:00:00.000000Z",
+                "updated_at": "2026-08-29T00:00:00.000000Z",
+                "last_seen_at": "2026-08-29T00:00:00.000000Z",
+                "plugin_id": "demo",
+                "removed": False,
+            }
+        ]
+
+    store.mutate(_seed)
+    install = require_uninstall_ownership_for_host_state(
+        runtime_plugin_id="demo_1",
+        config_path=alias_cfg,
+        store=store,
+        catalog=catalog,
+    )
+    assert install["rel_code_path"] == "demo_1"
+    assert install["channel"] == "imported"

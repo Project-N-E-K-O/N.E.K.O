@@ -1593,3 +1593,48 @@ def test_summary_without_a_readable_store_reports_no_blind_spots(monkeypatch):
     summary = service.consent_summary("demo", {})
     assert summary["blind_spots"] == 0
     assert summary["analysis_incomplete"] is False
+
+
+def test_consent_store_delete_notifies_permissions_changed_and_handles_maintenance_mode(
+    monkeypatch, tmp_path
+):
+    import utils.cloudsave_runtime as cloudsave_runtime
+    from plugin.server.infrastructure import plugin_permissions as pp
+    from utils.cloudsave_runtime import MaintenanceModeError
+
+    class FencedConfigManager(ConfigManager):
+        def load_root_state(self):
+            return {"mode": "normal"}
+
+        def assert_json_config_writable(self, name):
+            cloudsave_runtime.assert_cloudsave_writable(self, operation="save", target=name)
+
+    mgr = FencedConfigManager(tmp_path)
+    store = PluginConsentStore(mgr)
+    seed_legacy(
+        store,
+        {
+            "demo": {"decision": "denied", "approved_capabilities": []},
+            "other": {"decision": "denied", "approved_capabilities": []},
+        },
+    )
+
+    notifications: list[frozenset[str] | None] = []
+    pp.add_change_listener(notifications.append)
+    try:
+        store.delete("demo")
+        assert notifications == [frozenset({"demo"})]
+        # Deleting again when nothing changed does not notify.
+        store.delete("demo")
+        assert notifications == [frozenset({"demo"})]
+    finally:
+        pp.remove_change_listener(notifications.append)
+
+    def _blocked(_cm, *, operation="write", target=""):
+        raise MaintenanceModeError("maintenance_readonly", operation=operation, target=target)
+
+    monkeypatch.setattr(cloudsave_runtime, "assert_cloudsave_writable", _blocked)
+    with pytest.raises(ServerDomainError) as err:
+        store.delete("other")
+    assert err.value.code == "PLUGIN_CONSENT_WRITE_FAILED"
+    assert err.value.status_code == 503

@@ -66,22 +66,72 @@ def to_long_path(path: Path | str) -> Path | str:
     return _EXTENDED_PREFIX + normalized
 
 
+def _normalize_compare_path(path: str | Path) -> str:
+    raw = os.fspath(path)
+    if _is_windows():
+        if raw.startswith(_UNC_EXTENDED_PREFIX):
+            raw = "\\\\" + raw[len(_UNC_EXTENDED_PREFIX) :]
+        elif raw.startswith(_EXTENDED_PREFIX):
+            raw = raw[len(_EXTENDED_PREFIX) :]
+        return ntpath.normcase(ntpath.normpath(os.path.abspath(raw)))
+    return os.path.normpath(os.path.abspath(raw))
+
+
+def _is_strictly_under_root(candidate: str, root_target: str | Path | None) -> bool:
+    if root_target is None:
+        return True
+    cand_norm = _normalize_compare_path(candidate)
+    root_norm = _normalize_compare_path(root_target)
+    if cand_norm == root_norm:
+        return False
+    try:
+        return Path(cand_norm).relative_to(Path(root_norm)) != Path(".")
+    except ValueError:
+        return False
+
+
 def _clear_readonly_and_retry(
     func: Callable[..., Any],
     failed_path: str,
     exc: BaseException,
     *,
     ignore_errors: bool,
+    root_target: str | Path | None = None,
 ) -> None:
+    if os.path.islink(failed_path):
+        if not ignore_errors:
+            raise exc
+        return
     if isinstance(exc, PermissionError):
         try:
-            os.chmod(failed_path, stat.S_IWRITE | stat.S_IREAD)
+            st = os.lstat(failed_path)
         except OSError:
-            pass
-        parent = os.path.dirname(failed_path)
-        if parent:
+            st = None
+        if st is not None:
+            if stat.S_ISLNK(st.st_mode):
+                if not ignore_errors:
+                    raise exc
+                return
+            mode = stat.S_IMODE(st.st_mode)
+            target_mode = (
+                mode | stat.S_IRWXU
+                if stat.S_ISDIR(st.st_mode)
+                else mode | stat.S_IRUSR | stat.S_IWUSR
+            )
             try:
-                os.chmod(parent, stat.S_IWRITE | stat.S_IREAD | stat.S_IEXEC)
+                os.chmod(failed_path, target_mode)
+            except OSError:
+                pass
+        parent = os.path.dirname(failed_path)
+        if (
+            parent
+            and _is_strictly_under_root(parent, root_target)
+            and not os.path.islink(parent)
+        ):
+            try:
+                p_st = os.lstat(parent)
+                if not stat.S_ISLNK(p_st.st_mode) and stat.S_ISDIR(p_st.st_mode):
+                    os.chmod(parent, stat.S_IMODE(p_st.st_mode) | stat.S_IRWXU)
             except OSError:
                 pass
         try:
@@ -105,7 +155,11 @@ def rmtree_long(path: Path | str, *, ignore_errors: bool = False) -> None:
 
         def _onexc(func: Callable[..., Any], failed_path: str, exc: BaseException) -> None:
             _clear_readonly_and_retry(
-                func, failed_path, exc, ignore_errors=ignore_errors
+                func,
+                failed_path,
+                exc,
+                ignore_errors=ignore_errors,
+                root_target=target,
             )
 
         shutil.rmtree(target, onexc=_onexc)
@@ -116,7 +170,11 @@ def rmtree_long(path: Path | str, *, ignore_errors: bool = False) -> None:
             if not isinstance(exc, BaseException):
                 exc = OSError(str(exc))
             _clear_readonly_and_retry(
-                func, failed_path, exc, ignore_errors=ignore_errors
+                func,
+                failed_path,
+                exc,
+                ignore_errors=ignore_errors,
+                root_target=target,
             )
 
         shutil.rmtree(target, onerror=_onerror)

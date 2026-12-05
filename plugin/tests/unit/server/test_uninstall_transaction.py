@@ -678,3 +678,40 @@ async def test_uninstall_plugin_wrapper_uses_code_catalog_and_host_state_store(
     assert not gen_dir.exists()
     assert store.get_install_record("demo") is None
     reset_host_state_store_for_testing()
+
+
+@pytest.mark.asyncio
+async def test_uninstall_forgets_permissions_and_notifies_changed_ids(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.infrastructure import plugin_permissions
+
+    harness = _UninstallHarness(tmp_path)
+    forgotten: list[str] = []
+    notified: list[frozenset[str]] = []
+
+    def _fake_forget(draft: dict, pid: str) -> bool:
+        forgotten.append(pid)
+        draft["plugins"][pid]["permissions"] = make_default_permissions_entry()
+        return True
+
+    def _fake_notify(pids: frozenset[str]) -> None:
+        notified.append(pids)
+
+    monkeypatch.setattr(
+        plugin_permissions,
+        "forget_permissions_in_draft",
+        _fake_forget,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        plugin_permissions,
+        "notify_permissions_changed",
+        _fake_notify,
+        raising=False,
+    )
+
+    await harness.build_tx().uninstall("demo")
+    assert forgotten == ["demo"]
+    assert notified == [frozenset({"demo"})]

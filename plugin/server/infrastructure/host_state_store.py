@@ -339,46 +339,61 @@ def make_empty_host_state(*, exec_root_scope: str = DEFAULT_EXEC_ROOT_SCOPE) -> 
     }
 
 
-def _validate_install_record(install: Any, *, plugin_id: str) -> None:
+def _validate_install_record(
+    install: Any,
+    *,
+    plugin_id: str,
+    field_prefix: str | None = None,
+    allow_null: bool = True,
+) -> None:
+    prefix = field_prefix or f"plugins.{plugin_id}.install"
     if install is None:
-        return
+        if allow_null:
+            return
+        raise _InvalidHostStateSchemaError(f"{prefix} must be object")
     if not isinstance(install, dict):
-        raise _InvalidHostStateSchemaError(f"plugins.{plugin_id}.install must be object or null")
+        raise _InvalidHostStateSchemaError(
+            f"{prefix} must be object or null" if allow_null else f"{prefix} must be object"
+        )
 
     root_id = install.get("root_id")
     if not isinstance(root_id, str) or root_id not in _LEGAL_ROOT_IDS:
-        raise _InvalidHostStateSchemaError(f"plugins.{plugin_id}.install.root_id is invalid")
+        raise _InvalidHostStateSchemaError(f"{prefix}.root_id is invalid")
 
     try:
         validate_relative_path(
             install.get("rel_code_path"),
-            field_name=f"plugins.{plugin_id}.install.rel_code_path",
+            field_name=f"{prefix}.rel_code_path",
         )
     except ValueError as exc:
         raise _InvalidHostStateSchemaError(str(exc)) from exc
 
     channel = install.get("channel")
     if not isinstance(channel, str) or channel not in _LEGAL_CHANNELS:
-        raise _InvalidHostStateSchemaError(f"plugins.{plugin_id}.install.channel is invalid")
+        raise _InvalidHostStateSchemaError(f"{prefix}.channel is invalid")
 
     reason = install.get("reason")
     if reason is not None and (not isinstance(reason, str) or reason not in _LEGAL_REASONS):
-        raise _InvalidHostStateSchemaError(f"plugins.{plugin_id}.install.reason is invalid")
+        raise _InvalidHostStateSchemaError(f"{prefix}.reason is invalid")
 
     source_detail = install.get("source_detail")
     if source_detail is not None and not isinstance(source_detail, dict):
         raise _InvalidHostStateSchemaError(
-            f"plugins.{plugin_id}.install.source_detail must be object or null"
+            f"{prefix}.source_detail must be object or null"
         )
 
-    _validate_optional_str(install.get("vendor_key"), field_name=f"plugins.{plugin_id}.install.vendor_key")
+    _validate_optional_str(install.get("vendor_key"), field_name=f"{prefix}.vendor_key")
     _validate_optional_str(
-        install.get("installed_at"), field_name=f"plugins.{plugin_id}.install.installed_at"
+        install.get("installed_at"), field_name=f"{prefix}.installed_at"
     )
-    _validate_optional_str(install.get("updated_at"), field_name=f"plugins.{plugin_id}.install.updated_at")
+    _validate_optional_str(install.get("updated_at"), field_name=f"{prefix}.updated_at")
+    _validate_optional_str(install.get("last_seen_at"), field_name=f"{prefix}.last_seen_at")
+    _validate_optional_str(install.get("removed_at"), field_name=f"{prefix}.removed_at")
+    if "removed" in install and not isinstance(install.get("removed"), bool):
+        raise _InvalidHostStateSchemaError(f"{prefix}.removed must be bool")
     if "profile_dir" in install:
         raise _InvalidHostStateSchemaError(
-            f"plugins.{plugin_id}.install must not contain absolute path field profile_dir"
+            f"{prefix} must not contain absolute path field profile_dir"
         )
 
 
@@ -394,6 +409,10 @@ def _validate_runtime_record(runtime: Any, *, plugin_id: str) -> None:
     if "autostart_approved" not in runtime or not isinstance(runtime.get("autostart_approved"), bool):
         raise _InvalidHostStateSchemaError(
             f"plugins.{plugin_id}.runtime.autostart_approved must be bool"
+        )
+    if "autostart_pending" in runtime and not isinstance(runtime.get("autostart_pending"), bool):
+        raise _InvalidHostStateSchemaError(
+            f"plugins.{plugin_id}.runtime.autostart_pending must be bool"
         )
 
 
@@ -532,6 +551,31 @@ def validate_host_state_document(raw: Any) -> dict[str, Any]:
             "legacy_layout_migrated_ids must be a list of non-empty strings"
         )
 
+    if "install_source_aux_entries" in raw:
+        aux_entries = raw.get("install_source_aux_entries")
+        if not isinstance(aux_entries, list):
+            raise _InvalidHostStateSchemaError("install_source_aux_entries must be a list")
+        for idx, item in enumerate(aux_entries):
+            _validate_install_record(
+                item,
+                plugin_id="",
+                field_prefix=f"install_source_aux_entries[{idx}]",
+                allow_null=False,
+            )
+
+    if "install_source_meta" in raw:
+        install_source_meta = raw.get("install_source_meta")
+        if not isinstance(install_source_meta, dict):
+            raise _InvalidHostStateSchemaError("install_source_meta must be an object")
+        _validate_optional_str(
+            install_source_meta.get("updated_at"),
+            field_name="install_source_meta.updated_at",
+        )
+        _validate_optional_str(
+            install_source_meta.get("created_at"),
+            field_name="install_source_meta.created_at",
+        )
+
     return raw
 
 
@@ -655,6 +699,7 @@ class HostStateStore:
         self._corrupt_locked: bool = False
         self._corrupt_from_legacy_import: bool = False
         self._corrupt_error: ServerDomainError | None = None
+        self._importing_legacy: bool = False
 
     # ------------------------------------------------------------------
     # Location & write fence helpers
@@ -699,6 +744,16 @@ class HostStateStore:
             if self._corrupt_locked or self._snapshot is None:
                 return 0
             return int(self._snapshot["state_rev"])
+
+    def loaded_cache_state(self) -> tuple[Path | None, int | None, bool]:
+        """Return ``(loaded_path, cached_state_rev, corrupt_locked)`` without disk I/O."""
+        with self._lock:
+            rev = (
+                int(self._snapshot["state_rev"])
+                if not self._corrupt_locked and self._snapshot is not None
+                else None
+            )
+            return self._loaded_path, rev, self._corrupt_locked
 
     def _resolve_config_manager(self) -> Any:
         if self._config_manager_override is not None:
@@ -1047,6 +1102,17 @@ class HostStateStore:
         7. On any error, leave on-disk file and in-memory snapshot untouched.
         """
         with self._lock:
+            path, scope = self._resolve_location()
+            if not self._corrupt_locked and not self._importing_legacy and not path.exists():
+                self._importing_legacy = True
+                try:
+                    import_result = self.ensure_imported_or_load()
+                finally:
+                    self._importing_legacy = False
+                if getattr(import_result, "status", None) == "corrupt_locked":
+                    err = getattr(import_result, "error", None) or self._corrupt_error
+                    assert err is not None
+                    raise err
             self.refresh_if_changed()
             if self._corrupt_locked:
                 assert self._corrupt_error is not None

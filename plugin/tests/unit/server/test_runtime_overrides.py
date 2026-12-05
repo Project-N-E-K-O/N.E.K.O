@@ -341,3 +341,40 @@ def test_runtime_override_write_error_does_not_commit_cache(
     assert ro.load_runtime_overrides() == {
         "alpha": {"enabled": True, "auto_start": True},
     }
+
+
+@pytest.mark.plugin_unit
+def test_b17_single_plugin_mutate_preserves_external_host_state_updates(
+    monkeypatch, tmp_path: Path
+):
+    state_path = tmp_path / hss.HOST_STATE_FILENAME
+    monkeypatch.setenv(hss.ENV_HOST_STATE_PATH, str(state_path))
+    monkeypatch.setattr(ro, "_load_from_disk", _ORIGINAL_LOAD_FROM_DISK)
+    monkeypatch.setattr(ro, "_save_to_disk", _ORIGINAL_SAVE_TO_DISK)
+    hss.get_host_state_store().reset_cache()
+    ro.reset_cache_for_testing()
+
+    ro.set_runtime_override("alpha", True)
+
+    # Another writer (or store instance) updates beta & alpha's autostart_approved directly on disk.
+    external = hss.HostStateStore(path=state_path)
+    def _external_update(draft: dict) -> None:
+        alpha = draft["plugins"]["alpha"]
+        alpha["runtime"]["autostart_approved"] = True
+        beta = hss.make_default_plugin_entry()
+        beta["runtime"]["enabled"] = False
+        beta["runtime"]["auto_start"] = True
+        draft["plugins"]["beta"] = beta
+
+    external.mutate(_external_update)
+
+    # Updating alpha via runtime_overrides must not overwrite beta or alpha.autostart_approved.
+    ro.set_runtime_auto_start_override("alpha", False)
+    ro.clear_runtime_override("missing_plugin")
+
+    assert ro.load_runtime_overrides() == {
+        "alpha": {"enabled": True, "auto_start": False},
+        "beta": {"enabled": False, "auto_start": True},
+    }
+    final_store = hss.HostStateStore(path=state_path)
+    assert final_store.is_autostart_approved("alpha") is True

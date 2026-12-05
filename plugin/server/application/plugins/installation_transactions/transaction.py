@@ -71,6 +71,7 @@ from plugin.logging_config import get_logger
 from plugin.server.application.plugins.code_catalog import (
     PluginCodeCatalog,
     is_symlink_or_reparse_point,
+    normalize_rel_key,
 )
 from plugin.server.application.plugins.gc import (
     GarbageCollectReport,
@@ -85,6 +86,7 @@ from plugin.server.application.plugins.installation_transactions.ownership impor
 )
 from plugin.server.application.plugins.operation_lock import serialized_plugin_operation
 from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure import plugin_permissions as _plugin_permissions
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
     get_host_state_store,
@@ -96,6 +98,8 @@ from plugin.settings import ensure_plugin_exec_state_roots_separated
 from plugin.utils.long_path import rmtree_long, to_long_path
 
 logger = get_logger("server.application.plugins.installation_transactions.transaction")
+
+_UNSET: Any = object()
 
 RollbackStatus = Literal["not_needed", "completed", "incomplete"]
 PreferenceAction = Literal["preserved", "cleared"]
@@ -117,6 +121,7 @@ class InstallTransactionRequest:
     reset_permissions_on_channel_change: bool = False
     migrate_profiles: bool = True
     vendor_key: str | None = None
+    displaced_rel_code_path: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -202,9 +207,51 @@ def _utc_now_iso() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _norm_rel(rel_path: str) -> str:
-    normalized = rel_path.replace("\\", "/").strip("/")
-    return normalized.casefold() if os.name == "nt" else normalized
+def _reset_permissions_for_source_change_in_draft(
+    draft: dict[str, Any],
+    plugin_id: str,
+) -> bool:
+    fn = getattr(_plugin_permissions, "reset_permissions_for_source_change_in_draft", None)
+    if callable(fn):
+        return bool(fn(draft, plugin_id))
+    plugins = draft.get("plugins")
+    if not isinstance(plugins, dict):
+        return False
+    entry = plugins.get(plugin_id)
+    if not isinstance(entry, dict):
+        return False
+    default_perms = make_default_permissions_entry()
+    if entry.get("permissions") == default_perms:
+        return False
+    entry["permissions"] = default_perms
+    return True
+
+
+def _forget_permissions_in_draft(draft: dict[str, Any], plugin_id: str) -> bool:
+    fn = getattr(_plugin_permissions, "forget_permissions_in_draft", None)
+    if callable(fn):
+        return bool(fn(draft, plugin_id))
+    plugins = draft.get("plugins")
+    if not isinstance(plugins, dict):
+        return False
+    entry = plugins.get(plugin_id)
+    if not isinstance(entry, dict):
+        return False
+    default_perms = make_default_permissions_entry()
+    if entry.get("permissions") == default_perms:
+        return False
+    entry["permissions"] = default_perms
+    return True
+
+
+def _notify_permissions_changed(plugin_ids: frozenset[str]) -> None:
+    if not plugin_ids:
+        return
+    fn = getattr(_plugin_permissions, "notify_permissions_changed", None)
+    if callable(fn):
+        fn(plugin_ids)
+        return
+    _plugin_permissions._notify_change(plugin_ids)
 
 
 def validate_generation_manifest(plugin_id: str, plugin_dir: Path) -> Path:
@@ -400,7 +447,7 @@ class PluginInstallationTransaction:
         is_running: Callable[[str], Awaitable[bool]] | None = None,
         stop_plugin: Callable[[str], Awaitable[None]] | None = None,
         start_plugin: Callable[[str], Awaitable[None]] | None = None,
-        refresh_registry: Callable[[], Awaitable[Any]] | None = None,
+        refresh_registry: Callable[[], Awaitable[Any]] | None = _UNSET,
         evict_modules: Callable[[str], None] | None = None,
         dependencies_pending_fn: Callable[..., bool] | None = None,
         reusable_vendor_key_fn: Callable[..., str | None] | None = None,
@@ -420,7 +467,11 @@ class PluginInstallationTransaction:
         self._is_running = is_running or _default_is_running
         self._stop_plugin = stop_plugin or _default_stop_plugin
         self._start_plugin = start_plugin or _default_start_plugin
-        self._refresh_registry = refresh_registry
+        self._refresh_registry: Callable[[], Awaitable[Any]] | None = (
+            _default_refresh_registry
+            if refresh_registry is _UNSET
+            else refresh_registry
+        )
         self._evict_modules = evict_modules or _default_evict_modules
         self._dependencies_pending = dependencies_pending_fn or _default_dependencies_pending
         self._reusable_vendor_key = reusable_vendor_key_fn or _default_reusable_vendor_key
@@ -478,6 +529,7 @@ class PluginInstallationTransaction:
         *,
         prepare_payload: Callable[[Path], Awaitable[dict[str, Any]]],
         validate_channel_specific: Callable[[Path], Awaitable[None]] | None = None,
+        post_stop_pre_commit: Callable[[Path], Awaitable[None]] | None = None,
         post_commit_validate: Callable[[Path], Awaitable[None]] | None = None,
         on_rollback_start: Callable[[], None] | None = None,
     ) -> InstallTransactionResult:
@@ -531,6 +583,13 @@ class PluginInstallationTransaction:
         was_running = False
         stopped_for_flip = False
         committed = False
+        commit_perms_changed = False
+        displaced_rel = (
+            str(request.displaced_rel_code_path).strip()
+            if isinstance(request.displaced_rel_code_path, str)
+            and request.displaced_rel_code_path.strip()
+            else None
+        )
         stage = "prepare"
         try:
             payload_result = await prepare_payload(new_plugin_dir)
@@ -542,18 +601,16 @@ class PluginInstallationTransaction:
                 new_plugin_dir,
             )
 
-            if request.migrate_profiles:
+            if (
+                request.migrate_profiles
+                and old_plugin_dir is not None
+                and (old_plugin_dir / "plugin.toml").is_file()
+            ):
                 stage = "migrate_profiles"
-                if old_plugin_dir is not None and (old_plugin_dir / "plugin.toml").is_file():
-                    await asyncio.to_thread(
-                        self._migrate_profiles,
-                        plugin_id,
-                        old_plugin_dir / "plugin.toml",
-                    )
                 await asyncio.to_thread(
                     self._migrate_profiles,
                     plugin_id,
-                    new_manifest_path,
+                    old_plugin_dir / "plugin.toml",
                 )
 
             if validate_channel_specific is not None:
@@ -576,11 +633,17 @@ class PluginInstallationTransaction:
                 stopped_for_flip = True
                 await self._stop_plugin(plugin_id)
 
+            if post_stop_pre_commit is not None:
+                stage = "post_stop_pre_commit"
+                await post_stop_pre_commit(new_plugin_dir)
+
             # ---- Phase 2: Single Atomic Commit Flip ----
             stage = "commit_flip"
             now_iso = _utc_now_iso()
 
             def _apply_commit_flip(draft: dict[str, Any]) -> None:
+                nonlocal commit_perms_changed
+                commit_perms_changed = False
                 entry = draft["plugins"].setdefault(plugin_id, make_default_plugin_entry())
                 prev_install = entry.get("install")
                 installed_at = (
@@ -617,28 +680,55 @@ class PluginInstallationTransaction:
                     else:
                         entry["runtime"]["autostart_pending"] = True
 
-                if (
-                    request.reset_permissions_on_channel_change
-                    and isinstance(prev_install, Mapping)
-                    and prev_install.get("channel") != request.channel
+                if request.reset_permissions_on_channel_change and (
+                    not isinstance(prev_install, Mapping)
+                    or prev_install.get("channel") != request.channel
                 ):
-                    entry["permissions"] = make_default_permissions_entry()
+                    commit_perms_changed = _reset_permissions_for_source_change_in_draft(
+                        draft,
+                        plugin_id,
+                    )
 
                 remove_pending_gc_in_draft(draft, new_rel_code_path)
-                if old_rel_code_path is not None and _norm_rel(old_rel_code_path) != _norm_rel(
-                    new_rel_code_path
-                ):
+                norm_new = normalize_rel_key(new_rel_code_path)
+                norm_old = (
+                    normalize_rel_key(old_rel_code_path)
+                    if old_rel_code_path is not None
+                    else None
+                )
+                if old_rel_code_path is not None and norm_old != norm_new:
                     enqueue_pending_gc_in_draft(
                         draft,
                         old_rel_code_path,
                         kind="code_gen",
                         now_iso=now_iso,
                     )
+                if displaced_rel is not None:
+                    norm_displaced = normalize_rel_key(displaced_rel)
+                    if norm_displaced != norm_new and (
+                        norm_old is None or norm_displaced != norm_old
+                    ):
+                        enqueue_pending_gc_in_draft(
+                            draft,
+                            displaced_rel,
+                            kind="code_gen",
+                            now_iso=now_iso,
+                        )
 
             await asyncio.to_thread(store.mutate, _apply_commit_flip)
             committed = True
+            if commit_perms_changed:
+                _notify_permissions_changed(frozenset({plugin_id}))
 
             # ---- Phase 3: PostStart Verification ----
+            if request.migrate_profiles:
+                stage = "migrate_profiles"
+                await asyncio.to_thread(
+                    self._migrate_profiles,
+                    plugin_id,
+                    new_manifest_path,
+                )
+
             stage = "invalidate_cache"
             await asyncio.to_thread(self._evict_modules, plugin_id)
             if self._refresh_registry is not None:
@@ -686,7 +776,7 @@ class PluginInstallationTransaction:
                 gc_report=gc_report,
             )
 
-        except Exception as exc:
+        except BaseException as exc:
             if on_rollback_start is not None:
                 with suppress(Exception):
                     on_rollback_start()
@@ -695,14 +785,42 @@ class PluginInstallationTransaction:
             if committed:
                 # Single atomic RollbackFlip back to pre-commit HostStateStore snapshot
                 now_iso = _utc_now_iso()
+                rollback_flip_succeeded = False
+                rollback_perms_changed = False
 
                 def _apply_rollback_flip(draft: dict[str, Any]) -> None:
+                    nonlocal rollback_perms_changed
+                    before_perms = copy.deepcopy(
+                        (draft["plugins"].get(plugin_id) or {}).get("permissions")
+                        if isinstance(draft["plugins"].get(plugin_id), Mapping)
+                        else None
+                    )
                     if old_entry is not None:
                         draft["plugins"][plugin_id] = copy.deepcopy(old_entry)
                     else:
                         draft["plugins"].pop(plugin_id, None)
+                    after_perms = (
+                        draft["plugins"][plugin_id].get("permissions")
+                        if isinstance(draft["plugins"].get(plugin_id), Mapping)
+                        else None
+                    )
+                    rollback_perms_changed = commit_perms_changed or (
+                        before_perms != after_perms
+                    )
                     if old_rel_code_path is not None:
                         remove_pending_gc_in_draft(draft, old_rel_code_path)
+                    if displaced_rel is not None:
+                        norm_displaced = normalize_rel_key(displaced_rel)
+                        norm_new = normalize_rel_key(new_rel_code_path)
+                        norm_old = (
+                            normalize_rel_key(old_rel_code_path)
+                            if old_rel_code_path is not None
+                            else None
+                        )
+                        if norm_displaced != norm_new and (
+                            norm_old is None or norm_displaced != norm_old
+                        ):
+                            remove_pending_gc_in_draft(draft, displaced_rel)
                     enqueue_pending_gc_in_draft(
                         draft,
                         new_rel_code_path,
@@ -712,6 +830,7 @@ class PluginInstallationTransaction:
 
                 try:
                     await asyncio.to_thread(store.mutate, _apply_rollback_flip)
+                    rollback_flip_succeeded = True
                 except Exception as flip_exc:
                     recovered = False
                     logger.error(
@@ -719,6 +838,9 @@ class PluginInstallationTransaction:
                         plugin_id,
                         type(flip_exc).__name__,
                     )
+                else:
+                    if rollback_perms_changed:
+                        _notify_permissions_changed(frozenset({plugin_id}))
 
                 try:
                     await asyncio.to_thread(self._evict_modules, plugin_id)
@@ -754,8 +876,9 @@ class PluginInstallationTransaction:
                 elif was_running:
                     recovered = False
 
-                with suppress(Exception):
-                    await asyncio.to_thread(self.gc.run)
+                if rollback_flip_succeeded:
+                    with suppress(Exception):
+                        await asyncio.to_thread(self.gc.run)
             else:
                 # Crash/failure before atomic flip: HostStateStore was untouched.
                 await asyncio.to_thread(
@@ -774,6 +897,8 @@ class PluginInstallationTransaction:
                             type(start_exc).__name__,
                         )
 
+            if not isinstance(exc, Exception):
+                raise
             raise InstallTransactionError(
                 stage=stage,
                 rollback_status="completed" if recovered else "incomplete",
@@ -886,8 +1011,11 @@ class PluginInstallationTransaction:
                 "preserved" if restored_builtin else "cleared"
             )
 
+            uninstall_perm_affected_ids: set[str] = set()
+
             def _apply_uninstall_flip(draft: dict[str, Any]) -> None:
-                norm_old = _norm_rel(old_rel_code_path)
+                uninstall_perm_affected_ids.clear()
+                norm_old = normalize_rel_key(old_rel_code_path)
 
                 # First drop any matching aux entry for old_rel_code_path.
                 remaining_aux: list[dict[str, Any]] = []
@@ -898,7 +1026,7 @@ class PluginInstallationTransaction:
                             isinstance(item, Mapping)
                             and item.get("root_id") == "user"
                             and isinstance(item.get("rel_code_path"), str)
-                            and _norm_rel(item["rel_code_path"]) == norm_old
+                            and normalize_rel_key(item["rel_code_path"]) == norm_old
                         ):
                             continue
                         if isinstance(item, dict):
@@ -917,7 +1045,7 @@ class PluginInstallationTransaction:
                         isinstance(other_inst, Mapping)
                         and other_inst.get("root_id") == "user"
                         and isinstance(other_inst.get("rel_code_path"), str)
-                        and _norm_rel(other_inst["rel_code_path"]) == norm_old
+                        and normalize_rel_key(other_inst["rel_code_path"]) == norm_old
                     ):
                         target_keys.append(other_key)
 
@@ -948,7 +1076,6 @@ class PluginInstallationTransaction:
                         else catalog.resolve_builtin_dir(key) is not None
                     )
                     entry["install"] = None
-                    entry["permissions"] = make_default_permissions_entry()
                     if key_restores_builtin:
                         runtime = entry.setdefault("runtime", make_default_runtime_entry())
                         runtime["autostart_approved"] = True
@@ -956,8 +1083,12 @@ class PluginInstallationTransaction:
                     else:
                         entry["runtime"] = make_default_runtime_entry()
 
+                    if _forget_permissions_in_draft(draft, key):
+                        uninstall_perm_affected_ids.add(key)
+
                     if (
-                        entry.get("install") is None
+                        key in draft["plugins"]
+                        and entry.get("install") is None
                         and entry.get("runtime") == make_default_runtime_entry()
                         and entry.get("permissions") == make_default_permissions_entry()
                     ):
@@ -976,6 +1107,8 @@ class PluginInstallationTransaction:
                 )
 
             await asyncio.to_thread(store.mutate, _apply_uninstall_flip)
+            if uninstall_perm_affected_ids:
+                _notify_permissions_changed(frozenset(uninstall_perm_affected_ids))
 
         except BaseException as exc:
             runtime_restart: RuntimeRestart = "not_needed"
@@ -1027,9 +1160,9 @@ class PluginInstallationTransaction:
         with suppress(Exception):
             await asyncio.to_thread(self._evict_modules, plugin_id)
 
-        refresh_fn = self._refresh_registry or _default_refresh_registry
-        with suppress(Exception):
-            await refresh_fn()
+        if self._refresh_registry is not None:
+            with suppress(Exception):
+                await self._refresh_registry()
 
         if restored_builtin:
             with suppress(Exception):

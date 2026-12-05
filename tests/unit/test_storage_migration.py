@@ -2318,9 +2318,23 @@ def test_storage_migration_preserves_scoped_plugin_host_state_records(tmp_path, 
 def test_plugin_autostart_settings_match_reads_host_state_and_falls_back_to_legacy(tmp_path):
     from utils.storage.migration import _plugin_autostart_settings_match
 
-    def _entry(enabled, auto_start, autostart_approved, *, grant_state="granted"):
+    def _entry(enabled, auto_start, autostart_approved, *, grant_state="granted", root_id="user"):
+        install = (
+            None
+            if root_id is None
+            else {
+                "root_id": root_id,
+                "rel_code_path": "plugin",
+                "channel": "builtin" if root_id == "builtin" else "market",
+                "reason": "user_requested",
+                "source_detail": None,
+                "vendor_key": None,
+                "installed_at": None,
+                "updated_at": None,
+            }
+        )
         return {
-            "install": None,
+            "install": install,
             "runtime": {
                 "enabled": enabled,
                 "auto_start": auto_start,
@@ -2395,6 +2409,146 @@ def test_plugin_autostart_settings_match_reads_host_state_and_falls_back_to_lega
     assert _plugin_autostart_settings_match(s3, t3) is True
     (t3 / "config" / "plugin_autostart_pending.json").write_text('{"pending":[]}', encoding="utf-8")
     assert _plugin_autostart_settings_match(s3, t3) is False
+
+
+@pytest.mark.unit
+def test_plugin_autostart_settings_match_normalizes_tier3_host_state_sparsity(tmp_path):
+    from utils.storage.migration import _plugin_autostart_settings_match
+
+    def _perms(*, with_grant: bool = False):
+        grants = {"perm.a": {"state": "granted"}} if with_grant else {}
+        return {
+            "source": None,
+            "grants": grants,
+            "legacy_denied": False,
+            "legacy_denial_superseded": False,
+            "grants_reset": False,
+            "source_changed_at": None,
+        }
+
+    def _install(root_id: str):
+        return {
+            "root_id": root_id,
+            "rel_code_path": "plugin",
+            "channel": "builtin" if root_id == "builtin" else "market",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": None,
+            "installed_at": None,
+            "updated_at": None,
+        }
+
+    host_root, legacy_root = tmp_path / "host", tmp_path / "legacy"
+    host_root.mkdir()
+    (legacy_root / "config").mkdir(parents=True)
+    (host_root / "plugin_host_state.json").write_text(
+        _make_host_state_doc(
+            {
+                "approved_user": {
+                    "install": _install("user"),
+                    "runtime": {"enabled": None, "auto_start": None, "autostart_approved": True},
+                    "permissions": _perms(),
+                },
+                "builtin_perms": {
+                    "install": _install("builtin"),
+                    "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False},
+                    "permissions": _perms(with_grant=True),
+                },
+                "perm_only": {
+                    "install": None,
+                    "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False},
+                    "permissions": _perms(with_grant=True),
+                },
+                "user_override": {
+                    "install": _install("user"),
+                    "runtime": {"enabled": None, "auto_start": True, "autostart_approved": True},
+                    "permissions": _perms(),
+                },
+                "builtin_override": {
+                    "install": _install("builtin"),
+                    "runtime": {"enabled": False, "auto_start": None, "autostart_approved": False},
+                    "permissions": _perms(with_grant=True),
+                },
+                "pending_user": {
+                    "install": _install("user"),
+                    "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False},
+                    "permissions": _perms(),
+                },
+                "pending_explicit": {
+                    "install": None,
+                    "runtime": {
+                        "enabled": None,
+                        "auto_start": None,
+                        "autostart_approved": False,
+                        "autostart_pending": True,
+                    },
+                    "permissions": _perms(with_grant=True),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (legacy_root / "config" / "plugin_runtime_overrides.json").write_text(
+        json.dumps({"user_override": {"auto_start": True}, "builtin_override": False}),
+        encoding="utf-8",
+    )
+    (legacy_root / "config" / "plugin_autostart_pending.json").write_text(
+        json.dumps({"pending": ["pending_user", "pending_explicit"]}),
+        encoding="utf-8",
+    )
+
+    assert _plugin_autostart_settings_match(host_root, legacy_root) is True
+
+
+@pytest.mark.unit
+def test_read_plugin_autostart_settings_fails_closed_on_unsupported_schema_version(tmp_path):
+    from utils.storage.migration import _read_plugin_autostart_settings
+
+    for idx, bad_version in enumerate((2, True, "1", None)):
+        root = tmp_path / f"host_{idx}"
+        root.mkdir()
+        doc = json.loads(_make_host_state_doc({}))
+        if bad_version is None:
+            doc.pop("schema_version")
+        else:
+            doc["schema_version"] = bad_version
+        (root / "plugin_host_state.json").write_text(json.dumps(doc), encoding="utf-8")
+        assert _read_plugin_autostart_settings(root) is None
+
+    for idx, bad_version in enumerate((2, True)):
+        r_ovr = tmp_path / f"legacy_ovr_{idx}"
+        (r_ovr / "config").mkdir(parents=True)
+        (r_ovr / "config" / "plugin_runtime_overrides.json").write_text(
+            json.dumps({"schema_version": bad_version, "alpha": {"auto_start": True}}),
+            encoding="utf-8",
+        )
+        assert _read_plugin_autostart_settings(r_ovr) is None
+
+        r_pend = tmp_path / f"legacy_pend_{idx}"
+        (r_pend / "config").mkdir(parents=True)
+        (r_pend / "config" / "plugin_autostart_pending.json").write_text(
+            json.dumps({"schema_version": bad_version, "pending": ["alpha"]}),
+            encoding="utf-8",
+        )
+        assert _read_plugin_autostart_settings(r_pend) is None
+
+
+@pytest.mark.unit
+def test_root_has_user_content_detects_tier3_generation_files_and_ignores_empty_dirs(tmp_path):
+    from utils.storage.migration import root_has_user_content
+
+    config = _make_config_manager(tmp_path)
+    root = tmp_path / "tier3-root"
+    gen_dir = root / ".neko-plugin-installations" / "plugins" / ".g" / "a1b2c3d4" / "demo"
+    gen_dir.mkdir(parents=True)
+    (gen_dir / ".DS_Store").write_text("ignored", encoding="utf-8")
+    (gen_dir / "__pycache__").mkdir()
+    (gen_dir / "__pycache__" / "mod.pyc").write_bytes(b"pyc")
+
+    assert root_has_user_content(root, config_manager=config) is False
+
+    (gen_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+    assert root_has_user_content(root, config_manager=config) is True
 
 
 @pytest.mark.unit

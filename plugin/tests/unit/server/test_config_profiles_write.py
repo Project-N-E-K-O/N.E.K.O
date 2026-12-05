@@ -1030,3 +1030,72 @@ def test_copy_forward_rejects_symlink_or_escaping_legacy_profile(
         module.migrate_profiles_to_state_dir("demo", manifest_path=manifest)
     assert exc_info.value.status_code == 400
     assert not (storage_root / "plugins" / "demo" / "config" / "profiles.toml").exists()
+
+
+@pytest.mark.plugin_unit
+def test_copy_forward_checks_parent_symlink_before_resolve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fastapi import HTTPException
+
+    installed_dir = tmp_path / "installed_link"
+    installed_dir.mkdir(parents=True)
+    manifest = installed_dir / "plugin.toml"
+    manifest.write_text("[plugin]\nid='demo'\nentry='demo:Plugin'\n", encoding="utf-8")
+    state_config_dir = tmp_path / "state" / "config"
+
+    seen_targets: list[Path] = []
+
+    def _fake_symlink_check(path: Path) -> bool:
+        seen_targets.append(path)
+        return path == installed_dir
+
+    monkeypatch.setattr(module, "is_symlink_or_reparse_point", _fake_symlink_check)
+    with pytest.raises(HTTPException) as exc_info:
+        module._plan_copy_forward_from_installed(
+            plugin_id="demo",
+            manifest_path=manifest,
+            state_config_dir=state_config_dir,
+            op="test",
+        )
+    assert exc_info.value.status_code == 400
+    assert seen_targets[0] == manifest.parent
+
+
+@pytest.mark.plugin_unit
+def test_copy_forward_preregisters_profiles_entries_before_non_profiles_collision(
+    tmp_path: Path,
+) -> None:
+    import tomllib
+
+    installed_dir = tmp_path / "installed" / "demo"
+    (installed_dir / "profiles").mkdir(parents=True)
+    manifest = installed_dir / "plugin.toml"
+    manifest.write_text("[plugin]\nid='demo'\nentry='demo:Plugin'\n", encoding="utf-8")
+    # Put non-profiles entry 'legacy' BEFORE 'profiles/dev.toml' so naive single-pass
+    # would assign 'profiles/dev.toml' to 'legacy' and then overwrite dst_to_src.
+    (installed_dir / "profiles.toml").write_text(
+        "[config_profiles]\nactive='prod'\n"
+        "[config_profiles.files]\nlegacy='dev.toml'\nprod='profiles/dev.toml'\n",
+        encoding="utf-8",
+    )
+    (installed_dir / "dev.toml").write_text("[feature]\nwhich='legacy'\n", encoding="utf-8")
+    (installed_dir / "profiles" / "dev.toml").write_text("[feature]\nwhich='prod'\n", encoding="utf-8")
+
+    state_config_dir = tmp_path / "state" / "config"
+    data, dst_to_src = module._plan_copy_forward_from_installed(
+        plugin_id="demo",
+        manifest_path=manifest,
+        state_config_dir=state_config_dir,
+        op="test",
+    )
+    files_map = data["config_profiles"]["files"]  # type: ignore[index]
+    assert files_map["prod"] == "profiles/dev.toml"
+    assert files_map["legacy"] == "profiles/legacy.toml"
+    assert len(dst_to_src) == 2
+    assert tomllib.loads(
+        dst_to_src[(state_config_dir / "profiles" / "dev.toml").resolve()].read_text(encoding="utf-8")
+    ) == {"feature": {"which": "prod"}}
+    assert tomllib.loads(
+        dst_to_src[(state_config_dir / "profiles" / "legacy.toml").resolve()].read_text(encoding="utf-8")
+    ) == {"feature": {"which": "legacy"}}

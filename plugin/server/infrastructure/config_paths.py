@@ -242,17 +242,20 @@ def ensure_plugin_layout_runtime_config(layout: PluginLayout) -> Path:
             )
 
         example_source = layout.installed_dir / "config.example.toml"
+        seed_source = example_source if example_source.is_file() else layout.manifest_path
         try:
-            if example_source.is_file():
-                payload = example_source.read_bytes()
+            raw_bytes = seed_source.read_bytes()
+            try:
+                seed_data = tomllib.loads(raw_bytes.decode("utf-8"))
+            except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+                payload = raw_bytes
             else:
-                raw_bytes = layout.manifest_path.read_bytes()
-                try:
-                    manifest_data = tomllib.loads(raw_bytes.decode("utf-8"))
-                except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+                if seed_source == example_source and not any(
+                    section in seed_data for section in ("plugin", "permissions")
+                ):
                     payload = raw_bytes
                 else:
-                    purified = strip_manifest_only_sections(manifest_data)
+                    purified = strip_manifest_only_sections(seed_data)
                     payload = dump_toml_bytes(purified)
             target.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_bytes(

@@ -72,6 +72,7 @@ from plugin.server.application.plugins.code_catalog import (
     VENDORS_DIR_NAME,
     PluginCodeCatalog,
     is_valid_vendor_key,
+    normalize_rel_key,
 )
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.host_state_store import (
@@ -201,6 +202,13 @@ def _lookup_bound_vendor_key(
             if not isinstance(entry, Mapping):
                 continue
             matched = _matches(entry.get("install"))
+            if matched is not None:
+                return matched
+
+    aux_entries = snap.get("install_source_aux_entries")
+    if isinstance(aux_entries, list):
+        for inst in aux_entries:
+            matched = _matches(inst)
             if matched is not None:
                 return matched
     return None
@@ -728,6 +736,22 @@ def _bind_vendor_in_host_state(
     except ValueError:
         fallback_rel_code = None
 
+    target_rel_key = (
+        normalize_rel_key(fallback_rel_code)
+        if fallback_rel_code is not None
+        else None
+    )
+
+    def _matches_active_rel(inst: Any) -> bool:
+        if target_rel_key is None:
+            return False
+        if not isinstance(inst, dict) or bool(inst.get("removed", False)):
+            return False
+        if inst.get("root_id") != "user":
+            return False
+        rel = inst.get("rel_code_path")
+        return isinstance(rel, str) and bool(rel) and normalize_rel_key(rel) == target_rel_key
+
     def _mutate_vendor_binding(draft: dict[str, Any]) -> None:
         draft["vendor_refs"][vendor_key] = {
             "lock_sha256": lock_digest,
@@ -735,7 +759,33 @@ def _bind_vendor_in_host_state(
             "rel_vendor_path": rel_vendor_path,
             "created_at": now_iso,
         }
-        entry = draft["plugins"].setdefault(plugin_id, make_default_plugin_entry())
+        plugins = draft["plugins"]
+
+        if target_rel_key is not None:
+            primary_entry = plugins.get(plugin_id)
+            if isinstance(primary_entry, dict) and _matches_active_rel(primary_entry.get("install")):
+                primary_entry["install"]["vendor_key"] = vendor_key
+                primary_entry["install"]["updated_at"] = now_iso
+                return
+
+            for entry in plugins.values():
+                if not isinstance(entry, dict):
+                    continue
+                inst = entry.get("install")
+                if _matches_active_rel(inst):
+                    inst["vendor_key"] = vendor_key
+                    inst["updated_at"] = now_iso
+                    return
+
+            aux_entries = draft.get("install_source_aux_entries")
+            if isinstance(aux_entries, list):
+                for inst in aux_entries:
+                    if _matches_active_rel(inst):
+                        inst["vendor_key"] = vendor_key
+                        inst["updated_at"] = now_iso
+                        return
+
+        entry = plugins.setdefault(plugin_id, make_default_plugin_entry())
         inst = entry.get("install")
         if isinstance(inst, dict) and not bool(inst.get("removed", False)):
             inst["vendor_key"] = vendor_key

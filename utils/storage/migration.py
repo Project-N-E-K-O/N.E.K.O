@@ -1797,6 +1797,37 @@ def _iter_existing_runtime_entries(
     ]
 
 
+_DEFAULT_HOST_STATE_PERMISSIONS: dict[str, Any] = {
+    "source": None,
+    "grants": {},
+    "legacy_denied": False,
+    "legacy_denial_superseded": False,
+    "grants_reset": False,
+    "source_changed_at": None,
+}
+
+
+def _is_strict_schema_version(value: Any, expected: int = 1) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value == expected
+
+
+def _is_host_state_autostart_pending(record: dict[str, Any], runtime: dict[str, Any]) -> bool:
+    """Match ``autostart_approvals._is_entry_pending`` for ``plugin_host_state.json``."""
+    if runtime["autostart_approved"]:
+        return False
+    if runtime.get("autostart_pending") is True:
+        return True
+    install = record.get("install")
+    if isinstance(install, dict) and install.get("root_id") == "user":
+        return True
+    return (
+        install is None
+        and runtime.get("enabled") is None
+        and runtime.get("auto_start") is None
+        and record.get("permissions") == _DEFAULT_HOST_STATE_PERMISSIONS
+    )
+
+
 def _read_plugin_autostart_settings(root: Path) -> dict[str, dict[str, bool | None]] | None:
     """Read normalized ``{plugin_id: {enabled, auto_start, autostart_approved}}`` for ``root``.
 
@@ -1821,6 +1852,8 @@ def _read_plugin_autostart_settings(root: Path) -> dict[str, dict[str, bool | No
             return None
         if not isinstance(payload, dict):
             return None
+        if not _is_strict_schema_version(payload.get("schema_version"), 1):
+            return None
         plugins = payload.get("plugins")
         if not isinstance(plugins, dict):
             return None
@@ -1839,10 +1872,13 @@ def _read_plugin_autostart_settings(root: Path) -> dict[str, dict[str, bool | No
                 return None
             if "autostart_approved" not in runtime or not isinstance(runtime.get("autostart_approved"), bool):
                 return None
+            is_pending = _is_host_state_autostart_pending(record, runtime)
+            if enabled is None and auto_start is None and not is_pending:
+                continue
             normalized[plugin_id] = {
                 "enabled": enabled,
                 "auto_start": auto_start,
-                "autostart_approved": runtime["autostart_approved"],
+                "autostart_approved": not is_pending,
             }
         return normalized
 
@@ -1866,8 +1902,12 @@ def _read_plugin_autostart_settings(root: Path) -> dict[str, dict[str, bool | No
             return None
         if not isinstance(raw_overrides, dict):
             return None
+        if "schema_version" in raw_overrides and not _is_strict_schema_version(
+            raw_overrides["schema_version"], 1
+        ):
+            return None
         for plugin_id, value in raw_overrides.items():
-            if plugin_id == "schema_version" and isinstance(value, int) and not isinstance(value, bool):
+            if plugin_id == "schema_version":
                 continue
             if not isinstance(plugin_id, str) or not plugin_id:
                 return None
@@ -1899,7 +1939,13 @@ def _read_plugin_autostart_settings(root: Path) -> dict[str, dict[str, bool | No
             raw_pending = read_json(pending_path)
         except Exception:
             return None
-        if not isinstance(raw_pending, dict) or not isinstance(raw_pending.get("pending"), list):
+        if not isinstance(raw_pending, dict):
+            return None
+        if "schema_version" in raw_pending and not _is_strict_schema_version(
+            raw_pending["schema_version"], 1
+        ):
+            return None
+        if not isinstance(raw_pending.get("pending"), list):
             return None
         for item in raw_pending["pending"]:
             if not isinstance(item, str) or not item.strip():
@@ -1959,23 +2005,29 @@ def _published_copy_has_files_source_lost(published: Path, source: Path) -> bool
     return False
 
 
-def _tree_has_user_file(path: Path) -> bool:
+def _tree_has_user_file(
+    path: Path, *, allowed_dot_dirs: frozenset[str] = frozenset()
+) -> bool:
     """Whether a directory holds a user file anywhere below it.
 
     Empty subdirectories (an interrupted download, scaffolding) do not count;
-    a link does, and so does a tree that cannot be read.
+    a link does, and so does a tree that cannot be read. ``allowed_dot_dirs``
+    whitelists specific top-level dot-directories directly under ``path``
+    (such as Tier-3 ``.g``/``.v`` under ``.neko-plugin-installations/plugins``).
     """
 
     def _raise(error: OSError) -> None:
         raise error
 
+    root_path = Path(path)
     try:
-        for dirpath, dirnames, filenames in os.walk(path, onerror=_raise):
+        for dirpath, dirnames, filenames in os.walk(root_path, onerror=_raise):
             if any(not _is_ignorable_content_name(name) for name in filenames):
                 return True
+            at_root = Path(dirpath) == root_path
             kept: list[str] = []
             for name in dirnames:
-                if _is_ignorable_content_name(name):
+                if _is_ignorable_content_name(name) and not (at_root and name in allowed_dot_dirs):
                     continue
                 if os.path.islink(os.path.join(dirpath, name)):
                     return True
@@ -2017,7 +2069,10 @@ def root_has_migrated_entry_content(root: Path, names: Any = MIGRATED_RUNTIME_EN
                     return True
             except OSError:
                 return True
-        if _tree_has_user_file(entry):
+        allowed_dot_dirs = (
+            frozenset({".g", ".v"}) if entry_name == _PLUGIN_EXEC_ENTRY else frozenset()
+        )
+        if _tree_has_user_file(entry, allowed_dot_dirs=allowed_dot_dirs):
             return True
     return False
 

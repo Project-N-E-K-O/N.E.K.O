@@ -486,8 +486,8 @@ def test_backup_covers_plugin_host_state_and_slim_excludes_vendor_layouts():
         assert exclude in script, f"docker/backup.sh --slim missing {exclude}"
 
 
-def test_entrypoint_warns_when_plugin_host_state_or_blob_store_is_outside_mount():
-    """warn_plugin_roots_outside_mount must inspect NEKO_PLUGIN_HOST_STATE_PATH and NEKO_BLOB_STORE_DIR."""
+def test_entrypoint_warns_when_plugin_host_state_or_install_lock_is_outside_mount():
+    """warn_plugin_roots_outside_mount must inspect NEKO_PLUGIN_HOST_STATE_PATH and NEKO_PLUGIN_INSTALL_LOCK_PATH (not regenerable NEKO_BLOB_STORE_DIR)."""
     script = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
     fn_start = script.index("warn_plugin_roots_outside_mount()")
     fn_body = script[fn_start:script.index("\n}\n", fn_start)]
@@ -497,6 +497,7 @@ def test_entrypoint_warns_when_plugin_host_state_or_blob_store_is_outside_mount(
         "PLUGIN_PACKAGES_ROOT",
         "PACKAGE_PROFILES_ROOT",
         "NEKO_PLUGIN_HOST_STATE_PATH",
-        "NEKO_BLOB_STORE_DIR",
+        "NEKO_PLUGIN_INSTALL_LOCK_PATH",
     ):
         assert var in fn_body, f"warn_plugin_roots_outside_mount missing {var}"
+    assert "NEKO_BLOB_STORE_DIR" not in fn_body
