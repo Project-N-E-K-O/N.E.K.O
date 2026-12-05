@@ -793,10 +793,10 @@ def test_the_route_and_the_content_region_are_run_configuration():
     assert parse_run_config({**raw, "proactive": {"_note": "为什么是这个数", "max_requests_per_linger": 12}}).proactive.max_requests_per_linger == 12
     with pytest.raises(RunConfigError, match="unknown key 'max_requests'"):
         parse_run_config({**raw, "proactive": {"max_requests": 12}})
-    # Both shipped configurations cap proactive requests per idle window, and so does a configuration
-    # that says nothing: the page's pace, three times the model calls, has to be asked for with a 0.
-    assert load_run_config("eighteen_days").proactive.max_requests_per_linger == load_run_config("one_day").proactive.max_requests_per_linger == 12
-    assert parse_run_config(raw).proactive.max_requests_per_linger == 12
+    # Every stay of a window has an insurance of 40 requests (the sandbox's own stop comes long before);
+    # the page's pace, with no cap at all, has to be asked for with a 0.
+    assert load_run_config("eighteen_days").proactive.max_requests_per_linger == load_run_config("one_day").proactive.max_requests_per_linger == 40
+    assert parse_run_config(raw).proactive.max_requests_per_linger == 40
     assert parse_run_config({**raw, "proactive": {"max_requests_per_linger": 0}}).proactive.max_requests_per_linger == 0
     # What a run writes down of its configuration reads back as the same configuration.
     shipped = load_run_config("eighteen_days")

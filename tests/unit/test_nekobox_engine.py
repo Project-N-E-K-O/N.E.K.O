@@ -62,11 +62,13 @@ class FakeStack:
             "sim_now": dt.datetime.fromtimestamp(self.sim_epoch).isoformat(timespec="seconds"),
         }
 
-    async def advance(self, *, to_epoch=None, by_seconds=None, max_real_seconds=0.0) -> dict:
+    async def advance(self, *, to_epoch=None, by_seconds=None, max_real_seconds=0.0, at_once=False) -> dict:
         target = to_epoch if to_epoch is not None else self.sim_epoch + by_seconds
         jumped = max(0.0, target - self.sim_epoch)
         self.sim_epoch = max(self.sim_epoch, target)
         self.advances.append(jumped)
+        if at_once:
+            self.lifecycle.append(f"lid_jump:{round(jumped)}")
         return {"stats": {"reached": True, "steps": 1, "jumped_seconds": jumped, "real_seconds": 0.0}, "clock": self._clock()}
 
     async def wait_quiet(self, max_real_seconds=30.0) -> dict:
@@ -292,12 +294,8 @@ def _engine(tmp_path, *, page: FakePage, max_requests: int | None = 3, steps=Non
     return engine
 
 
-def _session(ending: str = "close", *, turns: int = 2, linger: float = 600.0, session_id: str = "d01-morning",
-             hours: float = 0.5, kind: str = "morning") -> PlannedSession:
-    return PlannedSession(
-        session_id=session_id, day=1, kind=kind, start=START + dt.timedelta(hours=hours),
-        planned_turns=turns, ending=ending, linger_seconds=linger,
-    )
+def _session(*, session_id: str = "d01-morning", hours: float = 0.5, kind: str = "morning", day: int = 1) -> PlannedSession:
+    return PlannedSession(session_id=session_id, day=day, kind=kind, start=START + dt.timedelta(hours=hours))
 
 
 def _conversation(engine: Engine) -> list[tuple[str, str, str]]:
@@ -367,7 +365,8 @@ async def test_every_request_she_sends_begins_with_the_one_before_it_word_for_wo
                OPEN, say("m3"), leave()],
     )
     model = engine.simuser._call
-    assert await engine._run_session(_session("walk_away", linger=900.0)) is True
+    assert await engine._run_session(_session()) is True
+    # Between the two the window she walked away from receives what NEKO says; she sees it when she is back.
     assert await engine._run_session(_session(session_id="d01-evening", hours=12.5, kind="evening")) is True
     requests = [json.dumps(items, ensure_ascii=False) for items in model.requests]
     assert len(requests) == 9
@@ -386,19 +385,28 @@ async def test_every_request_she_sends_begins_with_the_one_before_it_word_for_wo
 async def test_what_she_left_behind_when_she_walked_away_is_what_she_sees_when_she_is_back(tmp_path):
     page = FakePage()
     engine = _engine(tmp_path, page=page, max_requests=3, steps=talk("m1", "m2", how="walk_away") + talk("m3"))
-    assert await engine._run_session(_session("walk_away", linger=3000.0)) is True
-    # Nobody at the window: the timer runs to the cap and nothing is answered.
-    assert page.log.count("proactive") == 3 and page.sent == ["m1", "m2"]
+    assert await engine._run_session(_session()) is True
+    # She walked away: the window stays open, nobody closes it for her.
+    assert page.connected and page.log.count("close") == 0 and _events(engine, "window_left_open")
+    # Until she is back the timer runs, nobody at the window, to the cap of the stay; nothing is answered.
+    assert await engine._run_session(_session(session_id="d01-evening", hours=12.5, kind="evening")) is True
+    assert page.log.count("proactive") == 3 and page.sent == ["m1", "m2", "m3"]
     events = _events(engine, "proactive_request")
     assert [event["attended"] for event in events] == [False] * 3
     first_request = dt.datetime.fromisoformat(events[0]["sim_time"]).timestamp()
-    assert first_request - engine._last_user_message_epoch >= 20.0
-    # The next time she sits down, she is told how she left and what came after.
-    assert await engine._run_session(_session(session_id="d01-evening", hours=12.5, kind="evening")) is True
+    sent_m2 = next(dt.datetime.fromisoformat(row["sim_time"]).timestamp() for row in engine.recorder.read_stream("conversation") if row["text"] == "m2")
+    assert first_request - sent_m2 >= 20.0
+    assert [event["requests"] for event in _events(engine, "proactive_cap_reached")] == [3]
+    # When she sits down she is told how she left, what came after and when it stopped, and that it is the same window.
     block = blocks(engine)[1]
-    assert "你没关窗口就走开了" in block and "你走开之后它又发来 3 条（你现在才看到）" in block
+    assert "你没关窗口就走开了" in block and "你走开之后它发来 3 条（你现在才看到），最后一条是" in block
+    assert "之后它没有再发" in block and "聊天窗口一直开着，还是你走开时那个" in block
     assert block.count("奈奈：are you there?") == 3
-    assert engine.recorder.read_stream("simuser_moments")[0]["unseen_after"] == 3
+    # She comes back to the window she left: no new window, no new greeting.
+    assert page.log.count("open") == 1 and results(engine)[4].startswith("[20:")
+    assert "聊天窗口本来就开着" in results(engine)[4]
+    moments = engine.recorder.read_stream("simuser_moments")
+    assert moments[0]["window_left_open"] is True and moments[1]["found"] == "open"
 
 
 async def test_she_sees_what_it_said_while_she_waited_and_decides_whether_to_answer(tmp_path):
@@ -521,7 +529,7 @@ async def test_what_arrives_as_the_window_closes_is_not_the_next_sessions_greeti
 
     page = LateArrivalPage(greeting="morning!")
     engine = _engine(tmp_path, page=page, max_requests=None, steps=talk("m1") + talk("m2"))
-    first = _session(turns=1)
+    first = _session()
     second = _session(session_id="d01-noon", hours=5, kind="noon")
     assert await engine._run_session(first) is True
     assert await engine._run_session(second) is True
@@ -556,7 +564,7 @@ async def test_a_page_that_failed_while_opening_is_closed_again(tmp_path):
         return await real_wait_quiet(max_real_seconds)
 
     engine.stack.wait_quiet = wait_quiet
-    assert await engine._run_session(_session(turns=1)) is False
+    assert await engine._run_session(_session()) is False
     assert page.connected is False and page.log == ["open", "greeting_check", "close"]
     assert [event["event"] for event in engine.recorder.read_stream("events")][-2:] == ["open_failed", "page_closed"]
     assert "聊天窗口打不开" in results(engine)[0]
@@ -579,7 +587,7 @@ async def test_bookkeeping_that_cannot_be_fetched_does_not_fail_the_session(tmp_
         raise httpx.ConnectError("control channel is gone")
 
     engine.stack.calls = calls
-    assert await engine._run_session(_session(turns=1)) is True
+    assert await engine._run_session(_session()) is True
     assert [event["event"] for event in engine.recorder.read_stream("events")][-2:] == ["page_closed", "collect_failed"]
 
 
@@ -637,7 +645,7 @@ async def test_a_socket_the_server_dropped_is_recorded_as_the_servers_doing(tmp_
             return reply
 
     engine = _engine(tmp_path, page=DroppedPage(), max_requests=None, steps=talk("m1"))
-    await engine._run_session(_session(turns=1))
+    await engine._run_session(_session())
     events = engine.recorder.read_stream("events")
     closed = [event for event in events if event["event"] == "page_closed"]
     assert [(event["closed_by"], event["server_close"]) for event in closed] == [("server", "1006")]
@@ -665,7 +673,7 @@ async def test_a_run_that_stops_mid_session_still_files_what_the_window_held(tmp
     # what happened: they are filed under the session like at any close.
     page = FakePage()
     engine = _engine(tmp_path, page=page, max_requests=None, steps=[OPEN, say("m1"), wait(10)])
-    session = _session(turns=1)
+    session = _session()
 
     def pushed() -> None:
         page._pushed.append(Turn(kind="unsolicited", text="still there?", end_marker="turn end"))
@@ -693,7 +701,7 @@ async def test_a_run_that_stops_mid_session_still_files_what_the_window_held(tmp
 async def test_winding_down_after_a_session_closed_normally_records_nothing_twice(tmp_path):
     page = FakePage()
     engine = _engine(tmp_path, page=page, max_requests=None)
-    assert await engine._run_session(_session(turns=1)) is True
+    assert await engine._run_session(_session()) is True
     assert engine._page_session is None
     conversation_before = len(engine.recorder.read_stream("conversation"))
     await engine._wind_down()
@@ -712,7 +720,7 @@ async def test_a_run_that_stops_while_the_window_loads_files_the_greeting_as_a_g
         raise EngineError("the stack stopped answering")
 
     engine.stack.wait_quiet = wait_quiet
-    session = _session(turns=1)
+    session = _session()
     with pytest.raises(EngineError):
         await engine._run_session(session)
     assert page.connected is True and engine._page_session is session and engine._page_opening is True
@@ -739,7 +747,7 @@ async def test_winding_down_closes_the_window_before_it_takes_the_last_figures(t
     engine.stack.net = net
     _breaks_while_she_waits(engine, page)
     with pytest.raises(EngineError):
-        await engine._run_session(_session(turns=1))
+        await engine._run_session(_session())
     await engine._wind_down()
     assert page.log.index("close") < page.log.index("figures")
 
@@ -760,7 +768,7 @@ async def test_winding_down_asks_nothing_of_a_child_that_is_gone(tmp_path):
 
     _breaks_while_she_waits(engine, page, then=gone)
     with pytest.raises(EngineError):
-        await engine._run_session(_session(turns=1))
+        await engine._run_session(_session())
     await engine._wind_down()
     events = [event["event"] for event in engine.recorder.read_stream("events")]
     assert asked == [] and "collect_failed" not in events and "wind_down_failed" not in events
@@ -786,7 +794,7 @@ async def test_a_window_that_will_not_close_still_gets_its_client_closed_and_the
     engine = _engine(tmp_path, page=page, max_requests=None)
     await page.open()
     page._pushed.append(Turn(kind="unsolicited", text="still there?", end_marker="turn end"))
-    engine._page_session = _session(turns=1)
+    engine._page_session = _session()
     assert (await engine._wind_down())[0] == 0
     assert "aclose" in page.log and page.connected is False and engine.stack.stopped == 1
     # What the window held is not lost with the failed close: it comes out when the page is closed for good.
@@ -847,7 +855,7 @@ async def test_a_run_that_stops_mid_session_lets_the_stack_settle_before_the_las
 
     _breaks_while_she_waits(engine, page)
     with pytest.raises(EngineError):
-        await engine._run_session(_session(turns=1))
+        await engine._run_session(_session())
     page.close, engine.stack.wait_quiet, engine.stack.net = close, wait_quiet, net
     await engine._wind_down()
     assert order[:3] == ["close", "settle 30s", "figures"]
@@ -904,7 +912,7 @@ async def test_an_interrupted_run_is_still_wound_down_and_summed_up(tmp_path, mo
         engine.prepare = lambda: None
         engine.layout = SimpleNamespace(root=where / "root", record=where / "record")
         engine.config.snapshots.enabled = False
-        engine.plan = [_session(turns=1)]
+        engine.plan = [_session()]
         engine._summarize = lambda **fields: {"failure": fields["failure"], "exit_code": fields["exit_code"]}
 
         async def run_session(session) -> bool:
@@ -1286,9 +1294,10 @@ async def test_walking_away_from_a_window_that_is_not_open_is_just_leaving(tmp_p
     assert "你走开了，聊天窗口没开着" in blocks(engine)[1] and "没关窗口" not in blocks(engine)[1]
 
 
-async def test_the_time_she_left_is_when_she_walked_away_not_when_the_window_was_closed_for_her(tmp_path):
+async def test_the_time_she_left_is_when_she_walked_away_not_when_she_came_back(tmp_path):
     engine = _engine(tmp_path, page=FakePage(), max_requests=None, steps=talk("m1", how="walk_away") + talk("m2"))
-    assert await engine._run_session(_session("walk_away", linger=3000.0)) is True
+    session = _session()
+    await _away(engine, session, hours=1.0)
     left = dt.datetime.fromisoformat(next(e for e in engine.recorder.read_stream("events") if e["event"] == "her_leave")["sim_time"])
     assert dt.datetime.fromisoformat(engine._her["last_left"]) == left
     assert engine.sim_now() - left >= dt.timedelta(seconds=2900)
@@ -1387,7 +1396,7 @@ def test_the_summary_says_what_the_floor_did_and_when_there_is_too_little_to_com
 
 async def test_what_the_checkpoint_keeps_of_her_takes_her_up_exactly_where_she_was(tmp_path):
     first = _engine(tmp_path, page=FakePage(), max_requests=3, steps=talk("m1", how="walk_away"))
-    assert await first._run_session(_session("walk_away", linger=900.0)) is True
+    await _away(first, _session(), hours=2.0)
     kept = first._her_checkpoint()
     assert kept["context_items"] == len(first.simuser.context) and kept["between"]["last_how"] == "walk_away"
     assert len(kept["between"]["unseen"]) == 3
@@ -1475,21 +1484,27 @@ def _stops(engine: Engine) -> list[dict]:
 
 
 def _walked_away(**kwargs) -> PlannedSession:
-    return _session("walk_away", linger=3 * 3600.0, **kwargs)
+    return _session(**kwargs)
+
+
+async def _away(engine: Engine, session: PlannedSession, *, hours: float = 3.0) -> None:
+    """Her moment, and then ``hours`` from its start with nobody at the machine: the window stays as she left it."""
+    assert await engine._run_session(session) is True
+    await engine._reach(session.start + dt.timedelta(hours=hours), why="test")
 
 
 async def test_proactive_chat_stops_after_eight_unanswered_messages_like_the_page(tmp_path):
     page = _SpeakingPage()
     engine = _engine(tmp_path, page=page, max_requests=0, steps=talk("m1", how="walk_away"))  # no sandbox cap
     session = _walked_away()
-    assert await engine._run_session(session) is True
+    await _away(engine, session)
     assert page.log.count("proactive") == 8
     requests = _events(engine, "proactive_request")
     assert [event["unanswered"] for event in requests] == list(range(1, 9))
     stopped = _stops(engine)
     assert len(stopped) == 1 and stopped[0]["unanswered"] == 8
-    # The window stays open to the end of the walk-away; nothing more is asked.
-    assert engine.stack.sim_epoch - session.start.timestamp() >= session.linger_seconds
+    # The window stays open; nothing more is asked.
+    assert page.connected and engine.stack.sim_epoch - session.start.timestamp() >= 3 * 3600.0 - 1.0
 
 
 async def test_requests_the_backend_did_not_speak_on_never_stop_the_timer(tmp_path):
@@ -1500,7 +1515,7 @@ async def test_requests_the_backend_did_not_speak_on_never_stop_the_timer(tmp_pa
 
     page = PassingPage()
     engine = _engine(tmp_path, page=page, max_requests=0, steps=talk("m1", how="walk_away"))
-    assert await engine._run_session(_session("walk_away", linger=3600.0)) is True
+    await _away(engine, _session())
     assert page.log.count("proactive") > 8
     assert not _stops(engine)
 
@@ -1509,7 +1524,7 @@ async def test_proactive_chat_stops_when_the_next_request_would_be_thirty_minute
     page = _SpeakingPage()
     engine = _engine(tmp_path, page=page, max_requests=0, steps=talk("m1", how="walk_away"))
     engine.config.proactive.base_interval_seconds = 300.0  # every wait 300 s (jitter aside) until the doubling
-    assert await engine._run_session(_walked_away()) is True
+    await _away(engine, _walked_away())
     requests = _events(engine, "proactive_request")
     stopped = _stops(engine)
     assert len(stopped) == 1 and stopped[0]["unanswered"] < 8
@@ -1522,7 +1537,7 @@ async def test_proactive_chat_stops_when_the_next_request_would_be_thirty_minute
 async def test_a_stop_is_recorded_even_when_the_sandbox_cap_is_reached_at_the_same_time(tmp_path):
     page = _SpeakingPage()
     engine = _engine(tmp_path, page=page, max_requests=8, steps=talk("m1", how="walk_away"))
-    assert await engine._run_session(_walked_away()) is True
+    await _away(engine, _walked_away())
     assert page.log.count("proactive") == 8
     assert [event["unanswered"] for event in _stops(engine)] == [8]
 
@@ -1542,7 +1557,7 @@ async def test_a_pause_that_runs_past_the_thirty_minutes_stops_before_sending(tm
                 await engine._advance(by=31 * 60.0, why="paused")
 
     engine._control_point = pausing
-    assert await engine._run_session(_walked_away()) is True
+    await _away(engine, _walked_away())
     assert calls["n"] == 3
     requests = _events(engine, "proactive_request")
     assert len(requests) == 2
@@ -1575,7 +1590,7 @@ async def test_with_the_rule_turned_off_the_sandbox_asks_like_the_page(tmp_path)
     page = _SpeakingPage()
     engine = _engine(tmp_path, page=page, max_requests=0, steps=talk("m1", how="walk_away"))
     engine.config.proactive.stop_when_unanswered = False
-    assert await engine._run_session(_session("walk_away", linger=3600.0)) is True
+    await _away(engine, _session())
     assert page.log.count("proactive") > 8
     assert _stops(engine) == []
 
@@ -1594,8 +1609,75 @@ async def test_time_spent_setting_up_the_screen_counts_toward_the_thirty_minutes
             await engine._advance(by=31 * 60.0, why="slow desktop")
 
     engine._show_screen = slow_screen
-    assert await engine._run_session(_walked_away()) is True
+    await _away(engine, _walked_away())
     requests = _events(engine, "proactive_request")
     assert slowed["done"] is True
     assert len(requests) == 2
     assert len(_stops(engine)) == 1
+
+
+# ------------------------------------------------------ the time a message takes her, and the world between
+
+
+async def test_each_message_takes_her_a_drawn_time_on_the_simulated_clock_and_no_proactive_request_comes_into_it(tmp_path):
+    page = FakePage()
+    engine = _engine(tmp_path, page=page, max_requests=5, steps=[OPEN, say("m1"), say("m2" * 60), leave()])
+    session = _session()
+    assert await engine._run_session(session) is True
+    first, long = engine.turn_seconds(session, 1, "m1"), engine.turn_seconds(session, 2, "m2" * 60)
+    # Drawn for that message of that moment: the same each time, from the bands, never less than typing it takes.
+    assert first == engine.turn_seconds(session, 1, "m1") != engine.turn_seconds(session, 2, "m1")
+    assert 20.0 <= first <= 480.0 and long >= 54.0
+    typed = [row["jumped_seconds"] for row in engine.recorder.read_stream("advances") if row["why"] == "typing"]
+    assert typed == [pytest.approx(first, abs=1.0), pytest.approx(long, abs=1.0)]
+    # She was typing: the page asks nothing meanwhile, however long it took.
+    assert page.log.count("proactive") == 0
+    # Over many messages the bands come out as configured.
+    drawn = [engine.turn_seconds(_session(session_id=f"d01-s{number}"), 1, "好") for number in range(400)]
+    assert sum(1 for seconds in drawn if seconds <= 90.0) / len(drawn) == pytest.approx(0.65, abs=0.07)
+    assert sum(1 for seconds in drawn if seconds > 240.0) / len(drawn) == pytest.approx(0.08, abs=0.04)
+
+
+async def test_the_cap_of_a_stay_is_an_insurance_recorded_when_reached_and_her_message_begins_a_new_stay(tmp_path):
+    page = FakePage()
+    engine = _engine(
+        tmp_path, page=page, max_requests=2,
+        steps=[OPEN, say("m1"), wait(30, at_screen=False), say("m2"), wait(30, at_screen=False), leave()],
+    )
+    assert await engine._run_session(_session(kind="evening")) is True
+    # Two requests in each stay, then the insurance holds the rest; each stay records it once.
+    assert page.log.count("proactive") == 4
+    reached = _events(engine, "proactive_cap_reached")
+    assert [event["requests"] for event in reached] == [2, 2] and engine._counts["proactive_cap_reached"] == 2
+
+
+async def test_a_resumed_run_puts_back_the_window_she_left_open_without_a_greeting_and_a_closed_lid(tmp_path):
+    page = FakePage(greeting="hello")
+    engine = _engine(tmp_path, page=page, max_requests=None, steps=talk("m1", how="walk_away"))
+    session = _session()
+    assert await engine._run_session(session) is True
+    engine.layout = SimpleNamespace(record=engine.recorder.dir, root=tmp_path / "root")
+    (tmp_path / "root" / "logs").mkdir(parents=True)
+    checkpoint = engine._checkpoint(1)
+    assert checkpoint["window_session"] == session.session_id and checkpoint["lid_closed"] is False
+    # Taken up again: a new stack, the window opened again with no greeting asked for.
+    second = _engine(tmp_path / "second", page=FakePage(greeting="hello again"), max_requests=None)
+    second.plan = [session]
+    second._resume_window, second._resume_lid = checkpoint["window_session"], True
+    await second._put_back_what_was_open()
+    assert second.front.connected and second.front.log == ["open"] and second._page_session == session
+    assert _events(second, "window_put_back") and not second.awake and second.stack_up
+    assert _events(second, "lid_put_back")
+
+
+async def test_the_hours_the_stack_was_awake_leave_out_the_hours_it_was_off_or_asleep(tmp_path):
+    engine = _engine(tmp_path, page=FakePage(), max_requests=None, steps=talk("m1", how="close_lid") + talk("m2", how="shutdown"))
+    engine._awake_from = engine.sim_epoch()
+    first, second = _session(), _session(session_id="d01-evening", hours=12.5, kind="evening")
+    assert await engine._run_session(first) is True
+    assert await engine._run_session(second) is True
+    lid_at = dt.datetime.fromisoformat(_events(engine, "lid_closed")[0]["sim_time"]).timestamp()
+    stopped_at = dt.datetime.fromisoformat(_events(engine, "app_stopped")[0]["sim_time"]).timestamp()
+    awake = (lid_at - START.timestamp()) + (stopped_at - second.start.timestamp())
+    assert engine._counts["awake_sim_seconds"] == pytest.approx(awake, abs=3)
+    assert engine._awake_from is None and not engine.stack_up

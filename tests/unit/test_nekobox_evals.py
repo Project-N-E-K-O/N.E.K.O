@@ -3093,6 +3093,21 @@ def test_runs_that_were_set_other_tasks_are_not_set_side_by_side(run_dir, box):
             result = report_module.compare(*pair)
             assert result["comparable"] is False and result["regressions"] == [] and "别的版本" in result["why_not_comparable"]
     assert old["format"] == report_module.REPORT_FORMAT
+    # The same settings drawn into another plan (the code that draws it changed) are another task too.
+    plan_path = run_dir / "record" / "plan.json"
+    plan = json.loads(plan_path.read_bytes().decode("utf-8")) if plan_path.exists() else {}
+    _json(plan_path, {**plan, "fingerprint": "0123456789abcdef"})
+    drawn_now = built(calendar="", probes={"enabled": False, "every_days": 0}, app_closed={"crashes": 1})
+    _json(plan_path, {**plan, "fingerprint": "fedcba9876543210"})
+    drawn_otherwise = built(calendar="", probes={"enabled": False, "every_days": 0}, app_closed={"crashes": 1})
+    assert drawn_now["config"]["plan_fingerprint"] == "0123456789abcdef"
+    assert drawn_now["config"]["workload"] == drawn_otherwise["config"]["workload"]
+    drawn_otherwise["scores"]["samples"] = {name: 200 for name in drawn_otherwise["scores"]["samples"]}
+    result = report_module.compare(drawn_otherwise, drawn_now)
+    assert result["comparable"] is False and "不是同一份日程" in result["why_not_comparable"]
+    drawn_again = json.loads(json.dumps(drawn_otherwise))
+    drawn_again["config"]["plan_fingerprint"] = "0123456789abcdef"
+    assert report_module.compare(drawn_again, drawn_now)["comparable"] is True
 
 
 def test_what_a_run_s_reflections_had_on_file_is_read_from_its_last_snapshot(run_dir, box):

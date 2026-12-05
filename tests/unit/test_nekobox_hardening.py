@@ -101,7 +101,7 @@ async def test_a_pause_that_outlasts_the_idle_window_sends_no_request_into_it(tm
     engine = _engine(tmp_path, page=page)
     engine.config.proactive.enabled = True
     engine.config.proactive.max_requests_per_linger = 5
-    session = _session(linger=300.0)
+    session = _session()
     await engine._open_page(session)
     engine._last_user_message_epoch = engine.sim_epoch() - 600.0
 
