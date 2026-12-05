@@ -205,6 +205,17 @@
   }
   function div(cls) { var d = document.createElement('div'); d.className = cls; return d; }
   // Positions / expressions / actions are staged by stage.js.
+  // Whether she is on stage, for a staging module that loads late (stageReplay): a dialogue or
+  // action line brings her in, and a scene in another place sends her off, by the same place
+  // rule stage.js uses (DemoVNDirector.sceneEnv; the first scene of a show never does).
+  function trackStagePlace(sc) {
+    var D = global.DemoVNDirector, prev = S.stageEnv, env = null;
+    try { env = D && typeof D.sceneEnv === 'function' ? D.sceneEnv({ id: 'gal', setting: sc.setting, time: sc.time, weather: sc.weather, mood: sc.mood }, prev) : null; } catch (e) { env = null; }
+    if (!env) return;
+    var same = !!(prev && (env.samePlace || prev.setting === env.setting));
+    if (prev && !same) S.onStage = false;
+    S.stageEnv = env;
+  }
   function stageEv(kind, detail) { try { global.dispatchEvent(new CustomEvent('neko:gal-stage', { detail: Object.assign({ kind: kind }, detail || {}) })); } catch (e) { } }
 
   // ---------------------------------------------------------------- Windows: heartbeat and narration state
@@ -661,6 +672,7 @@
     if (!desc || desc === S.sceneKey) return;
     S.sceneKey = desc;
     S.stageScene = sc;
+    trackStagePlace(sc);
     stageEv('scene', { scene: sc });
     Promise.all([loadLibrary(), loadSources()]).then(function () {
       if (!S.active || S.sceneKey !== desc) return;   // a newer scene (or the end) superseded this lookup
@@ -894,7 +906,7 @@
     var begin = { live2d: avatarKind() === 'live2d' };
     if (resumed) begin.resumed = true;
     if (userLaunch) begin.userLaunch = true;
-    S.stageBegin = begin; S.stageScene = null; S.onStage = false;
+    S.stageBegin = begin; S.stageScene = null; S.onStage = false; S.stageEnv = null;
     stageEv('begin', begin);
     try { if (global.nekoGalMirror && global.nekoGalMirror.beat) global.nekoGalMirror.beat(); } catch (e) { }
     sourcesP = null;   // every show reads the current settings / service state
@@ -922,7 +934,7 @@
     if (root) root.classList.remove('on');
     document.body.classList.remove('neko-gal-curtain-on');
     if (audio) fade(audio, 0, 900, function () { try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch (e) { } });
-    S.bgm = ''; S.sceneKey = ''; S.chapter = ''; S.sessionId = ''; S.stageBegin = null; S.stageScene = null; S.onStage = false;
+    S.bgm = ''; S.sceneKey = ''; S.chapter = ''; S.sessionId = ''; S.stageBegin = null; S.stageScene = null; S.onStage = false; S.stageEnv = null;
     stageEv('end');
     log('stop', reason || '');
   }

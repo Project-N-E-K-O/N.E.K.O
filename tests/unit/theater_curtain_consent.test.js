@@ -6,6 +6,7 @@ const vm = require('node:vm');
 
 const projectRoot = path.resolve(__dirname, '..', '..');
 const curtainSource = fs.readFileSync(path.join(projectRoot, 'static', 'theater', 'curtain', 'curtain.js'), 'utf8');
+const directorSource = fs.readFileSync(path.join(projectRoot, 'static', 'theater', 'curtain', 'vn', 'vn-director.js'), 'utf8');
 
 // The character's window (curtain host) with a fake theater transport behind
 // /api/theater-numeric/stage (window.nekoTheaterTransport.requestJson): consent dialog,
@@ -31,7 +32,7 @@ function fakeElement(tag) {
     return el;
 }
 
-function createHost({ sources, avatar = 'live2d', confirmAnswer = true, badImages = [], library = [], postReply, mediaJob } = {}) {
+function createHost({ sources, avatar = 'live2d', confirmAnswer = true, badImages = [], library = [], postReply, mediaJob, director = false } = {}) {
     const listeners = {};
     const docListeners = {};
     const channelPosts = [];   // everything posted on a BroadcastChannel
@@ -94,6 +95,7 @@ function createHost({ sources, avatar = 'live2d', confirmAnswer = true, badImage
     };
     window.window = window;
     vm.createContext(window);
+    if (director) vm.runInContext(directorSource, window);   // the real place rule (vn-director.js)
     vm.runInContext(curtainSource, window);
     const stageEvents = [];
     window.addEventListener('neko:gal-stage', (ev) => stageEvents.push(ev.detail));
@@ -688,6 +690,26 @@ test("the curtain keeps the running show's begin and latest scene for a staging 
     assert.equal(h.curtain.stageReplay()[0].onStage, true, 'after 45 narration lines');
     h.stage({ kind: 'end', reason: 't', sessionId: 'a' });
     assert.equal(h.curtain.stageReplay().length, 0, 'cleared with the show');
+});
+
+test('a scene in another place takes her off stage for the replay, as stage.js does; the same place does not', async () => {
+    const h = createHost({ sources: IMAGE_OFF, confirmAnswer: false, director: true });
+    h.stage(Object.assign(snapshot('a'), { scene: { summary: '放学后的教室，夕阳' } }));
+    await settle();
+    h.stage({ kind: 'line', sessionId: 'a', type: 'dialogue', text: '你来了。' });
+    assert.equal(h.curtain.stageReplay()[0].onStage, true);
+    // Same place, later: she stays.
+    h.stage({ kind: 'performance', sessionId: 'a', revision: 2, scene: { summary: '教室里，天黑了', chapter: 'c2' }, groups: [] });
+    await settle();
+    assert.equal(h.curtain.stageReplay()[0].onStage, true, 'same place: still on stage');
+    // Another place: stage.js would send her off; narration alone does not bring her back.
+    h.stage({ kind: 'performance', sessionId: 'a', revision: 3, scene: { summary: '雨夜的车站', chapter: 'c3' }, groups: [] });
+    await settle();
+    h.stage({ kind: 'line', sessionId: 'a', type: 'narration', text: '雨还在下。' });
+    assert.equal(h.curtain.stageReplay()[0].onStage, undefined, 'another place: off stage');
+    h.stage({ kind: 'line', sessionId: 'a', type: 'dialogue', text: '等很久了吗？' });
+    assert.equal(h.curtain.stageReplay()[0].onStage, true, 'the next dialogue brings her back');
+    h.stage({ kind: 'end', reason: 't', sessionId: 'a' });
 });
 
 test('a click on the box in the pet window goes to the theater also while the line is still typing', async () => {
