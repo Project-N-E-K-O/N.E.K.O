@@ -481,8 +481,8 @@ class Engine:
         #: left, which closures of the application came since, what NEKO sent that she has not seen
         #: (simulated epoch, conversation seq, text). Kept by the checkpoint.
         self._her: dict[str, Any] = {"last_left": None, "last_left_day": 0, "last_how": "", "closed": [], "unseen": []}
-        #: NEKO's messages recorded since she last looked: (simulated epoch, conversation seq, text).
-        self._fresh: list[tuple[float, int, str]] = []
+        #: NEKO's messages recorded since she last looked: (simulated epoch, conversation seq, text, kind).
+        self._fresh: list[tuple[float, int, str, str]] = []
         #: Her memory tests that counted, per simulated day. Kept by the checkpoint.
         self._her_checks: Counter[str] = Counter()
         #: Per day of the plan: how often she opened the window and how many messages she sent. The floor
@@ -639,7 +639,7 @@ class Engine:
         )
         if role == "assistant":
             # On her screen from now on; she sees it with the result of whatever she does next.
-            self._fresh.append((moment.timestamp(), self._conversation_seq, text))
+            self._fresh.append((moment.timestamp(), self._conversation_seq, text, kind))
         return self._conversation_seq
 
     def _on_simuser_call(self, record: LlmCallRecord) -> None:
@@ -1841,10 +1841,14 @@ class Engine:
         """What she sees now: ``head``, then NEKO's messages since she last looked; ``empty`` stands in for none."""
         fresh, self._fresh = self._fresh, []
         name = self.config.neko.character_name
-        lines = [neko_line(dt.datetime.fromtimestamp(epoch), seq, text, character_name=name) for epoch, seq, text in fresh]
+        lines = [neko_line(dt.datetime.fromtimestamp(epoch), seq, text, character_name=name) for epoch, seq, text, _kind in fresh]
         if not lines:
             return f"{head}{empty}"
         return "\n".join(([head] if head else []) + lines)
+
+    def _spoke_first(self) -> bool:
+        """Whether NEKO said something of its own since she last looked (a late answer is no such thing)."""
+        return any(kind == "proactive" for _epoch, _seq, _text, kind in self._fresh)
 
     def _new_timer(self) -> None:
         proactive = self.config.proactive
@@ -2113,7 +2117,7 @@ class Engine:
         if not self.front.connected:
             return f"[{clock(self.sim_now())}] 聊天窗口没开着。"
         await self._idle(moment.session, SAY_NOTHING_SECONDS, attended=True, until=moment.deadline, until_it_speaks=True)
-        if self._fresh:
+        if self._spoke_first():
             moment.trigger = "proactive"
         return self._seen("", empty=f"[{clock(self.sim_now())}] 它没有再说什么。")
 
@@ -2130,7 +2134,7 @@ class Engine:
             await self._idle(moment.session, seconds, attended=at_screen, until=moment.deadline)
         elif seconds > 0:
             await self._advance(by=seconds, why="her_wait")
-        if self._fresh:
+        if self._spoke_first():
             moment.trigger = "proactive"
         now = f"现在 {clock(self.sim_now())}。"
         if not self.front.connected:
@@ -2325,7 +2329,7 @@ class Engine:
         now = self.sim_now()
         session = moment.session
         # What NEKO said after she walked away she sees when she is back; after a window she closed, nothing more came.
-        unseen = [list(item) for item in self._fresh] if moment.how == "walk_away" else []
+        unseen = [[epoch, seq, text] for epoch, seq, text, _kind in self._fresh] if moment.how == "walk_away" else []
         self._fresh = []
         left = dt.datetime.fromtimestamp(moment.left_at) if moment.left_at is not None else now
         self._her = {

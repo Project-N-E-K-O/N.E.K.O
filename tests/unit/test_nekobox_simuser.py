@@ -423,6 +423,8 @@ def test_the_tools_are_the_six_she_acts_through_and_their_arguments_are_read_len
     # A number she cannot mean (1e309 reads as infinity) is no answer, not a crash.
     assert tools.read_leave({"how": "walk_away", "want_to_come_back": float("inf")}) == ("walk_away", None)
     assert tools.read_leave({"how": "walk_away", "want_to_come_back": float("nan")}) == ("walk_away", None)
+    assert tools.read_leave({"how": "walk_away", "want_to_come_back": 10**309}) == ("walk_away", 5)
+    assert tools.read_leave({"how": "walk_away", "want_to_come_back": -(10**309)}) == ("walk_away", 1)
     assert tools.read_wait({"minutes": "soon"})[0] == 5.0 and tools.read_wait({"minutes": 0})[0] == tools.MIN_WAIT_MINUTES
     note = tools.read_note({"item": "R9", "verdict": "fail", "message": True, "fact_id": "[p-job]", "why": " 不对 "})
     assert (note["item"], note["item_as_written"], note["message_seq"], note["fact_id"], note["why"]) == ("", "R9", None, "p-job", "不对")

@@ -1313,11 +1313,13 @@ async def test_a_late_answer_that_comes_while_she_waits_is_what_she_sees_when_sh
 
     page = LateWhileWaiting()
     page.late = None
-    engine = _engine(tmp_path, page=page, max_requests=None, steps=[OPEN, say("m1"), wait(5), leave()])
+    engine = _engine(tmp_path, page=page, max_requests=None, steps=[OPEN, say("m1"), wait(5), say("m2"), leave()])
     assert await engine._run_session(_session()) is True
     assert "the answer to m1, late" in results(engine)[2]
     rows = [row for row in engine.recorder.read_stream("conversation") if row["kind"] == "late_reply"]
     assert [row["request_id"] for row in rows] == ["r1"]
+    # It answers her; it is not NEKO speaking first, and what she says next is not an answer to that.
+    assert [row["trigger"] for row in engine.recorder.read_stream("conversation") if row["role"] == "user"] == ["open", "no_reply"]
 
 
 async def test_a_window_the_server_dropped_is_wound_down_before_she_opens_it_again(tmp_path):
