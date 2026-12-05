@@ -262,17 +262,40 @@ class Pipeline:
                 if report.frontend_degraded:
                     self.bus.write("前端产物缺失，页面可能不可用（下次启动会重试构建）")
         else:
+            # The build script only installs node dependencies when vite is missing
+            # entirely, so a checkout that already built once would compile the new
+            # sources against the old node_modules.
+            pending_projects = list(
+                dict.fromkeys(
+                    [*plan.node_projects, *(p for p, v in self._state.node_deps_pending.items() if v)]
+                )
+            )
             frontend_needed = (
                 plan.frontend
                 or frontend_mod.frontend_outputs_missing(repo)
                 or self._state.frontend_pending
+                or bool(pending_projects)
             )
             if frontend_needed:
                 if self._state.frontend_pending and not plan.frontend:
                     self.bus.write("上次前端构建未完成，本次重试")
                 report.frontend_action = "build"
                 self.state("构建前端", "前端源码有变化")
-                built = frontend_mod.build_frontend(config, self.bus, dry_run=dry_run)
+                deps_ok = True
+                if not dry_run:
+                    for relative in pending_projects:
+                        directory = frontend_mod.project_directory(repo, relative)
+                        installed = frontend_mod.ensure_node_dependencies(
+                            directory,
+                            self.bus,
+                            timeout=config.frontend.build_timeout_seconds,
+                            reinstall=True,
+                        )
+                        self._record_deps_result(relative, installed)
+                        deps_ok = deps_ok and installed
+                if not deps_ok:
+                    self.bus.write("前端依赖安装失败，跳过本次构建（下次启动会重试）")
+                built = deps_ok and frontend_mod.build_frontend(config, self.bus, dry_run=dry_run)
                 if not dry_run:
                     self._state.frontend_pending = not built
                     self._save_state()

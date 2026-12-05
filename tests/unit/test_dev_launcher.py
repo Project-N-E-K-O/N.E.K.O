@@ -1744,5 +1744,114 @@ def test_run_once_still_stops_everything_when_the_terminal_is_gone(
     assert calls == ["stop_all"]
 
 
+# --------------------------------------------------------------------------- #
+# build mode installs stale node dependencies before building (round-7 item 3)
+# --------------------------------------------------------------------------- #
+
+
+def _build_mode_repo(tmp_path: Path) -> tuple[Path, Path]:
+    """A checkout with a plugin-manager project and a state file path."""
+    _seed_, work = _seed(tmp_path)
+    project = work / "frontend" / "plugin-manager"
+    project.mkdir(parents=True)
+    (project / "package.json").write_text("{}", encoding="utf-8")
+    return work, tmp_path / "launcher.state.json"
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_build_mode_installs_changed_dependencies_before_building(
+    tmp_path: Path, monkeypatch
+) -> None:
+    work, state_file = _build_mode_repo(tmp_path)
+    calls: list[tuple] = []
+
+    def fake_install(directory, bus, *, timeout, reinstall=False):
+        calls.append(("install", directory.name))
+        return True
+
+    def fake_build(config, bus, *, dry_run):
+        calls.append(("build",))
+        return True
+
+    monkeypatch.setattr(
+        gitops,
+        "changed_paths",
+        lambda repo, before, after: ["frontend/plugin-manager/package-lock.json"],
+    )
+    monkeypatch.setattr(frontend_mod, "ensure_node_dependencies", fake_install)
+    monkeypatch.setattr(frontend_mod, "build_frontend", fake_build)
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+
+    Pipeline(_config(work, state_path=state_file), LogBus(), state=LaunchState()).run(
+        dry_run=False
+    )
+
+    assert calls == [("install", "plugin-manager"), ("build",)]
+    assert "frontend/plugin-manager" not in LaunchState.load(state_file).node_deps_pending
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_a_failed_dependency_install_skips_the_build(tmp_path: Path, monkeypatch) -> None:
+    work, state_file = _build_mode_repo(tmp_path)
+    calls: list[tuple] = []
+
+    def fake_install(directory, bus, *, timeout, reinstall=False):
+        calls.append(("install", directory.name))
+        return False
+
+    def fake_build(config, bus, *, dry_run):
+        calls.append(("build",))
+        return True
+
+    monkeypatch.setattr(
+        gitops,
+        "changed_paths",
+        lambda repo, before, after: ["frontend/plugin-manager/package-lock.json"],
+    )
+    monkeypatch.setattr(frontend_mod, "ensure_node_dependencies", fake_install)
+    monkeypatch.setattr(frontend_mod, "build_frontend", fake_build)
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+
+    Pipeline(_config(work, state_path=state_file), LogBus(), state=LaunchState()).run(
+        dry_run=False
+    )
+
+    assert calls == [("install", "plugin-manager")]
+    saved = LaunchState.load(state_file)
+    assert saved.node_deps_pending == {"frontend/plugin-manager": True}
+    assert saved.frontend_pending is True
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_build_mode_does_not_install_when_no_dependency_changed(
+    tmp_path: Path, monkeypatch
+) -> None:
+    work, state_file = _build_mode_repo(tmp_path)
+    calls: list[tuple] = []
+
+    def fake_install(*_args, **_kwargs):
+        raise AssertionError("no dependency changed, so npm must not run")
+
+    def fake_build(config, bus, *, dry_run):
+        calls.append(("build",))
+        return True
+
+    monkeypatch.setattr(
+        gitops,
+        "changed_paths",
+        lambda repo, before, after: ["frontend/plugin-manager/src/App.tsx"],
+    )
+    monkeypatch.setattr(frontend_mod, "ensure_node_dependencies", fake_install)
+    monkeypatch.setattr(frontend_mod, "build_frontend", fake_build)
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+
+    Pipeline(_config(work, state_path=state_file), LogBus(), state=LaunchState()).run(
+        dry_run=False
+    )
+
+    assert calls == [("build",)]
+
+
+
 
 
