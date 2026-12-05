@@ -1015,9 +1015,25 @@ class ToolCallingMixin:
         ``speech_stopped``). Host-side only, so the same on every route.
 
         So none of these lifts it: the late transcript of the input she
-        asked in; a turn end before she has relayed the answer; a sound the
+        asked in, while she has not yet relayed the answer and ended a turn
+        after it; a turn end before she has relayed the answer; a sound the
         user makes while the answer is on its way; the next words she says
-        in that same reply. On the safe side, these stay held for one more
+        in that same reply.
+
+        Known gap (accepted): a transcript of the input she asked in that
+        comes so late (some ten seconds or more) that she has already relayed
+        the answer and a turn has ended after it lifts the hold, and if the
+        reply to that same input goes on after that turn end, a dispatch in
+        what follows gets through. With server VAD: she relays the answer and
+        calls another tool in the same reply (its ``response.done`` ends a
+        turn), the transcript arrives, the reply goes on after the tool
+        result. With Gemini: an early ``turn_complete`` partway through the
+        relay, and a last piece of the transcript handed over as what follows
+        begins. A transcript carries no mark of the input it belongs to, and
+        the free and livestream routes have no user speech signal besides the
+        transcript, so the host cannot tell this one from a new input's.
+
+        On the safe side, these stay held for one more
         input: a new input whose reply calls ``dispatch_task`` before its
         transcript is in; one that cuts in before she has said anything
         after the answer; the reply to an input the user gave while the
