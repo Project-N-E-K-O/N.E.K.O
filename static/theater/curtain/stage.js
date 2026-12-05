@@ -219,7 +219,8 @@
       S.off = d.live2d === false;
       if (S.off) { end(); return; }
       S.userLaunch = !!d.userLaunch;
-      if (d.resumed) whenBegun(function () { enterIfNeeded(S.lastEmo || 'neutral'); }); else begin();
+      // onStage: replayed to a late-loaded stage.js after a line already brought her in.
+      if (d.resumed || d.onStage) whenBegun(function () { enterIfNeeded(S.lastEmo || 'neutral'); }); else begin();
     }
     else if (S.off) { if (d.kind === 'end') S.off = false; }
     else if (d.kind === 'scene') {

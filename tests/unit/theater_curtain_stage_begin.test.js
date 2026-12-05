@@ -261,3 +261,18 @@ test('loaded late (a retry after it failed to download), it catches up with the 
     await flush();
     assert.deepEqual(first.calls, []);
 });
+
+test('replayed after a line already brought her in, she enters right after begin', async () => {
+    const replay = [{ kind: 'begin', live2d: true, onStage: true }, { kind: 'scene', scene: { setting: 'classroom' } }];
+    const late = createStage({ curtain: { stageReplay: () => replay } });
+    await flush();
+    late.release(0);
+    await flush();
+    assert.ok(late.calls.some((c) => c.startsWith('enter')), 'she is on stage again: ' + late.calls.join(','));
+    // Nothing had brought her in yet (narration only): she waits for the first line as usual.
+    const early = createStage({ curtain: { stageReplay: () => [{ kind: 'begin', live2d: true }] } });
+    await flush();
+    early.release(0);
+    await flush();
+    assert.ok(!early.calls.some((c) => c.startsWith('enter')), early.calls.join(','));
+});

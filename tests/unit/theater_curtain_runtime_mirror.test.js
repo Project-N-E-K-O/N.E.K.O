@@ -174,3 +174,33 @@ test('a relayed end whose selector opened in the pet window hands the receipt ov
     assert.ok(calls.length >= 4 && handed.length === calls.length, calls.length + ' calls, ' + handed.length + ' handed over');
     assert.doesNotMatch(body, /endSelectorElsewhere = !!\(options/);
 });
+
+test("a cancelled typing block that returns late leaves the next block's typing mark alone", async () => {
+    // typeBlock() run on its own: wait() is held by the test so the old block can return after
+    // the new one started (a throttled timer after a free input skipped the old reply).
+    const start = runtimeSource.indexOf('    async function typeBlock(');
+    const body = runtimeSource.slice(start, runtimeSource.indexOf('    async function playDialogue(', start));
+    const waits = [];
+    const ctx = vm.createContext({
+        state: { queueToken: 1, history: [{ id: 'a', text: '' }, { id: 'b', text: '' }] },
+        galTyping: null, galTypeFast: false, TYPEWRITER_INTERVAL_MS: 1,
+        render() {}, formatPresentationBlock: (b) => b.text,
+        wait: (ms, token) => new Promise((resolve) => waits.push({ token, resolve })),
+    });
+    vm.runInContext(body.replace('async function typeBlock(', 'globalThis.typeBlock = async function typeBlock('), ctx);
+    const old = ctx.typeBlock('a', { text: 'hello' }, 1, false);
+    await new Promise(setImmediate);
+    assert.ok(ctx.galTyping, 'the old block is typing');
+    ctx.state.queueToken = 2;                       // a free input skipped the old reply
+    const fresh = ctx.typeBlock('b', { text: 'world' }, 2, false);
+    await new Promise(setImmediate);
+    const freshMark = ctx.galTyping;
+    waits.shift().resolve(false);                  // the old wait returns late
+    assert.equal(await old, false);
+    assert.equal(ctx.galTyping, freshMark, "the new block's mark survives");
+    assert.ok(ctx.galTyping, 'so a click still speeds up the new text');
+    // Let the new block finish: it clears its own mark.
+    while (waits.length) { waits.shift().resolve(true); await new Promise(setImmediate); }
+    assert.equal(await fresh, true);
+    assert.equal(ctx.galTyping, null);
+});

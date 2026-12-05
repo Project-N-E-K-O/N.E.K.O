@@ -678,6 +678,11 @@ test("the curtain keeps the running show's begin and latest scene for a staging 
     assert.deepEqual(replay[0], { kind: 'begin', live2d: true, userLaunch: true });
     assert.equal(replay[1].kind, 'scene');
     assert.deepEqual(replay[1].scene, JSON.parse(JSON.stringify(h.stageEvents.filter((e) => e.kind === 'scene').pop().scene)));
+    assert.equal(replay[0].onStage, undefined, 'no line yet: she enters with the first one');
+    h.stage({ kind: 'line', sessionId: 'a', type: 'narration', text: '放学后。' });
+    assert.equal(h.curtain.stageReplay()[0].onStage, undefined, 'narration does not bring her in');
+    h.stage({ kind: 'line', sessionId: 'a', type: 'dialogue', text: '你来了。' });
+    assert.equal(h.curtain.stageReplay()[0].onStage, true, 'a dialogue line did');
     h.stage({ kind: 'end', reason: 't', sessionId: 'a' });
     assert.equal(h.curtain.stageReplay().length, 0, 'cleared with the show');
 });

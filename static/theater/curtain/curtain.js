@@ -1086,6 +1086,9 @@
     stageReplay: function () {
       if (!S.active || !S.stageBegin) return [];
       var out = [Object.assign({ kind: 'begin' }, S.stageBegin)];
+      // A dialogue or action line has already brought her in: enter right after begin, as for
+      // a resumed show (the lines themselves are not replayed). Narration alone does not.
+      if (S.lines.some(function (l) { return l.type !== 'narration'; })) out[0].onStage = true;
       if (S.stageScene) out.push({ kind: 'scene', scene: S.stageScene });
       if (document.body.classList.contains('neko-gal-cg-full')) out.push({ kind: 'cg', full: true });
       return out;

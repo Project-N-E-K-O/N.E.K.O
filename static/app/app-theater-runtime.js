@@ -884,9 +884,13 @@
             return token === state.queueToken;
         }
         var characters = Array.from(separator + text);
-        galTyping = true;
+        // galTyping names the block that is typing: a cancelled block that returns late (after
+        // the next reply started typing) clears only its own mark, never the newer one's.
+        var typing = {};
+        galTyping = typing;
+        function doneTyping() { if (galTyping === typing) galTyping = null; }
         for (var index = 0; index < characters.length; index += 1) {
-            if (token !== state.queueToken) { galTyping = false; return false; }
+            if (token !== state.queueToken) { doneTyping(); return false; }
             if (galTypeFast) {
                 entry.text += characters.slice(index).join('');
                 render();
@@ -894,9 +898,9 @@
             }
             entry.text += characters[index];
             render();
-            if (!await wait(TYPEWRITER_INTERVAL_MS, token)) { galTyping = false; return false; }
+            if (!await wait(TYPEWRITER_INTERVAL_MS, token)) { doneTyping(); return false; }
         }
-        galTyping = false;
+        doneTyping();
         return token === state.queueToken;
     }
     async function playDialogue(group, block, blockIndex, revision, token) {
@@ -978,7 +982,7 @@
     // The furball box keeps showing the conversation; during a curtain show the next line
     // waits for a click (on the scene in the character's window, or on the box here),
     // and choices only appear at a real decision, floating over the scene (curtain.js).
-    var galAdvanceWaiter = null, galAdvancePending = false, galTyping = false, galTypeFast = false, galChoiceKey = '';
+    var galAdvanceWaiter = null, galAdvancePending = false, galTyping = null, galTypeFast = false, galChoiceKey = '';
     function galRequestAdvance() {
         if (!state.active || state.phase !== 'performing') return;
         if (galTyping) { galTypeFast = true; return; }
