@@ -66,6 +66,11 @@ def _track_character_post_turn_task(
 
 
 async def cancel_character_post_turn_tasks(lanlan_name: str) -> int:
+    try:
+        from memory.directive_extraction import forget_recent_lines
+        forget_recent_lines(lanlan_name)
+    except Exception:  # pragma: no cover - defensive
+        pass
     tasks = [
         task
         for task in _character_post_turn_tasks.get(lanlan_name, ())
@@ -403,6 +408,8 @@ async def _run_post_turn_signals(
       3. check_feedback — detects user feedback on surfaced reflections (LLM runs
          only when surfaced has pending entries) + NEGATIVE_KEYWORDS hits trigger
          the LLM target check
+      3.4 ban-topic directives — explicit-cue prefilter, one small model call
+         on a hit (runs with powerful_memory off too)
 
     Naming history — this function was introduced in PR-1 (RFC #928) as
     ``_extract_facts_and_check_feedback``, when step 1 still unconditionally ran
@@ -583,6 +590,31 @@ async def _run_post_turn_signals(
                     )
     except Exception as e:
         logger.warning(f"[MemoryServer] 反馈检查失败: {e}")
+
+    try:
+        # 3.4 Ban-topic directives: model-free prefilter over this turn's
+        # ordinary user lines, and one small background call only on a hit
+        # (memory.directive_extraction). Deliberately outside the
+        # powerful-memory switch, unlike 3.5 below and the habitual-phrase
+        # review: "stop bringing X up" is a basic conversation boundary the
+        # user stated outright, not a memory-quality feature. Theater lines
+        # are already out of ordinary_messages, so acted lines never count.
+        # Spawned (and tracked per character) even without a cue hit: the
+        # task also carries this batch's lines forward as context for the
+        # next one.
+        if ordinary_messages:
+            from memory.directive_extraction import aextract_and_record_directives
+            from utils.language_utils import get_global_language_full
+            _track_character_post_turn_task(
+                lanlan_name,
+                runtime._spawn_background_task(
+                    aextract_and_record_directives(
+                        lanlan_name, ordinary_messages, get_global_language_full(),
+                    ),
+                ),
+            )
+    except Exception as e:
+        logger.debug(f"[MemoryServer] 话题禁令抽取派发失败: {type(e).__name__}")
 
     if powerful_enabled:
         try:

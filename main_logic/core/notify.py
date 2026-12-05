@@ -96,6 +96,19 @@ class NotifyMixin:
         return await asyncio.to_thread(manager.render_prompt_block, key, lang)
 
     @staticmethod
+    async def _atake_pending_directives(manager, key: str) -> bool:
+        """Consume the pending state off the event loop (it reads the directive file).
+
+        Uses ``manager.atake_pending_injection`` when it is a coroutine
+        function, and falls back to the sync ``take_pending_injection`` for
+        lightweight or mock stand-ins.
+        """
+        async_take = getattr(manager, "atake_pending_injection", None)
+        if inspect.iscoroutinefunction(async_take):
+            return bool(await async_take(key))
+        return bool(manager.take_pending_injection(key))
+
+    @staticmethod
     async def _aget_active_directive_terms(manager, key: str) -> list[str]:
         """Fetch active directive terms off the event loop.
 
@@ -315,8 +328,9 @@ class NotifyMixin:
         # Users' past-three-day 别再提 X / stop saying X instructions are already visible
         # this turn, but next session restart loses originals through compress_history;
         # assemble active terms into system prompts to remind models.
-        # Extraction/persistence use memory.user_directives' user_utterance sink;
-        # read-only here. Empty render_prompt_block returns "", adding no prompt length.
+        # Extraction/persistence happen in the memory server's post-turn task
+        # (memory.directive_extraction); read-only here. Empty render_prompt_block
+        # returns "", adding no prompt length.
         try:
             from memory.user_directives import get_user_directives_manager
 
@@ -409,12 +423,16 @@ class NotifyMixin:
         deliberately NOT injected into the live session — see the ``lifetime``
         comment below.
 
-        Called from both user-utterance entry points (text and voice), right
-        after the plugin-bus publish that drives the recording sink.
+        Called from both user-utterance entry points (text and voice). The
+        directives themselves are written by the memory server after a turn
+        ends (``memory.directive_extraction``) or by the memory browser, so
+        "pending" is read from the shared file: anything written or refreshed
+        since this process last looked (``take_pending_injection``). A ban said
+        at turn N is therefore picked up at the entry of turn N+1 at the
+        latest, once the background confirmation has finished.
         """
         # Layering: memory L3 cannot import main_logic L4,
-        # so sinks persist/set pending markers, while L4 injects here.
-        # Same reason as sink registration in app/runtime_bindings.py, complementary halves.
+        # so the store only reports what is new, while L4 injects here.
         try:
             from memory.user_directives import get_user_directives_manager
             manager = get_user_directives_manager()
@@ -425,7 +443,7 @@ class NotifyMixin:
         # to default buckets.
         key = self.lanlan_name or "default"
         try:
-            if not manager.take_pending_injection(key):
+            if not await NotifyMixin._atake_pending_directives(manager, key):
                 return
         except Exception as exc:  # pragma: no cover - defensive
             logger.debug("[UserDirectives] pending flag read failed: %s", exc)

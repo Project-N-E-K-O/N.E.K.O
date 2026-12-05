@@ -1,0 +1,399 @@
+# -*- coding: utf-8 -*-
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Ban-topic directives from conversation: prefilter, one small model call, store.
+
+Runs in the memory server's post-turn task over the turn's *ordinary*
+messages (theater lines are already removed upstream), after the reply has
+been delivered, so it never touches reply latency.
+
+1. ``has_explicit_ban_cue`` over each user message: a model-free substring
+   scan for explicit avoidance phrases. Most turns stop here.
+2. One call to the ``recognition`` tier with the recent lines as context; when
+   that tier is unusable (no model or no key) or its call fails, the same call
+   goes to the ``conversation`` tier. The model confirms whether the user
+   really asked to stop raising a concrete topic or name, and distills the
+   core term.
+3. Each term must pass the store's length rule, must not be a bare referent
+   (``is_semantically_empty_term``) and must appear in what the model was
+   shown, then goes to ``UserDirectivesManager.arecord(source="llm")``.
+
+Failure policy is fail-open and silent: an unusable tier, a timeout, an error
+or unparseable output records nothing and raises nothing. A missed directive
+costs what it cost before this module existed (the user may have to say it
+again); a wrong one would hard-block proactive chat and recall for days.
+
+Not gated by the powerful-memory switch, unlike the evidence-side
+negative-keyword hook and the habitual-phrase review: a ban request is a basic
+conversation boundary the user stated outright, not a memory-quality feature.
+
+Privacy: user text and terms never go to ``logger``; only counts and states.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import collections
+import re
+import threading
+import unicodedata
+from typing import Any, Iterable, List, Optional, Sequence, Tuple
+
+from config.prompts.prompts_directives import (
+    get_directive_extraction_prompt,
+    get_directive_extraction_speakers,
+    has_explicit_ban_cue,
+    is_semantically_empty_term,
+)
+from utils.logger_config import get_module_logger
+
+logger = get_module_logger(__name__, "Memory")
+
+_CALL_TYPE = "memory_directive_extraction"
+_KIND = "ban_topic"
+
+# Recent ordinary lines per character, carried from one post-turn batch to the
+# next so "别提这个了" can be resolved against the line before it. Process
+# memory only, never persisted; lost on restart, which only means the first
+# judged message after a restart has less context.
+_RECENT_LINES: "collections.OrderedDict[str, collections.deque]" = collections.OrderedDict()
+_RECENT_LINES_GUARD = threading.Lock()
+_RECENT_LINES_MAX_CHARACTERS = 64
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def _message_text(message: Any) -> str:
+    content = getattr(message, "content", "")
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = []
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text":
+                text = part.get("text", "")
+                if isinstance(text, str) and text.strip():
+                    parts.append(text.strip())
+        return " ".join(parts)
+    return ""
+
+
+def _turn_lines(messages: Sequence[Any]) -> List[Tuple[str, str]]:
+    """``[(role, text)]`` for the human / ai messages of a batch, in order."""
+    lines: List[Tuple[str, str]] = []
+    for message in messages or ():
+        role = getattr(message, "type", "")
+        if role not in ("human", "ai"):
+            continue
+        text = _message_text(message)
+        if text:
+            lines.append((role, text))
+    return lines
+
+
+def _remember_lines(lanlan_name: str, lines: Sequence[Tuple[str, str]]) -> List[Tuple[str, str]]:
+    """Append ``lines`` to the character's ring; return what was there before."""
+    from config import USER_DIRECTIVE_EXTRACTION_CONTEXT_LINES
+
+    with _RECENT_LINES_GUARD:
+        ring = _RECENT_LINES.get(lanlan_name)
+        previous = list(ring) if ring else []
+        if ring is None:
+            ring = collections.deque(maxlen=USER_DIRECTIVE_EXTRACTION_CONTEXT_LINES)
+            _RECENT_LINES[lanlan_name] = ring
+        _RECENT_LINES.move_to_end(lanlan_name)
+        ring.extend(lines)
+        while len(_RECENT_LINES) > _RECENT_LINES_MAX_CHARACTERS:
+            _RECENT_LINES.popitem(last=False)
+    return previous
+
+
+def forget_recent_lines(*lanlan_names: str) -> None:
+    """Drop the carried context for renamed / deleted characters."""
+    with _RECENT_LINES_GUARD:
+        for name in lanlan_names:
+            _RECENT_LINES.pop(name, None)
+
+
+def build_extraction_prompt(
+    context_lines: Sequence[Tuple[str, str]],
+    judged: Sequence[str],
+    lang: str,
+) -> str:
+    """The extraction prompt with both blocks fenced and token-capped."""
+    from config import (
+        USER_DIRECTIVE_EXTRACTION_CONTEXT_LINE_MAX_TOKENS,
+        USER_DIRECTIVE_EXTRACTION_CONTEXT_LINES,
+        USER_DIRECTIVE_EXTRACTION_CONTEXT_MAX_TOKENS,
+        USER_DIRECTIVE_EXTRACTION_MESSAGE_MAX_TOKENS,
+    )
+    from utils.prompt_fence import fence_safe, render_prompt_template
+    from utils.tokenize import take_lines_within_token_budget, truncate_to_tokens
+
+    user_label, character_label = get_directive_extraction_speakers(lang)
+    rendered_context = [
+        "{}: {}".format(
+            user_label if role == "human" else character_label,
+            truncate_to_tokens(
+                _WHITESPACE_RE.sub(" ", fence_safe(text)).strip(),
+                USER_DIRECTIVE_EXTRACTION_CONTEXT_LINE_MAX_TOKENS,
+            ),
+        )
+        for role, text in list(context_lines)[-USER_DIRECTIVE_EXTRACTION_CONTEXT_LINES:]
+    ]
+    # Keep the newest lines: the one right before the request matters most.
+    kept_reversed, _dropped = take_lines_within_token_budget(
+        list(reversed(rendered_context)),
+        USER_DIRECTIVE_EXTRACTION_CONTEXT_MAX_TOKENS,
+        separator="\n",
+    )
+    context = "\n".join(reversed(kept_reversed)) or "-"
+    messages = "\n".join(
+        "{}: {}".format(
+            user_label,
+            truncate_to_tokens(
+                _WHITESPACE_RE.sub(" ", fence_safe(text)).strip(),
+                USER_DIRECTIVE_EXTRACTION_MESSAGE_MAX_TOKENS,
+            ),
+        )
+        for text in judged
+    )
+    return render_prompt_template(
+        get_directive_extraction_prompt(lang),
+        {"CONTEXT": context, "MESSAGES": messages},
+    )
+
+
+def _squeeze(text: str) -> str:
+    """Casefolded, NFKC, whitespace-free, script-folded form for containment checks."""
+    folded = unicodedata.normalize("NFKC", text or "")
+    try:
+        from memory.script_fold import fold_script
+        folded = fold_script(folded)
+    except Exception:  # pragma: no cover - defensive
+        pass
+    return _WHITESPACE_RE.sub("", folded).casefold()
+
+
+def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
+    """Model output → clean terms; ``None`` when the output is not the contract.
+
+    A parsed object with no usable term returns ``[]`` (the model answered
+    "nothing here"); ``None`` means the answer could not be read at all, which
+    the caller treats as a failed tier.
+
+    A term must appear in ``shown_text`` (whitespace-, case- and
+    script-insensitively): the model distills, it does not invent. ASR splits
+    Chinese into spaced characters, so "工 作" in the input still backs "工作".
+    """
+    from config import USER_DIRECTIVE_EXTRACTION_MAX_TERMS
+    from memory.user_directives import _normalize_term
+    from utils.file_utils import robust_json_loads
+
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = text.strip("`").strip()
+        if text[:4].lower() == "json":
+            text = text[4:].strip()
+    if not text:
+        return None
+    try:
+        parsed = robust_json_loads(text)
+    except Exception:  # noqa: BLE001 — malformed output is a failed answer
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    bans = parsed.get("bans")
+    if not isinstance(bans, list):
+        return None
+    haystack = _squeeze(shown_text)
+    terms: List[str] = []
+    seen: set[str] = set()
+    for item in bans:
+        raw_term = item.get("term") if isinstance(item, dict) else item
+        term = _normalize_term(raw_term)
+        if term is None or is_semantically_empty_term(term):
+            continue
+        squeezed = _squeeze(term)
+        if not squeezed or squeezed not in haystack or squeezed in seen:
+            continue
+        seen.add(squeezed)
+        terms.append(term)
+        if len(terms) >= USER_DIRECTIVE_EXTRACTION_MAX_TERMS:
+            break
+    return terms
+
+
+def _tier_usable(api_config: Any) -> bool:
+    """A model, an endpoint and a credential.
+
+    The credential test matches the other conversation-tier callers (a key,
+    or the ChatGPT subscription), plus user-entered custom endpoints, which
+    are often local servers that take no key at all.
+    """
+    if not isinstance(api_config, dict):
+        return False
+    if not api_config.get("model") or not api_config.get("base_url"):
+        return False
+    return bool(
+        api_config.get("api_key")
+        or api_config.get("provider_type") == "chatgpt"
+        or api_config.get("is_custom")
+    )
+
+
+async def _acall_tier(config_manager: Any, tier: str, prompt: str) -> Optional[str]:
+    """Raw model text from ``tier``; ``None`` when the tier is unusable or the call failed."""
+    from config import (
+        USER_DIRECTIVE_EXTRACTION_MAX_OUTPUT_TOKENS,
+        USER_DIRECTIVE_EXTRACTION_TIMEOUT_SECONDS,
+    )
+    from utils.llm_client import create_chat_llm_async
+    from utils.token_tracker import set_call_type
+
+    try:
+        api_config = await config_manager.aget_model_api_config(tier)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[Directives] %s tier config unavailable: %s", tier, type(exc).__name__)
+        return None
+    if not _tier_usable(api_config):
+        logger.debug("[Directives] %s tier not configured", tier)
+        return None
+    set_call_type(_CALL_TYPE)
+    try:
+        async with asyncio.timeout(USER_DIRECTIVE_EXTRACTION_TIMEOUT_SECONDS):
+            llm = await create_chat_llm_async(
+                api_config["model"], api_config["base_url"], api_config.get("api_key"),
+                timeout=USER_DIRECTIVE_EXTRACTION_TIMEOUT_SECONDS, max_retries=0,
+                max_completion_tokens=USER_DIRECTIVE_EXTRACTION_MAX_OUTPUT_TOKENS,
+                provider_type=api_config.get("provider_type"),
+            )
+            try:
+                response = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # build_extraction_prompt caps every line (USER_DIRECTIVE_EXTRACTION_*_MAX_TOKENS).
+            finally:
+                await llm.aclose()
+    except Exception as exc:  # noqa: BLE001 — fail-open: try the next tier or record nothing
+        logger.debug("[Directives] %s tier call failed: %s", tier, type(exc).__name__)
+        return None
+    content = getattr(response, "content", "")
+    return content if isinstance(content, str) else str(content or "")
+
+
+async def aconfirm_directive_terms(
+    context_lines: Sequence[Tuple[str, str]],
+    judged: Sequence[str],
+    lang: str,
+    *,
+    config_manager: Any = None,
+) -> List[str]:
+    """Ask the model which of ``judged`` are real ban requests; return the terms.
+
+    Recognition tier first, conversation tier when recognition is unusable,
+    failed, or answered outside the contract. ``[]`` on every failure.
+    """
+    from config import (
+        USER_DIRECTIVE_EXTRACTION_FALLBACK_MODEL_TIER,
+        USER_DIRECTIVE_EXTRACTION_MODEL_TIER,
+    )
+
+    if not judged:
+        return []
+    if config_manager is None:
+        from utils.config_manager import get_config_manager
+        config_manager = get_config_manager()
+    prompt = build_extraction_prompt(context_lines, judged, lang)
+    shown_text = "\n".join([text for _role, text in context_lines] + list(judged))
+    tiers = list(dict.fromkeys((
+        USER_DIRECTIVE_EXTRACTION_MODEL_TIER,
+        USER_DIRECTIVE_EXTRACTION_FALLBACK_MODEL_TIER,
+    )))
+    for tier in tiers:
+        raw = await _acall_tier(config_manager, tier, prompt)
+        if raw is None:
+            continue
+        terms = parse_extracted_terms(raw, shown_text)
+        if terms is None:
+            logger.debug("[Directives] %s tier answered outside the contract", tier)
+            continue
+        return terms
+    return []
+
+
+def _short_locale(lang: str) -> str:
+    try:
+        from utils.language_utils import normalize_language_code
+        return normalize_language_code(lang, format="short") or "zh"
+    except Exception:  # pragma: no cover - defensive
+        return (lang or "zh").split("-", 1)[0] or "zh"
+
+
+async def aextract_and_record_directives(
+    lanlan_name: str,
+    messages: Iterable[Any],
+    lang: str,
+    *,
+    config_manager: Any = None,
+    manager: Any = None,
+) -> int:
+    """Post-turn entry point: returns how many directives were stored. Never raises."""
+    from config import USER_DIRECTIVE_EXTRACTION_MAX_MESSAGES
+
+    try:
+        if not lanlan_name:
+            return 0
+        lines = _turn_lines(list(messages or ()))
+        previous = _remember_lines(lanlan_name, lines)
+        judged_indexes = [
+            index for index, (role, text) in enumerate(lines)
+            if role == "human" and has_explicit_ban_cue(text)
+        ][-USER_DIRECTIVE_EXTRACTION_MAX_MESSAGES:]
+        if not judged_indexes:
+            return 0
+        # Context: carried lines plus this batch up to the last judged message.
+        context_lines = previous + [
+            line for index, line in enumerate(lines)
+            if index < judged_indexes[-1] and index not in judged_indexes
+        ]
+        judged = [lines[index][1] for index in judged_indexes]
+        terms = await aconfirm_directive_terms(
+            context_lines, judged, lang, config_manager=config_manager,
+        )
+        if not terms:
+            logger.debug(
+                "[Directives] %s: %d cue hit(s), nothing confirmed", lanlan_name, len(judged),
+            )
+            return 0
+        if manager is None:
+            from memory.user_directives import get_user_directives_manager
+            manager = get_user_directives_manager()
+        locale = _short_locale(lang)
+        stored = 0
+        for term in terms:
+            try:
+                written = await manager.arecord(
+                    lanlan_name, locale=locale, kind=_KIND, term=term, source="llm",
+                )
+            except Exception as exc:  # noqa: BLE001 — fenced / retired / disk errors
+                logger.debug("[Directives] %s: store skipped: %s", lanlan_name, type(exc).__name__)
+                continue
+            if written:
+                stored += 1
+        logger.info(
+            "[Directives] %s: %d cue hit(s), %d term(s) confirmed, %d stored",
+            lanlan_name, len(judged), len(terms), stored,
+        )
+        return stored
+    except Exception as exc:  # noqa: BLE001 — background task, fail-open
+        logger.debug("[Directives] %s: extraction skipped: %s", lanlan_name, type(exc).__name__)
+        return 0
