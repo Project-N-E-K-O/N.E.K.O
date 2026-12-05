@@ -3043,7 +3043,12 @@ def test_runs_that_were_set_other_tasks_are_not_set_side_by_side(run_dir, box):
                       simuser_writing={"version": 2, "name": "tools-append-only"})
     replayed = built(calendar="", probes={"enabled": False, "every_days": 0}, app_closed={"crashes": 1},
                      simuser_model={"model": "someone-else"})
-    for report, said in ((rewritten, "写法不同（基线第 1 版，这次第 2 版）"), (replayed, "扮演用户的模型不同")):
+    floored = built(calendar="", probes={"enabled": False, "every_days": 0}, app_closed={"crashes": 1},
+                    simuser={"floor_opens_per_day": 1, "floor_messages_per_day": 5, "floor_refusals": 3})
+    assert floored["config"]["simuser"]["floor"] == [1, 5, 3] and old["config"]["simuser"]["floor"] == [0, 0, 0]
+    for report, said in (
+        (rewritten, "写法不同（基线第 1 版，这次第 2 版）"), (replayed, "扮演用户的模型不同"), (floored, "底线设置不同"),
+    ):
         assert report["config"]["workload"] == task
         report["scores"]["samples"] = {name: 200 for name in report["scores"]["samples"]}
         result = report_module.compare(report, old)

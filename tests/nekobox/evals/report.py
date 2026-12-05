@@ -165,15 +165,24 @@ def simuser_of(config: dict[str, Any], cost: dict[str, Any]) -> dict[str, Any]:
     writing = config.get("simuser_writing") if isinstance(config.get("simuser_writing"), dict) else {}
     recorded = config.get("simuser_model") if isinstance(config.get("simuser_model"), dict) else {}
     model = str(recorded.get("model") or (cost.get("simuser") or {}).get("model") or "")
-    return {"writing_version": int(writing.get("version") or 1), "model": model}
+    # The floor holds her to opening the window and saying enough: other settings of it are another task.
+    settings = config.get("simuser") if isinstance(config.get("simuser"), dict) else {}
+    floor = [int(settings.get(key) or 0) for key in ("floor_opens_per_day", "floor_messages_per_day", "floor_refusals")]
+    return {"writing_version": int(writing.get("version") or 1), "model": model, "floor": floor}
 
 
 def _simuser_identity(report: dict[str, Any]) -> dict[str, Any]:
-    """The report's ``simuser_of``; worked out from its cost section for a report built before it was kept."""
+    """The report's ``simuser_of``; worked out from its cost section for a report built before it was kept.
+
+    A run written before the floor existed had none: no floor at all.
+    """
     kept = (report.get("config") or {}).get("simuser")
     if isinstance(kept, dict):
-        return kept
-    return {"writing_version": 1, "model": str(((report.get("cost_and_time") or {}).get("simuser") or {}).get("model") or "")}
+        return {"floor": [0, 0, 0], **kept}
+    return {
+        "writing_version": 1, "model": str(((report.get("cost_and_time") or {}).get("simuser") or {}).get("model") or ""),
+        "floor": [0, 0, 0],
+    }
 
 
 def _pick_judge(run_dir: Path, wanted: str | None, tasks: list[dict[str, Any]]) -> str | None:
@@ -1141,6 +1150,11 @@ def _other_task(new: dict[str, Any], old: dict[str, Any]) -> str:
         )
     if mine.get("model") != theirs.get("model"):
         return f"扮演用户的模型不同（基线 {theirs.get('model') or '不明'}，这次 {mine.get('model') or '不明'}），两次不是同一套题"
+    if mine.get("floor") != theirs.get("floor"):
+        return (
+            f"底线设置不同（每天至少打开几次、说几句、拒绝几次：基线 {theirs.get('floor')}，这次 {mine.get('floor')}），"
+            "两次不是同一套题"
+        )
     # A run in which she said under half of what the schedule planned says of itself that its scores are not to be compared.
     short = [name for name, report in (("基线", old), ("这次", new)) if ((report.get("cost_and_time") or {}).get("simuser") or {}).get("material_short")]
     if short:
