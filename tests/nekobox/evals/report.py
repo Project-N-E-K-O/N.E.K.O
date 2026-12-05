@@ -849,6 +849,9 @@ def scores_without(
         if row["question_seq"] not in message_seqs and (row.get("fact_id") is None or str(row["fact_id"]) in truth.facts)
     ]
     trimmed = {**black, "probes": kept_probes}
+    if message_seqs:
+        # Unasked messages left out are left out of the repeat count too, and so is the earlier one a kept message repeats.
+        trimmed["proactive_repetition"] = blackbox.proactive_repetition([message for message in messages if message.seq not in message_seqs])
     audit = audit_summary(run_dir, judge, messages, tasks, leave_out_seqs=message_seqs, leave_out_facts=gone)
     probes = probe_summary(run_dir, judge, trimmed, tasks)
     return {

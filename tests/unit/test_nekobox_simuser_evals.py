@@ -364,6 +364,8 @@ def test_scores_without_the_floor_leave_out_its_messages_and_what_was_told_only_
     # Without the floor's messages that use of memory is gone; the contradiction of the first evening stays.
     assert full["samples"]["use_accuracy"] == 2 and full["parts"]["use_accuracy"] == 0.5
     assert made["scores"]["samples"]["use_accuracy"] == 1 and made["scores"]["parts"]["use_accuracy"] == 0.0
+    # The unasked message said after the floor began (17) is out of the repeat count as well.
+    assert full["samples"]["proactive_variety"] == 3 and made["scores"]["samples"]["proactive_variety"] == 2
     # Nothing to leave out: no second set of scores.
     assert report_module.scores_without(run_dir, box, JUDGE, built, messages, black) is None
 
@@ -448,7 +450,7 @@ def test_the_spot_check_asks_once_per_message_and_gives_rates_and_cost(run_dir, 
     random_part = spot["random"]
     share = random_part["over"] / random_part["reported"] if random_part["reported"] else 0.0
     assert estimate["over"] == pytest.approx(2 + share * 4, abs=0.05)
-    assert estimate["told"] == pytest.approx(6 - estimate["over"] + estimate["under"], abs=0.1)
+    assert estimate["told"] == pytest.approx(6 - estimate["over"] - estimate["partly"] + estimate["under"], abs=0.1)
     assert spot["calls"]["model_calls"] == 4 and spot["calls"]["cost_usd"] == pytest.approx(0.012)
     # An id the model made up is not one of the candidates and is dropped.
     stored = [json.loads(line) for line in (tasks_module.eval_dir(run_dir) / ledger_check.SPOT_FILE).read_bytes().decode("utf-8").splitlines()]
@@ -466,6 +468,10 @@ def test_a_fact_told_in_part_is_neither_over_reported_nor_told(run_dir):
     assert spot["marked"]["partly"] == 1 and spot["marked"]["over"] == 1
     assert (spot["over_marks_confirmed"], spot["over_marks_checked"]) == (1, 2)
     assert spot["first"]["partly"] == 1
+    # Told in part is not told: the whole-run told count leaves it out, as the rates do.
+    estimate = spot["estimate"]
+    assert estimate["partly"] >= 1
+    assert estimate["told"] == pytest.approx(estimate["reported"] - estimate["over"] - estimate["partly"] + estimate["under"], abs=0.1)
 
 
 def test_the_spot_check_sample_is_the_same_every_time(run_dir):

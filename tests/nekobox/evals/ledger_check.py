@@ -465,13 +465,16 @@ def _estimate(answered: list[dict[str, Any]], said: list[Said], checked: dict[st
     reported_unmarked = sum(entries(item) for item in unmarked)
     reported = part_marked["reported"] + reported_unmarked
     over_share = part_drawn["over"] / part_drawn["reported"] if part_drawn["reported"] else 0.0
+    partly_share = part_drawn["partly"] / part_drawn["reported"] if part_drawn["reported"] else 0.0
     over = part_marked["over"] + over_share * reported_unmarked
+    partly = part_marked["partly"] + partly_share * reported_unmarked
     under = part_marked["under"] + part_drawn["under"] / len(drawn) * len(unmarked)
-    told = reported - over + under
+    # Told in full: what she reported less what was not told at all and what was told only in part, and what she left out.
+    told = reported - over - partly + under
     return {
         "messages": len(said), "unmarked": len(unmarked), "drawn": len(drawn),
         "drawn_reported": part_drawn["reported"], "unmarked_reported": reported_unmarked,
-        "reported": reported, "told": round(told, 1), "over": round(over, 1), "under": round(under, 1),
+        "reported": reported, "told": round(told, 1), "over": round(over, 1), "partly": round(partly, 1), "under": round(under, 1),
         "over_rate": round(over / reported, 4) if reported else None, "under_rate": round(under / told, 4) if told else None,
     }
 
