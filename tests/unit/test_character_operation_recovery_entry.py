@@ -34,6 +34,8 @@ def log_dir(tmp_path, monkeypatch):
     """Log files under ``tmp_path``; the loggers the entry point configures are put back afterwards."""
     directory = tmp_path / "logs"
     monkeypatch.setattr(logger_config.RobustLoggerConfig, "_get_log_directory", lambda _self: directory)
+    # The old-log sweep of a source run also covers the repository's logs/.
+    monkeypatch.setattr(logger_config, "_get_development_log_directory", lambda: tmp_path / "dev-logs")
     project_loggers = [logging.getLogger(APP_NAME), logging.getLogger(f"{APP_NAME}.Main")]
     levels = [project_logger.level for project_logger in project_loggers]
     for project_logger in project_loggers:
