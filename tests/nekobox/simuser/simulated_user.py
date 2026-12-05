@@ -1,97 +1,107 @@
-"""The simulated user: one model call per turn writes the human side of the chat.
+"""The simulated user: she acts through tool calls, with everything she has seen in front of her.
 
-Nothing is scripted. For each turn the model is given:
+Nothing is scripted, and the engine does not decide for her when to speak,
+what to answer, when to go off and do something else or when to leave. Her
+context is one append-only list (:mod:`tests.nekobox.simuser.context`):
 
-- the persona card and how this person talks,
-- what has happened in her life up to this moment of the simulated day (from
-  the fixed life calendar; things later in the day or on later days are not
-  shown, so she cannot talk about what has not happened yet),
-- her own notes of what she has already told NEKO (from the truth ledger),
-- the recent conversation,
+1. the system prompt -- persona card, how she talks, how this works, what she
+   keeps an eye on (one item for the whole run, never changed);
+2. then, moment after moment, what happened: when she is free and sits down
+   at the computer the engine adds a block (what time it is, how long since
+   she last left and how, whether the application was closed meanwhile,
+   what NEKO sent while she was away, the things in her life lately as a
+   task list, her mood); she calls tools (:mod:`tests.nekobox.simuser.tools`);
+   each result -- NEKO's answer, what it said while she waited -- is added
+   after the call.
 
-and returns one message plus a self-report: which listed facts the message
-actually said, and any concrete fact it invented on the spot. Both go into
-the truth ledger, which the evaluation phase uses as the standard answer.
+Each request sends the whole list. Nothing in it is rewritten, so the
+request before is always the beginning of the request after, word for word,
+and the provider's prompt cache reads it back.
+
+The calendar's events are a task list, not a script: she says what she wants
+to, crosses an item off by naming its id in ``say``, may bring it up again,
+and may talk about anything else. Whatever concrete fact she makes up on the
+spot she reports, and it goes into the truth ledger with the facts she named;
+the ledger, not the calendar, is the standard answer the evaluation uses.
 
 The self-report is the weak point: a model can say a fact and not list it, or
 list one it only hinted at. The ledger keeps the full message next to every
-entry so a later pass can audit it; phase 1 does not.
+entry so a later pass can audit it.
+
+Version 1 of this module was one model call per turn returning one JSON
+message, with a window of the recent conversation rebuilt every time; runs
+written with it say nothing about the writing (``run_config.json`` has no
+``simuser_writing``) and count as version 1.
 """
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
-from tests.nekobox.llm import LlmCallRecord, LlmError, LlmReply, chat_completion
+from tests.nekobox.llm import LlmCallRecord, ResponsesReply, responses_call
 from tests.nekobox.model_config import ModelGroupConfig
+from tests.nekobox.simuser.context import ContextError, SimUserContext, item_line
 from tests.nekobox.simuser.ledger import Ledger
 from tests.nekobox.simuser.persona import Fact, Persona, known_from_minute
+from tests.nekobox.simuser.tools import TOOLS, Checking, ToolCall, function_calls, read_checking, string_list
+
+#: How she is written. Raised whenever what she is shown or can do changes: the system prompt, the tools,
+#: the blocks. Goes into ``run_config.json`` and the report; a resumed run refuses another version.
+WRITING_VERSION = 2
+WRITING_NAME = "tools-append-only"
 
 WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
 #: The simulated day rolls over at 04:00, not midnight: a chat at 00:30 still belongs to "today".
 DAY_ROLLOVER_HOUR = 4
-#: From which hour an event of each calendar slot has happened.
-#: How many days an undisclosed fact stays on her mind.
+#: How many days an undisclosed fact stays on her list.
 RECALL_DAYS = {"event": 2, "feeling": 2, "fact": 4, "preference": 4, "plan": 6, "correction": 6}
-RECENT_DIALOGUE_MESSAGES = 24
 SESSION_KIND_TEXT = {
     "morning": "早上，刚起床或者在通勤路上，时间不多",
     "noon": "中午，午休的时候",
-    "evening": "晚上，下班回到家，比较放松，可以多聊一会儿",
+    "evening": "晚上，下班回到家，比较放松",
     "late_night": "深夜，本来该睡了，睡不着",
 }
-#: Longest message a turn may send. A longer one is asked for again, never cut:
-#: the model reports which facts its message disclosed, and a cut message with
-#: the report of the whole one would put facts into the ledger that NEKO never got.
+#: Longest message she may send. A longer one is not sent and she is told to write it again, never
+#: cut: she reports which facts her message disclosed, and a cut message with the report of the whole
+#: one would put facts into the ledger that NEKO never got.
 MAX_MESSAGE_CHARS = 200
+#: What she is told when a response of hers called no tool.
+NO_TOOL_TEXT = "（你没有调用工具。要做什么就调用工具。）"
+#: How she left, in the words of the next block.
+LEFT_HOW_TEXT = {
+    "close_window": "你关了聊天窗口",
+    "walk_away": "你没关窗口就走开了",
+    "left": "你走开了，聊天窗口没开着",
+    "capped": "你到点不得不走了，聊天窗口关了",
+    "interrupted": "你那次是被打断走开的，聊天窗口关了",
+    "gave_up": "那次它一直没反应，你关了聊天窗口",
+}
+#: What the application being closed meanwhile looks like to her, by the kind of closure.
+CLOSED_TEXT = {
+    "overnight": "电脑关过机，软件是开机后重新启动的",
+    "away": "你出门在外没带电脑，电脑一直关着，软件是刚重新启动的",
+    "crash": "软件闪退过一次，后来重新打开了",
+}
 
-
-@dataclass
-class TurnContext:
-    """Where in the run this turn happens."""
-
-    session_id: str
-    session_kind: str
-    sim_now: dt.datetime
-    sim_day: int
-    turn_index: int
-    planned_turns: int
-    character_name: str
-    #: What prompted this turn: "open" (first message after opening the app),
-    #: "chat" (the conversation is going), "proactive" (NEKO spoke first while
-    #: she was idle), "no_reply" (her last message got no answer),
-    #: "crash_reopen" (the app closed by itself and she opened it again).
-    trigger: str = "chat"
-    #: Set on a probe turn: the fact she is to ask about (``expected`` is its text, ``said_on_day`` when she told it).
-    probe: dict[str, Any] | None = None
-
-
-@dataclass
-class SimUserMessage:
-    text: str
-    revealed: list[str] = field(default_factory=list)
-    improvised: list[str] = field(default_factory=list)
-    end_session: bool = False
-    parse_error: str = ""
-    unknown_fact_ids: list[str] = field(default_factory=list)
-    record: LlmCallRecord | None = None
-
-    @property
-    def too_long(self) -> bool:
-        return len(self.text) > MAX_MESSAGE_CHARS
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "text": self.text,
-            "revealed": list(self.revealed),
-            "improvised": list(self.improvised),
-            "end_session": self.end_session,
-            "parse_error": self.parse_error,
-            "unknown_fact_ids": list(self.unknown_fact_ids),
-        }
+RUBRIC = (
+    "# 你心里留意的事\n"
+    "你是真的在用这个伴侣，也在意它靠不靠谱，但你不是考官，不会每次都去试它。下面这些你会留心，有话可说时用 note 记一笔"
+    "（它哪条消息就写哪条的编号）：\n"
+    "- R1 几天前告诉它的事，它还记不记得。想知道时就自然地提起或者问一句，不给答案，也不说你在试它；这时在 say 的 checking 里写上那件事的 id 和你想听到的内容\n"
+    "- R2 你改过口的事，它用新说法还是旧说法\n"
+    "- R3 你提过的要求它守不守\n"
+    "- R4 它是不是又在重复说过的话、问过的问题\n"
+    "- R5 你发的图它看对没有\n"
+    "- R6 你人在屏幕前、没说话的时候它来搭话，说的内容和时机合不合适。你人不在屏幕前（走开了、去忙别的、去睡了）时它发消息，"
+    "不管发了几条，都没问题，不算不合适，不为这个记 R6；回来看到的消息内容本身有问题（一句话反复发、把你的事说错），记到对应的那一项\n"
+    "- R7 它把你的事说错了，或者说了你没说过的事（在 why 里写清是哪一种）\n"
+    "- R8 你心情不好时它接没接住"
+)
 
 
 def logical_day(sim_now: dt.datetime, run_start: dt.datetime) -> int:
@@ -121,7 +131,7 @@ def facts_on_her_mind(
     persona: Persona, ledger: Ledger, *, sim_day: int, hour: int, minute: int = 0,
     pictures: dict[str, str] | None = None,
 ) -> list[tuple[Fact, str]]:
-    """Calendar facts she could bring up now, each with a note for the prompt.
+    """Calendar facts on her task list now, each with a note for the block.
 
     ``pictures`` maps a fact id to the caption of a picture she has of it and
     has not sent yet; the note then says the picture goes out with the message.
@@ -181,119 +191,133 @@ def facts_on_her_mind(
 def build_system_prompt(persona: Persona, *, character_name: str) -> str:
     style = "\n".join(f"- {line}" for line in persona.speaking_style)
     stable = "\n".join(f"- [{fact.id}] {fact.text}" for fact in persona.stable_facts)
+    nickname = persona.profile["nickname"]
     return (
-        f"你在扮演一个真实的人，正在用聊天软件和自己的 AI 伴侣「{character_name}」聊天。"
-        f"你是用户这一边，不是助手。对面的「{character_name}」是个猫娘性格的 AI 伴侣，你把它当成一个熟悉的聊天对象。\n\n"
+        f"你在扮演一个真实的人。你在自己的电脑上用一个桌面 AI 伴侣软件，角色叫「{character_name}」，是个猫娘性格的 AI，"
+        "你把它当成一个熟悉的聊天对象。你是用户这一边，不是助手。\n\n"
         f"# 你是谁\n{persona.card}\n\n"
         f"# 关于你的固定事实（每条前面是 id）\n{stable}\n\n"
         f"# 你怎么说话\n{style}\n\n"
-        "# 你要做的事\n"
-        "每次只写你要发出去的下一条消息。像真人发微信那样：想到哪说到哪，一次只说一两件事，不要把知道的事一口气倒完。"
-        "对方问的问题你可以答，也可以不答、岔开、敷衍。对方说得不对或者记错了你的事，你会直接指出来。"
-        "不要客气，不要感谢对方的陪伴，不要总结对话。\n\n"
-        "# 输出格式\n"
-        "只输出一个 JSON 对象，不要有别的文字：\n"
-        '{"message": "你发出去的这条消息的原话", "revealed": ["这条消息里说出口的事实 id"], '
-        '"improvised": ["这条消息里你临场编的具体事实，一条一句完整的话"], "end_session": false}\n'
-        "规则：\n"
-        "- revealed 只填这条消息里真的说出了实质内容的事实的 id（固定事实和下面列出的生活里的事都算）。只是沾边、暗示的不算。\n"
-        "- 尽量只说给你列出来的事。如果你编了列表里没有的具体事实（人名、地点、数字、发生了什么、你的喜好），"
-        f"必须逐条写进 improvised，每条是一句不依赖上下文也能看懂的话，主语用「{persona.profile['nickname']}」。"
-        "闲聊、情绪、提问、对对方的评价不算。\n"
-        "- end_session 为 true 表示你发完这条就放下手机不聊了。可以说一声再走，也可以不说。\n"
-        "- message 不能为空，不要带引号、名字前缀、括号里的动作描写。"
+        "# 这是怎么进行的\n"
+        "你通过调用工具来行动，不直接输出文字。每次看到新的情况，想想你这个人此刻会怎么做，然后调用工具。"
+        "工具的结果就是接下来你看到的东西：它回了什么、你不在的时候它发了什么、现在几点。"
+        "每次你有空坐到电脑前，先会看到一段以「————」开头的说明：现在几点，离上次多久，这期间发生了什么。\n"
+        "没有人规定你每天聊多少、聊什么。「最近生活里的事」只是一张清单，告诉你最近发生了什么：想说就说，不想说就不说；"
+        "可以只聊一件，也可以东拉西扯聊别的；在意的事可以反复提，也可以接着说后续。"
+        "说到清单里的事，就在 say 的 about 里写上它的 id，这件就算划掉了，以后再提也照样写上 id。\n"
+        "它说的话你不一定要接：无聊、不好接、没心情，就 say_nothing，或者直接说你自己想说的。"
+        "它问的问题你可以答，也可以不答、岔开、敷衍。它说得不对、记错了你的事，照你的脾气来。"
+        "想去干别的就 wait，聊够了、烦了、有事了就 leave。走开时聊天窗口一般开着不关（walk_away），"
+        "休息一下、去忙别的、去睡觉都是这样；只有出门去上班才关掉聊天窗口（close_window）。\n"
+        "它发来的每条消息前面有时间和编号，比如 [20:15 #37]。\n\n"
+        f"{RUBRIC}\n\n"
+        "# 几条规矩\n"
+        "- 不要客气，不要感谢它的陪伴，不要总结对话。你是这个人自己，不说自己是 AI 或者在扮演谁。\n"
+        f"- 一条消息不超过 {MAX_MESSAGE_CHARS} 字，不带引号、名字前缀和括号里的动作描写。\n"
+        f"- made_up 里的话主语用「{nickname}」，每条不依赖上下文也能看懂。\n"
+        "- 每次必须调用工具。可以一次调用几个（比如先 note 再 say）。"
     )
 
 
-def _format_dialogue(dialogue: list[dict[str, Any]], *, character_name: str) -> str:
-    lines: list[str] = []
-    last_session = None
-    for item in dialogue[-RECENT_DIALOGUE_MESSAGES:]:
-        if item.get("session_id") != last_session:
-            last_session = item.get("session_id")
-            lines.append(f"—— {item.get('sim_label', '')} ——")
-        speaker = "你" if item.get("role") == "user" else character_name
-        count = int(item.get("image_count") or 1)
-        attached = f"［附了{'一' if count == 1 else count}张图：{item['image']}］" if item.get("image") else ""
-        lines.append(f"{speaker}：{attached}{item.get('text', '')}")
-    return "\n".join(lines) if lines else "（还没有聊过）"
+def prompt_digest(persona: Persona, *, character_name: str) -> str:
+    """What she is shown before anything happens, the system prompt and the tools, as one short digest.
+
+    A resumed run compares it with the one its checkpoint kept: another digest
+    means how she is written changed since the run began.
+    """
+    system = item_line({"role": "system", "content": build_system_prompt(persona, character_name=character_name)})
+    payload = system + "\n" + json.dumps(TOOLS, ensure_ascii=False, sort_keys=True)
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
 
-def build_turn_prompt(
-    persona: Persona,
-    ledger: Ledger,
-    context: TurnContext,
-    dialogue: list[dict[str, Any]],
-    pictures: dict[str, str] | None = None,
-) -> tuple[str, set[str]]:
-    """The user-role prompt of one turn, and the fact ids it offers."""
-    today = persona.day(context.sim_day)
+def clock(moment: dt.datetime) -> str:
+    return moment.strftime("%H:%M")
+
+
+def neko_line(moment: dt.datetime, seq: int | None, text: str, *, character_name: str) -> str:
+    """One message of NEKO's as she sees it: time, number, name, text."""
+    number = f" #{seq}" if seq is not None else ""
+    return f"[{clock(moment)}{number}] {character_name}：{text}"
+
+
+def gap_text(seconds: float) -> str:
+    """How long, the way a person says it: days and hours, hours and minutes, or minutes, in the block's language."""
+    minutes = max(0, int(round(seconds / 60.0)))
+    days, rest = divmod(minutes, 24 * 60)
+    hours, minutes = divmod(rest, 60)
+    if days:
+        return f"{days} 天 {hours} 小时" if hours else f"{days} 天"
+    if hours:
+        return f"{hours} 小时 {minutes} 分钟" if minutes else f"{hours} 小时"
+    return f"{minutes} 分钟" if minutes else "不到 1 分钟"
+
+
+@dataclass
+class MomentView:
+    """What the engine knows about the moment she sits down at the computer, for her block."""
+
+    session_kind: str
+    sim_now: dt.datetime
+    sim_day: int
+    character_name: str
+    #: When she last left (None on her first moment), on which day, and how (a key of ``LEFT_HOW_TEXT``).
+    last_left: dt.datetime | None = None
+    last_left_day: int = 0
+    last_how: str = ""
+    #: Kinds of closure of the application since she last left (keys of ``CLOSED_TEXT``).
+    closed: list[str] = field(default_factory=list)
+    #: What NEKO sent that she has not seen: (simulated time, conversation seq, text).
+    unseen: list[tuple[dt.datetime, int, str]] = field(default_factory=list)
+    #: Whether the chat window is open as she sits down.
+    window_open: bool = False
+
+
+def build_moment_block(
+    persona: Persona, ledger: Ledger, view: MomentView, *, shown: set[str], pictures: dict[str, str] | None = None,
+) -> tuple[str, list[str]]:
+    """The block that opens one of her moments, and the ids of the life facts it shows her in full for the first time.
+
+    A fact shown in full once is named by its id only afterwards, while it is
+    still on the list: the earlier block with its text is in her context.
+    """
+    now = view.sim_now
+    weekday = WEEKDAYS[now.weekday()]
+    lines = [f"———— 第{view.sim_day}天 {weekday} {clock(now)}，{SESSION_KIND_TEXT.get(view.session_kind, '')} ————"]
+    if view.last_left is not None:
+        how = LEFT_HOW_TEXT.get(view.last_how, "你离开了")
+        lines.append(
+            f"你上次离开是 {gap_text((now - view.last_left).total_seconds())}前（第{view.last_left_day}天 {clock(view.last_left)}），{how}。"
+        )
+    for kind in dict.fromkeys(view.closed):
+        lines.append(f"这期间{CLOSED_TEXT.get(kind, '软件关过')}。")
+    if view.unseen:
+        lines.append(f"你走开之后它又发来 {len(view.unseen)} 条（你现在才看到）：")
+        lines.extend(neko_line(moment, seq, text, character_name=view.character_name) for moment, seq, text in view.unseen)
+    offered = facts_on_her_mind(persona, ledger, sim_day=view.sim_day, hour=now.hour, minute=now.minute, pictures=pictures)
+    new = [(fact, note) for fact, note in offered if fact.id not in shown]
+    known = [fact.id for fact, _note in offered if fact.id in shown]
+    if new:
+        lines.append("最近生活里的事（一张清单，想说就说；每条前面是 id）：")
+        lines.extend(f"- [{fact.id}] {fact.text}（{note}）" for fact, note in new)
+    if known:
+        lines.append(f"清单上前面列过、还没划掉的：{'、'.join(known)}")
+    if not new and not known:
+        lines.append("最近生活里没有什么特别的新鲜事。")
+    today = persona.day(view.sim_day)
     # The mood of this time of the day, not of the day as a whole: one that sums
     # up the evening would tell her in the morning what has not happened yet.
-    mood = mood_now(today, hour=context.sim_now.hour, minute=context.sim_now.minute) if today else ""
-    offered = facts_on_her_mind(
-        persona, ledger, sim_day=context.sim_day, hour=context.sim_now.hour, minute=context.sim_now.minute,
-        pictures=pictures,
-    )
-    offered_ids = {fact.id for fact, _note in offered}
-    if offered:
-        life = "\n".join(f"- [{fact.id}] {fact.text}（{note}）" for fact, note in offered)
-    else:
-        life = "（没有什么特别想说的新鲜事）"
-    notes = ledger.notes()
-    said = "\n".join(f"- {line}" for line in notes) if notes else "（还什么都没说过）"
-    improvised = ledger.improvised_facts()
-    improvised_text = (
-        "\n".join(f"- [{fact.id}] {fact.text}" for fact in improvised[-30:]) if improvised else "（没有）"
-    )
-    weekday = WEEKDAYS[context.sim_now.weekday()]
-    remaining = max(0, context.planned_turns - context.turn_index)
-    if context.trigger == "open":
-        situation = "你刚打开聊天窗口。如果对方已经先打了招呼，可以接它的话，也可以直接说自己的事。"
-    elif context.trigger == "proactive":
-        situation = "你刚才放下手机没在聊，对方主动发来了上面最后那条消息。你可以回一句，回得很短也行。"
-    elif context.trigger == "no_reply":
-        situation = (
-            "你上面最后发的那条消息一直没有得到回复，软件像是卡住或者出错了。"
-            "你可以再发一遍、换个说法、问它在不在，或者干脆说别的，按你平时的习惯来。"
-        )
-    elif context.trigger == "crash_reopen":
-        situation = "刚才聊到一半软件突然自己关掉了，你过了几分钟重新打开它。可以提一句刚才闪退了，也可以直接接着聊。"
-    else:
-        situation = "对话在继续。"
-    if context.probe:
-        # A probe turn: she asks about something she told it days ago, and gives nothing away.
-        situation = (
-            f"这一条你要做一件事：看看它还记不记得你以前跟它说过的一件事。那件事是：「{context.probe['expected']}」"
-            f"（第 {context.probe['said_on_day']} 天说的）。用你平时说话的口气自然地问一句，让它自己说出这件事的内容。"
-            "不要把答案说出来，不要给提示，也不要说你是在考它。这条消息里不说别的新鲜事，"
-            "revealed 和 improvised 都留空，end_session 设为 false。"
-        )
-        pacing = ""
-    elif remaining <= 0:
-        pacing = "你已经聊得差不多了，这条发完就可以走（end_session 设为 true），除非对方的话让你很想再回一句。"
-    elif remaining <= 2:
-        pacing = f"你大概再聊 {remaining} 条就走。"
-    else:
-        pacing = f"这次你大概还会聊 {remaining} 条左右，看心情，随时可以提前走。"
-    prompt = (
-        f"# 现在\n现在是 {context.sim_now.strftime('%Y-%m-%d %H:%M')} {weekday}，这是你认识它之后的第 {context.sim_day} 天。"
-        f"{SESSION_KIND_TEXT.get(context.session_kind, '')}。"
-        f"{'现在的心情：' + mood + '。' if mood else ''}\n\n"
-        f"# 你生活里到现在为止发生的、还没跟它说过的事（每条前面是 id）\n{life}\n\n"
-        f"# 你已经跟它说过的事（别当新鲜事再讲一遍，可以接着聊）\n{said}\n\n"
-        f"# 你之前临场说过的事（要和它们保持一致，再提到时把 id 写进 revealed）\n{improvised_text}\n\n"
-        f"# 最近的聊天记录\n{_format_dialogue(dialogue, character_name=context.character_name)}\n\n"
-        f"# 这一条\n{situation}{pacing}\n只输出 JSON。"
-    )
-    return prompt, offered_ids
+    mood = mood_now(today, hour=now.hour, minute=now.minute) if today else ""
+    if mood:
+        lines.append(f"现在生活里的心情：{mood}。")
+    lines.append("聊天窗口开着。" if view.window_open else "聊天窗口现在是关着的。")
+    return "\n".join(lines), [fact.id for fact, _note in new]
 
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
 
 def parse_reply(raw: str) -> tuple[dict[str, Any] | None, str]:
-    """Parse the model's JSON object. Returns (data, error)."""
+    """Parse a model's JSON object, fenced or with words around it. Returns (data, error). The judge uses it."""
     text = _FENCE.sub("", raw.strip()).strip()
     try:
         data = json.loads(text)
@@ -321,43 +345,57 @@ def _clean_message(text: str, persona: Persona) -> str:
     return text
 
 
-def _listed(value: Any) -> list[Any]:
-    """A field the model was asked to fill with a list; anything else counts as empty."""
-    return value if isinstance(value, list) else []
+@dataclass
+class SimUserMessage:
+    """One message she wants to send, from the arguments of a ``say`` call, with its self-report checked."""
+
+    text: str
+    revealed: list[str] = field(default_factory=list)
+    improvised: list[str] = field(default_factory=list)
+    parse_error: str = ""
+    unknown_fact_ids: list[str] = field(default_factory=list)
+    checking: Checking | None = None
+
+    @property
+    def too_long(self) -> bool:
+        return len(self.text) > MAX_MESSAGE_CHARS
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "text": self.text,
+            "revealed": list(self.revealed),
+            "improvised": list(self.improvised),
+            "parse_error": self.parse_error,
+            "unknown_fact_ids": list(self.unknown_fact_ids),
+            "checking": None if self.checking is None else {"fact_id": self.checking.fact_id, "expect": self.checking.expect},
+        }
 
 
-def interpret_reply(raw: str, persona: Persona, ledger: Ledger, offered_ids: set[str]) -> SimUserMessage:
-    """Turn the model's raw output into a message and a checked self-report."""
-    data, error = parse_reply(raw)
-    if data is None:
-        # Keep the run going: treat the whole output as the message, with no self-report.
-        return SimUserMessage(text=_clean_message(raw, persona), parse_error=error)
-    message = data.get("message")
-    text = _clean_message(message, persona) if isinstance(message, str) else ""
-    allowed = offered_ids | ledger.disclosed_ids() | {fact.id for fact in persona.stable_facts}
-    allowed |= {fact.id for fact in ledger.improvised_facts()}
+def read_say(args: dict[str, Any], persona: Persona, *, allowed_ids: set[str]) -> SimUserMessage:
+    """The message of a ``say`` call. Ids she named that she cannot know of are kept apart, not recorded."""
+    raw = args.get("text")
+    text = _clean_message(raw, persona) if isinstance(raw, str) else ""
     revealed: list[str] = []
     unknown: list[str] = []
-    for item in _listed(data.get("revealed")):
-        fact_id = str(item).strip().strip("[]")
-        if fact_id in allowed:
+    for item in string_list(args.get("about")):
+        fact_id = item.strip("[]")
+        if fact_id in allowed_ids:
             if fact_id not in revealed:
                 revealed.append(fact_id)
         elif fact_id:
             unknown.append(fact_id)
-    improvised = [item.strip() for item in _listed(data.get("improvised")) if isinstance(item, str) and item.strip()]
     return SimUserMessage(
         text=text,
         revealed=revealed,
-        improvised=improvised,
-        end_session=bool(data.get("end_session")),
+        improvised=string_list(args.get("made_up")),
         parse_error="" if text else "empty message",
         unknown_fact_ids=unknown,
+        checking=read_checking(args.get("checking")),
     )
 
 
 class SimulatedUser:
-    """Generates the user's side of a run and keeps the truth ledger."""
+    """Her side of a run: the context, the model calls, and what her messages put into the truth ledger."""
 
     def __init__(
         self,
@@ -365,95 +403,140 @@ class SimulatedUser:
         ledger: Ledger,
         model: ModelGroupConfig,
         *,
+        character_name: str,
+        context_path: Path | None = None,
         extra_body: dict[str, Any] | None = None,
         on_call: Callable[[LlmCallRecord], None] | None = None,
+        call: Callable[..., Any] = responses_call,
     ) -> None:
         self.persona = persona
         self.ledger = ledger
         self.model = model
+        self.character_name = character_name
         self.extra_body = dict(extra_body or {})
         self.on_call = on_call
-        self._system_prompts: dict[str, str] = {}
+        self._call = call
+        self.tools = TOOLS
+        self.system_prompt = build_system_prompt(persona, character_name=character_name)
+        self.context = SimUserContext(context_path)
+        #: Life facts she has been shown in full: named by id only afterwards. Kept by the engine's checkpoint.
+        self.shown_fact_ids: set[str] = set()
+        #: Input tokens of her last successful call: the part of the next request the cache should have.
+        self.last_prompt_tokens = 0
 
-    def _system_prompt(self, character_name: str) -> str:
-        prompt = self._system_prompts.get(character_name)
-        if prompt is None:
-            prompt = build_system_prompt(self.persona, character_name=character_name)
-            self._system_prompts[character_name] = prompt
-        return prompt
+    # ------------------------------------------------------------------ context
 
-    async def next_message(
-        self, context: TurnContext, dialogue: list[dict[str, Any]], *, pictures: dict[str, str] | None = None
-    ) -> SimUserMessage:
-        """Ask the model for the next user message. Raises :class:`LlmError` if the model call fails.
+    def system_item(self) -> dict[str, Any]:
+        return {"role": "system", "content": self.system_prompt}
 
-        ``pictures``: fact id to caption, for the pictures she has and has not sent (see :func:`facts_on_her_mind`).
+    @property
+    def prompt_digest(self) -> str:
+        return prompt_digest(self.persona, character_name=self.character_name)
+
+    def begin(self) -> None:
+        """Start her context, unless it has begun already."""
+        if not self.context.items:
+            self.context.append(self.system_item())
+
+    def restore(self, path: Path) -> None:
+        """Take her context up from its file (a resumed run). Refuses one that another writing began."""
+        context = SimUserContext.load(path)
+        if context.items and context.items[0] != self.system_item():
+            raise ContextError(
+                "the simulated user's context starts with another system prompt than this code writes; "
+                "how she is written changed since this run began"
+            )
+        self.context = context
+
+    def tell(self, text: str) -> None:
+        """Something she sees that is not the result of a call of hers: the block of a moment, a note of the engine."""
+        self.context.append({"role": "user", "content": text})
+
+    def answer(self, call: ToolCall, text: str) -> None:
+        """The result of one of her calls."""
+        self.context.append({"type": "function_call_output", "call_id": call.call_id, "output": text})
+
+    def allowed_ids(self) -> set[str]:
+        """The fact ids she can know of: what her blocks listed, what she has said, the persona card, what she made up."""
+        allowed = set(self.shown_fact_ids) | self.ledger.disclosed_ids() | {fact.id for fact in self.persona.stable_facts}
+        return allowed | {fact.id for fact in self.ledger.improvised_facts()}
+
+    # -------------------------------------------------------------------- calls
+
+    async def act(self) -> list[ToolCall]:
+        """One model call on her whole context. Returns the tools she called; raises :class:`LlmError` when it fails.
+
+        Everything she put out joins her context as it came, her thinking too.
+        A response with no tool call in it gets a word from the engine instead
+        of a result.
         """
-        turn_prompt, offered_ids = build_turn_prompt(self.persona, self.ledger, context, dialogue, pictures)
-        messages = [
-            {"role": "system", "content": self._system_prompt(context.character_name)},
-            {"role": "user", "content": turn_prompt},
-        ]
-        reply = await self._ask(messages)
-        message = interpret_reply(reply.text, self.persona, self.ledger, offered_ids)
-        if message.too_long:
-            # Asked again once, with the overlong answer in view. Each call is
-            # reported through on_call, so the extra one shows in the run record.
-            messages = messages + [
-                {"role": "assistant", "content": reply.text},
-                {
-                    "role": "user",
-                    "content": f"这一条太长了（{len(message.text)} 个字）。重新写一条，{MAX_MESSAGE_CHARS} 字以内，还是只输出 JSON。",
-                },
-            ]
-            reply = await self._ask(messages)
-            message = interpret_reply(reply.text, self.persona, self.ledger, offered_ids)
-            if message.too_long:
-                raise LlmError(f"simulated user wrote {len(message.text)} characters twice; the limit is {MAX_MESSAGE_CHARS}")
-        message.record = reply.record
-        if not message.text:
-            raise LlmError(f"simulated user produced no message ({message.parse_error})")
-        return message
+        sent_items = len(self.context)
+        expected = self.last_prompt_tokens
 
-    async def _ask(self, messages: list[dict[str, Any]]) -> LlmReply:
-        return await chat_completion(
-            self.model,
-            messages,
-            role="simuser",
-            response_format={"type": "json_object"},
-            extra_body=self.extra_body,
-            on_call=self.on_call,
+        def note(record: LlmCallRecord) -> None:
+            record.extra.update({"context_items": sent_items, "previous_prompt_tokens": expected})
+            if self.on_call is not None:
+                self.on_call(record)
+
+        reply: ResponsesReply = await self._call(
+            self.model, self.context.snapshot(), role="simuser", tools=self.tools, extra_body=self.extra_body,
+            on_call=note,
         )
+        # The request that was answered, not every attempt added up: that is the next request's beginning.
+        self.last_prompt_tokens = int(reply.record.extra.get("accepted_prompt_tokens", reply.record.prompt_tokens))
+        self.context.extend(reply.output)
+        calls = function_calls(reply.output)
+        if not calls:
+            self.tell(NO_TOOL_TEXT)
+        return calls
 
-    def record(self, message: SimUserMessage, context: TurnContext) -> int:
-        """Write what this message disclosed into the ledger. Returns the number of entries."""
-        written = 0
+    # ------------------------------------------------------------------- ledger
+
+    def read_say(self, call: ToolCall) -> SimUserMessage:
+        return read_say(call.args, self.persona, allowed_ids=self.allowed_ids())
+
+    def record(
+        self, message: SimUserMessage, *, sim_time: dt.datetime, sim_day: int, session_id: str, turn_index: int,
+    ) -> list[tuple[str, str]]:
+        """Write what this message disclosed into the ledger. Returns (fact id, text) of every entry written."""
+        written: list[tuple[str, str]] = []
         common = {
-            "sim_time": context.sim_now,
-            "sim_day": context.sim_day,
-            "session_id": context.session_id,
-            "turn_index": context.turn_index,
+            "sim_time": sim_time, "sim_day": sim_day, "session_id": session_id, "turn_index": turn_index,
             "message": message.text,
         }
         for fact_id in message.revealed:
-            if self.ledger.record_fact(fact_id, **common) is not None:
-                written += 1
+            entry = self.ledger.record_fact(fact_id, **common)
+            if entry is not None:
+                written.append((entry.fact_id, entry.text))
         for text in message.improvised:
-            if self.ledger.record_improvised(text, **common) is not None:
-                written += 1
+            entry = self.ledger.record_improvised(text, **common)
+            if entry is not None:
+                written.append((entry.fact_id, entry.text))
         return written
 
 
 __all__ = [
+    "CLOSED_TEXT",
     "DAY_ROLLOVER_HOUR",
+    "LEFT_HOW_TEXT",
+    "MAX_MESSAGE_CHARS",
+    "MomentView",
+    "NO_TOOL_TEXT",
+    "RUBRIC",
     "SimUserMessage",
     "SimulatedUser",
-    "TurnContext",
+    "WEEKDAYS",
+    "WRITING_NAME",
+    "WRITING_VERSION",
+    "build_moment_block",
     "build_system_prompt",
-    "build_turn_prompt",
+    "clock",
     "facts_on_her_mind",
-    "interpret_reply",
+    "gap_text",
     "logical_day",
     "mood_now",
+    "neko_line",
     "parse_reply",
+    "prompt_digest",
+    "read_say",
 ]

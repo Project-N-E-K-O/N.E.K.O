@@ -14,7 +14,10 @@
       "key_source": {
         "file_section": "openai"
       },
-      "timeout": 90
+      "timeout": 90,
+      "_floor": "冒烟档不设底线：一个晚上只看能不能跑通",
+      "floor_opens_per_day": 0,
+      "floor_messages_per_day": 0
     },
     "neko": {
       "core_api": "free",
