@@ -186,7 +186,13 @@
     // Theater in this page (web): one event. Theater in the chat window (desktop): the channel.
     // Addressed to the show on stage, so a second theater window ignores it.
     m = Object.assign({ sessionId: S.sessionId || '' }, m);
-    if (rt && rt.isActive && rt.isActive()) { try { global.dispatchEvent(new CustomEvent('neko:gal-stage-input', { detail: m })); } catch (e) { } return; }
+    // The page's own runtime only when it runs the show on the curtain: a show of another
+    // theater window (a later snapshot moved the curtain to it) gets its inputs over the channel.
+    var own = rt && rt.isActive && rt.isActive() ? runtimeSession(rt) : null;
+    if (own !== null && (!own || !m.sessionId || own === m.sessionId)) {
+      try { global.dispatchEvent(new CustomEvent('neko:gal-stage-input', { detail: m })); } catch (e) { }
+      return;
+    }
     // Over the channel every theater window hears it and an unnamed input would act on all of
     // them: without a known show, send nothing.
     if (!m.sessionId) return;

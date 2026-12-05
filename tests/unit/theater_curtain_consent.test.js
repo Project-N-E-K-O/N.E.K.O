@@ -712,6 +712,27 @@ test('a scene in another place takes her off stage for the replay, as stage.js d
     h.stage({ kind: 'end', reason: 't', sessionId: 'a' });
 });
 
+test("with the page's own theater on another show, the curtain's choices go to the show on the curtain", async () => {
+    const h = createHost({ sources: IMAGE_OFF, confirmAnswer: false });
+    const local = [];
+    let runtimeSession = 'b';
+    h.window.nekoTheaterRuntime = { isActive: () => true, getState: () => ({ sessionId: runtimeSession }) };
+    h.window.addEventListener('neko:gal-stage-input', (ev) => local.push(ev.detail));
+    h.stage(snapshot('b'));
+    await settle();
+    const choose = () => h.byId['neko-gal-choices'].children[0].fire('click');
+    h.stage({ kind: 'choices', sessionId: 'b', options: ['left'] });
+    choose();
+    assert.deepEqual(local.map((m) => [m.kind, m.sessionId]), [['choose', 'b']], 'its own show: the page event');
+    // This page's theater moves on to show A while the curtain stays on B (another window's show).
+    runtimeSession = 'a';
+    h.stage({ kind: 'choices', sessionId: 'b', options: ['right'] });
+    choose();
+    assert.equal(local.length, 1, 'not handed to the runtime that would drop it');
+    assert.deepEqual(h.channelPosts.filter((m) => m.kind === 'choose').map((m) => [m.text, m.sessionId]), [['right', 'b']]);
+    h.stage({ kind: 'end', reason: 't', sessionId: 'b' });
+});
+
 test('a click on the box in the pet window goes to the theater also while the line is still typing', async () => {
     // Desktop: the theater runs in the chat window, so the click has to travel. Before 'waiting'
     // (the line still typing or playing) the runtime speeds the text up, as in its own page.
