@@ -38,6 +38,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -309,6 +310,27 @@ def build_moment_block(
     return "\n".join(lines), [fact.id for fact, _note in new]
 
 
+_FENCE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
+
+
+def parse_reply(raw: str) -> tuple[dict[str, Any] | None, str]:
+    """Parse a model's JSON object, fenced or with words around it. Returns (data, error). The judge uses it."""
+    text = _FENCE.sub("", raw.strip()).strip()
+    try:
+        data = json.loads(text)
+    except ValueError:
+        start, end = text.find("{"), text.rfind("}")
+        if start < 0 or end <= start:
+            return None, "not JSON"
+        try:
+            data = json.loads(text[start : end + 1])
+        except ValueError:
+            return None, "not JSON"
+    if not isinstance(data, dict):
+        return None, "JSON root is not an object"
+    return data, ""
+
+
 def _clean_message(text: str, persona: Persona) -> str:
     text = text.strip()
     for prefix in (persona.profile["nickname"], persona.profile["profile_name"], "我", "你"):
@@ -510,6 +532,7 @@ __all__ = [
     "logical_day",
     "mood_now",
     "neko_line",
+    "parse_reply",
     "prompt_digest",
     "read_say",
 ]

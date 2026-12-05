@@ -17,9 +17,8 @@ from tests.nekobox import probes, runctl
 from tests.nekobox.config import RunConfigError, load_run_config, parse_run_config
 from tests.nekobox.evals import patrol, report as report_module, scenarios, tasks as tasks_module
 from tests.nekobox.schedule import build_downtimes, build_schedule
-from tests.nekobox.simuser.ledger import Ledger
 from tests.nekobox.simuser.persona import PersonaError, load_persona
-from tests.nekobox.simuser.simulated_user import TurnContext, build_turn_prompt
+from tests.nekobox.engine import preflight
 
 # ---------------------------------------------------------------------- scenarios
 
@@ -171,19 +170,15 @@ def test_the_probes_section_of_a_run_configuration_is_checked():
             parse_run_config({"name": "x", "start": "2027-03-01T07:30:00", "probes": bad})
 
 
-def test_on_a_probe_turn_she_is_told_what_to_ask_about_and_not_to_give_it_away():
-    persona = load_persona("xiaoman")
-    context = TurnContext(
-        session_id="d05-evening", session_kind="evening", sim_now=dt.datetime(2027, 3, 5, 20, 30), sim_day=5, turn_index=2,
-        planned_turns=6, character_name="奈奈", probe={"fact_id": "d01-hamster-2", "expected": "汤圆今年一岁", "said_on_day": 1},
-    )
-    prompt, _offered = build_turn_prompt(persona, Ledger(persona), context, [])
-    asked = prompt.split("# 这一条")[1]
-    assert "汤圆今年一岁" in asked and "第 1 天说的" in asked and "不要把答案说出来" in asked
-    assert "大概还会聊" not in asked, "a question is not a moment to wind the session down"
-    context.probe = None
-    plain = build_turn_prompt(persona, Ledger(persona), context, [])[0].split("# 这一条")[1]
-    assert "汤圆今年一岁" not in plain and "大概还会聊" in plain
+def test_memory_questions_are_hers_now_and_a_configuration_that_asks_for_them_is_told_so():
+    # The engine no longer makes her ask: she tests NEKO's memory herself when she wants to. A configuration
+    # with probes on still loads (the shipped weekly one has them), and the run says what became of them.
+    config = load_run_config("one_day")
+    config.probes.enabled = True
+    warnings = preflight(config, load_persona(config.persona))
+    assert any("say.checking" in warning and "min_age_days" in warning for warning in warnings)
+    config.probes.enabled = False
+    assert not any("say.checking" in warning for warning in preflight(config, load_persona(config.persona)))
 
 
 # ------------------------------------------------------------------------- patrol
