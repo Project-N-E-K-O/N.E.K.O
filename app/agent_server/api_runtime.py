@@ -1096,6 +1096,46 @@ async def nekopower_query(payload: Dict[str, Any]):
     return {"success": True, "text": answer.text, "can_do": answer.can_do}
 
 
+@app.post("/nekopower/ask_session")
+async def nekopower_ask_session(payload: Dict[str, Any]):
+    """Have one session answer the main dialogue's question, read-only (``ask_task_agent``).
+
+    ``target`` is the session's id, its name or a few words describing it;
+    the host finds it (``nekopower/host/main_ask.py``). Nothing is dispatched
+    and the session is not woken: a copy of its record answers, with no
+    tools. Every outcome is a text for her; the log carries no question or
+    answer.
+    """
+    lanlan_name = (payload or {}).get("lanlan_name")
+    if not isinstance(lanlan_name, str) or not lanlan_name:
+        raise HTTPException(400, "lanlan_name required")
+    target = (payload or {}).get("target")
+    question = (payload or {}).get("question")
+    lang = _resolve_session_language((payload or {}).get("language"))
+    if not nekopower_on():
+        return {"success": True, "status": "disabled", "text": _disabled_receipt(lang)["text"]}
+    host = await ready_host()
+    try:
+        answer = await host.ask_task_agent(
+            target if isinstance(target, str) else "",
+            question if isinstance(question, str) else "",
+            lang=lang,
+        )
+    except RuntimeError as exc:
+        # The host's own HostShuttingDown, checked by name as the console routes do.
+        if type(exc).__name__ == "HostShuttingDown":
+            raise HTTPException(503, "host shutting down") from exc
+        raise
+    return {
+        "success": True,
+        "status": answer.status,
+        "reason": answer.reason,
+        "text": answer.text,
+        "session_id": answer.session_id,
+        "model_calls": answer.model_calls,
+    }
+
+
 @app.get("/nekopower/brief")
 async def nekopower_brief(lanlan_name: str, language: Optional[str] = None):
     """Return what is under way, one line each, for a new session's opening prompt.

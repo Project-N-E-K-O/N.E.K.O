@@ -23,14 +23,17 @@ Main Server                                   Agent Server (:48915)
 
 ホストは Agent プロセスごとに一つです。起動時には、プロセスのスイッチの読み方を登録するだけです（`app/agent_server/nekopower_mount.py`）。台帳ファイル、agent runtime、ゲートウェイの待ち受けは、最初に必要になった時点で作られます。
 
-## 二つのタスクツール
+## タスクツール
 
-マスタースイッチがオンのとき、`main_logic/core/tool_calling.py` がメインの対話モデルに組み込みツールを二つ登録します（キーボード・マウス、可視ブラウザー、サイレントヘッドレスブラウザー、プラグインの四つの子スイッチがすべてオフでも task agent は有効で、オフの機能が必要なときはゲートウェイの `enable_capability` を通じてユーザーに有効化を求められます）。どちらも引数は自然文の一文で、その一文がどの依頼の話かはホストが判断します。`query_tasks` には省略可能な短い `id` もあります。一覧に依頼が二件以上あるとき、または一覧が切り詰められたときは、各行の先頭に依頼 id の最短の一意な接頭辞（6 文字以上）が付き、その接頭辞を渡すとその一件の詳細（最大 1200 トークン）が返ります。`dispatch_task` は id を取りません。定義は `config/prompts/prompts_task_tools.py` にあります。
+マスタースイッチがオンのとき、`main_logic/core/tool_calling.py` がメインの対話モデルに組み込みツールを三つ登録します（キーボード・マウス、可視ブラウザー、サイレントヘッドレスブラウザー、プラグインの四つの子スイッチがすべてオフでも task agent は有効で、オフの機能が必要なときはゲートウェイの `enable_capability` を通じてユーザーに有効化を求められます）。最初の二つは引数が自然文の一文で、その一文がどの依頼の話かはホストが判断します。`query_tasks` には省略可能な短い `id` もあります。一覧に依頼が二件以上あるとき、または一覧が切り詰められたときは、各行の先頭に依頼 id の最短の一意な接頭辞（6 文字以上）が付き、その接頭辞を渡すとその一件の詳細（最大 1200 トークン）が返ります。`dispatch_task` は id を取りません。定義は `config/prompts/prompts_task_tools.py` にあります。
 
 | ツール | 引数 | 用途 |
 |---|---|---|
 | `dispatch_task` | `task` | 用件を任せる。追加、変更、中止、質問へのユーザーの回答の伝達にも使う |
 | `query_tasks` | `question`、省略可能な `id` | 進行中の用件、ある依頼の進み具合、ある用件ができるかを尋ねる。空なら進行中の用件を一覧する |
+| `ask_task_agent` | `target`、`question` | セッション一つに読み取り専用で尋ねる。task agent のセッション、または外部のグループチャット・個別チャットの対話セッション（#4479）。`target` はセッションの ID、名前、または短い説明 |
+
+`ask_task_agent` は `POST /nekopower/ask_session` を呼び、モデルが答えるため最大 30 秒待ちます（`ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS`）。`nekopower/host/main_ask.py` がセッションを探し（ID か名前なら確定。それ以外はモデルを呼ばずに、説明を各セッションの名前、カード、チャットのプラットフォームと名前、最近の依頼の題名と字面で照合し、首位がはっきり抜けているときだけ尋ね、そうでなければ候補を最大 5 件返して ID で尋ね直させる）、期限切れ・消去済み・コピーや補助・別ランタイム・自分自身の会話のセッションは断り、専用のグローバルな 1 時間あたりの枠で数え（`ask_task_agent_max_per_hour`、既定 40、1〜100。候補返しと拒否は数えない）、セッションの読み取り専用コピーにツールなしで答えさせます（`TaskAgentManager.side_ask`、出力上限 600 トークン）。答えはランダムなマーカー行二本で囲み、指示ではなく資料として返します。dispatch はせず、元のセッションも起こしません。`query_tasks` は引き続きモデルを呼びません。
 
 ハンドラーは Agent Server の `POST /nekopower/dispatch` と `POST /nekopower/query` を呼び、リクエスト全体で最大 2.5 秒待ちます。Agent Server に接続できなかったとき、または処理される前に拒否されたとき（4xx）は、ツール結果に「用件は渡せていない」と書かれます。リクエストは送れたが時間内に応答がなかったとき、または Agent Server 自身がエラーを返したとき（5xx）は、「渡せたかどうか分からない」（Agent Server 側では処理が進んでいる可能性があります）と書かれ、もう一度任せるのではなく、少ししてから照会で確かめるよう促します。自発的な話しかけのリクエストには、この二つのツールは付きません。
 
@@ -286,6 +289,6 @@ Manager と Agent Server は構築時にすべてオフです。ただし最初�
 - **ランタイム**（#4293）。任意設定の予備モデルスロット（`TASK_AGENT_FALLBACK_MODEL_SLOT`、既定は空）は、主モデルが何も出力する前のリトライを 429（請求・クォータ枯渇を除く）、529、500/502/503/504 で使い切ったときに一度だけ試されます。`read`、`glob`、`grep`、`read_image` は返答のストリーミング中に実行を始められます。`more_tools` に `tasks` グループ（`task_create`、`task_update`、`task_list`、`task_get`、`nekopower/runtime/tools/tasks.py`）が加わり、タスクグラフはセッションまたはチームのフォルダーに保存されます。コマンド、Monitor、dsh の子プロセスの環境変数からは N.E.K.O. 内部のトークンが除かれます（`nekopower/runtime/tools/procs.py` の `env_for_task_agent_subprocess`。`NEKO_TASK_AGENT_ENV_SCRUB_EXTRA` で名前を追加可能）。Windows では job object でアクティブなプロセス数を `TASK_AGENT_JOB_MAX_ACTIVE_PROCESSES`（256、0 で無効）に制限します。
 - **コンソールと Cron**（#4296）。コンソールに Cron タブが加わりました。task agent は `more_tools` の `sessions` グループで必要時に読み込む `cron` ツール（`list`、`create`、`update`、`delete`）を使え、権限カテゴリーは独立した `cron_schedule` です。計画承認の質問は 8 言語のテンプレートを使い、計画の本文とパスを含みます。可視ブラウザーのトラックは、Electron デスクトップシェルがループバックの制御アドレスを公開しているとき（`NEKO_ELECTRON_FALLBACK_BROWSER_URL`、`NEKO_ELECTRON_FALLBACK_BROWSER_TOKEN`、`nekopower/builtin/browser/fallback.py`）、シェルが求めに応じて起動する隔離されたフォールバックブラウザーを使えます。
 - **上限とタスクブレイン**（#4303）。task agent の一回の返答で実行するツール呼び出しは最大 100 件（`TASK_AGENT_MAX_TOOL_CALLS_PER_TURN`）で、それを超えた呼び出しは実行されずエラー結果が返ります。`query_tasks` に省略可能な `id` が加わり、ターン後チェックは「まだ進行中」と「終わらなかった」を区別します（いずれも上述）。待っている質問にユーザーが答え、同じ一文で無関係な用件も頼んだときは、その用件が別の依頼として dispatch されます（`also_new`）。ただし、進行中の依頼と重複する場合、答えが届かなかった場合、または用件を答えからきれいに切り分けられない場合は、新しい依頼は作られません。引き受けられる手段がない場合（`no_capability`）も作られません。これは、合うプラグインがなく task agent も起動できない場合（このとき示される理由は、プラグインが禁止・未インストール・未有効であること、または合うものがないこと。task agent が引き受けられるなら、プラグインが使えないことだけでは断られません）、NekoPower がオフになっている場合、または dispatch の途中ですべて停止された場合です。
-- **会話から NekoPower をオンにする**（#4155）：`enable_nekopower`。「二つのタスクツール」の節を参照。
+- **会話から NekoPower をオンにする**（#4155）：`enable_nekopower`。「タスクツール」の節を参照。
 
 メインセッションの `self_settings` ツール（#4390）はエージェントシステムの一部ではないため、このページでは扱いません。

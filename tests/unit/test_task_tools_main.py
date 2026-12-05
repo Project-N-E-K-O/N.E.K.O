@@ -18,9 +18,13 @@ import httpx
 import pytest
 
 from config import TOOL_SERVER_PORT
-from config.nekopower_settings import TASK_TOOL_TIMEOUT_SECONDS
+from config.nekopower_settings import ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS, TASK_TOOL_TIMEOUT_SECONDS
 from config.prompts.prompts_nekopower_enable import ENABLE_NEKOPOWER_TOOL_NAME
 from config.prompts.prompts_task_tools import (
+    ASK_TOOL_DESCRIPTION,
+    ASK_TOOL_NAME,
+    ASK_TOOL_NO_ANSWER_IN_TIME,
+    ASK_TOOL_UNREACHABLE,
     DISPATCH_TOOL_DESCRIPTION,
     DISPATCH_TOOL_NAME,
     QUERY_TOOL_DESCRIPTION,
@@ -169,9 +173,11 @@ def test_both_tools_are_registered_in_the_session_language_while_nekopower_is_on
 
     dispatch = manager.tool_registry.get(DISPATCH_TOOL_NAME)
     query = manager.tool_registry.get(QUERY_TOOL_NAME)
+    ask = manager.tool_registry.get(ASK_TOOL_NAME)
     assert dispatch.description == DISPATCH_TOOL_DESCRIPTION["zh-TW"] != DISPATCH_TOOL_DESCRIPTION["zh"]
     assert query.description == QUERY_TOOL_DESCRIPTION["zh-TW"]
-    assert dispatch.metadata == query.metadata == {"source": "builtin"}
+    assert ask.description == ASK_TOOL_DESCRIPTION["zh-TW"] != ASK_TOOL_DESCRIPTION["zh"]
+    assert dispatch.metadata == query.metadata == ask.metadata == {"source": "builtin"}
     assert manager.tool_registry.get("recall_memory") is not None
 
 
@@ -182,6 +188,7 @@ def test_a_session_without_nekopower_does_not_carry_the_tools():
 
     assert manager.tool_registry.get(DISPATCH_TOOL_NAME) is None
     assert manager.tool_registry.get(QUERY_TOOL_NAME) is None
+    assert manager.tool_registry.get(ASK_TOOL_NAME) is None
     # The other built-in tool is not affected by the switch.
     assert manager.tool_registry.get("recall_memory") is not None
 
@@ -234,6 +241,7 @@ def test_a_switch_change_reaches_the_live_session_once():
 
     manager.update_agent_flags({"agent_enabled": False})
     assert manager.tool_registry.get(DISPATCH_TOOL_NAME) is None
+    assert manager.tool_registry.get(ASK_TOOL_NAME) is None
     assert len(manager.fired) == 2
 
 
@@ -489,13 +497,88 @@ async def test_a_query_that_cannot_be_answered_says_so_and_claims_nothing(agent_
 
 
 # ---------------------------------------------------------------------------
+# ask_task_agent
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_asking_a_session_is_one_request_with_its_own_longer_limit(agent_process, logged):
+    framed = "「群聊」对你这个问题的回答……"
+    process = agent_process(lambda request: httpx.Response(200, json={"status": "answered", "text": framed}))
+    manager = _manager()
+
+    answer = await manager._handle_ask_task_agent_call({"target": " QQ群里那个 ", "question": " 刚才为什么这么回？ "})
+
+    assert answer == framed
+    assert process.requests == [
+        {
+            "url": f"http://127.0.0.1:{TOOL_SERVER_PORT}/nekopower/ask_session",
+            "body": {"target": "QQ群里那个", "question": "刚才为什么这么回？", "lanlan_name": "Lan", "language": "zh"},
+        }
+    ]
+    # About 30 seconds: a copy of the session answers with a model; 2.5 seconds would never do.
+    assert process.timeouts == [ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS]
+    assert ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS >= 25 > TASK_TOOL_TIMEOUT_SECONDS
+    # The log has the outcome, never what was asked, of whom, or what came back.
+    assert len(logged) == 1 and "answered" in logged[0]
+    assert all(word not in logged[0] for word in ("刚才", "QQ", "回答"))
+
+
+@pytest.mark.asyncio
+async def test_asking_when_the_agent_process_cannot_be_reached_claims_nothing(agent_process):
+    agent_process(_raising)
+    manager = _manager(lang="ja")
+
+    assert await manager._handle_ask_task_agent_call({"target": "x", "question": "y"}) == ASK_TOOL_UNREACHABLE["ja"]
+
+
+@pytest.mark.asyncio
+async def test_asking_with_no_answer_back_in_time_says_nothing_was_learned(agent_process):
+    agent_process(lambda request: httpx.Response(500))
+    manager = _manager(lang="ru")
+
+    assert await manager._handle_ask_task_agent_call({"target": "x", "question": "y"}) == ASK_TOOL_NO_ANSWER_IN_TIME["ru"]
+
+
+@pytest.mark.asyncio
+async def test_asking_times_out_on_the_whole_request(monkeypatch):
+    import config.nekopower_settings as np_settings
+
+    monkeypatch.setattr(np_settings, "ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS", 0.1)
+
+    class _Slow:
+        async def post(self, url, **kwargs):
+            await asyncio.sleep(5)
+
+    monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: _Slow())
+    manager = _manager(lang="en")
+    loop = asyncio.get_running_loop()
+    began = loop.time()
+
+    answer = await manager._handle_ask_task_agent_call({"target": "x", "question": "y"})
+
+    assert loop.time() - began < 1.0
+    assert answer == ASK_TOOL_NO_ANSWER_IN_TIME["en"]
+
+
+def test_the_ask_tool_takes_a_target_and_a_question():
+    manager = _manager(lang="en")
+    manager._register_task_tools()
+
+    params = manager.tool_registry.get(ASK_TOOL_NAME).parameters
+
+    assert set(params["properties"]) == {"target", "question"}
+    assert params["required"] == ["target", "question"]
+
+
+# ---------------------------------------------------------------------------
 # What a tool call leaves on the turn
 # ---------------------------------------------------------------------------
 
 
 def _with_tools(manager: _Manager) -> _Manager:
     manager._register_builtin_tools()
-    for name in ("recall_memory", DISPATCH_TOOL_NAME, QUERY_TOOL_NAME):
+    for name in ("recall_memory", DISPATCH_TOOL_NAME, QUERY_TOOL_NAME, ASK_TOOL_NAME):
         current = manager.tool_registry.get(name)
         manager.tool_registry.register(
             ToolDefinition(
@@ -522,6 +605,8 @@ def _with_tools(manager: _Manager) -> _Manager:
         ("plugin_tool", True),
         # Looking something up is not acting: her words are still checked afterwards.
         (QUERY_TOOL_NAME, False),
+        # Asking a session is read-only: nothing was done for the user either.
+        (ASK_TOOL_NAME, False),
         ("recall_memory", False),
         (public_knowledge.TOOL_NAME, False),
     ],
@@ -536,7 +621,7 @@ async def test_only_a_tool_that_acts_marks_the_turn_as_acted(name, acted):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name", [QUERY_TOOL_NAME, "recall_memory"])
+@pytest.mark.parametrize("name", [QUERY_TOOL_NAME, ASK_TOOL_NAME, "recall_memory"])
 async def test_a_tool_of_another_source_under_a_look_up_name_counts_as_acting(name):
     # Nothing says what it does: taking it for a look-up would have her words
     # checked afterwards and what it did dispatched a second time.
@@ -552,7 +637,7 @@ async def test_a_tool_of_another_source_under_a_look_up_name_counts_as_acting(na
     assert manager._turn_acted_through_tools is True
 
 
-@pytest.mark.parametrize("name", [DISPATCH_TOOL_NAME, QUERY_TOOL_NAME])
+@pytest.mark.parametrize("name", [DISPATCH_TOOL_NAME, QUERY_TOOL_NAME, ASK_TOOL_NAME])
 @pytest.mark.parametrize("removal", ["unregister_tool", "clear_tools"])
 def test_a_task_tool_comes_back_once_another_sources_tool_gives_its_name_up(name, removal):
     manager = _manager()

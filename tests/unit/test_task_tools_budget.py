@@ -1,6 +1,6 @@
 """What a session pays on every request for having NekoPower switched on.
 
-The opening sentence and the definitions of the two task tools ride on every
+The opening sentence and the definitions of the three task tools ride on every
 request of the main dialogue model. These tests hold their size: the Chinese
 total to the limit the design set, the other languages to what they measure
 today, and the opening sentence of a session without NekoPower to its own,
@@ -21,6 +21,12 @@ from config.prompts.prompts_self_settings import (
 )
 from config.prompts.prompts_sys import SESSION_INIT_NO_NEKOPOWER, SESSION_INIT_PROMPT, SESSION_INIT_PROMPT_AGENT
 from config.prompts.prompts_task_tools import (
+    ASK_TOOL_DESCRIPTION,
+    ASK_TOOL_NAME,
+    ASK_TOOL_NO_ANSWER_IN_TIME,
+    ASK_TOOL_QUESTION_DESCRIPTION,
+    ASK_TOOL_TARGET_DESCRIPTION,
+    ASK_TOOL_UNREACHABLE,
     DISPATCH_TOOL_DESCRIPTION,
     DISPATCH_TOOL_NAME,
     DISPATCH_TOOL_TASK_DESCRIPTION,
@@ -40,13 +46,15 @@ pytestmark = pytest.mark.unit
 
 LANGUAGES = ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"]
 
-# Opening sentence of a session with NekoPower on, plus both tool definitions
+# Opening sentence of a session with NekoPower on, plus the task tool definitions
 # as they go out (compact JSON). For Chinese: the design's 221, raised to
 # 236 on 2026-11-14 (dispatch description clause), and raised to 257 on
 # 2026-11-30 when ``query_tasks`` gained the optional short ``id`` parameter
-# (4-C Option B; measured 255 in Chinese, +19 over 236). The others are
+# (4-C Option B; measured 255 in Chinese, +19 over 236). Raised to 355 on
+# 2026-12-05 when the owner had a third tool added, ``ask_task_agent``
+# (#4479; measured 353 in Chinese, the new definition +98). The others are
 # today's measure with two tokens to spare.
-ON_LIMIT = {"zh": 257, "zh-TW": 279, "en": 251, "ja": 337, "ko": 292, "ru": 275, "es": 267, "pt": 267}
+ON_LIMIT = {"zh": 355, "zh-TW": 384, "en": 343, "ja": 458, "ko": 397, "ru": 383, "es": 362, "pt": 364}
 # Opening sentence of a session without NekoPower: it carries the one sentence
 # about speaking before a tool call and nothing else of this.
 OFF_LIMIT = {"zh": 34, "zh-TW": 36, "en": 30, "ja": 52, "ko": 43, "ru": 40, "es": 36, "pt": 34}
@@ -74,13 +82,13 @@ SELF_SETTINGS_TOOL_LIMIT = {
 
 
 def _registered_tools(lang: str) -> list[dict]:
-    """The two definitions exactly as the session registers and sends them."""
+    """The three definitions exactly as the session registers and sends them."""
     manager = object.__new__(ToolCallingMixin)
     manager.user_language = lang
     manager.tool_registry = ToolRegistry()
     manager._is_agent_enabled = lambda: True
     assert manager._register_task_tools() is True
-    tools = [manager.tool_registry.get(name) for name in (DISPATCH_TOOL_NAME, QUERY_TOOL_NAME)]
+    tools = [manager.tool_registry.get(name) for name in (DISPATCH_TOOL_NAME, QUERY_TOOL_NAME, ASK_TOOL_NAME)]
     assert all(tool is not None for tool in tools)
     return [tool.to_openai_chat() for tool in tools]
 
@@ -90,7 +98,7 @@ def _compact(value: object) -> str:
 
 
 @pytest.mark.parametrize("lang", LANGUAGES)
-def test_opening_sentence_and_both_tool_definitions_stay_within_the_limit(lang):
+def test_opening_sentence_and_the_tool_definitions_stay_within_the_limit(lang):
     opening = count_tokens(SESSION_INIT_PROMPT_AGENT[lang])
     definitions = sum(count_tokens(_compact(tool)) for tool in _registered_tools(lang))
 
@@ -98,7 +106,7 @@ def test_opening_sentence_and_both_tool_definitions_stay_within_the_limit(lang):
 
 
 def test_the_chinese_limit_is_the_one_the_design_set():
-    assert ON_LIMIT["zh"] == 257
+    assert ON_LIMIT["zh"] == 355
 
 
 @pytest.mark.parametrize("lang", LANGUAGES)
@@ -164,7 +172,7 @@ def test_both_opening_sentences_end_with_the_same_sentence_about_speaking_first(
     assert count_tokens(tail) >= 6, (lang, tail)
     # Neither names a capability, a plugin or a tool by name.
     for text in (plain, agent):
-        assert DISPATCH_TOOL_NAME not in text and QUERY_TOOL_NAME not in text
+        assert DISPATCH_TOOL_NAME not in text and QUERY_TOOL_NAME not in text and ASK_TOOL_NAME not in text
         assert text.count("{name}") == 1
 
 
@@ -185,6 +193,11 @@ def test_both_opening_sentences_end_with_the_same_sentence_about_speaking_first(
         TASK_TOOL_UNREACHABLE,
         TASK_TOOL_QUERY_UNREACHABLE,
         TASK_TOOL_EMPTY,
+        ASK_TOOL_DESCRIPTION,
+        ASK_TOOL_TARGET_DESCRIPTION,
+        ASK_TOOL_QUESTION_DESCRIPTION,
+        ASK_TOOL_UNREACHABLE,
+        ASK_TOOL_NO_ANSWER_IN_TIME,
     ],
 )
 def test_every_text_exists_in_all_eight_languages(table):
@@ -195,7 +208,7 @@ def test_every_text_exists_in_all_eight_languages(table):
 
 
 def test_dispatch_has_no_identifier_and_query_accepts_optional_id():
-    dispatch, query = _registered_tools("en")
+    dispatch, query, _ask = _registered_tools("en")
 
     assert dispatch["function"]["parameters"] == {
         "type": "object",
