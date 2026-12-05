@@ -1872,6 +1872,46 @@ def test_build_mode_does_not_install_when_no_dependency_changed(
     assert calls == [("build",)]
 
 
+@pytest.mark.usefixtures("official_origin")
+def test_build_mode_dependency_scope_ignores_dev_server_config(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Build mode must pre-install what the build compiles, not ``frontend.dev_servers``."""
+    work, state_file = _build_mode_repo(tmp_path)
+    chat = work / "frontend" / "react-neko-chat"
+    chat.mkdir(parents=True)
+    (chat / "package.json").write_text("{}", encoding="utf-8")
+    calls: list[tuple] = []
+
+    def fake_install(directory, bus, *, timeout, reinstall=False):
+        calls.append(("install", directory.name))
+        return True
+
+    def fake_build(config, bus, *, dry_run):
+        calls.append(("build",))
+        return True
+
+    monkeypatch.setattr(
+        gitops,
+        "changed_paths",
+        lambda repo, before, after: ["frontend/plugin-manager/package-lock.json"],
+    )
+    monkeypatch.setattr(frontend_mod, "ensure_node_dependencies", fake_install)
+    monkeypatch.setattr(frontend_mod, "build_frontend", fake_build)
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+
+    config = _config(
+        work,
+        frontend=FrontendConfig(mode="build", dev_servers=("react-neko-chat",)),
+        state_path=state_file,
+    )
+    Pipeline(config, LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert calls == [("install", "plugin-manager"), ("build",)]
+    assert "frontend/plugin-manager" not in LaunchState.load(state_file).node_deps_pending
+
+
+
 
 
 

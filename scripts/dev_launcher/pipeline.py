@@ -130,14 +130,17 @@ class Pipeline:
         it has no way to tell is stale.
         """
         config = self.config
-        projects = frontend_mod.dev_server_projects(
-            config.repo.path, config.frontend.dev_servers
-        )
         if config.frontend.mode == "dev":
+            projects = frontend_mod.dev_server_projects(
+                config.repo.path, config.frontend.dev_servers
+            )
             # The projects with a dev server serve their own sources; everything else
             # is only refreshed by a real build.
             frontend = frontend_mod.static_frontend_changed(paths, projects)
         else:
+            projects = frontend_mod.dev_server_projects(
+                config.repo.path, frontend_mod.BUILD_INSTALL_PROJECTS
+            )
             frontend = frontend_mod.frontend_files_changed(paths)
         return WorkPlan(
             deps=frontend_mod.needs_dependency_sync(paths),

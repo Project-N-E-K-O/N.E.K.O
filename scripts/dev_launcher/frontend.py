@@ -26,6 +26,10 @@ DEPENDENCY_FILES = ("pyproject.toml", "uv.lock", "requirements.txt")
 #: Frontend projects that can run a dev server.
 NODE_PROJECTS = ("frontend/plugin-manager", "frontend/react-neko-chat")
 
+#: Projects whose node dependencies ``build_frontend`` only installs conditionally
+#: (plugin-manager checks for vite; react-neko-chat already runs ``npm ci`` unconditionally).
+BUILD_INSTALL_PROJECTS = ("plugin-manager",)
+
 DEV_READY_TIMEOUT_SECONDS = 60.0
 
 
