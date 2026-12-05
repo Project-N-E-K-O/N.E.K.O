@@ -694,7 +694,7 @@ async def reload_memory_components(
                 # Claim release and explicit new-identity resume finalize release transactions and cannot
                 # depend on manager reload success. Release by token, preserving same-name concurrent
                 # transactions' publication holds.
-                from . import review
+                from . import outbox_infra, review
 
                 try:
                     for name in sorted(requested_claim_releases):
@@ -708,6 +708,8 @@ async def reload_memory_components(
                             name,
                             requested_resume_generations.get(name),
                         )
+                    for name in sorted(requested_resume_names | requested_claim_releases.keys()):
+                        outbox_infra._schedule_resumed_outbox_replay(name)
                 except Exception as resume_exc:
                     logger.error(
                         "[MemoryServer] reload 收尾恢复派生任务准入失败: names=%s claims=%s err=%s",
@@ -774,7 +776,7 @@ async def release_character_resources(
     # The publication hold above prevents queued/new work from reopening the
     # engine. Requests admitted before the hold keep their request-local lease;
     # drain them and their spawned post-turn tasks before disposing any manager.
-    from . import post_turn
+    from . import outbox_infra, post_turn
 
     # One budget for the whole release: drain plus both lock waits must fit caller
     # timeouts, or abandoned/compensated calls still dispose in the background.
@@ -806,6 +808,8 @@ async def release_character_resources(
             lanlan_name,
             derived_task_claim_token,
         )
+        if holding_publication:
+            outbox_infra._schedule_resumed_outbox_replay(lanlan_name)
         logger.warning("[MemoryServer] 释放角色 %s 中止：%s", lanlan_name, message)
         return JSONResponse(
             {
@@ -834,6 +838,8 @@ async def release_character_resources(
             if not review.is_character_derived_task_claim_active(
                 lanlan_name, derived_task_claim_token,
             ):
+                if holding_publication:
+                    outbox_infra._schedule_resumed_outbox_replay(lanlan_name)
                 logger.warning(
                     "[MemoryServer] 角色 %s 的释放声明已被撤回，跳过 dispose",
                     lanlan_name,
@@ -865,16 +871,7 @@ async def release_character_resources(
                     "derived_task_claim_token": derived_task_claim_token,
                 }
             except Exception as exc:
-                if derived_task_claim_token:
-                    await review.release_character_derived_task_admission_claim(
-                        lanlan_name,
-                        derived_task_claim_token,
-                    )
-                logger.warning("[MemoryServer] 释放角色 %s 的 SQLite 引擎失败: %s", lanlan_name, exc)
-                return JSONResponse(
-                    {"status": "error", "character_name": lanlan_name, "message": str(exc)},
-                    status_code=500,
-                )
+                return await _fail_release(str(exc), 500)
         finally:
             _reload_lock.release()
     finally:

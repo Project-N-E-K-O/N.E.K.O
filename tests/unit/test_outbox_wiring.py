@@ -862,6 +862,110 @@ async def test_replay_reinvokes_pending_handler(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_aborted_character_release_replays_cancelled_outbox(tmp_path, monkeypatch):
+    from app.memory_server import outbox_infra, post_turn, runtime
+    from memory.outbox import OP_POST_TURN_SIGNALS
+
+    outbox, _ = _install_fresh_memory_state(str(tmp_path))
+    name = "小天"
+    op_id = await outbox.aappend_pending(name, OP_POST_TURN_SIGNALS, {})
+    await outbox.aappend_pending("Other", OP_POST_TURN_SIGNALS, {})
+    entered = asyncio.Event()
+    calls = []
+
+    async def handler(character, _payload):
+        calls.append(character)
+        if len(calls) == 1:
+            entered.set()
+            await asyncio.Future()
+
+    monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, OP_POST_TURN_SIGNALS, handler)
+    monkeypatch.setattr(runtime, "_wait_for_character_requests", AsyncMock(return_value=False))
+    spawn = runtime._spawn_background_task
+    old_task = post_turn._track_character_post_turn_task(
+        name,
+        spawn(outbox_infra._run_outbox_op(name, {"op_id": op_id, "type": OP_POST_TURN_SIGNALS})),
+    )
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    spawned = []
+
+    def record_spawn(operation):
+        task = spawn(operation)
+        spawned.append(task)
+        return task
+
+    monkeypatch.setattr(runtime, "_spawn_background_task", record_spawn)
+    result = await runtime.release_character_resources(
+        name,
+        hold_derived_task_admission=True,
+        derived_task_claim_token="outbox-replay-test",
+        derived_task_claim_generation=0,
+    )
+    assert result.status_code == 503
+    assert old_task.cancelled()
+    await asyncio.gather(*spawned)
+    await asyncio.gather(*spawned)
+
+    assert calls == [name, name]
+    assert await outbox.apending_ops(name) == []
+    assert len(await outbox.apending_ops("Other")) == 1
+
+
+@pytest.mark.asyncio
+async def test_resume_and_startup_replay_share_active_outbox_work(tmp_path, monkeypatch):
+    from app.memory_server import outbox_infra
+    from memory.outbox import OP_POST_TURN_SIGNALS
+
+    outbox, _ = _install_fresh_memory_state(str(tmp_path))
+    name = "小天"
+    await outbox.aappend_pending(name, OP_POST_TURN_SIGNALS, {})
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls = []
+
+    async def handler(character, _payload):
+        calls.append(character)
+        entered.set()
+        await release.wait()
+
+    monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, OP_POST_TURN_SIGNALS, handler)
+    startup = await outbox_infra._replay_pending_outbox()
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=5)
+        assert await outbox_infra._replay_pending_outbox_for(name, active_only=True) == []
+    finally:
+        release.set()
+        await asyncio.gather(*startup)
+
+    assert calls == [name]
+    assert await outbox.apending_ops(name) == []
+
+
+@pytest.mark.asyncio
+async def test_reload_replays_published_rename_when_component_reload_fails(tmp_path, monkeypatch):
+    from app.memory_server import outbox_infra, runtime
+    from memory.outbox import OP_POST_TURN_SIGNALS
+
+    outbox, config = _install_fresh_memory_state(str(tmp_path))
+    await outbox.aappend_pending("小天", OP_POST_TURN_SIGNALS, {"work": "retained"})
+    await outbox.aappend_pending("Other", OP_POST_TURN_SIGNALS, {})
+    (tmp_path / "小天").rename(tmp_path / "Renamed")
+    config.aload_characters.return_value = {"猫娘": {"Renamed": {}, "Other": {}}}
+    handler = AsyncMock()
+    monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, OP_POST_TURN_SIGNALS, handler)
+    monkeypatch.setattr(runtime, "CompressedRecentHistoryManager", MagicMock(side_effect=RuntimeError))
+    before = set(runtime._BACKGROUND_TASKS)
+
+    assert await runtime.reload_memory_components(resume_derived_task_names={"Renamed"}) is False
+    await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
+    await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
+
+    handler.assert_awaited_once_with("Renamed", {"work": "retained"})
+    assert await outbox.apending_ops("Renamed") == []
+    assert len(await outbox.apending_ops("Other")) == 1
+
+
+@pytest.mark.asyncio
 async def test_replay_skips_unknown_op_type(tmp_path):
     """An unregistered op type must not crash replay; silently skip it without calling append_done,
     leaving it pending until an upgraded compatible handler can replay it."""
