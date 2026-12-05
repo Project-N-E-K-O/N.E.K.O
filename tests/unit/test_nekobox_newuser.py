@@ -59,8 +59,9 @@ def test_install_is_checked_when_it_is_there_and_may_be_absent():
 
 
 def test_she_starts_as_a_new_user_and_nothing_about_later_is_decided_for_her():
-    # Not the familiar chat partner of version 2: runs written the two ways are not compared.
-    assert su.WRITING_VERSION >= 3
+    # Not the familiar chat partner of version 2, nor version 3 (the world's side, another branch):
+    # runs written another way are not compared.
+    assert su.WRITING_VERSION >= 4
     persona = load_persona("xiaoman")
     prompt = su.build_system_prompt(persona, character_name="奈奈")
     # No longer a familiar chat partner from the start (owner, 12-05: start from the new-user stage).

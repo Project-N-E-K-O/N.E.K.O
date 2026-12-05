@@ -32,8 +32,10 @@ Version 1 of this module was one model call per turn returning one JSON
 message, with a window of the recent conversation rebuilt every time; runs
 written with it say nothing about the writing (``run_config.json`` has no
 ``simuser_writing``) and count as version 1. Version 2 was the first with
-tools; version 3 starts her as a new user (she installs the companion on
-day 1) and tells her what the software can do.
+tools; version 3 is the world's side (her days and ways of leaving), which
+lands before this one; version 4 starts her as a new user (she installs the
+companion on day 1) and tells her what the software can do. Two branches
+never share a number, so no two ways of writing her are ever compared.
 """
 from __future__ import annotations
 
@@ -54,7 +56,7 @@ from tests.nekobox.simuser.tools import TOOL_NAMES, TOOLS, Checking, ToolCall, f
 
 #: How she is written. Raised whenever what she is shown or can do changes: the system prompt, the tools,
 #: the blocks. Goes into ``run_config.json`` and the report; a resumed run refuses another version.
-WRITING_VERSION = 3
+WRITING_VERSION = 4
 WRITING_NAME = "tools-append-only"
 
 WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
