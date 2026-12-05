@@ -24,13 +24,12 @@ from main_logic.music_context import (
     music_context_state,
     receipt_is_routine,
     record_music_playback,
-    track_netease_id,
 )
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
 
-_PLAYBACK_STATES = frozenset({"playing", "paused", "ended", "error"})
+_PLAYBACK_STATES = frozenset({"playing", "buffering", "paused", "ended", "error"})
 _PLAYBACK_FAILURE_REASONS = frozenset(
     {
         "load_timeout",
@@ -40,6 +39,8 @@ _PLAYBACK_FAILURE_REASONS = frozenset(
         "track_too_long",
     }
 )
+# The player accepts ids up to JavaScript's Number.MAX_SAFE_INTEGER.
+_MAX_NETEASE_ID = 2**53 - 1
 
 
 def _clean_playback_text(value: Any, limit: int) -> str:
@@ -54,14 +55,21 @@ def _clean_playback_started_at(value: Any) -> float | None:
     return started_at if math.isfinite(started_at) and started_at > 0 else None
 
 
+def _clean_netease_id(value: Any) -> int | None:
+    # Only a positive JSON integer is a song id; bool is an int subclass.
+    if type(value) is not int or not 0 < value <= _MAX_NETEASE_ID:
+        return None
+    return value
+
+
 def handle_music_playback_state(
     manager: Any, event: dict[str, Any], *, websocket: Any = None,
 ) -> bool:
     """Store a player-confirmed state without waking the LLM immediately.
 
-    Routine states only update the character's listening record
-    (``main_logic.music_context``), which the reply reads on demand; a failure
-    is also queued for the conversation.
+    In a text session routine states only update the character's listening
+    record (``main_logic.music_context``), which the reply reads on demand; a
+    failure is also queued for the conversation.
     """
     state = _clean_playback_text(event.get("state"), 16).lower()
     if state not in _PLAYBACK_STATES:
@@ -71,6 +79,7 @@ def handle_music_playback_state(
     track = track if isinstance(track, dict) else {}
     name = _clean_playback_text(track.get("name"), 120)
     artist = _clean_playback_text(track.get("artist"), 120)
+    netease_id = _clean_netease_id(track.get("netease_id"))
     playback_id = _clean_playback_text(event.get("playback_id"), 512)
     playback_window_id = _clean_playback_text(event.get("playback_window_id"), 128)
     playback_started_at = _clean_playback_started_at(event.get("playback_started_at"))
@@ -109,7 +118,7 @@ def handle_music_playback_state(
         state=state,
         name=name,
         artist=artist,
-        netease_id=track_netease_id(event),
+        netease_id=netease_id,
         owner_key=owner_key,
         started_at=playback_started_at,
         websocket=websocket,
@@ -132,6 +141,7 @@ def handle_music_playback_state(
         playback_window_id=playback_window_id,
         playback_started_at=playback_started_at,
         failure_reason=failure_reason,
+        netease_id=netease_id,
     )
 
 
@@ -157,6 +167,7 @@ def queue_live_record_for_voice(manager: Any) -> bool:
         playback_window_id=record.get("playback_window_id") or "",
         playback_started_at=started_at if isinstance(started_at, float) else 0.0,
         failure_reason="",
+        netease_id=record.get("netease_id"),
     )
 
 
@@ -170,17 +181,18 @@ def _enqueue_playback_callback(
     playback_window_id: str,
     playback_started_at: float,
     failure_reason: str,
+    netease_id: int | None,
 ) -> bool:
     title = f"《{name}》" if name else "所选歌曲"
     by_artist = f"（{artist}）" if artist else ""
     facts = {
         "playing": f"播放器已确认开始播放{title}{by_artist}。",
+        "buffering": f"播放器正在缓冲{title}{by_artist}，暂时没有声音。",
         "paused": f"播放器当前已暂停{title}{by_artist}。",
         "ended": f"播放器已结束播放{title}{by_artist}。",
         "error": f"播放器未能正常播放{title}{by_artist}。",
     }
-    # A state without its own line (buffering, until it gets one) reads as playing.
-    detail = facts.get(state) or facts["playing"]
+    detail = facts[state]
     callback = {
         "event": "agent_task_callback",
         "origin": "event",
@@ -202,6 +214,7 @@ def _enqueue_playback_callback(
             "playback_window_id": playback_window_id,
             "playback_started_at": playback_started_at,
             "failure_reason": failure_reason,
+            **({"netease_id": netease_id} if netease_id is not None else {}),
         },
         "context_type": "music_playback",
     }

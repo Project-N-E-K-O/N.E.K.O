@@ -845,6 +845,7 @@ export default {
       controlError: '플러그인 UI 컨트롤 오류',
       hostedRuntimePending: 'Vue 컨테이너가 이 Surface를 인식했습니다. TSX/Markdown/Auto 렌더러는 이후 단계에서 연결됩니다.',
       parseDocumentConfirm: '플러그인 "{plugin}"이(가) 문서 "{file}"을(를) 구문 분석하도록 허용하시겠습니까?',
+      parseDocumentConfirmBatch: '플러그인 "{plugin}"이(가) 다음 문서 {count}개를 구문 분석하도록 허용하시겠습니까?',
       actionConfirmTitle: '플러그인 "{plugin}"의 작업 확인',
       actionConfirmDefault: '이 작업을 실행하시겠습니까?',
       actionConfirmTimeout: '확인 시간이 초과되어 작업이 실행되지 않았습니다.',

@@ -845,6 +845,7 @@ export default {
       controlError: 'Ошибка элемента управления UI плагина',
       hostedRuntimePending: 'Vue-контейнер распознал этот Surface. TSX, Markdown и Auto рендереры будут подключены позже.',
       parseDocumentConfirm: 'Разрешить плагину «{plugin}» разобрать документ «{file}»?',
+      parseDocumentConfirmBatch: 'Разрешить плагину «{plugin}» разобрать следующие документы ({count})?',
       actionConfirmTitle: 'Подтверждение действия плагина «{plugin}»',
       actionConfirmDefault: 'Выполнить это действие?',
       actionConfirmTimeout: 'Время подтверждения истекло, действие не выполнено.',

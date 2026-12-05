@@ -439,14 +439,15 @@ def test_a_new_voice_session_gets_the_live_record_as_passive_background(state, q
         assert "晴天" in callback["detail"]
 
 
-def test_a_buffering_record_reads_as_playing_for_voice():
+def test_a_buffering_record_is_handed_to_voice_with_its_song_id():
     from main_logic.music_playback import queue_live_record_for_voice
 
     manager = _Manager()
-    handle_music_playback_state(manager, _receipt())
-    manager._music_confirmed_state["state"] = "buffering"
+    handle_music_playback_state(manager, _receipt("buffering"))
+    assert manager.callbacks == []
     assert queue_live_record_for_voice(manager) is True
-    assert "开始播放" in manager.callbacks[-1]["detail"]
+    assert "正在缓冲" in manager.callbacks[-1]["detail"]
+    assert manager.callbacks[-1]["metadata"]["netease_id"] == 186016
 
 
 def test_no_live_record_queues_nothing_for_voice():

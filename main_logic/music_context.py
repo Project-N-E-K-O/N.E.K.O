@@ -75,13 +75,6 @@ def _clean(value: Any, limit: int) -> str:
     return " ".join(str(value or "").split())[:limit] if isinstance(value, str) else ""
 
 
-def track_netease_id(event: dict) -> Optional[int]:
-    """``track.netease_id`` of a receipt: a positive int, or None."""
-    track = event.get("track") if isinstance(event, dict) else None
-    value = track.get("netease_id") if isinstance(track, dict) else None
-    return value if type(value) is int and value > 0 else None
-
-
 def receipt_is_routine(manager: Any, state: str) -> bool:
     """A receipt that only updates the record and is not delivered to the model.
 

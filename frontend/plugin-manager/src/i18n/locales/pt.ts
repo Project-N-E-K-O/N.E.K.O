@@ -845,6 +845,7 @@ export default {
       controlError: 'Erro de controle da UI do plugin',
       hostedRuntimePending: 'O contêiner Vue reconheceu esta Surface. Renderizadores TSX, Markdown e Auto serão conectados em uma fase posterior.',
       parseDocumentConfirm: 'Permitir que o plugin "{plugin}" analise o documento "{file}"?',
+      parseDocumentConfirmBatch: 'Permitir que o plugin "{plugin}" analise os seguintes documentos ({count})?',
       actionConfirmTitle: 'Confirmar ação do plugin "{plugin}"',
       actionConfirmDefault: 'Executar esta ação?',
       actionConfirmTimeout: 'A confirmação expirou, então a ação não foi executada.',
