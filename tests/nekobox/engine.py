@@ -221,8 +221,14 @@ class _Floor:
     leave_refusals: int = 0
     #: A ``leave`` was refused: what she says from then on was held out of her by the floor.
     held: bool = False
-    #: Why the floor let her go short of what it wanted; empty while it holds.
-    gave_up: str = ""
+    #: Each part lets go on its own, once its refusals are used up.
+    open_gave_up: bool = False
+    leave_gave_up: bool = False
+
+    @property
+    def gave_up(self) -> str:
+        parts = [why for why, given in (("she would not open the window", self.open_gave_up), ("she kept leaving", self.leave_gave_up)) if given]
+        return "; ".join(parts)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -268,6 +274,8 @@ class _Moment:
     floor: _Floor | None = None
     #: What she is to be told once the calls of the response at hand all have their results.
     untold: str = ""
+    #: When she left (simulated epoch); a window she walked away from is closed later.
+    left_at: float | None = None
 
     def end(self, *, ok: bool, how: str, why: str) -> None:
         self.over, self.ok, self.how, self.why = True, ok, how, why
@@ -301,14 +309,18 @@ def her_side_summary(
                 pulled[str(row["floor"])] += 1
     totals: Counter[str] = Counter()
     tools: Counter[str] = Counter()
-    floor_moments = floor_held = 0
+    floor_moments = floor_held = floor_opened = 0
     for row in moments:
+        # A moment she said nothing in is a session of hers too: it counts, with no messages.
+        per_session[str(row.get("session_id") or "")] += 0
         totals[f"left:{row.get('how') or 'unknown'}"] += 1
         floor = row.get("floor") or {}
         if floor.get("need_open") or floor.get("leave_refusals"):
             floor_moments += 1
         if floor.get("leave_refusals"):
             floor_held += 1
+        if floor.get("need_open") and int(row.get("opened") or 0) > 0:
+            floor_opened += 1
         for name in ("said_nothing", "waits", "notes", "checks", "checks_not_scored", "messages"):
             totals[name] += int(row.get(name) or 0)
         tools.update({str(name): int(count) for name, count in (row.get("tools") or {}).items()})
@@ -333,7 +345,7 @@ def her_side_summary(
             if row.get("want_to_come_back") is not None
         ],
         "floor": {
-            "moments": floor_moments, "opened": sum(1 for row in moments if (row.get("floor") or {}).get("need_open")),
+            "moments": floor_moments, "opened": floor_opened,
             "held": floor_held, "messages": sum(pulled.values()), "messages_by_kind": dict(pulled),
             "short": sum(1 for row in moments if (row.get("floor") or {}).get("short")),
         },
@@ -639,8 +651,9 @@ class Engine:
         )
         self._simuser_usd += usd
         previous = int(record.extra.get("previous_prompt_tokens") or 0)
+        cached = int(record.extra.get("accepted_cached_tokens", record.cached_tokens) or 0)
         # Everything the call before sent is the beginning of this one: read back far less of it, the cache missed.
-        missed = bool(record.ok and previous and record.cached_tokens < previous * CACHE_MISS_SHARE)
+        missed = bool(record.ok and previous and cached < previous * CACHE_MISS_SHARE)
         self.recorder.append(
             "simuser_calls",
             {
@@ -652,7 +665,7 @@ class Engine:
             self._counts["simuser_cache_misses"] += 1
             self._event(
                 "simuser_cache_miss", previous_prompt_tokens=previous, prompt_tokens=record.prompt_tokens,
-                cached_tokens=record.cached_tokens, cache_write_tokens=record.cache_write_tokens,
+                cached_tokens=cached, cache_write_tokens=record.cache_write_tokens,
             )
 
     def _check_budget(self, where: str) -> None:
@@ -973,13 +986,17 @@ class Engine:
         self.simuser.last_prompt_tokens = int(kept.get("last_prompt_tokens") or 0)
         self._her_checks = Counter(kept.get("checks_by_day") or {})
         self._her_days = {str(day): {str(key): int(value) for key, value in counts.items()} for day, counts in (kept.get("days") or {}).items()}
+        # What she cost is not taken back with the record: the calls of the half days that were cut off
+        # (kept under record/discarded/) were paid for too, and count against the budget.
+        calls = [self.recorder.path("simuser_calls.jsonl")]
+        calls += sorted((self.recorder.dir / "discarded").glob("*/simuser_calls.jsonl"))
         self._simuser_usd = sum(
             usage_usd(
                 str(row.get("model") or ""), prompt_tokens=int(row.get("prompt_tokens") or 0),
                 cached_tokens=int(row.get("cached_tokens") or 0), completion_tokens=int(row.get("completion_tokens") or 0),
                 cache_write_tokens=int(row.get("cache_write_tokens") or 0),
             )
-            for row in self.recorder.read_stream("simuser_calls")
+            for path in calls for row in records.iter_jsonl(path)
         )
         self._event("simuser_context_restored", items=items, sha256=digest, matches_checkpoint=True)
 
@@ -1779,19 +1796,23 @@ class Engine:
     def _floor_refuses(self, call: ToolCall, moment: "_Moment") -> str:
         """What the floor says to a call it does not let through; empty when it lets it through."""
         floor = moment.floor
-        if floor is None or floor.gave_up:
+        if floor is None:
             return ""
         session = moment.session
-        limit = self.config.simuser.floor_refusals
-        if floor.need_open and not moment.opened and call.name != "open_app":
+        settings = self.config.simuser
+        limit = settings.floor_refusals
+        day = self._her_day(session)
+        if not floor.open_gave_up and day["opened"] < settings.floor_opens_per_day and call.name != "open_app":
             if floor.open_refusals < limit:
                 floor.open_refusals += 1
                 self._counts["floor_refusals"] += 1
                 self._event("floor_refused", session_id=session.session_id, tool=call.name, why="not opened today")
                 return "（你今天还没看过它，先打开看看。）"
-            floor.gave_up = "she would not open the window"
-            return ""
-        if call.name == "leave" and floor.messages_wanted and self._her_day(session)["messages"] < floor.messages_wanted:
+            floor.open_gave_up = True
+        if (
+            call.name == "leave" and not floor.leave_gave_up and floor.messages_wanted
+            and day["messages"] < floor.messages_wanted
+        ):
             if floor.leave_refusals < limit:
                 floor.leave_refusals += 1
                 floor.held = True
@@ -1801,7 +1822,7 @@ class Engine:
                     wanted=floor.messages_wanted,
                 )
                 return "（你还想再说几句。）"
-            floor.gave_up = "she kept leaving"
+            floor.leave_gave_up = True
         return ""
 
     def _hard_end(self, session: PlannedSession, start: dt.datetime) -> float:
@@ -1965,6 +1986,16 @@ class Engine:
         session = moment.session
         if self.front.connected:
             return self._seen(f"[{clock(self.sim_now())}] 聊天窗口本来就开着。", empty="")
+        if self.front.window_open:
+            # The server dropped it: what it held is filed and its tasks ended before a new one opens.
+            if not await self._reopen_after_drop(session):
+                self._fresh = []
+                moment.end(ok=False, how="gave_up", why="the window would not open again after a drop")
+                return f"[{clock(self.sim_now())}] 聊天窗口打不开，软件没反应。"
+            moment.opened += 1
+            moment.trigger = "open"
+            self._her_day(session)["opened"] += 1
+            return self._seen(f"[{clock(self.sim_now())}] 聊天窗口重新打开了。", empty="它还没说话。")
         self._page_session = session
         self._page_opening = True
         try:
@@ -2110,7 +2141,11 @@ class Engine:
 
     async def _tool_leave(self, call: ToolCall, moment: "_Moment") -> str:
         how, want = read_leave(call.args)
+        if how == "walk_away" and not self.front.connected:
+            # Walking away from a window that is not open is just leaving.
+            how = "left"
         moment.end(ok=True, how=how, why="she left")
+        moment.left_at = self.sim_epoch()
         moment.want_to_come_back = want
         self._event(
             "her_leave", session_id=moment.session.session_id, how=how, want_to_come_back=want,
@@ -2118,6 +2153,10 @@ class Engine:
         )
         if how == "walk_away":
             return f"[{clock(self.sim_now())}] 你走开了，聊天窗口还开着。"
+        if how == "left":
+            return f"[{clock(self.sim_now())}] 你走开了，聊天窗口没开着。"
+        if not self.front.connected:
+            return f"[{clock(self.sim_now())}] 你走了，聊天窗口本来就没开着。"
         return f"[{clock(self.sim_now())}] 你关了聊天窗口。"
 
     def _tool_note(self, call: ToolCall, moment: "_Moment") -> str:
@@ -2190,6 +2229,9 @@ class Engine:
             if stopped_at(self.sim_epoch()):
                 # A pause, or the screen being set up, took the firing past the line.
                 break
+            if self.sim_epoch() >= end_epoch:
+                # Setting up the screen took the firing past the stretch's end.
+                break
             request_started = time.monotonic()
             result = await self.front.proactive_chat(
                 enabled_modes=list(proactive.enabled_modes), base_interval_seconds=proactive.base_interval_seconds,
@@ -2244,10 +2286,18 @@ class Engine:
             if any(recorded):
                 delivered_total += 1
                 if until_it_speaks:
+                    self._take_what_came(session)
                     return delivered_total
         if self.sim_epoch() < end_epoch:
             await self._advance(to=dt.datetime.fromtimestamp(end_epoch), why="idle_attended" if attended else "idle_away")
+        self._take_what_came(session)
         return delivered_total
+
+    def _take_what_came(self, session: PlannedSession) -> None:
+        """File what the window received without a request of the sandbox's: a late answer above all."""
+        assert self.front is not None
+        for turn in self.front.take_unsolicited():
+            self._record_unsolicited(turn, session, kind="proactive")
 
     async def _walk_away(self, session: PlannedSession, moment: "_Moment") -> None:
         """She left the window open and went: nobody at the machine, the timer runs, until the window is closed for her.
@@ -2277,8 +2327,9 @@ class Engine:
         # What NEKO said after she walked away she sees when she is back; after a window she closed, nothing more came.
         unseen = [list(item) for item in self._fresh] if moment.how == "walk_away" else []
         self._fresh = []
+        left = dt.datetime.fromtimestamp(moment.left_at) if moment.left_at is not None else now
         self._her = {
-            "last_left": now.isoformat(timespec="seconds"), "last_left_day": logical_day(now, self.config.start),
+            "last_left": left.isoformat(timespec="seconds"), "last_left_day": logical_day(left, self.config.start),
             "last_how": moment.how or "close_window", "closed": [], "unseen": unseen,
         }
         if moment.crash is not None and not moment.crashed:
@@ -2288,7 +2339,7 @@ class Engine:
         short = False
         if floor is not None:
             day = self._her_day(session)
-            short = (floor.need_open and not moment.opened) or day["messages"] < floor.messages_wanted
+            short = day["opened"] < self.config.simuser.floor_opens_per_day or day["messages"] < floor.messages_wanted
             if short:
                 self._event(
                     "floor_short", session_id=session.session_id, opened=moment.opened, said_today=day["messages"],

@@ -289,6 +289,7 @@ async def _post(
                             usage[name] = usage.get(name, 0) + value
                         result, why = accept(payload)
                         if not why:
+                            accepted = _usage_numbers(payload.get("usage"))
                             record = LlmCallRecord(
                                 role=role,
                                 model=cfg.model,
@@ -297,6 +298,12 @@ async def _post(
                                 duration_ms=int((time.perf_counter() - started) * 1000),
                                 status=status,
                                 **usage,
+                                # The tokens above add up every attempt (each was billed); what the accepted
+                                # one alone sent and read back is what the next request is measured against.
+                                extra={
+                                    "accepted_prompt_tokens": accepted.get("prompt_tokens", 0),
+                                    "accepted_cached_tokens": accepted.get("cached_tokens", 0),
+                                },
                             )
                             if on_call is not None:
                                 on_call(record)

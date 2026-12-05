@@ -173,6 +173,7 @@ def test_the_probes_section_of_a_run_configuration_is_checked():
 def test_memory_questions_are_hers_now_and_a_configuration_that_asks_for_them_is_told_so():
     # The engine no longer makes her ask: she tests NEKO's memory herself when she wants to. A configuration
     # with probes on still loads (the shipped weekly one has them), and the run says what became of them.
+    pytest.importorskip("time_machine")  # the preflight refuses to go on without it
     config = load_run_config("one_day")
     config.probes.enabled = True
     warnings = preflight(config, load_persona(config.persona))

@@ -76,6 +76,7 @@ NO_TOOL_TEXT = "（你没有调用工具。要做什么就调用工具。）"
 LEFT_HOW_TEXT = {
     "close_window": "你关了聊天窗口",
     "walk_away": "你没关窗口就走开了",
+    "left": "你走开了，聊天窗口没开着",
     "capped": "你到点不得不走了，聊天窗口关了",
     "interrupted": "你那次是被打断走开的，聊天窗口关了",
     "gave_up": "那次它一直没反应，你关了聊天窗口",
@@ -479,7 +480,8 @@ class SimulatedUser:
             self.model, self.context.snapshot(), role="simuser", tools=self.tools, extra_body=self.extra_body,
             on_call=note,
         )
-        self.last_prompt_tokens = reply.record.prompt_tokens
+        # The request that was answered, not every attempt added up: that is the next request's beginning.
+        self.last_prompt_tokens = int(reply.record.extra.get("accepted_prompt_tokens", reply.record.prompt_tokens))
         self.context.extend(reply.output)
         calls = function_calls(reply.output)
         if not calls:

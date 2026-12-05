@@ -1253,11 +1253,115 @@ async def test_the_floor_is_only_in_the_last_moment_of_a_day_she_is_not_away_and
     assert engine._her_checkpoint()["days"] == {"1": {"opened": 2, "messages": 7}}
 
 
+async def test_each_part_of_the_floor_lets_go_on_its_own(tmp_path):
+    # She will not open the window: the opening part gives up after its refusals; the messages part still
+    # refuses her first leave with its own.
+    engine = _engine(
+        tmp_path, page=FakePage(), max_requests=None,
+        steps=[wait(1), wait(1), wait(1), wait(1), leave(), leave(), leave(), leave()],
+    )
+    _with_floor(engine, messages=3, refusals=2)
+    assert await engine._run_session(_session()) is True
+    seen = results(engine)
+    assert seen[:2] == ["（你今天还没看过它，先打开看看。）"] * 2 and seen[2].startswith("现在 ")
+    assert seen[4:6] == ["（你还想再说几句。）"] * 2 and seen[-1].endswith("聊天窗口本来就没开着。")
+    floor = engine.recorder.read_stream("simuser_moments")[0]["floor"]
+    assert (floor["open_refusals"], floor["leave_refusals"], floor["short"]) == (2, 2, True)
+    assert floor["gave_up"] == "she would not open the window; she kept leaving"
+
+
+async def test_the_daily_count_of_openings_is_what_the_floor_goes_by(tmp_path):
+    # Two openings a day are asked for; she opened once this moment and none before: not enough.
+    engine = _engine(tmp_path, page=FakePage(), max_requests=None, steps=[OPEN, say("m1"), leave()])
+    _with_floor(engine, opens=2, messages=0)
+    assert await engine._run_session(_session()) is True
+    assert engine.recorder.read_stream("simuser_moments")[0]["floor"]["short"] is True and _events(engine, "floor_short")
+
+
+async def test_walking_away_from_a_window_that_is_not_open_is_just_leaving(tmp_path):
+    engine = _engine(tmp_path, page=FakePage(), max_requests=3, steps=[leave("walk_away")] + talk("m1"))
+    assert await engine._run_session(_session()) is True
+    assert results(engine)[0].endswith("你走开了，聊天窗口没开着。") and "proactive" not in engine.front.log
+    assert await engine._run_session(_session(session_id="d01-evening", hours=12.5, kind="evening")) is True
+    assert "你走开了，聊天窗口没开着" in blocks(engine)[1] and "没关窗口" not in blocks(engine)[1]
+
+
+async def test_the_time_she_left_is_when_she_walked_away_not_when_the_window_was_closed_for_her(tmp_path):
+    engine = _engine(tmp_path, page=FakePage(), max_requests=None, steps=talk("m1", how="walk_away") + talk("m2"))
+    assert await engine._run_session(_session("walk_away", linger=3000.0)) is True
+    left = dt.datetime.fromisoformat(next(e for e in engine.recorder.read_stream("events") if e["event"] == "her_leave")["sim_time"])
+    assert dt.datetime.fromisoformat(engine._her["last_left"]) == left
+    assert engine.sim_now() - left >= dt.timedelta(seconds=2900)
+
+
+async def test_a_late_answer_that_comes_while_she_waits_is_what_she_sees_when_she_is_back(tmp_path):
+    class LateWhileWaiting(FakePage):
+        async def reply_to(self, text: str, *, timeout: float = 0.0) -> Turn:
+            if len(self.sent) == 1:
+                self.late = Turn(kind="reply", request_id="r1", text="the answer to m1, late")
+                return Turn(kind="reply", request_id="r1", error="timeout", real_seconds=timeout)
+            return await super().reply_to(text, timeout=timeout)
+
+        def take_unsolicited(self) -> list[Turn]:
+            # Nothing yet when the window opens or the message is given up on; it is there when she looks again.
+            self.looks = getattr(self, "looks", 0) + 1
+            late = getattr(self, "late", None)
+            if late is not None and self.looks > 2:  # the greeting, the message given up on, then her wait
+                self._pushed.append(late)
+                self.late = None
+            return super().take_unsolicited()
+
+    page = LateWhileWaiting()
+    page.late = None
+    engine = _engine(tmp_path, page=page, max_requests=None, steps=[OPEN, say("m1"), wait(5), leave()])
+    assert await engine._run_session(_session()) is True
+    assert "the answer to m1, late" in results(engine)[2]
+    rows = [row for row in engine.recorder.read_stream("conversation") if row["kind"] == "late_reply"]
+    assert [row["request_id"] for row in rows] == ["r1"]
+
+
+async def test_a_window_the_server_dropped_is_wound_down_before_she_opens_it_again(tmp_path):
+    class DroppedWhileIdle(FakePage):
+        @property
+        def window_open(self) -> bool:
+            return "open" in self.log and self.log[-1] != "close"
+
+    page = DroppedWhileIdle(greeting="hi again")
+    engine = _engine(tmp_path, page=page, max_requests=None, steps=[OPEN, say("m1"), OPEN, say("m2"), leave()])
+    real_reply = page.reply_to
+
+    async def dropping(text, *, timeout=0.0):
+        turn = await real_reply(text, timeout=timeout)
+        if text == "m1":
+            page.connected = False  # the socket went; the page object still holds the window
+            page._pushed.append(Turn(kind="unsolicited", text="left behind", end_marker="turn end"))
+        return turn
+
+    page.reply_to = dropping
+    assert await engine._run_session(_session()) is True
+    assert page.log.count("open") == 2 and page.log.index("close") < len(page.log) - 1
+    assert "重新打开了" in results(engine)[2] and page.sent == ["m1", "m2"]
+    assert _events(engine, "page_reconnecting")
+    assert [row["text"] for row in engine.recorder.read_stream("conversation")].count("left behind") == 1
+
+
+def test_what_she_cost_before_a_resume_still_counts_against_the_budget(tmp_path):
+    engine = _engine(tmp_path, page=FakePage())
+    row = {"model": "gpt-6.2-sol", "prompt_tokens": 1_000_000, "cached_tokens": 0, "completion_tokens": 0, "cache_write_tokens": 0}
+    engine.recorder.append("simuser_calls", row)
+    cut = engine.recorder.dir / "discarded" / "01"
+    cut.mkdir(parents=True)
+    (cut / "simuser_calls.jsonl").write_text(json.dumps(row) + "\n", encoding="utf-8")
+    engine._resume_simuser = engine._her_checkpoint()
+    engine._take_up_her_side()
+    assert engine._simuser_usd == pytest.approx(4.0)
+
+
 def test_the_summary_says_what_the_floor_did_and_when_there_is_too_little_to_compare():
     moments = [
-        {"how": "close_window", "messages": 3, "floor": {"need_open": True, "leave_refusals": 0, "short": False}},
-        {"how": "close_window", "messages": 2, "floor": {"need_open": False, "leave_refusals": 2, "short": True}},
-        {"how": "walk_away", "messages": 1, "floor": None},
+        {"session_id": "a", "how": "close_window", "messages": 2, "opened": 1, "floor": {"need_open": True, "leave_refusals": 0, "short": False}},
+        {"session_id": "b", "how": "close_window", "messages": 1, "opened": 1, "floor": {"need_open": False, "leave_refusals": 2, "short": True}},
+        {"session_id": "c", "how": "left", "messages": 0, "opened": 0, "floor": {"need_open": True, "leave_refusals": 0, "short": True}},
     ]
     conversation = [
         {"role": "user", "kind": "message", "session_id": "a", "floor": "opened"},
@@ -1266,8 +1370,11 @@ def test_the_summary_says_what_the_floor_did_and_when_there_is_too_little_to_com
         {"role": "assistant", "kind": "reply", "session_id": "b"},
     ]
     summary = engine_module.her_side_summary([], moments, conversation, planned_turns=7)
-    assert summary["floor"] == {"moments": 2, "opened": 1, "held": 1, "messages": 2, "messages_by_kind": {"opened": 1, "kept": 1}, "short": 1}
+    # A moment the floor asked to open and she never did is not counted as opened; it is counted short.
+    assert summary["floor"] == {"moments": 3, "opened": 1, "held": 1, "messages": 2, "messages_by_kind": {"opened": 1, "kept": 1}, "short": 2}
     assert summary["messages"] == 3 and summary["material_short"] is True
+    # A session she said nothing in is one of hers too.
+    assert summary["messages_by_session"] == {"a": 2, "b": 1, "c": 0}
     assert engine_module.her_side_summary([], moments, conversation, planned_turns=6)["material_short"] is False
 
 

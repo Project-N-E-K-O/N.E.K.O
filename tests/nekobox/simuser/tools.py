@@ -21,6 +21,7 @@ change to them is a change of how she is written (``WRITING_VERSION`` in
 from __future__ import annotations
 
 import json
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -197,7 +198,7 @@ def read_leave(args: dict[str, Any]) -> tuple[str, int | None]:
     if how not in LEAVE_HOW:
         how = "close_window"
     want = args.get("want_to_come_back")
-    if isinstance(want, bool) or not isinstance(want, (int, float)):
+    if isinstance(want, bool) or not isinstance(want, (int, float)) or not math.isfinite(want):
         return how, None
     return how, int(min(max(round(want), 1), 5))
 

@@ -420,6 +420,9 @@ def test_the_tools_are_the_six_she_acts_through_and_their_arguments_are_read_len
     assert tools.read_wait(waiting.args) == (tools.MAX_WAIT_MINUTES, "dishes", False)  # only a real true is true
     assert broken.error == "参数不是合法的 JSON" and broken.args == {}
     assert tools.read_leave(leaving.args) == ("close_window", 5)
+    # A number she cannot mean (1e309 reads as infinity) is no answer, not a crash.
+    assert tools.read_leave({"how": "walk_away", "want_to_come_back": float("inf")}) == ("walk_away", None)
+    assert tools.read_leave({"how": "walk_away", "want_to_come_back": float("nan")}) == ("walk_away", None)
     assert tools.read_wait({"minutes": "soon"})[0] == 5.0 and tools.read_wait({"minutes": 0})[0] == tools.MIN_WAIT_MINUTES
     note = tools.read_note({"item": "R9", "verdict": "fail", "message": True, "fact_id": "[p-job]", "why": " 不对 "})
     assert (note["item"], note["item_as_written"], note["message_seq"], note["fact_id"], note["why"]) == ("", "R9", None, "p-job", "不对")
@@ -716,6 +719,8 @@ def test_a_responses_call_returns_its_output_items_and_counts_the_cache_both_way
     record = reply.record
     assert (record.prompt_tokens, record.cached_tokens, record.cache_write_tokens) == (2249, 1886, 137)
     assert (record.completion_tokens, record.reasoning_tokens) == (314, 3) and records == [record]
+    # Billed: both attempts. Measured against by the next request: the one that was answered.
+    assert record.extra == {"accepted_prompt_tokens": 2149, "accepted_cached_tokens": 1886}
 
 
 def test_cache_writes_cost_more_than_plain_input_and_old_records_cost_what_they_did():

@@ -359,7 +359,7 @@ class RunConfig:
             if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 raise RunConfigError(f"'simuser.{key}' must be a whole number, 0 or more")
         budget = self.simuser.budget_usd
-        if isinstance(budget, bool) or not isinstance(budget, (int, float)) or not budget >= 0.0:
+        if isinstance(budget, bool) or not isinstance(budget, (int, float)) or not 0.0 <= budget < float("inf"):
             raise RunConfigError("'simuser.budget_usd' must be a number of dollars, 0 or more (0: by the number of days)")
         if not isinstance(self.simuser.key_source, dict):
             raise RunConfigError("'simuser.key_source' must be an object")
