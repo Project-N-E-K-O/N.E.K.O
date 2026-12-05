@@ -405,7 +405,7 @@ def product_issues(
         issues.append({
             "id": "proactive_unanswered_streaks", "kind": "product",
             "title": f"有 {streaks['of_5_or_more']} 次连续 5 条以上主动搭话没人应答（最长连续 {streaks['longest']} 条）",
-            "detail": "页面的主动搭话定时器在没人应答时从第 5 条起拉长间隔，连续 8 条或满 30 分钟后停下；用户发消息，或者在 NEKO 窗口里点按、按键、有焦点时移动鼠标、窗口回到前台，都会让它恢复。沙箱里的模拟用户只会发消息，所以这里只有发消息这一条恢复路径；自带配置另外给每次停留设了请求上限",
+            "detail": "页面的主动搭话定时器在没人应答时只拉长间隔、不停止；沙箱默认另加了「连续 8 条或满 30 分钟没人回应就停下」（proactive.stop_when_unanswered），自带配置还给每次停留设了请求上限，这两项真实页面都没有",
             "evidence": [{"type": "events", "event": "proactive_request"}],
         })
     # Only facts that still stand: an entry that holds the new statement contradicts the one it

@@ -107,160 +107,6 @@
     let _chatInputSlowdownUntil = 0;
     const _homeTutorialSuppressionSources = new Set();
 
-    // ======================== 没人回应时逐步停下 ========================
-    //
-    // owner 2026-12-05 定的方向：主动搭话连续没人回应时先拉长间隔，再没人回应就停下，
-    // 用户一有动静就恢复到初始节奏。「没人回应」指两次主动搭话之间用户没有发过消息
-    // （文字或语音）。只数后端真的说出来的那几次（响应 success 且 action === 'chat'）；
-    // 让路、跳过、409/403、系统非活动、没发出去的请求都不算。
-    //
-    // 下面三个数是默认值，owner 可以直接改。沙箱 tests/nekobox/frontend/proactive.py
-    // 照着页面写了同一套节奏，改这里要同步改那里。
-    //   - 连续 SLOWDOWN_AFTER 次没人回应之后，之后每次的等待翻倍（乘在原有退避上：
-    //     第 6 次之前 ×2，第 7 次之前 ×4，第 8 次之前 ×8）；
-    //   - 连续 STOP_COUNT 次没人回应就停下，不再请求；
-    //   - 或者从第一次没人回应起累计 STOP_MS：下一次请求会落在这条线之后，也停下。
-    //     基础间隔本来就在 30 分钟上下（设置里最长 60 分钟），或者退避已经爬到 30 分钟以上时，
-    //     说出一句没人回，下一次就落在线外，于是说一句就停；用户有动静后从初始节奏恢复。
-    //     这是「累计 30 分钟没人回应就停」的直接结果，有意保留。
-    //
-    // 只管文字模式的定时器（含屏幕专注态的固定间隔）。语音通话本来就有
-    // 「连续 10 次无回复就停」，这里不动它。
-    //
-    // 「有动静」：发消息（resetProactiveChatBackoff 的各个调用点：发文字、语音转写、
-    // 开关麦、结束会话、改搭话设置、从告别状态回来）；在 NEKO 的窗口里按键、点按、
-    // 滚轮、触摸；窗口有焦点时移动鼠标；窗口拿到焦点或在有焦点时重新可见。只认浏览器
-    // 自己产生的事件（isTrusted），页面脚本派发的不算。动静只清计数、取消已经拉长的
-    // 那一次等待，不动原有的退避级别；从「停下」恢复时才回到初始节奏（级别 0）。
-    // 这样人在旁边偶尔碰一下窗口时，节奏和改之前一样，不会比原来说得更多。
-    //
-    // 多窗口：定时器只在 leader 窗口跑（见上面的主备选举），计数也只由 leader 累加。
-    // 每个窗口都留一份计数的副本：leader 每次改动都广播一次，心跳里也带着；
-    // 别的窗口的动静和发消息通过同一个频道送到 leader。leader 换人（Pet 关掉、
-    // chat.html 接班，或 Pet 重新打开）时，新 leader 用手里最新的那份接着算，
-    // 已经停下的不会因为换了窗口又开始发。计数只在内存里：只开着一个窗口时页面重新加载
-    // （比如后端下发重载）会从零开始，最多再说一轮。
-    var PROACTIVE_UNANSWERED_SLOWDOWN_AFTER = 5;
-    var PROACTIVE_UNANSWERED_STOP_COUNT = 8;
-    var PROACTIVE_UNANSWERED_STOP_MS = 30 * 60 * 1000;
-
-    // count：连续没人回应的次数；since：其中第一次的时间；stopped：已停下；
-    // at：最后一次改动的时间，多窗口之间按它取最新的那份。
-    var _unanswered = { count: 0, since: 0, stopped: false, at: 0 };
-    // 最近一次 triggerProactiveChat（文字模式）后端是否真的说了话。
-    var _lastTextProactiveDelivered = false;
-
-    function _unansweredSnapshot() {
-        return {
-            count: _unanswered.count,
-            since: _unanswered.since,
-            stopped: _unanswered.stopped,
-            at: _unanswered.at
-        };
-    }
-    mod._getUnansweredState = _unansweredSnapshot;
-
-    function _unansweredDelayMultiplier() {
-        var over = _unanswered.count - PROACTIVE_UNANSWERED_SLOWDOWN_AFTER;
-        return over >= 0 ? Math.pow(2, over + 1) : 1;
-    }
-
-    // 从第一次没人回应起，到 at 这一刻是否已经满了 STOP_MS。
-    function _unansweredTimeIsUp(at) {
-        return _unanswered.count > 0 && at - _unanswered.since >= PROACTIVE_UNANSWERED_STOP_MS;
-    }
-
-    // 每次改动的时间戳都比上一次大，哪怕在同一毫秒里（说出一句和随后的停下常常就是），
-    // 别的窗口才能按「更新」收下它。
-    function _nextUnansweredStamp() {
-        return Math.max(Date.now(), _unanswered.at + 1);
-    }
-
-    function _resetUnanswered() {
-        _unanswered = { count: 0, since: 0, stopped: false, at: _nextUnansweredStamp() };
-    }
-
-    function _stopForUnanswered(why) {
-        if (_unanswered.stopped) return;
-        _unanswered.stopped = true;
-        _unanswered.at = _nextUnansweredStamp();
-        console.log('[ProactiveChat] ' + why + '，主动搭话停下，用户有动静后恢复');
-        _proactiveBroadcast('unanswered_state');
-    }
-
-    // 后端真的说了一句：没人回应的次数加一，够数就停下。只在 leader 的文字模式定时器里调用。
-    function _noteUnansweredDelivery() {
-        var now = Date.now();
-        if (!_unanswered.count) _unanswered.since = now;
-        _unanswered.count += 1;
-        _unanswered.at = _nextUnansweredStamp();
-        if (_unanswered.count >= PROACTIVE_UNANSWERED_STOP_COUNT) {
-            _stopForUnanswered('连续 ' + _unanswered.count + ' 次主动搭话没人回应');
-            return;
-        }
-        console.log('[ProactiveChat] 主动搭话已说出，连续没人回应 ' + _unanswered.count + ' 次');
-        _proactiveBroadcast('unanswered_state');
-    }
-
-    function _isUnansweredRecord(rec) {
-        return !!rec && typeof rec === 'object'
-            && typeof rec.count === 'number' && isFinite(rec.count) && rec.count >= 0
-            && typeof rec.since === 'number' && isFinite(rec.since)
-            && typeof rec.stopped === 'boolean'
-            && typeof rec.at === 'number' && isFinite(rec.at);
-    }
-
-    function _isClearedRecord(rec) {
-        return rec.count === 0 && !rec.stopped;
-    }
-
-    // 别的窗口带来的计数比自己这份新时换成它的；时间戳相同时清零的那份优先（两个窗口
-    // 可能在同一毫秒里一个计数、一个清零，宁可少算一次）。leader 随之调整排着的文字定时器：
-    // 从「在发」变成「停下」时撤掉；从「停下」变成「在发」时（错过了那次动静的广播）
-    // 回到初始节奏重新排；还在发、但拉长的倍数变了（刚接班的窗口拿到更大的计数，或者清零）
-    // 时按新倍数重排。
-    function _adoptUnansweredFromPeer(rec) {
-        if (!_isUnansweredRecord(rec)) return;
-        var newer = rec.at > _unanswered.at
-            || (rec.at === _unanswered.at && _isClearedRecord(rec) && !_isClearedRecord(_unanswered));
-        if (!newer) return;
-        var wasStopped = _unanswered.stopped;
-        var oldMultiplier = _unansweredDelayMultiplier();
-        _unanswered = { count: rec.count, since: rec.since, stopped: rec.stopped, at: rec.at };
-        if (!isProactiveLeader()) return;
-        if (_unanswered.stopped) {
-            if (!wasStopped && !S.isRecording && S.proactiveChatTimer) {
-                clearTimeout(S.proactiveChatTimer);
-                S.proactiveChatTimer = null;
-                console.log('[ProactiveChat] 另一个窗口里主动搭话已因没人回应停下，本窗口同样停下');
-            }
-            return;
-        }
-        if (S.isProactiveChatRunning) return;
-        if (wasStopped) {
-            S.proactiveChatBackoffLevel = 0;
-            scheduleProactiveChat();
-        } else if (oldMultiplier !== _unansweredDelayMultiplier() && !S.isRecording && S.proactiveChatTimer) {
-            scheduleProactiveChat();
-        }
-    }
-
-    // 用户有动静：清掉没人回应的计数。已经停下的恢复到初始节奏；正在拉长的那一次
-    // 等待按原节奏重排。fromPeer 表示动静发生在别的窗口，已经由那边广播过。
-    function _noteUserPresence(source, opts) {
-        var fromPeer = !!(opts && opts.fromPeer);
-        if (!_unanswered.count && !_unanswered.stopped) return;
-        var wasStopped = _unanswered.stopped;
-        // 排着的文字定时器是按清零之前的计数拉长的（计数只在说出一句后变，随即重排）。
-        var hadSlowdown = !S.isRecording && !!S.proactiveChatTimer && _unansweredDelayMultiplier() > 1;
-        _resetUnanswered();
-        console.log('[ProactiveChat] 用户有动静（' + source + '），没人回应的计数清零' + (wasStopped ? '，恢复主动搭话' : ''));
-        if (!fromPeer) _proactiveBroadcast('user_presence', { source: String(source || '') });
-        if (!isProactiveLeader()) return;
-        if (wasStopped) S.proactiveChatBackoffLevel = 0;
-        if ((wasStopped || hadSlowdown) && !S.isProactiveChatRunning) scheduleProactiveChat();
-    }
-
     function isProactiveVisionEnabledNow() {
         // 跨窗口时 leader 可能还没收到 storage 事件；以 localStorage 的最新保存值兜底。
         try {
@@ -557,12 +403,6 @@
                         _onProactiveLeadershipMaybeChanged();
                     }
                     _syncProactiveSuppression();
-                    // 角色定下之后再看对方带来的没人回应计数，刚接班或刚打开的窗口据此接着算。
-                    _adoptUnansweredFromPeer(data.unanswered);
-                } else if (data.type === 'unanswered_state') {
-                    _adoptUnansweredFromPeer(data.unanswered);
-                } else if (data.type === 'user_presence') {
-                    _noteUserPresence('peer:' + (typeof data.source === 'string' ? data.source : ''), { fromPeer: true });
                 } else if (data.type === 'goodbye') {
                     _proactivePeers.delete(data.id);
                     _onProactiveLeadershipMaybeChanged();
@@ -599,8 +439,6 @@
                 rank: PROACTIVE_SELF_RANK,
                 // 只广播本窗口自身的抑制来源，不转发从其他对端听来的状态，避免互相续命。
                 suppressed: isProactiveSuppressedLocally(),
-                // 没人回应的计数随每条消息带上，接班的窗口靠它接着算（见上面「没人回应时逐步停下」）。
-                unanswered: _unansweredSnapshot(),
                 ts: Date.now(),
                 ...activity
             });
@@ -901,45 +739,6 @@
         _refreshChatInputSlowdown();
     }, true);
 
-    // 用户在 NEKO 窗口里的动静（见「没人回应时逐步停下」）。计数为零且没停下时
-    // _noteUserPresence 直接返回，所以鼠标移动这类高频事件不用另外节流。
-    function _isBrowserUserEvent(event) {
-        return !!event && event.isTrusted !== false;
-    }
-
-    function _documentHasFocus() {
-        try {
-            return !!(document && typeof document.hasFocus === 'function' && document.hasFocus());
-        } catch (_) {
-            return false;
-        }
-    }
-
-    if (PROACTIVE_SELF_RANK !== 99) {
-        ['pointerdown', 'keydown'].forEach(function (type) {
-            document.addEventListener(type, function (event) {
-                if (_isBrowserUserEvent(event)) _noteUserPresence(type);
-            }, true);
-        });
-        ['wheel', 'touchstart'].forEach(function (type) {
-            document.addEventListener(type, function (event) {
-                if (_isBrowserUserEvent(event)) _noteUserPresence(type);
-            }, { capture: true, passive: true });
-        });
-        // 只认窗口有焦点时的移动：桌面壳的透明窗口会把经过它的鼠标移动转给页面，
-        // 用户在别的程序里干活时不该算作对 NEKO 有动静。
-        document.addEventListener('pointermove', function (event) {
-            if (_isBrowserUserEvent(event) && _documentHasFocus()) _noteUserPresence('pointermove');
-        }, { capture: true, passive: true });
-        window.addEventListener('focus', function (event) {
-            if (_isBrowserUserEvent(event)) _noteUserPresence('focus');
-        });
-        document.addEventListener('visibilitychange', function (event) {
-            if (!_isBrowserUserEvent(event) || document.visibilityState !== 'visible') return;
-            if (_documentHasFocus()) _noteUserPresence('visible');
-        });
-    }
-
     function _purgeStaleProactivePeers() {
         const now = Date.now();
         let removed = false;
@@ -995,11 +794,9 @@
             if (isProactiveLeader()) stopProactiveChatSchedule();
             return;
         }
-        // 解除时清退避并重新调度（仅本窗口，各窗口各自处理自己的解除）。没人回应的计数不清：
-        // 解除也可能是另一个窗口崩溃后抑制按 TTL 过期，不是用户的动静；用户在小剧场里的
-        // 点按、按键已经各自清过计数。
+        // 解除时视同一次用户活动：清退避并重新调度（仅本窗口，各窗口各自处理自己的解除）。
         try {
-            resetProactiveChatBackoff({ _fromIpc: true, keepUnanswered: true });
+            resetProactiveChatBackoff({ _fromIpc: true });
         } catch (e) {
             console.warn('[Proactive] 解除临时抑制后重新调度失败:', e);
         }
@@ -1484,16 +1281,6 @@
         // 后端在 /proactive_chat 入口注入 [0, 0.5×base] sleep 把实际间隔
         // 抹成 [base, 1.5×base] 均匀分布。详见 main_routers/system_router.py
         // 的 restricted_screen_only 处理段。
-        //
-        // ── 没人回应时逐步停下 ──
-        // 连续没人回应满一定次数后，上面算出的等待再乘 2、4、8；够数或累计时间到了就停下，
-        // 不排定时器，等用户有动静（_noteUserPresence / resetProactiveChatBackoff）再恢复。
-        // 固定间隔分支同样适用。见文件开头「没人回应时逐步停下」。
-
-        if (_unanswered.stopped) {
-            console.log('[ProactiveChat] 主动搭话因连续没人回应已停下，等用户有动静再恢复（连续没人回应 ' + _unanswered.count + ' 次）');
-            return;
-        }
 
         var baseInterval = S.proactiveChatInterval;
         var BACKOFF_TARGET = 120;
@@ -1540,9 +1327,6 @@
             delay *= 1 + (Math.random() - 0.5) * 0.24;
         }
 
-        var unansweredMultiplier = _unansweredDelayMultiplier();
-        delay *= unansweredMultiplier;
-
         // 首次启动时额外等待 6 秒，避免程序刚启动就触发音乐推荐。
         // 用一次性 flag 而非 backoffLevel === 0 —— 后者在 user_input reset 或
         // speaking-skip 重排时也会命中，导致每次都重新叠 6s，把 skip 路径期望的
@@ -1567,17 +1351,10 @@
             delay = Math.max(delay, systemQuietDelay);
         }
 
-        // 下一次会落在第一次没人回应的 STOP_MS 之后：不排了，直接停下。
-        if (_unansweredTimeIsUp(Date.now() + delay)) {
-            _stopForUnanswered('下一次主动搭话会落在第一次没人回应的 ' + Math.round(PROACTIVE_UNANSWERED_STOP_MS / 60000) + ' 分钟之后');
-            return;
-        }
-
-        var unansweredNote = '，连续没人回应：' + _unanswered.count + ' 次' + (unansweredMultiplier > 1 ? '（间隔 ×' + unansweredMultiplier + '）' : '');
         if (fixedMode) {
-            console.log('主动搭话：' + (delay / 1000).toFixed(1) + '秒后触发（屏幕专注态固定间隔，base=' + baseInterval + 's，level 已重置，后端注入抖动，启动延迟：' + (startupDelay / 1000) + '秒，输入放缓：' + (inputSlowdownDelay ? ((inputSlowdownDelay / 1000) + '秒') : '无') + unansweredNote + '）');
+            console.log('主动搭话：' + (delay / 1000).toFixed(1) + '秒后触发（屏幕专注态固定间隔，base=' + baseInterval + 's，level 已重置，后端注入抖动，启动延迟：' + (startupDelay / 1000) + '秒，输入放缓：' + (inputSlowdownDelay ? ((inputSlowdownDelay / 1000) + '秒') : '无') + '）');
         } else {
-            console.log('主动搭话：' + (delay / 1000).toFixed(1) + '秒后触发（基础间隔：' + baseInterval + '秒，退避级别：' + level + '，cap1：' + cap1 + '，cap2：' + cap2 + '，启动延迟：' + (startupDelay / 1000) + '秒，输入放缓：' + (inputSlowdownDelay ? ((inputSlowdownDelay / 1000) + '秒') : '无') + unansweredNote + '）');
+            console.log('主动搭话：' + (delay / 1000).toFixed(1) + '秒后触发（基础间隔：' + baseInterval + '秒，退避级别：' + level + '，cap1：' + cap1 + '，cap2：' + cap2 + '，启动延迟：' + (startupDelay / 1000) + '秒，输入放缓：' + (inputSlowdownDelay ? ((inputSlowdownDelay / 1000) + '秒') : '无') + '）');
         }
 
         _noteProactiveTimerDue(delay);
@@ -1614,28 +1391,14 @@
                 return;
             }
 
-            // 排定时还在 STOP_MS 之内，到点时晚了一点、已经越过：不发。
-            if (_unansweredTimeIsUp(Date.now())) {
-                _stopForUnanswered('主动搭话累计 ' + Math.round((Date.now() - _unanswered.since) / 60000) + ' 分钟没人回应');
-                return;
-            }
-
             console.log('触发主动搭话...');
             S.isProactiveChatRunning = true; // 加锁
-            // 请求在途期间（后端先通过 WebSocket 说出这句、再收尾才回应答）用户回了话或有动静，
-            // 计数会被清零、时间戳变化：这一句已经有人回应，不再计入。
-            var unansweredStampAtSend = _unanswered.at;
 
             var triggered = false;
             try {
                 triggered = await triggerProactiveChat();
             } finally {
                 S.isProactiveChatRunning = false; // 解锁
-            }
-
-            // 后端真的说了一句才算一次没人回应；让路、跳过、被拒、没发出去的都不算。
-            if (_lastTextProactiveDelivered && _unanswered.at === unansweredStampAtSend) {
-                _noteUnansweredDelivery();
             }
 
             // 三段式 level 推进（仅在实际发送了请求时才推进）：
@@ -1712,7 +1475,6 @@
 
     async function triggerProactiveChat() {
         var requestSent = false;
-        _lastTextProactiveDelivered = false;
         var proactiveScreenTimeBeforeInputCancel = null;
         function restoreScreenCooldownAfterInputCancel() {
             if (proactiveScreenTimeBeforeInputCancel !== null) {
@@ -2235,7 +1997,6 @@
 
             if (result.success) {
                 if (result.action === 'chat') {
-                    _lastTextProactiveDelivered = true;
                     console.log('主动搭话已发送:', result.message, result.source_mode ? '(来源: ' + result.source_mode + ')' : '');
 
                     // A proactive recommendation never starts audio before the user accepts.
@@ -2551,7 +2312,6 @@
      * 同时通过 BroadcastChannel 广播，让所有窗口（包括 leader）同步 reset。
      * @param {Object} [opts]
      * @param {boolean} [opts._fromIpc] 标记本次调用源自 IPC 消息，避免回环广播。
-     * @param {boolean} [opts.keepUnanswered] 不清没人回应的计数（调用方不是用户的动静）。
      */
     function resetProactiveChatBackoff(opts) {
         // 重置退避级别
@@ -2560,8 +2320,6 @@
         S._voiceProactiveNoResponseCount = 0;
         S._voiceProactiveBackoffResetVersion =
             (S._voiceProactiveBackoffResetVersion || 0) + 1;
-        // 用户发了消息（或做了同等的操作）：没人回应的计数清零，已停下的恢复。
-        if (!opts || !opts.keepUnanswered) _resetUnanswered();
         // 重新安排定时器
         scheduleProactiveChat();
         // 跨窗口同步：分发环境下 chat.html 输入只会 reset 它自己这份无用的 state，

@@ -162,7 +162,7 @@ _SPOKE = {"status": 200, "reason_code": "CHAT_DELIVERED", "action": "chat", "suc
 
 
 def test_unanswered_messages_double_the_wait_from_the_fifth_and_stop_at_the_eighth():
-    # Same numbers as PROACTIVE_UNANSWERED_* in static/app/app-proactive.js.
+    # The sandbox's own defaults; the page has no such rule.
     assert (proactive.UNANSWERED_SLOWDOWN_AFTER, proactive.UNANSWERED_STOP_COUNT) == (5, 8)
     assert proactive.UNANSWERED_STOP_SECONDS == 30 * 60
     timer = proactive.ProactiveTimer(15.0, random.Random(6))
@@ -237,3 +237,13 @@ def test_messages_in_the_fixed_interval_mode_count_too():
         timer.request_sent(now=float(n), **_SPOKE)
     assert timer.unanswered == 6 and timer.level == 0
     assert timer.next_delay() == 15.0 * 4  # fixed base interval, doubled twice
+
+
+def test_with_the_rule_off_the_timer_keeps_the_page_pace():
+    timer = proactive.ProactiveTimer(15.0, random.Random(12), stop_when_unanswered=False)
+    timer.next_delay()
+    for n in range(20):
+        timer.request_sent(now=float(n), **_SPOKE)
+    assert timer.unanswered == 20 and timer.stopped is False
+    assert timer.unanswered_multiplier() == 1
+    assert timer.stop_due(10**9) is False

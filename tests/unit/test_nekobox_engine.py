@@ -1121,3 +1121,33 @@ async def test_only_a_message_she_really_sent_resets_the_unanswered_count(tmp_pa
     # She meant to answer every time but nothing went out: the page keeps counting and stops.
     assert page.log.count("proactive") == 8
     assert [event["unanswered"] for event in _stops(engine)] == [8]
+
+
+async def test_with_the_rule_turned_off_the_sandbox_asks_like_the_page(tmp_path):
+    page = _SpeakingPage()
+    engine = _engine(tmp_path, page=page, max_requests=0)
+    engine.config.proactive.stop_when_unanswered = False
+    assert await engine._run_session(_session("walk_away", linger=3600.0)) is True
+    assert page.log.count("proactive") > 8
+    assert _stops(engine) == []
+
+
+async def test_time_spent_setting_up_the_screen_counts_toward_the_thirty_minutes(tmp_path):
+    page = _SpeakingPage()
+    engine = _engine(tmp_path, page=page, max_requests=0)
+    slowed = {"done": False}
+    original = engine._show_screen
+
+    async def slow_screen(session, *, attended, touch=False):
+        await original(session, attended=attended, touch=touch)
+        if page.log.count("proactive") == 2 and not slowed["done"]:
+            # Setting up the screen before the third request takes 31 simulated minutes.
+            slowed["done"] = True
+            await engine._advance(by=31 * 60.0, why="slow desktop")
+
+    engine._show_screen = slow_screen
+    assert await engine._run_session(_session("walk_away", linger=3 * 3600.0)) is True
+    requests = [event for event in engine.recorder.read_stream("events") if event["event"] == "proactive_request"]
+    assert slowed["done"] is True
+    assert len(requests) == 2
+    assert len(_stops(engine)) == 1

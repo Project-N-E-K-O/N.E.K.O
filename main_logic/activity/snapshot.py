@@ -346,9 +346,7 @@ class ActivitySnapshot:
 
 _STATE_TO_PROPENSITY: dict[ActivityState, Propensity] = {
     'away':             'open',                    # User said: away does not auto-PASS;
-                                                   # frontend backoff naturally throttles, and the
-                                                   # page stops after a run of unanswered proactive
-                                                   # messages (static/app/app-proactive.js)
+                                                   # frontend backoff naturally throttles
     'stale_returning':  'greeting_window',
     'gaming':           'restricted_screen_only',
     'focused_work':     'restricted_screen_only',

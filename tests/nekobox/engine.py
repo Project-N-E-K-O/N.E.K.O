@@ -1537,11 +1537,13 @@ class Engine:
         # Someone who walked away is not at the machine; someone who stays is using it.
         attended = session.ending != "walk_away"
         await self._show_screen(session, attended=attended)
-        timer = ProactiveTimer(proactive.base_interval_seconds, self.rng)
+        timer = ProactiveTimer(
+            proactive.base_interval_seconds, self.rng, stop_when_unanswered=proactive.stop_when_unanswered
+        )
         requests = 0
         cap = proactive.max_requests_per_linger
         def stopped_at(when: float) -> bool:
-            # Nobody answered for long enough: the page sends nothing more until she writes.
+            # Nobody answered for long enough: the sandbox sends nothing more until she writes.
             if not timer.stop_due(when):
                 return False
             self._event("proactive_stopped", session_id=session.session_id, unanswered=timer.unanswered)
@@ -1562,13 +1564,13 @@ class Engine:
                 # Simulated time went on while the run was paused, and the window's
                 # time is up: the request that was due belongs to no window any more.
                 break
-            if stopped_at(self.sim_epoch()):
-                # A pause took the firing past the line, as a late tick on the page.
-                break
             if not self.front.connected:
                 self._event("page_lost_during_linger", session_id=session.session_id, closed=self.front.closed_by_server)
                 return
             await self._show_screen(session, attended=attended)
+            if stopped_at(self.sim_epoch()):
+                # A pause, or the screen being set up, took the firing past the line.
+                break
             request_started = time.monotonic()
             result = await self.front.proactive_chat(
                 enabled_modes=list(proactive.enabled_modes), base_interval_seconds=proactive.base_interval_seconds,
