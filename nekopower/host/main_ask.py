@@ -500,10 +500,6 @@ class MainAsk:
         except Exception as exc:  # noqa: BLE001 - every outcome is a text for her, never a server error
             logger.warning("[ask_task_agent] side_ask failed session=%s (%s)", session.id, type(exc).__name__)
             return MainAskAnswer(FAILED, words["failed"].format(name=name), "side_ask_error", session.id, 1)
-        if not await self._still_bound(chosen):
-            # Rotated while the copy answered: what it read is the replaced session's, and is not handed on.
-            await self._ledger.void_main_ask(counted, "rotated")
-            return MainAskAnswer(REFUSED, words["rotated"].format(name=name), "rotated", session.id, 1)
         answer = str((result or {}).get("answer") or (result or {}).get("text") or "").strip()
         if not answer:
             error = str((result or {}).get("error") or "")
@@ -513,6 +509,11 @@ class MainAsk:
                 return MainAskAnswer(FAILED, words["failed"].format(name=name), "side_ask_error", session.id, 1)
             return MainAskAnswer(FAILED, words["no_answer"].format(name=name), "no_answer", session.id, 1)
         answer = await atruncate_to_tokens(answer, settings.ASK_TASK_AGENT_ANSWER_MAX_TOKENS)
+        # The last look, after the last await before the answer is handed on: rotated at any moment
+        # until now, what the copy read is the replaced session's, and is not handed on. The model
+        # was called, so the count stays (only what called no model is given back).
+        if not await self._still_bound(chosen):
+            return MainAskAnswer(REFUSED, words["rotated"].format(name=name), "rotated", session.id, 1)
         nonce = secrets.token_hex(8)
         text = frame(words["answer"].format(name=name, nonce=nonce), answer, nonce)
         return MainAskAnswer(ANSWERED, text, "", session.id, 1, external=chosen.kind in ("group", "dm"))

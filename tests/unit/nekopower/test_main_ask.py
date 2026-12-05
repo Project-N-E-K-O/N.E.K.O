@@ -823,7 +823,29 @@ async def test_a_chat_rotated_while_the_copy_answers_hands_nothing_on(host, monk
 
     assert (answer.status, answer.reason) == (main_ask.REFUSED, "rotated")
     assert "旧会话里的内容" not in answer.text
-    assert await _counted(host) == [(old.id, "void")]
+    # The model was called: the count stays.
+    assert await _counted(host) == [(old.id, "delivered")]
+
+
+async def test_a_chat_rotated_while_the_answer_is_cut_hands_nothing_on(host, monkeypatch):
+    import utils.tokenize as tokenize
+
+    old = await _chat(host, platform="qq", chat_type="group", chat_id="g-9")
+    _stand_in(host, monkeypatch, _Copy("旧会话里的回答"))
+    real = tokenize.atruncate_to_tokens
+
+    async def cutting_while_rotated(text: str, *args: Any, **kwargs: Any) -> str:
+        if text == "旧会话里的回答":
+            await host.ledger.bind_channel_session("Lan", "ext_qq_group", "g-9", rotate=True)
+        return await real(text, *args, **kwargs)
+
+    monkeypatch.setattr(tokenize, "atruncate_to_tokens", cutting_while_rotated)
+
+    answer = await host.ask_task_agent(old.id, "?", lang="zh")
+
+    assert (answer.status, answer.reason) == (main_ask.REFUSED, "rotated")
+    assert "旧会话里的回答" not in answer.text
+    assert await _counted(host) == [(old.id, "delivered")]
 
 
 @pytest.mark.parametrize("raised", [PermissionError("no temp dir"), OSError("disk"), "session_error"])
