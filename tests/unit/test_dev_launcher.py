@@ -1575,3 +1575,45 @@ def test_restoring_puts_the_previous_handlers_back() -> None:
     assert signal.getsignal(signal.SIGTERM) == original
 
 
+# --------------------------------------------------------------------------- #
+# The port probe must see an IPv6-only listener (round-6 review item 3)
+# --------------------------------------------------------------------------- #
+
+
+def test_port_probe_sees_an_ipv6_only_listener() -> None:
+    """vite runs under `localhost`, which on macOS often binds ::1 only."""
+    listener = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    try:
+        listener.bind(("::1", 0))
+        listener.listen(1)
+    except OSError:
+        listener.close()
+        pytest.skip("IPv6 loopback unavailable")
+    port = int(listener.getsockname()[1])
+    try:
+        assert frontend_mod._port_open(port) is True
+    finally:
+        listener.close()
+
+
+def test_port_probe_sees_an_ipv4_listener() -> None:
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = int(listener.getsockname()[1])
+    try:
+        assert frontend_mod._port_open(port) is True
+    finally:
+        listener.close()
+
+
+def test_port_probe_is_false_for_a_closed_port() -> None:
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    probe.bind(("127.0.0.1", 0))
+    port = int(probe.getsockname()[1])
+    probe.close()
+
+    assert frontend_mod._port_open(port) is False
+
+
+

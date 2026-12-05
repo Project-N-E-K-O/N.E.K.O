@@ -210,12 +210,22 @@ class DevServer:
         return " / ".join(list(self.output)[-count:])
 
 
+_LOOPBACK_HOSTS = ("127.0.0.1", "::1")
+
+
 def _port_open(port: int, timeout: float = 0.4) -> bool:
-    try:
-        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
-            return True
-    except OSError:
-        return False
+    """True when something accepts connections on this port, over IPv4 or IPv6 loopback.
+
+    vite listens on ``localhost``, which may resolve to ``::1`` only (common on macOS),
+    so probing 127.0.0.1 alone would report a healthy dev server as down.
+    """
+    for host in _LOOPBACK_HOSTS:
+        try:
+            with socket.create_connection((host, port), timeout=timeout):
+                return True
+        except OSError:
+            continue
+    return False
 
 
 def _pipe(process: subprocess.Popen, output: deque[str]) -> None:
