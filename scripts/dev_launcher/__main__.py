@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import signal
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 if __package__ in (None, ""):
@@ -128,6 +129,39 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _raise_interrupt(signum: int, frame: object) -> None:
+    """Turn a termination signal into KeyboardInterrupt so the Ctrl+C cleanup runs."""
+    raise KeyboardInterrupt
+
+
+def install_termination_handlers() -> Callable[[], None]:
+    """Route SIGTERM/SIGHUP through the Ctrl+C path on POSIX.
+
+    Returns a callable that restores the previous handlers.
+    """
+    if sys.platform == "win32":
+        return lambda: None
+    previous: dict[int, object] = {}
+    for name in ("SIGTERM", "SIGHUP"):
+        signum = getattr(signal, name, None)
+        if signum is None:
+            continue
+        try:
+            previous[signum] = signal.signal(signum, _raise_interrupt)
+        except (ValueError, OSError):
+            # Not the main thread, or the signal cannot be handled here.
+            continue
+
+    def restore() -> None:
+        for signum, handler in previous.items():
+            try:
+                signal.signal(signum, handler if handler is not None else signal.SIG_DFL)
+            except (ValueError, OSError, TypeError):
+                pass
+
+    return restore
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     try:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -152,12 +186,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 2
 
     bus = LogBus()
+    # Closing the terminal or `kill <pid>` must take the same cleanup path as Ctrl+C.
+    restore = install_termination_handlers()
     try:
         return run_once(config, bus, dry_run=args.dry_run)
     except RuntimeError as exc:
         # git/stash failures are reported, not raised as tracebacks.
         bus.write(f"已停止：{exc}")
         return 1
+    finally:
+        restore()
 
 
 if __name__ == "__main__":

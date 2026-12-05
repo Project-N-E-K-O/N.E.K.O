@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -1507,4 +1508,70 @@ def test_cancel_after_the_pull_still_records_the_work_it_owes(
     saved = LaunchState.load(state_file)
     assert saved.deps_pending is True
     assert saved.node_deps_pending == {"frontend/plugin-manager": True}
+
+
+# --------------------------------------------------------------------------- #
+# SIGTERM / SIGHUP take the Ctrl+C path (round-6 review item 2)
+# --------------------------------------------------------------------------- #
+
+
+def test_posix_branch_routes_termination_signals_to_the_interrupt_handler(monkeypatch) -> None:
+    from scripts.dev_launcher import __main__ as cli
+
+    installed: dict[int, object] = {}
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setattr(
+        cli.signal, "signal", lambda signum, handler: installed.setdefault(signum, handler)
+    )
+
+    restore = cli.install_termination_handlers()
+    try:
+        assert installed[signal.SIGTERM] is cli._raise_interrupt
+        if hasattr(signal, "SIGHUP"):
+            assert installed[signal.SIGHUP] is cli._raise_interrupt
+    finally:
+        restore()
+
+
+def test_termination_handlers_do_nothing_on_windows(monkeypatch) -> None:
+    from scripts.dev_launcher import __main__ as cli
+
+    installed: dict[int, object] = {}
+    monkeypatch.setattr(cli.sys, "platform", "win32")
+    monkeypatch.setattr(
+        cli.signal, "signal", lambda signum, handler: installed.setdefault(signum, handler)
+    )
+
+    restore = cli.install_termination_handlers()
+    restore()  # must be a harmless no-op
+
+    assert installed == {}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals only")
+@pytest.mark.parametrize("signame", ["SIGTERM", "SIGHUP"])
+def test_termination_signals_raise_keyboard_interrupt(signame: str) -> None:
+    from scripts.dev_launcher import __main__ as cli
+
+    restore = cli.install_termination_handlers()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            os.kill(os.getpid(), getattr(signal, signame))
+    finally:
+        restore()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals only")
+def test_restoring_puts_the_previous_handlers_back() -> None:
+    from scripts.dev_launcher import __main__ as cli
+
+    original = signal.getsignal(signal.SIGTERM)
+    restore = cli.install_termination_handlers()
+    assert signal.getsignal(signal.SIGTERM) is cli._raise_interrupt
+
+    restore()
+
+    assert signal.getsignal(signal.SIGTERM) is not cli._raise_interrupt
+    assert signal.getsignal(signal.SIGTERM) == original
+
 
