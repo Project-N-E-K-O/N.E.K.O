@@ -697,11 +697,14 @@ class HeadlessFrontend:
         switch for chat about the screen) the modes ``vision`` and ``window`` are
         added in front, as on the page, and dropped again one by one when
         there is no picture to capture or no window title to read, or when
-        the last look at the screen was less than ten seconds ago. ``now`` is
-        the caller's clock in seconds (the simulated one, in a run); without
-        it the machine's clock is used. ``is_music_occupied`` and the
-        switches are what the page's features say (see
-        :mod:`tests.nekobox.frontend.features`); nothing plays here, ever.
+        the last look at the screen was less than ten seconds ago. When they
+        were added and no mode is left once they dropped out, the page sends
+        nothing, whatever the invitation switches say: the answer then has
+        ``skipped`` and no status. ``now`` is the caller's clock in seconds
+        (the simulated one, in a run); without it the machine's clock is
+        used. ``is_music_occupied`` and the switches are what the page's
+        features say (see :mod:`tests.nekobox.frontend.features`); nothing
+        plays here, ever.
         """
         modes = list(enabled_modes)
         screenshot: str | None = None
@@ -715,6 +718,9 @@ class HeadlessFrontend:
         modes = (["vision"] if screenshot else []) + (["window"] if title else []) + [
             mode for mode in modes if mode not in ("vision", "window")
         ]
+        sent = {"enabled_modes": modes, "screenshot": bool(screenshot), "window_title": title}
+        if self.vision_enabled and vision_chat_enabled and not modes:
+            return {"status": None, "skipped": "no_mode_left", "body": {}, "sent": sent}
         body: dict[str, Any] = {
             "lanlan_name": self.character_name,
             "enabled_modes": modes,
@@ -733,7 +739,6 @@ class HeadlessFrontend:
             body["screenshot_allow_desktop_fallback"] = True
         if title:
             body["window_title"] = title
-        sent = {"enabled_modes": modes, "screenshot": bool(screenshot), "window_title": title}
         try:
             response = await self._http.post(
                 "/api/proactive_chat", json=body, headers=self._origin_headers(), timeout=httpx.Timeout(120.0)

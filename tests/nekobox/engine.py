@@ -3032,6 +3032,12 @@ class Engine:
                     "is_music_occupied", "mini_game_invite_enabled", "theater_invite_enabled", "vision_chat_enabled",
                 ) if key in page_fields},
             )
+            if result.get("skipped"):
+                # The page sent nothing after all: not a request of the stay, and its timer keeps its level.
+                self._counts["proactive_skipped"] += 1
+                self._event("proactive_skipped", session_id=session.session_id, why=result["skipped"])
+                self._timer_due = None
+                continue
             request_seconds = time.monotonic() - request_started
             self._counts["proactive_real_ms"] += int(request_seconds * 1000)
             self._stay_requests += 1

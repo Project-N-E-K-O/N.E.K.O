@@ -459,3 +459,19 @@ async def test_a_new_windows_timer_starts_from_the_interval_the_page_has_just_re
     await engine._run_session(_session())
     assert page.proactive_bodies and page.proactive_bodies[0]["base"] == 20.0
     assert not _events(engine, "proactive_interval_changed")
+
+
+async def test_a_firing_the_page_sent_nothing_for_is_not_a_request_of_the_stay(tmp_path):
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(5), leave("walk_away")], backend=backend, max_requests=1)
+    _done_with_the_icebreaker(engine)
+
+    async def nothing_left(**kwargs):
+        return {"status": None, "skipped": "no_mode_left", "body": {}, "sent": {"enabled_modes": []}}
+
+    page.proactive_chat = nothing_left
+    await engine._run_session(_session())
+    assert len(_events(engine, "proactive_skipped")) >= 2, "the timer went on after the first"
+    assert not _events(engine, "proactive_request") and not _events(engine, "proactive_cap_reached")
+    assert engine._timer.level == 0, "nothing sent: the level is as it was"

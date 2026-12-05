@@ -559,6 +559,22 @@ async def test_a_proactive_request_carries_the_screen_only_when_she_lets_it_look
         assert seen[6]["body"]["enabled_modes"] == ["video"]
         assert "screenshot_data" not in seen[6]["body"] and "window_title" not in seen[6]["body"]
         assert result["sent"]["screenshot"] is False
+
+        # The screen was all it had to talk about, and neither a picture nor a title came: the page sends nothing,
+        # invitations or not. So when it looked too short a while ago.
+        page.set_screen(None)
+        title.update(success=False)
+        result = await page.proactive_chat(enabled_modes=[], base_interval_seconds=15.0, now=1400.0)
+        assert result["skipped"] == "no_mode_left" and result["status"] is None and len(seen) == 7
+        title.update(success=True)
+        await page.proactive_chat(enabled_modes=[], base_interval_seconds=15.0, now=1500.0)
+        assert seen[7]["body"]["enabled_modes"] == ["window"]
+        result = await page.proactive_chat(enabled_modes=[], base_interval_seconds=15.0, now=1505.0)
+        assert result["skipped"] == "no_mode_left" and len(seen) == 8
+        # Not allowed to look: the invitations alone still make a request.
+        page.vision_enabled = False
+        await page.proactive_chat(enabled_modes=[], base_interval_seconds=15.0, now=1600.0)
+        assert seen[8]["body"]["enabled_modes"] == []
     finally:
         await page._http.aclose()
 
