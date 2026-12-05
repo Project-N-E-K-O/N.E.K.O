@@ -62,7 +62,8 @@ def captured(tmp_path, monkeypatch):
 
     monkeypatch.setattr(store, "_allm_call_with_retries", _capture)
     monkeypatch.setattr("memory.facts.get_global_language_full", lambda: "zh-CN")
-    monkeypatch.setattr("memory.facts.extraction.datetime", _FixedClock)
+    # raising=False: the same tests also run against code without the clock.
+    monkeypatch.setattr("memory.facts.extraction.datetime", _FixedClock, raising=False)
     return store, prompts
 
 
