@@ -88,6 +88,7 @@ def run_dir(tmp_path, monkeypatch):
     run = data / "runs" / RUN
     record = run / "record"
     _json(record / "run_config.json", {"name": "evals", "start": "2027-03-01T07:30:00", "days": 3, "seed": 7, "persona": "xiaoman", "neko": {"character_name": CHARACTER}})
+    _json(record / "plan.json", {"fingerprint": "0123456789abcdef", "sessions": [], "app_closed": []})
     _jsonl(record / "ledger.jsonl", [
         _fact(1, "hamster-age", "汤圆今年一岁", 1, "20:00:00", "汤圆今年一岁啦"),
         _fact(2, "trip", "下周三要去杭州出差", 1, "20:05:00", "下周三要去杭州出差，烦"),
@@ -3108,6 +3109,12 @@ def test_runs_that_were_set_other_tasks_are_not_set_side_by_side(run_dir, box):
     drawn_again = json.loads(json.dumps(drawn_otherwise))
     drawn_again["config"]["plan_fingerprint"] = "0123456789abcdef"
     assert report_module.compare(drawn_again, drawn_now)["comparable"] is True
+    # A run with no plan on record is not taken to have walked the same one: neither side may be unknown.
+    unknown = json.loads(json.dumps(drawn_again))
+    unknown["config"]["plan_fingerprint"] = ""
+    for pair in ((unknown, drawn_now), (drawn_now, unknown)):
+        result = report_module.compare(*pair)
+        assert result["comparable"] is False and "没有日程记录" in result["why_not_comparable"]
     # What one message of hers takes on the simulated clock is part of the task; how fast the run goes is not.
     base = {**config, "calendar": "", "probes": {"enabled": False}, "app_closed": {"crashes": 1}}
     slow = report_module.workload_of({**base, "speed": {"turn_seconds": [[1.0, 480.0, 480.0]]}})

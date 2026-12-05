@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import time
 
 import httpx
 import pytest
@@ -297,6 +298,20 @@ def _her_rows(engine):
     return [row for row in engine.recorder.read_stream("conversation") if row["role"] == "user"]
 
 
+@pytest.fixture
+def still_clock(monkeypatch):
+    """Simulated time moves only when the orchestrator moves it: real time going by in the test counts for nothing.
+
+    The orchestrator and the stand-in stack both read the wall clock; frozen for both, an event planned at a
+    simulated second happens at that second however fast or slow the machine runs the test.
+    """
+    from tests.unit import test_nekobox_engine as engine_tests
+
+    now = time.time()
+    patch_module_clock(monkeypatch, engine_module, time=lambda: now)
+    patch_module_clock(monkeypatch, engine_tests, time=lambda: now)
+
+
 def _night(session, how="shutdown", delay=600.0):
     return PlannedDowntime(downtime_id=f"d{session.day:02d}-overnight", kind="overnight", session_id=session.session_id,
                            how=how, stop_delay_seconds=delay)
@@ -379,7 +394,7 @@ async def test_a_closure_the_session_ran_past_is_skipped(tmp_path):
     assert _events(engine, "app_closed_skipped")
 
 
-async def test_a_crash_at_its_time_kills_the_stack_and_with_her_there_she_opens_it_again(tmp_path):
+async def test_a_crash_at_its_time_kills_the_stack_and_with_her_there_she_opens_it_again(tmp_path, still_clock):
     engine = _engine(tmp_path, turns=4)
     session = _session()
     # Five simulated seconds after her first message went: while she is typing the second.
@@ -447,7 +462,7 @@ async def test_a_crash_whose_time_comes_with_the_application_off_does_not_happen
     assert engine._timed == [] and engine._counts["crashes_not_reached"] == 1
 
 
-async def test_a_restart_stops_the_application_in_order_and_it_comes_back_by_itself_with_the_window_closed(tmp_path):
+async def test_a_restart_stops_the_application_in_order_and_it_comes_back_by_itself_with_the_window_closed(tmp_path, still_clock):
     engine = _engine(tmp_path, steps=[OPEN, say("m1"), say("m2"), OPEN, say("m3"), leave()])
     session = _session()
     # Five simulated seconds after her first message went: while she is typing the second.
@@ -511,7 +526,7 @@ class Refuses(FakePage):
         await super().open()
 
 
-async def test_a_page_that_will_not_open_again_after_a_crash_ends_the_session_and_not_the_run(tmp_path):
+async def test_a_page_that_will_not_open_again_after_a_crash_ends_the_session_and_not_the_run(tmp_path, still_clock):
     engine = _engine(tmp_path, page=Refuses(refused={2}), turns=4)
     first, second = _session(), _session("d02-morning", day=2, hour=8, kind="morning")
     # While she types her second message: a time of the simulated clock, not of how fast the machine runs the test.
@@ -1165,3 +1180,21 @@ async def test_what_the_stack_connected_to_on_this_machine_is_added_up_over_its_
     assert engine._net_resolved() == {"example.test:443": 4}
     checkpoint = engine._checkpoint(1)
     assert checkpoint["loopback_connections"]["127.0.0.1:48911"] == 2
+
+
+async def test_what_came_due_while_she_typed_comes_first_even_when_the_clock_ran_past_it(tmp_path, still_clock):
+    class Overshooting(FakeStack):
+        async def advance(self, *, to_epoch=None, by_seconds=None, max_real_seconds=0.0, at_once=False):
+            # The clock went on a little while the jump was being made.
+            return await super().advance(to_epoch=(to_epoch + 30.0) if to_epoch is not None else None, by_seconds=by_seconds,
+                                         max_real_seconds=max_real_seconds, at_once=at_once)
+
+    engine = _engine(tmp_path, steps=[OPEN, say("m1"), leave()])
+    engine.stack = Overshooting()
+    engine._note_clock(engine.stack._clock())
+    session = _session()
+    engine.plan, engine.downtimes = [session], [_inside(session, "restart", at=40.0, down=120.0)]
+    engine.turn_seconds = lambda *_args: 25.0
+    assert await engine._run_session(session) is True
+    # Typed by 30 s on the plan; the clock stood at 60 s when she was done, past the restart at 40 s: it came first.
+    assert engine.front.sent == [] and "（你正打着字，这条没发出去。）" in results(engine)[1]

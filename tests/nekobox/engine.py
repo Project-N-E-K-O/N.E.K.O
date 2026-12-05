@@ -2483,6 +2483,14 @@ class Engine:
             return "（没发出去：还没打完你就得走了。）"
         if typed_at > self.sim_epoch():
             await self._advance(to=dt.datetime.fromtimestamp(typed_at), why="typing")
+        # The clock goes on at real speed meanwhile: what came due by the time she is done still comes first.
+        timed = self._next_timed(self.sim_epoch())
+        if timed is not None:
+            happened = await self._fire_timed(timed, present=True, moment=moment)
+            return happened.lstrip(NL_CHAR) + NL_CHAR + "（你正打着字，这条没发出去。）"
+        if self.sim_epoch() >= moment.deadline:
+            self._time_is_up(moment, why="time", tell=False)
+            return "（没发出去：还没打完你就得走了。）"
         return ""
 
     async def _tool_say_nothing(self, call: ToolCall, moment: "_Moment") -> str:
@@ -2626,13 +2634,17 @@ class Engine:
         delivered_total = 0
         cap = proactive.max_requests_per_linger
 
-        def stopped_at(when: float) -> bool:
+        async def stopped_at(when: float) -> bool:
             # Nobody answered for long enough: the sandbox sends nothing more until she writes.
             # The window's timer outlives one stretch: the stop is recorded once, the first time it is met.
+            already = timer.stopped
             if not timer.stop_due(when):
                 return False
             if not self._timer_stop_recorded:
                 self._timer_stop_recorded = True
+                if not already and when > self.sim_epoch():
+                    # Stopped by the thirty minutes: that is when the request would have come, and when it is on record.
+                    await self._advance(to=dt.datetime.fromtimestamp(when), why="proactive_timer")
                 self._event("proactive_stopped", session_id=session.session_id, unanswered=timer.unanswered)
             return True
 
@@ -2645,7 +2657,7 @@ class Engine:
                 # The next firing is not in this stretch: whether it would be held back is decided when it comes.
                 break
             # Before the sandbox cap: a stop that happens now is recorded.
-            if stopped_at(fire_at):
+            if await stopped_at(fire_at):
                 break
             if proactive.enabled and cap and self._stay_requests >= cap and fire_at < end_epoch:
                 # The insurance: the sandbox's own stop should have come long before.
@@ -2669,7 +2681,7 @@ class Engine:
                 self._event("page_lost_during_linger", session_id=session.session_id, closed=self.front.closed_by_server)
                 return delivered_total
             await self._show_screen(session, attended=attended)
-            if stopped_at(self.sim_epoch()):
+            if await stopped_at(self.sim_epoch()):
                 # A pause, or the screen being set up, took the firing past the line.
                 break
             if self.sim_epoch() >= end_epoch:

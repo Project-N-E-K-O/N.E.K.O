@@ -1187,6 +1187,8 @@ def _other_task(new: dict[str, Any], old: dict[str, Any]) -> str:
         return f"{'和'.join(short)}的运行材料太少（她说的不到按旧写法估的一半），各项分数不比"
     if new["config"].get("workload") != old["config"].get("workload"):
         return "两次运行不是同一套场景（日历、作息、回访题、断线安排这些设置不一样）"
+    if not new["config"].get("plan_fingerprint") or not old["config"].get("plan_fingerprint"):
+        return "有一次运行没有日程记录（record/plan.json 缺失或读不出），说不清两次是不是同一份日程，不比"
     if new["config"].get("plan_fingerprint") != old["config"].get("plan_fingerprint"):
         return (
             "两次运行走的不是同一份日程（她什么时候有空、电脑什么时候关机合盖重启，日程的指纹不同；"

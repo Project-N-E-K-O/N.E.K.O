@@ -187,7 +187,7 @@ def test_memory_questions_are_hers_now_and_a_configuration_that_asks_for_them_is
 
 def _report(run, total, parts, *, days=1, judge="model:m", issues=()):
     return {
-        "run": run, "format": report_module.REPORT_FORMAT, "judge_used": judge, "config": {"days": days},
+        "run": run, "format": report_module.REPORT_FORMAT, "judge_used": judge, "config": {"days": days, "plan_fingerprint": "plan"},
         "scores": {"total": total, "parts": {name: parts.get(name) for name in report_module.WEIGHTS}},
         "product_issues": [{"id": issue} for issue in issues], "cost_and_time": {"run_real_seconds": 600.0, "total_usd": 0.5},
     }

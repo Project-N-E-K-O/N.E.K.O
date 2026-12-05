@@ -1531,6 +1531,8 @@ async def test_proactive_chat_stops_when_the_next_request_would_be_thirty_minute
     first = dt.datetime.fromisoformat(requests[0]["sim_time"]).timestamp()
     last = dt.datetime.fromisoformat(requests[-1]["sim_time"]).timestamp()
     assert last - first < 30 * 60
+    # It is on record when the request it held back would have come: thirty minutes or more after the first.
+    assert dt.datetime.fromisoformat(stopped[0]["sim_time"]).timestamp() - first >= 30 * 60 - 1
     assert len(requests) == stopped[0]["unanswered"]
 
 
