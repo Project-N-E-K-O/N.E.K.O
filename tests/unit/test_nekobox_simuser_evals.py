@@ -534,6 +534,27 @@ def test_the_evaluation_goes_on_when_the_spot_check_has_no_key(run_dir, monkeypa
     pipeline.evaluate_run(run_dir, use_vectors=False, log=lambda _line: None)
 
 
+def test_the_spot_check_asks_where_the_model_judge_asks(run_dir, monkeypatch):
+    from tests.nekobox.evals import judge_model
+
+    seen = []
+
+    async def judged(*_args, **_kwargs):
+        return {"judge": "model:judge-1", "tasks_judged": 0, "tasks_failed": 0, "cost_usd": 0.0, "real_seconds": 0.0, "stopped": ""}
+
+    async def spot(_run_dir, settings, **_kwargs):
+        seen.append(settings)
+        return {"failed": 0, "stopped": ""}
+
+    monkeypatch.setattr(judge_model, "run", judged)
+    monkeypatch.setattr(ledger_check, "spot_check", spot)
+    judge = judge_model.JudgeSettings(model="judge-1", provider="relay", key_source={"file_section": "relay"}, timeout=33.0)
+    pipeline.evaluate_run(run_dir, judge=judge, use_vectors=False, log=lambda _line: None)
+    assert [(item.model, item.provider, item.key_source, item.timeout) for item in seen] == [
+        ("judge-1", "relay", {"file_section": "relay"}, 33.0),
+    ]
+
+
 # ---------------------------------------------------------------- compare
 
 

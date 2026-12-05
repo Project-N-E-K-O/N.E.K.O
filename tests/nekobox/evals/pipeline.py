@@ -63,7 +63,7 @@ def evaluate_run(
         )
     spot = None
     if ledger_spot_check if ledger_spot_check is not None else judge is not None:
-        spot = check_ledger(run_dir, model=judge.model if judge is not None else "", log=log)
+        spot = check_ledger(run_dir, judge=judge, log=log)
     report = report_module.build(run_dir, box=box, judge=report_judge)
     files = report_module.write(run_dir, report)
     return {
@@ -74,17 +74,27 @@ def evaluate_run(
 
 
 def check_ledger(
-    run_dir: Path, *, model: str = "", budget_usd: float = 1.0, log: Callable[[str], None] = print,
+    run_dir: Path, *, judge: judge_model.JudgeSettings | None = None, model: str = "", budget_usd: float = 1.0,
+    log: Callable[[str], None] = print,
 ) -> dict[str, Any] | None:
     """The ledger's model spot check (new model calls; see :mod:`.ledger_check`). None when it could not start.
 
-    A missing key or address leaves the evaluation as it is: the literal
-    check still goes into the report, and the log says why the spot check did not run.
+    ``judge``: the model judge's settings, whose model, provider and key
+    source the spot check then uses as well (it asks the same endpoint);
+    ``model`` names a model when there are none. A missing key or address
+    leaves the evaluation as it is: the literal check still goes into the
+    report, and the log says why the spot check did not run.
     """
     from tests.nekobox import keys
 
+    settings = ledger_check.SpotSettings(model=model, budget_usd=budget_usd)
+    if judge is not None:
+        settings.model = judge.model or model
+        settings.provider = judge.provider
+        settings.key_source = dict(judge.key_source)
+        settings.timeout = judge.timeout
     try:
-        return asyncio.run(ledger_check.spot_check(run_dir, ledger_check.SpotSettings(model=model, budget_usd=budget_usd), log=log))
+        return asyncio.run(ledger_check.spot_check(run_dir, settings, log=log))
     except keys.KeyError_ as exc:
         log(f"[nekobox ledger] spot check not run: {exc}")
         return None
