@@ -140,7 +140,7 @@ def _append_directives_section(
 def _proactive_directive_hits(lanlan_name: str, draft: str) -> list[str]:
     """Active ban-topic terms that a proactive draft mentions.
 
-    The matching rule (script folding, NFC, word boundaries for spaced
+    The matching rule (script folding, NFKC, word boundaries for spaced
     scripts, bare referents skipped, case kept for pronoun-shaped names) is
     ``memory.user_directives.find_directive_term_hits``, shared with recall's
     shared-experience filter so both hard consumers agree on what counts as a

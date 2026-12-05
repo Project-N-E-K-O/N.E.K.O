@@ -169,6 +169,19 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("Nem me fala de trabalho", BAN, ("trabalho",)),
     ("Não toca no assunto do meu ex", BAN, ("meu ex",)),
 
+    # Missing spellings of the follow-up phrasings (#4512 review).
+    ("회사 이야기 하지 말자", BAN, ("회사",)),
+    ("Ni me hables del trabajo", BAN, ("trabajo",)),
+    ("Nem me fala do trabalho", BAN, ("trabalho",)),
+    ("Nem me fale da escola", BAN, ("escola",)),
+    ("Não toca nesse assunto do meu ex", BAN, ("meu ex",)),
+    ("Давай не будем об экзаменах", BAN, ("экзаменах",)),
+    # 别 next to a compound head but still a request (#4512 review).
+    ("加班这事 女性别提 谢谢", BAN, ("加班",)),
+    ("咱俩个别聊这个工作", BAN, ("工作",)),
+    ("你个别叫我小胖", BAN, ("小胖",)),
+    ("以后工作的稳定性别老提了", BAN, ("工作的稳定性",)),
+
     # ── no cue at all ──
     ("今天天气不错啊", ORDINARY, ()),
     ("这 游 戏 的 音 乐 还 是 挺 挺 好 玩 的", ORDINARY, ()),
@@ -200,6 +213,8 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("级别提升了", ORDINARY, ()),
     ("个别谈话", ORDINARY, ()),
     ("你分别说一下", ORDINARY, ()),
+
+    ("以后少说也得存十万", ORDINARY, ()),
 
     # ── plain venting, deliberately not a cue ──
     ("好烦啊", VENTING, ()),

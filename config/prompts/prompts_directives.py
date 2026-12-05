@@ -272,7 +272,7 @@ def is_semantically_empty_term(term: str) -> bool:
     for such terms, so ``US`` no longer matches the ``us`` in "Want us to…" —
     fixing only this half would silence proactive chat wholesale instead.
 
-    ⚠️ NFC first. Accented Spanish/Portuguese entries (``él`` / ``mí`` / ``você``)
+    ⚠️ Normalized first (NFKC, the same form the hard gates compare in). Accented Spanish/Portuguese entries (``él`` / ``mí`` / ``você``)
     can reach the store decomposed (``e`` + combining acute) from an IME or a
     pasted string, which is a different codepoint sequence from the composed
     form written in the table above — the lookup would silently miss and the
@@ -305,9 +305,9 @@ def close_cjk_gaps(text: str) -> str:
 
 
 def _normalize_referent(term: str) -> str:
-    """NFC, trimmed, whitespace between Han / kana dropped ("这 个" → "这个"),
+    """NFKC, trimmed, whitespace between Han / kana dropped ("这 个" → "这个"),
     other whitespace runs folded to one space ("This  Topic")."""  # noqa: DOCSTRING_CJK
-    return " ".join(close_cjk_gaps(unicodedata.normalize("NFC", term)).split())
+    return " ".join(close_cjk_gaps(unicodedata.normalize("NFKC", term)).split())
 
 
 def _is_capitalized_single_word(normalized: str) -> bool:
@@ -371,7 +371,8 @@ _ZH_CUE_RELUCTANCE_VERBS = (
 )
 _ZH_CUE_FIXED = (
     ("换个话题", "换话题", "聊点别的", "聊别的", "说点别的")
-    + _compose_cues(("以后", "往后", "今后"), ("",), ("少提", "少说", "少聊", "少讲"))
+    # No 少说: "以后少说也得存十万" (少说 = "at least") is not a request.
+    + _compose_cues(("以后", "往后", "今后"), ("",), ("少提", "少聊", "少讲"))
 )
 
 _ZH_TW_CUE_NEGATORS = ("別", "不要", "不許", "不准", "甭")
@@ -390,7 +391,7 @@ _ZH_TW_CUE_RELUCTANCE_VERBS = (
 )
 _ZH_TW_CUE_FIXED = (
     ("換個話題", "換話題", "聊點別的", "聊別的", "說點別的")
-    + _compose_cues(("以後", "往後", "今後"), ("",), ("少提", "少說", "少聊", "少講"))
+    + _compose_cues(("以後", "往後", "今後"), ("",), ("少提", "少聊", "少講"))
 )
 
 EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
@@ -439,7 +440,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
         "얘기하지마", "이야기하지마", "말하지마", "꺼내지마", "언급하지마",
         "묻지마", "물어보지마", "부르지마", "추천하지마",
         "얘기그만", "이야기그만", "얘기는그만", "이야기는그만",
-        "얘기하지말자", "얘기는하지말자", "이야기는하지말자",
+        "얘기하지말자", "얘기는하지말자", "이야기하지말자", "이야기는하지말자",
         "그만얘기", "그만이야기", "얘기는하기싫", "이야기는하기싫",
         "얘기는하지마", "이야기는하지마", "화제바꾸", "주제바꾸", "얘기하기싫",
         "이야기하기싫", "듣기싫",
@@ -451,7 +452,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
         "смени тему", "сменим тему", "давай сменим тему",
         "не называй меня", "не зови меня",
         "не хочу говорить о", "не хочу говорить об", "не хочу говорить про",
-        "давай не будем о", "давай не будем про", "не заводи разговор",
+        "давай не будем о", "давай не будем об", "давай не будем про", "не заводи разговор",
         "не хочу об этом говорить", "не хочу про это говорить",
         "не хочу больше говорить",
         "прекрати говорить", "прекрати упоминать",
@@ -461,7 +462,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
         "не советуй",
     ),
     "es": (
-        "no hables de", "no me hables de", "deja de hablar de", "ni me hables de",
+        "no hables de", "no me hables de", "deja de hablar de", "ni me hables de", "ni me hables del",
         "no hables sobre", "no quiero hablar sobre", "deja de hablar sobre",
         "para de hablar", "no sigas hablando",
         "no hables del", "no me hables del", "deja de hablar del",
@@ -473,7 +474,9 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
     ),
     "pt": (
         "não fale de", "não fale sobre", "não fala de", "não fala sobre",
-        "não toca no assunto", "nem me fala de", "nem me fale de",
+        "não toca no assunto", "não toca nesse assunto", "não toca nisso",
+        "nem me fala de", "nem me fala do", "nem me fala da", "nem me fala dos", "nem me fala das",
+        "nem me fale de", "nem me fale do", "nem me fale da", "nem me fale dos", "nem me fale das",
         "pare de falar", "para de falar", "não mencione", "pare de mencionar",
         "muda de assunto", "mude de assunto", "vamos mudar de assunto",
         "não me chame de", "não quero falar de", "não quero falar sobre",
@@ -573,64 +576,68 @@ _CUE_SPACELESS, _CUE_JA_SHARED, _CUE_SPACED_RE = _build_cue_matchers()
 
 
 # Chinese words whose second character is 别 / 別 (特别, 分别, 区别, 个别,
-# 性别, 级别, 类别, 识别). Inside them 别 is not "don't", so "特别说明一下" or "个别谈话"
-# must not hit the 别说 / 别谈 rows. The 别 is masked before matching, except
-# where it more likely starts the request:
-#   · the verb after it ends the clause ("这种可能性别提了", "等级别提了",
-#     "这部分别说了"): a word like 特别 is followed by more text, a request
-#     by 了 / 吧 / punctuation / the end;
-#   · the head character closes a different word (这个 / 三个别聊, 十分别提,
-#     地区别说, 知识别提, 模特别提): see ``_BIE_HEAD_CLOSES_WORD``.
+# 性别, 级别, 类别, 识别). Inside them 别 is not "don't", so "特别说明一下" or
+# "个别谈话" must not hit the 别说 / 别谈 rows.
+#
+# Masking errs on the side of keeping the cue: a wrongly masked 别 loses the
+# user's ban for good, a wrongly kept one costs one background call the model
+# then rejects. So the 别 is masked only when all three hold:
+#   · it directly follows one of these heads (no space between them);
+#   · the head does not close a different word (这个 / 三个 / 俩个 + 别聊,
+#     十分 + 别提, 地区 + 别说, 模特 + 别提): see ``_BIE_HEAD_CLOSES_WORD``,
+#     spaces before the head skipped (ASR "三 个别聊");
+#   · what follows the 别 is an ordinary two-character word starting with the
+#     verb (说明, 提醒, 推荐, 谈话, 问题 ...): ``_BIE_ORDINARY_NEXT``. Anything
+#     else ("别提了", "别老提", "别问我", "别叫我", "别提 谢谢") keeps the cue.
 _BIE_WORD_HEADS = "特分区區个個性级級类類识識"
 _BIE_WORD_RE = re.compile(rf"(?<=[{_BIE_WORD_HEADS}])[别別]")
-_BIE_REQUEST_TAIL_RE = re.compile(
-    r"(?:再)?(?:提|说|說|讲|講|谈|談|聊|问|問|推|讨论|討論)"
-    r"(?:[了啦吧呗唄嘛啊呀喔哦]|[，。！？、,.!?~…]|$)"
-    # An explicit request structure after 别 is never part of a compound:
-    # "稳定性别再跟我聊了", "可能性别跟我提".
-    r"|(?:再|老|总|總|一直)?(?:跟我|和我|给我|給我|对我|對我)"
-    r"|再(?:跟|和|给|給|对|對)?"
+_BIE_ORDINARY_NEXT = re.compile(
+    r"(?:说明|說明|说法|說法|说一|說一|提醒|提升|提高|提出|提供|提示|提前|提到|提起来"
+    r"|推荐|推薦|推广|推廣|推出|谈话|談話|谈判|談判|问题|問題|问候|問候"
+    r"|讲究|講究|讲话|講話|讨论会|討論會|聊天)"
 )
 # Characters before the head that make the head end another word, so the 别
-# that follows starts the request: 这个 / 三个 + 别聊, 十分 / 部分 + 别提,
-# 地区 + 别说, 等级 + 别说, 同类 + 别提, 知识 + 别提, 可能性 + 别提, 模特 + 别提.
-# Arabic digits included (full-width ones are folded to these first).
-_NUMERALS_AND_DEMONSTRATIVES = "0123456789这那哪一二两三四五六七八九十百千几每某整各些单這兩幾單"
+# that follows starts the request. Arabic digits included (full-width ones
+# are folded to these first).
+_NUMERALS_AND_DEMONSTRATIVES = "0123456789这那哪一二两俩三四五六七八九十百千几每某整各些单這兩倆幾單咱你我他她"
 _BIE_HEAD_CLOSES_WORD = {
     "个": _NUMERALS_AND_DEMONSTRATIVES,
     "個": _NUMERALS_AND_DEMONSTRATIVES,
-    "分": "十部充过過百万萬几幾每",
+    "分": "十部充过過百万萬几幾每学學",
     "区": "地社小园景城市郊山灾牧街",
     "區": "地社小園景城市郊山災牧街",
     "级": "等年班超高初中低升降",
     "級": "等年班超高初中低升降",
-    "类": "同人种分门大小品物鸟鱼",
-    "類": "同人種分門大小品物鳥魚",
+    "类": "同人种分门大小品物鸟鱼这那這",
+    "類": "同人種分門大小品物鳥魚這那",
     "识": "知意认常胆见",
     "識": "知意認常膽見",
-    "性": "能个人天理感本习惯个可",
+    "性": "能个人天理感本习惯可女男定",
     "特": "模独",
 }
 
 
-def _mask_bie_compounds(squeezed: str) -> str:
-    """``squeezed`` with the 别 / 別 of common compounds replaced by NUL.
+def _mask_bie_compounds(spaced: str) -> str:
+    """``spaced`` with the 别 / 別 of ordinary compounds replaced by NUL.
 
     Runs on the text with its whitespace still in place (single spaces): a
-    space between two words ("稳定性 别再聊") is a word boundary the masking
-    must respect, so only a head character right next to the 别 counts.
+    space between the head and 别 is a word boundary, so such a 别 is never
+    masked.
     """  # noqa: DOCSTRING_CJK
     def _mask(match: "re.Match[str]") -> str:
         start = match.start()
-        head = squeezed[start - 1]
-        before = squeezed[start - 2] if start >= 2 else ""
+        head = spaced[start - 1]
+        before_end = start - 1
+        while before_end > 0 and spaced[before_end - 1] == " ":
+            before_end -= 1
+        before = spaced[before_end - 1] if before_end >= 1 else ""
         if before and before in _BIE_HEAD_CLOSES_WORD.get(head, ""):
             return match.group(0)
-        if _BIE_REQUEST_TAIL_RE.match(squeezed, start + 1):
+        if not _BIE_ORDINARY_NEXT.match(spaced, start + 1):
             return match.group(0)
         return "\x00"
 
-    return _BIE_WORD_RE.sub(_mask, squeezed)
+    return _BIE_WORD_RE.sub(_mask, spaced)
 
 
 def has_explicit_ban_cue(text: str) -> bool:

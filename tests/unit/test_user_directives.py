@@ -946,6 +946,35 @@ def test_a_pending_turn_is_still_recognized_after_many_later_hits(tmp_path):
     assert reloaded.get_active(name, now=1101.0)[0]["hit_count"] == hits
 
 
+def test_a_failed_save_leaves_no_trace_in_the_cache(tmp_path, monkeypatch):
+    """If the write fails, the entry and its turn id must not linger in the
+    cache: a retry of the same turn has to be able to write it."""
+    from memory.user_directives import _SAVE_FAILED
+
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    monkeypatch.setattr(mgr, "_save_unlocked", lambda n, raise_on_error=False: _SAVE_FAILED)
+    assert mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0, turn_id="op-1") == {}
+    assert mgr.get_active_terms(name, now=1001.0) == []
+    monkeypatch.undo()
+    stored = mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0, turn_id="op-1")
+    assert stored and stored["hit_count"] == 1
+
+
+def test_a_duplicate_turn_is_reported_as_not_written(tmp_path):
+    import asyncio
+
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    first = asyncio.run(mgr.arecord(name, locale="zh", kind="ban_topic", term="考研", turn_id="op-1"))
+    assert first
+    assert mgr.take_pending_injection(name) is True
+    again = asyncio.run(mgr.arecord(name, locale="zh", kind="ban_topic", term="考研", turn_id="op-1"))
+    assert again == {}
+    # No new pending flag from the duplicate.
+    assert mgr.take_pending_injection(name) is False
+
+
 def test_turn_ids_survive_a_reload(tmp_path):
     mgr = _build_manager(tmp_path)
     name = "Neko"

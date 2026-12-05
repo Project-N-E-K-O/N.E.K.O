@@ -816,8 +816,10 @@ class UserDirectivesManager:
                 if (e["kind"], e["term"].casefold()) == key:
                     if turn_id and turn_id in (e.get("turn_ids") or ()):
                         # The same turn again (an outbox replay after a restart):
-                        # already counted, so no extra hit and no longer lifetime.
-                        return dict(e)
+                        # already counted, so nothing is written. Reported as
+                        # "not written" so the caller does not flag a pending
+                        # injection or count it as stored.
+                        return {}
                     hits = int(e.get("hit_count", 1)) + 1
                     # Never moved backwards: an older turn confirmed after a newer
                     # one must not shorten a directive that is already longer-lived.
@@ -859,7 +861,9 @@ class UserDirectivesManager:
             except Exception:
                 self._cache[name] = prev
                 raise
-            if status == _SAVE_SKIPPED:
+            if status in (_SAVE_SKIPPED, _SAVE_FAILED):
+                # Not on disk: the cache must not claim it is (nor remember the
+                # turn id), or a retry of the same turn would be taken as done.
                 self._cache[name] = prev
                 return {}
             return self._report_if_kept(name, target)

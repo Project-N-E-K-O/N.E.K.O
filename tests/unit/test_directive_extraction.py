@@ -253,6 +253,10 @@ def test_other_kinds_are_skipped_missing_kind_is_accepted():
     # Arabic digits (half- and full-width) and word boundaries kept by spaces.
     "我们这3个别聊工作", "我们这３个别聊工作",
     "以后关于工作的稳定性 别再跟我聊了", "稳定性别再跟我聊了", "可能性别跟我提",
+    # Masking errs toward keeping the cue (#4512 review).
+    "这事 女性别提 谢谢", "学分别提 拜托", "咱俩个别聊这个", "你们俩个别聊工作了",
+    "你个别叫我小胖", "这类别叫我胖子了", "以后工作的稳定性别老提了",
+    "以后工作的稳定性别问我了", "我们这三 个别聊工作",
 ])
 def test_bie_word_masking_keeps_real_requests(text):
     """特别 / 个别 masking must not swallow a request that only borders them."""  # noqa: DOCSTRING_CJK
