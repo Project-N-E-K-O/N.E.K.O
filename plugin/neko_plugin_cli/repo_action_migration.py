@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -147,6 +148,24 @@ def migrate_github_actions(
     return changes
 
 
+_PACKAGE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\.neko-plugin")
+_YAML_SPECIAL_PREFIXES = ("&", "*", "!", "[", "{", "|", ">", "%", "@", "`", "'", '"')
+
+
+def _is_safe_plain_plugin_directory(value: str) -> bool:
+    if (
+        not value
+        or len(value) > 500
+        or value.startswith("/")
+        or value.startswith(_YAML_SPECIAL_PREFIXES)
+        or " #" in value
+        or any(c in value for c in "\\:%?#")
+        or any(ord(c) < 32 or ord(c) == 127 for c in value)
+    ):
+        return False
+    return True
+
+
 def _extract_preserved_workflow_inputs(
     relative_path: Path,
     content: str,
@@ -172,7 +191,7 @@ def _extract_preserved_workflow_inputs(
             if seen_dir:
                 return "", ""
             val = line.removeprefix("      plugin-directory: ").strip()
-            if not val or "\r" in val or "\n" in val or val.startswith(("&", "*")):
+            if not _is_safe_plain_plugin_directory(val):
                 return "", ""
             plugin_directory = val
             seen_dir = True
@@ -180,7 +199,7 @@ def _extract_preserved_workflow_inputs(
             if seen_pkg:
                 return "", ""
             val = line.removeprefix("      package-name: ").strip()
-            if not val or "\r" in val or "\n" in val or val.startswith(("&", "*")):
+            if len(val) > 255 or _PACKAGE_NAME_RE.fullmatch(val) is None:
                 return "", ""
             package_name = val
             seen_pkg = True

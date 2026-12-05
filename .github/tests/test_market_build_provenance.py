@@ -34,8 +34,8 @@ WORKFLOW_SPECS = [
         'Market verify check',
         {'contents': 'read', 'id-token': 'write', 'attestations': 'write'},
         'VERIFY_NEKO_COMMIT',
-        'market-verify-build-123-1',
-        'market-verify-signing-input-123-1',
+        'a_plugin_id-market-verify-build-123-1',
+        'a_plugin_id-market-verify-signing-input-123-1',
         id='verify',
     ),
 ]
@@ -338,14 +338,26 @@ def test_retries_replace_only_the_published_evidence_artifact(
     # Valid plugin ids never contain '-', so the first '-' of the evidence name ends the id and
     # the rest is fixed; the run-scoped names have a different fixed remainder for every id.
     assert '[[ ! "$PLUGIN_ID" =~ ^[a-z][a-z0-9_]*$ ]]' in jobs[build_job]['steps'][0]['run']
-    context = {'github.run_id': '123', 'github.run_attempt': '1', 'inputs.plugin-id': 'a_plugin_id'}
+    context = {
+        'github.run_id': '123',
+        'github.run_attempt': '1',
+        'inputs.plugin-id': 'a_plugin_id',
+        'env.PLUGIN_ID': 'a_plugin_id',
+    }
     build_name = resolve(jobs[build_job]['steps'][-1]['with']['name'], context)
     signing_name = resolve(jobs['evidence']['steps'][-1]['with']['name'], context)
     published_name = resolve(upload['with']['name'], context)
     assert build_name == expected_build
     assert signing_name == expected_signing
     assert published_name == 'a_plugin_id-market-evidence'
-    assert len({build_name, signing_name, published_name}) == 3
+    names = {build_name, signing_name, published_name}
+    if build_job == 'verify':
+        verify_name = resolve(verify_upload['with']['name'], context)
+        assert verify_name == 'a_plugin_id-verification'
+        names.add(verify_name)
+        assert len(names) == 4
+    else:
+        assert len(names) == 3
 
 
 @pytest.mark.parametrize(
