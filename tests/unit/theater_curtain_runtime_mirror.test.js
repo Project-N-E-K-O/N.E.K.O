@@ -204,3 +204,17 @@ test("a cancelled typing block that returns late leaves the next block's typing 
     assert.equal(await fresh, true);
     assert.equal(ctx.galTyping, null);
 });
+
+test("a curtain moved to another theater window's show does not take this show's buttons", () => {
+    // galShowActive() run on its own: suggestions and invitations are hidden only for this show.
+    const start = runtimeSource.indexOf('    function galShowActive() {');
+    const body = runtimeSource.slice(start, runtimeSource.indexOf('    // A real decision', start));
+    const curtainState = { active: true, host: true, sessionId: 'a' };
+    const ctx = vm.createContext({ state: { active: true, sessionId: 'a' }, window: { nekoGalCurtain: { state: () => curtainState } } });
+    vm.runInContext(body.replace('function galShowActive(', 'globalThis.galShowActive = function galShowActive('), ctx);
+    assert.equal(ctx.galShowActive(), true, 'the curtain shows this show');
+    curtainState.sessionId = 'b';
+    assert.equal(ctx.galShowActive(), false, "another window's show: this page keeps its buttons");
+    curtainState.sessionId = '';
+    assert.equal(ctx.galShowActive(), true, 'no session on the curtain yet: as before');
+});

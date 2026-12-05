@@ -32,7 +32,7 @@ function fakeElement(tag) {
     return el;
 }
 
-function createHost({ sources, avatar = 'live2d', confirmAnswer = true, badImages = [], library = [], postReply, mediaJob, director = false } = {}) {
+function createHost({ sources, avatar = 'live2d', confirmAnswer = true, badImages = [], library = [], postReply, mediaJob, director = false, heldPosts = null } = {}) {
     const listeners = {};
     const docListeners = {};
     const channelPosts = [];   // everything posted on a BroadcastChannel
@@ -82,6 +82,14 @@ function createHost({ sources, avatar = 'live2d', confirmAnswer = true, badImage
             if (url === '/api/theater-numeric/stage/sources' && method === 'GET') return json(current);
             if (url === '/api/theater-numeric/stage/sources' && method === 'POST') {
                 if (postReply) return json(postReply(sent));
+                if (heldPosts) {
+                    // The test answers each write itself, in any order; an answer is the stored
+                    // state right after that write.
+                    Object.assign(current, sent);
+                    const snap = JSON.parse(JSON.stringify(current));
+                    snap.effective = { image: snap.image === 'api', music: snap.music === 'plugin' };
+                    return new Promise((resolve) => heldPosts.push({ ok: () => resolve(json(snap)), fail: () => resolve(json({ ok: false }, 500)) }));
+                }
                 Object.assign(current, sent);
                 current.effective = { image: current.image === 'api', music: current.music === 'plugin' };
                 return json(current);
@@ -731,6 +739,31 @@ test("with the page's own theater on another show, the curtain's choices go to t
     assert.equal(local.length, 1, 'not handed to the runtime that would drop it');
     assert.deepEqual(h.channelPosts.filter((m) => m.kind === 'choose').map((m) => [m.text, m.sessionId]), [['right', 'b']]);
     h.stage({ kind: 'end', reason: 't', sessionId: 'b' });
+});
+
+test('answers to two quick source writes that arrive out of order keep the later write', async () => {
+    const held = [];
+    const h = createHost({ sources: IMAGE_OFF, confirmAnswer: false, heldPosts: held });
+    await h.curtain.setSources({});   // nothing to write: just loads the stored state
+    const first = h.curtain.setSources({ image: true });
+    const second = h.curtain.setSources({ music: true });
+    await settle();
+    assert.equal(held.length, 2);
+    held[1].ok();                     // the later write answers first...
+    await second;
+    held[0].ok();                     // ...the earlier one's answer (without music) arrives last
+    await first;
+    const now = JSON.parse(JSON.stringify(await h.curtain.setSources({})));
+    assert.equal(now.music, 'plugin', 'the older answer did not turn music back off');
+    assert.equal(now.image, 'api');
+    // An older write that fails does not report a failure over the newer state either.
+    const third = h.curtain.setSources({ image: false });
+    const fourth = h.curtain.setSources({ music: false });
+    await settle();
+    held[3].ok(); await fourth;
+    held[2].fail();
+    assert.notEqual(await third, null);
+    assert.equal(JSON.parse(JSON.stringify(await h.curtain.setSources({}))).music, 'off');
 });
 
 test('a click on the box in the pet window goes to the theater also while the line is still typing', async () => {

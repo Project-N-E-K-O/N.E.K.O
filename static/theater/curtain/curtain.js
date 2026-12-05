@@ -414,10 +414,16 @@
     return out;
   }
   // Store a choice server-side (sources.json); when a source just became usable, redo the scene.
+  // Writes are numbered: the server stores them in order, but each answer is read back outside
+  // its lock, so answers can arrive out of order. Only the latest write's answer is applied; an
+  // older one (success or failure) leaves the newer state alone.
+  var srcPostSeq = 0;
   function postSources(body) {
+    var my = ++srcPostSeq;
     return api('/sources', 'POST', body).then(function (b) {
+        if (b && b.ok) srcWriteSeq += 1;   // a write landed: a read already under way is stale
+        if (my !== srcPostSeq) return S.sources;
         if (!b || !b.ok) return null;
-        srcWriteSeq += 1;
         var had = { image: canGenImage(), music: canGenMusic() };
         S.sources = b; sourcesP = Promise.resolve(b);
         renderSourcesPanel();
@@ -425,7 +431,7 @@
           var a = S.sceneArgs; S.sceneKey = ''; S.chapter = ''; applyScene(a[0], a[1]);
         }
         return b;
-      }).catch(function () { return null; });
+      }).catch(function () { return my === srcPostSeq ? null : S.sources; });
   }
   // Generation stays off until the user agrees: images send scene text and lines to the image
   // service filled in under API settings (may charge per image, at most one quality redraw per

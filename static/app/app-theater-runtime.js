@@ -615,7 +615,10 @@
         var c = window.nekoGalCurtain;
         if (!state.active || !c || typeof c.state !== 'function') return false;
         var s = c.state();
-        return !!(s.active && s.host);
+        // Only this page's show: after a snapshot of another theater window moved the curtain to
+        // that show, this one keeps its buttons. A curtain without a session yet (first moment of
+        // a show) still counts, as before.
+        return !!(s.active && s.host && (!s.sessionId || !state.sessionId || String(s.sessionId) === String(state.sessionId)));
     }
     // A real decision: the opening route choice, or an invitation the player may accept.
     function galDecision() {
