@@ -136,6 +136,12 @@
         "count": 1,
         "handling": "Short wait for a peer process writing the telemetry branch file; real."
       }
+    },
+    "memory/facts/forget_archive.py": {
+      "file_mtime": {
+        "count": 1,
+        "handling": "Harmless. A change signature only: the embedding worker's skip check for an unchanged fact archive compares every archive file's mtime and size with the previous scan's, never with 'now'."
+      }
     }
   }
 }

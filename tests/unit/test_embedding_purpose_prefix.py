@@ -191,8 +191,10 @@ _EXPECTED_CALL_PURPOSES = {
 def _purposes_in(path: Path) -> list[str | None]:
     """Purposes of the service ``embed`` / ``embed_batch`` calls in one file.
 
-    Covers direct calls and ``functools.partial(<x>.embed_batch, purpose=...)``.
-    A call without a ``purpose=EmbeddingPurpose.X`` keyword yields None.
+    Covers direct calls on ``service`` / ``self._service``, any ``embed`` /
+    ``embed_batch`` call passing ``purpose=`` (whatever the receiver is named),
+    and ``functools.partial(<x>.embed_batch, purpose=...)``. A call without a
+    ``purpose=EmbeddingPurpose.X`` keyword yields None.
     """
     found: list[tuple[int, int, str | None]] = []
 
@@ -215,9 +217,11 @@ def _purposes_in(path: Path) -> list[str | None]:
         func = node.func
         if isinstance(func, ast.Attribute) and func.attr in ("embed", "embed_batch"):
             receiver = ast.unparse(func.value)
-            # Only the embedding service (``self._service`` / ``service``),
-            # not the knowledge adapter calling its own wrappers.
-            if receiver in ("service", "self._service"):
+            # The embedding service under its usual names, and any call that
+            # passes ``purpose=`` whatever its receiver is called. Calls on the
+            # knowledge adapter's own wrappers (no ``purpose``) are not ours.
+            has_purpose = any(kw.arg == "purpose" for kw in node.keywords)
+            if receiver in ("service", "self._service") or has_purpose:
                 found.append((node.lineno, node.col_offset, _purpose_of(node.keywords)))
         elif (
             isinstance(func, ast.Attribute) and func.attr == "partial"
@@ -253,3 +257,15 @@ def test_no_unlisted_production_call_site():
             if _purposes_in(path):
                 unlisted.append(relative)
     assert unlisted == []
+
+
+def test_the_guard_sees_a_purpose_call_under_any_receiver_name(tmp_path):
+    source = tmp_path / "sample.py"
+    source.write_text(
+        "async def f(svc, embedder, other):\n"
+        "    await svc.embed_batch(['a'], purpose=EmbeddingPurpose.QUERY)\n"
+        "    await other.embed('b', purpose='document')\n"
+        "    await embedder.embed('c')\n",
+        encoding="utf-8",
+    )
+    assert _purposes_in(source) == ["QUERY", "<non-literal>"]
