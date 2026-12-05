@@ -131,6 +131,31 @@ test('the mood request carries only title, artist, NetEase id and tags', async (
     assert.equal(h.window.nekoMusicMood.category(), 'unknown');
 });
 
+test('the mood request carries the local mutation token and retries once with a fresh one', async () => {
+    const calls = [];
+    let refreshed = 0;
+    const window = {
+        getMusicPlaybackSnapshot: () => ({ audible: true, playbackId: 'pb-1', track: { name: '晴天', neteaseId: 1 } }),
+        nekoLocalMutationSecurity: {
+            async getMutationHeaders() { return { 'X-Test-Token': 't' + refreshed }; },
+            async refreshToken() { refreshed++; }
+        },
+        addEventListener() {}, dispatchEvent() {}, setInterval() { return 1; },
+        clearInterval() {}, setTimeout() { return 1; }, clearTimeout() {}
+    };
+    const fetch = (url, init) => {
+        calls.push(init.headers['X-Test-Token']);
+        return Promise.resolve(calls.length === 1
+            ? { ok: false, json: async () => ({ error_code: 'csrf_validation_failed' }) }
+            : { ok: true, json: async () => ({ category: 'joyful', confidence: 0.7 }) });
+    };
+    vm.runInNewContext(MOOD, { window, fetch, AbortController, CustomEvent: class { constructor(t) { this.type = t; } }, Date, console });
+    window.nekoMusicMood.sync();
+    await flush();
+    assert.deepEqual(calls, ['t0', 't1']);
+    assert.equal(window.nekoMusicMood.category(), 'joyful');
+});
+
 test('no player snapshot API, no mood request', async () => {
     const h = moodHarness(null);
     h.window.nekoMusicMood.sync(); await flush();

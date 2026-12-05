@@ -33,6 +33,34 @@
         return { name, artist, netease_id: neteaseId, tags };
     }
 
+    // The endpoint spends model quota, so it takes the shared local-mutation token.
+    async function mutationHeaders(refresh) {
+        const headers = { 'Content-Type': 'application/json' };
+        const security = window.nekoLocalMutationSecurity;
+        if (security && typeof security.getMutationHeaders === 'function') {
+            try {
+                if (refresh && typeof security.refreshToken === 'function') await security.refreshToken();
+                Object.assign(headers, await security.getMutationHeaders());
+            } catch (_) { /* the endpoint answers csrf_validation_failed; retried once below */ }
+        }
+        return headers;
+    }
+
+    async function requestMood(body, signal) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const response = await fetch('/api/music/mood', {
+                method: 'POST', headers: await mutationHeaders(attempt > 0),
+                body: JSON.stringify(body), signal
+            });
+            let data = null;
+            try { data = await response.json(); } catch (_) { data = null; }
+            if (attempt === 0 && data && data.error_code === 'csrf_validation_failed') continue;
+            if (!response.ok) throw new Error('classification unavailable');
+            return data;
+        }
+        throw new Error('classification unavailable');
+    }
+
     function notify() {
         window.dispatchEvent(new CustomEvent('neko-music-mood-change'));
     }
@@ -53,15 +81,7 @@
         const token = key, abort = new AbortController();
         controller = abort;
         const timer = window.setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
-        fetch('/api/music/mood', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(body),
-            signal: abort.signal
-        }).then(response => {
-            if (!response.ok) throw new Error('classification unavailable');
-            return response.json();
-        }).then(data => {
+        requestMood(body, abort.signal).then(data => {
             if (controller !== abort || key !== token || abort.signal.aborted) return;
             result = data && typeof data === 'object' ? data : null;
             state = result ? 'ready' : 'unavailable'; changedAt = Date.now();

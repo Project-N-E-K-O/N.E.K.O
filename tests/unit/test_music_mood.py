@@ -198,3 +198,30 @@ async def test_the_request_is_bounded_and_framed(monkeypatch):
     assert "======" not in payload
     assert count_tokens(payload) <= MUSIC_MOOD_INPUT_MAX_TOKENS
     assert "晴天" in payload
+
+
+def test_the_endpoint_refuses_requests_without_the_local_mutation_token(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from main_routers import music_router
+
+    started = []
+
+    async def classify(track):
+        started.append(track)
+        return {"category": "calm"}
+
+    monkeypatch.setattr(music_mood.classifier, "classify", classify)
+    app = FastAPI()
+    app.include_router(music_router.router)
+    client = TestClient(app)
+    body = '{"name": "晴天", "artist": "周杰伦", "netease_id": 186016}'
+    for headers in (
+        {"Content-Type": "text/plain", "Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+        {"Content-Type": "application/json"},
+    ):
+        response = client.post("/api/music/mood", content=body.encode("utf-8"), headers=headers)
+        assert response.status_code == 403, (headers, response.status_code)
+        assert response.json()["error_code"] == "csrf_validation_failed"
+    assert started == []

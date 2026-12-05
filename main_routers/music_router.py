@@ -521,8 +521,15 @@ async def classify_music_mood(request: Request):
     """
     from pydantic import ValidationError
 
+    from main_routers.system_router._shared import _validate_local_mutation_request
     from utils.music_mood import MoodTrack, classifier as music_mood_classifier
 
+    # It spends model quota: only this app's own pages may ask.
+    rejected = _validate_local_mutation_request(
+        request, error_defaults={"error": "csrf_validation_failed", "error_code": "csrf_validation_failed"},
+    )
+    if rejected is not None:
+        return rejected
     try:
         track = MoodTrack.model_validate(await request.json())
     except (ValidationError, ValueError):
