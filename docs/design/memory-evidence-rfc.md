@@ -153,7 +153,9 @@ every three minutes besides. With long-term memory sync on, only the organizing
 device runs that pass: a confirmation given on another device counts once the
 organizer, or a device that takes the role over after two hours without
 renewal, reads it within those 2.2 days on its own clock. Read later, the
-reflection stays pending until it is brought up and confirmed again (2.0).
+score-driven pass leaves the reflection pending; it is still confirmed when it
+is brought up and confirmed again (2.0) or confirmed by hand in the memory
+browser.
 
 The tier is a decision result, not always the literal stored `status` field.
 With powerful memory enabled:

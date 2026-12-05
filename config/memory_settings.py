@@ -37,8 +37,9 @@ TIME_COMPRESSED_TABLE_NAME = "time_indexed_compressed"
 # With sync on, only the organizing device runs that pass (memory.organizer): a
 # confirmation given on another device counts once the organizer, or a device
 # that takes the role over after two hours without renewal, reads it within
-# those 2.2 days (on its own clock). Read later, it stays pending until it is
-# brought up and confirmed again, which takes it to 2.0.
+# those 2.2 days (on its own clock). Read later, the score-driven pass leaves
+# it pending; confirming it again when it is brought up (2.0), or by hand in the
+# memory browser, still confirms it.
 EVIDENCE_CONFIRMED_THRESHOLD = 0.95  # score ≥ 0.95 → confirmed
 EVIDENCE_PROMOTED_THRESHOLD = 2.0    # score ≥ 2 → promoted
 EVIDENCE_ARCHIVE_THRESHOLD = -2.0    # score ≤ -2 → archive_candidate
