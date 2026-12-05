@@ -5,7 +5,7 @@ import pythonPackagesZhCn from '@/i18n/python-packages/zh-CN'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, markRaw, nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessage } from 'element-plus'
 import PluginAuthoring from './PluginAuthoring.vue'
 import authoringEnUs from '@/i18n/authoring/en-US'
 import authoringZhCn from '@/i18n/authoring/zh-CN'
@@ -425,10 +425,17 @@ beforeEach(() => {
   market.listMarketZones.mockResolvedValue([{ id: 'game', name: 'Game' }])
 })
 
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers()
   cleanup?.()
   cleanup = undefined
+  // The workbench reports results through ElMessage toasts, which live outside the
+  // app with a 3s auto-close timer. Clearing document.body only detaches them; close
+  // them while happy-dom is still up and wait until they are removed (which clears the
+  // timer), so the timer cannot run the leave transition after teardown and fail the
+  // run with an unhandled `requestAnimationFrame is not defined`.
+  ElMessage.closeAll()
+  await vi.waitFor(() => expect(document.querySelector('.el-message')).toBeNull())
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
