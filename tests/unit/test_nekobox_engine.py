@@ -1100,6 +1100,34 @@ async def test_when_her_time_is_up_the_moment_ends_whatever_she_asked_for(tmp_pa
     assert engine.sim_now() - session.start <= dt.timedelta(minutes=61)
 
 
+async def test_a_wait_in_the_same_response_as_other_calls_leaves_them_undone_once_her_time_is_up(tmp_path):
+    # One response: a wait that uses up the rest of a morning, then a message. The message is not sent
+    # after her time is up; it gets a result like every call, and she is told once all have theirs.
+    engine = _engine(tmp_path, page=FakePage(), max_requests=None, steps=[OPEN, wait(240) + say("late")])
+    assert await engine._run_session(_session()) is True
+    assert engine.front.sent == []
+    assert results(engine)[-1] == "（没有做：你得走了。）"
+    tail = engine.simuser.context.items[-5:]
+    assert [item.get("type") or item.get("role") for item in tail] == [
+        "function_call", "function_call", "function_call_output", "function_call_output", "user",
+    ]
+    assert tail[-1]["content"].endswith("你该出门了，不能再待了，聊天窗口关了。")
+    assert engine.recorder.read_stream("simuser_moments")[0]["how"] == "capped"
+
+
+async def test_short_waits_one_after_another_do_not_keep_the_proactive_timer_from_firing(tmp_path):
+    # The page's countdown goes on while she does one short thing after another: twelve waits of half
+    # a minute see the requests one six-minute wait would, not none because each started the countdown over.
+    page = FakePage()
+    engine = _engine(tmp_path, page=page, max_requests=0, steps=[OPEN, say("m1")] + [wait(0.5)] * 12 + [leave()])
+    engine.config.proactive.base_interval_seconds = 60.0
+    assert await engine._run_session(_session()) is True
+    assert page.log.count("proactive") >= 3
+    # And no request comes within twenty seconds of her message, as on the page.
+    first = _events(engine, "proactive_request")[0]
+    assert dt.datetime.fromisoformat(first["sim_time"]).timestamp() - engine._last_user_message_epoch >= 20.0
+
+
 async def test_a_moment_never_runs_into_the_next_session(tmp_path):
     engine = _engine(tmp_path, page=FakePage(), max_requests=None, steps=[OPEN, wait(240)])
     first = _session(kind="evening")

@@ -266,6 +266,8 @@ class _Moment:
     want_to_come_back: int | None = None
     #: The floor, when this is the last moment of a day it applies to.
     floor: _Floor | None = None
+    #: What she is to be told once the calls of the response at hand all have their results.
+    untold: str = ""
 
     def end(self, *, ok: bool, how: str, why: str) -> None:
         self.over, self.ok, self.how, self.why = True, ok, how, why
@@ -478,6 +480,9 @@ class Engine:
         #: stop (nobody answering) is on record yet: once per stop, however many stretches meet it.
         self._timer: ProactiveTimer | None = None
         self._timer_stop_recorded = False
+        #: When the open window's timer fires next (simulated epoch), once it has been worked out: a stretch
+        #: that ends before then leaves it for the next one, as the page's own countdown goes on.
+        self._timer_due: float | None = None
         #: Real time when the last thing she did began: typing time is counted from there.
         self._her_last_action = time.monotonic()
         #: What the simulated user has cost so far, and where the run stops for her spending.
@@ -1650,6 +1655,7 @@ class Engine:
             # Only a message she really sent resets the page's timer.
             self._timer.reset()
             self._timer_stop_recorded = False
+            self._timer_due = None
         # Only now anything that waits: an interruption during it finds the message on record.
         await self._set_desktop(self._screen_scene, attended=True, touch=True)
         reply = await self.front.wait_reply(pending, timeout=speed.turn_timeout_real_seconds)
@@ -1822,6 +1828,7 @@ class Engine:
     def _new_timer(self) -> None:
         proactive = self.config.proactive
         self._timer_stop_recorded = False
+        self._timer_due = None
         self._timer = ProactiveTimer(
             proactive.base_interval_seconds, self.rng, stop_when_unanswered=proactive.stop_when_unanswered
         )
@@ -1891,25 +1898,39 @@ class Engine:
             if not calls:
                 self._counts["simuser_without_tool"] += 1
             for call in calls:
+                if not moment.over and self.sim_epoch() >= moment.deadline:
+                    # One call of a response (a long wait) can use up the time the calls after it would need.
+                    self._time_is_up(moment, why="time", tell=False)
                 if moment.over:
                     # Every call gets a result, or the next request would be refused.
-                    self.simuser.answer(call, "（没有做：你已经走了。）")
+                    self.simuser.answer(call, "（没有做：你得走了。）" if moment.how == "capped" else "（没有做：你已经走了。）")
                     continue
                 moment.tools[call.name] += 1
                 self._counts[f"simuser_tool:{call.name}"] += 1
                 result = await self._carry_out(call, moment)
                 self.simuser.answer(call, result)
                 self._her_last_action = time.monotonic()
+            if moment.untold:
+                # Told after every call of the response has its result.
+                self.simuser.tell(moment.untold)
+                moment.untold = ""
         if moment.how == "walk_away" and moment.ok and self.front.connected:
             await self._walk_away(session, moment)
         return moment
 
-    def _time_is_up(self, moment: "_Moment", *, why: str) -> None:
-        """The safety net: the moment is over whatever she would do next. She is told, the window is closed for her."""
+    def _time_is_up(self, moment: "_Moment", *, why: str, tell: bool = True) -> None:
+        """The safety net: the moment is over whatever she would do next. She is told, the window is closed for her.
+
+        ``tell``: now; otherwise once the calls of the response at hand all have their results.
+        """
         assert self.simuser is not None
         session = moment.session
         reason = TIME_UP_TEXT.get(session.kind, "有别的事了") if why == "time" else "有别的事了"
-        self.simuser.tell(f"[{clock(self.sim_now())}] 你{reason}，不能再待了，聊天窗口关了。")
+        note = f"[{clock(self.sim_now())}] 你{reason}，不能再待了，聊天窗口关了。"
+        if tell:
+            self.simuser.tell(note)
+        else:
+            moment.untold = note
         self._event(
             "moment_capped", session_id=session.session_id, why=why, calls=moment.calls,
             minutes=round((self.sim_epoch() - moment.started) / 60.0, 1),
@@ -2147,9 +2168,10 @@ class Engine:
             return True
 
         while True:
-            delay = timer.next_delay()
             earliest = self._last_user_message_epoch + MIN_SECONDS_AFTER_USER_INPUT
-            fire_at = max(self.sim_epoch() + delay, earliest)
+            if self._timer_due is None:
+                self._timer_due = self.sim_epoch() + timer.next_delay()
+            fire_at = max(self._timer_due, earliest)
             # Before the stretch's end and the sandbox cap: a stop that already happened is recorded.
             if stopped_at(fire_at):
                 break
@@ -2179,6 +2201,8 @@ class Engine:
             body = result.get("body") if isinstance(result.get("body"), dict) else {}
             action = str(body.get("action") or "")
             reason = str(body.get("reason_code") or "")
+            # Fired: the next firing is worked out afresh from here.
+            self._timer_due = None
             timer.request_sent(
                 status=result.get("status"), reason_code=reason,
                 next_schedule_fixed_mode=body.get("next_schedule_fixed_mode"),
