@@ -786,9 +786,11 @@ def test_an_icebreaker_given_up_ends_its_route_now_or_when_the_window_closes():
     features2._text = lambda key: ""
     original = backend2._icebreaker
 
-    def refuse_end_once(path, body, request, refused=[False]):
-        if path == "/route/end" and not refused[0]:
-            refused[0] = True
+    ended_once = {"refused": False}
+
+    def refuse_end_once(path, body, request):
+        if path == "/route/end" and not ended_once["refused"]:
+            ended_once["refused"] = True
             return httpx.Response(500, json={"ok": False})
         return original(path, body, request)
 
