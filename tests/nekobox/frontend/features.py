@@ -918,36 +918,69 @@ class Features:
             text += f"（{'；'.join(notes)}）"
         return [Shown(UI, f"{text}。{buttons_text(buttons)}", now, "settings")]
 
-    async def _read_waiting_cards(self, now: float) -> list[Shown]:
+    async def _waiting_rows(self) -> list[dict[str, Any]] | None:
+        """What waits for an answer now, read as the page reads it; None when it cannot be read."""
         status, body = await self.page.call("GET", "/api/agent/questions")
         if status != 200:
             status, body = await self.page.call("GET", "/api/agent/questions", params={"local_only": 1})
         rows = body.get("questions") if status == 200 and isinstance(body, dict) else None
+        return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else None
+
+    async def _read_waiting_cards(self, now: float) -> list[Shown]:
         shown: list[Shown] = []
-        for row in rows or []:
-            if isinstance(row, dict) and str(row.get("task_id") or "").startswith(SETTINGS_TASK_PREFIX):
+        for row in await self._waiting_rows() or []:
+            if str(row.get("task_id") or "").startswith(SETTINGS_TASK_PREFIX):
                 if str(row["task_id"]) not in self._settings_cards:
                     shown.extend(await self._settings_card(row, now))
         return shown
 
+    async def _still_waits(self, task_id: str, question_id: str) -> bool | None:
+        """Whether this very question still waits (the page's ``whetherWaits``); None when that cannot be read."""
+        rows = await self._waiting_rows()
+        if rows is None:
+            return None
+        return any(
+            str(row.get("task_id")) == task_id and isinstance(row.get("question"), dict)
+            and str(row["question"].get("id") or "") == question_id
+            for row in rows
+        )
+
     async def _press_settings(self, button: Button, now: float) -> list[Shown]:
+        """Answer a settings card the way the page does (``answer`` in ``static/app/app-nekopower-ask.js``).
+
+        A refusal other than 409 leaves the card up to be answered again; so
+        does an answer whose fate is not known (the connection broke, or 504)
+        while the same question is seen to wait still. Where it waits no
+        more, the card goes, and nobody claims it was answered.
+        """
         task_id = button.action["task_id"]
+        question_id = button.action["question_id"]
         status, body = await self.page.call(
             "POST", f"/api/agent/commissions/{quote(task_id, safe='')}/answer",
-            json_body={"question_id": button.action["question_id"], "choice": button.action["choice"]},
+            json_body={"question_id": question_id, "choice": button.action["choice"]},
         )
-        card = self._settings_cards.pop(task_id, {"name": "设置", "diffs": []})
-        self.pressables.withdraw(f"settings:{task_id}")
         outcome = str(body.get("outcome") or "") if isinstance(body, dict) else ""
-        self._note("settings_answer", now, task_id=task_id, setting_key=card.get("key", ""), choice=button.action["choice"],
-                   status=status, outcome=outcome)
+        card = self._settings_cards.get(task_id, {"name": "设置", "diffs": [], "key": ""})
         stamp = f"[{_clock(now)}] 你点了「{button.text}」"
+        fate = "answered" if status == 200 else "stale" if status == 409 else "refused"
+        if status is None or status == 504:
+            waits = await self._still_waits(task_id, question_id)
+            fate = "unsure" if waits is None else "refused" if waits else "gone"
+        self._note("settings_answer", now, task_id=task_id, setting_key=card.get("key", ""), choice=button.action["choice"],
+                   status=status, outcome=outcome, fate=fate)
+        if fate in ("refused", "unsure"):
+            # The card stays and can be pressed again.
+            return [Shown(UI, f"{stamp}，但没送出去（出错了），卡片还在，可以再点。", now, "settings")]
+        self._settings_cards.pop(task_id, None)
+        self.pressables.withdraw(f"settings:{task_id}")
+        if fate == "gone":
+            return [Shown(UI, f"{stamp}，不知道改没改成，卡片已经不在了。", now, "settings")]
         change = f"{card['name']} {'；'.join(card['diffs'])}".strip()
         if outcome == "accepted":
             return [Shown(UI, f"{stamp}：改好了（{change}）。", now, "settings")]
         if outcome == "declined":
             return [Shown(UI, f"{stamp}，没有改。", now, "settings")]
-        if outcome in ("stale", "drifted") or status == 409:
+        if outcome in ("stale", "drifted") or fate == "stale":
             # 409: answered, withdrawn or replaced meanwhile, or the setting changed elsewhere.
             return [Shown(UI, f"{stamp}，但这张卡片已经失效了，没有改。", now, "settings")]
         return [Shown(UI, f"{stamp}，但没改成（出错了）。", now, "settings")]

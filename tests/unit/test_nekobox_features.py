@@ -133,6 +133,10 @@ class Backend:
         if path.startswith("/api/agent/commissions/"):
             if self.answer_outcome == "conflict":
                 return httpx.Response(409, json={"detail": {"code": "not_taken"}})
+            if self.answer_outcome == "unavailable":
+                return httpx.Response(503, json={"detail": "busy"})
+            if self.answer_outcome == "drop":
+                raise httpx.ReadError("the connection broke after the answer went out")
             return httpx.Response(200, json={"success": True, "outcome": self.answer_outcome})
         if path.startswith("/api/proactive/recommendations/") and path.endswith("/events"):
             recommendation_id = path.split("/")[4]
@@ -889,3 +893,43 @@ def test_a_song_accepted_by_hand_after_the_countdown_failed_sends_the_countdowns
     assert len(accepted) == 2 and accepted[0] == accepted[1]
     assert accepted[0]["reason"] == "countdown_elapsed" and accepted[0]["occurred_at"] == DAY1_MORNING + 10
     assert "选了《晴天》" in pressed[0].text
+
+
+def test_a_settings_answer_that_did_not_get_through_leaves_the_card_to_press_again():
+    backend = Backend()
+    backend.answer_outcome = "unavailable"
+    features = _features(backend)
+
+    async def scenario():
+        features.page._ui_frames.append(_card())
+        card = await features.take_frames(DAY1_MORNING)
+        label = _labels(card)["只这一次"]
+        refused = await features.press(label, DAY1_MORNING + 5)
+        backend.answer_outcome = "accepted"
+        again = await features.press(label, DAY1_MORNING + 8)
+        return refused, again
+
+    refused, again = _run(scenario())
+    assert "没送出去" in refused[0].text and "卡片还在" in refused[0].text
+    assert "改好了" in again[0].text and not features.pressables.has("settings:self-settings:Nana:ss-abc")
+    assert len([item for item in backend.requests if item["path"].endswith("/answer")]) == 2
+
+
+@pytest.mark.parametrize("still_waiting, card_stays, says", [(True, True, "卡片还在"), (False, False, "不知道改没改成")])
+def test_an_answer_of_unknown_fate_is_looked_into_like_the_page_does(still_waiting, card_stays, says):
+    backend = Backend()
+    backend.answer_outcome = "drop"
+    row = _card()
+    if still_waiting:
+        backend.questions = [{"task_id": row["task_id"], "title": "t", "question": row["question"], "route": None}]
+    features = _features(backend)
+
+    async def scenario():
+        features.page._ui_frames.append(_card())
+        card = await features.take_frames(DAY1_MORNING)
+        return await features.press(_labels(card)["只这一次"], DAY1_MORNING + 5)
+
+    pressed = _run(scenario())
+    assert says in pressed[0].text
+    assert features.pressables.has("settings:self-settings:Nana:ss-abc") is card_stays
+    assert backend.sent("/api/agent/questions"), "it read what still waits"
