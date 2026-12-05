@@ -10,8 +10,9 @@ export const PARSE_DOCUMENT_COLLECT_MS = 100
 // queued, or being parsed.
 export const MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE = 20
 
-// Uploads to the local parser that run at the same time across all surfaces.
-// The parser has no queue of its own, so the rest wait here.
+// Uploads to the local parser that run at the same time across all surfaces
+// of this page. The parser has no queue of its own, so the rest wait here in
+// arrival order. This only limits what the page sends.
 export const MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES = 2
 
 let runningParses = 0

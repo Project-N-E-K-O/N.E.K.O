@@ -32,8 +32,11 @@ export type HostedApi = {
    * Parse a user-selected PDF/DOCX. The host asks the user first; calls made
    * within about 100 ms of the first share one dialog listing every file, and
    * a call made after that dialog is shown is rejected with
-   * `document_parse_busy`. Accepted files are parsed at most 2 at a time
-   * app-wide; a panel can have at most 20 files waiting, queued, or parsing.
+   * `document_parse_busy`. Call it for every file synchronously in the event
+   * handler: an accepted `useConfirm()` covers only the one call right after
+   * it. Accepted files are uploaded at most 2 at a time across the plugin
+   * manager page, in arrival order; a panel can have at most 20 files
+   * waiting, queued, or parsing.
    * Confirmation and queue time count toward `timeoutMs` (default 30000).
    * Rejects with a `HostedDocumentError`; a call aborted through its own
    * `signal` rejects with an `Error` whose `name` is `"AbortError"` (the same
@@ -70,8 +73,8 @@ export type PluginDisplayApi = {
  *   dialog is still collecting calls, a new call joins it instead. While an
  *   action confirmation from `confirm` is open, the call is rejected with
  *   `document_parse_permission_denied`, not busy.) Retry only from a
- *   new user event; a retry from other async code (other than right after a
- *   `useConfirm()` the user accepted) is not user initiated and is rejected
+ *   new user event; a retry from other async code (other than the one call
+ *   right after a `useConfirm()` the user accepted) is not user initiated and is rejected
  *   with `document_parse_permission_denied`.
  */
 export type HostedDocumentErrorCode =

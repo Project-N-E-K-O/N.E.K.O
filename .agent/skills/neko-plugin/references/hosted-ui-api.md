@@ -60,19 +60,23 @@ type HostedApi = {
   (`ParsedHostedDocument`: `name`, `sourceType`, `mime`, `originalSize`,
   `chars`, `encoding`, `truncated`, `content`, `meta?`). Needs the
   `document:parse` permission and must be called directly from a user event
-  handler (change, click, drop) or right after a `useConfirm()` the user
-  accepted; `userInitiated` does not apply here, later calls are rejected.
+  handler (change, click, drop) or as the one call right after a
+  `useConfirm()` the user accepted (only that single call; a second call
+  after the same confirm is rejected); `userInitiated` does not apply here,
+  later calls are rejected.
   The host asks the user before uploading. For several files call it once
-  per file in the same handler: calls within about 100 ms of the first share
+  per file synchronously in the event handler itself (not after an
+  `await confirm(...)`, which covers only one call): calls within about 100 ms of the first share
   one dialog that lists every file; a call made after the dialog is shown is
   rejected with `document_parse_busy` and never rides on that answer. Accept
   starts all listed files, cancel rejects all with
   `document_parse_permission_denied`; aborting one call's `signal` drops only
-  that file. Accepted files are parsed at most 2 at a time app-wide, the rest
-  queue. A panel can have at most 20 files waiting, queued, or parsing; more
+  that file. Accepted files are uploaded at most 2 at a time across the
+  plugin manager page, the rest queue in arrival order (an aborted upload may
+  still be finishing on the parser). A panel can have at most 20 files waiting, queued, or parsing; more
   reject with `document_parse_busy`. While an action `confirm` dialog is open
   the call is rejected with `document_parse_permission_denied` instead. Retry a busy rejection only from a new
-  user event (or right after an accepted `useConfirm()`); a retry from a
+  user event (or as the one call right after an accepted `useConfirm()`); a retry from a
   timer or other async code is rejected with
   `document_parse_permission_denied`. Confirmation and queue time count
   toward `timeoutMs` (default 30 s from the call); pass a larger one if

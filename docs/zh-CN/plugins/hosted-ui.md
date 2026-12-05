@@ -382,7 +382,7 @@ type HostedApi = {
 
   上传前，宿主会弹框询问用户是否允许插件解析该文件。要处理多个文件，请在同一个处理器里对每个文件各调用一次 `parseDocument()`：宿主会收集第一次调用之后约 100 毫秒内到达的调用，然后弹出一个对话框，列出这些文件的全部名字。对话框弹出后列表不再增加：它打开期间到达的调用会以 `document_parse_busy` 拒绝，不受用户这次选择的影响。点允许，列出的文件全部开始解析；点取消，全部以 `document_parse_permission_denied` 拒绝。通过某次调用的 `signal` 中止时，只会把那一个文件移除。
 
-  允许后的文件分几次解析（整个应用同时最多 2 个），其余的排队等待。每个面板同时最多有 20 个文件处于等待确认、排队或解析中，超出的调用会以 `document_parse_busy` 拒绝。操作确认框（按钮或表单的 `confirm` 选项）打开期间，`parseDocument()` 会以 `document_parse_permission_denied` 拒绝，不要把它当作 busy 处理。不要在定时器或其他回调里自动重试 `document_parse_busy`：重试必须来自新的用户事件（例如再次点击或拖放），并且要等当前这些文件处理完。从其他异步代码发起的重试（用户刚接受的 `useConfirm()` 之后除外）不算用户发起，会以 `document_parse_permission_denied` 拒绝。
+  允许后的文件分几次上传（同一个插件管理页面里所有面板合计同时最多 2 个），其余的排队，按到达顺序开始。这个限制只管页面发出的请求；上传已中止的文件，本地解析器那边可能还在处理。每个面板同时最多有 20 个文件处于等待确认、排队或解析中，超出的调用会以 `document_parse_busy` 拒绝。操作确认框（按钮或表单的 `confirm` 选项）打开期间，`parseDocument()` 会以 `document_parse_permission_denied` 拒绝，不要把它当作 busy 处理。不要在定时器或其他回调里自动重试 `document_parse_busy`：重试必须来自新的用户事件（例如再次点击或拖放），并且要等当前这些文件处理完。从其他异步代码发起的重试不算用户发起，会以 `document_parse_permission_denied` 拒绝。用户接受 `useConfirm()` 之后，只有紧接着的那一次调用算用户发起：如果先问一句、再对每个文件各调一次 `parseDocument()`，只有第一个文件能通过，其余的会以 `document_parse_permission_denied` 拒绝。要解析多个文件，请直接在事件处理器里同步地对每个文件调用 `parseDocument()`，让它们合并进同一个确认框。
 
   用户在确认框上花的时间和文件排队的时间都计入超时（默认 30 秒，从调用时开始计算）。如果用户可能需要更久才能决定、一次要解析多个文件，或文档较大，请传入更大的 `timeoutMs`。
 
