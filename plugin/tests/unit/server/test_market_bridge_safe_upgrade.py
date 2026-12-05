@@ -2683,3 +2683,203 @@ async def test_market_full_lifecycle_install_upgrade_override_uninstall_preserve
         set_global_manager(None)
         with state.acquire_plugins_write_lock():
             state.plugins.pop(plugin_id, None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("mode", "incoming_version", "expected_previous"),
+    [
+        ("reinstall", "2.0.0", "1.0.0"),
+        ("upgrade", "2.0.0", "1.0.0"),
+        ("upgrade", "3.0.0", "2.0.0"),
+    ],
+)
+async def test_market_reinstall_and_same_version_upgrade_preserve_previous_version(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    incoming_version: str,
+    expected_previous: str,
+) -> None:
+    from plugin.server.application.install_source.models import LockEntry, SourceDetailMarket
+
+    plugins_root = tmp_path / "plugins"
+    profiles_root = tmp_path / "profiles"
+    plugin_dir = plugins_root / "demo"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\nversion = "2.0.0"\n', encoding="utf-8")
+    package_path = tmp_path / "demo.neko-plugin"
+    package_path.write_bytes(b"package")
+
+    entry = LockEntry(
+        root_id="user",
+        directory_name="demo",
+        plugin_id="demo",
+        package_id="demo",
+        channel="market",
+        reason="user_requested",
+        installed_at="2026-08-29T00:00:00.000000Z",
+        updated_at="2026-08-29T00:00:00.000000Z",
+        last_seen_at="2026-08-29T00:00:00.000000Z",
+        source_detail=SourceDetailMarket(
+            plugin_market_id="demo",
+            version="2.0.0",
+            package_url="https://example.invalid/demo-2.0.0.neko-plugin",
+            package_sha256="a" * 64,
+            payload_hash=None,
+            channel="stable",
+            published_at="2026-08-29T00:00:00.000000Z",
+            previous_version="1.0.0",
+        ),
+    )
+    _configure_paths(monkeypatch, plugins_root=plugins_root, profiles_root=profiles_root, entry=entry)
+    monkeypatch.setattr(market_bridge, "_download_package", lambda _url, _task: _async_value(package_path))
+    monkeypatch.setattr(market_bridge, "_verify_sha256_file", lambda *args, **kwargs: "passed")
+    monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda _path: None)
+
+    captured_requests: list[InstallTransactionRequest] = []
+
+    async def capture_replace(
+        _self: PluginInstallationTransaction,
+        request: InstallTransactionRequest,
+        **_kwargs: Any,
+    ) -> InstallTransactionResult:
+        captured_requests.append(request)
+        return InstallTransactionResult(
+            plugin_id=request.plugin_id,
+            rel_code_path=".g/12345678/demo",
+            plugin_dir=plugins_root / ".g/12345678/demo",
+            old_rel_code_path="demo",
+            vendor_key=None,
+            restarted=False,
+            rollback_status="not_needed",
+            payload_result={"operation": "upgrade"},
+        )
+
+    monkeypatch.setattr(PluginInstallationTransaction, "install_or_replace", capture_replace)
+    payload = _payload()
+    payload.version = incoming_version
+    payload.mode = mode
+    await _market_bridge_install._do_upgrade(
+        {},
+        payload,
+        {},
+        record_as_reinstall=(mode == "reinstall"),
+    )
+
+    assert len(captured_requests) == 1
+    assert captured_requests[0].source_detail["previous_version"] == expected_previous
+
+
+@pytest.mark.asyncio
+async def test_market_upgrade_normalizes_cause_code_to_lowercase_on_rollback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plugins_root = tmp_path / "plugins"
+    profiles_root = tmp_path / "profiles"
+    plugin_dir = plugins_root / "demo"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\nversion = "1.0.0"\n', encoding="utf-8")
+    package_path = tmp_path / "demo.neko-plugin"
+    package_path.write_bytes(b"package")
+
+    _configure_paths(monkeypatch, plugins_root=plugins_root, profiles_root=profiles_root)
+    monkeypatch.setattr(market_bridge, "_download_package", lambda _url, _task: _async_value(package_path))
+    monkeypatch.setattr(market_bridge, "_verify_sha256_file", lambda *args, **kwargs: "passed")
+    monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda _path: None)
+
+    async def fail_with_uppercase_domain_error(**_kwargs: Any) -> InstallTransactionResult:
+        raise InstallTransactionError(
+            stage="post_stop_pre_commit",
+            rollback_status="completed",
+            cause=ServerDomainError(
+                code="MANUAL_TAKEOVER_PLAN_CHANGED",
+                message="manual plugin changed",
+                status_code=409,
+            ),
+        )
+
+    monkeypatch.setattr(
+        market_bridge,
+        "_replace_market_plugin_transaction",
+        fail_with_uppercase_domain_error,
+    )
+
+    task: dict[str, Any] = {}
+    with pytest.raises(market_bridge._TaskError) as exc_info:
+        await _market_bridge_install._do_upgrade(task, _payload(), {})
+
+    assert exc_info.value.code == "manual_takeover_plan_changed"
+    assert task["rollback"]["cause_code"] == "manual_takeover_plan_changed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("manifest_extra", "package_version", "payload_version", "expected_code"),
+    [
+        ('previous_ids = ["legacy_demo"]\n', "2.0.0", "2.0.0", "override_previous_ids_not_supported"),
+        ("", "1.9.0", "2.0.0", "market_release_mismatch"),
+    ],
+)
+async def test_continues_builtin_override_rejects_previous_ids_and_version_mismatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    manifest_extra: str,
+    package_version: str,
+    payload_version: str,
+    expected_code: str,
+) -> None:
+    plugins_root = tmp_path / "plugins"
+    profiles_root = tmp_path / "profiles"
+    plugin_dir = plugins_root / "demo"
+    builtin_manifest = tmp_path / "builtin" / "demo" / "plugin.toml"
+    plugin_dir.mkdir(parents=True)
+    builtin_manifest.parent.mkdir(parents=True)
+    (plugin_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\nversion = "1.0.0"\n', encoding="utf-8")
+    builtin_manifest.write_text('[plugin]\nid = "demo"\nversion = "0.5.0"\n', encoding="utf-8")
+
+    package_path = tmp_path / "demo-override.neko-plugin"
+    with zipfile.ZipFile(package_path, "w") as archive:
+        archive.writestr(
+            "manifest.toml",
+            f'id = "demo"\nversion = "{package_version}"\npackage_type = "plugin"\nschema_version = "1.0"\n',
+        )
+        archive.writestr(
+            "payload/plugins/demo/plugin.toml",
+            f'[plugin]\nid = "demo"\nversion = "{package_version}"\n{manifest_extra}',
+        )
+
+    real_inspect = market_bridge._inspect_package_sync
+    _configure_paths(monkeypatch, plugins_root=plugins_root, profiles_root=profiles_root)
+    monkeypatch.setattr(market_bridge, "_inspect_package_sync", real_inspect)
+    monkeypatch.setattr(
+        market_bridge,
+        "_fetch_authoritative_market_override_release",
+        lambda _payload: _async_value(
+            {
+                "plugin_market_id": "demo",
+                "version": payload_version,
+                "channel": "stable",
+                "package_url": "https://example.invalid/demo.neko-plugin",
+                "package_sha256": "a" * 64,
+                "payload_hash": None,
+                "published_at": "2026-08-26T00:00:00Z",
+            }
+        ),
+    )
+    monkeypatch.setattr(market_bridge, "_download_package", lambda _url, _task: _async_value(package_path))
+    monkeypatch.setattr(market_bridge, "_verify_sha256_file", lambda *args, **kwargs: "passed")
+    monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda _path: None)
+    monkeypatch.setattr(
+        market_bridge,
+        "_replace_market_plugin_transaction",
+        AsyncMock(side_effect=AssertionError("invalid override package must not reach replacement")),
+    )
+
+    payload = _payload()
+    payload.version = payload_version
+    with pytest.raises(market_bridge._TaskError) as exc_info:
+        await _market_bridge_install._do_upgrade({}, payload, {})
+
+    assert exc_info.value.code == expected_code

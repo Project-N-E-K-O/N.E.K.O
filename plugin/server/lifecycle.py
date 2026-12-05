@@ -144,6 +144,7 @@ class ServerLifecycleService:
         # embedded server answers HTTP before then (agent_server starts the
         # lifecycle only when user plugins are switched on), with an empty registry.
         self._running = False
+        self._host_state_ready = True
 
     @property
     def running(self) -> bool:
@@ -557,20 +558,25 @@ class ServerLifecycleService:
 
         # Drain deferred pending_gc entries and sweep orphaned .g/.v dirs BEFORE
         # StartupReconciler scans disk so uninstalled generations never linger.
-        try:
-            gc_report = await asyncio.to_thread(PluginGarbageCollector().run)
-            if gc_report.total_deleted:
-                logger.info(
-                    "startup plugin garbage collection completed: deleted={}, pending_failed={}",
-                    gc_report.total_deleted,
-                    len(gc_report.pending_gc_failed),
-                )
-        except Exception as exc:
+        if not self._host_state_ready:
             logger.warning(
-                "startup plugin garbage collection failed: err_type={}, err={}",
-                type(exc).__name__,
-                str(exc),
+                "skipping startup plugin garbage collection because host state import/load failed or was deferred"
             )
+        else:
+            try:
+                gc_report = await asyncio.to_thread(PluginGarbageCollector().run)
+                if gc_report.total_deleted:
+                    logger.info(
+                        "startup plugin garbage collection completed: deleted={}, pending_failed={}",
+                        gc_report.total_deleted,
+                        len(gc_report.pending_gc_failed),
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "startup plugin garbage collection failed: err_type={}, err={}",
+                    type(exc).__name__,
+                    str(exc),
+                )
 
         # In embedded-agent mode the HTTP lifespan starts before the
         # externally managed plugin lifecycle. Its install-source manager has
@@ -614,14 +620,20 @@ class ServerLifecycleService:
         start_summary_saver()
         # Ensure plugin_host_state.json is imported from legacy files (or loaded)
         # once before switch_store.load() and StartupReconciler run.
+        self._host_state_ready = True
         try:
             from plugin.server.infrastructure.host_state_store import get_host_state_store
             from plugin.server.infrastructure.legacy_host_state_import import (
                 ensure_imported_or_load,
             )
 
-            await asyncio.to_thread(ensure_imported_or_load, get_host_state_store())
+            import_result = await asyncio.to_thread(
+                ensure_imported_or_load, get_host_state_store()
+            )
+            if getattr(import_result, "status", None) == "corrupt_locked":
+                self._host_state_ready = False
         except Exception as exc:
+            self._host_state_ready = False
             if getattr(exc, "code", None) == "CLOUDSAVE_WRITE_FENCE_ACTIVE":
                 logger.warning(
                     "host state legacy import deferred at startup due to maintenance mode: {}",

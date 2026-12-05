@@ -220,3 +220,123 @@ def test_install_source_manager_degrade_guards(monkeypatch: pytest.MonkeyPatch, 
     reconciled = manager.reconcile()
     assert any(e.directory_name == "degraded_plugin" for e in reconciled.entries)
     assert not store.path.exists()
+
+
+def test_p1_15_recovers_from_transient_write_failure_and_reconcile_catches_maint_errors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    import os
+    from plugin.server.application.install_source import manager as mgr_mod
+    from plugin.server.application.install_source.manager import InstallSourceManager
+    from plugin.server.application.install_source.scanner import PluginDirectoryScanner
+    from plugin.server.infrastructure.host_state_store import (
+        HOST_STATE_WRITE_FAILED,
+        HostStateStore,
+        make_install_key,
+    )
+
+    class _FakeMaintenanceError(Exception):
+        pass
+
+    user_root = tmp_path / "user_plugins"
+    builtin_root = tmp_path / "builtin_plugins"
+    user_root.mkdir()
+    builtin_root.mkdir()
+    plugin_dir = user_root / "DemoPlugin"
+    plugin_dir.mkdir()
+    (plugin_dir / "plugin.toml").write_text(
+        '[plugin]\nid = "demo_plugin"\nname = "Demo"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=user_root,
+        scanner=PluginDirectoryScanner(builtin_root, user_root, host_state_store=store),
+        host_state_store=store,
+    )
+    manager.load()
+
+    # 1. reconcile() catches *maint_errors (non-RuntimeError custom maintenance error)
+    monkeypatch.setattr(
+        mgr_mod,
+        "_maintenance_mode_error_types",
+        lambda: (_FakeMaintenanceError,),
+    )
+    orig_mutate = store.mutate
+    fail_mode = {"on": "maint"}
+
+    def _failing_mutate(fn, **kwargs):
+        if fail_mode["on"] == "maint":
+            raise _FakeMaintenanceError("maintenance_active")
+        if fail_mode["on"] == "write":
+            raise mgr_mod.ServerDomainError(
+                HOST_STATE_WRITE_FAILED, "transient write failure", 503
+            )
+        return orig_mutate(fn, **kwargs)
+
+    monkeypatch.setattr(store, "mutate", _failing_mutate)
+    # Also simulate write fence active via _assert_writable during maintenance
+    write_fenced = {"on": True}
+    monkeypatch.setattr(
+        store,
+        "_assert_writable",
+        lambda *_a, **_k: (_ for _ in ()).throw(_FakeMaintenanceError("still_fenced"))
+        if write_fenced["on"]
+        else None,
+    )
+
+    degraded_snap = manager.reconcile()
+    assert manager.is_degraded is True
+    assert any(e.directory_name == "DemoPlugin" for e in degraded_snap.entries)
+
+    # While write fence is STILL active, snapshot() must keep _read_only=True
+    manager.snapshot()
+    assert manager.is_degraded is True
+
+    # Once transient write failure & fence clear, snapshot() clears _read_only=False
+    fail_mode["on"] = None
+    write_fenced["on"] = False
+    recovered = manager.snapshot()
+    assert manager.is_degraded is False
+    assert recovered.entries == ()
+
+    # Subsequent reconcile() persists cleanly
+    reconciled = manager.reconcile()
+    assert any(e.directory_name == "DemoPlugin" for e in reconciled.entries)
+
+    # 2. normalize_rel_key matching (case-insensitive on Windows)
+    if os.name == "nt":
+        # Seed a mixed-case entry and lookup with lowercase path
+        store.mutate(
+            lambda d: d["installs"].__setitem__(
+                make_install_key("user", "CasePlugin"),
+                {
+                    "plugin_id": "case_plugin",
+                    "root_id": "user",
+                    "rel_code_path": "CasePlugin",
+                    "channel": "market",
+                    "reason": "user_requested",
+                    "source_detail": {
+                        "plugin_market_id": "mkt-case",
+                        "version": "1.0.0",
+                        "channel": "stable",
+                        "package_url": "https://example.invalid/case.zip",
+                        "package_sha256": "aa" * 32,
+                        "payload_hash": None,
+                        "published_at": "2026-01-01T00:00:00.000000Z",
+                        "previous_version": None,
+                    },
+                    "vendor_key": "vk-case",
+                    "installed_at": "2026-01-01T00:00:00.000000Z",
+                    "updated_at": "2026-01-01T00:00:00.000000Z",
+                    "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                    "removed": False,
+                },
+            )
+        )
+        found = manager.entry_for_directory(user_root / "caseplugin")
+        assert found is not None
+        assert found.channel == "market"

@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import os
-import stat
 from collections.abc import Mapping
 from pathlib import Path
 
 from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.server.infrastructure.error_mapping import http_exception
+from plugin.utils.long_path import is_symlink_or_junction
 from plugin.utils.path_resolution import PathResolutionCache
 
 from plugin.logging_config import get_logger, info_once
@@ -32,23 +32,8 @@ def _to_string_key_mapping(raw: Mapping[object, object]) -> dict[str, object]:
 
 
 def is_symlink_or_reparse_point(path: Path) -> bool:
-    """Return True if *path* is a symlink, Windows junction, or reparse point."""
-    try:
-        if path.is_symlink():
-            return True
-        is_junction = getattr(path, "is_junction", None)
-        if callable(is_junction) and is_junction():
-            return True
-        st = os.lstat(path)
-        if stat.S_ISLNK(st.st_mode):
-            return True
-        file_attributes = getattr(st, "st_file_attributes", 0)
-        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
-        if file_attributes & reparse_flag:
-            return True
-    except OSError:
-        return False
-    return False
+    """Return True if *path* is a symlink or a Windows directory junction."""
+    return is_symlink_or_junction(path)
 
 
 def has_symlink_or_reparse_in_chain(target: Path, root: Path) -> bool:

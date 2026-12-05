@@ -17,8 +17,10 @@ from typing import Any, Awaitable, Callable, ClassVar, Dict, Optional, TypeVar
 from plugin._types.entry_metadata import MAX_SCHEMA_DEPTH, entry_contract_fields, schema_depth_exceeds
 from plugin._types.exceptions import PluginExecutionError
 from plugin.core.call_registry import CallLink, current_delivery_link
+from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.core.rpc import RpcPeer, RpcRemoteError
 from plugin.sdk.shared.permissions.runtime import PERMISSIONS_UPDATE
+from plugin.utils.long_path import is_symlink_or_junction
 from plugin.core.zmq_transport import (
     CH_COMM,
     CH_MSG,
@@ -44,9 +46,25 @@ _T = TypeVar("_T")
 STARTUP_RESULT_REQ_ID = "__plugin_startup__"
 
 
+def _has_symlink_or_junction_in_chain(target: Path, root: Path) -> bool:
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return True
+    current = root
+    if is_symlink_or_junction(current):
+        return True
+    for part in rel.parts:
+        current = current / part
+        if is_symlink_or_junction(current):
+            return True
+    return False
+
+
 def _resolve_contained_static_dir(
     directory_obj: Any,
     config_path_obj: Any,
+    plugin_id: str | None = None,
 ) -> Path | None:
     if not isinstance(directory_obj, str) or not directory_obj.strip():
         return None
@@ -54,20 +72,49 @@ def _resolve_contained_static_dir(
         return None
     try:
         config_path = Path(config_path_obj)
+        if is_symlink_or_junction(config_path):
+            return None
         resolved_config_path = config_path.resolve(strict=True)
         if not resolved_config_path.is_file():
             return None
-        plugin_dir = config_path.parent.resolve(strict=True)
+        raw_plugin_dir = config_path.parent
+        if is_symlink_or_junction(raw_plugin_dir):
+            return None
+        plugin_dir = raw_plugin_dir.resolve(strict=True)
         if not plugin_dir.is_dir():
             return None
-        resolved_dir = Path(directory_obj).resolve(strict=True)
+
+        allowed_roots: list[tuple[Path, Path]] = [(raw_plugin_dir, plugin_dir)]
+        if isinstance(plugin_id, str) and plugin_id.strip():
+            try:
+                raw_data_dir = resolve_plugin_layout(plugin_id.strip(), plugin_dir).data_dir
+            except ValueError:
+                raw_data_dir = None
+            if raw_data_dir is not None and not is_symlink_or_junction(raw_data_dir):
+                try:
+                    resolved_data_dir = raw_data_dir.resolve(strict=True)
+                    if resolved_data_dir.is_dir():
+                        allowed_roots.append((raw_data_dir, resolved_data_dir))
+                except (OSError, RuntimeError, ValueError):
+                    pass
+
+        raw_dir = Path(directory_obj)
+        if is_symlink_or_junction(raw_dir):
+            return None
+        resolved_dir = raw_dir.resolve(strict=True)
         if not resolved_dir.is_dir():
             return None
-        if not resolved_dir.is_relative_to(plugin_dir):
-            return None
+        for raw_root, resolved_root in allowed_roots:
+            if not resolved_dir.is_relative_to(resolved_root):
+                continue
+            if _has_symlink_or_junction_in_chain(resolved_dir, resolved_root):
+                continue
+            if raw_dir.is_relative_to(raw_root) and _has_symlink_or_junction_in_chain(raw_dir, raw_root):
+                return None
+            return resolved_dir
+        return None
     except (OSError, RuntimeError, ValueError):
         return None
-    return resolved_dir
 
 
 async def _cancel_and_wait(task: asyncio.Task[Any]) -> None:
@@ -1119,7 +1166,9 @@ class PluginCommunicationResourceManager:
                     if host is not None:
                         config_path_obj = getattr(host, "config_path", None)
 
-            resolved_dir = _resolve_contained_static_dir(directory_obj, config_path_obj)
+            resolved_dir = _resolve_contained_static_dir(
+                directory_obj, config_path_obj, plugin_id=plugin_id
+            )
             if resolved_dir is None:
                 self.logger.warning(
                     "STATIC_UI_REGISTER rejected for plugin {}: directory {!r} is outside plugin directory or invalid (config_path={!r})",
@@ -1138,7 +1187,9 @@ class PluginCommunicationResourceManager:
                 if isinstance(plugin_meta, dict):
                     current_config_path = plugin_meta.get("config_path")
                     if current_config_path is not None and current_config_path != config_path_obj:
-                        revalidated_dir = _resolve_contained_static_dir(directory_obj, current_config_path)
+                        revalidated_dir = _resolve_contained_static_dir(
+                            directory_obj, current_config_path, plugin_id=plugin_id
+                        )
                         if revalidated_dir is None:
                             self.logger.warning(
                                 "STATIC_UI_REGISTER rejected for plugin {}: config_path changed during registration",

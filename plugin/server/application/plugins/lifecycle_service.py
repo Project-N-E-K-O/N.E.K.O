@@ -110,7 +110,7 @@ from plugin.server.infrastructure.runtime_overrides import (
     set_runtime_override,
 )
 from plugin.server.messaging.lifecycle_events import emit_lifecycle_event
-from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies, lock_vendor_stale
+from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies
 from plugin.settings import (
     BUILTIN_PLUGIN_CONFIG_ROOT,
     PLUGIN_AUTOSTART_CONCURRENCY,
@@ -923,7 +923,7 @@ def _lock_dependencies_pending(
             return "missing"
         if unreadable_declaration(plugin_dir) is not None:
             return "unreadable"
-        if lock_dependencies_pending(plugin_dir, plugin_id=plugin_id) or lock_vendor_stale(plugin_dir):
+        if lock_dependencies_pending(plugin_dir, plugin_id=plugin_id):
             return "stale"
         return None
     except OSError:

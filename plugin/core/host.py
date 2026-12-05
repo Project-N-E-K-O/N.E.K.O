@@ -1289,6 +1289,8 @@ def _install_system_audit(
     permissions: Any,
     message_sender: Any,
     logger: Any,
+    *,
+    vendor_key: str | None = None,
 ) -> Any | None:
     """Record this process's own ``system.*`` uses (observe only, see system_audit).
 
@@ -1329,6 +1331,7 @@ def _install_system_audit(
             ext_vendor_dir = resolve_child_plugin_external_vendor_dir(
                 config_path,
                 plugin_id=plugin_id,
+                vendor_key=vendor_key,
             )
             if ext_vendor_dir is not None and ext_vendor_dir.is_dir():
                 read_exempt_dirs.append(ext_vendor_dir)
@@ -1417,12 +1420,25 @@ def _plugin_process_runner(
     # below; the audit hook reads it from before the plugin module is imported.
     from plugin.sdk.shared.permissions.runtime import PluginPermissions
 
+    raw_vendor_key = (startup_options or {}).get("vendor_key")
+    startup_vendor_key = (
+        raw_vendor_key.strip()
+        if isinstance(raw_vendor_key, str) and raw_vendor_key.strip()
+        else None
+    )
+
     launch_permissions = PluginPermissions(logger)
     initial_permissions = (startup_options or {}).get("permissions")
     if initial_permissions is not None:
         launch_permissions.apply(initial_permissions)
     system_auditor = _install_system_audit(
-        plugin_id, config_path, project_root, launch_permissions, message_sender, logger,
+        plugin_id,
+        config_path,
+        project_root,
+        launch_permissions,
+        message_sender,
+        logger,
+        vendor_key=startup_vendor_key,
     )
     ctx: Any = None
 
@@ -1441,7 +1457,12 @@ def _plugin_process_runner(
     try:
         _prepare_child_plugin_import_roots(logger)
         _prepare_child_current_plugin_import_root(config_path, logger)
-        _prepare_child_plugin_vendor_path(config_path, logger)
+        _prepare_child_plugin_vendor_path(
+            config_path,
+            logger,
+            plugin_id=plugin_id,
+            vendor_key=startup_vendor_key,
+        )
         try:
             from plugin.settings import BUILTIN_PLUGIN_CONFIG_ROOT
             entry_point = normalize_plugin_entry_point(
@@ -3254,7 +3275,15 @@ class PluginHost:
                 and result["data"].get("config_applied") is False
             )
         )
-        if not is_failed and not is_stale and not config_not_applied:
+        handler_called = isinstance(result, Mapping) and (
+            result.get("handler_called") is True
+            or (
+                isinstance(result.get("data"), Mapping)
+                and result["data"].get("handler_called") is True
+            )
+        )
+        sync_without_handler = mode == "sync" and not handler_called
+        if not is_failed and not is_stale and not config_not_applied and not sync_without_handler:
             await asyncio.to_thread(
                 commit_host_applied_config_sync,
                 plugin_id=self.plugin_id,

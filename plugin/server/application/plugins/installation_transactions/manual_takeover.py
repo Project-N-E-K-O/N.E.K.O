@@ -7,11 +7,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import stat
 from typing import Any
 
 from plugin.server.application.install_source.models import LockEntry
-from plugin.utils.long_path import to_long_path
+from plugin.utils.long_path import is_symlink_or_junction, to_long_path
 
 ManualTakeoverRecord = LockEntry | Mapping[str, Any]
 
@@ -99,9 +98,9 @@ def _replaceable_content_sha256(target_dir: Path) -> str:
         for item in entries:
             relative_path = relative_parent / item.name
             metadata = item.stat(follow_symlinks=False)
-            file_attributes = getattr(metadata, "st_file_attributes", 0)
-            reparse_attribute = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-            is_link = item.is_symlink() or bool(file_attributes & reparse_attribute)
+            is_link = item.is_symlink() or is_symlink_or_junction(
+                directory / item.name
+            )
 
             digest.update(b"\0path\0")
             digest.update(relative_path.as_posix().encode("utf-8"))

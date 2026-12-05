@@ -1998,3 +1998,119 @@ async def test_market_fresh_cancellation_waits_for_post_commit_refresh(
     assert final_dir is not None
     assert final_dir.parent.parent == user_root / ".g"
     assert (final_dir / "plugin.toml").is_file()
+
+
+@pytest.mark.asyncio
+async def test_install_with_source_warning_still_registers_generation_in_host_state(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        get_install_record_in_doc,
+    )
+
+    plugin_id = "route_source_warning_registers_gen"
+    packages_root = tmp_path / "packages"
+    packages_root.mkdir()
+    package_path = packages_root / f"{plugin_id}.neko-plugin"
+    pack_plugin(_make_plugin_dir(tmp_path / "source", plugin_id=plugin_id), package_path)
+    user_root = tmp_path / "user-plugins"
+    store = HostStateStore(path=tmp_path / "host_state.json")
+
+    _patch_plugin_cli_settings(
+        monkeypatch,
+        builtin_root=tmp_path / "builtin",
+        user_root=user_root,
+        packages_root=packages_root,
+        profiles_root=tmp_path / "profiles",
+    )
+    service = PluginCliService()
+    monkeypatch.setattr(plugin_cli_service, "get_host_state_store", lambda: store)
+    monkeypatch.setattr(
+        service,
+        "_sha256_file",
+        lambda _path: (_ for _ in ()).throw(OSError("sha256 failed")),
+    )
+
+    result = await service.install(package=str(package_path), install_source="imported")
+
+    assert "install_source_warning" in result
+    rec = get_install_record_in_doc(store.snapshot(), plugin_id, root_id="user")
+    assert rec is not None
+    assert rec["removed"] is False
+    assert rec["channel"] == "imported"
+
+
+@pytest.mark.asyncio
+async def test_market_upload_single_item_bundle_skips_plugin_fresh_transaction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plugin_id = "single_bundle_item"
+    packages_root = tmp_path / "packages"
+    packages_root.mkdir()
+    temp_plugin_pkg = tmp_path / f"{plugin_id}.neko-plugin"
+    package_path = packages_root / "single_bundle.neko-bundle"
+    pack_plugin(_make_plugin_dir(tmp_path / "source", plugin_id=plugin_id), temp_plugin_pkg)
+    with zipfile.ZipFile(temp_plugin_pkg, "r") as zin:
+        items = [(info, zin.read(info.filename)) for info in zin.infolist()]
+    with zipfile.ZipFile(package_path, "w", compression=zipfile.ZIP_DEFLATED) as zout:
+        for info, data in items:
+            if info.filename == "manifest.toml":
+                text = data.decode("utf-8").replace(
+                    'package_type = "plugin"', 'package_type = "bundle"'
+                ).replace(
+                    f'id = "{plugin_id}"', 'id = "single_bundle_pkg"'
+                )
+                data = text.encode("utf-8")
+            zout.writestr(info, data)
+
+    builtin_root = tmp_path / "builtin"
+    user_root = tmp_path / "user-plugins"
+    _patch_plugin_cli_settings(
+        monkeypatch,
+        builtin_root=builtin_root,
+        user_root=user_root,
+        packages_root=packages_root,
+        profiles_root=tmp_path / "profiles",
+    )
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=user_root,
+        scanner=PluginDirectoryScanner(builtin_root, user_root),
+    )
+    service = PluginCliService()
+    monkeypatch.setattr(
+        service,
+        "_install_market_fresh_via_transaction",
+        lambda **_kwargs: (_ for _ in ()).throw(
+            AssertionError("1-item .neko-bundle must not take the plugin-only fresh tx fastpath")
+        ),
+    )
+    monkeypatch.setattr(
+        plugin_cli_service,
+        "plugin_registry_service",
+        SimpleNamespace(refresh_plugin=lambda _pid: asyncio.sleep(0)),
+        raising=False,
+    )
+
+    set_global_manager(manager)
+    try:
+        result = await service.upload_and_install(
+            filename=package_path.name,
+            package_path=str(package_path),
+            install_source_override={
+                **_market_install_override(plugin_id),
+                "market_detail": {
+                    **_market_install_override(plugin_id)["market_detail"],
+                    "package_sha256": hashlib.sha256(package_path.read_bytes()).hexdigest(),
+                },
+            },
+        )
+    finally:
+        set_global_manager(None)
+
+    assert result["install"]["channel"] == "market"
+    assert result["install"]["plugin_id"] == plugin_id

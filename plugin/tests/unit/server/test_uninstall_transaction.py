@@ -713,3 +713,103 @@ async def test_uninstall_forgets_permissions_and_notifies_changed_ids(
     await harness.build_tx().uninstall("demo")
     assert forgotten == ["demo"]
     assert notified == [frozenset({"demo"})]
+
+
+@pytest.mark.asyncio
+async def test_uninstall_plugin_resolves_active_dir_inside_operation_lock(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    exec_root = tmp_path / "exec"
+    state_root = tmp_path / "state" / "plugins"
+    builtin_root = tmp_path / "builtin"
+    exec_root.mkdir(parents=True)
+    state_root.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
+
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(exec_root))
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(tmp_path / "host_state.json"))
+    monkeypatch.setattr(settings, "BUILTIN_PLUGIN_CONFIG_ROOT", builtin_root)
+    monkeypatch.setattr(settings, "get_plugin_state_root", lambda: state_root)
+    from plugin.server.application.plugins import registry_service
+    from plugin.server.infrastructure.host_state_store import (
+        get_host_state_store,
+        reset_host_state_store_for_testing,
+    )
+
+    reset_host_state_store_for_testing()
+    try:
+        store = get_host_state_store()
+        catalog = PluginCodeCatalog(
+            user_exec_root=exec_root,
+            builtin_root=builtin_root,
+            host_state_store=store,
+        )
+        rel_old, old_dir = catalog.allocate_generation_dir("demo")
+        (old_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+        store.mutate(
+            lambda d: d.setdefault("installs", {}).update(
+                {
+                    make_install_key("user", rel_old): {
+                        "root_id": "user",
+                        "rel_code_path": rel_old,
+                        "channel": "market",
+                        "reason": "user_requested",
+                        "source_detail": None,
+                        "vendor_key": None,
+                        "installed_at": "2026-08-29T00:00:00.000000Z",
+                        "updated_at": "2026-08-29T00:00:00.000000Z",
+                        "last_seen_at": "2026-08-29T00:00:00.000000Z",
+                        "plugin_id": "demo",
+                        "removed": False,
+                    }
+                }
+            )
+        )
+
+        monkeypatch.setattr(lifecycle_module, "_plugin_is_running_sync", lambda _pid: False)
+
+        async def _noop_refresh(self) -> dict[str, object]:
+            return {"success": True}
+
+        monkeypatch.setattr(
+            registry_service.PluginRegistryService, "refresh_registry", _noop_refresh
+        )
+
+        # Hold the operation lock while starting uninstall_plugin, then swap the active
+        # generation before releasing the lock. uninstall_plugin must resolve the new dir!
+        async with operation_lock_module.plugin_operation_lock.hold():
+            uninstall_task = asyncio.create_task(uninstall_plugin("demo"))
+            await asyncio.sleep(0.05)
+
+            rel_new, new_dir = catalog.allocate_generation_dir("demo")
+            (new_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+            store.mutate(
+                lambda d: (
+                    d["installs"].pop(make_install_key("user", rel_old), None),
+                    d["installs"].__setitem__(
+                        make_install_key("user", rel_new),
+                        {
+                            "root_id": "user",
+                            "rel_code_path": rel_new,
+                            "channel": "market",
+                            "reason": "user_requested",
+                            "source_detail": None,
+                            "vendor_key": None,
+                            "installed_at": "2026-08-29T00:00:00.000000Z",
+                            "updated_at": "2026-08-29T00:00:01.000000Z",
+                            "last_seen_at": "2026-08-29T00:00:01.000000Z",
+                            "plugin_id": "demo",
+                            "removed": False,
+                        },
+                    ),
+                )
+            )
+
+        result = await uninstall_task
+        assert result.plugin_dir == new_dir
+        assert result.deleted_from_disk is True
+        assert not new_dir.exists()
+        assert store.get_install_record("demo") is None
+    finally:
+        reset_host_state_store_for_testing()

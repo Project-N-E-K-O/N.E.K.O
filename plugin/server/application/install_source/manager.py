@@ -417,7 +417,7 @@ def _install_record_to_entry(
         removed_at=removed_at,
         source_detail=source_detail,
         package_id=str(inst.get("package_id") or ""),
-        profile_dir=profile_dirs.get((root_id, rel_code_path), ""),
+        profile_dir=profile_dirs.get((root_id, HostStateStore.normalize_rel_key(rel_code_path)), ""),
         profile_installed=profile_installed,
     )
 
@@ -499,6 +499,7 @@ class InstallSourceManager:
             )
         self._read_only: bool = False
         self._degrade_reason: str | None = None
+        self._degrade_recoverable: bool = False
         self._degraded_entries: tuple[LockEntry, ...] | None = None
         # Ephemeral per-process cache of install-time profile_dir (contains an
         # absolute path, so intentionally never written to plugin_host_state.json).
@@ -534,9 +535,10 @@ class InstallSourceManager:
     def list_legacy_layout_migrated_ids(self) -> list[str]:
         return self._host_store.list_legacy_layout_migrated_ids()
 
-    def _enter_degraded_locked(self, reason: str) -> None:
+    def _enter_degraded_locked(self, reason: str, *, recoverable: bool = False) -> None:
         self._read_only = True
         self._degrade_reason = reason
+        self._degrade_recoverable = recoverable
 
     def _require_writable_locked(self, action: str) -> None:
         if self.is_degraded:
@@ -583,19 +585,28 @@ class InstallSourceManager:
         """Refresh ``_host_store`` if changed on disk; enter read-only on errors."""
         maint_errors = _maintenance_mode_error_types()
         try:
-            changed = self._host_store.refresh_if_changed()
-            if changed:
-                self._read_only = False
-                self._degrade_reason = None
-                self._degraded_entries = None
-            elif self._host_store.corrupt_locked:
+            self._host_store.refresh_if_changed()
+            if self._host_store.corrupt_locked:
                 self._enter_degraded_locked(
-                    str(self._host_store.corrupt_error or "host_state_corrupt_locked")
+                    str(self._host_store.corrupt_error or "host_state_corrupt_locked"),
+                    recoverable=True,
                 )
                 return None
-            return self._host_store.snapshot()
+            snap = self._host_store.snapshot()
+            if self._read_only and self._degrade_recoverable:
+                assert_writable = getattr(self._host_store, "_assert_writable", None)
+                if callable(assert_writable):
+                    assert_writable(self._host_store.path.name)
+                self._read_only = False
+                self._degrade_reason = None
+                self._degrade_recoverable = False
+                self._degraded_entries = None
+            return snap
         except (ServerDomainError, OSError, ValueError, RuntimeError, *maint_errors) as exc:
-            self._enter_degraded_locked(str(exc))
+            self._enter_degraded_locked(
+                str(exc),
+                recoverable=(self._degrade_recoverable if self._read_only else True),
+            )
             logger.warning("InstallSourceManager: host state refresh degraded: {}", exc)
             return None
 
@@ -608,22 +619,27 @@ class InstallSourceManager:
                 import_result = self._host_store.ensure_imported_or_load()
                 if getattr(import_result, "status", None) == "corrupt_locked" or self._host_store.corrupt_locked:
                     err = getattr(import_result, "error", None) or self._host_store.corrupt_error
-                    self._enter_degraded_locked(str(err or "host_state_corrupt_locked"))
+                    self._enter_degraded_locked(
+                        str(err or "host_state_corrupt_locked"),
+                        recoverable=True,
+                    )
                     return LockFile(schema_version=2, entries=(), updated_at=now, created_at=None)
                 self._host_store.refresh_if_changed()
                 if self._host_store.corrupt_locked:
                     self._enter_degraded_locked(
-                        str(self._host_store.corrupt_error or "host_state_corrupt_locked")
+                        str(self._host_store.corrupt_error or "host_state_corrupt_locked"),
+                        recoverable=True,
                     )
                     return LockFile(schema_version=2, entries=(), updated_at=now, created_at=None)
                 doc = self._host_store.snapshot()
             except (ServerDomainError, OSError, ValueError, RuntimeError, *maint_errors) as exc:
-                self._enter_degraded_locked(str(exc))
+                self._enter_degraded_locked(str(exc), recoverable=True)
                 logger.warning("InstallSourceManager.load: degraded due to load error: {}", exc)
                 return LockFile(schema_version=2, entries=(), updated_at=now, created_at=None)
 
             self._read_only = False
             self._degrade_reason = None
+            self._degrade_recoverable = False
             self._degraded_entries = None
             return self._project_doc_to_lock(doc, now=now)
 
@@ -631,8 +647,9 @@ class InstallSourceManager:
         """Return a fresh frozen :class:`LockFile` view from ``HostStateStore``."""
         with self._lock:
             now = self._now_iso()
-            if self.is_degraded:
-                # Try one refresh in case an out-of-band healthy recovery replaced disk state.
+            if self.is_degraded and (self._degrade_recoverable or self._host_store.corrupt_locked):
+                # Try one refresh in case an out-of-band healthy recovery replaced disk state
+                # or cleared a transient maintenance/write failure.
                 self._refresh_store_locked()
             if self.is_degraded:
                 return LockFile(
@@ -653,6 +670,7 @@ class InstallSourceManager:
 
     def reconcile(self) -> LockFile:
         """Reconcile scanned plugin directories against ``HostStateStore['installs']``."""
+        maint_errors = _maintenance_mode_error_types()
         with self._lock:
             now = self._now_iso()
             discovered = self.scanner.scan()
@@ -674,8 +692,8 @@ class InstallSourceManager:
             try:
                 self._host_store.mutate(_apply)
                 updated_doc = self._host_store.snapshot()
-            except (ServerDomainError, OSError, ValueError, RuntimeError) as exc:
-                self._enter_degraded_locked(str(exc))
+            except (ServerDomainError, OSError, ValueError, RuntimeError, *maint_errors) as exc:
+                self._enter_degraded_locked(str(exc), recoverable=True)
                 self._degraded_entries = self._build_degraded_scan_entries(discovered, now=now)
                 logger.warning("InstallSourceManager.reconcile: mutate failed, degraded: {}", exc)
                 return LockFile(
@@ -693,12 +711,13 @@ class InstallSourceManager:
         now: str,
     ) -> tuple[LockEntry, ...]:
         existing_by_key = {
-            e.primary_key: e for e in (self._degraded_entries or ())
+            (e.root_id, HostStateStore.normalize_rel_key(e.directory_name)): e
+            for e in (self._degraded_entries or ())
         }
         out: list[LockEntry] = []
         seen: set[tuple[str, str]] = set()
         for disc in discovered:
-            pk = (disc.root_id, disc.directory_name)
+            pk = (disc.root_id, HostStateStore.normalize_rel_key(disc.directory_name))
             seen.add(pk)
             prev = existing_by_key.get(pk)
             channel: Channel = (
@@ -742,8 +761,9 @@ class InstallSourceManager:
             installs = {}
             draft["installs"] = installs
 
-        disc_by_key: dict[str, DiscoveredPlugin] = {
-            make_install_key(d.root_id, d.directory_name): d for d in discovered
+        disc_by_norm: dict[tuple[str, str], DiscoveredPlugin] = {
+            (d.root_id, HostStateStore.normalize_rel_key(d.directory_name)): d
+            for d in discovered
         }
 
         changed = False
@@ -751,8 +771,11 @@ class InstallSourceManager:
         for key, raw_inst in list(installs.items()):
             if not isinstance(raw_inst, dict):
                 continue
-            disc = disc_by_key.pop(key, None)
             root_id = str(raw_inst.get("root_id") or "")
+            rel_code_path = str(raw_inst.get("rel_code_path") or "")
+            disc = disc_by_norm.pop(
+                (root_id, HostStateStore.normalize_rel_key(rel_code_path)), None
+            )
             if disc is not None:
                 new_pid = disc.plugin_id or str(raw_inst.get("plugin_id") or disc.directory_name)
                 if bool(raw_inst.get("removed", False)):
@@ -770,16 +793,26 @@ class InstallSourceManager:
                     raw_inst["channel"] = "builtin"
                     raw_inst["source_detail"] = None
                     changed = True
+                canonical_key = make_install_key(root_id, disc.directory_name)
+                if disc.directory_name != rel_code_path or canonical_key != key:
+                    raw_inst["rel_code_path"] = disc.directory_name
+                    raw_inst["updated_at"] = now
+                    installs.pop(key, None)
+                    installs[canonical_key] = raw_inst
+                    changed = True
             else:
                 if not bool(raw_inst.get("removed", False)):
                     raw_inst["removed"] = True
                     raw_inst["removed_at"] = now
                     raw_inst["updated_at"] = now
                     changed = True
-                    self._profile_dirs.pop((root_id, str(raw_inst.get("rel_code_path") or "")), None)
+                    self._profile_dirs.pop(
+                        (root_id, HostStateStore.normalize_rel_key(rel_code_path)), None
+                    )
 
         # 2. Seed newly discovered directories not yet tracked in installs.
-        for key, disc in disc_by_key.items():
+        for disc in disc_by_norm.values():
+            key = make_install_key(disc.root_id, disc.directory_name)
             channel: Channel = "builtin" if disc.root_id == "builtin" else "manual"
             installs[key] = {
                 "plugin_id": disc.plugin_id or disc.directory_name,
@@ -832,6 +865,21 @@ class InstallSourceManager:
                     draft["installs"] = installs
                 existing_raw = installs.get(install_key)
                 superseded_prior_key: str | None = None
+                if existing_raw is None:
+                    target_norm = HostStateStore.normalize_rel_key(directory_name)
+                    for candidate_key, candidate_raw in installs.items():
+                        if (
+                            isinstance(candidate_raw, dict)
+                            and candidate_raw.get("root_id") == root_id
+                            and HostStateStore.normalize_rel_key(
+                                candidate_raw.get("rel_code_path")
+                            )
+                            == target_norm
+                        ):
+                            existing_raw = candidate_raw
+                            superseded_prior_key = candidate_key
+                            if not bool(candidate_raw.get("removed", False)):
+                                break
                 if existing_raw is None and prior_lookup_plugin_id and root_id == "user":
                     for candidate_key, candidate_raw in installs.items():
                         if (
@@ -892,12 +940,13 @@ class InstallSourceManager:
 
             self._host_store.mutate(_apply)
             written = result_box[0]
+            profile_key = (root_id, HostStateStore.normalize_rel_key(directory_name))
             if written.removed:
-                self._profile_dirs.pop((root_id, directory_name), None)
+                self._profile_dirs.pop(profile_key, None)
             elif written.profile_dir:
-                self._profile_dirs[(root_id, directory_name)] = written.profile_dir
+                self._profile_dirs[profile_key] = written.profile_dir
             else:
-                self._profile_dirs.pop((root_id, directory_name), None)
+                self._profile_dirs.pop(profile_key, None)
             return written
 
     def _classify_writable_user_dir(
@@ -1230,11 +1279,14 @@ class InstallSourceManager:
         except InstallSourceError:
             return None
         snap = snapshot if snapshot is not None else self.snapshot()
+        target_norm = HostStateStore.normalize_rel_key(directory_name)
         for entry in snap.entries:
-            if entry.root_id == root_id and entry.directory_name == directory_name:
+            if (
+                entry.root_id == root_id
+                and HostStateStore.normalize_rel_key(entry.directory_name) == target_norm
+            ):
                 if include_removed or not entry.removed:
                     return entry
-                return None
         return None
 
     def package_id_for_directory(

@@ -110,6 +110,7 @@ def _plugin_directory(plugin_id: str, candidates: tuple[str, ...] | None = None)
 _source_cache: dict[
     str, tuple[object, int | None, object, tuple[object, ...], PluginSource | None]
 ] = {}
+_source_cache_lock = threading.Lock()
 _SOURCE_CACHE_LIMIT = 1024
 
 
@@ -200,23 +201,36 @@ def current_source(plugin_id: str) -> PluginSource | None:
         candidates = _registered_candidates(plugin_id)
     except _SourceUnknown:
         return None
+    host_store = getattr(manager, "host_state_store", None)
+    state_rev: int | None = host_store.state_rev if host_store is not None else None
+    key = _candidates_key(candidates)
+    if state_rev is not None:
+        with _source_cache_lock:
+            cached = _source_cache.get(plugin_id)
+            if (
+                cached is not None
+                and cached[0] is manager
+                and cached[1] == state_rev
+                and cached[3] == key
+            ):
+                return cached[4]
     try:
         snapshot = manager.snapshot()
     except Exception:
         snapshot = None
-    host_store = getattr(manager, "host_state_store", None)
-    state_rev: int | None = host_store.state_rev if host_store is not None else None
-    key = _candidates_key(candidates)
+    if host_store is not None:
+        state_rev = host_store.state_rev
     # The directory is chosen from the same resolved paths as the key, so a
     # link switched between the two looks can't file B's source under A's key.
     resolved = tuple(path for path in key[1] if path is not None)
-    cached = _source_cache.get(plugin_id)
+    with _source_cache_lock:
+        cached = _source_cache.get(plugin_id)
     if (
         snapshot is not None
         and cached is not None
         and cached[0] is manager
         and cached[1] == state_rev
-        and cached[2] is snapshot
+        and (state_rev is not None or cached[2] is snapshot)
         and cached[3] == key
     ):
         return cached[4]
@@ -226,9 +240,12 @@ def current_source(plugin_id: str) -> PluginSource | None:
         return None  # not cached: a busy registry or lock error is not an answer
     if snapshot is None:
         return source
-    if len(_source_cache) >= _SOURCE_CACHE_LIMIT:
-        _source_cache.clear()
-    _source_cache[plugin_id] = (manager, state_rev, snapshot, key, source)
+    if host_store is not None and host_store.state_rev != state_rev:
+        return source
+    with _source_cache_lock:
+        if len(_source_cache) >= _SOURCE_CACHE_LIMIT:
+            _source_cache.clear()
+        _source_cache[plugin_id] = (manager, state_rev, snapshot, key, source)
     return source
 
 

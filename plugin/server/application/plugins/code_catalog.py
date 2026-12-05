@@ -52,7 +52,7 @@ from plugin.server.infrastructure.host_state_store import (
     iter_installs_in_doc,
     validate_relative_path,
 )
-from plugin.utils.long_path import to_long_path
+from plugin.utils.long_path import is_symlink_or_junction, to_long_path
 
 logger = get_logger("server.application.plugins.code_catalog")
 
@@ -89,14 +89,8 @@ class PluginCodeCandidate:
 
 
 def is_symlink_or_reparse_point(path: Path) -> bool:
-    """Return True if ``path`` is a symlink or Windows reparse point (junction)."""
-    try:
-        metadata = os.lstat(to_long_path(path))
-    except OSError:
-        return False
-    file_attributes = getattr(metadata, "st_file_attributes", 0)
-    reparse_attribute = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    return stat.S_ISLNK(metadata.st_mode) or bool(file_attributes & reparse_attribute)
+    """Return True if ``path`` is a symlink or Windows directory junction."""
+    return is_symlink_or_junction(path)
 
 
 def _is_valid_plugin_dir_name(name: str) -> bool:

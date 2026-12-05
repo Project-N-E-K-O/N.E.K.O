@@ -719,3 +719,57 @@ def test_concurrent_mutations_serialize_without_lost_updates(tmp_path: Path):
     on_disk = json.loads(store.path.read_text(encoding="utf-8"))
     assert on_disk["state_rev"] == 20
     assert len(on_disk["legacy_layout_migrated_ids"]) == 20
+
+
+def test_normalize_rel_key_and_path_override_default_scope(monkeypatch, tmp_path: Path):
+    normalized = HostStateStore.normalize_rel_key("\\releases\\MyPlugin\\")
+    if os.name == "nt":
+        assert normalized == "releases/myplugin"
+    else:
+        assert normalized == "releases/MyPlugin"
+
+    data_root = tmp_path / "data"
+    default_exec = data_root / ".neko-plugin-installations" / "plugins"
+    monkeypatch.setenv(ENV_PLUGIN_CONFIG_ROOT, str(default_exec))
+
+    store = HostStateStore(path=data_root / HOST_STATE_FILENAME)
+    assert store.exec_root_scope == DEFAULT_EXEC_ROOT_SCOPE
+    assert hasattr(store, "_import_lock")
+
+
+def test_concurrent_mutate_and_ensure_imported_do_not_deadlock(tmp_path: Path):
+    data_root = tmp_path / "data"
+    config_dir = data_root / "config"
+    config_dir.mkdir(parents=True)
+    (config_dir / "plugin_permission_switch.json").write_text(
+        json.dumps({"schema_version": 1, "checks_disabled": True, "updated_at": None}),
+        encoding="utf-8",
+    )
+    store = HostStateStore(path=data_root / HOST_STATE_FILENAME)
+    errors: list[BaseException] = []
+    barrier = threading.Barrier(2)
+
+    def _run_import() -> None:
+        try:
+            barrier.wait(timeout=5)
+            store.ensure_imported_or_load(data_root=data_root, config_dir=config_dir)
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+
+    def _run_mutate() -> None:
+        try:
+            barrier.wait(timeout=5)
+            store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("concurrent_p"))
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+
+    t1 = threading.Thread(target=_run_import)
+    t2 = threading.Thread(target=_run_mutate)
+    t1.start()
+    t2.start()
+    t1.join(timeout=5)
+    t2.join(timeout=5)
+    assert not t1.is_alive() and not t2.is_alive()
+    assert not errors
+    assert store.is_permission_checks_disabled() is True
+    assert store.list_legacy_layout_migrated_ids() == ["concurrent_p"]

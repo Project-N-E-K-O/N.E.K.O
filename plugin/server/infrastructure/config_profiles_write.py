@@ -114,9 +114,61 @@ def _validate_profile_name(profile_name: object) -> str:
     if not isinstance(profile_name, str) or not profile_name.strip():
         raise HTTPException(status_code=400, detail="profile_name is required")
     normalized = profile_name.strip()
-    if "/" in normalized or "\\" in normalized or "\x00" in normalized or normalized in {".", ".."}:
+    if (
+        "/" in normalized
+        or "\\" in normalized
+        or "\x00" in normalized
+        or ":" in normalized
+        or ".." in normalized
+        or normalized in {".", ".."}
+    ):
         raise HTTPException(status_code=400, detail="Invalid profile_name")
     return normalized
+
+
+def _sanitize_profile_leaf_stem(name: str) -> str:
+    """Sanitize an arbitrary legacy profile key into a safe single filename stem."""
+    sanitized = name.strip()
+    for bad in ("/", "\\", "\x00", ":"):
+        sanitized = sanitized.replace(bad, "_")
+    while ".." in sanitized:
+        sanitized = sanitized.replace("..", "_")
+    sanitized = sanitized.strip(".")
+    return sanitized or "profile"
+
+
+def _resolve_contained_profile_dest(
+    rel_path: str,
+    state_config_dir: Path,
+    *,
+    name: str,
+    detail: str | None = None,
+) -> Path:
+    """Resolve *rel_path* strictly inside ``state_config_dir / 'profiles'``."""
+    error_detail = detail or f"Invalid destination profile path for '{name}'"
+    if (
+        not isinstance(rel_path, str)
+        or not rel_path.strip()
+        or "\x00" in rel_path
+        or "\\" in rel_path
+        or rel_path.startswith("/")
+    ):
+        raise HTTPException(status_code=400, detail=error_detail)
+    rel_obj = Path(rel_path)
+    if rel_obj.is_absolute() or ".." in rel_obj.parts:
+        raise HTTPException(status_code=400, detail=error_detail)
+    dst_path = resolve_profile_path(rel_path, state_config_dir, reject_symlinks=True)
+    if dst_path is None:
+        raise HTTPException(status_code=400, detail=error_detail)
+    profiles_root = (state_config_dir / "profiles").resolve(strict=False)
+    resolved_dst = dst_path.resolve(strict=False)
+    try:
+        rel_inside_profiles = resolved_dst.relative_to(profiles_root)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=error_detail) from exc
+    if not rel_inside_profiles.parts:
+        raise HTTPException(status_code=400, detail=error_detail)
+    return dst_path
 
 
 def _profile_affects_active(
@@ -225,12 +277,11 @@ def _plan_copy_forward_from_installed(
                         status_code=409,
                         detail=f"Conflicting legacy profile destination path for '{name}': {candidate_rel}",
                     )
-                dst_path = resolve_profile_path(candidate_rel, state_config_dir, reject_symlinks=True)
-                if dst_path is None:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"Invalid destination profile path for '{name}'",
-                    )
+                dst_path = _resolve_contained_profile_dest(
+                    candidate_rel,
+                    state_config_dir,
+                    name=name,
+                )
                 src_to_rel[src_path] = candidate_rel
                 used_rels.add(key)
                 if src_path.is_file():
@@ -240,30 +291,28 @@ def _plan_copy_forward_from_installed(
         if src_path in src_to_rel:
             dest_rel = src_to_rel[src_path]
         else:
+            safe_name = _sanitize_profile_leaf_stem(name)
             safe_leaf = (
                 rel_from_installed.name
                 if rel_from_installed.suffix == ".toml"
-                else f"{name}.toml"
+                else f"{safe_name}.toml"
             )
             candidate_rel = f"profiles/{safe_leaf}"
             if _rel_key(candidate_rel) in used_rels:
-                safe_name = name.replace("/", "_").replace("\\", "_")
                 candidate_rel = f"profiles/{safe_name}.toml"
             if _rel_key(candidate_rel) in used_rels:
                 candidate_rel = f"profiles/{rel_from_installed.as_posix()}"
             if _rel_key(candidate_rel) in used_rels:
-                safe_name = name.replace("/", "_").replace("\\", "_")
                 suffix = 2
                 while _rel_key(f"profiles/{safe_name}__{suffix}.toml") in used_rels:
                     suffix += 1
                 candidate_rel = f"profiles/{safe_name}__{suffix}.toml"
 
-            dst_path = resolve_profile_path(candidate_rel, state_config_dir, reject_symlinks=True)
-            if dst_path is None:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Invalid destination profile path for '{name}'",
-                )
+            dst_path = _resolve_contained_profile_dest(
+                candidate_rel,
+                state_config_dir,
+                name=name,
+            )
             src_to_rel[src_path] = candidate_rel
             used_rels.add(_rel_key(candidate_rel))
             if src_path.is_file():
@@ -426,10 +475,13 @@ def upsert_profile_config(
 
             data["config_profiles"] = profiles_cfg
 
-            profile_path = resolve_profile_path(raw_path, state_config_dir, reject_symlinks=True)
-            if profile_path is None:
-                raise HTTPException(status_code=400, detail="Invalid profile path")
-            if synthesized_default_path and profile_path.parent != (state_config_dir / "profiles").resolve():
+            profile_path = _resolve_contained_profile_dest(
+                raw_path,
+                state_config_dir,
+                name=profile_name,
+                detail="Invalid profile path",
+            )
+            if synthesized_default_path and profile_path.parent != (state_config_dir / "profiles").resolve(strict=False):
                 raise HTTPException(status_code=400, detail="Invalid profile path")
 
             try:
@@ -512,9 +564,12 @@ def update_profile_config(
                 )
             _, raw_path = registered
 
-            profile_path = resolve_profile_path(raw_path, state_config_dir, reject_symlinks=True)
-            if profile_path is None:
-                raise HTTPException(status_code=400, detail="Invalid profile path")
+            profile_path = _resolve_contained_profile_dest(
+                raw_path,
+                state_config_dir,
+                name=profile_name,
+                detail="Invalid profile path",
+            )
 
             existing_source: Path | None = None
             if profile_path.exists():

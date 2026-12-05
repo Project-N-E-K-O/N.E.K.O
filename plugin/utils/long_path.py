@@ -21,10 +21,76 @@ import zipfile
 _EXTENDED_PREFIX = "\\\\?\\"
 _DEVICE_PREFIX = "\\\\.\\"
 _UNC_EXTENDED_PREFIX = "\\\\?\\UNC\\"
+_FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+_IO_REPARSE_TAG_SYMLINK = getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C)
+_IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+_LINK_REPARSE_TAGS = (_IO_REPARSE_TAG_SYMLINK, _IO_REPARSE_TAG_MOUNT_POINT)
 
 
 def _is_windows() -> bool:
     return os.name == "nt"
+
+
+def _stat_is_symlink_or_junction(st: Any, path: Path | str | None = None) -> bool:
+    if stat.S_ISLNK(getattr(st, "st_mode", 0)):
+        return True
+    attrs = getattr(st, "st_file_attributes", 0) or 0
+    if not (attrs & _FILE_ATTRIBUTE_REPARSE_POINT):
+        return False
+    reparse_tag = getattr(st, "st_reparse_tag", None)
+    if isinstance(reparse_tag, int) and reparse_tag != 0:
+        return reparse_tag in _LINK_REPARSE_TAGS
+    # When st_reparse_tag is unavailable or 0 (e.g. unit-test SimpleNamespace mocks),
+    # treat directory reparse points as link/junction boundaries for safety.
+    if isinstance(path, (str, Path, os.PathLike)):
+        is_junction = getattr(os.path, "isjunction", None)
+        if callable(is_junction):
+            try:
+                if is_junction(to_long_path(path)):
+                    return True
+            except OSError:
+                pass
+    return True
+
+
+def is_symlink_or_junction(path: Path | str | Any) -> bool:
+    """Return True if ``path`` is a symlink or a Windows directory junction.
+
+    On Windows, OneDrive/Cloud Files placeholders carry ``FILE_ATTRIBUTE_REPARSE_POINT``
+    with cloud-specific reparse tags; those return ``False`` when ``st_reparse_tag``
+    identifies a non-link reparse point.
+    """
+    if not isinstance(path, (str, os.PathLike)):
+        lstat_fn = getattr(path, "lstat", None)
+        if not callable(lstat_fn):
+            return False
+        try:
+            st = lstat_fn()
+        except OSError:
+            return False
+        return _stat_is_symlink_or_junction(st)
+
+    long_target = to_long_path(path)
+    try:
+        if os.path.islink(long_target):
+            return True
+    except OSError:
+        pass
+    is_junction = getattr(os.path, "isjunction", None)
+    if callable(is_junction):
+        try:
+            if is_junction(long_target):
+                return True
+        except OSError:
+            pass
+    try:
+        if isinstance(path, Path) and (not _is_windows() or len(os.fspath(path)) < 240):
+            st = path.lstat()
+        else:
+            st = os.lstat(long_target)
+    except OSError:
+        return False
+    return _stat_is_symlink_or_junction(st, path)
 
 
 def to_long_path(path: Path | str) -> Path | str:
@@ -98,7 +164,7 @@ def _clear_readonly_and_retry(
     ignore_errors: bool,
     root_target: str | Path | None = None,
 ) -> None:
-    if os.path.islink(failed_path):
+    if is_symlink_or_junction(failed_path):
         if not ignore_errors:
             raise exc
         return
@@ -108,7 +174,7 @@ def _clear_readonly_and_retry(
         except OSError:
             st = None
         if st is not None:
-            if stat.S_ISLNK(st.st_mode):
+            if _stat_is_symlink_or_junction(st, failed_path):
                 if not ignore_errors:
                     raise exc
                 return
@@ -126,11 +192,13 @@ def _clear_readonly_and_retry(
         if (
             parent
             and _is_strictly_under_root(parent, root_target)
-            and not os.path.islink(parent)
+            and not is_symlink_or_junction(parent)
         ):
             try:
                 p_st = os.lstat(parent)
-                if not stat.S_ISLNK(p_st.st_mode) and stat.S_ISDIR(p_st.st_mode):
+                if not _stat_is_symlink_or_junction(p_st, parent) and stat.S_ISDIR(
+                    p_st.st_mode
+                ):
                     os.chmod(parent, stat.S_IMODE(p_st.st_mode) | stat.S_IRWXU)
             except OSError:
                 pass
@@ -254,6 +322,7 @@ def extract_zip_long(
 
 __all__ = [
     "extract_zip_long",
+    "is_symlink_or_junction",
     "replace_long",
     "rmtree_long",
     "to_long_path",

@@ -34,6 +34,7 @@ import asyncio
 import hashlib
 import os
 import re
+import stat
 import time
 from collections.abc import Mapping
 from contextlib import suppress
@@ -52,10 +53,12 @@ from plugin.server.application.plugins.code_catalog import (
     normalize_rel_key,
 )
 from plugin.server.application.plugins.operation_lock import plugin_operation_lock
+from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
     get_host_state_store,
     iter_installs_in_doc,
+    maintenance_mode_error_types,
     validate_relative_path,
 )
 from plugin.utils.long_path import rmtree_long, to_long_path
@@ -160,6 +163,23 @@ def _collect_active_references(
                 active_gen_ids.add(parts[1])
 
     return active_rel_keys, active_gen_ids, active_vendor_keys
+
+
+def _unlink_vendor_lock_marker(v_path: Path) -> None:
+    """Unlink ``.neko-uv-lock.json`` inside ``v_path`` before deleting the venv tree."""
+    marker_path = v_path / ".neko-uv-lock.json"
+    long_marker = to_long_path(marker_path)
+    if not os.path.lexists(long_marker) or is_symlink_or_reparse_point(marker_path):
+        return
+    try:
+        os.unlink(long_marker)
+    except FileNotFoundError:
+        return
+    except PermissionError:
+        with suppress(OSError):
+            os.chmod(long_marker, stat.S_IRUSR | stat.S_IWUSR)
+        with suppress(FileNotFoundError):
+            os.unlink(long_marker)
 
 
 def _delete_target_long(target: Path) -> bool:
@@ -338,10 +358,46 @@ class PluginGarbageCollector:
         Fail-closed when ``HostStateStore`` is ``corrupt_locked``.
         """
         store = self.host_state_store
-        store.refresh_if_changed()
+        maintenance_errors = maintenance_mode_error_types() + (ServerDomainError,)
+        try:
+            store.refresh_if_changed()
+        except Exception as exc:
+            if (
+                isinstance(exc, maintenance_errors)
+                or getattr(exc, "code", None) == "CLOUDSAVE_WRITE_FENCE_ACTIVE"
+                or store.corrupt_locked
+            ):
+                logger.warning(
+                    "gc: HostStateStore unavailable ({}); skipping garbage collection",
+                    type(exc).__name__,
+                )
+                return GarbageCollectReport(skipped_corrupt_state=True)
+            raise
         if store.corrupt_locked:
             logger.warning("gc: HostStateStore is corrupt_locked; skipping garbage collection")
             return GarbageCollectReport(skipped_corrupt_state=True)
+
+        try:
+            store._assert_writable("gc")
+        except Exception as exc:
+            if (
+                isinstance(exc, maintenance_errors)
+                or getattr(exc, "code", None) == "CLOUDSAVE_WRITE_FENCE_ACTIVE"
+                or store.corrupt_locked
+            ):
+                logger.warning(
+                    "gc: HostStateStore write fence active ({}); skipping garbage collection",
+                    type(exc).__name__,
+                )
+                return GarbageCollectReport(skipped_corrupt_state=True)
+            raise
+
+        if not store.path.exists():
+            logger.info(
+                "gc: HostStateStore file {} does not exist on disk; skipping orphan sweep",
+                store.path,
+            )
+            return GarbageCollectReport()
 
         snap = store.snapshot()
         exec_root = self.user_exec_root
@@ -378,6 +434,11 @@ class PluginGarbageCollector:
                 continue
 
             try:
+                if (
+                    norm_key.startswith(f"{VENDORS_DIR_NAME}/")
+                    and os.path.isdir(to_long_path(target))
+                ):
+                    _unlink_vendor_lock_marker(target)
                 gone = _delete_target_long(target)
             except (OSError, ValueError) as exc:
                 logger.warning("gc: deferred cleanup still pending for {!r}: {}", rel_path, exc)
@@ -472,6 +533,7 @@ class PluginGarbageCollector:
                         if age < orphan_grace_seconds:
                             continue
                 try:
+                    _unlink_vendor_lock_marker(v_path)
                     if _delete_target_long(v_path):
                         orphan_vendors_deleted.append(f"{VENDORS_DIR_NAME}/{v_name}")
                 except (OSError, ValueError) as exc:

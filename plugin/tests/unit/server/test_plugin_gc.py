@@ -209,6 +209,129 @@ class TestPluginGarbageCollector:
         assert report.skipped_corrupt_state is True
         assert orphan_dir.is_dir()
 
+    def test_gc_skips_orphan_sweep_when_host_state_file_missing(self, tmp_path: Path):
+        exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+        _rel, gen_dir = catalog.allocate_generation_dir("keep_when_missing")
+        _write_manifest(gen_dir, "keep_when_missing")
+        vendor_dir = exec_root / ".v" / "cp312-abcd12345678"
+        vendor_dir.mkdir(parents=True)
+        assert not store.path.exists()
+
+        report = gc.run()
+        assert report.total_deleted == 0
+        assert gen_dir.is_dir()
+        assert vendor_dir.is_dir()
+        assert not store.path.exists()
+
+    def test_gc_aborts_when_cloudsave_write_fence_active(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from utils.cloudsave_runtime._shared import MaintenanceModeError
+
+        exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+        _rel, orphan_dir = catalog.allocate_generation_dir("keep_on_fence")
+        _write_manifest(orphan_dir, "keep_on_fence")
+        store.mutate(lambda _d: None)
+        monkeypatch.setattr(
+            store,
+            "_assert_writable",
+            lambda _target="gc": (_ for _ in ()).throw(
+                MaintenanceModeError("maintenance_readonly", operation="save", target="gc")
+            ),
+        )
+
+        report = gc.run()
+        assert report.skipped_corrupt_state is True
+        assert report.total_deleted == 0
+        assert orphan_dir.is_dir()
+
+    def test_gc_unlinks_readonly_vendor_lock_marker_before_deleting_orphan_vendor(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        import stat as stat_mod
+        import plugin.server.application.plugins.gc as gc_mod
+
+        exec_root, _builtin, _rt, store, _catalog, gc = _make_env(tmp_path)
+        store.mutate(lambda _d: None)
+        orphan_vendor = exec_root / ".v" / "cp312-deadbeef9999"
+        orphan_vendor.mkdir(parents=True)
+        marker = orphan_vendor / ".neko-uv-lock.json"
+        marker.write_text('{"lock_sha256": "abc"}', encoding="utf-8")
+        os.chmod(marker, stat_mod.S_IREAD)
+        dll_file = orphan_vendor / "native.pyd"
+        dll_file.write_bytes(b"binary")
+
+        # Even if directory removal fails on a locked file, marker must already be unlinked
+        def _fail_dir_delete(_target: Path) -> bool:
+            assert not marker.exists()
+            raise PermissionError("WinError 32 locked dll")
+
+        monkeypatch.setattr(gc_mod, "_delete_target_long", _fail_dir_delete)
+        report = gc.run()
+        assert report.orphan_vendors_deleted == ()
+        assert not marker.exists()
+        assert dll_file.is_file()
+
+    @pytest.mark.asyncio
+    async def test_lifecycle_startup_skips_gc_when_host_state_import_deferred(
+        self, monkeypatch: pytest.MonkeyPatch
+    ):
+        from plugin.server import lifecycle as lifecycle_mod
+        from plugin.server.infrastructure import host_state_store as hss_mod
+        from plugin.server.infrastructure import legacy_host_state_import as import_mod
+        from plugin.server.infrastructure import permission_switch as switch_mod
+        from plugin.server.application.plugins import permission_push as push_mod
+        from utils.cloudsave_runtime._shared import MaintenanceModeError
+
+        svc = lifecycle_mod.ServerLifecycleService()
+        gc_calls: list[str] = []
+
+        class _FakeGC:
+            def run(self):
+                gc_calls.append("run")
+                return gc_mod_report()
+
+        def gc_mod_report():
+            from plugin.server.application.plugins.gc import GarbageCollectReport
+
+            return GarbageCollectReport()
+
+        async def _noop_async(*_a, **_kw):
+            return None
+
+        monkeypatch.setattr(
+            import_mod,
+            "ensure_imported_or_load",
+            lambda _store: (_ for _ in ()).throw(
+                MaintenanceModeError("maintenance_readonly", operation="save", target="plugin_host_state.json")
+            ),
+        )
+        monkeypatch.setattr(hss_mod, "get_host_state_store", lambda: object())
+        monkeypatch.setattr(switch_mod.switch_store, "load", lambda: None)
+        monkeypatch.setattr(push_mod.permission_push_service, "start", lambda: None)
+        monkeypatch.setattr(svc._hot_reload_service, "wait_for_stopped", _noop_async)
+        monkeypatch.setattr(svc._hot_reload_service, "start", lambda: False)
+        monkeypatch.setattr(lifecycle_mod, "emit_lifecycle_event", lambda _e: None)
+        monkeypatch.setattr(svc, "_clear_runtime_state", lambda: None)
+
+        from plugin.server.application.plugins.layout_migration import LayoutMigrationResult
+
+        async def _empty_migrate():
+            return LayoutMigrationResult()
+
+        monkeypatch.setattr(lifecycle_mod, "migrate_legacy_plugin_layout", _empty_migrate)
+        monkeypatch.setattr(lifecycle_mod, "PluginGarbageCollector", _FakeGC)
+        monkeypatch.setattr(lifecycle_mod, "get_install_source_manager", lambda: None)
+        monkeypatch.setattr(lifecycle_mod, "_ensure_plugin_router_started", _noop_async)
+        monkeypatch.setattr(svc, "ensure_delivery_path_started", _noop_async)
+        monkeypatch.setattr(svc, "_refresh_registry_and_start_autostart_plugins", _noop_async)
+        monkeypatch.setattr(lifecycle_mod.status_manager, "start_status_consumer", _noop_async)
+        monkeypatch.setattr(lifecycle_mod.metrics_collector, "start", _noop_async)
+
+        await svc.startup()
+        assert svc._host_state_ready is False
+        assert gc_calls == []
+
     def test_purge_uninstalled_runtime_caches_removes_meta_and_capability_report(
         self, tmp_path: Path
     ):

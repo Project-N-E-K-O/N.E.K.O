@@ -797,3 +797,144 @@ def test_b18_vendor_binding_and_lookup_use_aux_entries_without_synthetic_manual(
         )
         == vendor_key
     )
+
+
+def test_p1_7_bind_skips_displaced_or_pending_gc_generation_without_synthetic_manual(
+    tmp_path: Path,
+) -> None:
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.gc import enqueue_pending_gc_in_draft
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+    )
+
+    exec_root = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    exec_root.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=builtin_root,
+        host_state_store=store,
+        project_records_provider=list,
+    )
+
+    rel_old, old_dir = catalog.allocate_generation_dir("demo")
+    (old_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+    rel_new, new_dir = catalog.allocate_generation_dir("demo")
+    (new_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+
+    def _seed(draft: dict) -> None:
+        draft.setdefault("installs", {})[make_install_key("user", rel_new)] = {
+            "root_id": "user",
+            "rel_code_path": rel_new,
+            "channel": "market",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": None,
+            "installed_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+            "last_seen_at": "2026-01-01T00:00:00.000000Z",
+            "plugin_id": "demo",
+            "removed": False,
+        }
+        enqueue_pending_gc_in_draft(draft, rel_old, kind="code_gen")
+
+    store.mutate(_seed)
+    digest = "b" * 64
+    vendor_key = deps.make_vendor_key(digest)
+
+    bound = deps._bind_vendor_in_host_state(
+        plugin_id="demo",
+        plugin_dir=old_dir,
+        vendor_key=vendor_key,
+        lock_digest=digest,
+        store=store,
+        catalog=catalog,
+    )
+
+    assert bound is False
+    snap = store.snapshot()
+    assert make_install_key("user", rel_old) not in snap["installs"]
+    assert snap["installs"][make_install_key("user", rel_new)]["vendor_key"] is None
+    assert vendor_key not in snap["vendor_refs"]
+
+
+def test_p1_7_commit_rejects_displaced_generation_before_vendor_swap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from plugin.neko_plugin_cli.core.uv_lock_install import lock_sha256
+    from plugin.server.application.plugins import operation_lock
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+        reset_host_state_store_for_testing,
+    )
+
+    exec_root = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    exec_root.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
+    host_state_path = tmp_path / "plugin_host_state.json"
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(exec_root))
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(host_state_path))
+    monkeypatch.setattr(operation_lock, "serialized_plugin_operation", lambda fn: fn)
+    reset_host_state_store_for_testing()
+    try:
+        store = HostStateStore()
+        catalog = PluginCodeCatalog(
+            user_exec_root=exec_root,
+            builtin_root=builtin_root,
+            host_state_store=store,
+            project_records_provider=list,
+        )
+        _rel_old, old_dir = catalog.allocate_generation_dir("demo")
+        (old_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+        (old_dir / "pyproject.toml").write_text(
+            '[project]\nname = "demo"\nversion = "1"\ndependencies = []\n',
+            encoding="utf-8",
+        )
+        (old_dir / "uv.lock").write_text(_LOCK, encoding="utf-8")
+        rel_new, new_dir = catalog.allocate_generation_dir("demo")
+        (new_dir / "plugin.toml").write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+
+        store.mutate(
+            lambda d: d["installs"].update(
+                {
+                    make_install_key("user", rel_new): {
+                        "root_id": "user",
+                        "rel_code_path": rel_new,
+                        "channel": "market",
+                        "reason": "user_requested",
+                        "source_detail": None,
+                        "vendor_key": None,
+                        "installed_at": "2026-01-01T00:00:00.000000Z",
+                        "updated_at": "2026-01-01T00:00:00.000000Z",
+                        "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                        "plugin_id": "demo",
+                        "removed": False,
+                    }
+                }
+            )
+        )
+
+        digest = lock_sha256(old_dir)
+        staging = exec_root / ".v" / ".staging-test1234"
+        staging.mkdir(parents=True)
+        (staging / deps._STAGING_TOKEN_NAME).write_text("tok-1", encoding="utf-8")
+
+        task = deps._Task("demo", old_dir)
+        task.plan = (digest, ())
+        task.staging_token = "tok-1"
+
+        with pytest.raises(deps._Failure) as exc_info:
+            asyncio.run(deps._commit(task, staging))
+
+        assert exc_info.value.code == "lock_changed"
+        assert not (exec_root / ".v" / deps.make_vendor_key(digest)).exists()
+        assert store.snapshot()["installs"][make_install_key("user", rel_new)]["vendor_key"] is None
+    finally:
+        reset_host_state_store_for_testing()

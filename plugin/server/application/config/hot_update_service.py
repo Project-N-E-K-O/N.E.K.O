@@ -390,6 +390,22 @@ async def hot_update_plugin_config(
             response_payload["profile"] = profile_name
         return response_payload
 
+    if normalized_mode == "sync" and not handler_called:
+        response_payload = {
+            "success": True,
+            "plugin_id": plugin_id,
+            "mode": normalized_mode,
+            "config_rev": config_rev,
+            "hot_reloaded": False,
+            "requires_reload": True,
+            "handler_called": False,
+            "config_applied": True,
+            "message": "Config update saved, but plugin has no @on_config_update handler; reload required to apply",
+        }
+        if profile_name is not None:
+            response_payload["profile"] = profile_name
+        return response_payload
+
     from plugin.core.host import commit_host_applied_config_sync
 
     await asyncio.to_thread(

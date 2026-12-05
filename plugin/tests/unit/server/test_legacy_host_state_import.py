@@ -465,7 +465,7 @@ def test_3way_matrix_ignores_consents_when_marker_present(tmp_path: Path):
         # plugin_runtime_overrides.json
         (LEGACY_RUNTIME_OVERRIDES_FILENAME, "{corrupt json", HOST_STATE_CORRUPT),
         (LEGACY_RUNTIME_OVERRIDES_FILENAME, {"schema_version": 2}, HOST_STATE_UNSUPPORTED_VERSION),
-        (LEGACY_RUNTIME_OVERRIDES_FILENAME, {"alpha": {"unknown_key": True}}, HOST_STATE_CORRUPT),
+        (LEGACY_RUNTIME_OVERRIDES_FILENAME, {"alpha": {"enabled": "not_a_bool"}}, HOST_STATE_CORRUPT),
         # plugin_permission_switch.json
         (LEGACY_PERMISSION_SWITCH_FILENAME, "{corrupt json", HOST_STATE_CORRUPT),
         (
@@ -947,3 +947,315 @@ def test_b14_corrupt_lock_aborts_fail_closed_and_preserves_tombstones_and_aux_en
     already = ensure_imported_or_load(store, data_root=data_root, config_dir=config_dir)
     assert already.status == "already_exists"
     assert leftover.exists()
+
+
+# ---------------------------------------------------------------------------
+# Regression tests for P0-2, P0-3, P1-12, P1-14
+# ---------------------------------------------------------------------------
+
+
+def test_p0_2_cloud_reparse_point_accepted_while_junction_skipped(monkeypatch, tmp_path: Path):
+    import os
+    import stat
+    from types import SimpleNamespace
+
+    data_root, config_dir, store = _make_store(tmp_path)
+    user_exec_root = data_root / ".neko-plugin-installations" / "plugins"
+
+    cloud_dir = user_exec_root / "cloud_plugin"
+    cloud_dir.mkdir(parents=True)
+    (cloud_dir / "plugin.toml").write_text(
+        '[plugin]\nid = "cloud_plugin"\nentry = "cloud_plugin:Main"\n',
+        encoding="utf-8",
+    )
+
+    junction_dir = user_exec_root / "junction_plugin"
+    junction_dir.mkdir(parents=True)
+    (junction_dir / "plugin.toml").write_text(
+        '[plugin]\nid = "junction_plugin"\nentry = "junction_plugin:Main"\n',
+        encoding="utf-8",
+    )
+
+    from plugin.utils import long_path as lp
+
+    orig_lstat = os.lstat
+    reparse_attr = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+    mount_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+    cloud_tag = 0x9000001A  # IO_REPARSE_TAG_CLOUD
+
+    def _fake_lstat(path_arg, *args, **kwargs):
+        name = Path(str(path_arg)).name
+        if name == "cloud_plugin":
+            return SimpleNamespace(
+                st_mode=stat.S_IFDIR | 0o755,
+                st_file_attributes=reparse_attr,
+                st_reparse_tag=cloud_tag,
+            )
+        if name == "junction_plugin":
+            return SimpleNamespace(
+                st_mode=stat.S_IFDIR | 0o755,
+                st_file_attributes=reparse_attr,
+                st_reparse_tag=mount_tag,
+            )
+        return orig_lstat(path_arg, *args, **kwargs)
+
+    monkeypatch.setattr(lp, "os", SimpleNamespace(**{**os.__dict__, "lstat": _fake_lstat}))
+    monkeypatch.setattr(Path, "lstat", lambda self: _fake_lstat(self))
+
+    result = ensure_imported_or_load(
+        store,
+        data_root=data_root,
+        config_dir=config_dir,
+        user_exec_root=user_exec_root,
+    )
+    assert result.status == "imported"
+    assert store.get_install_record("cloud_plugin") is not None
+    assert store.get_install_record("junction_plugin") is None
+
+
+def test_p0_3_concurrent_import_serializes_and_missing_on_archive_is_benign(
+    monkeypatch, tmp_path: Path
+):
+    import threading
+
+    data_root, config_dir, store = _make_store(tmp_path)
+    switch_file = _write_json(
+        config_dir / LEGACY_PERMISSION_SWITCH_FILENAME,
+        {"schema_version": 1, "checks_disabled": True, "updated_at": None},
+    )
+
+    barrier = threading.Barrier(4)
+    results = []
+    errors = []
+
+    def _worker() -> None:
+        try:
+            barrier.wait(timeout=5)
+            results.append(
+                ensure_imported_or_load(store, data_root=data_root, config_dir=config_dir)
+            )
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert not errors
+    statuses = [r.status for r in results]
+    assert statuses.count("imported") == 1
+    assert statuses.count("already_exists") == 3
+    assert not switch_file.exists()
+    assert store.is_permission_checks_disabled() is True
+
+    # Missing-on-archive race (FileNotFoundError during replace_with_busy_retry) is benign
+    data_root2, config_dir2, store2 = _make_store(tmp_path / "race_archive")
+    _write_json(
+        config_dir2 / LEGACY_PERMISSION_SWITCH_FILENAME,
+        {"schema_version": 1, "checks_disabled": True, "updated_at": None},
+    )
+
+    def _vanish_on_replace(src: Path, _dst: Path) -> None:
+        Path(src).unlink(missing_ok=True)
+        raise FileNotFoundError(str(src))
+
+    monkeypatch.setattr(importer, "replace_with_busy_retry", _vanish_on_replace)
+    res2 = ensure_imported_or_load(store2, data_root=data_root2, config_dir=config_dir2)
+    assert res2.status == "imported"
+    assert not store2.corrupt_locked
+    assert store2.is_permission_checks_disabled() is True
+
+    # Cross-process race: FileNotFoundError during Step 3 read when host_state_path now exists
+    data_root3, config_dir3, store3 = _make_store(tmp_path / "race_step3")
+    _write_json(
+        config_dir3 / LEGACY_PERMISSIONS_FILENAME,
+        {"schema_version": 1, "plugins": {}},
+    )
+    orig_read = importer.read_json_tolerating_replace
+
+    def _race_vanish(path: Path, *args, **kwargs):
+        if Path(path).name == LEGACY_PERMISSIONS_FILENAME:
+            winner = make_empty_host_state()
+            winner["state_rev"] = 5
+            _write_json(store3.path, winner)
+            raise FileNotFoundError(str(path))
+        return orig_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(importer, "read_json_tolerating_replace", _race_vanish)
+    res3 = ensure_imported_or_load(store3, data_root=data_root3, config_dir=config_dir3)
+    assert res3.status == "raced_existing"
+    assert not store3.corrupt_locked
+    assert store3.state_rev == 5
+
+
+def test_p1_12_legacy_parser_tolerances_and_unsupported_version_mapping(tmp_path: Path):
+    # 1. Lock missing schema_version defaults to 1; autostart pending tolerates {} and blanks;
+    #    runtime_overrides strips unknown extra keys cleanly.
+    data_root, config_dir, store = _make_store(tmp_path / "tolerant")
+    _write_json(
+        data_root / LEGACY_LOCK_FILENAME,
+        {
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+            "entries": [
+                {
+                    "root_id": "user",
+                    "directory_name": "p1",
+                    "plugin_id": "p1",
+                    "channel": "manual",
+                }
+            ],
+        },
+    )
+    _write_json(
+        config_dir / LEGACY_AUTOSTART_PENDING_FILENAME,
+        {"pending": ["", "   ", "p1"]},
+    )
+    _write_json(
+        config_dir / LEGACY_RUNTIME_OVERRIDES_FILENAME,
+        {
+            "p1": {"enabled": False, "unknown_flag": "legacy"},
+            "p_extra_only": {"unknown_only": 123},
+        },
+    )
+
+    res = ensure_imported_or_load(store, data_root=data_root, config_dir=config_dir)
+    assert res.status == "imported"
+    assert store.get_install_record("p1") is not None
+    assert store.is_autostart_approved("p1") is False
+    assert store.get_runtime_record("p1") == {
+        "enabled": False,
+        "auto_start": None,
+        "autostart_gate": "pending",
+    }
+    assert store.get_plugin_entry("p_extra_only") is None
+
+    # Empty {} plugin_autostart_pending.json is also tolerated cleanly.
+    data_root_empty, config_dir_empty, store_empty = _make_store(tmp_path / "empty_pending")
+    _write_json(config_dir_empty / LEGACY_AUTOSTART_PENDING_FILENAME, {})
+    res_empty = ensure_imported_or_load(
+        store_empty, data_root=data_root_empty, config_dir=config_dir_empty
+    )
+    assert res_empty.status == "imported"
+    assert not store_empty.corrupt_locked
+
+    # 2. Unsupported lock schema_version > 2 maps to HOST_STATE_UNSUPPORTED_VERSION.
+    bad_root, bad_cfg, bad_store = _make_store(tmp_path / "unsupported_lock")
+    lock_v9 = _write_json(
+        bad_root / LEGACY_LOCK_FILENAME,
+        {"schema_version": 9, "entries": []},
+    )
+    res_bad = ensure_imported_or_load(bad_store, data_root=bad_root, config_dir=bad_cfg)
+    assert res_bad.status == "corrupt_locked"
+    assert res_bad.error is not None
+    assert res_bad.error.code == HOST_STATE_UNSUPPORTED_VERSION
+    assert res_bad.error.details["schema_version"] == 9
+    assert not bad_store.path.exists()
+    assert lock_v9.exists()
+
+
+def test_p1_14_scoped_archive_isolation_default_exec_lock_and_config_manager_fallback(
+    monkeypatch, tmp_path: Path
+):
+    monkeypatch.delenv(ENV_HOST_STATE_PATH, raising=False)
+    monkeypatch.delenv(ENV_INSTALL_LOCK_PATH, raising=False)
+
+    # 1. Scoped PLUGIN_CONFIG_ROOT must ONLY archive scoped lock + backups, never shared config files.
+    data_root = tmp_path / "scoped_case" / "data"
+    state_root = data_root / "plugins"
+    config_dir = data_root / "config"
+    custom_exec = tmp_path / "scoped_case" / "custom_exec"
+    custom_exec.mkdir(parents=True)
+    monkeypatch.setenv(ENV_PLUGIN_CONFIG_ROOT, str(custom_exec))
+
+    scope = compute_exec_root_scope(custom_exec)
+    scoped_lock = _write_json(
+        data_root / f"plugins.{scope}.lock.json",
+        {"schema_version": 2, "entries": []},
+    )
+    scoped_bak = _write_json(
+        data_root / f"plugins.{scope}.lock.json.bak-12345",
+        "{corrupt}",
+    )
+    shared_default_lock = _write_json(
+        data_root / LEGACY_LOCK_FILENAME,
+        {"schema_version": 2, "entries": []},
+    )
+    shared_perms = _write_json(
+        config_dir / LEGACY_PERMISSIONS_FILENAME,
+        {"schema_version": 1, "plugins": {}},
+    )
+    shared_switch = _write_json(
+        config_dir / LEGACY_PERMISSION_SWITCH_FILENAME,
+        {"schema_version": 1, "checks_disabled": True, "updated_at": None},
+    )
+    shared_ledger = _write_json(
+        data_root / LEGACY_LAYOUT_LEDGER_FILENAME,
+        {"version": 1, "entries": []},
+    )
+
+    scoped_store = HostStateStore(state_root=state_root)
+    res_scoped = ensure_imported_or_load(scoped_store, data_root=data_root)
+    assert res_scoped.status == "imported"
+    assert not scoped_lock.exists()
+    assert not scoped_bak.exists()
+    # Shared files must remain untouched for the default host state store!
+    assert shared_default_lock.exists()
+    assert shared_perms.exists()
+    assert shared_switch.exists()
+    assert shared_ledger.exists()
+
+    # Subsequent already_exists call on scoped store must also leave shared files untouched.
+    res_again = ensure_imported_or_load(scoped_store, data_root=data_root)
+    assert res_again.status == "already_exists"
+    assert shared_default_lock.exists()
+    assert shared_perms.exists()
+    assert shared_switch.exists()
+    assert shared_ledger.exists()
+
+    # 2. Explicit PLUGIN_CONFIG_ROOT equal to default exec root still finds plugins.<16hex>.lock.json.
+    data_root2 = tmp_path / "explicit_default" / "data"
+    state_root2 = data_root2 / "plugins"
+    default_exec2 = data_root2 / ".neko-plugin-installations" / "plugins"
+    default_exec2.mkdir(parents=True)
+    monkeypatch.setenv(ENV_PLUGIN_CONFIG_ROOT, str(default_exec2))
+    explicit_scope2 = compute_exec_root_scope(default_exec2)
+    scoped_default_lock = _write_json(
+        data_root2 / f"plugins.{explicit_scope2}.lock.json",
+        {
+            "schema_version": 2,
+            "entries": [
+                {
+                    "root_id": "user",
+                    "directory_name": "default_scoped_p",
+                    "plugin_id": "default_scoped_p",
+                    "channel": "manual",
+                }
+            ],
+        },
+    )
+    default_store = HostStateStore(state_root=state_root2)
+    res_def = ensure_imported_or_load(default_store, data_root=data_root2)
+    assert res_def.status == "imported"
+    assert default_store.get_install_record("default_scoped_p") is not None
+    assert not scoped_default_lock.exists()
+
+    # 3. Custom NEKO_PLUGIN_HOST_STATE_PATH must NOT fall back to global ConfigManager.
+    monkeypatch.delenv(ENV_PLUGIN_CONFIG_ROOT, raising=False)
+    custom_root = tmp_path / "custom_env_state"
+    monkeypatch.setenv(ENV_HOST_STATE_PATH, str(custom_root / HOST_STATE_FILENAME))
+    global_cfg = tmp_path / "global_cm" / "config"
+    _write_json(
+        global_cfg / LEGACY_PERMISSION_SWITCH_FILENAME,
+        {"schema_version": 1, "checks_disabled": True, "updated_at": None},
+    )
+    env_store = HostStateStore()
+    monkeypatch.setattr(
+        env_store,
+        "_resolve_config_manager",
+        lambda: type("CM", (), {"config_dir": global_cfg})(),
+    )
+    res_env = ensure_imported_or_load(env_store)
+    assert res_env.status == "no_legacy_files"
+    assert (global_cfg / LEGACY_PERMISSION_SWITCH_FILENAME).exists()

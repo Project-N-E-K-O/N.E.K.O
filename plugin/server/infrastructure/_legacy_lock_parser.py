@@ -40,10 +40,17 @@ _HEX_CHARS = frozenset("0123456789abcdef")
 class LegacyLockParseError(Exception):
     """Structured parse error raised on fatal legacy ``plugins.lock.json`` failures."""
 
-    def __init__(self, code: str, message: str = "") -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str = "",
+        *,
+        found_version: int | None = None,
+    ) -> None:
         super().__init__(message or code)
         self.code = code
         self.message = message or code
+        self.found_version = found_version
 
 
 def normalize_ts(value: Any, *, now: str) -> str:
@@ -244,14 +251,19 @@ def parse_legacy_lock(raw: bytes) -> dict[str, Any]:
             "invalid_schema", "plugins.lock.json root must be a JSON object"
         )
 
-    version = data.get("schema_version")
+    if "schema_version" not in data or data["schema_version"] is None:
+        version = 1
+    else:
+        version = data["schema_version"]
     if isinstance(version, bool) or not isinstance(version, int):
         raise LegacyLockParseError(
             "invalid_schema", "plugins.lock.json missing integer schema_version"
         )
     if version > 2:
         raise LegacyLockParseError(
-            "unsupported_version", f"unsupported schema_version={version}"
+            "unsupported_version",
+            f"unsupported schema_version={version}",
+            found_version=version,
         )
     if version < 1:
         raise LegacyLockParseError(

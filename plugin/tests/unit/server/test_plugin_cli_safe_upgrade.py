@@ -1368,3 +1368,194 @@ async def test_service_blocks_package_id_change_before_replacement(
     assert plan["package_id"] == "new-package"
     assert plan["installed_package_id"] == "old-package"
     assert (old_profile / "default.toml").read_text(encoding="utf-8") == "user_value = true\n"
+
+
+def test_is_manifestless_state_directory_allows_onedrive_cloud_placeholder_but_rejects_junction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import stat
+    from plugin.server.application.plugin_cli.install_plan import is_manifestless_state_directory
+
+    state_dir = tmp_path / "demo"
+    cfg_dir = state_dir / "config"
+    cfg_dir.mkdir(parents=True)
+    cfg_file = cfg_dir / "user.toml"
+    cfg_file.write_text("k = 1\n", encoding="utf-8")
+
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+    cloud_tag = 0x9000001A
+    junction_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+    real_lstat = Path.lstat
+    active_tag = cloud_tag
+
+    def fake_lstat(self: Path):
+        st = real_lstat(self)
+        if self in {state_dir, cfg_dir, cfg_file}:
+            attrs = (getattr(st, "st_file_attributes", 0) or 0) | reparse_flag
+            tag = active_tag if self == cfg_dir else cloud_tag
+            return SimpleNamespace(
+                st_mode=st.st_mode,
+                st_file_attributes=attrs,
+                st_reparse_tag=tag,
+            )
+        return st
+
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+    monkeypatch.setattr(os.path, "islink", lambda _p: False)
+    if hasattr(os.path, "isjunction"):
+        monkeypatch.setattr(os.path, "isjunction", lambda _p: False)
+
+    assert is_manifestless_state_directory(state_dir) is True
+
+    active_tag = junction_tag
+    assert is_manifestless_state_directory(state_dir) is False
+
+
+@pytest.mark.asyncio
+async def test_local_replacement_without_install_source_binds_unbound_grants(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    from plugin.server.application.install_source import (
+        InstallSourceManager,
+        PluginDirectoryScanner,
+        set_global_manager,
+    )
+    from plugin.server.application.plugins import permission_service
+    from plugin.server.infrastructure.plugin_permissions import PluginSource
+
+    builtin_root = tmp_path / "builtin"
+    builtin_root.mkdir()
+    plugins_root = tmp_path / "plugins"
+    packages_root = tmp_path / "packages"
+    packages_root.mkdir()
+    profiles_root = tmp_path / "profiles"
+
+    v1_pkg = packages_root / "demo-1.0.0.neko-plugin"
+    v2_pkg = packages_root / "demo-2.0.0.neko-plugin"
+    build_plugin(_write_plugin(tmp_path / "src_v1", "demo", "1.0.0"), v1_pkg)
+    build_plugin(_write_plugin(tmp_path / "src_v2", "demo", "2.0.0"), v2_pkg)
+    v1_sha = hashlib.sha256(v1_pkg.read_bytes()).hexdigest()
+
+    import plugin.settings as plugin_settings
+
+    monkeypatch.setattr(plugin_settings, "BUILTIN_PLUGIN_CONFIG_ROOT", builtin_root)
+    monkeypatch.setattr(plugin_settings, "USER_PLUGIN_CONFIG_ROOT", plugins_root)
+    monkeypatch.setattr(plugin_settings, "USER_PLUGIN_PACKAGES_ROOT", packages_root)
+    monkeypatch.setattr(plugin_settings, "USER_PACKAGE_PROFILES_ROOT", profiles_root)
+    monkeypatch.setattr(plugin_settings, "PLUGIN_STATE_ROOT", tmp_path / "state")
+
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=plugins_root,
+        scanner=PluginDirectoryScanner(builtin_root, plugins_root),
+    )
+    set_global_manager(manager)
+    try:
+        service = PluginCliService()
+        await service.install(package=str(v1_pkg), install_source="imported")
+        permission_service.permission_store.decide(
+            "demo",
+            "plugin_sdk.main_agent.memory:read",
+            "granted",
+            source=None,
+        )
+        assert permission_service.permission_store.read("demo").get("source") is None
+
+        plan = await service.plan_install(package=str(v2_pkg))
+        await service.install(
+            package=str(v2_pkg),
+            confirm_upgrade=True,
+            confirmation_token=str(plan["confirmation_token"]),
+        )
+    finally:
+        set_global_manager(None)
+
+    bound = permission_service.permission_store.read("demo")
+    assert bound.get("source") == PluginSource("imported", v1_sha).to_dict()
+
+
+@pytest.mark.asyncio
+async def test_local_replacement_without_install_source_resets_permissions_on_channel_change(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import make_default_permissions_entry
+
+    builtin_root = tmp_path / "builtin"
+    builtin_root.mkdir()
+    plugins_root = tmp_path / "plugins"
+    packages_root = tmp_path / "packages"
+    packages_root.mkdir()
+    profiles_root = tmp_path / "profiles"
+
+    state_dir = plugins_root / "demo" / "config"
+    state_dir.mkdir(parents=True)
+    (state_dir / "user.toml").write_text("keep = true\n", encoding="utf-8")
+
+    v2_pkg = packages_root / "demo-2.0.0.neko-plugin"
+    build_plugin(_write_plugin(tmp_path / "src_v2", "demo", "2.0.0"), v2_pkg)
+
+    store = HostStateStore(path=tmp_path / "host_state.json")
+
+    def _seed(draft: dict[str, object]) -> None:
+        plugins = draft.setdefault("plugins", {})
+        assert isinstance(plugins, dict)
+        perms = make_default_permissions_entry()
+        perms["permissions"] = {
+            "plugin_sdk.main_agent.memory:read": {
+                "state": "granted",
+                "condition": "in_use",
+                "decided_at": "2026-08-29T00:00:00Z",
+            }
+        }
+        plugins["demo"] = {
+            "runtime": {"enabled": True, "auto_start": True, "autostart_gate": "approved"},
+            "permissions": perms,
+            "capability_analysis": {},
+        }
+        installs = draft.setdefault("installs", {})
+        assert isinstance(installs, dict)
+        installs[make_install_key("user", ".g/11111111/demo")] = {
+            "root_id": "user",
+            "rel_code_path": ".g/11111111/demo",
+            "channel": "manual",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": None,
+            "installed_at": "2026-08-29T00:00:00.000000Z",
+            "updated_at": "2026-08-29T00:00:00.000000Z",
+            "last_seen_at": "2026-08-29T00:00:00.000000Z",
+            "plugin_id": "demo",
+            "removed": False,
+        }
+
+    store.mutate(_seed)
+
+    import plugin.settings as plugin_settings
+    import plugin.server.application.plugin_cli.service as service_module
+
+    monkeypatch.setattr(plugin_settings, "BUILTIN_PLUGIN_CONFIG_ROOT", builtin_root)
+    monkeypatch.setattr(plugin_settings, "USER_PLUGIN_CONFIG_ROOT", plugins_root)
+    monkeypatch.setattr(plugin_settings, "USER_PLUGIN_PACKAGES_ROOT", packages_root)
+    monkeypatch.setattr(plugin_settings, "USER_PACKAGE_PROFILES_ROOT", profiles_root)
+    monkeypatch.setattr(plugin_settings, "PLUGIN_STATE_ROOT", tmp_path / "state")
+    monkeypatch.setattr(service_module, "get_install_source_manager", lambda: None)
+    monkeypatch.setattr(service_module, "get_host_state_store", lambda: store)
+
+    service = PluginCliService()
+    plan = await service.plan_install(package=str(v2_pkg))
+    assert plan["manifestless_state"] is True
+
+    await service.install(
+        package=str(v2_pkg),
+        confirm_upgrade=True,
+        confirmation_token=str(plan["confirmation_token"]),
+    )
+
+    after = store.snapshot()
+    assert after["plugins"]["demo"]["permissions"]["permissions"] == {}

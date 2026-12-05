@@ -181,6 +181,66 @@ class TestCompactLayoutAndClassification:
         assert catalog.classify_path(gen_dir) == "outside"
         assert catalog.is_managed_code_path(gen_dir) is False
 
+    def test_onedrive_cloud_reparse_point_is_not_misclassified_as_symlink(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        import stat
+        import plugin.utils.long_path as long_path_mod
+
+        exec_root = tmp_path / "exec"
+        builtin_root = tmp_path / "builtin"
+        catalog = PluginCodeCatalog(
+            user_exec_root=exec_root,
+            builtin_root=builtin_root,
+            host_state_store=_make_store(tmp_path),
+            project_records_provider=list,
+        )
+        _rel, gen_dir = catalog.allocate_generation_dir("cloud_plugin")
+        _write_manifest(gen_dir, "cloud_plugin")
+
+        reparse_attr = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+        monkeypatch.setattr(long_path_mod, "_FILE_ATTRIBUTE_REPARSE_POINT", reparse_attr)
+        monkeypatch.setattr(long_path_mod.os.path, "islink", lambda _p: False)
+        if hasattr(long_path_mod.os.path, "isjunction"):
+            monkeypatch.setattr(long_path_mod.os.path, "isjunction", lambda _p: False)
+
+        # Simulate OneDrive cloud placeholder tag (IO_REPARSE_TAG_CLOUD = 0x9000001A)
+        cloud_stat = SimpleNamespace(
+            st_mode=stat.S_IFDIR,
+            st_file_attributes=reparse_attr,
+            st_reparse_tag=0x9000001A,
+        )
+        real_lstat = long_path_mod.os.lstat
+        monkeypatch.setattr(
+            long_path_mod.os,
+            "lstat",
+            lambda p: cloud_stat if Path(str(p).removeprefix("\\\\?\\")) == gen_dir else real_lstat(p),
+        )
+        monkeypatch.setattr(
+            Path,
+            "lstat",
+            lambda self: cloud_stat if self == gen_dir else real_lstat(self),
+        )
+        assert catalog.classify_path(gen_dir) == "user_gen"
+
+        # Real mount point junction (IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003) is still rejected
+        junction_stat = SimpleNamespace(
+            st_mode=stat.S_IFDIR,
+            st_file_attributes=reparse_attr,
+            st_reparse_tag=0xA0000003,
+        )
+        monkeypatch.setattr(
+            long_path_mod.os,
+            "lstat",
+            lambda p: junction_stat if Path(str(p).removeprefix("\\\\?\\")) == gen_dir else real_lstat(p),
+        )
+        monkeypatch.setattr(
+            Path,
+            "lstat",
+            lambda self: junction_stat if self == gen_dir else real_lstat(self),
+        )
+        assert catalog.classify_path(gen_dir) == "outside"
+
 
 class TestDiscoveryAndManualDropins:
     def test_scan_unmanaged_manual_dropins_filters_hidden_underscore_pending_gc_and_tracked(

@@ -22,9 +22,11 @@ from plugin.core.ui_manifest import (
 )
 from plugin.sdk.shared.core.entry_runtime import resolve_entry_timeout
 from plugin.core.call_registry import CallLink, Origin, delivery_link
+from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.server.domain import IO_RUNTIME_ERRORS
 from plugin.server.domain.errors import ServerDomainError
 from plugin.sdk.shared.i18n import load_plugin_i18n_from_meta, resolve_i18n_refs
+from plugin.utils.long_path import is_symlink_or_junction
 
 logger = get_logger("server.application.plugins.ui_query")
 _ALLOWED_PLUGIN_LIST_ACTION_KINDS = {"builtin", "ui", "route", "url"}
@@ -190,6 +192,21 @@ def _infer_static_ui_config_from_meta(plugin_meta: Mapping[str, object]) -> dict
     }
 
 
+def _has_symlink_or_junction_in_chain(target: Path, root: Path) -> bool:
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return True
+    current = root
+    if is_symlink_or_junction(current):
+        return True
+    for part in rel.parts:
+        current = current / part
+        if is_symlink_or_junction(current):
+            return True
+    return False
+
+
 def _resolve_static_dir(
     static_ui_config: Mapping[str, object],
     plugin_meta: Mapping[str, object] | None = None,
@@ -206,21 +223,63 @@ def _resolve_static_dir(
     if plugin_dir is None:
         return None
 
+    config_path_obj = plugin_meta.get("config_path") if isinstance(plugin_meta, Mapping) else None
+    raw_plugin_dir = Path(str(config_path_obj)).parent
+    if is_symlink_or_junction(raw_plugin_dir):
+        return None
+
+    allowed_roots: list[tuple[Path, Path]] = [(raw_plugin_dir, plugin_dir)]
+    plugin_id_obj = (
+        (plugin_meta.get("id") or plugin_meta.get("plugin_id"))
+        if isinstance(plugin_meta, Mapping)
+        else None
+    )
+    if isinstance(plugin_id_obj, str) and plugin_id_obj.strip():
+        try:
+            raw_data_dir = resolve_plugin_layout(plugin_id_obj.strip(), plugin_dir).data_dir
+        except ValueError:
+            raw_data_dir = None
+        if raw_data_dir is not None and not is_symlink_or_junction(raw_data_dir):
+            try:
+                resolved_data_dir = raw_data_dir.resolve(strict=True)
+                if resolved_data_dir.is_dir():
+                    allowed_roots.append((raw_data_dir, resolved_data_dir))
+            except (OSError, RuntimeError, ValueError):
+                pass
+
+    raw_static_dir = Path(directory_obj)
+    if is_symlink_or_junction(raw_static_dir):
+        logger.warning(
+            "Rejected symlink/junction static UI directory: directory={}, plugin_dir={}",
+            raw_static_dir,
+            plugin_dir,
+        )
+        return None
+
     try:
-        resolved_static_dir = Path(directory_obj).resolve(strict=True)
+        resolved_static_dir = raw_static_dir.resolve(strict=True)
     except (OSError, RuntimeError, ValueError):
         return None
 
     if not resolved_static_dir.is_dir():
         return None
-    if not resolved_static_dir.is_relative_to(plugin_dir):
-        logger.warning(
-            "Rejected static UI directory outside plugin root: directory={}, plugin_dir={}",
-            resolved_static_dir,
-            plugin_dir,
-        )
-        return None
-    return resolved_static_dir
+    for raw_root, resolved_root in allowed_roots:
+        if not resolved_static_dir.is_relative_to(resolved_root):
+            continue
+        if _has_symlink_or_junction_in_chain(resolved_static_dir, resolved_root):
+            continue
+        if raw_static_dir.is_relative_to(raw_root) and _has_symlink_or_junction_in_chain(
+            raw_static_dir, raw_root
+        ):
+            break
+        return resolved_static_dir
+
+    logger.warning(
+        "Rejected static UI directory outside plugin root: directory={}, plugin_dir={}",
+        resolved_static_dir,
+        plugin_dir,
+    )
+    return None
 
 
 def _list_static_files_sync(static_dir: Path) -> list[str]:

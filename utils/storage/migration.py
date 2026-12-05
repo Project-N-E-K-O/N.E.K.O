@@ -81,6 +81,12 @@ _PLUGIN_AUTOSTART_ENTRIES = (
     "config/plugin_runtime_overrides.json",
     "config/plugin_autostart_pending.json",
 )
+_PLUGIN_SECURITY_ENTRIES = (
+    "config/plugin_permissions.json",
+    "config/plugin_consents.json",
+    "config/plugin_consents.imported.json",
+    "config/plugin_permission_switch.json",
+)
 
 MIGRATED_RUNTIME_ENTRY_NAMES = (
     "config",
@@ -3588,7 +3594,19 @@ def run_pending_storage_migration(
                         "目标路径的插件安装内容与原路径不同，请选择空目录后重试。",
                     )
                 if (
-                    plugin_exec_entry in entries_to_publish
+                    _PLUGIN_HOST_STATE_ENTRY in entries_to_publish
+                    and "config" not in entries_to_publish
+                    and any(
+                        _has_linked_parent(target_root, name) or _entry_exists(target_root / name)
+                        for name in _PLUGIN_SECURITY_ENTRIES
+                    )
+                ):
+                    raise StorageMigrationError(
+                        "plugin_installation_conflict",
+                        "目标路径存在旧版插件权限或同意配置，与迁移的插件主机状态冲突，请选择空目录后重试。",
+                    )
+                if (
+                    (plugin_exec_entry in entries_to_publish or _PLUGIN_HOST_STATE_ENTRY in entries_to_publish)
                     and "config" not in entries_to_publish
                     and not (
                         _PLUGIN_HOST_STATE_ENTRY in entries_to_publish

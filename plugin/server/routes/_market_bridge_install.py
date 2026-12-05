@@ -14,8 +14,10 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
 from uuid import NAMESPACE_URL, uuid5
+import zipfile
 from fastapi import HTTPException
 from plugin.core.plugin_layout import PluginLayout
+from plugin.neko_plugin_cli.core.archive_utils import read_archive_toml
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
     get_host_state_store,
@@ -1000,6 +1002,66 @@ async def _upgrade_override_release(
         ) from exc
 
 
+def _validate_continues_builtin_override_package(
+    package_path: Path,
+    inspected: Any,
+    *,
+    expected_version: str,
+) -> str | None:
+    """Validate that a builtin-override upgrade matches ``expected_version`` and has no ``previous_ids``.
+
+    Returns the validated package version when available from the archive or
+    inspection metadata, or ``None`` when a mocked non-archive test double
+    omits both manifest and version metadata.
+    """
+    from . import market_bridge as _mb
+
+    normalized_expected = str(expected_version or "").strip()
+    plugins = getattr(inspected, "plugins", None) or []
+    archive_path = getattr(plugins[0], "archive_path", None) if plugins else None
+    manifest_version = ""
+    has_manifest = False
+
+    if isinstance(archive_path, str) and archive_path and zipfile.is_zipfile(package_path):
+        member_name = f"{archive_path.rstrip('/')}/plugin.toml"
+        with zipfile.ZipFile(package_path) as archive:
+            manifest = read_archive_toml(archive, member_name, required=True)
+        assert manifest is not None
+        has_manifest = True
+        plugin_table = manifest.get("plugin")
+        if isinstance(plugin_table, dict):
+            raw_previous_ids = plugin_table.get("previous_ids")
+            if isinstance(raw_previous_ids, list) and any(
+                isinstance(item, str) and item.strip()
+                for item in raw_previous_ids
+            ):
+                raise _mb._TaskError(
+                    code="override_previous_ids_not_supported",
+                    message="builtin override packages cannot declare previous_ids",
+                    http_status=409,
+                )
+            raw_version = plugin_table.get("version")
+            if isinstance(raw_version, str):
+                manifest_version = raw_version.strip()
+
+    inspected_version = getattr(inspected, "version", None)
+    target_version = manifest_version or (
+        inspected_version.strip() if isinstance(inspected_version, str) else ""
+    )
+    if has_manifest or target_version:
+        if not normalized_expected or normalized_expected != target_version:
+            raise _mb._TaskError(
+                code="market_release_mismatch",
+                message=(
+                    f"builtin override version mismatch: expected {normalized_expected!r}, "
+                    f"got {target_version!r}"
+                ),
+                http_status=409,
+            )
+        return target_version
+    return None
+
+
 async def _do_upgrade(
     task: dict[str, Any],
     payload: MarketInstallRequest,
@@ -1171,6 +1233,15 @@ async def _do_upgrade(
                 ),
             )
 
+        override_package_version: str | None = None
+        if continues_builtin_override:
+            override_package_version = await asyncio.to_thread(
+                _validate_continues_builtin_override_package,
+                package_path,
+                inspected,
+                expected_version=payload.version or "",
+            )
+
         preview_inputs = None
         if preview_fingerprint is not None:
             user_plugins_root = await asyncio.to_thread(path_policy.user_plugins_root.resolve)
@@ -1201,6 +1272,19 @@ async def _do_upgrade(
             payload, market_release = await _recheck_confirmed_upgrade(task, payload, package_path)
             if continues_builtin_override:
                 authoritative_release = await _upgrade_override_release(payload, market_release)
+                if override_package_version is not None:
+                    authoritative_version = str(
+                        authoritative_release.get("version") or payload.version or ""
+                    ).strip()
+                    if authoritative_version != override_package_version:
+                        raise _mb._TaskError(
+                            code="market_release_mismatch",
+                            message=(
+                                f"builtin override version mismatch: expected {authoritative_version!r}, "
+                                f"got {override_package_version!r}"
+                            ),
+                            http_status=409,
+                        )
 
         market_override = _mb._build_market_override(
             payload,
@@ -1215,7 +1299,12 @@ async def _do_upgrade(
         market_detail_dict = dict(market_override["market_detail"])
         previous_version: str | None = None
         if not manual_takeover and isinstance(getattr(entry, "source_detail", None), SourceDetailMarket):
-            previous_version = entry.source_detail.version or None
+            old_ver = entry.source_detail.version
+            incoming_ver = str(market_detail_dict.get("version") or "")
+            if not record_as_reinstall and old_ver and incoming_ver and old_ver != incoming_ver:
+                previous_version = old_ver
+            else:
+                previous_version = entry.source_detail.previous_version or None
         source_detail_for_tx: dict[str, Any] = {
             "plugin_market_id": str(market_detail_dict.get("plugin_market_id") or ""),
             "version": str(market_detail_dict.get("version") or ""),
@@ -1343,7 +1432,7 @@ async def _do_upgrade(
         except InstallTransactionError as exc:
             rollback_ok = exc.rollback_status == "completed"
             cause_code = (
-                exc.cause.code
+                exc.cause.code.lower()
                 if isinstance(exc.cause, (InstallSourceError, ServerDomainError))
                 else None
             )

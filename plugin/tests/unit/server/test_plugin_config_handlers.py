@@ -276,6 +276,16 @@ async def test_host_send_config_update_timeout_replace_and_stale_semantics(
         await host.send_config_update(stale_snapshot, mode="permanent", replace=True)
         assert host._config_rev == 3
         assert host.applied_config_fingerprint == fingerprint_config(full_snapshot)
+
+        # 4. mode="sync" with handler_called=False must NOT advance applied_config_fingerprint.
+        sync_snapshot = {"plugin": {"id": "demo_send_cfg", "entry": "demo:Plugin"}, "feature": {"v": 5}}
+
+        async def _sync_no_handler_send(*_args: object, **_kwargs: object) -> dict[str, object]:
+            return {"mode": "sync", "config_applied": True, "handler_called": False}
+
+        host.comm_manager._send_command_and_wait = _sync_no_handler_send  # type: ignore[method-assign]
+        await host.send_config_update(sync_snapshot, mode="sync", replace=True)
+        assert host.applied_config_fingerprint == fingerprint_config(full_snapshot)
     finally:
         host._revoke_model_gateway_access()
         host._revoke_service_access()
@@ -297,3 +307,146 @@ def test_context_get_effective_config_copy_returns_isolated_copy(tmp_path: Path)
     assert copied is not None
     copied["feature"]["x"] = 999
     assert ctx.get_effective_config_copy() == {"feature": {"x": 1}}
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_mutating_rpc_handlers_hold_single_lock_across_persist_and_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+    from plugin.server.application.config import command_service as command_service_mod
+
+    plugin_id = "demo_single_lock_rpc"
+    fake_host = SimpleNamespace(
+        _config_rev=1,
+        _live_config={"plugin": {"id": plugin_id}, "feature": {"v": 0}},
+        applied_config_fingerprint="old-fp",
+        applied_config_loaded_at=None,
+    )
+    monkeypatch.setattr(rpc_handlers, "_get_live_host_sync", lambda _pid: fake_host)
+
+    lock = get_plugin_update_lock(plugin_id)
+    observations: list[bool] = []
+
+    def _probe_lock_from_other_thread() -> bool:
+        acquired = lock.acquire(blocking=False)
+        if acquired:
+            lock.release()
+        return acquired
+
+    def _fake_infra_update(pid: str, updates: dict[str, object], commit_guard=None) -> dict[str, object]:
+        del commit_guard
+        assert pid == plugin_id
+        # Verify outer lock is held during persist by checking non-blocking acquire from another thread fails.
+        result: list[bool] = []
+        t = threading.Thread(target=lambda: result.append(_probe_lock_from_other_thread()))
+        t.start()
+        t.join(timeout=2)
+        observations.append(result[0])
+        return {"success": True, "plugin_id": pid, "config": updates}
+
+    updated_cfg = {"plugin": {"id": plugin_id}, "feature": {"v": 2}}
+
+    def _fake_resolve(pid: str, **_kwargs: object) -> dict[str, object]:
+        assert pid == plugin_id
+        result: list[bool] = []
+        t = threading.Thread(target=lambda: result.append(_probe_lock_from_other_thread()))
+        t.start()
+        t.join(timeout=2)
+        observations.append(result[0])
+        return {
+            "effective_config": updated_cfg,
+            "config_fingerprint": fingerprint_config(updated_cfg),
+        }
+
+    monkeypatch.setattr(command_service_mod, "infrastructure_update_plugin_config", _fake_infra_update)
+    monkeypatch.setattr(rpc_handlers, "resolve_plugin_config", _fake_resolve)
+
+    resp = await rpc_handlers.handle_plugin_config_update(
+        _make_rpc_ctx(plugin_id),
+        {"updates": {"feature": {"v": 2}}},
+    )
+
+    assert observations == [False, False]
+    assert resp["config_rev"] == 2
+    assert fake_host._config_rev == 2
+    assert fake_host._live_config is None
+    assert fake_host.applied_config_fingerprint == fingerprint_config(updated_cfg)
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("handler_name", "method_name", "request_payload"),
+    [
+        ("handle_plugin_config_update", "update_plugin_config", {"updates": {"feature": {"v": 2}}}),
+        ("handle_plugin_config_replace", "replace_plugin_config", {"config": {"feature": {"v": 2}}}),
+        (
+            "handle_plugin_config_profile_upsert",
+            "upsert_plugin_profile_config",
+            {"profile_name": "work", "config": {"feature": {"v": 2}}, "make_active": True},
+        ),
+        (
+            "handle_plugin_config_profile_delete",
+            "delete_plugin_profile_config",
+            {"profile_name": "work"},
+        ),
+        (
+            "handle_plugin_config_profile_activate",
+            "set_plugin_active_profile",
+            {"profile_name": "work"},
+        ),
+    ],
+)
+async def test_mutating_rpc_handlers_verify_host_identity_before_commit(
+    monkeypatch: pytest.MonkeyPatch,
+    handler_name: str,
+    method_name: str,
+    request_payload: dict[str, object],
+) -> None:
+    plugin_id = f"demo_host_swap_{method_name}"
+    captured_host = SimpleNamespace(
+        _config_rev=1,
+        _live_config=None,
+        applied_config_fingerprint="captured-fp",
+        applied_config_loaded_at=None,
+    )
+    replacement_host = SimpleNamespace(
+        _config_rev=10,
+        _live_config={"feature": {"v": 999}},
+        applied_config_fingerprint="replacement-fp",
+        applied_config_loaded_at="2026-01-01T00:00:00Z",
+    )
+    current_host: list[object] = [captured_host]
+
+    monkeypatch.setattr(rpc_handlers, "_get_live_host_sync", lambda _pid: current_host[0])
+
+    async def _fake_persist(**_kwargs: object) -> dict[str, object]:
+        # Simulate plugin restart swapping the host instance mid-flight.
+        current_host[0] = replacement_host
+        return {
+            "success": True,
+            "plugin_id": plugin_id,
+            "affected_active": True,
+        }
+
+    monkeypatch.setattr(rpc_handlers.config_command_service, method_name, _fake_persist)
+    monkeypatch.setattr(
+        rpc_handlers,
+        "resolve_plugin_config",
+        lambda _pid, **_kwargs: {
+            "effective_config": {"plugin": {"id": plugin_id}, "feature": {"v": 2}},
+            "config_fingerprint": "new-fp",
+        },
+    )
+
+    handler = getattr(rpc_handlers, handler_name)
+    resp = await handler(_make_rpc_ctx(plugin_id), request_payload)
+
+    assert "config_rev" not in resp
+    assert captured_host._config_rev == 1
+    assert replacement_host._config_rev == 10
+    assert replacement_host._live_config == {"feature": {"v": 999}}
+    assert replacement_host.applied_config_fingerprint == "replacement-fp"
+    assert replacement_host.applied_config_loaded_at == "2026-01-01T00:00:00Z"

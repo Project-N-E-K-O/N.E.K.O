@@ -2246,3 +2246,121 @@ def test_b17_mutators_refresh_before_no_op_check_and_export_draft_helpers(manage
         assert frozenset({"z"}) in notified
     finally:
         pp.remove_change_listener(notified.append)
+
+
+def test_p2_4_source_cache_hits_on_host_store_state_rev_and_invalidates_on_mutate(
+    monkeypatch, tmp_path: Path
+):
+    from plugin.server.application.install_source.manager import InstallSourceManager
+    from plugin.server.application.install_source.scanner import PluginDirectoryScanner
+    from plugin.server.infrastructure import config_paths
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    user_root = tmp_path / "user_plugins"
+    builtin_root = tmp_path / "builtin_plugins"
+    plugin_dir = user_root / "demo"
+    plugin_dir.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
+    manifest = plugin_dir / "plugin.toml"
+    manifest.write_text(
+        '[plugin]\nid = "demo"\nname = "Demo"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    mgr = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=user_root,
+        scanner=PluginDirectoryScanner(builtin_root, user_root, host_state_store=store),
+        host_state_store=store,
+    )
+    mgr.load()
+    mgr.record_import(
+        directory_path=plugin_dir,
+        package_filename="demo.neko",
+        package_sha256="aa" * 32,
+        plugin_id="demo",
+    )
+
+    monkeypatch.setattr(config_paths, "_registered_plugin_config_candidates", lambda _pid: (str(manifest),))
+    monkeypatch.setattr(permission_service, "_source_cache", {})
+    monkeypatch.setattr(install_source_module, "get_install_source_manager", lambda: mgr)
+
+    snap_calls = 0
+    orig_snapshot = mgr.snapshot
+
+    def _counting_snapshot():
+        nonlocal snap_calls
+        snap_calls += 1
+        return orig_snapshot()
+
+    monkeypatch.setattr(mgr, "snapshot", _counting_snapshot)
+
+    # First call populates cache (1 snapshot call).
+    first = permission_service.current_source("demo")
+    assert first == PluginSource("imported", "aa" * 32)
+    assert snap_calls == 1
+
+    # Subsequent calls at identical state_rev must hit cache with ZERO snapshot() calls.
+    second = permission_service.current_source("demo")
+    third = permission_service.current_source("demo")
+    assert second == first
+    assert third == first
+    assert snap_calls == 1
+
+    # Mutating install source bumps state_rev and invalidates the cache.
+    mgr.record_market(
+        directory_path=plugin_dir,
+        plugin_market_id="mkt-demo",
+        version="2.0.0",
+        package_url="https://example.invalid/demo.zip",
+        package_sha256="bb" * 32,
+        plugin_id="demo",
+    )
+    updated = permission_service.current_source("demo")
+    assert updated == PluginSource("market", "mkt-demo")
+    assert snap_calls == 2
+
+
+@pytest.mark.asyncio
+async def test_p1_16_put_master_switch_serializes_with_plugin_operation_lock():
+    import httpx
+    from fastapi import FastAPI
+    from plugin.server.application.plugins.operation_lock import plugin_operation_lock
+    from plugin.server.infrastructure import mutation_auth
+    from plugin.server.routes import plugin_permission_switch
+
+    assert hasattr(plugin_permission_switch.put_master_switch, "__wrapped__")
+
+    writes: list[bool] = []
+    orig_write = plugin_permission_switch._write
+
+    def _spy_write(disabled: bool) -> dict:
+        writes.append(disabled)
+        return {"disabled": disabled, "sources": []}
+
+    app = FastAPI()
+    app.include_router(plugin_permission_switch.router)
+    transport = httpx.ASGITransport(app=app, client=("127.0.0.1", 50000))
+
+    old_write = plugin_permission_switch._write
+    plugin_permission_switch._write = _spy_write
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://127.0.0.1:48916") as client:
+            async with plugin_operation_lock.hold():
+                req_task = asyncio.create_task(
+                    client.put(
+                        "/plugin-permissions/master-switch",
+                        json={"disabled": True},
+                        headers={"X-CSRF-Token": mutation_auth.AUTOSTART_CSRF_TOKEN},
+                    )
+                )
+                await asyncio.sleep(0.05)
+                assert writes == []
+            resp = await req_task
+            assert resp.status_code == 200
+            assert writes == [True]
+    finally:
+        plugin_permission_switch._write = old_write
+        assert plugin_permission_switch._write is orig_write

@@ -1744,3 +1744,207 @@ async def test_routes_parse_and_render_toml_bypass_serialized_plugin_operation(
     assert serialized_calls == []
     assert parsed["config"] == {"feature": {"enabled": True}}
     assert "[feature]" in str(rendered["toml"])
+
+
+@pytest.mark.plugin_unit
+def test_plugin_process_runner_forwards_startup_vendor_key_to_audit_and_vendor_path(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config_path = tmp_path / "demo" / "plugin.toml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text("[plugin]\nid='demo'\ntype='plugin'\n", encoding="utf-8")
+
+    audit_calls: list[dict[str, object]] = []
+    vendor_calls: list[dict[str, object]] = []
+
+    class _Sender:
+        def put(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+        def put_nowait(self, *_args: object, **_kwargs: object) -> None:
+            return None
+
+    class _ChildTransport:
+        def __init__(self, *args: object, **kwargs: object) -> None:
+            del args, kwargs
+
+        def channel_sender(self, _channel: str) -> _Sender:
+            return _Sender()
+
+        def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(host_module, "_setup_plugin_logger", lambda *args, **kwargs: _FakeLogger())
+    monkeypatch.setattr(host_module, "_prepare_child_plugin_import_roots", lambda *args, **kwargs: None)
+    monkeypatch.setattr(host_module, "_prepare_child_current_plugin_import_root", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        host_module,
+        "_install_system_audit",
+        lambda *args, **kwargs: audit_calls.append({"args": args, "kwargs": kwargs}) or None,
+    )
+    monkeypatch.setattr(
+        host_module,
+        "_prepare_child_plugin_vendor_path",
+        lambda *args, **kwargs: vendor_calls.append({"args": args, "kwargs": kwargs}),
+    )
+    monkeypatch.setattr(
+        host_module,
+        "_import_plugin_module",
+        lambda *args, **kwargs: (_ for _ in ()).throw(RuntimeError("stop after vendor wiring")),
+    )
+    monkeypatch.setattr(host_module, "ChildTransport", _ChildTransport)
+
+    vendor_key = "a" * 32
+    with pytest.raises(RuntimeError, match="stop after vendor wiring"):
+        host_module._plugin_process_runner(
+            plugin_id="demo",
+            entry_point="tests.fake:DemoPlugin",
+            config_path=config_path,
+            downlink_endpoint="ipc://down",
+            uplink_endpoint="ipc://up",
+            uplink_token="test-uplink-token",
+            startup_options={"vendor_key": vendor_key},
+            message_uplink_endpoint="ipc://msg",
+        )
+
+    assert audit_calls and audit_calls[0]["kwargs"]["vendor_key"] == vendor_key
+    assert vendor_calls and vendor_calls[0]["kwargs"] == {
+        "plugin_id": "demo",
+        "vendor_key": vendor_key,
+    }
+
+
+@pytest.mark.plugin_unit
+def test_install_system_audit_forwards_vendor_key_to_read_exempt_dirs(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from plugin.core import system_audit
+    from plugin.sdk.shared.permissions.runtime import PluginPermissions
+
+    config_path = tmp_path / "demo" / "plugin.toml"
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text("[plugin]\nid='demo'\n", encoding="utf-8")
+    ext_vendor_dir = tmp_path / ".v" / ("b" * 32)
+    ext_vendor_dir.mkdir(parents=True)
+
+    seen_resolve: list[dict[str, object]] = []
+    installed_auditors: list[object] = []
+
+    monkeypatch.setattr(
+        host_module,
+        "resolve_child_plugin_external_vendor_dir",
+        lambda cfg, *, plugin_id=None, vendor_key=None: (
+            seen_resolve.append({"cfg": cfg, "plugin_id": plugin_id, "vendor_key": vendor_key})
+            or ext_vendor_dir
+        ),
+    )
+    monkeypatch.setattr(
+        system_audit,
+        "install",
+        lambda auditor: installed_auditors.append(auditor) or auditor,
+    )
+
+    class _NoopSender:
+        def put_nowait(self, _item: object) -> None:
+            return None
+
+    auditor = host_module._install_system_audit(
+        "demo",
+        config_path,
+        tmp_path,
+        PluginPermissions(_FakeLogger()),
+        _NoopSender(),
+        _FakeLogger(),
+        vendor_key="b" * 32,
+    )
+
+    assert auditor is not None
+    assert seen_resolve == [
+        {"cfg": config_path, "plugin_id": "demo", "vendor_key": "b" * 32}
+    ]
+    assert installed_auditors == [auditor]
+
+
+@pytest.mark.plugin_unit
+def test_static_ui_dir_resolution_allows_plugin_data_dir_and_rejects_escapes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from plugin.core import communication as comm_mod
+    from plugin.core.plugin_layout import resolve_plugin_layout
+    from plugin.server.application.plugins import ui_query_service as ui_query_mod
+
+    storage_root = tmp_path / "storage"
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(storage_root))
+
+    plugin_dir = tmp_path / "plugins" / "xiyin_pavilion"
+    plugin_dir.mkdir(parents=True)
+    config_path = plugin_dir / "plugin.toml"
+    config_path.write_text("[plugin]\nid='xiyin_pavilion'\n", encoding="utf-8")
+
+    data_dir = resolve_plugin_layout("xiyin_pavilion", plugin_dir).data_dir
+    dist_dir = data_dir / "ui" / "dist"
+    dist_dir.mkdir(parents=True)
+    (dist_dir / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    (outside_dir / "index.html").write_text("<html>secret</html>", encoding="utf-8")
+
+    # 1. Data-dir static UI directory is accepted by both communication and ui_query_service.
+    resolved_comm = comm_mod._resolve_contained_static_dir(
+        str(dist_dir), config_path, plugin_id="xiyin_pavilion"
+    )
+    assert resolved_comm == dist_dir.resolve()
+
+    plugin_meta = {"id": "xiyin_pavilion", "config_path": str(config_path)}
+    resolved_ui = ui_query_mod._resolve_static_dir(
+        {"enabled": True, "directory": str(dist_dir)},
+        plugin_meta,
+    )
+    assert resolved_ui == dist_dir.resolve()
+
+    # 2. Traversal escaping data_dir / plugin_dir is rejected.
+    escaped_from_data = data_dir / ".." / ".." / ".." / "outside"
+    assert (
+        comm_mod._resolve_contained_static_dir(
+            str(escaped_from_data), config_path, plugin_id="xiyin_pavilion"
+        )
+        is None
+    )
+    assert (
+        ui_query_mod._resolve_static_dir(
+            {"enabled": True, "directory": str(escaped_from_data)},
+            plugin_meta,
+        )
+        is None
+    )
+
+    # 3. Symlink/junction check rejects a linked directory inside data_dir.
+    linked_dist = data_dir / "linked_dist"
+    linked_dist.mkdir()
+    monkeypatch.setattr(
+        comm_mod,
+        "is_symlink_or_junction",
+        lambda p: Path(p) == linked_dist,
+    )
+    assert (
+        comm_mod._resolve_contained_static_dir(
+            str(linked_dist), config_path, plugin_id="xiyin_pavilion"
+        )
+        is None
+    )
+    monkeypatch.setattr(
+        ui_query_mod,
+        "is_symlink_or_junction",
+        lambda p: Path(p) == linked_dist,
+    )
+    assert (
+        ui_query_mod._resolve_static_dir(
+            {"enabled": True, "directory": str(linked_dist)},
+            plugin_meta,
+        )
+        is None
+    )

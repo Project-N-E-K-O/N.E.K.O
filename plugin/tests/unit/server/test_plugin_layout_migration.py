@@ -45,7 +45,7 @@ def test_reparse_point_is_detected_without_path_is_junction(
 ) -> None:
     reparse_attribute = 0x400
     monkeypatch.setattr(
-        migration_module.stat,
+        stat,
         "FILE_ATTRIBUTE_REPARSE_POINT",
         reparse_attribute,
         raising=False,
@@ -58,6 +58,35 @@ def test_reparse_point_is_detected_without_path_is_junction(
     )
 
     assert migration_module._is_link_or_junction(path) is True
+
+
+def test_onedrive_cloud_reparse_point_is_not_treated_as_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reparse_attribute = 0x400
+    monkeypatch.setattr(
+        stat,
+        "FILE_ATTRIBUTE_REPARSE_POINT",
+        reparse_attribute,
+        raising=False,
+    )
+    cloud_path = SimpleNamespace(
+        lstat=lambda: SimpleNamespace(
+            st_mode=stat.S_IFDIR,
+            st_file_attributes=reparse_attribute,
+            st_reparse_tag=0x9000001A,
+        )
+    )
+    junction_path = SimpleNamespace(
+        lstat=lambda: SimpleNamespace(
+            st_mode=stat.S_IFDIR,
+            st_file_attributes=reparse_attribute,
+            st_reparse_tag=0xA0000003,
+        )
+    )
+
+    assert migration_module._is_link_or_junction(cloud_path) is False
+    assert migration_module._is_link_or_junction(junction_path) is True
 
 
 @pytest.mark.asyncio
@@ -683,3 +712,101 @@ async def test_migration_skips_legacy_plugin_when_generation_install_already_exi
     assert result.blocked == ()
     assert result.skipped == ("study_companion",)
     assert not (exec_root / "study_companion").exists()
+    assert store.list_legacy_layout_migrated_ids() == ["study_companion"]
+
+    # After uninstalling the .g/ generation, legacy copy must stay skipped and never resurrect.
+    shutil.rmtree(gen_dir)
+    store.mutate(lambda d: d["installs"].clear())
+    second = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        builtin_root=builtin_root,
+        host_state_store=store,
+    )
+    assert second.migrated == ()
+    assert second.skipped == ("study_companion",)
+    assert not (exec_root / "study_companion").exists()
+
+
+@pytest.mark.asyncio
+async def test_migration_fails_closed_when_host_state_corrupt_locked(
+    tmp_path: Path,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    state_root = tmp_path / "user" / "plugins"
+    exec_root = tmp_path / "exec" / "plugins"
+    _write_plugin(state_root, "study_companion")
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    store.path.write_text("{corrupt", encoding="utf-8")
+
+    result = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+
+    assert result.migrated == ()
+    assert result.blocked
+    assert not (exec_root / "study_companion").exists()
+
+
+@pytest.mark.asyncio
+async def test_migration_aborts_and_rolls_back_when_host_state_record_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    state_root = tmp_path / "user" / "plugins"
+    exec_root = tmp_path / "exec" / "plugins"
+    _write_plugin(state_root, "study_companion")
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    store.mutate(lambda _d: None)
+    monkeypatch.setattr(
+        store,
+        "mutate",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("host state write denied")),
+    )
+
+    result = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+
+    assert result.migrated == ()
+    assert [issue.code for issue in result.blocked] == [
+        "PLUGIN_LAYOUT_MIGRATION_HOST_STATE_WRITE_FAILED"
+    ]
+    assert not (exec_root / "study_companion").exists()
+
+
+@pytest.mark.asyncio
+async def test_migration_does_not_recreate_legacy_ledger_when_host_state_exists(
+    tmp_path: Path,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    state_root = tmp_path / "user" / "plugins"
+    exec_root = tmp_path / "exec" / "plugins"
+    _write_plugin(state_root, "study_companion")
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    store.mutate(lambda _d: None)
+    ledger_path = state_root.parent / LAYOUT_LEDGER_FILENAME
+    assert not ledger_path.exists()
+
+    result = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        ledger_path=ledger_path,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+
+    assert result.migrated == ("study_companion",)
+    assert result.blocked == ()
+    assert not ledger_path.exists()
+    assert store.list_legacy_layout_migrated_ids() == ["study_companion"]

@@ -27,9 +27,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import stat
 import threading
 import time
-from pathlib import Path
+import unicodedata
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 from services.theater.paths import theater_root
 
@@ -55,19 +58,157 @@ class _Reply(object):
         return self.content
 
 
+_GEN_DIR_RE = re.compile(r'^[0-9a-f]{8}$')
+_REPARSE_ATTR = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+
+
+def _is_symlink_or_reparse_point(path):
+    try:
+        meta = os.lstat(path)
+    except OSError:
+        return False
+    return stat.S_ISLNK(meta.st_mode) or bool(getattr(meta, 'st_file_attributes', 0) & _REPARSE_ATTR)
+
+
+def _normalize_rel_key(rel_path):
+    text = unicodedata.normalize('NFC', str(rel_path or '').replace('\\', '/').strip('/'))
+    return text.casefold() if os.name == 'nt' else text
+
+
+def _safe_resolve_user_plugin_dir(exec_root, rel_code_path):
+    """Resolve a validated relative user plugin path strictly inside ``exec_root``.
+
+    Accepts ``.g/<8hex>/<dir>`` and legacy flat ``<dir>``; rejects ``.v/``,
+    dot/underscore segments, absolute/drive paths, ``..`` traversal, and any
+    symlink or Windows reparse point along the path.
+    """
+    if not isinstance(rel_code_path, str) or not rel_code_path or rel_code_path.strip() != rel_code_path:
+        return None
+    if '\x00' in rel_code_path or rel_code_path.startswith(('/', '\\')):
+        return None
+    win_path = PureWindowsPath(rel_code_path)
+    if win_path.drive or win_path.root or win_path.is_absolute() or PurePosixPath(rel_code_path).is_absolute():
+        return None
+
+    parts = re.split(r'[/\\]', rel_code_path)
+    if not parts or any(seg in ('', '.', '..') for seg in parts):
+        return None
+
+    if len(parts) == 3 and parts[0] == '.g':
+        if _GEN_DIR_RE.fullmatch(parts[1]) is None or parts[2].startswith(('.', '_')):
+            return None
+    elif len(parts) == 1:
+        if parts[0].startswith(('.', '_')):
+            return None
+    else:
+        return None
+
+    if _is_symlink_or_reparse_point(exec_root):
+        return None
+    try:
+        exec_resolved = exec_root.resolve(strict=False)
+    except OSError:
+        return None
+    if _is_symlink_or_reparse_point(exec_resolved):
+        return None
+
+    cursor = exec_root
+    for part in parts:
+        cursor = cursor / part
+        if _is_symlink_or_reparse_point(cursor):
+            return None
+    try:
+        resolved = cursor.resolve(strict=False)
+        resolved.relative_to(exec_resolved)
+    except (OSError, ValueError):
+        return None
+    if resolved == exec_resolved:
+        return None
+    return cursor
+
+
+def _music_synth_candidates(root):
+    """Ordered candidate directories for ``music_synth`` under ``root``."""
+    exec_root = root / '.neko-plugin-installations' / 'plugins'
+    pending_gc_keys = set()
+    matched_installs = []
+
+    host_state_path = root / 'plugin_host_state.json'
+    if not _is_symlink_or_reparse_point(host_state_path) and host_state_path.is_file():
+        try:
+            doc = json.loads(host_state_path.read_text(encoding='utf-8'))
+        except Exception:  # noqa: BLE001
+            doc = None
+        if isinstance(doc, dict):
+            ver = doc.get('schema_version')
+            if isinstance(ver, int) and not isinstance(ver, bool) and ver == 1:
+                raw_gc = doc.get('pending_gc')
+                if isinstance(raw_gc, list):
+                    for item in raw_gc:
+                        if isinstance(item, dict):
+                            rel = item.get('rel_path')
+                            if isinstance(rel, str) and rel.strip():
+                                pending_gc_keys.add(_normalize_rel_key(rel))
+                raw_installs = doc.get('installs')
+                if isinstance(raw_installs, dict):
+                    for install_key, inst in raw_installs.items():
+                        if not isinstance(inst, dict) or bool(inst.get('removed', False)):
+                            continue
+                        if inst.get('root_id') != 'user':
+                            continue
+                        rel_raw = inst.get('rel_code_path')
+                        if not isinstance(rel_raw, str) or not rel_raw:
+                            continue
+                        raw_pid = inst.get('plugin_id')
+                        stem = PurePosixPath(rel_raw.replace('\\', '/')).name
+                        effective_pid = (
+                            raw_pid.strip() if isinstance(raw_pid, str) and raw_pid.strip() else stem
+                        )
+                        if effective_pid != 'music_synth':
+                            continue
+                        if _normalize_rel_key(rel_raw) in pending_gc_keys:
+                            continue
+                        candidate_dir = _safe_resolve_user_plugin_dir(exec_root, rel_raw)
+                        if candidate_dir is None:
+                            continue
+                        is_gen = len(re.split(r'[/\\]', rel_raw)) == 3
+                        matched_installs.append(
+                            (
+                                (str(inst.get('updated_at') or ''), 1 if is_gen else 0, str(install_key)),
+                                candidate_dir,
+                            )
+                        )
+
+    matched_installs.sort(key=lambda item: item[0], reverse=True)
+    candidates = [item[1] for item in matched_installs]
+    if _normalize_rel_key('music_synth') not in pending_gc_keys:
+        legacy_dir = _safe_resolve_user_plugin_dir(exec_root, 'music_synth')
+        if legacy_dir is not None and legacy_dir not in candidates:
+            candidates.append(legacy_dir)
+    return candidates
+
+
 def find_music_synth(user_root):
     """ACE-Step environment of the music_synth plugin, or {} when it is missing.
 
-    The plugin lives under the user storage root in .neko-plugin-installations/plugins/music_synth;
-    its paths come from its own data/config.json (compute_root / envs_dir / synth_python).
+    Resolves the active installation from ``plugin_host_state.json`` (e.g.
+    ``.neko-plugin-installations/plugins/.g/<8hex>/music_synth``) and falls back
+    to the legacy flat ``.neko-plugin-installations/plugins/music_synth`` path.
+    Its paths come from its own data/config.json (compute_root / envs_dir / synth_python).
     Returns {'plugin_dir', 'worker', 'python', 'root'}; without the plugin music is unavailable.
     """
     if not user_root:
         return {}
     root = Path(user_root)
-    plugin = root / '.neko-plugin-installations' / 'plugins' / 'music_synth'
-    worker = plugin / 'workers' / 'ace_worker.py'
-    if not worker.is_file():
+    plugin = None
+    worker = None
+    for candidate in _music_synth_candidates(root):
+        w = candidate / 'workers' / 'ace_worker.py'
+        if not _is_symlink_or_reparse_point(w) and w.is_file():
+            plugin = candidate
+            worker = w
+            break
+    if plugin is None or worker is None:
         return {}
     cfg = {}
     for p in (root / 'plugins' / 'music_synth' / 'data' / 'config.json', plugin / 'data' / 'config.json'):

@@ -634,7 +634,10 @@ class PluginCliService:
                     self._register_installed_generations_sync,
                     install_result=result,
                     plugins_root=plugins_root,
-                    recorded_source=install_source is not None,
+                    recorded_source=(
+                        install_source is not None
+                        and result.get("install_source_warning") is None
+                    ),
                 )
             if _analyze_after_commit:
                 await notify_install_committed_async(result)
@@ -711,16 +714,13 @@ class PluginCliService:
                 details=asdict(plan),
             )
 
-        # Before anything changes, on the paths that record a new source (a
-        # requested install source, a manual takeover): a grant record without
-        # a source yet is bound to the plugin's current source, so the new
-        # package's source is a source change rather than a first binding. The
-        # source comes from the target directory's lock entry, loaded above,
-        # rather than from another registry lookup; only without an entry is
-        # it looked up. A failed save stops the replacement here, unchanged. A
-        # replacement that records no source keeps the current one, so it
-        # needs no binding.
-        current_entry: LockEntry | None = None
+        # Before anything changes, bind any source-less grant record to the
+        # plugin's current source so a new or changed source on this
+        # replacement counts as a source change rather than a first binding.
+        # The source comes from the target directory's lock entry, loaded
+        # above, rather than from another registry lookup; only without an
+        # entry is it looked up. A failed save stops the replacement here,
+        # unchanged.
         # The directory's exact lock row (also a soft-deleted one, or one
         # naming another plugin id), put back if the replacement records a
         # source and then rolls back; ``previous_lock_row_known`` tells "no
@@ -731,19 +731,36 @@ class PluginCliService:
             previous_lock_row, previous_lock_row_known = await asyncio.to_thread(
                 _lock_row_for_directory, install_source_manager, target_dir
             )
-        if install_source is not None or plan.reason == "manual_takeover":
-            current_entry = await asyncio.to_thread(
-                _lock_entry_for_plugin,
-                install_source_manager,
-                target_dir,
-                plan.plugin_id,
-            )
-            if current_entry is not None:
+        current_entry = await asyncio.to_thread(
+            _lock_entry_for_plugin,
+            install_source_manager,
+            target_dir,
+            plan.plugin_id,
+        )
+        # Replacing without recording a new source keeps an existing current_entry's
+        # source/channel unchanged, so a transient store error on pre-binding must
+        # not block the replacement (while still binding when the store is healthy,
+        # and failing closed whenever a new source/channel is about to be recorded).
+        records_new_source = (
+            install_source is not None
+            or plan.reason == "manual_takeover"
+            or current_entry is None
+        )
+        if current_entry is not None:
+            try:
                 await asyncio.to_thread(
                     bind_entry_permission_source, plan.plugin_id, current_entry
                 )
-            else:
-                await asyncio.to_thread(bind_current_permission_source, plan.plugin_id)
+            except ServerDomainError as exc:
+                if records_new_source:
+                    raise
+                logger.warning(
+                    "best-effort pre-replacement permission source bind skipped for {}: {}",
+                    plan.plugin_id,
+                    exc,
+                )
+        else:
+            await asyncio.to_thread(bind_current_permission_source, plan.plugin_id)
 
         # If the target directory contains only config/data/cache and no plugin.toml, install_plan
         # chooses reinstall — but by definition that replacement path does not register pending approval. Yet no plugin code was previously installed there:
@@ -1010,9 +1027,7 @@ class PluginCliService:
             package_id=plan.package_id,
             profile_installed=False,
             autostart_approved=autostart_approved_for_tx,
-            reset_permissions_on_channel_change=bool(
-                install_source is not None or manual_manager is not None
-            ),
+            reset_permissions_on_channel_change=True,
             migrate_profiles=not plan.manifestless_state,
             displaced_rel_code_path=old_rel_code_path,
         )
@@ -1851,6 +1866,7 @@ class PluginCliService:
             if (
                 install_mode == "install"
                 and install_plan.get("action") == "install"
+                and install_plan.get("package_type") == "plugin"
                 and not missing
                 and len(bundle_ids) <= 1
                 and on_conflict == "fail"

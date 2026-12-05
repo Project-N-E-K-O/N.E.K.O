@@ -305,12 +305,7 @@ def make_install_key(root_id: str, rel_code_path: str) -> str:
 
 
 def _normalize_rel_code_path_for_compare(rel_code_path: Any) -> str:
-    normalized = unicodedata.normalize(
-        "NFC", str(rel_code_path or "").replace("\\", "/").strip("/")
-    )
-    if os.name == "nt":
-        normalized = normalized.casefold()
-    return normalized
+    return HostStateStore.normalize_rel_key(rel_code_path)
 
 
 def iter_installs_in_doc(
@@ -838,6 +833,7 @@ class HostStateStore:
         self._exec_root_scope_override = exec_root_scope
 
         self._lock = threading.RLock()
+        self._import_lock = threading.RLock()
         self._loaded_path: Path | None = None
         self._loaded_scope: str | None = None
         self._file_sig: tuple[int, int, int] | None = None
@@ -846,6 +842,16 @@ class HostStateStore:
         self._corrupt_from_legacy_import: bool = False
         self._corrupt_error: ServerDomainError | None = None
         self._importing_legacy: bool = False
+
+    @staticmethod
+    def normalize_rel_key(rel_code_path: Any) -> str:
+        """Normalize a relative install path for cross-platform key comparison."""
+        normalized = unicodedata.normalize(
+            "NFC", str(rel_code_path or "").replace("\\", "/").strip("/")
+        )
+        if os.name == "nt":
+            normalized = normalized.casefold()
+        return normalized
 
     # ------------------------------------------------------------------
     # Location & write fence helpers
@@ -856,7 +862,18 @@ class HostStateStore:
             scope = self._exec_root_scope_override
             if scope is None:
                 exec_root = os.environ.get(ENV_PLUGIN_CONFIG_ROOT, "").strip()
-                scope = compute_exec_root_scope(exec_root) if exec_root else DEFAULT_EXEC_ROOT_SCOPE
+                if not exec_root:
+                    scope = DEFAULT_EXEC_ROOT_SCOPE
+                else:
+                    default_exec_root = (
+                        self._path_override.parent / ".neko-plugin-installations" / "plugins"
+                    ).resolve(strict=False)
+                    if _comparable_path_identity(Path(exec_root)) == _comparable_path_identity(
+                        default_exec_root
+                    ):
+                        scope = DEFAULT_EXEC_ROOT_SCOPE
+                    else:
+                        scope = compute_exec_root_scope(exec_root)
             return self._path_override, scope
         path, scope = resolve_host_state_location(state_root=self._state_root_override)
         if self._exec_root_scope_override is not None:
@@ -1287,73 +1304,74 @@ class HostStateStore:
         6. Atomically write via temp file + ``fsync`` + ``os.replace`` + parent dir ``fsync``.
         7. On any error, leave on-disk file and in-memory snapshot untouched.
         """
-        with self._lock:
-            path, scope = self._resolve_location()
-            if not self._corrupt_locked and not self._importing_legacy and not path.exists():
-                self._importing_legacy = True
+        with self._import_lock:
+            with self._lock:
+                path, scope = self._resolve_location()
+                if not self._corrupt_locked and not self._importing_legacy and not path.exists():
+                    self._importing_legacy = True
+                    try:
+                        import_result = self.ensure_imported_or_load()
+                    finally:
+                        self._importing_legacy = False
+                    if getattr(import_result, "status", None) == "corrupt_locked":
+                        err = getattr(import_result, "error", None) or self._corrupt_error
+                        assert err is not None
+                        raise err
+                self.refresh_if_changed()
+                if self._corrupt_locked:
+                    assert self._corrupt_error is not None
+                    raise self._corrupt_error
+
+                assert self._snapshot is not None
+                path, scope = self._resolve_location()
+
+                draft = copy.deepcopy(self._snapshot)
+                result = fn(draft)
+
+                if skip_if_unchanged and draft == self._snapshot:
+                    return result
+
+                self._assert_writable(path.name)
+
+                # Enforce schema_version, scope, and strict monotonic state_rev.
+                draft["schema_version"] = HOST_STATE_SCHEMA_VERSION
+                if not draft.get("exec_root_scope"):
+                    draft["exec_root_scope"] = scope
+                base_rev = int(self._snapshot["state_rev"])
+                draft["state_rev"] = base_rev + 1
+
+                validate_host_state_document(draft)
+
                 try:
-                    import_result = self.ensure_imported_or_load()
-                finally:
-                    self._importing_legacy = False
-                if getattr(import_result, "status", None) == "corrupt_locked":
-                    err = getattr(import_result, "error", None) or self._corrupt_error
-                    assert err is not None
-                    raise err
-            self.refresh_if_changed()
-            if self._corrupt_locked:
-                assert self._corrupt_error is not None
-                raise self._corrupt_error
+                    atomic_write_json(
+                        path,
+                        draft,
+                        ensure_ascii=False,
+                        indent=2,
+                        strict_dir_sync=False,
+                    )
+                except OSError as exc:
+                    logger.error(
+                        "host_state_store: atomic write failed for {}: {}",
+                        path.name,
+                        type(exc).__name__,
+                    )
+                    raise ServerDomainError(
+                        HOST_STATE_WRITE_FAILED,
+                        "Plugin host state could not be saved",
+                        503,
+                        details={"file": HOST_STATE_FILENAME, "retryable": True},
+                    ) from exc
 
-            assert self._snapshot is not None
-            path, scope = self._resolve_location()
-
-            draft = copy.deepcopy(self._snapshot)
-            result = fn(draft)
-
-            if skip_if_unchanged and draft == self._snapshot:
+                # Commit cache only after durable disk replacement succeeded.
+                self._loaded_path = path
+                self._loaded_scope = scope
+                try:
+                    self._file_sig = _stat_signature(path)
+                except OSError:
+                    self._file_sig = None
+                self._snapshot = draft
                 return result
-
-            self._assert_writable(path.name)
-
-            # Enforce schema_version, scope, and strict monotonic state_rev.
-            draft["schema_version"] = HOST_STATE_SCHEMA_VERSION
-            if not draft.get("exec_root_scope"):
-                draft["exec_root_scope"] = scope
-            base_rev = int(self._snapshot["state_rev"])
-            draft["state_rev"] = base_rev + 1
-
-            validate_host_state_document(draft)
-
-            try:
-                atomic_write_json(
-                    path,
-                    draft,
-                    ensure_ascii=False,
-                    indent=2,
-                    strict_dir_sync=False,
-                )
-            except OSError as exc:
-                logger.error(
-                    "host_state_store: atomic write failed for {}: {}",
-                    path.name,
-                    type(exc).__name__,
-                )
-                raise ServerDomainError(
-                    HOST_STATE_WRITE_FAILED,
-                    "Plugin host state could not be saved",
-                    503,
-                    details={"file": HOST_STATE_FILENAME, "retryable": True},
-                ) from exc
-
-            # Commit cache only after durable disk replacement succeeded.
-            self._loaded_path = path
-            self._loaded_scope = scope
-            try:
-                self._file_sig = _stat_signature(path)
-            except OSError:
-                self._file_sig = None
-            self._snapshot = draft
-            return result
 
 
 def maintenance_mode_error_types() -> tuple[type[BaseException], ...]:

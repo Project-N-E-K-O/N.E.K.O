@@ -3,7 +3,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 import hashlib
 from pathlib import Path
-import stat
 import tomllib
 from typing import Literal
 import zipfile
@@ -21,6 +20,7 @@ from plugin.server.application.plugins.code_catalog import (
     is_symlink_or_reparse_point,
 )
 from plugin.server.infrastructure.host_state_store import HostStateStore
+from plugin.utils.long_path import is_symlink_or_junction
 
 
 def _resolve_host_state_store() -> HostStateStore | None:
@@ -611,20 +611,10 @@ def _installed_plugins(
 _RUNTIME_STATE_DIRECTORY_NAMES = frozenset({"config", "data", "cache"})
 
 
-def _is_link_or_reparse(path: Path) -> bool:
-    try:
-        metadata = path.lstat()
-    except OSError:
-        return True
-    file_attributes = getattr(metadata, "st_file_attributes", 0)
-    reparse_attribute = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    return path.is_symlink() or bool(file_attributes & reparse_attribute)
-
-
 def is_manifestless_state_directory(target_dir: Path) -> bool:
     """Recognize an old code-less plugin directory without trusting its contents."""
 
-    if not target_dir.is_dir() or _is_link_or_reparse(target_dir):
+    if not target_dir.is_dir() or is_symlink_or_junction(target_dir):
         return False
     if (target_dir / "plugin.toml").exists():
         return False
@@ -637,12 +627,13 @@ def is_manifestless_state_directory(target_dir: Path) -> bool:
     for child in children:
         if child.name.casefold() not in _RUNTIME_STATE_DIRECTORY_NAMES:
             return False
-        if not child.is_dir() or _is_link_or_reparse(child):
+        if not child.is_dir() or is_symlink_or_junction(child):
             return False
         try:
             descendants = child.rglob("*")
             for descendant in descendants:
-                if _is_link_or_reparse(descendant):
+                descendant.lstat()
+                if is_symlink_or_junction(descendant):
                     return False
         except OSError:
             return False

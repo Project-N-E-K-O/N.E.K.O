@@ -952,3 +952,66 @@ async def test_upgrade_to_package_with_bundled_vendor_keeps_shipped_vendor(
         encoding="utf-8"
     ) == "shipped"
     assert not (result.plugin_dir / "vendor" / ".neko-uv-lock.json").exists()
+
+
+@pytest.mark.asyncio
+async def test_displaced_install_record_is_popped_on_commit_and_restored_on_rollback(
+    tmp_path: Path,
+) -> None:
+    exec_root, store, catalog = _make_tx_env(tmp_path)
+    displaced_dir = exec_root / "demo"
+    displaced_dir.mkdir(parents=True)
+    (displaced_dir / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
+    displaced_key = make_install_key("user", "demo")
+    store.mutate(
+        lambda d: d.setdefault("installs", {}).update(
+            {
+                displaced_key: {
+                    "root_id": "user",
+                    "rel_code_path": "demo",
+                    "channel": "manual",
+                    "reason": "user_requested",
+                    "source_detail": None,
+                    "plugin_id": "demo",
+                    "removed": False,
+                }
+            }
+        )
+    )
+
+    async def prepare_new(new_dir: Path) -> dict[str, object]:
+        (new_dir / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+        return {"installed": True}
+
+    async def fail_post_commit(_new_dir: Path) -> None:
+        assert displaced_key not in store.snapshot()["installs"]
+        raise RuntimeError("reject replacement")
+
+    tx = _build_tx(catalog, store)
+    with pytest.raises(InstallTransactionError):
+        await tx.install_or_replace(
+            InstallTransactionRequest(
+                plugin_id="demo",
+                channel="market",
+                displaced_rel_code_path="demo",
+            ),
+            prepare_payload=prepare_new,
+            post_commit_validate=fail_post_commit,
+        )
+
+    assert displaced_key in store.snapshot()["installs"]
+    assert displaced_dir.is_dir()
+
+    result = await tx.install_or_replace(
+        InstallTransactionRequest(
+            plugin_id="demo",
+            channel="market",
+            displaced_rel_code_path="demo",
+        ),
+        prepare_payload=prepare_new,
+    )
+
+    snap = store.snapshot()
+    assert displaced_key not in snap["installs"]
+    assert make_install_key("user", result.rel_code_path) in snap["installs"]
+    assert not displaced_dir.exists()

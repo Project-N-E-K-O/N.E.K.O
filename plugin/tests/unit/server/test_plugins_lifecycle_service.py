@@ -4613,3 +4613,65 @@ def test_builtin_plugin_with_a_lock_keeps_the_missing_path(tmp_path: Path, monke
     (plugin_dir / "vendor").mkdir()
     lock_install.write_lock_marker(plugin_dir / "vendor", "f" * 64)
     assert lock_dependencies_stale(plugin_dir) is False
+
+
+@pytest.mark.plugin_unit
+def test_start_gate_allows_legacy_stale_vendor_when_external_vendor_is_bound(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.neko_plugin_cli.core import uv_lock_install as lock_install
+    from plugin.server.application import plugin_lock_dependencies as lock_deps
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.infrastructure.host_state_store import HostStateStore, make_install_key
+
+    user_exec_root = tmp_path / "user_plugins"
+    plugin_dir = user_exec_root / "legacy_demo"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "plugin.toml").write_text("[plugin]\nid='legacy_demo'\n", encoding="utf-8")
+    (plugin_dir / "pyproject.toml").write_text(
+        '[project]\nname = "legacy_demo"\nversion = "1"\n', encoding="utf-8"
+    )
+    (plugin_dir / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+
+    # Legacy in-dir vendor/ built for another Python (stale!).
+    legacy_vendor = plugin_dir / "vendor"
+    legacy_vendor.mkdir()
+    digest = lock_install.lock_sha256(plugin_dir)
+    lock_install.write_lock_marker(legacy_vendor, digest, python="cp27-plan9")
+    assert lock_install.lock_vendor_stale(plugin_dir) is True
+
+    # External .v/<vendor_key>/ is installed and bound in HostStateStore.
+    vendor_key = lock_deps.make_vendor_key(digest)
+    ext_vendor = user_exec_root / ".v" / vendor_key
+    ext_vendor.mkdir(parents=True)
+    lock_install.write_lock_marker(ext_vendor, digest)
+
+    store = HostStateStore(path=user_exec_root / ".host_state.json")
+    store.mutate(
+        lambda doc: doc["installs"].update(
+            {
+                make_install_key("user", "legacy_demo"): {
+                    "plugin_id": "legacy_demo",
+                    "root_id": "user",
+                    "rel_code_path": "legacy_demo",
+                    "channel": "imported",
+                    "vendor_key": vendor_key,
+                    "removed": False,
+                }
+            }
+        )
+    )
+    monkeypatch.setattr(
+        lock_deps,
+        "get_host_state_store",
+        lambda: store,
+    )
+    monkeypatch.setattr(
+        lock_deps,
+        "PluginCodeCatalog",
+        lambda **_kw: PluginCodeCatalog(user_exec_root=user_exec_root, host_state_store=store),
+    )
+
+    assert lock_deps.dependencies_pending(plugin_dir, plugin_id="legacy_demo") is False
+    assert module._lock_dependencies_pending(plugin_dir, False, plugin_id="legacy_demo") is None

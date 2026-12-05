@@ -644,10 +644,12 @@ class PluginInstallationTransaction:
             # ---- Phase 2: Single Atomic Commit Flip ----
             stage = "commit_flip"
             now_iso = _utc_now_iso()
+            displaced_installs: list[tuple[str, dict[str, Any]]] = []
 
             def _apply_commit_flip(draft: dict[str, Any]) -> None:
                 nonlocal commit_perms_changed
                 commit_perms_changed = False
+                displaced_installs.clear()
                 installs = draft.setdefault("installs", {})
                 prev_install = get_install_record_in_doc(
                     draft, plugin_id, root_id="user"
@@ -694,6 +696,22 @@ class PluginInstallationTransaction:
                             and normalize_rel_key(rel) == norm_old_rel
                         ):
                             installs.pop(k, None)
+                if displaced_rel is not None:
+                    norm_displaced_rel = normalize_rel_key(displaced_rel)
+                    if norm_displaced_rel != normalize_rel_key(new_rel_code_path):
+                        for k, inst in iter_installs_in_doc(
+                            draft, root_id="user", include_removed=True
+                        ):
+                            rel = inst.get("rel_code_path")
+                            if (
+                                k != new_install_key
+                                and isinstance(rel, str)
+                                and rel
+                                and normalize_rel_key(rel) == norm_displaced_rel
+                            ):
+                                popped = installs.pop(k, None)
+                                if isinstance(popped, dict):
+                                    displaced_installs.append((k, copy.deepcopy(popped)))
                 installs[new_install_key] = new_install
 
                 if request.autostart_approved is not None:
@@ -822,9 +840,13 @@ class PluginInstallationTransaction:
                         else None
                     )
                     installs = draft.setdefault("installs", {})
-                    installs.pop(make_install_key("user", new_rel_code_path), None)
+                    rollback_new_key = make_install_key("user", new_rel_code_path)
+                    installs.pop(rollback_new_key, None)
                     if old_install_key is not None and old_install is not None:
                         installs[old_install_key] = copy.deepcopy(old_install)
+                    for disp_key, disp_inst in displaced_installs:
+                        if disp_key != rollback_new_key and disp_key not in installs:
+                            installs[disp_key] = copy.deepcopy(disp_inst)
                     if old_entry is not None:
                         draft["plugins"][plugin_id] = copy.deepcopy(old_entry)
                     else:
@@ -947,6 +969,7 @@ class PluginInstallationTransaction:
         plugin_dir: Path | None = None,
         config_path: Path | None = None,
         verify_ownership: bool = True,
+        lifecycle_fallback: bool = False,
     ) -> UninstallTransactionResult:
         """Uninstall a managed user plugin atomically via ``HostStateStore`` + ``pending_gc``."""
         stage = "preflight"
@@ -979,6 +1002,11 @@ class PluginInstallationTransaction:
             if active_dir is not None:
                 resolved_plugin_dir = active_dir
                 resolved_config_path = active_dir / "plugin.toml"
+            elif lifecycle_fallback:
+                resolved_config_path = await asyncio.to_thread(
+                    _resolve_config_path_via_lifecycle_sync,
+                    plugin_id,
+                )
 
         if resolved_config_path is None:
             raise UninstallTransactionError(
@@ -1255,25 +1283,11 @@ def _resolve_config_path_via_lifecycle_sync(plugin_id: str) -> Path | None:
 
 async def uninstall_plugin(plugin_id: str) -> UninstallPluginResult:
     """Uninstall one managed user plugin via :class:`PluginInstallationTransaction`."""
-    catalog = PluginCodeCatalog()
-    active_dir = await asyncio.to_thread(
-        catalog.resolve_active_dir,
-        plugin_id,
-        include_projects=False,
-    )
-    config_path: Path | None = (
-        active_dir / "plugin.toml" if active_dir is not None else None
-    )
-    if config_path is None:
-        config_path = await asyncio.to_thread(
-            _resolve_config_path_via_lifecycle_sync,
-            plugin_id,
-        )
-    tx = PluginInstallationTransaction(catalog=catalog)
+    tx = PluginInstallationTransaction(catalog=PluginCodeCatalog())
     return await tx.uninstall(
         plugin_id,
-        config_path=config_path,
         verify_ownership=True,
+        lifecycle_fallback=True,
     )
 
 

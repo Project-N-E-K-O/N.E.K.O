@@ -54,11 +54,11 @@ Fail-closed invariants:
 
 from __future__ import annotations
 
+from contextlib import nullcontext, suppress
 import copy
 import json
 import os
 import shutil
-import stat
 import tomllib
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -74,6 +74,7 @@ from plugin.server.infrastructure._legacy_lock_parser import (
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.host_state_store import (
     DEFAULT_EXEC_ROOT_SCOPE,
+    ENV_HOST_STATE_PATH,
     ENV_INSTALL_LOCK_PATH,
     ENV_PLUGIN_CONFIG_ROOT,
     HOST_STATE_CORRUPT,
@@ -81,12 +82,14 @@ from plugin.server.infrastructure.host_state_store import (
     HOST_STATE_UNSUPPORTED_VERSION,
     HostStateStore,
     build_host_state_error,
+    compute_exec_root_scope,
     get_install_record_in_doc,
     make_default_plugin_entry,
     make_empty_host_state,
     make_install_key,
     validate_relative_path,
 )
+from plugin.utils.long_path import is_symlink_or_junction
 from utils.file_utils import (
     read_bytes_tolerating_replace,
     read_json_tolerating_replace,
@@ -211,16 +214,6 @@ def _read_json_strict(path: Path, source_file: str) -> Any:
         raise _abort_read_failed(source_file, exc) from exc
     except (ValueError, UnicodeError) as exc:
         raise _abort_corrupt(source_file, f"invalid JSON: {type(exc).__name__}") from exc
-
-
-def _is_link_or_junction(path: Path) -> bool:
-    try:
-        meta = path.lstat()
-    except OSError:
-        return True
-    file_attributes = getattr(meta, "st_file_attributes", 0)
-    reparse_attribute = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-    return stat.S_ISLNK(meta.st_mode) or bool(file_attributes & reparse_attribute)
 
 
 # ---------------------------------------------------------------------------
@@ -473,19 +466,24 @@ def _parse_legacy_autostart_pending(path: Path) -> set[str]:
                 LEGACY_AUTOSTART_PENDING_FILENAME, f"unsupported schema_version={version}"
             )
 
-    if "pending" not in raw or not isinstance(raw["pending"], list):
+    if "pending" not in raw:
+        return set()
+    if not isinstance(raw["pending"], list):
         raise _abort_corrupt(
-            LEGACY_AUTOSTART_PENDING_FILENAME, "pending field is missing or not a list"
+            LEGACY_AUTOSTART_PENDING_FILENAME, "pending field is not a list"
         )
 
     pending: set[str] = set()
     for item in raw["pending"]:
-        if not isinstance(item, str) or not item.strip():
+        if not isinstance(item, str):
             raise _abort_corrupt(
                 LEGACY_AUTOSTART_PENDING_FILENAME,
-                "pending list contains non-string or empty plugin id",
+                "pending list contains non-string plugin id",
             )
-        pending.add(item.strip())
+        cleaned = item.strip()
+        if not cleaned:
+            continue
+        pending.add(cleaned)
     return pending
 
 
@@ -521,10 +519,11 @@ def _parse_legacy_runtime_overrides(path: Path) -> dict[str, dict[str, bool]]:
             continue
         if isinstance(value, dict):
             unknown = set(value.keys()) - {"enabled", "auto_start"}
-            if unknown or not value:
-                raise _abort_corrupt(
-                    LEGACY_RUNTIME_OVERRIDES_FILENAME,
-                    f"invalid override fields for plugin {plugin_id}: {sorted(str(k) for k in unknown)}",
+            if unknown:
+                logger.warning(
+                    "legacy_host_state_import: ignoring unknown override fields for plugin {}: {}",
+                    plugin_id,
+                    sorted(str(k) for k in unknown),
                 )
             parsed_entry: dict[str, bool] = {}
             for field in ("enabled", "auto_start"):
@@ -535,7 +534,13 @@ def _parse_legacy_runtime_overrides(path: Path) -> dict[str, dict[str, bool]]:
                             f"non-bool field {field} for plugin {plugin_id}",
                         )
                     parsed_entry[field] = value[field]
-            overrides[plugin_id] = parsed_entry
+            if parsed_entry:
+                overrides[plugin_id] = parsed_entry
+            else:
+                logger.warning(
+                    "legacy_host_state_import: skipping empty runtime override entry for plugin {}",
+                    plugin_id,
+                )
             continue
         raise _abort_corrupt(
             LEGACY_RUNTIME_OVERRIDES_FILENAME,
@@ -617,6 +622,12 @@ def _parse_legacy_lock_file(
     try:
         lock_doc = parse_legacy_lock(raw_bytes)
     except LegacyLockParseError as exc:
+        if exc.code == "unsupported_version" and exc.found_version is not None:
+            raise _abort_unsupported_version(
+                path.name,
+                found=exc.found_version,
+                supported=2,
+            ) from exc
         raise _abort_corrupt(path.name, exc.message or exc.code) from exc
 
     installs_by_key: dict[str, dict[str, Any]] = {}
@@ -717,7 +728,7 @@ def _discover_flat_user_installs(user_exec_root: Path) -> dict[str, dict[str, An
     for child in children:
         if child.name.startswith("."):
             continue
-        if _is_link_or_junction(child):
+        if is_symlink_or_junction(child):
             continue
         if not child.is_dir():
             continue
@@ -783,6 +794,17 @@ def _resolve_legacy_paths(
         resolved_config_dir = Path(config_dir).expanduser().resolve()
     else:
         mgr = store._config_manager_override
+        has_custom_location = bool(
+            data_root is not None
+            or getattr(store, "_path_override", None) is not None
+            or getattr(store, "_state_root_override", None) is not None
+            or os.environ.get(ENV_HOST_STATE_PATH, "").strip()
+            or os.environ.get(ENV_INSTALL_LOCK_PATH, "").strip()
+        )
+        if mgr is None and not has_custom_location:
+            resolve_cm = getattr(store, "_resolve_config_manager", None)
+            if callable(resolve_cm):
+                mgr = resolve_cm()
         if mgr is not None and getattr(mgr, "config_dir", None) is not None:
             resolved_config_dir = Path(mgr.config_dir).expanduser().resolve()
         elif mgr is not None and callable(getattr(mgr, "get_runtime_config_path", None)):
@@ -798,19 +820,31 @@ def _resolve_legacy_paths(
         env_lock = os.environ.get(ENV_INSTALL_LOCK_PATH, "").strip()
         if env_lock:
             resolved_lock_path = Path(env_lock).expanduser().resolve()
-        elif store.exec_root_scope != DEFAULT_EXEC_ROOT_SCOPE:
-            scoped_lock = (resolved_data_root / f"plugins.{store.exec_root_scope}.lock.json").resolve()
-            env_exec_root = os.environ.get(ENV_PLUGIN_CONFIG_ROOT, "").strip()
-            if scoped_lock.exists() or not env_exec_root:
-                resolved_lock_path = scoped_lock
-            else:
-                legacy_root_lock = (
-                    Path(env_exec_root).expanduser().resolve(strict=False).parent
-                    / LEGACY_LOCK_FILENAME
-                ).resolve(strict=False)
-                resolved_lock_path = legacy_root_lock if legacy_root_lock.exists() else scoped_lock
         else:
-            resolved_lock_path = (resolved_data_root / LEGACY_LOCK_FILENAME).resolve()
+            env_exec_root = os.environ.get(ENV_PLUGIN_CONFIG_ROOT, "").strip()
+            default_lock = (resolved_data_root / LEGACY_LOCK_FILENAME).resolve()
+            if store.exec_root_scope != DEFAULT_EXEC_ROOT_SCOPE:
+                scoped_lock = (
+                    resolved_data_root / f"plugins.{store.exec_root_scope}.lock.json"
+                ).resolve()
+                if scoped_lock.exists() or not env_exec_root:
+                    resolved_lock_path = scoped_lock
+                else:
+                    legacy_root_lock = (
+                        Path(env_exec_root).expanduser().resolve(strict=False).parent
+                        / LEGACY_LOCK_FILENAME
+                    ).resolve(strict=False)
+                    resolved_lock_path = (
+                        legacy_root_lock if legacy_root_lock.exists() else scoped_lock
+                    )
+            elif env_exec_root:
+                explicit_scope = compute_exec_root_scope(env_exec_root)
+                scoped_lock = (
+                    resolved_data_root / f"plugins.{explicit_scope}.lock.json"
+                ).resolve()
+                resolved_lock_path = scoped_lock if scoped_lock.exists() else default_lock
+            else:
+                resolved_lock_path = default_lock
 
     resolved_ledger_path = (resolved_data_root / LEGACY_LAYOUT_LEDGER_FILENAME).resolve()
 
@@ -832,6 +866,46 @@ def _resolve_legacy_paths(
         resolved_ledger_path,
         resolved_user_exec_root,
     )
+
+
+def _select_archivable_files(
+    store: HostStateStore,
+    *,
+    resolved_data_root: Path,
+    resolved_lock_path: Path,
+    shared_candidates: tuple[Path, ...],
+) -> list[Path]:
+    """Select legacy files safe to archive for ``store.exec_root_scope``.
+
+    On scoped ``PLUGIN_CONFIG_ROOT`` runs (``exec_root_scope != "default"``),
+    shared host-level files under ``<DATA_ROOT>/config/`` and the shared
+    default ``plugins.lock.json`` / layout ledger must NOT be archived because
+    the default host state store still owns them. Only the scoped lock file and
+    any scoped lock backups belonging to this execution root are archived.
+    """
+    is_scoped = store.exec_root_scope != DEFAULT_EXEC_ROOT_SCOPE
+    shared_default_lock = (resolved_data_root / LEGACY_LOCK_FILENAME).resolve()
+
+    candidates: list[Path] = []
+    if not is_scoped or resolved_lock_path.resolve(strict=False) != shared_default_lock:
+        if resolved_lock_path.exists():
+            candidates.append(resolved_lock_path)
+        try:
+            backups = sorted(
+                resolved_lock_path.parent.glob(f"{resolved_lock_path.name}.bak-*")
+            )
+        except OSError:
+            backups = []
+        for bak in backups:
+            if bak.is_file():
+                candidates.append(bak)
+
+    if not is_scoped:
+        for candidate in shared_candidates:
+            if candidate.exists():
+                candidates.append(candidate)
+
+    return candidates
 
 
 def _archive_migrated_files(
@@ -871,9 +945,20 @@ def _archive_migrated_files(
         try:
             try:
                 replace_with_busy_retry(src, dst)
+            except FileNotFoundError:
+                logger.debug(
+                    "legacy_host_state_import: {} already absent during archive",
+                    src,
+                )
+                continue
             except OSError:
                 shutil.move(str(src), str(dst))
             archived.append(dst)
+        except FileNotFoundError:
+            logger.debug(
+                "legacy_host_state_import: {} already absent during archive",
+                src,
+            )
         except OSError as exc:
             logger.warning(
                 "legacy_host_state_import: failed to archive {} -> {}: {}",
@@ -881,6 +966,11 @@ def _archive_migrated_files(
                 dst,
                 type(exc).__name__,
             )
+
+    if not archived:
+        with suppress(OSError):
+            archive_dir.rmdir()
+        return None, ()
 
     return archive_dir, tuple(archived)
 
@@ -902,13 +992,37 @@ def ensure_imported_or_load(
     """Load ``plugin_host_state.json`` if it exists; otherwise run one-time legacy import.
 
     Guarantees:
+    - Serialized per store across Steps 1-6 via ``store._import_lock``.
     - Never runs legacy import once ``plugin_host_state.json`` already exists.
     - Aborts without writing ``plugin_host_state.json`` and places ``store`` into
       ``corrupt_locked`` if ANY active legacy security/runtime file is unreadable,
       corrupt, or has an unsupported newer schema version.
     - After atomic commit of ``plugin_host_state.json``, moves all migrated
-      legacy files into ``<DATA_ROOT>/.migrated-v1-archive/<timestamp>/``.
+      legacy files (scoped lock only when ``exec_root_scope`` is scoped) into
+      ``<DATA_ROOT>/.migrated-v1-archive/<timestamp>/``.
     """
+    import_lock = getattr(store, "_import_lock", None)
+    lock_ctx = import_lock if import_lock is not None else nullcontext()
+    with lock_ctx:
+        return _ensure_imported_or_load_locked(
+            store,
+            data_root=data_root,
+            config_dir=config_dir,
+            lock_path=lock_path,
+            user_exec_root=user_exec_root,
+            source_resolver=source_resolver,
+        )
+
+
+def _ensure_imported_or_load_locked(
+    store: HostStateStore,
+    *,
+    data_root: Path | None = None,
+    config_dir: Path | None = None,
+    lock_path: Path | None = None,
+    user_exec_root: Path | None = None,
+    source_resolver: Callable[[str], Any] | None = None,
+) -> LegacyImportResult:
     host_state_path = store.path
 
     # 1. If plugin_host_state.json already exists (or cannot even be stat'd),
@@ -941,9 +1055,7 @@ def ensure_imported_or_load(
                 lock_path=lock_path,
                 user_exec_root=user_exec_root,
             )
-            leftover: list[Path] = []
-            for candidate in (
-                resolved_lock_path,
+            shared_candidates = (
                 resolved_config_dir / LEGACY_PERMISSIONS_FILENAME,
                 resolved_config_dir / LEGACY_CONSENTS_FILENAME,
                 resolved_config_dir / LEGACY_CONSENTS_MARKER_FILENAME,
@@ -951,9 +1063,13 @@ def ensure_imported_or_load(
                 resolved_config_dir / LEGACY_RUNTIME_OVERRIDES_FILENAME,
                 resolved_config_dir / LEGACY_PERMISSION_SWITCH_FILENAME,
                 resolved_ledger_path,
-            ):
-                if candidate.exists():
-                    leftover.append(candidate)
+            )
+            leftover = _select_archivable_files(
+                store,
+                resolved_data_root=resolved_data_root,
+                resolved_lock_path=resolved_lock_path,
+                shared_candidates=shared_candidates,
+            )
             if leftover:
                 store._assert_writable(host_state_path.name)
                 archive_dir, archived_files = _archive_migrated_files(
@@ -1050,10 +1166,20 @@ def ensure_imported_or_load(
             imported_sources.append(resolved_lock_path.name)
 
         doc["installs"].update(lock_installs)
+        existing_user_norm_keys: dict[str, str] = {
+            HostStateStore.normalize_rel_key(inst.get("rel_code_path")): key
+            for key, inst in doc["installs"].items()
+            if isinstance(inst, dict) and inst.get("root_id") == "user"
+        }
         for install_key, flat_record in flat_user_installs.items():
-            existing = doc["installs"].get(install_key)
+            norm_rel = HostStateStore.normalize_rel_key(flat_record.get("rel_code_path"))
+            matched_key = existing_user_norm_keys.get(norm_rel)
+            existing = doc["installs"].get(matched_key) if matched_key is not None else None
             if existing is None or bool(existing.get("removed", False)):
+                if matched_key is not None and matched_key != install_key:
+                    doc["installs"].pop(matched_key, None)
                 doc["installs"][install_key] = flat_record
+                existing_user_norm_keys[norm_rel] = install_key
 
         if install_source_meta is not None:
             doc["install_source_meta"] = install_source_meta
@@ -1164,6 +1290,15 @@ def ensure_imported_or_load(
             doc["plugins"][pid] = entry
 
     except _ImportAbortError as aborted:
+        if (
+            aborted.error.code == HOST_STATE_READ_FAILED
+            and isinstance(aborted.__cause__, FileNotFoundError)
+            and host_state_path.exists()
+        ):
+            store.refresh_if_changed(force=True)
+            if store.corrupt_locked:
+                return LegacyImportResult(status="corrupt_locked", error=store.corrupt_error)
+            return LegacyImportResult(status="raced_existing")
         logger.error(
             "legacy_host_state_import: aborting import and entering corrupt_locked: code={} details={}",
             aborted.error.code,
@@ -1177,10 +1312,25 @@ def ensure_imported_or_load(
     if not created:
         return LegacyImportResult(status="raced_existing")
 
-    # 6. Move all migrated legacy files into <DATA_ROOT>/.migrated-v1-archive/<timestamp>/.
+    # 6. Move migrated legacy files into <DATA_ROOT>/.migrated-v1-archive/<timestamp>/.
+    shared_candidates = (
+        perms_path,
+        consents_path,
+        consents_marker_path,
+        autostart_pending_path,
+        runtime_overrides_path,
+        perm_switch_path,
+        resolved_ledger_path,
+    )
+    archivable = _select_archivable_files(
+        store,
+        resolved_data_root=resolved_data_root,
+        resolved_lock_path=resolved_lock_path,
+        shared_candidates=shared_candidates,
+    )
     archive_dir, archived_files = _archive_migrated_files(
         data_root=resolved_data_root,
-        files=present_legacy_files,
+        files=archivable,
     )
     return LegacyImportResult(
         status="imported",

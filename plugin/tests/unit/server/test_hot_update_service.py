@@ -282,3 +282,51 @@ async def test_hot_update_stale_or_unapplied_child_reply_skips_fingerprint_and_r
     assert resp["config_applied"] is False
     assert host.applied_config_fingerprint == initial_fp
     assert host.applied_config_loaded_at is None
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_sync_mode_without_handler_keeps_pending_state_and_requires_reload(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.infrastructure.config_fingerprint import fingerprint_config
+
+    initial_fp = fingerprint_config({"feature": {"x": 1}})
+    persisted_cfg = {"feature": {"x": 2}}
+
+    class _NoHandlerHost:
+        def __init__(self) -> None:
+            self._config_rev = 1
+            self._live_config: dict[str, object] | None = {"feature": {"x": 99}}
+            self.applied_config_fingerprint: str | None = initial_fp
+            self.applied_config_loaded_at: str | None = None
+
+        async def send_config_update(self, **_kwargs: object) -> dict[str, object]:
+            return {"mode": "sync", "config_applied": True, "handler_called": False}
+
+    host = _NoHandlerHost()
+    monkeypatch.setattr(module, "_get_host_sync", lambda _pid: host)
+    monkeypatch.setattr(
+        module,
+        "resolve_plugin_config",
+        lambda _pid, **_kwargs: {
+            "effective_config": dict(persisted_cfg),
+            "config_fingerprint": fingerprint_config(persisted_cfg),
+        },
+    )
+
+    resp = await module.hot_update_plugin_config(
+        plugin_id="demo",
+        updates=None,
+        mode="sync",
+    )
+
+    assert resp["success"] is True
+    assert resp["mode"] == "sync"
+    assert resp["hot_reloaded"] is False
+    assert resp["requires_reload"] is True
+    assert resp["handler_called"] is False
+    assert resp["config_applied"] is True
+    assert host._live_config is None
+    assert host.applied_config_fingerprint == initial_fp
+    assert host.applied_config_loaded_at is None

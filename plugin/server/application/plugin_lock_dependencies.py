@@ -79,6 +79,7 @@ from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
     find_install_by_rel_path_in_doc,
     get_host_state_store,
+    get_install_record_in_doc,
     iter_installs_in_doc,
     make_install_key,
 )
@@ -699,6 +700,19 @@ def _discard_staging(staging: Path) -> None:
     rmtree_long(staging, ignore_errors=True)
 
 
+def _is_rel_pending_gc_in_doc(doc: Mapping[str, Any], rel_key: str) -> bool:
+    for item in doc.get("pending_gc") or ():
+        if isinstance(item, Mapping):
+            pending_rel = item.get("rel_path")
+            if (
+                isinstance(pending_rel, str)
+                and pending_rel
+                and normalize_rel_key(pending_rel) == rel_key
+            ):
+                return True
+    return False
+
+
 def _bind_vendor_in_host_state(
     *,
     plugin_id: str,
@@ -707,8 +721,12 @@ def _bind_vendor_in_host_state(
     lock_digest: str,
     store: HostStateStore | None = None,
     catalog: PluginCodeCatalog | None = None,
-) -> None:
-    """Register ``vendor_refs[vendor_key]`` and bind ``installs[<key>].vendor_key`` atomically."""
+) -> bool:
+    """Register ``vendor_refs[vendor_key]`` and bind ``installs[<key>].vendor_key`` atomically.
+
+    Returns ``True`` when the vendor binding was written to ``HostStateStore``,
+    or ``False`` when ``plugin_dir`` is stale, displaced, or queued in ``pending_gc``.
+    """
     resolved_store = store if store is not None else get_host_state_store()
     resolved_catalog = (
         catalog if catalog is not None else PluginCodeCatalog(host_state_store=resolved_store)
@@ -725,72 +743,103 @@ def _bind_vendor_in_host_state(
     except (AttributeError, ValueError):
         fallback_rel_code = None
 
-    target_rel_key = (
-        normalize_rel_key(fallback_rel_code)
-        if fallback_rel_code is not None
-        else None
-    )
+    if fallback_rel_code is None:
+        return False
 
-    def _mutate_vendor_binding(draft: dict[str, Any]) -> None:
+    target_rel_key = normalize_rel_key(fallback_rel_code)
+    path_kind = resolved_catalog.classify_path(plugin_dir)
+
+    def _mutate_vendor_binding(draft: dict[str, Any]) -> bool:
+        if _is_rel_pending_gc_in_doc(draft, target_rel_key):
+            return False
+
+        installs = draft.setdefault("installs", {})
+        found = find_install_by_rel_path_in_doc(
+            draft, "user", fallback_rel_code, include_removed=False
+        )
+
+        if path_kind == "user_gen":
+            if found is None:
+                return False
+            found_key, found_inst = found
+            declared_pid = str(found_inst.get("plugin_id") or plugin_id).strip()
+            active_rec = get_install_record_in_doc(draft, declared_pid, root_id="user")
+            if active_rec is not None:
+                active_rel = active_rec.get("rel_code_path")
+                if isinstance(active_rel, str) and normalize_rel_key(active_rel) != target_rel_key:
+                    return False
+            target = installs.get(found_key)
+            if not isinstance(target, dict):
+                return False
+            draft["vendor_refs"][vendor_key] = {
+                "lock_sha256": lock_digest,
+                "python_tag": py_tag,
+                "rel_vendor_path": rel_vendor_path,
+                "created_at": now_iso,
+            }
+            target["vendor_key"] = vendor_key
+            target["updated_at"] = now_iso
+            return True
+
+        if found is not None:
+            found_key, _inst = found
+            target = installs.get(found_key)
+            if isinstance(target, dict):
+                draft["vendor_refs"][vendor_key] = {
+                    "lock_sha256": lock_digest,
+                    "python_tag": py_tag,
+                    "rel_vendor_path": rel_vendor_path,
+                    "created_at": now_iso,
+                }
+                target["vendor_key"] = vendor_key
+                target["updated_at"] = now_iso
+                return True
+
+        for install_key, inst in iter_installs_in_doc(
+            draft, root_id="user", include_removed=False
+        ):
+            rel = inst.get("rel_code_path")
+            if isinstance(rel, str) and rel and normalize_rel_key(rel) == target_rel_key:
+                target = installs.get(install_key)
+                if isinstance(target, dict):
+                    draft["vendor_refs"][vendor_key] = {
+                        "lock_sha256": lock_digest,
+                        "python_tag": py_tag,
+                        "rel_vendor_path": rel_vendor_path,
+                        "created_at": now_iso,
+                    }
+                    target["vendor_key"] = vendor_key
+                    target["updated_at"] = now_iso
+                    return True
+
+        # Never synthesize a manual record when another active user install
+        # (such as a .g/ generation) already owns this plugin_id.
+        if get_install_record_in_doc(draft, plugin_id, root_id="user") is not None:
+            return False
+
         draft["vendor_refs"][vendor_key] = {
             "lock_sha256": lock_digest,
             "python_tag": py_tag,
             "rel_vendor_path": rel_vendor_path,
             "created_at": now_iso,
         }
-        installs = draft.setdefault("installs", {})
+        install_key = make_install_key("user", fallback_rel_code)
+        installs[install_key] = {
+            "root_id": "user",
+            "rel_code_path": fallback_rel_code,
+            "channel": "manual",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": vendor_key,
+            "installed_at": now_iso,
+            "updated_at": now_iso,
+            "last_seen_at": now_iso,
+            "plugin_id": plugin_id,
+            "removed": False,
+        }
+        return True
 
-        if fallback_rel_code is not None:
-            found = find_install_by_rel_path_in_doc(
-                draft, "user", fallback_rel_code, include_removed=False
-            )
-            if found is not None:
-                found_key, _inst = found
-                target = installs.get(found_key)
-                if isinstance(target, dict):
-                    target["vendor_key"] = vendor_key
-                    target["updated_at"] = now_iso
-                    return
-
-        if target_rel_key is not None:
-            for install_key, inst in iter_installs_in_doc(
-                draft, root_id="user", include_removed=False
-            ):
-                rel = inst.get("rel_code_path")
-                if isinstance(rel, str) and rel and normalize_rel_key(rel) == target_rel_key:
-                    target = installs.get(install_key)
-                    if isinstance(target, dict):
-                        target["vendor_key"] = vendor_key
-                        target["updated_at"] = now_iso
-                        return
-
-        if fallback_rel_code is not None:
-            install_key = make_install_key("user", fallback_rel_code)
-            installs[install_key] = {
-                "root_id": "user",
-                "rel_code_path": fallback_rel_code,
-                "channel": "manual",
-                "reason": "user_requested",
-                "source_detail": None,
-                "vendor_key": vendor_key,
-                "installed_at": now_iso,
-                "updated_at": now_iso,
-                "last_seen_at": now_iso,
-                "plugin_id": plugin_id,
-                "removed": False,
-            }
-            return
-
-        for install_key, _inst in iter_installs_in_doc(
-            draft, root_id="user", include_removed=False, plugin_id=plugin_id
-        ):
-            target = installs.get(install_key)
-            if isinstance(target, dict):
-                target["vendor_key"] = vendor_key
-                target["updated_at"] = now_iso
-                return
-
-    resolved_store.mutate(_mutate_vendor_binding)
+    return bool(resolved_store.mutate(_mutate_vendor_binding, skip_if_unchanged=True))
 
 
 async def _commit(task: _Task, staging: Path) -> None:
@@ -823,24 +872,91 @@ async def _commit(task: _Task, staging: Path) -> None:
                     "lock_changed",
                     "The staging directory was replaced while dependencies were installed",
                 )
-            token_file.unlink()
             if _plugin_running(task.plugin_id):
                 raise _Failure(
                     "lock_changed",
                     "The plugin was started while its dependencies were installed",
                 )
-            vendor_key = make_vendor_key(current_digest)
             catalog = PluginCodeCatalog()
+            store = catalog.host_state_store
+            store.refresh_if_changed()
+            if store.corrupt_locked:
+                raise _Failure(
+                    "lock_changed",
+                    "Host state store is unavailable while dependencies were installed",
+                )
+            snap = store.snapshot()
+            try:
+                root_id, rel_code = catalog.rel_code_path_for(task.plugin_dir)
+            except (AttributeError, ValueError) as exc:
+                raise _Failure(
+                    "lock_changed",
+                    "The plugin directory is no longer managed while its dependencies were installed",
+                ) from exc
+            if root_id != "user":
+                raise _Failure(
+                    "lock_changed",
+                    "The plugin directory is not a user plugin while its dependencies were installed",
+                )
+            target_rel_key = normalize_rel_key(rel_code)
+            if _is_rel_pending_gc_in_doc(snap, target_rel_key):
+                raise _Failure(
+                    "lock_changed",
+                    "The plugin generation is queued for cleanup while its dependencies were installed",
+                )
+            path_kind = catalog.classify_path(task.plugin_dir)
+            if path_kind == "user_gen":
+                found = find_install_by_rel_path_in_doc(
+                    snap, "user", rel_code, include_removed=False
+                )
+                active_rec = get_install_record_in_doc(snap, task.plugin_id, root_id="user")
+                active_rel = (
+                    normalize_rel_key(str(active_rec.get("rel_code_path") or ""))
+                    if isinstance(active_rec, Mapping)
+                    else None
+                )
+                if found is None or (active_rel is not None and active_rel != target_rel_key):
+                    raise _Failure(
+                        "lock_changed",
+                        "The plugin generation changed while its dependencies were installed",
+                    )
+                active_dir = catalog.resolve_active_dir(task.plugin_id, include_projects=False)
+                if active_dir is None or active_dir != task.plugin_dir.resolve(strict=False):
+                    raise _Failure(
+                        "lock_changed",
+                        "The plugin generation is no longer active while its dependencies were installed",
+                    )
+            else:
+                found = find_install_by_rel_path_in_doc(
+                    snap, "user", rel_code, include_removed=False
+                )
+                if (
+                    found is None
+                    and get_install_record_in_doc(snap, task.plugin_id, root_id="user") is not None
+                ):
+                    raise _Failure(
+                        "lock_changed",
+                        "The plugin was replaced by a newer generation while its dependencies were installed",
+                    )
+
+            token_file.unlink()
+            vendor_key = make_vendor_key(current_digest)
             vendor_root = catalog.vendor_root
             os.makedirs(to_long_path(vendor_root), exist_ok=True)
             _swap_in_external_vendor(vendor_root, vendor_key, staging, current_digest)
-            _bind_vendor_in_host_state(
+            bound = _bind_vendor_in_host_state(
                 plugin_id=task.plugin_id,
                 plugin_dir=task.plugin_dir,
                 vendor_key=vendor_key,
                 lock_digest=current_digest,
+                store=store,
                 catalog=catalog,
             )
+            if not bound:
+                raise _Failure(
+                    "lock_changed",
+                    "The plugin generation changed while its dependencies were installed",
+                )
 
         await asyncio.to_thread(swap)
 

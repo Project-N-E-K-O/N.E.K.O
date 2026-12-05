@@ -2595,6 +2595,82 @@ def test_reused_target_without_plugins_copies_host_state_preserving_autostart(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("legacy_rel_path", "legacy_content"),
+    [
+        ("config/plugin_permissions.json", '{"schema_version":1,"plugins":{"example":{}}}'),
+        ("config/plugin_consents.json", '{"schema_version":2,"consents":{}}'),
+        ("config/plugin_consents.imported.json", '{"imported":true}'),
+        ("config/plugin_permission_switch.json", '{"schema_version":1,"checks_disabled":false}'),
+    ],
+)
+def test_reused_target_rejects_host_state_migration_when_target_has_legacy_security_files(
+    tmp_path, legacy_rel_path, legacy_content
+):
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    plugin_file = ".neko-plugin-installations/plugins/example/plugin.toml"
+    source_plugin = source_root / plugin_file
+    source_plugin.parent.mkdir(parents=True)
+    source_plugin.write_text('[plugin]\nid = "example"\n', encoding="utf-8")
+    source_host_state = source_root / "plugin_host_state.json"
+    source_host_state.write_text(_make_host_state_doc({}), encoding="utf-8")
+
+    characters = target_root / "config" / "characters.json"
+    characters.parent.mkdir(parents=True)
+    characters.write_text('{"猫娘":{"Custom":{}}}', encoding="utf-8")
+    legacy_file = target_root / legacy_rel_path
+    legacy_file.write_text(legacy_content, encoding="utf-8")
+
+    create_pending_storage_migration(
+        config_manager, source_root=source_root, target_root=target_root, selection_source="legacy",
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["error_code"] == "plugin_installation_conflict"
+    assert not (target_root / plugin_file).exists()
+    assert not (target_root / "plugin_host_state.json").exists()
+    assert legacy_file.read_text(encoding="utf-8") == legacy_content
+    assert characters.read_text(encoding="utf-8") == '{"猫娘":{"Custom":{}}}'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("legacy_rel_path", "legacy_content"),
+    [
+        ("config/plugin_permissions.json", '{"schema_version":1,"plugins":{"example":{}}}'),
+        ("config/plugin_autostart_pending.json", '{"pending":["other_plugin"]}'),
+    ],
+)
+def test_reused_target_rejects_host_state_only_migration_with_conflicting_legacy_plugin_files(
+    tmp_path, legacy_rel_path, legacy_content
+):
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    source_root.mkdir(parents=True, exist_ok=True)
+    (source_root / "plugin_host_state.json").write_text(_make_host_state_doc({}), encoding="utf-8")
+
+    characters = target_root / "config" / "characters.json"
+    characters.parent.mkdir(parents=True)
+    characters.write_text('{"猫娘":{"Custom":{}}}', encoding="utf-8")
+    legacy_file = target_root / legacy_rel_path
+    legacy_file.write_text(legacy_content, encoding="utf-8")
+
+    create_pending_storage_migration(
+        config_manager, source_root=source_root, target_root=target_root, selection_source="legacy",
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["error_code"] == "plugin_installation_conflict"
+    assert not (target_root / "plugin_host_state.json").exists()
+    assert legacy_file.read_text(encoding="utf-8") == legacy_content
+
+
+@pytest.mark.unit
 def test_migrated_v1_archive_is_marked_regenerable():
     from utils.storage.migration import REGENERABLE_RUNTIME_ENTRY_NAMES
 
