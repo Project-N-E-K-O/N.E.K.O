@@ -885,6 +885,34 @@ def test_an_older_repeat_never_moves_a_directive_backwards(tmp_path):
     assert after["hit_count"] == 2
 
 
+def test_renewal_counts_from_the_newest_mention_in_any_order(tmp_path):
+    """Two mentions confirmed newest-first: the renewal is still counted from
+    the newest one, not from the older one that arrived last."""
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=2000.0, said_at=2000.0)
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=2001.0, said_at=1000.0)
+    entry = mgr.get_active(name, now=2002.0)[0]
+    assert entry["last_seen_at"] == 2000.0
+    assert entry["expire_at"] == 2000.0 + _effective_ttl(2)
+
+
+def test_clear_also_blocks_in_flight_writes(tmp_path):
+    import time
+
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研")
+    started = time.monotonic()
+    mgr.clear(name)
+    assert mgr.record(
+        name, locale="zh", kind="ban_topic", term="加班", unless_removed_since=started,
+    ) == {}
+    # A request that started after the clear is unaffected.
+    later = time.monotonic()
+    assert mgr.record(name, locale="zh", kind="ban_topic", term="加班", unless_removed_since=later)
+
+
 def test_reader_process_filters_but_never_rewrites(tmp_path, monkeypatch):
     """The main server must not write: its stale snapshot could overwrite a
     directive the memory server stored in between (no cross-process lock)."""

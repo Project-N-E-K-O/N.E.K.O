@@ -255,6 +255,9 @@ def _written_at_field(raw: Any) -> Dict[str, float]:
     return {"written_at": value} if value > 0 else {}
 
 
+# Removals remembered per character for in-flight confirmations.
+_REMOVED_AT_MAX = 64
+
 # A cached read taken within this many seconds of the file's mtime is re-read
 # next time (coarse timestamps can hide a second save; see _cache_trusted).
 _RACY_WINDOW_SECONDS = 2.0
@@ -447,6 +450,9 @@ class UserDirectivesManager:
         self._cache_read_at: Dict[str, float] = {}
         # Per-file ``write_mark``: the highest ``written_at`` handed out so far.
         self._write_mark: Dict[str, float] = {}
+        # Monotonic time of recent removals per character (term casefold, or
+        # None for a clear); see ``record(unless_removed_since=...)``.
+        self._removed_at: Dict[str, Dict[Optional[str], float]] = {}
         self._locks: Dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         # Process-local flags for characters with newly persisted directives not yet injected into live sessions.
@@ -536,6 +542,26 @@ class UserDirectivesManager:
             return True
         read_at = self._cache_read_at.get(name, 0.0)
         return read_at - disk_stat[0] / 1e9 >= _RACY_WINDOW_SECONDS
+
+    def _note_removed(self, name: str, term_folded: Optional[str]) -> None:
+        """Remember a removal (``None`` = the whole list) for in-flight writers.
+
+        Caller holds the character lock. Process memory only: the requests it
+        protects (background confirmations started before the removal) do not
+        outlive the process either.
+        """
+        stamps = self._removed_at.setdefault(name, {})
+        stamps[term_folded] = time.monotonic()
+        if len(stamps) > _REMOVED_AT_MAX:
+            for key in sorted(stamps, key=stamps.get)[: len(stamps) - _REMOVED_AT_MAX]:
+                stamps.pop(key, None)
+
+    def _removed_since(self, name: str, key: tuple, since: float) -> bool:
+        """Whether ``key``'s term, or the whole list, was removed after ``since``."""
+        stamps = self._removed_at.get(name) or {}
+        return any(
+            stamps.get(k, float("-inf")) >= since for k in (key[1], None)
+        )
 
     def invalidate_cache(self, name: str) -> None:
         """Drop cached directives for ``name`` so the next read reloads from disk."""
@@ -700,6 +726,7 @@ class UserDirectivesManager:
         source: str = "manual",
         now: Optional[float] = None,
         said_at: Optional[float] = None,
+        unless_removed_since: Optional[float] = None,
         raise_on_error: bool = False,
     ) -> Dict[str, Any]:
         """Register a directive; an existing ``(kind, term.casefold())`` hit refreshes it.
@@ -732,6 +759,12 @@ class UserDirectivesManager:
             # replayed old turn must not count as alive just because it is
             # dated in the past, nor push out a directive that still is.
             said = float(said_at) if said_at is not None else ts
+            if unless_removed_since is not None and self._removed_since(
+                name, key, float(unless_removed_since),
+            ):
+                # The user removed this term (or cleared the list) while the
+                # request was being confirmed; putting it back would undo that.
+                return {}
             entries = self._load_unlocked(name)
             # Strictly after every write already in the file: Windows clocks
             # tick about every 15.6 ms, and two writes in one tick must still
@@ -752,12 +785,14 @@ class UserDirectivesManager:
                     hits = int(e.get("hit_count", 1)) + 1
                     # Never moved backwards: an older turn confirmed after a newer
                     # one must not shorten a directive that is already longer-lived.
-                    e["last_seen_at"] = max(float(e.get("last_seen_at", 0)), said)
+                    last_seen = max(float(e.get("last_seen_at", 0)), said)
+                    e["last_seen_at"] = last_seen
                     # Renewal uses the incremented repeat count; this repetition itself
                     # proves another user reminder and must affect current renewal,
-                    # not wait for another future hit.
+                    # not wait for another future hit. Counted from the newest
+                    # mention, whichever order the mentions were confirmed in.
                     e["expire_at"] = max(
-                        float(e.get("expire_at", 0)), said + _effective_ttl(hits),
+                        float(e.get("expire_at", 0)), last_seen + _effective_ttl(hits),
                     )
                     e["hit_count"] = hits
                     e["written_at"] = written_at
@@ -1014,6 +1049,7 @@ class UserDirectivesManager:
                 self._cache.pop(name, None)
                 self._cache_stat.pop(name, None)
             else:
+                self._note_removed(name, None)
                 # Load first: the file's write_mark must survive the clear, or
                 # a later write in the same clock tick could reuse a stamp a
                 # reader already reported (see ``record``).
@@ -1037,6 +1073,7 @@ class UserDirectivesManager:
             kept = [e for e in entries if str(e.get("term") or "").casefold() != target]
             if len(kept) == len(entries):
                 return False
+            self._note_removed(name, target)
             prev = list(entries)
             self._cache[name] = kept
             try:
@@ -1104,6 +1141,7 @@ class UserDirectivesManager:
         source: str = "manual",
         now: Optional[float] = None,
         said_at: Optional[float] = None,
+        unless_removed_since: Optional[float] = None,
     ) -> Dict[str, Any]:
         import asyncio
 
@@ -1116,6 +1154,7 @@ class UserDirectivesManager:
                 source=source,
                 now=now,
                 said_at=said_at,
+                unless_removed_since=unless_removed_since,
                 raise_on_error=True,
             )
             if result:

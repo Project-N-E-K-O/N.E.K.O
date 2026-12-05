@@ -365,7 +365,10 @@ _ZH_CUE_VERBS = (
     "叫我", "喊我", "管我叫", "称呼我",
 )
 _ZH_CUE_RELUCTANCE = ("不想", "不愿意", "不愿", "懒得", "没心情")
-_ZH_CUE_RELUCTANCE_VERBS = ("聊", "听", "谈", "提", "讨论", "再聊", "再听", "再提")
+_ZH_CUE_RELUCTANCE_VERBS = (
+    "聊", "听", "谈", "提", "讨论", "说", "讲",
+    "再聊", "再听", "再提", "再说", "再讲", "再谈", "再讨论",
+)
 _ZH_CUE_FIXED = ("换个话题", "换话题", "聊点别的", "聊别的", "说点别的")
 
 _ZH_TW_CUE_NEGATORS = ("別", "不要", "不許", "不准", "甭")
@@ -378,7 +381,10 @@ _ZH_TW_CUE_VERBS = (
     "叫我", "喊我", "管我叫", "稱呼我",
 )
 _ZH_TW_CUE_RELUCTANCE = ("不想", "不願意", "不願", "懶得", "沒心情")
-_ZH_TW_CUE_RELUCTANCE_VERBS = ("聊", "聽", "談", "提", "討論", "再聊", "再聽", "再提")
+_ZH_TW_CUE_RELUCTANCE_VERBS = (
+    "聊", "聽", "談", "提", "討論", "說", "講",
+    "再聊", "再聽", "再提", "再說", "再講", "再談", "再討論",
+)
 _ZH_TW_CUE_FIXED = ("換個話題", "換話題", "聊點別的", "聊別的", "說點別的")
 
 EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
@@ -404,15 +410,18 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
         "don't bring up", "do not bring up", "don't bring that up",
         "don't ask me about", "don't ask about", "don't recommend",
         "don't call me", "do not call me", "never call me",
-        "don't want to talk about", "don't wanna talk about",
+        "don't want to talk about", "don't wanna talk about", "don't wanna hear about",
         "do not want to talk about", "don't want to hear about",
         "no more talk about", "change the topic", "change the subject",
-        "drop the subject", "off limits", "off-limits", "off the table",
+        "drop the subject", "drop the topic", "off limits", "off-limits", "off the table",
+        "no-go topic", "forbidden topic",
     ),
     "ja": (
         "話はやめて", "話をやめて", "話はしないで", "話をしないで",
         "話はしたくない", "話をしたくない", "話は嫌", "話はいや", "話もうやめ",
         "話しないで", "話するな", "話すな", "話やめて", "話題にしないで",
+        "話は止めて", "話を止めて", "話はよして", "二度としないで", "ことは言うな",
+        "って呼ぶな", "と呼ぶな",
         "話題に出さないで", "言及しないで",
         "話さないで", "話したくない", "話はもういい", "の話はもう",
         "話題を変え", "話題変え", "触れないで", "持ち出さないで",
@@ -436,12 +445,16 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
         "не хочу говорить о", "не хочу говорить об", "не хочу говорить про",
         "не хочу об этом говорить", "не хочу про это говорить",
         "не хочу больше говорить",
+        "прекрати говорить", "прекрати упоминать",
+        "перестань называть меня", "прекрати называть меня",
         "не спрашивай о", "не спрашивай про", "перестань говорить",
         "перестань упоминать", "не поднимай тему", "не напоминай",
         "не советуй",
     ),
     "es": (
         "no hables de", "no me hables de", "deja de hablar de",
+        "no hables sobre", "no quiero hablar sobre", "deja de hablar sobre",
+        "para de hablar", "no sigas hablando",
         "no hables del", "no me hables del", "deja de hablar del",
         "no digas", "no vuelvas a decir", "deja de decir",
         "no menciones", "deja de mencionar", "no vuelvas a mencionar",
@@ -455,6 +468,9 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
         "muda de assunto", "mude de assunto", "vamos mudar de assunto",
         "não me chame de", "não quero falar de", "não quero falar sobre",
         "não quero mais falar",
+        "não fale do", "não fale da", "não fale dos", "não fale das",
+        "não fale disso", "não fale nisso", "pare de me chamar", "para de mencionar",
+        "deixa de falar",
         "não toque no assunto", "não me pergunte", "chega de falar",
         "não me recomende",
     ),

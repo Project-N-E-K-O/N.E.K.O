@@ -244,6 +244,66 @@ def test_other_kinds_are_skipped_missing_kind_is_accepted():
     assert dx.parse_extracted_terms(raw, "别提加班") == []
 
 
+def test_spaced_script_terms_must_appear_as_whole_words():
+    raw = json.dumps({"bans": [{"term": "work"}]})
+    assert dx.parse_extracted_terms(raw, "stop talking about my homework") == []
+    assert dx.parse_extracted_terms(raw, "stop talking about work") == ["work"]
+    raw = json.dumps({"bans": [{"term": "US"}]})
+    assert dx.parse_extracted_terms(raw, "stop talking about AUS") == []
+
+
+def test_game_archive_lines_are_neither_judged_nor_context(monkeypatch):
+    created = _install_llm(monkeypatch, ['{"bans": []}'])
+    in_game = HumanMessage(
+        content="别再提那个关卡了", additional_kwargs={"source": "game_archive_tail"},
+    )
+    import memory.message_sources as sources
+
+    monkeypatch.setattr(sources, "is_game_archive_tail_message", lambda m: m is in_game)
+    asyncio.run(dx.aextract_and_record_directives(
+        "Neko", [in_game], "zh", context=[],
+        config_manager=_Config({"recognition": _USABLE}),
+        manager=SimpleNamespace(arecord=AsyncMock()),
+    ))
+    assert created == []
+
+
+def test_snapshot_lines_are_token_capped(monkeypatch):
+    import config as config_module
+
+    monkeypatch.setattr(config_module, "USER_DIRECTIVE_EXTRACTION_CONTEXT_LINE_MAX_TOKENS", 5)
+    dx.snapshot_directive_context("Neko", [HumanMessage(content="很长的一句话" * 200)])
+    carried = dx.snapshot_directive_context("Neko", [])
+    from utils.tokenize import count_tokens
+
+    assert count_tokens(carried[0][1]) <= 5
+
+
+def test_a_term_removed_during_confirmation_is_not_written_back(tmp_path, monkeypatch):
+    """The user deletes the term in the memory browser while the model is
+    still confirming the same request: the late confirmation must not undo it."""
+    from memory.user_directives import UserDirectivesManager
+
+    mgr = UserDirectivesManager()
+    mgr._config_manager = MagicMock(memory_dir=str(tmp_path))
+    mgr.record("Neko", locale="zh", kind="ban_topic", term="mc", source="manual")
+
+    async def _create(model, base_url, api_key, **kwargs):
+        async def _ainvoke(prompt):
+            mgr.remove("Neko", "mc")  # removed while the call is in flight
+            return SimpleNamespace(content='{"bans": [{"term": "mc"}]}')
+
+        return SimpleNamespace(ainvoke=_ainvoke, aclose=AsyncMock())
+
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", _create)
+    stored = asyncio.run(dx.aextract_and_record_directives(
+        "Neko", [HumanMessage(content="以后别聊mc了")], "zh", context=[],
+        config_manager=_Config({"recognition": _USABLE}), manager=mgr,
+    ))
+    assert stored == 0
+    assert mgr.get_active_terms("Neko") == []
+
+
 def test_case_sensitive_terms_need_the_same_case_in_the_text():
     """"US" is not backed by the pronoun "us" (the gates match it with case)."""
     raw = json.dumps({"bans": [{"term": "US"}]})
@@ -468,7 +528,8 @@ def test_confirmed_term_is_stored_as_llm_source(monkeypatch):
         monkeypatch=monkeypatch,
     )
     assert stored == 1
-    kwargs = manager.arecord.await_args.kwargs
+    kwargs = dict(manager.arecord.await_args.kwargs)
+    assert isinstance(kwargs.pop("unless_removed_since"), float)
     assert kwargs == {"locale": "zh", "kind": "ban_topic", "term": "mc", "source": "llm"}
     assert manager.arecord.await_args.args == ("Neko",)
 

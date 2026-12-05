@@ -137,6 +137,26 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("ははは、その話はやめてよ笑", REJECT, ()),
     ("No me hables de eso jaja, qué risa", REJECT, ()),
 
+    # ── phrasings the old extractor caught (checked against main's corpus) ──
+    ("我不想说工作了", BAN, ("工作",)),
+    ("不想再谈工作了", BAN, ("工作",)),
+    ("没心情说工作", BAN, ("工作",)),
+    ("不想說工作了", BAN, ("工作",)),
+    ("no hables sobre trabajo", BAN, ("trabajo",)),
+    ("no sigas hablando de trabajo", BAN, ("trabajo",)),
+    ("não fale do trabalho", BAN, ("trabalho",)),
+    ("pare de me chamar de bebê", BAN, ("bebê",)),
+    ("deixa de falar de trabalho", BAN, ("trabalho",)),
+    ("прекрати говорить о работе", BAN, ("работе",)),
+    ("прекрати называть меня малышом", BAN, ("малышом",)),
+    ("仕事の話は止めて", BAN, ("仕事",)),
+    ("テストの話は二度としないで", BAN, ("テスト",)),
+    ("体重のことは言うな", BAN, ("体重",)),
+    ("チビって呼ぶな。", BAN, ("チビ",)),
+    ("I don't wanna hear about work", BAN, ("work",)),
+    ("drop the diet topic", BAN, ("diet",)),
+    ("Exams are a no-go topic now", BAN, ("Exams",)),
+
     # ── no cue at all ──
     ("今天天气不错啊", ORDINARY, ()),
     ("这 游 戏 的 音 乐 还 是 挺 挺 好 玩 的", ORDINARY, ()),

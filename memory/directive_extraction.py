@@ -48,6 +48,7 @@ import asyncio
 import collections
 import re
 import threading
+import time
 import unicodedata
 from typing import Any, Iterable, List, Optional, Sequence, Tuple
 
@@ -56,7 +57,6 @@ from config.prompts.prompts_directives import (
     get_directive_extraction_speakers,
     has_explicit_ban_cue,
     is_semantically_empty_term,
-    term_needs_case_sensitive_match,
 )
 from utils.logger_config import get_module_logger
 
@@ -92,11 +92,18 @@ def _message_text(message: Any) -> str:
 
 
 def _turn_lines(messages: Sequence[Any]) -> List[Tuple[str, str]]:
-    """``[(role, text)]`` for the human / ai messages of a batch, in order."""
+    """``[(role, text)]`` for the human / ai messages of a batch, in order.
+
+    In-game lines replayed after a mini game (``game_archive_tail``) are
+    skipped, like theater lines upstream: what is said inside a game is not
+    a request about the real conversation (fact extraction skips them too).
+    """
+    from memory.message_sources import is_game_archive_tail_message
+
     lines: List[Tuple[str, str]] = []
     for message in messages or ():
         role = getattr(message, "type", "")
-        if role not in ("human", "ai"):
+        if role not in ("human", "ai") or is_game_archive_tail_message(message):
             continue
         text = _message_text(message)
         if text:
@@ -137,8 +144,17 @@ def snapshot_directive_context(lanlan_name: str, messages: Iterable[Any]) -> Lis
 
         if not lanlan_name:
             return []
+        from config import USER_DIRECTIVE_EXTRACTION_CONTEXT_LINE_MAX_TOKENS
+        from utils.tokenize import truncate_to_tokens
+
         ordinary = [m for m in messages or () if not is_theater_memory_message(m)]
-        previous = _remember_lines(lanlan_name, _turn_lines(ordinary))
+        # Capped when carried: the prompt caps each line to the same budget
+        # anyway, and the snapshot rides in every outbox record.
+        lines = [
+            (role, truncate_to_tokens(text, USER_DIRECTIVE_EXTRACTION_CONTEXT_LINE_MAX_TOKENS))
+            for role, text in _turn_lines(ordinary)
+        ]
+        previous = _remember_lines(lanlan_name, lines)
         return [[role, text] for role, text in previous]
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("[Directives] context snapshot skipped: %s", type(exc).__name__)
@@ -252,6 +268,20 @@ def _join_spaced_cjk(raw: Any) -> Any:
     return close_cjk_gaps(raw)
 
 
+_SPACED_WORD_RE = re.compile(r"[0-9A-Za-zÀ-ɏͰ-ϿЀ-ӿ]")
+
+
+def _backed_as_word(term: str, lines: Sequence[str]) -> bool:
+    """Whether a line contains ``term`` under the hard gates' matching rule."""
+    from memory.user_directives import find_directive_term_hits
+
+    nfkc_term = unicodedata.normalize("NFKC", term)
+    return any(
+        find_directive_term_hits(unicodedata.normalize("NFKC", line), [nfkc_term])
+        for line in lines
+    )
+
+
 def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
     """Model output → clean terms; ``None`` when the output is not the contract.
 
@@ -292,7 +322,6 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
         return None
     shown_lines = [line for line in (shown_text or "").split("\n") if line.strip()]
     haystacks = [_squeeze(line) for line in shown_lines]
-    cased_haystacks: Optional[List[str]] = None
     well_formed = [
         item for item in bans
         if isinstance(item, str) or (isinstance(item, dict) and isinstance(item.get("term"), str))
@@ -314,13 +343,12 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
         squeezed = _squeeze(term)
         if not squeezed or squeezed in seen or not any(squeezed in h for h in haystacks):
             continue
-        if term_needs_case_sensitive_match(term):
-            # "US" (the country) is backed only by "US" in the text, never by
-            # the pronoun "us": the hard gates match these terms with case.
-            if cased_haystacks is None:
-                cased_haystacks = [_squeeze(line, fold_case=False) for line in shown_lines]
-            if not any(_squeeze(term, fold_case=False) in h for h in cased_haystacks):
-                continue
+        if _SPACED_WORD_RE.search(term) and not _backed_as_word(term, shown_lines):
+            # Words of spaced scripts are checked as whole words, with case
+            # when the gates use case ("US"), the way the hard gates match
+            # them later: "work" is not backed by "homework", "US" not by
+            # "AUS" or the pronoun "us".
+            continue
         seen.add(squeezed)
         terms.append(term)
         if len(terms) >= USER_DIRECTIVE_EXTRACTION_MAX_TERMS:
@@ -469,6 +497,9 @@ async def aextract_and_record_directives(
         ][-USER_DIRECTIVE_EXTRACTION_MAX_MESSAGES:]
         if not judged_indexes:
             return 0
+        # Removals by the user after this point (memory browser) win over
+        # whatever the confirmation below returns.
+        requested_at = time.monotonic()
         terms: List[str] = []
         seen: set[str] = set()
         for index in judged_indexes:
@@ -501,6 +532,7 @@ async def aextract_and_record_directives(
             try:
                 written = await manager.arecord(
                     lanlan_name, locale=locale, kind=_KIND, term=term, source="llm",
+                    unless_removed_since=requested_at,
                     **({"said_at": stamp} if stamp is not None else {}),
                 )
             except Exception as exc:  # noqa: BLE001 — fenced / retired / disk errors
@@ -524,8 +556,6 @@ def _timestamp(value: Any) -> Optional[float]:
     ``None`` when unusable. Clamped like the other post-turn writers: a clock
     that moved backwards must not stamp a directive in the future.
     """
-    import time
-
     try:
         if value is None:
             return None
