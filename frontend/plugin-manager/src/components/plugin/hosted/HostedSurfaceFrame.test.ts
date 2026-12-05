@@ -1324,21 +1324,59 @@ describe('HostedSurfaceFrame automatic startup retry', () => {
     await frame.setSurface(makeDocumentSurface())
 
     const names = Array.from({ length: MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES }, (_, index) => `slow-${index + 1}.pdf`)
-    dispatchParseBatch(frame, [...names, 'queued.pdf'], { timeoutMs: 5000 })
+    // The running parses outlive the queued one, so it times out while still waiting.
+    dispatchParseBatch(frame, names, { timeoutMs: 60000 })
+    frame.dispatchRequest(parseDocumentRequest(
+      new File(['q'], 'queued.pdf', { type: 'application/pdf' }),
+      { requestId: 'parse-queued', userInitiated: true, timeoutMs: 5000 },
+    ))
     await flushPromises()
     await collectParseDocuments()
     await frame.confirmParseDocument()
     expect(started).toHaveLength(MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES)
+    expect(hostedDocumentParseQueueState()).toEqual({ running: MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES, waiting: 1 })
 
     await vi.advanceTimersByTimeAsync(5000)
     await flushPromises()
 
-    const queuedId = `parse-${MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES + 1}`
-    expect(parseResponses(frame, queuedId)).toEqual([
+    expect(parseResponses(frame, 'parse-queued')).toEqual([
       expect.objectContaining({ ok: false, code: 'document_parse_timeout' }),
     ])
-    expect(started.map((item) => item.name)).not.toContain('queued.pdf')
+    expect(hostedDocumentParseQueueState()).toEqual({ running: MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES, waiting: 0 })
+    for (const [index] of names.entries()) expect(parseResponses(frame, `parse-${index + 1}`)).toEqual([])
+
+    for (const item of [...started]) item.finish()
+    await flushPromises()
+    await flushPromises()
+
+    expect(started.map((item) => item.name)).toEqual(names)
+    for (const [index] of names.entries()) {
+      expect(parseResponses(frame, `parse-${index + 1}`)).toEqual([expect.objectContaining({ ok: true })])
+    }
     expect(hostedDocumentParseQueueState()).toEqual({ running: 0, waiting: 0 })
+  })
+
+  it('never starts a queued parse that is aborted together with the running ones', async () => {
+    const started = deferredParses()
+    const frame = await mountFrame()
+    await frame.setSurface(makeDocumentSurface())
+
+    const names = Array.from({ length: MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES }, (_, index) => `slow-${index + 1}.pdf`)
+    dispatchParseBatch(frame, [...names, 'queued.pdf'], { timeoutMs: 60000 })
+    await flushPromises()
+    await collectParseDocuments()
+    await frame.confirmParseDocument()
+    expect(hostedDocumentParseQueueState()).toEqual({ running: MAX_CONCURRENT_HOSTED_DOCUMENT_PARSES, waiting: 1 })
+
+    // Aborting the first running parse hands its slot to the queued one before
+    // the same loop aborts the queued one.
+    await frame.setSurface({ ...makeDocumentSurface(), id: 'secondary' })
+    await flushPromises()
+    await flushPromises()
+
+    expect(started.map((item) => item.name)).toEqual(names)
+    expect(hostedDocumentParseQueueState()).toEqual({ running: 0, waiting: 0 })
+    expect(frame.postMessage).not.toHaveBeenCalled()
   })
 
   it('drops a cancelled queued parse without uploading or answering it', async () => {

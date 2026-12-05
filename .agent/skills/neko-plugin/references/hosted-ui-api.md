@@ -70,7 +70,8 @@ type HostedApi = {
   `document_parse_permission_denied`; aborting one call's `signal` drops only
   that file. Accepted files are parsed at most 2 at a time app-wide, the rest
   queue. A panel can have at most 20 files waiting, queued, or parsing; more
-  reject with `document_parse_busy`. Retry a busy rejection only from a new
+  reject with `document_parse_busy`. While an action `confirm` dialog is open
+  the call is rejected with `document_parse_permission_denied` instead. Retry a busy rejection only from a new
   user event (or right after an accepted `useConfirm()`); a retry from a
   timer or other async code is rejected with
   `document_parse_permission_denied`. Confirmation and queue time count

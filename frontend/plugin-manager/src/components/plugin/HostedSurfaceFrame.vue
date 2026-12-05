@@ -1086,7 +1086,9 @@ async function handleHostedRequest(data: any) {
         let releaseSlot: (() => void) | null = null
         try {
           releaseSlot = await acquireHostedDocumentParseSlot(controller.signal)
-          if (!releaseSlot) {
+          // A slot can be granted just before this request is aborted too
+          // (abortAllHostedRequests aborts one request after another).
+          if (!releaseSlot || controller.signal.aborted) {
             if (controller.signal.reason === 'timeout') {
               respond({ ok: false, error: 'Document parsing timed out.', code: 'document_parse_timeout' })
             }

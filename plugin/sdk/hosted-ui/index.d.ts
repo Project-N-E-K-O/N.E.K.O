@@ -65,8 +65,11 @@ export type PluginDisplayApi = {
  * its own codes.
  * - `document_parse_permission_denied`: missing `document:parse`, not started
  *   by a user action, or the user cancelled the confirmation.
- * - `document_parse_busy`: a confirmation dialog is already shown, or the
- *   panel already has 20 files waiting, queued, or parsing. Retry only from a
+ * - `document_parse_busy`: a document confirmation dialog is already shown,
+ *   or the panel already has 20 files waiting, queued, or parsing. (While the
+ *   dialog is still collecting calls, a new call joins it instead. While an
+ *   action confirmation from `confirm` is open, the call is rejected with
+ *   `document_parse_permission_denied`, not busy.) Retry only from a
  *   new user event; a retry from other async code (other than right after a
  *   `useConfirm()` the user accepted) is not user initiated and is rejected
  *   with `document_parse_permission_denied`.
