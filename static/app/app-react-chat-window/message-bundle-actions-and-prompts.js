@@ -2457,12 +2457,20 @@
         return nextSortKey;
     }
 
+    function isEmptyCompletedMessage(message) {
+        return message.status !== 'sending' && message.status !== 'streaming'
+            && message.blocks.length === 0 && !message.actions?.length;
+    }
+
+    function warnEmptyMessage(message) {
+        console.warn('[ReactChatWindow] Dropped empty message', { id: message.id, role: message.role });
+    }
+
     I.appendMessage = function appendMessage(message) {
         var normalized = I.normalizeMessage(message, getNextAppendSortKey());
         if (!normalized) return null;
-        var awaitingContent = normalized.status === 'sending' || normalized.status === 'streaming';
-        if (!awaitingContent && normalized.blocks.length === 0 && !normalized.actions?.length) {
-            console.warn('[ReactChatWindow] Dropped empty message', { id: normalized.id, role: normalized.role });
+        if (isEmptyCompletedMessage(normalized)) {
+            warnEmptyMessage(normalized);
             return null;
         }
 
@@ -2509,6 +2517,12 @@
             updatedMessage = I.normalizeMessage(Object.assign({}, message, patch || {}), index);
             return updatedMessage || message;
         });
+
+        if (updatedMessage && isEmptyCompletedMessage(updatedMessage)) {
+            warnEmptyMessage(updatedMessage);
+            I.removeMessage(messageId);
+            return null;
+        }
 
         I.state.messages = I.sortMessages(I.state.messages);
         I.renderWindow();

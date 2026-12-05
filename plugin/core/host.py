@@ -1829,10 +1829,12 @@ def _plugin_process_runner(
                 # Per-entry tolerance: invalid metadata drops only that action,
                 # not the entire authorization whitelist, which makes every panel button return 403.
                 try:
+                    entry_meta = entry_meta_map.get(entry_id)
+                    if (getattr(entry_meta, "event_type", None) or "plugin_entry") != "plugin_entry":
+                        continue
                     ui_meta = _get_ui_action_meta(handler)
                     if not ui_meta:
                         continue
-                    entry_meta = entry_meta_map.get(entry_id)
                     action_id = str(ui_meta.get("id") or entry_id)
                     raw_schema = getattr(entry_meta, "input_schema", None)
                     actions.append({

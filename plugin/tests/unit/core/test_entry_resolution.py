@@ -220,6 +220,15 @@ def test_a_handler_of_another_event_type_is_not_a_plugin_entry(tmp_path):
     assert executor._resolve("custom_x", "ping", registered_only=True) is not None
 
 
+def test_current_entry_metadata_excludes_other_event_types(tmp_path):
+    ctx = _ctx(tmp_path)
+    ctx._instance = _Plugin(ctx)
+    with ctx._handler_scope("plugin_entry.tick"):
+        assert ctx.get_current_entry_meta() is None
+    with ctx._handler_scope("plugin_entry.registered"):
+        assert ctx.get_current_entry_meta().id == "registered"
+
+
 class _Params(BaseModel):
     count: int
 

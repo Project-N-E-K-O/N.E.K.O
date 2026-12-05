@@ -261,14 +261,20 @@ from main_logic.mirror_meta import (
 _USER_IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})
 AVATAR_DROP_SOURCE = "avatar-drop"
 _MAX_MERGED_PROACTIVE_HISTORY_CHARS = 2000
+_PROACTIVE_HISTORY_PARTS = "_proactive_history_parts"
 
 
-def _merge_proactive_history_text(items: list[tuple[dict, str]]) -> str:
-    """Join a recent run of proactive text, keeping the newest message intact."""
-    newest = items[-1][1]
+def _merge_proactive_history_message(items: list[tuple[dict, str]]) -> dict:
+    """Coalesce a recent run while keeping original message boundaries for the next merge."""
+    recent_parts = (
+        part
+        for message, text in reversed(items)
+        for part in reversed(message.get(_PROACTIVE_HISTORY_PARTS, (text,)))
+    )
+    newest = next(recent_parts)
     parts = [newest]
     remaining = _MAX_MERGED_PROACTIVE_HISTORY_CHARS - len(newest)
-    for _, text in reversed(items[:-1]):
+    for text in recent_parts:
         if text == parts[-1]:
             continue
         cost = len(text) + 1  # Newline separator.
@@ -276,7 +282,13 @@ def _merge_proactive_history_text(items: list[tuple[dict, str]]) -> str:
             break
         parts.append(text)
         remaining -= cost
-    return "\n".join(reversed(parts))
+    parts.reverse()
+    merged = {**items[-1][0], 'content': [{'type': 'text', 'text': "\n".join(parts)}]}
+    if len(parts) > 1:
+        merged[_PROACTIVE_HISTORY_PARTS] = tuple(parts)
+    else:
+        merged.pop(_PROACTIVE_HISTORY_PARTS, None)
+    return merged
 
 
 def merge_unsynced_tail_assistants(chat_history, last_synced_index):
@@ -316,10 +328,8 @@ def merge_unsynced_tail_assistants(chat_history, last_synced_index):
 
     has_agent_callback = any(_is_agent_callback_msg(msg) for msg, _ in non_empty_items)
     if not has_agent_callback:
-        last_msg = non_empty_items[-1][0]
-        merged = {**last_msg, 'content': [{'type': 'text', 'text': _merge_proactive_history_text(non_empty_items)}]}
         removed = consecutive - 1
-        chat_history[first_idx:] = [merged]
+        chat_history[first_idx:] = [_merge_proactive_history_message(non_empty_items)]
         logger.info(f"[cleanup] 合并了 {consecutive} 条未同步的连续主动搭话消息")
         return removed
 
@@ -332,21 +342,17 @@ def merge_unsynced_tail_assistants(chat_history, last_synced_index):
     plain_indices = [
         idx for idx, (msg, _) in enumerate(non_empty_items) if not _is_agent_callback_msg(msg)
     ][-1:]
-    plain_text = ""
+    retained_by_index = {
+        idx: {**non_empty_items[idx][0], 'content': [{'type': 'text', 'text': non_empty_items[idx][1]}]}
+        for idx in callback_indices
+    }
     if plain_indices:
         latest_plain = plain_indices[0]
         first_plain = latest_plain
         while first_plain > 0 and not _is_agent_callback_msg(non_empty_items[first_plain - 1][0]):
             first_plain -= 1
-        plain_text = _merge_proactive_history_text(non_empty_items[first_plain:latest_plain + 1])
-    keep_indices = sorted(set(callback_indices) | set(plain_indices))
-    retained = [
-        {
-            **non_empty_items[idx][0],
-            'content': [{'type': 'text', 'text': plain_text if idx in plain_indices else non_empty_items[idx][1]}],
-        }
-        for idx in keep_indices
-    ]
+        retained_by_index[latest_plain] = _merge_proactive_history_message(non_empty_items[first_plain:latest_plain + 1])
+    retained = [retained_by_index[idx] for idx in sorted(retained_by_index)]
     removed = consecutive - len(retained)
     if removed <= 0:
         return 0
@@ -954,8 +960,15 @@ async def _post_memory_server(
     url = f"http://127.0.0.1:{MEMORY_SERVER_PORT}/{endpoint}/{encoded_name}"
 
     client = get_internal_http_client()
+    history = []
+    for message in payload:
+        if _PROACTIVE_HISTORY_PARTS in message:
+            # Merge state belongs to the unsynced buffer, not the persisted history.
+            message = message.copy()
+            del message[_PROACTIVE_HISTORY_PARTS]
+        history.append(message)
     request_payload = {
-        "input_history": json.dumps(payload, indent=2, ensure_ascii=False),
+        "input_history": json.dumps(history, indent=2, ensure_ascii=False),
     }
     # Only a live explicit frontend/session locale is durable provenance.
     # A renderer locale is a request-local fallback, never a substitute for the

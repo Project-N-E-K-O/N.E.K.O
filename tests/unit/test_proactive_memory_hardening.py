@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import queue
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -276,6 +277,48 @@ def test_merge_unsynced_tail_assistants_keeps_newest_text_when_history_is_long()
     chat.append(_assistant_history_message(longest_latest, None))
     assert merge_unsynced_tail_assistants(chat, last_synced_index=1) == 1
     assert chat[1]["content"] == [{"type": "text", "text": longest_latest}]
+
+
+@pytest.mark.unit
+def test_repeated_proactive_history_merge_deduplicates_whole_messages():
+    greeting = _assistant_history_message("早上好呀", None)
+    question = _assistant_history_message("在忙吗\n我等你", None)
+    chat = [greeting, question]
+    assert merge_unsynced_tail_assistants(chat, last_synced_index=0) == 1
+
+    chat.append(question)
+    assert merge_unsynced_tail_assistants(chat, last_synced_index=0) == 1
+    assert chat[0]["content"] == [{"type": "text", "text": "早上好呀\n在忙吗\n我等你"}]
+
+
+@pytest.mark.unit
+def test_repeated_proactive_history_merge_drops_only_the_oldest_message():
+    old_text, middle_text, latest_text = "甲" * 700, "乙" * 700, "丙" * 600
+    chat = [_assistant_history_message(text, None) for text in (old_text, middle_text)]
+    assert merge_unsynced_tail_assistants(chat, last_synced_index=0) == 1
+
+    chat.append(_assistant_history_message(latest_text, None))
+    assert merge_unsynced_tail_assistants(chat, last_synced_index=0) == 1
+    assert chat[0]["content"] == [{"type": "text", "text": f"{middle_text}\n{latest_text}"}]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_memory_sync_sends_joined_text_without_proactive_merge_state(monkeypatch):
+    from main_logic import cross_server
+
+    chat = [_assistant_history_message(text, None) for text in ("你好", "最近好吗")]
+    history_fields = set(chat[-1])
+    assert merge_unsynced_tail_assistants(chat, last_synced_index=0) == 1
+    client = SimpleNamespace(post=AsyncMock(return_value=SimpleNamespace(status_code=200, text="{}")))
+    monkeypatch.setattr(cross_server, "get_internal_http_client", lambda: client)
+
+    ok, _, _ = await cross_server._post_memory_server("cache", "Neko", chat, timeout_s=1)
+
+    assert ok
+    [sent] = json.loads(client.post.await_args.kwargs["json"]["input_history"])
+    assert set(sent) == history_fields
+    assert sent["content"] == [{"type": "text", "text": "你好\n最近好吗"}]
 
 
 @pytest.mark.unit

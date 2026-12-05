@@ -9,7 +9,7 @@ from functools import cached_property
 
 from pydantic import BaseModel, Field
 
-from plugin.sdk.plugin import NekoPluginBase, custom_event, plugin_entry, ui
+from plugin.sdk.plugin import NekoPluginBase, custom_event, plugin_entry, timer_interval, ui
 from plugin.sdk.shared.core.context import SdkContext
 
 
@@ -58,6 +58,13 @@ class DeferredPropertiesUiContextFixturePlugin(HealthyUiContextFixturePlugin):
     @ui.context(id="main")
     async def main_context(self, **_: object) -> dict[str, object]:
         return {"service_loaded": "service" in vars(self)}
+
+
+class TimerActionUiContextFixturePlugin(HealthyUiContextFixturePlugin):
+    @ui.action(id="timer", label="Timer")
+    @timer_interval(id="tick", seconds=3600, auto_start=False)
+    async def tick(self, **_: object) -> None:
+        pass
 
 
 class HangingUiContextFixturePlugin(NekoPluginBase):

@@ -128,6 +128,17 @@ test('host reports an empty completed message and keeps an empty streaming place
   assert.equal(warnings.length, 1);
 });
 
+test('host removes an empty placeholder that finishes without content', () => {
+  const warnings = [];
+  const { I } = fixture({ logger: { ...console, warn: (...args) => warnings.push(args) } });
+  I.appendMessage(message('pending', { role: 'assistant', status: 'streaming', blocks: [] }));
+
+  assert.equal(I.updateMessage('pending', { status: 'sent' }), null);
+  assert.equal(I.state.messages.length, 0);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][1].id, 'pending');
+});
+
 test('host replacement distinguishes an empty reset from an ordinary snapshot', () => {
   const { I, events } = fixture();
   I.setMessages([message()]);
