@@ -74,7 +74,11 @@ from ._embeddings import lifecycle as _service_lifecycle
 from ._embeddings import hardware as _hardware
 from ._embeddings import profiles as _profiles
 from ._embeddings.schema import (
+    EmbeddingPurpose,
+    apply_purpose_prefix as _apply_purpose_prefix,
+    build_memory_model_id,
     build_model_id,
+    coerce_purpose as _coerce_purpose,
     clear_embedding_fields,
     cosine_similarity as _cosine_similarity_impl,
     decode_embedding as _decode_embedding_impl,
@@ -1088,22 +1092,33 @@ class EmbeddingService:
         ``ready`` / ``disabled`` / ``closed``), for diagnostics only."""
         return self._state.value
 
-    def model_id(self) -> str | None:
-        """Canonical id stamped into ``embedding_model_id`` cache fields.
-        Returns None when the service is permanently DISABLED — callers
-        should not write embedding rows in that case."""
+    def _id_parts(self) -> tuple[str, int, str, int] | None:
         if (
             self._state == EmbeddingState.DISABLED
             or self._dim is None
             or self._quantization not in ("int8", "fp32")
         ):
             return None
-        return build_model_id(
-            self._profile_id,
-            self._dim,
-            self._quantization,
-            DEFAULT_VECTORS_MAX_LENGTH,
-        )
+        return (self._profile_id, self._dim, self._quantization, DEFAULT_VECTORS_MAX_LENGTH)
+
+    def model_id(self) -> str | None:
+        """Canonical id stamped into memory's ``embedding_model_id`` cache fields.
+
+        Identifies vectors computed with the Query/Document prefixes
+        (``EmbeddingPurpose.QUERY`` / ``DOCUMENT``). Returns None when the
+        service is permanently DISABLED — callers should not write embedding
+        rows in that case."""
+        parts = self._id_parts()
+        return build_memory_model_id(*parts) if parts is not None else None
+
+    def knowledge_model_id(self) -> str | None:
+        """Id of the raw (unprefixed, ``EmbeddingPurpose.RAW``) algorithm.
+
+        Knowledge packs are published with this id and their format check
+        requires exactly ``<profile>-<dim>d-<quantization>-mlen<n>``, so only
+        the knowledge adapter uses it, and it must keep that shape."""
+        parts = self._id_parts()
+        return build_model_id(*parts) if parts is not None else None
 
     def dim(self) -> int | None:
         return self._dim
@@ -1180,14 +1195,22 @@ class EmbeddingService:
             self._tokenizer = None
             self._state = EmbeddingState.CLOSED
 
-    async def embed(self, text: str, *, sticky_failure: bool = True) -> list[float] | None:
+    async def embed(
+        self, text: str, *, purpose: EmbeddingPurpose, sticky_failure: bool = True,
+    ) -> list[float] | None:
         """Single-text embedding. Returns None when not READY — caller
         must treat this as a cache miss and skip the vector path for
         this query.
 
+        ``purpose`` (no default on purpose) picks the model's input prefix:
+        ``DOCUMENT`` for a stored entry, ``QUERY`` for a search text, ``RAW``
+        for the knowledge adapter's unprefixed algorithm. Memory's
+        ``model_id()`` only describes DOCUMENT / QUERY vectors.
+
         ``sticky_failure=False`` is for borrowers of the model (the public
         knowledge indexer): an inference error then only fails this call
         instead of disabling vectors for the whole process."""
+        purpose = _coerce_purpose(purpose)
         if not text:
             return None
         if not await self._begin_operation():
@@ -1196,7 +1219,9 @@ class EmbeddingService:
             if not self.is_available():
                 return None
             try:
-                vectors = await self._run_blocking(self._infer_blocking, [text])
+                vectors = await self._run_blocking(
+                    self._infer_blocking, _apply_purpose_prefix([text], purpose),
+                )
             except Exception as e:  # noqa: BLE001 — sticky inference failure
                 if not self._closing:
                     self._on_inference_error(e, sticky=sticky_failure)
@@ -1206,13 +1231,18 @@ class EmbeddingService:
             await self._end_operation()
 
     async def embed_batch(
-        self, texts: list[str], *, sticky_failure: bool = True
+        self,
+        texts: list[str],
+        *,
+        purpose: EmbeddingPurpose,
+        sticky_failure: bool = True,
     ) -> list[list[float] | None]:
         """Batch embedding. Empty / None inputs and not-ready service
         both produce a None at the corresponding output index — keeps
         callers' index alignment with the input list intact.
 
-        ``sticky_failure`` works as in ``embed``."""
+        ``purpose`` and ``sticky_failure`` work as in ``embed``."""
+        purpose = _coerce_purpose(purpose)
         if not texts:
             return []
         result: list[list[float] | None] = [None] * len(texts)
@@ -1232,7 +1262,9 @@ class EmbeddingService:
             if not active_texts:
                 return result
             try:
-                vectors = await self._run_blocking(self._infer_blocking, active_texts)
+                vectors = await self._run_blocking(
+                    self._infer_blocking, _apply_purpose_prefix(active_texts, purpose),
+                )
             except Exception as e:  # noqa: BLE001
                 if not self._closing:
                     self._on_inference_error(e, sticky=sticky_failure)

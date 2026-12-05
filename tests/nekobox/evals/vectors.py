@@ -8,9 +8,9 @@ same model. This module loads the model files the product uses
 ``onnxruntime`` and ``tokenizers`` directly. It imports no product module:
 the evaluation runs in the orchestrator's process, which never does.
 
-It is a second reading of how the product computes its vectors (tokenize,
-truncate to the model's length, run, take the last token, cut to the stored
-dimension, normalise), so it checks itself: :meth:`Embedder.agreement`
+It is a second reading of how the product computes its vectors (put the
+input prefix in front, tokenize, truncate to the model's length, run, take
+the last token, cut to the stored dimension, normalise), so it checks itself: :meth:`Embedder.agreement`
 embeds texts whose vectors the product stored and reports how close the two
 are. The white-box evaluation refuses the vectors when they do not agree
 and goes on with words alone.
@@ -38,6 +38,16 @@ BATCH_SIZE = 16
 #: A stored vector and one computed here for the same text agree at least this closely, or the
 #: vectors of this module are not the product's and are not used.
 MIN_AGREEMENT = 0.98
+#: The end of the model id the product stamps (``embedding_model_id``) on memory vectors computed
+#: with the retrieval model's input prefixes; ids without it are from before the prefixes.
+PREFIXED_MODEL_ID_SUFFIX = "-qdprefix1"
+#: What the product puts in front of a stored entry (a "document" to the retrieval model).
+DOCUMENT_PREFIX = "Document: "
+
+
+def prefix_for(model_id: str | None) -> str:
+    """The input prefix of the entries a run stored under ``model_id``: none before the prefixes came in."""
+    return DOCUMENT_PREFIX if isinstance(model_id, str) and model_id.endswith(PREFIXED_MODEL_ID_SUFFIX) else ""
 
 
 def model_dir() -> Path:
@@ -77,10 +87,14 @@ class Embedder:
 
     def __init__(
         self, session: Any, tokenizer: Any, *, dim: int, cache_path: Path | None = None, model_id: str = "",
+        prefix: str = "",
     ) -> None:
         self._session = session
         self._tokenizer = tokenizer
         self.dim = dim
+        #: Put in front of every text before it is embedded, as the product does for the run's entries
+        #: (see :func:`prefix_for`). Every text here is compared with stored entries, so one prefix serves.
+        self.prefix = prefix
         #: Which model files these vectors come from. Vectors remembered from other files are not read back.
         self.model_id = model_id
         self._input_names = {item.name for item in session.get_inputs()}
@@ -98,14 +112,14 @@ class Embedder:
                     if vector is not None and len(vector) == dim:
                         self._cache[key] = vector
 
-    @staticmethod
-    def _key(text: str) -> str:
-        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    def _key(self, text: str) -> str:
+        # The prefix is part of what was embedded: vectors remembered without it are not read back with it.
+        return hashlib.sha256((self.prefix + text).encode("utf-8")).hexdigest()
 
     def _infer(self, texts: list[str]) -> list[list[float]]:
         import numpy
 
-        encoded = self._tokenizer.encode_batch(texts)
+        encoded = self._tokenizer.encode_batch([self.prefix + text for text in texts])
         longest = max(len(item.ids) for item in encoded)
         ids = numpy.zeros((len(encoded), longest), dtype=numpy.int64)
         mask = numpy.zeros((len(encoded), longest), dtype=numpy.int64)
@@ -177,8 +191,14 @@ class Embedder:
         self._dirty = False
 
 
-def load_embedder(*, dim: int, cache_path: Path | None = None, directory: Path | None = None) -> tuple[Embedder | None, str]:
-    """The embedder, or None and why there is none. ``dim`` is the dimension of the stored vectors."""
+def load_embedder(
+    *, dim: int, cache_path: Path | None = None, directory: Path | None = None, prefix: str = "",
+) -> tuple[Embedder | None, str]:
+    """The embedder, or None and why there is none.
+
+    ``dim`` is the dimension of the stored vectors, ``prefix`` what the product put in front of their
+    texts (:func:`prefix_for` of their model id).
+    """
     directory = directory or model_dir()
     tokenizer_path = directory / "tokenizer.json"
     model_path = next(
@@ -200,7 +220,10 @@ def load_embedder(*, dim: int, cache_path: Path | None = None, directory: Path |
         tokenizer.enable_truncation(max_length=MAX_LENGTH)
     except Exception as exc:  # noqa: BLE001 - a model that will not load is "no vectors", whatever it raised
         return None, f"the embedding model did not load: {type(exc).__name__}: {exc}"
-    return Embedder(session, tokenizer, dim=dim, cache_path=cache_path, model_id=model_fingerprint(model_path, tokenizer_path)), ""
+    return Embedder(
+        session, tokenizer, dim=dim, cache_path=cache_path, model_id=model_fingerprint(model_path, tokenizer_path),
+        prefix=prefix,
+    ), ""
 
 
 def model_fingerprint(model_path: Path, tokenizer_path: Path) -> str:
@@ -213,4 +236,7 @@ def model_fingerprint(model_path: Path, tokenizer_path: Path) -> str:
     return f"{MODEL_PROFILE}:{digest.hexdigest()[:16]}"
 
 
-__all__ = ["BATCH_SIZE", "Embedder", "MAX_LENGTH", "MIN_AGREEMENT", "MODEL_PROFILE", "cosine", "decode", "load_embedder", "model_dir", "model_fingerprint"]
+__all__ = [
+    "BATCH_SIZE", "DOCUMENT_PREFIX", "Embedder", "MAX_LENGTH", "MIN_AGREEMENT", "MODEL_PROFILE",
+    "PREFIXED_MODEL_ID_SUFFIX", "cosine", "decode", "load_embedder", "model_dir", "model_fingerprint", "prefix_for",
+]

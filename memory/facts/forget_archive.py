@@ -1333,3 +1333,122 @@ class ForgetArchiveMixin:
             self._restore_subject_facts, name, subject, restored_at_iso,
             archived_after_iso,
         )
+
+    # ── archived-fact embeddings ─────────────────────────────────────
+    #
+    # Reflection synthesis ranks archived facts too (``aload_facts_full``)
+    # and only uses rows whose vector is valid for the current model id.
+    # The embedding worker therefore re-embeds archived rows as well; these
+    # two methods are its collect / apply halves, the same shape as the
+    # shared-experience store's ``aembedding_backlog`` / ``aapply_embeddings``.
+
+    def archived_embedding_backlog(
+        self, name: str, model_id: str, budget: int, *, clean_mtime: float | None = None,
+    ) -> tuple[list[str], float | None]:
+        """Texts of archived (non-cold) facts lacking a valid vector, and the archive's mtime.
+
+        ``clean_mtime`` is the mtime returned by an earlier call that found no
+        backlog for the same ``model_id``: while the archive files keep that
+        mtime nothing can have become stale, so the files are not read again.
+        """
+        from memory._embeddings.schema import is_cached_embedding_valid
+        from memory.archive_shards import fact_archive_latest_mtime, read_fact_archive_sync
+        from memory.long_term_sync import consistent_view_read
+
+        char_dir = self._character_dir(name)
+        archive_path = self._facts_archive_path(name)
+        # Taken before reading: a write during the read moves it, so the
+        # caller never caches a mtime older than what it saw.
+        mtime = fact_archive_latest_mtime(char_dir, legacy_path=archive_path)
+        if mtime is None or budget <= 0:
+            return [], mtime
+        if clean_mtime is not None and mtime == clean_mtime:
+            return [], mtime
+        with consistent_view_read(archive_path):
+            rows = read_fact_archive_sync(
+                char_dir,
+                strict=False,
+                identity_fn=_fact_scoped_identity,
+                legacy_path=archive_path,
+            )
+        texts: list[str] = []
+        seen: set[str] = set()
+        for row in rows:
+            if len(texts) >= budget:
+                break
+            if not isinstance(row, dict) or _is_cold_row(row):
+                continue
+            text = row.get('text')
+            if not isinstance(text, str) or not text.strip() or text in seen:
+                continue
+            if is_cached_embedding_valid(row, text, model_id):
+                continue
+            seen.add(text)
+            texts.append(text)
+        return texts, mtime
+
+    async def aarchived_embedding_backlog(
+        self, name: str, model_id: str, budget: int, *, clean_mtime: float | None = None,
+    ) -> tuple[list[str], float | None]:
+        return await _facts_facade.asyncio.to_thread(
+            self.archived_embedding_backlog, name, model_id, budget, clean_mtime=clean_mtime,
+        )
+
+    def apply_archived_embeddings(
+        self, name: str, vectors: dict, model_id: str, limit: int,
+    ) -> int:
+        """Stamp archived facts whose current text was embedded; returns how many.
+
+        Reloads every archive file under the fact lock and stamps only rows
+        that still lack a valid vector and still carry an embedded text, at
+        most ``limit`` of them. A shard that cannot be read is left alone.
+        """
+        from memory._embeddings.schema import is_cached_embedding_valid, stamp_embedding_fields
+        from memory.archive_shards import rewrite_fact_archive_sync
+
+        touched = 0
+
+        def _stamp(rows: list) -> tuple[list, bool]:
+            nonlocal touched
+            changed = False
+            for row in rows:
+                if touched >= limit:
+                    break
+                if not isinstance(row, dict) or _is_cold_row(row):
+                    continue
+                text = row.get('text')
+                if not isinstance(text, str) or vectors.get(text) is None:
+                    continue
+                if is_cached_embedding_valid(row, text, model_id):
+                    continue
+                stamp_embedding_fields(row, vectors[text], text, model_id)
+                touched += 1
+                changed = True
+            return rows, changed
+
+        def _assert_writable(_path: str) -> None:
+            _facts_facade.assert_cloudsave_writable(
+                self._config_manager,
+                operation="save",
+                target=f"memory/{name}/facts_archive.json",
+            )
+
+        with self._get_lock(name):
+            rewrite_fact_archive_sync(
+                self._character_dir(name),
+                _stamp,
+                assert_writable=_assert_writable,
+                strict=False,
+                legacy_path=self._facts_archive_path(name),
+                write_fn=_facts_facade.atomic_write_json,
+            )
+        return touched
+
+    async def aapply_archived_embeddings(
+        self, name: str, vectors: dict, model_id: str, limit: int,
+    ) -> int:
+        # Lock order is persist -> fact everywhere (see aforget_subject).
+        async with self._get_persist_alock(name):
+            return await _facts_facade.asyncio.to_thread(
+                self.apply_archived_embeddings, name, vectors, model_id, limit,
+            )

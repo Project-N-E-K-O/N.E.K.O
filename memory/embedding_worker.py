@@ -53,6 +53,8 @@ import asyncio
 import logging
 import sys
 
+from memory._embeddings.schema import EmbeddingPurpose
+
 try:
     from memory.embeddings import (
         clear_embedding_fields,
@@ -164,6 +166,10 @@ class EmbeddingWarmupWorker:
         # Stores whose last save failed go to the back of the next collect,
         # so a persistently unwritable store cannot spend every tick's budget.
         self._failed_stores: set[tuple[str, str]] = set()
+        # Fact archive files whose last collect found nothing stale, as
+        # ``{name: (model_id, newest archive mtime)}``: while neither moves
+        # the idle sweep does not re-read the whole archive.
+        self._clean_fact_archives: dict[str, tuple[str, float | None]] = {}
 
         self._service = get_embedding_service()
         self._first_process_event = asyncio.Event()
@@ -347,7 +353,7 @@ class EmbeddingWarmupWorker:
         stores = [
             (name, kind)
             for name in names if self._writable(name)
-            for kind in ("persona", "reflection", "fact", "experience")
+            for kind in ("persona", "reflection", "fact", "experience", "fact_archive")
         ]
         stores = (
             [s for s in stores if s not in self._failed_stores]
@@ -387,6 +393,8 @@ class EmbeddingWarmupWorker:
                     "[EmbeddingWorker] experience load failed for %s: %s", name, e,
                 )
                 return []
+        if kind == "fact_archive":
+            return await self._load_stale_archived_fact_texts(name, budget)
         if kind == "fact":
             try:
                 facts = await self._get_fact_store().aload_facts(name)
@@ -414,6 +422,32 @@ class EmbeddingWarmupWorker:
                 )
                 return []
 
+    async def _load_stale_archived_fact_texts(self, name: str, budget: int) -> list[str]:
+        """Texts of archived facts without a valid vector.
+
+        Reflection synthesis ranks archived facts by vector too, so after a
+        model id change they must be re-embedded like the active ones.
+        """
+        model_id = self._service.model_id()
+        if model_id is None:
+            return []
+        clean = self._clean_fact_archives.get(name)
+        clean_mtime = clean[1] if clean is not None and clean[0] == model_id else None
+        try:
+            texts, mtime = await self._get_fact_store().aarchived_embedding_backlog(
+                name, model_id, budget, clean_mtime=clean_mtime,
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "[EmbeddingWorker] fact archive load failed for %s: %s", name, e,
+            )
+            return []
+        if texts:
+            self._clean_fact_archives.pop(name, None)
+        else:
+            self._clean_fact_archives[name] = (model_id, mtime)
+        return texts
+
     async def _apply_sweep_plan(self, plan, vectors: dict, model_id: str) -> int:
         """Phase 3: stamp the computed vectors into the current stores."""
         try:
@@ -429,6 +463,8 @@ class EmbeddingWarmupWorker:
                 continue
             if kind == "fact":
                 total += await self._apply_facts(name, texts, vectors, model_id)
+            elif kind == "fact_archive":
+                total += await self._apply_archived_facts(name, texts, vectors, model_id)
             elif kind == "experience":
                 total += await self._apply_experiences(name, texts, vectors, model_id)
             else:
@@ -516,6 +552,28 @@ class EmbeddingWarmupWorker:
             self._failed_stores.add((name, "experience"))
             return 0
         self._failed_stores.discard((name, "experience"))
+        return touched
+
+    async def _apply_archived_facts(self, name, texts, vectors, model_id) -> int:
+        """Stamp archived facts whose current text was embedded.
+
+        The store reloads the archive files under its locks and stamps only
+        rows that are still stale and still carry one of ``texts``. Archived
+        rows are not deduplicated (only active facts are), so no dedup pass.
+        """
+        embedded = {text: vectors.get(text) for text in texts}
+        try:
+            touched = await self._get_fact_store().aapply_archived_embeddings(
+                name, embedded, model_id, len(texts),
+            )
+        except Exception as e:  # noqa: BLE001
+            logger.warning(
+                "[EmbeddingWorker] fact archive save failed for %s: %s", name, e,
+            )
+            # Same backoff as the other stores.
+            self._failed_stores.add((name, "fact_archive"))
+            return 0
+        self._failed_stores.discard((name, "fact_archive"))
         return touched
 
     async def _apply_facts(self, name, texts, vectors, model_id) -> int:
@@ -660,5 +718,7 @@ class EmbeddingWarmupWorker:
         vectors: dict = {}
         for i in range(0, len(texts), BATCH_SIZE):
             chunk = texts[i : i + BATCH_SIZE]
-            vectors.update(zip(chunk, await self._service.embed_batch(chunk)))
+            vectors.update(zip(chunk, await self._service.embed_batch(
+                chunk, purpose=EmbeddingPurpose.DOCUMENT,
+            )))
         return vectors

@@ -15,6 +15,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import numpy as np
 import pytest
 
+from memory._embeddings.schema import EmbeddingPurpose
+
 import memory.embeddings as emb
 import memory.turn_context as mtc
 from memory._embeddings.schema import stamp_embedding_fields
@@ -72,7 +74,9 @@ def _vectors(query_vector, *, delay=0.0):
     service.is_available = MagicMock(return_value=True)
     service.model_id = MagicMock(return_value=MODEL_ID)
 
-    async def embed_batch(texts):
+    async def embed_batch(texts, *, purpose):
+        # The turn's query (and the calibration probes) are queries (#4489).
+        assert purpose is EmbeddingPurpose.QUERY
         if delay:
             await asyncio.sleep(delay)
         return [np.asarray(query_vector, dtype=np.float32) for _ in texts]

@@ -134,7 +134,7 @@ async def test_embedding_scenario_captures_model_id_before_close(monkeypatch) ->
         async def request_load(self) -> bool:
             return True
 
-        async def embed(self, _text: str) -> list[float]:
+        async def embed(self, _text: str, *, purpose) -> list[float]:
             return [0.1, 0.2, 0.3]
 
         def model_id(self) -> str:

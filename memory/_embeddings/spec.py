@@ -21,7 +21,10 @@ def specification(service, *, max_length: int) -> dict | None:
     loading path. Any failure returns None, which affects knowledge packs only
     and never disables memory vectors. Digests are cached per file identity.
     """
-    if service.is_disabled() or not service.model_id():
+    # Knowledge packs carry the raw algorithm's id; memory's prefixed
+    # ``model_id()`` is not a pack identity.
+    model_id = service.knowledge_model_id()
+    if service.is_disabled() or not model_id:
         return None
     model_path = Path(service._model_file_path())
     paths = {"model": model_path, "external_data": Path(str(model_path) + "_data"),
@@ -45,7 +48,7 @@ def specification(service, *, max_length: int) -> dict | None:
                     return None
                 _fingerprints.clear()
                 _fingerprints[identity] = hashes
-            return {"model_id": service.model_id(), "profile": service._profile_id,
+            return {"model_id": model_id, "profile": service._profile_id,
                     "dimension": service.dim(), "quantization": service.quantization(),
                     "max_length": max_length, "weights_sha256": dict(hashes),
                     "processing_version": PROCESSING_VERSION}

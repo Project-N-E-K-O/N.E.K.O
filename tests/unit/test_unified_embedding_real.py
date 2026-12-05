@@ -59,7 +59,7 @@ async def test_real_encoder_cold_import_backfill_and_vector_reuse(tmp_path, monk
         assert spec and spec["dimension"] == 128
         assert (await asyncio.to_thread(shared.count_tokens, ["lighthouse " * 1500]))[0] > 1024
         assert not encoder.is_available() and encoder._session is None
-        assert await encoder.embed("cold query") is None
+        assert await encoder.embed("cold query", purpose="query") is None
         await library.start()
         await _manual_backfill(library)
         preview = await library.preview_source("synthetic-coast.txt", (
