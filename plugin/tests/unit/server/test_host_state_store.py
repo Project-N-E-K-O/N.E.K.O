@@ -1,0 +1,591 @@
+from __future__ import annotations
+
+import json
+import os
+import threading
+from pathlib import Path
+
+import pytest
+
+from plugin.server.application.install_source.manager import _execution_root_scope
+from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure import host_state_store as hss
+from plugin.server.infrastructure.host_state_store import (
+    DEFAULT_EXEC_ROOT_SCOPE,
+    ENV_HOST_STATE_PATH,
+    ENV_INSTALL_LOCK_PATH,
+    ENV_PLUGIN_CONFIG_ROOT,
+    HOST_STATE_CORRUPT,
+    HOST_STATE_FILENAME,
+    HOST_STATE_READ_FAILED,
+    HOST_STATE_SCHEMA_VERSION,
+    HOST_STATE_UNSUPPORTED_VERSION,
+    HOST_STATE_WRITE_FAILED,
+    HostStateStore,
+    compute_exec_root_scope,
+    make_default_plugin_entry,
+    make_empty_host_state,
+    resolve_host_state_location,
+    resolve_host_state_path,
+    validate_relative_path,
+)
+from utils.cloudsave_runtime import MaintenanceModeError
+
+pytestmark = pytest.mark.plugin_unit
+
+
+# ---------------------------------------------------------------------------
+# Path resolution & 16-hex scope hashing
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_path_defaults_to_state_root_parent(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv(ENV_HOST_STATE_PATH, raising=False)
+    monkeypatch.delenv(ENV_INSTALL_LOCK_PATH, raising=False)
+    monkeypatch.delenv(ENV_PLUGIN_CONFIG_ROOT, raising=False)
+
+    state_root = tmp_path / "data" / "plugins"
+    path, scope = resolve_host_state_location(state_root=state_root)
+
+    assert path == (tmp_path / "data" / HOST_STATE_FILENAME).resolve()
+    assert scope == DEFAULT_EXEC_ROOT_SCOPE
+    assert resolve_host_state_path(state_root=state_root) == path
+
+
+def test_resolve_path_env_override_takes_highest_priority(monkeypatch, tmp_path: Path):
+    custom_state = tmp_path / "override" / "my_state.json"
+    custom_lock = tmp_path / "lock_dir" / "plugins.lock.json"
+    custom_exec = tmp_path / "exec_root"
+    monkeypatch.setenv(ENV_HOST_STATE_PATH, str(custom_state))
+    monkeypatch.setenv(ENV_INSTALL_LOCK_PATH, str(custom_lock))
+    monkeypatch.setenv(ENV_PLUGIN_CONFIG_ROOT, str(custom_exec))
+
+    path, scope = resolve_host_state_location(state_root=tmp_path / "data" / "plugins")
+
+    assert path == custom_state.resolve()
+    assert scope == compute_exec_root_scope(custom_exec)
+
+
+def test_resolve_path_install_lock_sibling_compat(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv(ENV_HOST_STATE_PATH, raising=False)
+    monkeypatch.delenv(ENV_PLUGIN_CONFIG_ROOT, raising=False)
+
+    standard_lock = tmp_path / "isolated" / "plugins.lock.json"
+    monkeypatch.setenv(ENV_INSTALL_LOCK_PATH, str(standard_lock))
+    assert resolve_host_state_path() == (tmp_path / "isolated" / HOST_STATE_FILENAME).resolve()
+
+    custom_lock_a = tmp_path / "shared" / "custom_a.lock.json"
+    custom_lock_b = tmp_path / "shared" / "custom_b.lock.json"
+    monkeypatch.setenv(ENV_INSTALL_LOCK_PATH, str(custom_lock_a))
+    path_a = resolve_host_state_path()
+    monkeypatch.setenv(ENV_INSTALL_LOCK_PATH, str(custom_lock_b))
+    path_b = resolve_host_state_path()
+
+    assert path_a.parent == custom_lock_a.parent.resolve()
+    assert path_b.parent == custom_lock_b.parent.resolve()
+    assert path_a != path_b
+    assert path_a.name.startswith("plugin_host_state.")
+
+
+def test_resolve_path_scoped_when_plugin_config_root_differs_from_default(monkeypatch, tmp_path: Path):
+    monkeypatch.delenv(ENV_HOST_STATE_PATH, raising=False)
+    monkeypatch.delenv(ENV_INSTALL_LOCK_PATH, raising=False)
+
+    data_root = tmp_path / "data"
+    state_root = data_root / "plugins"
+    default_exec = data_root / ".neko-plugin-installations" / "plugins"
+    custom_exec = tmp_path / "custom_exec_plugins"
+    custom_exec.mkdir(parents=True)
+
+    # Explicit PLUGIN_CONFIG_ROOT equal to default -> unscoped filename.
+    monkeypatch.setenv(ENV_PLUGIN_CONFIG_ROOT, str(default_exec))
+    path_default, scope_default = resolve_host_state_location(state_root=state_root)
+    assert path_default == (data_root / HOST_STATE_FILENAME).resolve()
+    assert scope_default == DEFAULT_EXEC_ROOT_SCOPE
+
+    # Explicit PLUGIN_CONFIG_ROOT differing from default -> 16-hex scoped filename
+    # matching install_source/manager.py:_execution_root_scope exactly.
+    monkeypatch.setenv(ENV_PLUGIN_CONFIG_ROOT, str(custom_exec))
+    path_scoped, scope_scoped = resolve_host_state_location(state_root=state_root)
+    expected_scope = _execution_root_scope(str(custom_exec))
+    assert len(expected_scope) == 16
+    assert scope_scoped == expected_scope
+    assert path_scoped == (data_root / f"plugin_host_state.{expected_scope}.json").resolve()
+
+
+# ---------------------------------------------------------------------------
+# Relative path validation (zero absolute paths / zero .. escapes)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "good_path",
+    [
+        "my_plugin",
+        "plugins/my_plugin",
+        "releases/my_plugin/v1.0.0",
+        "vendor/sha256_cp311",
+    ],
+)
+def test_validate_relative_path_accepts_safe_relative_paths(good_path: str):
+    assert validate_relative_path(good_path) == good_path
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "",
+        "   ",
+        " leading_space",
+        "trailing_space ",
+        "/etc/passwd",
+        "/abs/plugin",
+        "\\abs\\plugin",
+        "\\\\server\\share\\plugin",
+        "C:\\Users\\demo\\plugin",
+        "C:/Users/demo/plugin",
+        "c:relative_drive",
+        "..",
+        "../outside",
+        "a/../b",
+        "a\\..\\b",
+        "a/..",
+        ".",
+        "./plugin",
+        "a/./b",
+        "a//b",
+        "a/",
+        "bad\x00path",
+        123,
+        None,
+    ],
+)
+def test_validate_relative_path_rejects_absolute_and_escape_paths(bad_path):
+    with pytest.raises(ValueError):
+        validate_relative_path(bad_path)
+
+
+def test_mutate_rejects_bad_paths_without_writing_or_locking(tmp_path: Path):
+    store = HostStateStore(path=tmp_path / HOST_STATE_FILENAME)
+
+    def _seed(draft: dict) -> None:
+        entry = make_default_plugin_entry()
+        entry["install"] = {
+            "root_id": "user",
+            "rel_code_path": "alpha",
+            "channel": "market",
+            "reason": "user_requested",
+            "source_detail": {"plugin_market_id": "alpha", "version": "1.0.0"},
+            "vendor_key": "vk1",
+            "installed_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        }
+        draft["plugins"]["alpha"] = entry
+
+    store.mutate(_seed)
+    assert store.state_rev == 1
+
+    # Reject absolute rel_code_path
+    with pytest.raises(ValueError):
+        store.mutate(lambda d: d["plugins"]["alpha"]["install"].__setitem__("rel_code_path", "/abs/alpha"))
+
+    # Reject .. traversal in rel_vendor_path
+    with pytest.raises(ValueError):
+        store.mutate(
+            lambda d: d["vendor_refs"].__setitem__(
+                "vk2",
+                {
+                    "lock_sha256": "abc",
+                    "python_tag": "cp311",
+                    "rel_vendor_path": "../escape",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+            )
+        )
+
+    # Reject Windows drive path in pending_gc[].rel_path
+    with pytest.raises(ValueError):
+        store.mutate(
+            lambda d: d["pending_gc"].append(
+                {
+                    "kind": "code",
+                    "rel_path": "D:\\escape\\dir",
+                    "enqueued_at": "2026-01-01T00:00:00Z",
+                }
+            )
+        )
+
+    # Reject legacy profile_dir inside install
+    with pytest.raises(ValueError):
+        store.mutate(
+            lambda d: d["plugins"]["alpha"]["install"].__setitem__("profile_dir", "/abs/profile")
+        )
+
+    assert not store.corrupt_locked
+    assert store.state_rev == 1
+    assert store.get_install_record("alpha")["rel_code_path"] == "alpha"
+
+
+# ---------------------------------------------------------------------------
+# Schema v1 round-trip, state_rev monotonicity & hot reads
+# ---------------------------------------------------------------------------
+
+
+def test_full_schema_v1_roundtrip_and_monotonic_state_rev(tmp_path: Path):
+    state_path = tmp_path / HOST_STATE_FILENAME
+    store = HostStateStore(path=state_path)
+
+    def _populate(draft: dict) -> str:
+        draft["permission_switch"] = {
+            "checks_disabled": True,
+            "updated_at": "2026-02-01T00:00:00+00:00",
+        }
+        entry = make_default_plugin_entry()
+        entry["install"] = {
+            "root_id": "user",
+            "rel_code_path": "releases/demo/1",
+            "channel": "market",
+            "reason": "user_requested",
+            "source_detail": {"plugin_market_id": "demo", "version": "1.2.3"},
+            "vendor_key": "sha_cp311",
+            "installed_at": "2026-02-01T00:00:00Z",
+            "updated_at": "2026-02-01T00:00:00Z",
+        }
+        entry["runtime"] = {
+            "enabled": True,
+            "auto_start": False,
+            "autostart_approved": True,
+        }
+        entry["permissions"] = {
+            "source": {"channel": "market", "fingerprint": "fp-1"},
+            "grants": {
+                "memory.read": {
+                    "state": "granted",
+                    "condition": "in_use",
+                    "scope": "all",
+                    "decided_at": "2026-02-01T00:00:00+00:00",
+                }
+            },
+            "legacy_denied": False,
+            "legacy_denial_superseded": False,
+            "grants_reset": False,
+            "source_changed_at": None,
+        }
+        draft["plugins"]["demo"] = entry
+        draft["vendor_refs"]["sha_cp311"] = {
+            "lock_sha256": "deadbeef" * 8,
+            "python_tag": "cp311",
+            "rel_vendor_path": "vendors/sha_cp311",
+            "created_at": "2026-02-01T00:00:00Z",
+        }
+        draft["pending_gc"].append(
+            {
+                "kind": "release",
+                "rel_path": "releases/demo/0",
+                "enqueued_at": "2026-02-01T00:00:00Z",
+            }
+        )
+        draft["legacy_layout_migrated_ids"] = ["demo"]
+        # Even if caller attempts to reset state_rev, mutate enforces monotonicity.
+        draft["state_rev"] = 0
+        return "ok"
+
+    assert store.mutate(_populate) == "ok"
+    assert store.state_rev == 1
+    assert store.is_permission_checks_disabled() is True
+    assert store.is_autostart_approved("demo") is True
+    assert store.is_autostart_approved("unknown") is False
+
+    # skip_if_unchanged leaves state_rev intact
+    store.mutate(lambda _d: None, skip_if_unchanged=True)
+    assert store.state_rev == 1
+
+    # Fresh instance reads back exact state
+    reloaded = HostStateStore(path=state_path)
+    snap = reloaded.snapshot()
+    assert snap["schema_version"] == HOST_STATE_SCHEMA_VERSION
+    assert snap["state_rev"] == 1
+    assert reloaded.is_permission_checks_disabled() is True
+    assert reloaded.is_autostart_approved("demo") is True
+    assert reloaded.get_permissions_record("demo")["grants"]["memory.read"]["state"] == "granted"
+    assert reloaded.get_vendor_ref("sha_cp311")["rel_vendor_path"] == "vendors/sha_cp311"
+    assert reloaded.list_pending_gc() == [
+        {"kind": "release", "rel_path": "releases/demo/0", "enqueued_at": "2026-02-01T00:00:00Z"}
+    ]
+    assert reloaded.list_legacy_layout_migrated_ids() == ["demo"]
+
+
+def test_hot_reads_perform_zero_disk_io_after_initial_load(monkeypatch, tmp_path: Path):
+    state_path = tmp_path / HOST_STATE_FILENAME
+    store = HostStateStore(path=state_path)
+    store.mutate(lambda d: d["permission_switch"].__setitem__("checks_disabled", True))
+
+    def _fail_io(*_args, **_kwargs):
+        raise AssertionError("hot read must not touch disk")
+
+    monkeypatch.setattr(hss, "_stat_signature", _fail_io)
+    monkeypatch.setattr(hss, "read_json_tolerating_replace", _fail_io)
+
+    assert store.state_rev == 1
+    assert store.is_permission_checks_disabled() is True
+    assert store.is_autostart_approved("missing") is False
+    assert store.get_permissions_record("missing")["grants"] == {}
+    assert store.get_runtime_record("missing")["autostart_approved"] is False
+    assert store.get_install_record("missing") is None
+    assert store.snapshot()["state_rev"] == 1
+
+
+def test_refresh_if_changed_uses_stat_signature_and_picks_up_external_writes(monkeypatch, tmp_path: Path):
+    state_path = tmp_path / HOST_STATE_FILENAME
+    store = HostStateStore(path=state_path)
+    store.mutate(lambda d: d["permission_switch"].__setitem__("checks_disabled", False))
+
+    read_calls = 0
+    orig_read = hss.read_json_tolerating_replace
+
+    def _counting_read(path, *args, **kwargs):
+        nonlocal read_calls
+        read_calls += 1
+        return orig_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(hss, "read_json_tolerating_replace", _counting_read)
+
+    # Unchanged file signature -> zero JSON reads
+    assert store.refresh_if_changed() is False
+    assert read_calls == 0
+
+    # External process replaces file with state_rev=7
+    external_doc = make_empty_host_state()
+    external_doc["state_rev"] = 7
+    external_doc["permission_switch"]["checks_disabled"] = True
+    tmp_ext = tmp_path / "ext.tmp"
+    tmp_ext.write_text(json.dumps(external_doc), encoding="utf-8")
+    os.replace(tmp_ext, state_path)
+
+    assert store.refresh_if_changed() is True
+    assert read_calls == 1
+    assert store.state_rev == 7
+    assert store.is_permission_checks_disabled() is True
+
+    # Subsequent mutate refreshes and bumps from 7 -> 8
+    store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("p1"))
+    assert store.state_rev == 8
+    assert store.list_legacy_layout_migrated_ids() == ["p1"]
+
+
+# ---------------------------------------------------------------------------
+# Write fence (assert_cloudsave_writable) & rollback on write failure
+# ---------------------------------------------------------------------------
+
+
+def test_mutate_honors_cloudsave_write_fence_monkeypatch(monkeypatch, tmp_path: Path):
+    state_path = tmp_path / HOST_STATE_FILENAME
+    store = HostStateStore(path=state_path)
+
+    def _blocked_fence(_cm, *, operation="write", target=""):
+        raise MaintenanceModeError("maintenance_readonly", operation=operation, target=target)
+
+    monkeypatch.setattr("utils.cloudsave_runtime.assert_cloudsave_writable", _blocked_fence)
+
+    with pytest.raises(MaintenanceModeError):
+        store.mutate(lambda d: d["permission_switch"].__setitem__("checks_disabled", True))
+
+    assert not state_path.exists()
+    assert store.state_rev == 0
+    assert store.is_permission_checks_disabled() is False
+
+
+def test_mutate_honors_custom_config_manager_and_minimal_stub(tmp_path: Path):
+    calls: list[str] = []
+
+    class CustomCM:
+        def assert_json_config_writable(self, filename: str) -> None:
+            calls.append(filename)
+
+    store = HostStateStore(path=tmp_path / HOST_STATE_FILENAME, config_manager=CustomCM())
+    store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("a"))
+    assert calls == [HOST_STATE_FILENAME]
+
+    class MinimalStubCM:
+        pass
+
+    store2 = HostStateStore(path=tmp_path / "s2.json", config_manager=MinimalStubCM())
+    store2.mutate(lambda d: d["legacy_layout_migrated_ids"].append("b"))
+    assert store2.state_rev == 1
+
+
+def test_mutate_rolls_back_in_memory_state_on_write_error(monkeypatch, tmp_path: Path):
+    state_path = tmp_path / HOST_STATE_FILENAME
+    store = HostStateStore(path=state_path)
+    store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("initial"))
+    assert store.state_rev == 1
+
+    def _boom(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(hss, "atomic_write_json", _boom)
+
+    with pytest.raises(ServerDomainError) as exc_info:
+        store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("lost"))
+
+    assert exc_info.value.code == HOST_STATE_WRITE_FAILED
+    assert exc_info.value.status_code == 503
+    assert store.state_rev == 1
+    assert store.list_legacy_layout_migrated_ids() == ["initial"]
+    on_disk = json.loads(state_path.read_text(encoding="utf-8"))
+    assert on_disk["state_rev"] == 1
+    assert on_disk["legacy_layout_migrated_ids"] == ["initial"]
+
+
+# ---------------------------------------------------------------------------
+# Uniform fail-closed corrupt_locked
+# ---------------------------------------------------------------------------
+
+
+def _assert_fail_closed_locked(
+    store: HostStateStore,
+    state_path: Path,
+    expected_code: str,
+    original_bytes: bytes,
+) -> None:
+    assert store.corrupt_locked is True
+    assert store.corrupt_error is not None
+    assert store.corrupt_error.code == expected_code
+    assert store.corrupt_error.details["file"] == HOST_STATE_FILENAME
+    assert store.corrupt_error.details["corrupt_locked"] is True
+
+    # Forced fail-closed booleans
+    assert store.is_permission_checks_disabled() is False
+    assert store.get_permission_switch() == {"checks_disabled": False, "updated_at": None}
+    assert store.is_autostart_approved("any_plugin") is False
+    assert store.get_runtime_record("any_plugin")["autostart_approved"] is False
+
+    # Structured error on permission lookup
+    with pytest.raises(ServerDomainError) as perm_exc:
+        store.get_permissions_record("any_plugin")
+    assert perm_exc.value.code == expected_code
+    assert perm_exc.value.details["file"] == HOST_STATE_FILENAME
+
+    # Mutate refuses overwrite and leaves damaged bytes untouched
+    with pytest.raises(ServerDomainError) as mut_exc:
+        store.mutate(lambda d: d["permission_switch"].__setitem__("checks_disabled", True))
+    assert mut_exc.value.code == expected_code
+    assert state_path.read_bytes() == original_bytes
+
+
+def test_corrupt_json_enters_uniform_fail_closed_locked(tmp_path: Path):
+    state_path = tmp_path / HOST_STATE_FILENAME
+    raw = b"{not valid json"
+    state_path.write_bytes(raw)
+
+    store = HostStateStore(path=state_path)
+    store.refresh_if_changed()
+    _assert_fail_closed_locked(store, state_path, HOST_STATE_CORRUPT, raw)
+
+
+def test_newer_schema_version_enters_corrupt_locked(tmp_path: Path):
+    state_path = tmp_path / HOST_STATE_FILENAME
+    doc = make_empty_host_state()
+    doc["schema_version"] = 2
+    doc["permission_switch"]["checks_disabled"] = True
+    raw = json.dumps(doc).encode("utf-8")
+    state_path.write_bytes(raw)
+
+    store = HostStateStore(path=state_path)
+    store.refresh_if_changed()
+    _assert_fail_closed_locked(store, state_path, HOST_STATE_UNSUPPORTED_VERSION, raw)
+    assert store.corrupt_error.details["schema_version"] == 2
+    assert store.corrupt_error.details["supported_schema_version"] == HOST_STATE_SCHEMA_VERSION
+
+
+def test_tampered_absolute_path_on_disk_enters_corrupt_locked(tmp_path: Path):
+    state_path = tmp_path / HOST_STATE_FILENAME
+    doc = make_empty_host_state()
+    entry = make_default_plugin_entry()
+    entry["install"] = {
+        "root_id": "user",
+        "rel_code_path": "/etc/evil",
+        "channel": "manual",
+        "reason": "user_requested",
+        "source_detail": None,
+        "vendor_key": None,
+        "installed_at": None,
+        "updated_at": None,
+    }
+    entry["runtime"]["autostart_approved"] = True
+    doc["plugins"]["evil"] = entry
+    raw = json.dumps(doc).encode("utf-8")
+    state_path.write_bytes(raw)
+
+    store = HostStateStore(path=state_path)
+    store.refresh_if_changed()
+    _assert_fail_closed_locked(store, state_path, HOST_STATE_CORRUPT, raw)
+
+
+def test_unreadable_file_enters_corrupt_locked_read_failed(monkeypatch, tmp_path: Path):
+    state_path = tmp_path / HOST_STATE_FILENAME
+    raw = json.dumps(make_empty_host_state()).encode("utf-8")
+    state_path.write_bytes(raw)
+
+    def _fail_read(_path, *_args, **_kwargs):
+        raise PermissionError("access denied")
+
+    monkeypatch.setattr(hss, "read_json_tolerating_replace", _fail_read)
+
+    store = HostStateStore(path=state_path)
+    store.refresh_if_changed()
+    _assert_fail_closed_locked(store, state_path, HOST_STATE_READ_FAILED, raw)
+    assert store.corrupt_error.status_code == 503
+    assert store.corrupt_error.details["retryable"] is True
+
+
+def test_corrupt_locked_recovers_when_repaired_file_replaces_disk(tmp_path: Path):
+    state_path = tmp_path / HOST_STATE_FILENAME
+    state_path.write_text("{broken", encoding="utf-8")
+
+    store = HostStateStore(path=state_path)
+    store.refresh_if_changed()
+    assert store.corrupt_locked is True
+
+    repaired = make_empty_host_state()
+    repaired["state_rev"] = 3
+    repaired["permission_switch"]["checks_disabled"] = True
+    tmp_good = tmp_path / "good.tmp"
+    tmp_good.write_text(json.dumps(repaired), encoding="utf-8")
+    os.replace(tmp_good, state_path)
+
+    assert store.refresh_if_changed() is True
+    assert store.corrupt_locked is False
+    assert store.state_rev == 3
+    assert store.is_permission_checks_disabled() is True
+
+
+# ---------------------------------------------------------------------------
+# Concurrency
+# ---------------------------------------------------------------------------
+
+
+def test_concurrent_mutations_serialize_without_lost_updates(tmp_path: Path):
+    store = HostStateStore(path=tmp_path / HOST_STATE_FILENAME)
+    errors: list[BaseException] = []
+
+    def _worker(worker_id: int) -> None:
+        try:
+            for step in range(5):
+                tag = f"w{worker_id}-{step}"
+                store.mutate(lambda d, t=tag: d["legacy_layout_migrated_ids"].append(t))
+        except BaseException as exc:  # pragma: no cover
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_worker, args=(i,)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors
+    assert store.state_rev == 20
+    assert len(store.list_legacy_layout_migrated_ids()) == 20
+    on_disk = json.loads(store.path.read_text(encoding="utf-8"))
+    assert on_disk["state_rev"] == 20
+    assert len(on_disk["legacy_layout_migrated_ids"]) == 20

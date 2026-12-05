@@ -11,10 +11,11 @@ from typing import Dict, Optional
 from plugin.logging_config import logger
 
 from plugin.settings import (
-    BLOB_STORE_DIR,
     BLOB_UPLOAD_MAX_BYTES,
     BLOB_UPLOAD_SESSION_TTL_SECONDS,
+    get_blob_store_dir,
 )
+from plugin.utils.long_path import replace_long
 
 
 class UploadNotFoundError(RuntimeError):
@@ -39,19 +40,50 @@ class UploadSession:
 
 
 class BlobStore:
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        base_dir: Path | str | None = None,
+        *,
+        upload_ttl_seconds: float | None = None,
+        start_janitor: bool = True,
+    ) -> None:
         self._lock = threading.Lock()
+        self._base_dir: Path | None = (
+            Path(base_dir).expanduser().resolve() if base_dir is not None else None
+        )
         self._uploads: Dict[str, UploadSession] = {}
         self._blob_to_run: Dict[str, str] = {}
-        self._upload_ttl_seconds = max(1.0, float(BLOB_UPLOAD_SESSION_TTL_SECONDS))
+        raw_ttl = (
+            BLOB_UPLOAD_SESSION_TTL_SECONDS
+            if upload_ttl_seconds is None
+            else upload_ttl_seconds
+        )
+        self._upload_ttl_seconds = max(1.0, float(raw_ttl))
         self._janitor_stop = threading.Event()
         self._janitor_interval_seconds = min(60.0, max(5.0, self._upload_ttl_seconds / 4.0))
-        self._janitor_thread = threading.Thread(
-            target=self._janitor_loop,
-            daemon=True,
-            name="blob-upload-janitor",
-        )
-        self._janitor_thread.start()
+        # Resolve base_dir dynamically (via get_blob_store_dir when base_dir is
+        # None) and sweep stale orphan files left behind by previous runs.
+        try:
+            self.cleanup_orphan_files()
+        except Exception:
+            logger.debug("startup blob orphan sweep failed", exc_info=True)
+        self._janitor_thread: Optional[threading.Thread] = None
+        if start_janitor:
+            self._janitor_thread = threading.Thread(
+                target=self._janitor_loop,
+                daemon=True,
+                name="blob-upload-janitor",
+            )
+            self._janitor_thread.start()
+
+    @property
+    def base_dir(self) -> Path:
+        if self._base_dir is not None:
+            return self._base_dir
+        return get_blob_store_dir()
+
+    def close(self) -> None:
+        self._janitor_stop.set()
 
     def _janitor_loop(self) -> None:
         while not self._janitor_stop.wait(self._janitor_interval_seconds):
@@ -59,6 +91,58 @@ class BlobStore:
                 self.cleanup_expired_uploads()
             except Exception:
                 logger.debug("blob upload janitor error", exc_info=True)
+
+    def cleanup_orphan_files(self, *, max_age_seconds: float | None = None) -> int:
+        """Sweep stale untracked ``.upload`` and ``.blob`` files from the store dir.
+
+        Only regular files (never directories or symlinks) not referenced by an
+        active in-memory session and older than ``max_age_seconds`` (defaulting
+        to ``self._upload_ttl_seconds``) are removed. Never creates the
+        directory if it does not yet exist.
+        """
+        base = self.base_dir
+        if not base.is_dir():
+            return 0
+        ttl = (
+            self._upload_ttl_seconds
+            if max_age_seconds is None
+            else max(0.0, float(max_age_seconds))
+        )
+        cutoff = float(time.time()) - ttl
+        with self._lock:
+            active_ids = set(self._uploads.keys()) | set(self._blob_to_run.keys())
+
+        removed = 0
+        try:
+            with os.scandir(base) as entries:
+                for entry in entries:
+                    name = entry.name
+                    if not (name.endswith(".upload") or name.endswith(".blob")):
+                        continue
+                    stem = name.rsplit(".", 1)[0]
+                    if stem in active_ids:
+                        continue
+                    try:
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        st = entry.stat(follow_symlinks=False)
+                        if st.st_mtime > cutoff:
+                            continue
+                        os.unlink(entry.path)
+                        removed += 1
+                    except FileNotFoundError:
+                        continue
+                    except OSError:
+                        logger.warning(
+                            "Failed to remove stale orphan blob file {}",
+                            entry.path,
+                            exc_info=True,
+                        )
+        except FileNotFoundError:
+            return 0
+        except OSError:
+            logger.debug("Skipping orphan blob scan for {}", base, exc_info=True)
+        return removed
 
     def cleanup_expired_uploads(self) -> int:
         deadline = float(time.time()) - self._upload_ttl_seconds
@@ -90,7 +174,7 @@ class BlobStore:
         return len(expired)
 
     def _ensure_dirs(self) -> Path:
-        p = Path(str(BLOB_STORE_DIR)).expanduser().resolve()
+        p = self.base_dir
         p.mkdir(parents=True, exist_ok=True)
         return p
 
@@ -142,7 +226,7 @@ class BlobStore:
                     self._uploads.pop(upload_id, None)
                 return sess
             if sess.tmp_path.exists():
-                os.replace(str(sess.tmp_path), str(sess.final_path))
+                replace_long(sess.tmp_path, sess.final_path)
                 if self._uploads.get(upload_id) == sess:
                     self._uploads.pop(upload_id, None)
                 return sess

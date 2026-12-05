@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import collections
 import contextlib
 import functools
 import math
@@ -43,6 +42,7 @@ from plugin.sdk.shared.core.types import PushMessageResult
 from plugin.sdk.shared.i18n import PluginI18n, load_plugin_i18n_from_meta
 from plugin.sdk.shared.models.exceptions import EntryConflictError, PermissionDeniedError, ValidationError
 from plugin.sdk.shared.permissions.narrowing import normalize_narrowing
+from plugin.utils.cross_loop_lock import CrossLoopLock
 
 from .llm_tool import (
     LlmToolMeta,
@@ -58,12 +58,7 @@ from .llm_tool import (
 DEFAULT_PLUGIN_VERSION = _DEFAULT_PLUGIN_VERSION
 
 
-def _grant_waiter(future: asyncio.Future) -> None:
-    if not future.done():
-        future.set_result(None)
-
-
-class _CrossLoopLock:
+class _CrossLoopLock(CrossLoopLock):
     """FIFO async lock whose waiters may sit on different event loops.
 
     ``asyncio.Lock`` binds to one loop and is not thread-safe, but plugin
@@ -73,50 +68,10 @@ class _CrossLoopLock:
     next waiter and its future is resolved on that waiter's own loop.
     """
 
-    def __init__(self) -> None:
-        self._mutex = threading.Lock()
-        self._held = False
-        # [loop, future, granted]
-        self._waiters: collections.deque[list[Any]] = collections.deque()
-
-    async def acquire(self, timeout: float) -> None:
+    async def acquire(self, timeout: float | None = None) -> None:  # type: ignore[override]
         """Wait at most ``timeout`` seconds; raise ``TimeoutError`` if the
         lock was not obtained in time (nothing is held then)."""
-        with self._mutex:
-            if not self._held:
-                self._held = True
-                return
-            loop = asyncio.get_running_loop()
-            waiter: list[Any] = [loop, loop.create_future(), False]
-            self._waiters.append(waiter)
-        try:
-            async with asyncio.timeout(timeout):
-                await waiter[1]
-        except BaseException:
-            with self._mutex:
-                granted = waiter[2]
-                if not granted:
-                    self._waiters.remove(waiter)
-            if granted:
-                # Ownership arrived while we were being cancelled or timed
-                # out: pass it on instead of keeping it.
-                self.release()
-            raise
-
-    def release(self) -> None:
-        with self._mutex:
-            while self._waiters:
-                waiter = self._waiters.popleft()
-                loop, future, _ = waiter
-                waiter[2] = True
-                try:
-                    loop.call_soon_threadsafe(_grant_waiter, future)
-                except RuntimeError:
-                    # The waiter's loop is closed; its task is gone.
-                    waiter[2] = False
-                    continue
-                return
-            self._held = False
+        await super().acquire(timeout=timeout)
 
 
 class _LlmToolLockTimeout(Exception):
