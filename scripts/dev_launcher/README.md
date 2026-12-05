@@ -73,6 +73,8 @@ slow_seconds = 180
 [state]
 # 记录「依赖 / 前端构建 / npm 安装」未完成状态的文件；默认写在配置文件旁边，
 # 仓库根目录下的 dev_launcher.state.json 已被 .gitignore 忽略，不会弄脏工作区。
+# 用 --repo 让别的检出复用这份配置时，每个检出各写一份 dev_launcher.state.<哈希>.json，
+# 互不清除对方的待办（同样已被 .gitignore 忽略）。
 # path = "D:/somewhere/dev_launcher.state.json"
 ```
 
@@ -88,7 +90,8 @@ slow_seconds = 180
 - **不丢改动**：工作区有改动就跳过更新并提示（不 stash、不 reset）。
 - **拉取失败不阻止启动**：全部路线失败只打日志，用本地版本继续。
 - **依赖按需**：`pyproject.toml` / `uv.lock` / `requirements.txt` 有变化才 `uv sync`；
-  失败会记下来，下次启动重试。
+  失败会记下来，下次启动重试；本次沿用现有环境，`uv run ...` 启动命令会自动加上 `--no-sync`，
+  避免启动时再隐式同步一次又失败（例如离线）。
 - **先记待办，成功再清**：算完本次 diff 就把「欠 uv sync / 欠一次前端构建 / 欠一次 npm 安装」
   写进状态文件，任何一步被跳过（复用后端、`--no-launch`）或中途按了 Ctrl+C，下次启动都会补上。
 - **前端按需**：`frontend/` 或构建脚本有变化、或 `maintain_local.BUILD_OUTPUTS` 缺失时才构建；
@@ -97,7 +100,10 @@ slow_seconds = 180
   `frontend/react-neko-chat`，后端直接提供它的打包产物）时，先构建一次再启动 `npm run dev`；
   落在 dev server 项目里的改动交给 vite，不触发完整构建。项目的 `package.json` /
   `package-lock.json` 有变化、上次安装失败、或 `node_modules` 缺失时才会重装，安装成功后清除
-  重试标记。等端口真正监听才算启动成功；配置的端口已被别的进程占用时**跳过**该项目并提示，
+  重试标记（`node_modules` 缺失或需要重装时，**先**写下重试标记再跑 npm，中途被打断下次也会补装）。
+  dev server 在后端**就绪之后**才启动，并把后端协商出的插件服务端口通过 `VITE_BACKEND_URL`
+  传给 vite（默认端口 48916 被占用、后端换了端口时代理也跟着走；用户自己设置了
+  `VITE_BACKEND_URL` 则不覆盖）。等端口真正监听才算启动成功；配置的端口已被别的进程占用时**跳过**该项目并提示，
   不会把别人的监听当成自己的就绪状态。
 - **复用已有后端时**：不启动前端 dev server（避免白起 vite 又被立刻关掉），日志会说明跳过。
 - **就绪判定不只看端口**：三个服务的 `/health` 必须都返回 `app = "N.E.K.O"`、`status = ok`，
