@@ -1343,33 +1343,37 @@ class ForgetArchiveMixin:
     # shared-experience store's ``aembedding_backlog`` / ``aapply_embeddings``.
 
     def archived_embedding_backlog(
-        self, name: str, model_id: str, budget: int, *, clean_mtime: float | None = None,
-    ) -> tuple[list[str], float | None]:
-        """Texts of archived (non-cold) facts lacking a valid vector, and the archive's mtime.
+        self, name: str, model_id: str, budget: int, *, clean_signature: tuple | None = None,
+    ) -> tuple[list[str], tuple | None]:
+        """Texts of archived (non-cold) facts lacking a valid vector, and the archive's signature.
 
-        ``clean_mtime`` is the mtime returned by an earlier call that found no
-        backlog for the same ``model_id``: while the archive files keep that
-        mtime nothing can have become stale, so the files are not read again.
+        The signature is every archive file with its mtime and size, or None
+        when the read was incomplete or there is no archive. ``clean_signature``
+        is the signature an earlier call returned while finding no backlog for
+        the same ``model_id``: while every file keeps its version, nothing can
+        have become stale, so the files are not read again. An unreadable file
+        raises (``RuntimeError``) instead of reading as "nothing stale", so a
+        caller never marks a partly read archive as clean.
         """
         from memory._embeddings.schema import is_cached_embedding_valid
-        from memory.archive_shards import fact_archive_latest_mtime, read_fact_archive_sync
+        from memory.archive_shards import fact_archive_file_paths, read_fact_archive_sync
         from memory.long_term_sync import consistent_view_read
 
         char_dir = self._character_dir(name)
         archive_path = self._facts_archive_path(name)
-        # Taken before reading: a write during the read moves it, so the
-        # caller never caches a mtime older than what it saw.
-        mtime = fact_archive_latest_mtime(char_dir, legacy_path=archive_path)
-        if mtime is None or budget <= 0:
-            return [], mtime
-        if clean_mtime is not None and mtime == clean_mtime:
-            return [], mtime
+        # Taken before reading: a write during the read changes it, so the
+        # caller never caches a signature older than what it saw.
+        signature = _archive_signature(fact_archive_file_paths(char_dir, legacy_path=archive_path))
+        if not signature or budget <= 0:
+            return [], None
+        if clean_signature is not None and signature == clean_signature:
+            return [], signature
         # consistent_view_read refuses (LongTermMemoryRecoveryRequired) while a
         # long-term snapshot commit or recovery owns the character's files.
         with consistent_view_read(archive_path):
             rows = read_fact_archive_sync(
                 char_dir,
-                strict=False,
+                strict=True,
                 identity_fn=_fact_scoped_identity,
                 legacy_path=archive_path,
             )
@@ -1387,13 +1391,13 @@ class ForgetArchiveMixin:
                 continue
             seen.add(text)
             texts.append(text)
-        return texts, mtime
+        return texts, signature
 
     async def aarchived_embedding_backlog(
-        self, name: str, model_id: str, budget: int, *, clean_mtime: float | None = None,
-    ) -> tuple[list[str], float | None]:
+        self, name: str, model_id: str, budget: int, *, clean_signature: tuple | None = None,
+    ) -> tuple[list[str], tuple | None]:
         return await _facts_facade.asyncio.to_thread(
-            self.archived_embedding_backlog, name, model_id, budget, clean_mtime=clean_mtime,
+            self.archived_embedding_backlog, name, model_id, budget, clean_signature=clean_signature,
         )
 
     def apply_archived_embeddings(
@@ -1459,3 +1463,15 @@ class ForgetArchiveMixin:
             return await _facts_facade.asyncio.to_thread(
                 self.apply_archived_embeddings, name, vectors, model_id, limit,
             )
+
+
+def _archive_signature(paths: list[str]) -> tuple:
+    """Each archive file with its mtime and size; files gone meanwhile are left out."""
+    entries = []
+    for path in paths:
+        try:
+            stat = os.stat(path)
+        except OSError:
+            continue
+        entries.append((os.path.abspath(path), stat.st_mtime_ns, stat.st_size))
+    return tuple(sorted(entries))

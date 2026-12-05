@@ -167,9 +167,9 @@ class EmbeddingWarmupWorker:
         # so a persistently unwritable store cannot spend every tick's budget.
         self._failed_stores: set[tuple[str, str]] = set()
         # Fact archive files whose last collect found nothing stale, as
-        # ``{name: (model_id, newest archive mtime)}``: while neither moves
+        # ``{name: (model_id, archive file signature)}``: while neither moves
         # the idle sweep does not re-read the whole archive.
-        self._clean_fact_archives: dict[str, tuple[str, float | None]] = {}
+        self._clean_fact_archives: dict[str, tuple[str, tuple | None]] = {}
 
         self._service = get_embedding_service()
         self._first_process_event = asyncio.Event()
@@ -432,12 +432,15 @@ class EmbeddingWarmupWorker:
         if model_id is None:
             return []
         clean = self._clean_fact_archives.get(name)
-        clean_mtime = clean[1] if clean is not None and clean[0] == model_id else None
+        clean_signature = clean[1] if clean is not None and clean[0] == model_id else None
         try:
-            texts, mtime = await self._get_fact_store().aarchived_embedding_backlog(
-                name, model_id, budget, clean_mtime=clean_mtime,
+            texts, signature = await self._get_fact_store().aarchived_embedding_backlog(
+                name, model_id, budget, clean_signature=clean_signature,
             )
         except Exception as e:  # noqa: BLE001
+            # Unreadable file / recovery in progress: nothing is marked clean,
+            # so the next sweep reads the archive again.
+            self._clean_fact_archives.pop(name, None)
             logger.warning(
                 "[EmbeddingWorker] fact archive load failed for %s: %s", name, e,
             )
@@ -445,7 +448,7 @@ class EmbeddingWarmupWorker:
         if texts:
             self._clean_fact_archives.pop(name, None)
         else:
-            self._clean_fact_archives[name] = (model_id, mtime)
+            self._clean_fact_archives[name] = (model_id, signature)
         return texts
 
     async def _apply_sweep_plan(self, plan, vectors: dict, model_id: str) -> int:

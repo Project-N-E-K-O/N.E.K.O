@@ -216,14 +216,82 @@ async def test_archived_backlog_skips_cold_rows_and_honours_budget(fact_store):
     rows[0][_COLD_MARKERS[0]] = "2026-01-02T00:00:00"
     append_fact_archive_sync(char_dir, rows)
 
-    texts, mtime = await fact_store.aarchived_embedding_backlog(name, NEW_ID, 3)
-    assert mtime is not None
+    texts, signature = await fact_store.aarchived_embedding_backlog(name, NEW_ID, 3)
+    assert signature
     assert len(texts) == 3
 
     all_texts, _ = await fact_store.aarchived_embedding_backlog(name, NEW_ID, 100)
     assert sorted(all_texts) == [f"旧事 {i}" for i in range(1, 5)]
     # Unchanged files and a clean mark: nothing is read.
-    assert await fact_store.aarchived_embedding_backlog(name, NEW_ID, 100, clean_mtime=mtime) == ([], mtime)
+    assert await fact_store.aarchived_embedding_backlog(name, NEW_ID, 100, clean_signature=signature) == (
+        [], signature,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_changed_shard_is_read_again_even_when_the_newest_mtime_stays(fact_store):
+    """The clean mark covers every file's version, not just the newest mtime."""
+    import os
+
+    from memory.archive_shards import append_fact_archive_sync, fact_archive_file_paths
+    from datetime import datetime
+
+    name = "猫"
+    char_dir = fact_store._character_dir(name)
+    append_fact_archive_sync(char_dir, [
+        {"id": "a1", "entity": "master", "text": "旧事一", "archived_at": "2026-01-01T00:00:00",
+         **_stamped("旧事一", NEW_ID)},
+    ], today=datetime(2026, 1, 1))
+    append_fact_archive_sync(char_dir, [
+        {"id": "a2", "entity": "master", "text": "旧事二", "archived_at": "2026-02-01T00:00:00",
+         **_stamped("旧事二", NEW_ID)},
+    ], today=datetime(2026, 2, 1))
+    older, newer = sorted(fact_archive_file_paths(char_dir))
+    os.utime(older, ns=(100_000_000_000, 100_000_000_000))
+    os.utime(newer, ns=(200_000_000_000, 200_000_000_000))
+    texts, clean = await fact_store.aarchived_embedding_backlog(name, NEW_ID, 10)
+    assert texts == []
+
+    # The older shard is rewritten with a stale row; its mtime stays below the newest one.
+    rows = json.loads(Path(older).read_text(encoding="utf-8"))
+    rows[0]["embedding_model_id"] = OLD_ID
+    Path(older).write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+    os.utime(older, ns=(150_000_000_000, 150_000_000_000))
+
+    texts, _ = await fact_store.aarchived_embedding_backlog(name, NEW_ID, 10, clean_signature=clean)
+    assert texts == ["旧事一"]
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_shard_fails_the_collect_and_is_not_marked_clean(fact_store):
+    from memory.archive_shards import append_fact_archive_sync, fact_archive_file_paths
+    from memory.embedding_worker import EmbeddingWarmupWorker
+
+    name = "猫"
+    char_dir = fact_store._character_dir(name)
+    append_fact_archive_sync(char_dir, [
+        {"id": "a1", "entity": "master", "text": "旧事", "archived_at": "2026-01-01T00:00:00"},
+    ])
+    (shard,) = fact_archive_file_paths(char_dir)
+    good = Path(shard).read_bytes()
+    Path(shard).write_bytes(b"{ not json")
+
+    with pytest.raises(RuntimeError):
+        await fact_store.aarchived_embedding_backlog(name, NEW_ID, 10)
+    worker = EmbeddingWarmupWorker(
+        get_persona_manager=lambda: _EmptyOwner(),
+        get_reflection_engine=lambda: _EmptyOwner(),
+        get_fact_store=lambda: fact_store,
+        get_character_names=lambda: [name],
+        warmup_delay_seconds=0,
+    )
+    worker._service = _Service(NEW_ID)
+    assert await worker._load_stale_texts(name, "fact_archive", 10) == []
+    assert name not in worker._clean_fact_archives
+
+    # Readable again (same bytes, so possibly the same size): the next collect reads it.
+    Path(shard).write_bytes(good)
+    assert await worker._load_stale_texts(name, "fact_archive", 10) == ["旧事"]
 
 
 class _EmptyOwner:

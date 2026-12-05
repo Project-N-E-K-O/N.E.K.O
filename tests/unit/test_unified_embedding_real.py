@@ -78,7 +78,7 @@ async def test_real_encoder_cold_import_backfill_and_vector_reuse(tmp_path, monk
         # startup worker would. Neither knowledge import nor query loads it.
         assert await encoder.request_load()
         await library._indexer._index_round()
-        rows = library._store.vectors_for_pack(pack["pack_id"], encoder.model_id())
+        rows = library._store.vectors_for_pack(pack["pack_id"], encoder.knowledge_model_id())
         assert rows and len(rows) == pack["chunks_total"]
         assert all(size <= 1024 for size in await asyncio.to_thread(
             shared.count_tokens, [row["embedding_text"] for row in rows]))
@@ -93,7 +93,7 @@ async def test_real_encoder_cold_import_backfill_and_vector_reuse(tmp_path, monk
         await installed.start()
         await _manual_backfill(installed)
         await _terminal(installed, await installed.import_pack(archive))
-        assert len(installed._store.vectors_for_pack(pack["pack_id"], encoder.model_id())) == len(rows)
+        assert len(installed._store.vectors_for_pack(pack["pack_id"], encoder.knowledge_model_id())) == len(rows)
         assert await installed._indexer._index_round() == 0
         assert len(calls) == before_export  # No re-encoding during either operation.
         await installed.set_pack_enabled(pack["pack_id"], True)
