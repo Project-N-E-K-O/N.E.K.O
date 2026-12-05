@@ -21,12 +21,13 @@ from pydantic import BaseModel
 from plugin._types.exceptions import PluginEntryNotFoundError, PluginOutputSchemaError
 from plugin.core import entry_executor as entry_executor_module
 from plugin.core.entry_executor import EntryExecutor
-from plugin.core.host import PluginHost, _initial_entry_tables
+from plugin.core.host import PluginHost, _collect_entry_tables, _initial_entry_tables
 from plugin.sdk.plugin import (
     NekoPluginBase,
     after_entry,
     around_entry,
     before_entry,
+    lifecycle,
     llm_tool,
     neko_plugin,
     on_event,
@@ -119,14 +120,13 @@ def _runtime(tmp_path: Path, *, manifest: list[str] | None = None, instance: Any
 
     def refresh() -> None:
         # Collected first, as host.py does: a failing collection leaves the maps as they are.
-        collected = instance.collect_entries(wrap_with_hooks=True)
+        current_entries, current_meta, current_events = _collect_entry_tables(instance)
         entries.clear()
+        entries.update(current_entries)
         metadata.clear()
+        metadata.update(current_meta)
         events.clear()
-        for eid, item in collected.items():
-            entries[eid] = item.handler
-            metadata[eid] = item.meta
-            events.setdefault(getattr(item.meta, "event_type", "plugin_entry"), {})[eid] = item.handler
+        events.update(current_events)
 
     logger = _Logger()
     context = ctx
@@ -185,6 +185,28 @@ def test_the_fallback_scan_maps_only_members_with_event_metadata(tmp_path, monke
     assert "registered" in events["plugin_entry"]
 
 
+def test_the_fallback_scan_skips_computed_attributes(tmp_path):
+    class Plugin(_Plugin):
+        def collect_entries(self, **_kwargs: object):
+            raise RuntimeError("collect failed")
+
+        @property
+        def connection(self):
+            raise RuntimeError("connection is not ready")
+
+        @functools.cached_property
+        def service(self):
+            return object()
+
+    ctx = _ctx(tmp_path)
+    instance = Plugin(ctx)
+    entries, _metadata, events = _initial_entry_tables(instance, ctx.logger)
+
+    assert entries["registered"] == instance.registered
+    assert events["timer"]["tick"] == instance.tick
+    assert "service" not in instance.__dict__
+
+
 def test_a_handler_of_another_event_type_is_not_a_plugin_entry(tmp_path):
     executor, _instance, _logger = _runtime(tmp_path, manifest=["tick", "ticker", "ping"])
     # By its id (the maps hold it, typed as a timer) ...
@@ -216,6 +238,50 @@ class _Dual(NekoPluginBase):
     @timer_interval(id="dual", seconds=3600, auto_start=False)
     async def as_timer(self, **_: Any) -> str:
         return "timer"
+
+    @plugin_entry(id="startup")
+    async def startup_entry(self, **_: Any) -> str:
+        return "entry"
+
+    @lifecycle(id="startup")
+    async def startup_lifecycle(self, **_: Any) -> str:
+        return "lifecycle"
+
+
+async def test_collection_keeps_entries_and_events_with_shared_ids(tmp_path):
+    executor, instance, _logger = _runtime(tmp_path, instance=_Dual(_ctx(tmp_path)))
+
+    assert await executor.invoke("plugin_entry", "dual", {"count": 3}) == {"count": 3}
+    assert await executor.invoke("timer", "dual", {}) == "timer"
+    assert executor._events["lifecycle"]["startup"] == instance.startup_lifecycle
+    assert _resolve(executor, "startup") == instance.startup_entry
+    assert instance.collect_entries()["dual"].handler == instance.as_entry
+
+    instance._components_changed()
+    assert await executor.invoke("timer", "dual", {}) == "timer"
+    assert _resolve(executor, "dual") == instance.as_entry
+
+
+def test_host_and_plugin_process_agree_on_shared_event_ids(tmp_path):
+    from plugin.core import registry
+    from plugin.core.state import state
+
+    plugin_id = "resolution_shared_event_ids"
+    ctx = _ctx(tmp_path)
+    _entries, _metadata, events = _collect_entry_tables(_Dual(ctx))
+    try:
+        registry.scan_static_metadata(plugin_id, _Dual, {}, {}, manifest_path=ctx.config_path)
+        with state.acquire_event_handlers_read_lock():
+            registered = {
+                key: item.handler for key, item in state.event_handlers.items() if key.startswith(f"{plugin_id}:")
+            }
+        assert registered == {
+            f"{plugin_id}:{event_type}:{entry_id}": method.__func__
+            for event_type, handlers in events.items()
+            for entry_id, method in handlers.items()
+        }
+    finally:
+        registry._remove_scanned_metadata(plugin_id)
 
 
 def _dual_through_the_fallback_scan(tmp_path, monkeypatch):

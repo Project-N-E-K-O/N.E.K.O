@@ -5,6 +5,7 @@ import math
 import threading
 import time
 from collections.abc import Mapping
+from functools import cached_property
 
 from pydantic import BaseModel, Field
 
@@ -43,6 +44,20 @@ class HealthyUiContextFixturePlugin(NekoPluginBase):
     @ui.context(id="main")
     async def main_context(self, **_: object) -> dict[str, object]:
         return {"greeting": "hi"}
+
+
+class DeferredPropertiesUiContextFixturePlugin(HealthyUiContextFixturePlugin):
+    @property
+    def connection(self) -> object:
+        raise RuntimeError("connection is not ready during plugin discovery")
+
+    @cached_property
+    def service(self) -> object:
+        return object()
+
+    @ui.context(id="main")
+    async def main_context(self, **_: object) -> dict[str, object]:
+        return {"service_loaded": "service" in vars(self)}
 
 
 class HangingUiContextFixturePlugin(NekoPluginBase):

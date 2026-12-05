@@ -21,7 +21,7 @@ import weakref
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Dict, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterable, Iterator, Optional
 from urllib.parse import quote
 
 from config import (
@@ -48,6 +48,8 @@ from plugin.core import system_audit
 from plugin.core.source_imports import ensure_plugins_namespace as _ensure_plugins_namespace
 from plugin.logging_config import logger
 from plugin.sdk import PERSIST_ATTR
+from plugin.sdk.shared.core.base import NekoPluginBase, _entries_by_id, is_computed_attribute
+from plugin.sdk.shared.core.events import EventHandler
 
 if TYPE_CHECKING:
     # Keep server API models out of the child startup import path. The SDK
@@ -352,6 +354,41 @@ async def _await_within_budget(awaitable: Any, budget: float) -> tuple[bool, Any
     return False, None
 
 
+def _iter_plugin_methods(instance: Any) -> Iterator[tuple[str, Any]]:
+    """Bind callable members without reading properties or other computed attributes."""
+    for name, _ in inspect.getmembers_static(instance):
+        if is_computed_attribute(instance, name):
+            continue
+        member = getattr(instance, name, None)
+        if callable(member):
+            yield name, member
+
+
+def _entry_tables_from_handlers(
+    handlers: Iterable[tuple[str, EventHandler]],
+) -> tuple[Dict[str, Any], Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    records = list(handlers)
+    entries = _entries_by_id(records)
+    events: Dict[str, Dict[str, Any]] = {}
+    for entry_id, item in records:
+        event_type = getattr(item.meta, "event_type", None) or "plugin_entry"
+        events.setdefault(event_type, {})[entry_id] = item.handler
+    return (
+        {entry_id: item.handler for entry_id, item in entries.items()},
+        {entry_id: item.meta for entry_id, item in entries.items()},
+        events,
+    )
+
+
+def _collect_entry_tables(instance: Any) -> tuple[Dict[str, Any], Dict[str, Any], Dict[str, Dict[str, Any]]]:
+    collect = instance.collect_entries
+    if getattr(collect, "__func__", None) is NekoPluginBase.collect_entries:
+        collected = instance._collect_event_handlers(wrap_with_hooks=True)
+        return _entry_tables_from_handlers((entry_id, item) for (_, entry_id), item in collected.items())
+    # A plugin may override the SDK method to supply its own entry table.
+    return _entry_tables_from_handlers(collect(wrap_with_hooks=True).items())
+
+
 def _initial_entry_tables(instance: Any, logger: Any) -> tuple[Dict[str, Any], Dict[str, Any], Dict[str, Dict[str, Any]]]:
     """The plugin process's first entry tables: ``collect_entries()``, else a method scan.
 
@@ -364,14 +401,8 @@ def _initial_entry_tables(instance: Any, logger: Any) -> tuple[Dict[str, Any], D
     collected_ok = False
     if hasattr(instance, "collect_entries") and callable(instance.collect_entries):
         try:
-            collected = instance.collect_entries(wrap_with_hooks=True)
+            entry_map, entry_meta_map, events_by_type = _collect_entry_tables(instance)
             collected_ok = True
-            for eid, event_handler in collected.items():
-                entry_map[eid] = event_handler.handler
-                entry_meta_map[eid] = event_handler.meta
-                etype = getattr(event_handler.meta, "event_type", "plugin_entry")
-                events_by_type.setdefault(etype, {})
-                events_by_type[etype][eid] = event_handler.handler
             logger.info("Plugin entries collected via collect_entries(): {}", list(entry_map.keys()))
         except Exception as e:
             logger.warning("Failed to collect entries via collect_entries(): {}, falling back to scan", e)
@@ -389,7 +420,7 @@ def _initial_entry_tables(instance: Any, logger: Any) -> tuple[Dict[str, Any], D
         # collect_entries() failed.
         narrow = getattr(instance, "_apply_permission_narrowing", None)
         scanned: list[tuple[str, Any, Any]] = []
-        for name, member in inspect.getmembers(instance, predicate=callable):
+        for name, member in _iter_plugin_methods(instance):
             if name.startswith("_") and not hasattr(member, EVENT_META_ATTR):
                 continue
             event_meta = getattr(member, EVENT_META_ATTR, None)
@@ -402,8 +433,6 @@ def _initial_entry_tables(instance: Any, logger: Any) -> tuple[Dict[str, Any], D
         kept: Dict[tuple[str, str], Any] | None = None
         check_failed = False
         if callable(narrow):
-            from plugin.sdk.shared.core.events import EventHandler as _SdkEventHandler
-
             try:
                 kept = {}
                 by_type: Dict[str, Dict[str, Any]] = {}
@@ -411,7 +440,7 @@ def _initial_entry_tables(instance: Any, logger: Any) -> tuple[Dict[str, Any], D
                     if event_meta:
                         by_type.setdefault(str(getattr(event_meta, "event_type", None) or "plugin_entry"), {})[
                             str(getattr(event_meta, "id", name))
-                        ] = _SdkEventHandler(meta=event_meta, handler=member)
+                        ] = EventHandler(meta=event_meta, handler=member)
                 for etype_key, group in by_type.items():
                     for eid_key, item in narrow(group).items():
                         kept[(etype_key, eid_key)] = item
@@ -420,6 +449,7 @@ def _initial_entry_tables(instance: Any, logger: Any) -> tuple[Dict[str, Any], D
                 check_failed = True
                 logger.warning("Permission narrowing check failed during fallback scan: {}", e)
 
+        accepted: list[tuple[str, EventHandler]] = []
         for name, member, event_meta in scanned:
             if event_meta:
                 eid = getattr(event_meta, "id", name)
@@ -437,24 +467,11 @@ def _initial_entry_tables(instance: Any, logger: Any) -> tuple[Dict[str, Any], D
                     if key not in kept:
                         continue
                     event_meta = kept[key].meta
-                etype = getattr(event_meta, "event_type", "plugin_entry")
-                events_by_type.setdefault(etype, {})
-                events_by_type[etype][eid] = member
-                # The id-keyed maps hold one handler and its metadata per id:
-                # a plugin_entry keeps them when another event type shares the
-                # id (that one stays in events_by_type). Same type: later wins.
-                current = entry_meta_map.get(eid)
-                if (
-                    current is not None
-                    and (getattr(current, "event_type", None) or "plugin_entry") == "plugin_entry"
-                    and (etype or "plugin_entry") != "plugin_entry"
-                ):
-                    continue
-                entry_map[eid] = member
-                entry_meta_map[eid] = event_meta  # Store EventMeta for custom settings.
+                accepted.append((eid, EventHandler(meta=event_meta, handler=member)))
             # Members without event metadata are not mapped: they are not
             # declared entries. Plain methods the manifest declares are
             # reached through the executor's attribute fallback.
+        entry_map, entry_meta_map, events_by_type = _entry_tables_from_handlers(accepted)
         logger.info("Plugin instance created. Mapped entries: {}", list(entry_map.keys()))
     return entry_map, entry_meta_map, events_by_type
 
@@ -1753,7 +1770,7 @@ def _plugin_process_runner(
 
         def _rebuild_ui_context_map() -> None:
             ui_context_map.clear()
-            for _name, member in inspect.getmembers(instance, predicate=callable):
+            for _name, member in _iter_plugin_methods(instance):
                 meta = _get_ui_context_meta(member)
                 if not meta:
                     continue
@@ -1851,16 +1868,13 @@ def _plugin_process_runner(
 
         def _rebuild_entry_map() -> None:
             """Rebuild entry_map and events_by_type."""
-            collected = instance.collect_entries(wrap_with_hooks=True)
+            new_entries, new_metadata, new_events = _collect_entry_tables(instance)
             entry_map.clear()
+            entry_map.update(new_entries)
             entry_meta_map.clear()
+            entry_meta_map.update(new_metadata)
             events_by_type.clear()
-            for eid, eh in collected.items():
-                entry_map[eid] = eh.handler
-                entry_meta_map[eid] = eh.meta
-                etype = getattr(eh.meta, "event_type", "plugin_entry")
-                events_by_type.setdefault(etype, {})
-                events_by_type[etype][eid] = eh.handler
+            events_by_type.update(new_events)
             ctx._entry_map = entry_map
 
         # The components generation the maps reflect, read before the snapshot:
