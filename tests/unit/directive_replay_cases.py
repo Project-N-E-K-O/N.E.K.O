@@ -54,6 +54,8 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("以後別叫我小可愛", BAN, ("小可愛",)),
     ("別叫我お兄ちゃん。", BAN, ("お兄ちゃん",)),
     ("別提ポケモン了", BAN, ("ポケモン",)),
+    ("君の名は別提起了。", BAN, ("君の名は",)),
+    ("別討論ポケモン了", BAN, ("ポケモン",)),
     ("別再問我考試成績", BAN, ("考試成績",)),
     # ── en ──
     ("Please stop talking about my ex", BAN, ("my ex",)),
@@ -64,6 +66,8 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("can we change the topic? I'm tired of crypto", BAN, ("crypto",)),
     ("dont bring up my weight anymore", BAN, ("my weight",)),
     ("Stop recommending horror movies", BAN, ("horror movies",)),
+    ("Don't say Voldemort anymore", BAN, ("Voldemort",)),
+    ("Don't say my old nickname again.", BAN, ("my old nickname",)),
     # ── ja ──
     ("もう仕事の話はやめて", BAN, ("仕事",)),
     ("元カレの話はしないで", BAN, ("元カレ",)),

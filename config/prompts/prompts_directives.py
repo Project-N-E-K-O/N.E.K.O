@@ -250,7 +250,7 @@ def term_needs_case_sensitive_match(term: str) -> bool:
     hard gate, capitalized → gated but matched case-sensitively). Terms outside
     the table get False from both and follow the ordinary path.
     """
-    normalized = unicodedata.normalize("NFC", term.strip())
+    normalized = _normalize_referent(term)
     if not _is_capitalized_single_word(normalized):
         return False
     return normalized.casefold() in _SEMANTICALLY_EMPTY_TERMS
@@ -280,10 +280,15 @@ def is_semantically_empty_term(term: str) -> bool:
     normalizes for the same reason (``memory.user_directives._normalize_for_match``); this
     predicate has to agree with it or the two disagree on the same term.
     """
-    normalized = unicodedata.normalize("NFC", term.strip())
+    normalized = _normalize_referent(term)
     if _is_capitalized_single_word(normalized):
         return False
     return normalized.casefold() in _SEMANTICALLY_EMPTY_TERMS
+
+
+def _normalize_referent(term: str) -> str:
+    """NFC, trimmed, inner whitespace runs folded to one space ("This  Topic")."""
+    return " ".join(unicodedata.normalize("NFC", term).split())
 
 
 def _is_capitalized_single_word(normalized: str) -> bool:
@@ -370,7 +375,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
     ),
     "en": (
         "stop talking about", "stop mentioning", "stop bringing up",
-        "stop saying", "quit saying",
+        "stop saying", "quit saying", "don't say", "do not say", "never say",
         "stop asking about", "stop asking me about", "stop recommending",
         "stop calling me", "quit talking about", "quit mentioning",
         "don't mention", "do not mention", "never mention",
@@ -453,7 +458,9 @@ _CUE_APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "ʼ": "'", "＇": "'"}
 _CUE_JA_SHARED_HEAD = "別"
 _CUE_JA_COMPOUND_SECOND = frozenset("提講談問推討說")
 _CUE_JA_COMPOUNDS = frozenset({
-    "提案", "提出", "提供", "提示", "提携", "提言", "提起",
+    # "提起" is left out on purpose: Chinese "別提起X" (don't bring X up) is
+    # far more common in this setting than a Japanese "…別提起".
+    "提案", "提出", "提供", "提示", "提携", "提言",
     "講演", "講義", "講座", "講習", "講師", "講談",
     "談話", "談義", "問題", "問合", "推薦", "推進", "推奨", "推移",
     "討論", "討議", "說明",
@@ -534,7 +541,13 @@ def has_explicit_ban_cue(text: str) -> bool:
     for cue in _CUE_JA_SHARED:
         start = squeezed.find(cue)
         while start != -1:
-            if not has_kana or squeezed[start + 1:start + 3] not in _CUE_JA_COMPOUNDS:
+            # Only a bare 別 + verb cue can be the head of a Japanese word; a
+            # longer cue (別討論) is the request itself, whatever follows.
+            if (
+                not has_kana
+                or len(cue) > 2
+                or squeezed[start + 1:start + 3] not in _CUE_JA_COMPOUNDS
+            ):
                 return True
             start = squeezed.find(cue, start + 1)
     return _CUE_SPACED_RE.search(_CUE_WHITESPACE_RE.sub(" ", folded)) is not None

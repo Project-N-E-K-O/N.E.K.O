@@ -244,6 +244,18 @@ def test_other_kinds_are_skipped_missing_kind_is_accepted():
     assert dx.parse_extracted_terms(raw, "别提加班") == []
 
 
+def test_case_sensitive_terms_need_the_same_case_in_the_text():
+    """"US" is not backed by the pronoun "us" (the gates match it with case)."""
+    raw = json.dumps({"bans": [{"term": "US"}]})
+    assert dx.parse_extracted_terms(raw, "stop talking about us") == []
+    assert dx.parse_extracted_terms(raw, "stop talking about the US") == ["US"]
+
+
+def test_referent_with_doubled_spaces_is_still_empty():
+    raw = json.dumps({"bans": [{"term": "This  Topic"}]})
+    assert dx.parse_extracted_terms(raw, "stop talking about This  Topic") == []
+
+
 def test_capitalized_multiword_referents_are_dropped():
     raw = json.dumps({"bans": [{"term": "This Topic"}, {"term": "US"}]})
     assert dx.parse_extracted_terms(raw, "stop talking about This Topic and the US") == ["US"]
@@ -376,18 +388,27 @@ def test_a_hanging_tier_is_cut_by_the_timeout(monkeypatch):
     import config as config_module
 
     monkeypatch.setattr(config_module, "USER_DIRECTIVE_EXTRACTION_TIMEOUT_SECONDS", 0.05)
+    events = []
 
     async def _create(model, base_url, api_key, **kwargs):
         async def _ainvoke(prompt):
             if model == "m":
-                await asyncio.sleep(10)
+                try:
+                    await asyncio.sleep(10)
+                except asyncio.CancelledError:
+                    events.append("recognition-cancelled")
+                    raise
+                # Only reached without the timeout: a different answer.
+                return SimpleNamespace(content='{"bans": [{"term": "考研"}]}')
+            events.append("conversation-called")
             return SimpleNamespace(content='{"bans": [{"term": "mc"}]}')
 
         return SimpleNamespace(ainvoke=_ainvoke, aclose=AsyncMock())
 
     monkeypatch.setattr("utils.llm_client.create_chat_llm_async", _create)
     config = _Config({"recognition": _USABLE, "conversation": dict(_USABLE, model="big")})
-    assert _confirm(config) == ["mc"]
+    assert _confirm(config, judged=("以后别聊mc和考研了",)) == ["mc"]
+    assert events == ["recognition-cancelled", "conversation-called"]
 
 
 def test_call_type_is_tagged(monkeypatch):

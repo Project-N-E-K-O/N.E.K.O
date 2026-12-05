@@ -56,6 +56,7 @@ from config.prompts.prompts_directives import (
     get_directive_extraction_speakers,
     has_explicit_ban_cue,
     is_semantically_empty_term,
+    term_needs_case_sensitive_match,
 )
 from utils.logger_config import get_module_logger
 
@@ -231,15 +232,16 @@ def build_extraction_prompt(
     return prompt, "\n".join(kept_bodies + judged_bodies)
 
 
-def _squeeze(text: str) -> str:
-    """Casefolded, NFKC, whitespace-free, script-folded form for containment checks."""
+def _squeeze(text: str, *, fold_case: bool = True) -> str:
+    """NFKC, whitespace-free, script-folded (and casefolded) form for containment checks."""
     folded = unicodedata.normalize("NFKC", text or "")
     try:
         from memory.script_fold import fold_script
         folded = fold_script(folded)
     except Exception:  # pragma: no cover - defensive
         pass
-    return _WHITESPACE_RE.sub("", folded).casefold()
+    squeezed = _WHITESPACE_RE.sub("", folded)
+    return squeezed.casefold() if fold_case else squeezed
 
 
 def _join_spaced_cjk(raw: Any) -> Any:
@@ -288,7 +290,9 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
     bans = parsed.get("bans")
     if not isinstance(bans, list):
         return None
-    haystacks = [_squeeze(line) for line in (shown_text or "").split("\n") if line.strip()]
+    shown_lines = [line for line in (shown_text or "").split("\n") if line.strip()]
+    haystacks = [_squeeze(line) for line in shown_lines]
+    cased_haystacks: Optional[List[str]] = None
     well_formed = [
         item for item in bans
         if isinstance(item, str) or (isinstance(item, dict) and isinstance(item.get("term"), str))
@@ -310,6 +314,13 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
         squeezed = _squeeze(term)
         if not squeezed or squeezed in seen or not any(squeezed in h for h in haystacks):
             continue
+        if term_needs_case_sensitive_match(term):
+            # "US" (the country) is backed only by "US" in the text, never by
+            # the pronoun "us": the hard gates match these terms with case.
+            if cased_haystacks is None:
+                cased_haystacks = [_squeeze(line, fold_case=False) for line in shown_lines]
+            if not any(_squeeze(term, fold_case=False) in h for h in cased_haystacks):
+                continue
         seen.add(squeezed)
         terms.append(term)
         if len(terms) >= USER_DIRECTIVE_EXTRACTION_MAX_TERMS:

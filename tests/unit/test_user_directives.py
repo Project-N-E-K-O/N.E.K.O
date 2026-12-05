@@ -350,14 +350,16 @@ def _arecord(mgr, name, term, **kwargs):
     )
 
 
-def test_arecord_marks_pending_injection(tmp_path):
+def test_arecord_marks_pending_injection(tmp_path, monkeypatch):
     """A stored directive raises the in-process flag main_logic consumes to inject."""
     mgr = _build_manager(tmp_path)
     name = "Neko"
     assert mgr.take_pending_injection(name) is False  # Initially clean.
-    # Stamped before this manager existed, so the file check cannot report it:
-    # only the in-process flag can make the next take True.
-    stored = _arecord(mgr, name, "小明", now=mgr._injection_origin - 60)
+    # Said and written before this manager existed, so the file check cannot
+    # report it: only the in-process flag can make the next take True.
+    monkeypatch.setattr("memory.user_directives._now", lambda: mgr._injection_origin - 60)
+    stored = _arecord(mgr, name, "小明")
+    monkeypatch.undo()
     assert stored
     assert mgr.take_pending_injection(name) is True
     assert mgr.take_pending_injection(name) is False
@@ -722,6 +724,33 @@ def test_migration_under_write_fence_filters_in_memory_and_retries_later(
     mgr2 = _build_manager(tmp_path)
     assert mgr2.get_active_terms(name, now=1001.0) == ["mc"]
     assert _read_file(tmp_path, name)["version"] == 2
+
+
+def test_an_older_turn_written_later_is_still_reported(tmp_path):
+    """Confirmations can finish out of order: B (newer turn) lands first, then
+    A (older turn). The reader must still report A, and A must not shorten B."""
+    import time
+
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    t = time.time()
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=t - 5)
+    assert reader.take_pending_injection(name) is True
+    writer.record(name, locale="zh", kind="ban_topic", term="加班", source="llm", now=t - 30)
+    assert reader.take_pending_injection(name) is True
+
+
+def test_an_older_repeat_never_moves_a_directive_backwards(tmp_path):
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=2000.0)
+    before = mgr.get_active(name, now=2001.0)[0]
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0)
+    after = mgr.get_active(name, now=2001.0)[0]
+    assert after["last_seen_at"] == before["last_seen_at"] == 2000.0
+    assert after["expire_at"] >= before["expire_at"]
+    assert after["hit_count"] == 2
 
 
 def test_reader_process_filters_but_never_rewrites(tmp_path, monkeypatch):

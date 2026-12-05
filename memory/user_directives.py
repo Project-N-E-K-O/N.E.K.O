@@ -237,9 +237,29 @@ def _normalize_entry(raw: Any) -> Optional[Dict[str, Any]]:
             "expire_at": expire_at,
             "hit_count": max(1, hit_count),
             "source": raw.get("source") or "regex",
+            **_written_at_field(raw.get("written_at")),
         }
     except Exception:
         return None
+
+
+def _written_at_field(raw: Any) -> Dict[str, float]:
+    """``{"written_at": x}`` for a usable stored value, else ``{}`` (older files)."""
+    if isinstance(raw, bool):
+        return {}
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return {}
+    return {"written_at": value} if value > 0 else {}
+
+
+def _write_mark(entry: Dict[str, Any]) -> float:
+    """When ``entry`` was last written; older files only have ``last_seen_at``."""
+    try:
+        return float(entry.get("written_at") or entry.get("last_seen_at") or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def _is_regex_free_version(raw: Any) -> bool:
@@ -659,22 +679,30 @@ class UserDirectivesManager:
         term = term_norm
         key = (kind, term.casefold())
         with self._get_lock(name):
-            # Stamped under the lock: the cross-process pending check compares
-            # ``last_seen_at`` against the newest value it has seen, so stamps
-            # must follow the order writes land in.
+            # ``ts`` is when the user said it (the caller may pass the turn's
+            # time, which can be older than an entry written a moment ago).
+            # ``written_at`` is when this write lands, taken under the lock: the
+            # cross-process pending check compares it, so it must follow the
+            # order writes land in, whatever the turns' own times are.
             ts = float(now if now is not None else _now())
+            written_at = _now()
             entries = self._load_unlocked(name)
             prev = [dict(e) for e in entries]
             target: Optional[Dict[str, Any]] = None
             for e in entries:
                 if (e["kind"], e["term"].casefold()) == key:
                     hits = int(e.get("hit_count", 1)) + 1
-                    e["last_seen_at"] = ts
+                    # Never moved backwards: an older turn confirmed after a newer
+                    # one must not shorten a directive that is already longer-lived.
+                    e["last_seen_at"] = max(float(e.get("last_seen_at", 0)), ts)
                     # Renewal uses the incremented repeat count; this repetition itself
                     # proves another user reminder and must affect current renewal,
                     # not wait for another future hit.
-                    e["expire_at"] = ts + _effective_ttl(hits)
+                    e["expire_at"] = max(
+                        float(e.get("expire_at", 0)), ts + _effective_ttl(hits),
+                    )
                     e["hit_count"] = hits
+                    e["written_at"] = written_at
                     if _SOURCE_RANK.get(source, 0) > _SOURCE_RANK.get(e.get("source"), 0):
                         e["source"] = source
                     target = e
@@ -689,6 +717,7 @@ class UserDirectivesManager:
                     "expire_at": ts + _effective_ttl(1),
                     "hit_count": 1,
                     "source": source,
+                    "written_at": written_at,
                 }
                 entries.append(target)
             # Rotate both refreshed and newly inserted entries to enforce storage cap.
@@ -811,12 +840,15 @@ class UserDirectivesManager:
     ) -> bool:
         """Whether the file holds an active entry newer than this process last reported.
 
-        "Newer" compares ``last_seen_at`` against a per-character watermark,
-        which then moves up to the newest value seen. A watermark rather than
-        a remembered term set, so that a repeated ban (same term, refreshed
-        ``last_seen_at`` and a longer TTL) is reported again, as an in-process
-        repeat always was; and the watermark follows the entries' own
-        timestamps rather than the time of this check, so an entry stamped
+        "Newer" compares each entry's ``written_at`` (when the write landed,
+        stamped under the writer's lock; ``last_seen_at`` for older files)
+        against a per-character watermark, which then moves up to the newest
+        value seen. Not ``last_seen_at``: that is when the user said it, and an
+        older turn confirmed after a newer one would carry an older value and
+        be missed for good. A watermark rather than a remembered term set, so
+        a repeated ban (same term, rewritten) is reported again, as an
+        in-process repeat always was; and the watermark follows the entries'
+        own stamps rather than the time of this check, so an entry stamped
         just before a check but written just after it is still caught next
         time. Removals and expiries never report: there is nothing new to add.
 
@@ -826,7 +858,7 @@ class UserDirectivesManager:
         ts = float(now if now is not None else _now())
         newest = max(
             (
-                float(e.get("last_seen_at", 0))
+                _write_mark(e)
                 for e in entries
                 if float(e.get("expire_at", 0)) > ts
             ),
