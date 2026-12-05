@@ -1575,6 +1575,81 @@ def test_restoring_puts_the_previous_handlers_back() -> None:
     assert signal.getsignal(signal.SIGTERM) == original
 
 
+def test_the_interrupt_handler_blinds_further_signals(monkeypatch) -> None:
+    """Closing a terminal sends SIGHUP twice; the second must not interrupt cleanup."""
+    from scripts.dev_launcher import __main__ as cli
+
+    installed: dict[int, object] = {}
+    monkeypatch.setattr(
+        cli.signal, "signal", lambda signum, handler: installed.setdefault(signum, handler)
+    )
+
+    with pytest.raises(KeyboardInterrupt):
+        cli._raise_interrupt(signal.SIGTERM, None)
+
+    assert installed[signal.SIGTERM] == cli.signal.SIG_IGN
+    if hasattr(signal, "SIGHUP"):
+        assert installed[signal.SIGHUP] == cli.signal.SIG_IGN
+
+
+def test_install_skips_a_signal_that_is_already_ignored(monkeypatch) -> None:
+    """Under nohup the signal is already SIG_IGN; taking it over would defeat nohup."""
+    from scripts.dev_launcher import __main__ as cli
+
+    installed: dict[int, object] = {}
+    monkeypatch.setattr(cli.sys, "platform", "linux")
+    monkeypatch.setattr(
+        cli.signal, "signal", lambda signum, handler: installed.setdefault(signum, handler)
+    )
+    monkeypatch.setattr(cli.signal, "getsignal", lambda signum: cli.signal.SIG_IGN)
+
+    restore = cli.install_termination_handlers()
+    restore()
+
+    assert installed == {}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals only")
+def test_a_second_signal_cannot_interrupt_the_cleanup() -> None:
+    from scripts.dev_launcher import __main__ as cli
+
+    restore = cli.install_termination_handlers()
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            os.kill(os.getpid(), signal.SIGHUP)
+            time.sleep(0.05)
+
+        assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+
+        # The cleanup the first signal started must survive a second one.
+        os.kill(os.getpid(), signal.SIGHUP)
+        time.sleep(0.05)
+    finally:
+        restore()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals only")
+def test_an_already_ignored_signal_is_left_alone() -> None:
+    from scripts.dev_launcher import __main__ as cli
+
+    old = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    restore = None
+    try:
+        restore = cli.install_termination_handlers()
+        assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+        assert signal.getsignal(signal.SIGTERM) is cli._raise_interrupt
+
+        restore()
+        restore = None
+        assert signal.getsignal(signal.SIGHUP) == signal.SIG_IGN
+    finally:
+        if restore is not None:
+            restore()
+        signal.signal(signal.SIGHUP, old)
+
+
+
 # --------------------------------------------------------------------------- #
 # The port probe must see an IPv6-only listener (round-6 review item 3)
 # --------------------------------------------------------------------------- #

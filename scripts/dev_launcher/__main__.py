@@ -130,7 +130,21 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _raise_interrupt(signum: int, frame: object) -> None:
-    """Turn a termination signal into KeyboardInterrupt so the Ctrl+C cleanup runs."""
+    """Turn a termination signal into KeyboardInterrupt so the Ctrl+C cleanup runs.
+
+    Closing a terminal delivers SIGHUP twice within a fraction of a millisecond, so
+    the first signal makes the handler ignore further ones: the cleanup it starts
+    must not be interrupted by the second.
+    """
+    # Keep this the very first statement: it narrows the window for a second signal.
+    for name in ("SIGTERM", "SIGHUP"):
+        other = getattr(signal, name, None)
+        if other is None:
+            continue
+        try:
+            signal.signal(other, signal.SIG_IGN)
+        except (ValueError, OSError):
+            pass
     raise KeyboardInterrupt
 
 
@@ -145,6 +159,9 @@ def install_termination_handlers() -> Callable[[], None]:
     for name in ("SIGTERM", "SIGHUP"):
         signum = getattr(signal, name, None)
         if signum is None:
+            continue
+        if signal.getsignal(signum) == signal.SIG_IGN:
+            # Started under nohup (or similar): keep ignoring this signal.
             continue
         try:
             previous[signum] = signal.signal(signum, _raise_interrupt)
