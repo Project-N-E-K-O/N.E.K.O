@@ -1058,3 +1058,63 @@ async def test_proactive_chat_stops_when_the_next_request_would_be_thirty_minute
     last = dt.datetime.fromisoformat(requests[-1]["sim_time"]).timestamp()
     assert last - first < 30 * 60
     assert len(requests) == stopped[0]["unanswered"]
+
+
+class _SpeakingPage(FakePage):
+    """The backend speaks on every proactive request (``success`` and ``action == "chat"``)."""
+
+    async def proactive_chat(self, *, enabled_modes, base_interval_seconds, now=None) -> dict:
+        result = await super().proactive_chat(enabled_modes=enabled_modes, base_interval_seconds=base_interval_seconds)
+        result["body"]["success"] = True
+        return result
+
+
+def _stops(engine: Engine) -> list[dict]:
+    return [event for event in engine.recorder.read_stream("events") if event["event"] == "proactive_stopped"]
+
+
+async def test_a_stop_is_recorded_even_when_the_sandbox_cap_is_reached_at_the_same_time(tmp_path):
+    page = _SpeakingPage()
+    engine = _engine(tmp_path, page=page, max_requests=8)
+    assert await engine._run_session(_session("walk_away", linger=3 * 3600.0)) is True
+    assert page.log.count("proactive") == 8
+    assert [event["unanswered"] for event in _stops(engine)] == [8]
+
+
+async def test_a_pause_that_runs_past_the_thirty_minutes_stops_before_sending(tmp_path):
+    page = _SpeakingPage()
+    engine = _engine(tmp_path, page=page, max_requests=0)
+    calls = {"n": 0}
+    original = engine._control_point
+
+    async def pausing(where: str) -> None:
+        calls["n"] += 1
+        await original(where)
+        if calls["n"] == 3 and where.startswith("lingering"):
+            # The run was paused; simulated time went on by 31 minutes meanwhile.
+            await engine._advance(by=31 * 60.0, why="paused")
+
+    engine._control_point = pausing
+    assert await engine._run_session(_session("walk_away", linger=3 * 3600.0)) is True
+    requests = [event for event in engine.recorder.read_stream("events") if event["event"] == "proactive_request"]
+    first = dt.datetime.fromisoformat(requests[0]["sim_time"]).timestamp()
+    assert all(dt.datetime.fromisoformat(event["sim_time"]).timestamp() - first < 30 * 60 for event in requests)
+    assert len(_stops(engine)) == 1
+
+
+async def test_only_a_message_she_really_sent_resets_the_unanswered_count(tmp_path):
+    from tests.nekobox.llm import LlmError
+
+    class SilentUser(FakeUser):
+        async def next_message(self, context, dialogue, *, pictures=None) -> SimUserMessage:
+            if context.trigger == "proactive":
+                raise LlmError("the simulated user's model failed")
+            return await super().next_message(context, dialogue, pictures=pictures)
+
+    page = _SpeakingPage()
+    engine = _engine(tmp_path, page=page, reply_probability=1.0, max_requests=0)
+    engine.simuser = SilentUser()
+    assert await engine._run_session(_session("close", linger=3 * 3600.0)) is True
+    # She meant to answer every time but nothing went out: the page keeps counting and stops.
+    assert page.log.count("proactive") == 8
+    assert [event["unanswered"] for event in _stops(engine)] == [8]

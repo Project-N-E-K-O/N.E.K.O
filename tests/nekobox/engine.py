@@ -1540,21 +1540,30 @@ class Engine:
         timer = ProactiveTimer(proactive.base_interval_seconds, self.rng)
         requests = 0
         cap = proactive.max_requests_per_linger
+        def stopped_at(when: float) -> bool:
+            # Nobody answered for long enough: the page sends nothing more until she writes.
+            if not timer.stop_due(when):
+                return False
+            self._event("proactive_stopped", session_id=session.session_id, unanswered=timer.unanswered)
+            return True
+
         while True:
             delay = timer.next_delay()
             earliest = self._last_user_message_epoch + MIN_SECONDS_AFTER_USER_INPUT
             fire_at = max(self.sim_epoch() + delay, earliest)
-            if not proactive.enabled or (cap and requests >= cap) or fire_at >= end_epoch:
+            # Before the window's end and the sandbox cap: a stop that already happened is recorded.
+            if stopped_at(fire_at):
                 break
-            if timer.stop_due(fire_at):
-                # Nobody answered for long enough: the page sends nothing more until she writes.
-                self._event("proactive_stopped", session_id=session.session_id, unanswered=timer.unanswered)
+            if not proactive.enabled or (cap and requests >= cap) or fire_at >= end_epoch:
                 break
             await self._control_point(f"lingering in {session.session_id}")
             await self._advance(to=dt.datetime.fromtimestamp(fire_at), why="proactive_timer")
             if self.sim_epoch() >= end_epoch:
                 # Simulated time went on while the run was paused, and the window's
                 # time is up: the request that was due belongs to no window any more.
+                break
+            if stopped_at(self.sim_epoch()):
+                # A pause took the firing past the line, as a late tick on the page.
                 break
             if not self.front.connected:
                 self._event("page_lost_during_linger", session_id=session.session_id, closed=self.front.closed_by_server)
@@ -1614,6 +1623,7 @@ class Engine:
             if delivered and answers and self.sim_epoch() < end_epoch:
                 reading = min(self.rng.uniform(5.0, 40.0), max(0.0, end_epoch - self.sim_epoch()))
                 await self._advance(by=reading, why="noticing_proactive")
+                last_message = self._last_user_message_epoch
                 answered = await self._converse(
                     session,
                     planned_turns=self.rng.randint(1, MAX_PROACTIVE_REPLY_TURNS),
@@ -1624,7 +1634,9 @@ class Engine:
                     # The page went and would not come back: nothing is left to linger in.
                     self._event("page_lost_during_linger", session_id=session.session_id, closed=self.front.closed_by_server)
                     return
-                timer.reset()
+                if self._last_user_message_epoch != last_message:
+                    # Only a message she really sent resets the page's timer.
+                    timer.reset()
         if self.sim_epoch() < end_epoch:
             await self._advance(to=dt.datetime.fromtimestamp(end_epoch), why=f"linger_{session.ending}")
 

@@ -111,12 +111,13 @@ function createWindow(pathname, options = {}) {
             const queued = window.__responses && window.__responses.length ? window.__responses.shift() : null;
             const reply = queued || window.__proactiveResponse || CHAT;
             const status = reply.status || 200;
-            return Promise.resolve({
+            // A test may hold the answer back (window.__gate) to act while the request is in flight.
+            return Promise.resolve(window.__gate).then(() => ({
                 ok: status === 200,
                 status,
                 json: async () => reply,
                 clone() { return this; },
-            });
+            }));
         },
         BroadcastChannel: FakeBroadcastChannel,
     };
@@ -537,7 +538,70 @@ test('a stopped leader resumes from a heartbeat even when it missed the activity
     chat.heartbeat();
     flush();
     assert.equal(pet.state().stopped, false);
-    assert.ok(pet.timer(), 'rescheduled from the copy');
+    assert.equal(pet.appState.proactiveChatBackoffLevel, 0, 'back to the initial pace, as after any activity');
+    assert.ok(Math.abs(pet.scheduledDelay() - normalDelay(0)) < 1, 'rescheduled from the copy at the initial pace');
+});
+
+test('a reply while the proactive request is still in flight means that message was answered', async () => {
+    for (const act of [(w) => w.window.resetProactiveChatBackoff(), (w) => w.emit('pointerdown')]) {
+        const pet = single();
+        pet.window.scheduleProactiveChat();
+        await deliver(pet, 2);
+        let release;
+        pet.window.__gate = new Promise((resolve) => { release = resolve; });
+        const pending = pet.fire();
+        await new Promise((resolve) => setImmediate(resolve));
+        act(pet);  // the message reached the page over the socket; the user reacts before the answer
+        delete pet.window.__gate;
+        release();
+        await pending;
+        assert.equal(pet.state().count, 0, 'not counted after the reaction');
+        await pet.fire();
+        assert.equal(pet.state().count, 1, 'the next one counts again');
+    }
+});
+
+test('a pet window that opens while the chat window is slowed down takes over the longer wait', async () => {
+    const { pet, chat } = petAndChat();
+    await deliverWithHeartbeats(pet, [chat], 7);
+    pet.unload();
+    flush();
+    assert.equal(chat.window.isProactiveLeader(), true);
+    const pet2 = createWindow('/', { captureIntervals: true });
+    pet2.appState.proactiveChatBackoffLevel = 7;
+    pet2.window.scheduleProactiveChat();
+    assert.ok(Math.abs(pet2.scheduledDelay() - normalDelay(7)) < 1, 'armed before it heard anyone');
+    flush();
+    assert.equal(pet2.state().count, 7);
+    assert.ok(Math.abs(pet2.scheduledDelay() - normalDelay(7) * 8) < 1, 'rescheduled with the inherited x8');
+});
+
+test('a cleared copy that arrives only with a heartbeat cancels a doubled wait without touching the level', async () => {
+    const { pet, chat } = petAndChat();
+    await deliverWithHeartbeats(pet, [chat], 6);
+    assert.ok(Math.abs(pet.scheduledDelay() - normalDelay(6) * 4) < 1);
+    chat.emit('keydown');
+    queue.length = 0;  // the activity message is lost
+    clock.now += 1000;
+    chat.heartbeat();
+    flush();
+    assert.equal(pet.state().count, 0);
+    assert.equal(pet.appState.proactiveChatBackoffLevel, 6);
+    assert.ok(Math.abs(pet.scheduledDelay() - normalDelay(6)) < 1, 'normal wait again');
+});
+
+test('a cleared copy with the same stamp as the count it clears still wins', async () => {
+    const { pet } = petAndChat();
+    await pet.fire();
+    const counted = pet.state();
+    assert.equal(counted.count, 1);
+    channels[0].onmessage({ data: { type: 'heartbeat', id: 'zzz', rank: 1,
+        unanswered: { count: 0, since: 0, stopped: false, at: counted.at } } });
+    assert.equal(pet.state().count, 0);
+    // ... but a copy with a count does not win a tie against the one already held.
+    channels[0].onmessage({ data: { type: 'heartbeat', id: 'zzz', rank: 1,
+        unanswered: { count: 5, since: 1, stopped: false, at: pet.state().at } } });
+    assert.equal(pet.state().count, 0);
 });
 
 test('a stop for the 30-minute line also reaches the other window', async () => {

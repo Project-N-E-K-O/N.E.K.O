@@ -206,20 +206,37 @@
             && typeof rec.at === 'number' && isFinite(rec.at);
     }
 
-    // 别的窗口带来的计数比自己这份新时换成它的。leader 因此从「在发」变成「停下」时
-    // 撤掉排着的文字定时器；从「停下」变成「在发」时（错过了那次动静的广播）重新排。
+    function _isClearedRecord(rec) {
+        return rec.count === 0 && !rec.stopped;
+    }
+
+    // 别的窗口带来的计数比自己这份新时换成它的；时间戳相同时清零的那份优先（两个窗口
+    // 可能在同一毫秒里一个计数、一个清零，宁可少算一次）。leader 随之调整排着的文字定时器：
+    // 从「在发」变成「停下」时撤掉；从「停下」变成「在发」时（错过了那次动静的广播）
+    // 回到初始节奏重新排；还在发、但拉长的倍数变了（刚接班的窗口拿到更大的计数，或者清零）
+    // 时按新倍数重排。
     function _adoptUnansweredFromPeer(rec) {
-        if (!_isUnansweredRecord(rec) || !(rec.at > _unanswered.at)) return;
+        if (!_isUnansweredRecord(rec)) return;
+        var newer = rec.at > _unanswered.at
+            || (rec.at === _unanswered.at && _isClearedRecord(rec) && !_isClearedRecord(_unanswered));
+        if (!newer) return;
         var wasStopped = _unanswered.stopped;
+        var oldMultiplier = _unansweredDelayMultiplier();
         _unanswered = { count: rec.count, since: rec.since, stopped: rec.stopped, at: rec.at };
-        if (wasStopped === _unanswered.stopped || !isProactiveLeader()) return;
+        if (!isProactiveLeader()) return;
         if (_unanswered.stopped) {
-            if (!S.isRecording && S.proactiveChatTimer) {
+            if (!wasStopped && !S.isRecording && S.proactiveChatTimer) {
                 clearTimeout(S.proactiveChatTimer);
                 S.proactiveChatTimer = null;
+                console.log('[ProactiveChat] 另一个窗口里主动搭话已因没人回应停下，本窗口同样停下');
             }
-            console.log('[ProactiveChat] 另一个窗口里主动搭话已因没人回应停下，本窗口同样停下');
-        } else if (!S.isProactiveChatRunning) {
+            return;
+        }
+        if (S.isProactiveChatRunning) return;
+        if (wasStopped) {
+            S.proactiveChatBackoffLevel = 0;
+            scheduleProactiveChat();
+        } else if (oldMultiplier !== _unansweredDelayMultiplier() && !S.isRecording && S.proactiveChatTimer) {
             scheduleProactiveChat();
         }
     }
@@ -1599,6 +1616,9 @@
 
             console.log('触发主动搭话...');
             S.isProactiveChatRunning = true; // 加锁
+            // 请求在途期间（后端先通过 WebSocket 说出这句、再收尾才回应答）用户回了话或有动静，
+            // 计数会被清零、时间戳变化：这一句已经有人回应，不再计入。
+            var unansweredStampAtSend = _unanswered.at;
 
             var triggered = false;
             try {
@@ -1608,7 +1628,7 @@
             }
 
             // 后端真的说了一句才算一次没人回应；让路、跳过、被拒、没发出去的都不算。
-            if (_lastTextProactiveDelivered) {
+            if (_lastTextProactiveDelivered && _unanswered.at === unansweredStampAtSend) {
                 _noteUnansweredDelivery();
             }
 
