@@ -1462,3 +1462,49 @@ def test_run_once_stops_everything_on_a_plain_failure(tmp_path: Path, monkeypatc
         cli.run_once(_config(tmp_path), LogBus(), dry_run=False)
 
     assert calls == ["backend", "servers"]
+
+
+# --------------------------------------------------------------------------- #
+# Cancelling during the pull still records what it owes (round-6 review item 1)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_cancel_after_the_pull_still_records_the_work_it_owes(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Regression: cancelling right after update_checkout dropped the pulled work."""
+    _seed_, work = _seed(tmp_path)
+    package = work / "frontend" / "plugin-manager" / "package.json"
+    package.parent.mkdir(parents=True)
+    package.write_text("{}", encoding="utf-8")
+    state_file = tmp_path / "launcher.state.json"
+    config = _config(work, state_path=state_file)
+    pipeline = Pipeline(config, LogBus(), state=LaunchState())
+
+    def cancelling_update(config, bus, *, dry_run, on_progress=None):
+        # update_checkout does not watch the cancel flag: the fast-forward completes.
+        pipeline.cancel()
+        return gitops.UpdateOutcome(
+            updated=True, before="a" * 40, after="b" * 40, route="direct origin"
+        )
+
+    def explode(*_args, **_kwargs):
+        raise AssertionError("a cancelled run must not sync dependencies or build")
+
+    monkeypatch.setattr(gitops, "update_checkout", cancelling_update)
+    monkeypatch.setattr(
+        gitops,
+        "changed_paths",
+        lambda repo, before, after: ["uv.lock", "frontend/plugin-manager/package-lock.json"],
+    )
+    monkeypatch.setattr(frontend_mod, "sync_dependencies", explode)
+    monkeypatch.setattr(frontend_mod, "build_frontend", explode)
+
+    result = pipeline.run(dry_run=False)
+
+    assert result.kind == "cancelled"
+    saved = LaunchState.load(state_file)
+    assert saved.deps_pending is True
+    assert saved.node_deps_pending == {"frontend/plugin-manager": True}
+

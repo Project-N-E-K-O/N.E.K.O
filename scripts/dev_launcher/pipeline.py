@@ -216,18 +216,21 @@ class Pipeline:
         report.updated = outcome.updated
         report.route = outcome.route
         report.diverged = outcome.diverged
-        if self.cancelled:
-            self.stop_all()
-            return PipelineResult(ok=False, report=report, failure=build_failure("已取消"), kind=KIND_CANCELLED)
-
         # A failed sync/build from the previous run must be retried even though
         # this run has no new commits to diff against.
+        #
+        # Record what the pull owes before honouring cancel: the fast-forward already
+        # happened, so the next run must still sync/build what it brought in.
         paths = gitops.changed_paths(repo, outcome.before, outcome.after)
         plan = self._plan_work(paths)
         if not dry_run:
             # Written before the first step runs: whatever comes next may never happen
             # (reused backend, --no-launch, Ctrl+C), and a lost flag is never retried.
             self._record_plan(plan)
+
+        if self.cancelled:
+            self.stop_all()
+            return PipelineResult(ok=False, report=report, failure=build_failure("已取消"), kind=KIND_CANCELLED)
 
         if plan.deps or self._state.deps_pending:
             if self._state.deps_pending and not plan.deps:
