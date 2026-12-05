@@ -84,6 +84,7 @@ _CHARACTER_WRITE_ROUTES: tuple[tuple[str, frozenset[str]], ...] = (
     ("/process/", frozenset({"POST"})),
     ("/renew/", frozenset({"POST"})),
     ("/settle/", frozenset({"POST"})),
+    ("/replay_character_outbox/", frozenset({"POST"})),
     # Reflection synthesis and surfaced cooldown registration also write reflections.json /
     # surfaced.json under character directories; late post-deletion writes recreate old identities.
     ("/reflect/", frozenset({"POST"})),
@@ -694,7 +695,7 @@ async def reload_memory_components(
                 # Claim release and explicit new-identity resume finalize release transactions and cannot
                 # depend on manager reload success. Release by token, preserving same-name concurrent
                 # transactions' publication holds.
-                from . import outbox_infra, review
+                from . import review
 
                 try:
                     for name in sorted(requested_claim_releases):
@@ -708,8 +709,6 @@ async def reload_memory_components(
                             name,
                             requested_resume_generations.get(name),
                         )
-                    for name in sorted(requested_resume_names | requested_claim_releases.keys()):
-                        outbox_infra._schedule_resumed_outbox_replay(name)
                 except Exception as resume_exc:
                     logger.error(
                         "[MemoryServer] reload 收尾恢复派生任务准入失败: names=%s claims=%s err=%s",
@@ -1780,3 +1779,13 @@ async def reload_config(request: Request):
     except Exception as e:
         logger.error(f"重新加载配置时出错: {e}", exc_info=True)
         return {"status": "error", "message": str(e)}
+
+
+@app.post("/replay_character_outbox/{lanlan_name}")
+async def replay_character_outbox(lanlan_name: str):
+    """Schedule pending work after the caller commits or rolls back a character change."""
+    from . import outbox_infra
+
+    name = validate_lanlan_name(lanlan_name)
+    outbox_infra._schedule_resumed_outbox_replay(name)
+    return {"status": "success"}

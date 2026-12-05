@@ -152,6 +152,22 @@ async def notify_memory_server_reload(
     return False
 
 
+async def notify_memory_server_outbox_replay(character_name: str) -> None:
+    """Request one character's outbox replay after its on-disk lifecycle change."""
+    from urllib.parse import quote
+    from utils.internal_http_client import get_internal_http_client
+
+    encoded_name = quote(character_name, safe="")
+    try:
+        response = await get_internal_http_client().post(
+            f"http://127.0.0.1:{MEMORY_SERVER_PORT}/replay_character_outbox/{encoded_name}",
+            timeout=2.0,
+        )
+        response.raise_for_status()
+    except Exception as exc:
+        logger.warning("未能通知记忆服务器重放 %s 的 outbox: %s", character_name, exc)
+
+
 async def release_memory_server_character(
     character_name: str,
     *,

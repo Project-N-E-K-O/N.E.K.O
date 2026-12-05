@@ -3010,9 +3010,23 @@ async def test_rename_catgirl_moves_runtime_and_legacy_memory_storage(monkeypatc
             before = json.loads((await characters_router_module.get_current_catgirl()).body)
             websocket = AsyncMock()
             sessions = {"旧角色": SimpleNamespace(is_active=False, session=None, websocket=websocket)}
+            finalize = characters_router_module.finalize_character_recent_rename
+            publication_order = []
+
+            def record_finalize(result):
+                finalize(result)
+                publication_order.append("finalized")
+
+            async def record_replay(name):
+                assert (Path(cm.memory_dir) / name / "recent.json").is_file()
+                publication_order.append(name)
+
+            outbox_replay = AsyncMock(side_effect=record_replay)
             with (
                 patch("main_routers.characters_router.notify.httpx.AsyncClient", return_value=fake_client),
                 patch.object(characters_router_module, "get_session_manager", return_value=sessions),
+                patch.object(characters_router_module, "finalize_character_recent_rename", record_finalize),
+                patch.object(characters_router_module, "notify_memory_server_outbox_replay", outbox_replay),
             ):
                 rename_result = await characters_router_module.rename_catgirl(
                     "旧角色",
@@ -3026,6 +3040,8 @@ async def test_rename_catgirl_moves_runtime_and_legacy_memory_storage(monkeypatc
 
             assert rename_result["success"] is True
             assert rename_result["memory_renamed"] is True
+            outbox_replay.assert_awaited_once_with("新角色")
+            assert publication_order == ["finalized", "新角色"]
             saved_characters = cm.load_characters()
             assert "新角色" in saved_characters.get("猫娘", {})
             assert "旧角色" not in saved_characters.get("猫娘", {})

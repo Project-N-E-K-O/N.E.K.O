@@ -942,7 +942,7 @@ async def test_resume_and_startup_replay_share_active_outbox_work(tmp_path, monk
 
 
 @pytest.mark.asyncio
-async def test_reload_replays_published_rename_when_component_reload_fails(tmp_path, monkeypatch):
+async def test_explicit_replay_reads_the_published_rename(tmp_path, monkeypatch):
     from app.memory_server import outbox_infra, runtime
     from memory.outbox import OP_POST_TURN_SIGNALS
 
@@ -953,16 +953,36 @@ async def test_reload_replays_published_rename_when_component_reload_fails(tmp_p
     config.aload_characters.return_value = {"猫娘": {"Renamed": {}, "Other": {}}}
     handler = AsyncMock()
     monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, OP_POST_TURN_SIGNALS, handler)
-    monkeypatch.setattr(runtime, "CompressedRecentHistoryManager", MagicMock(side_effect=RuntimeError))
     before = set(runtime._BACKGROUND_TASKS)
 
-    assert await runtime.reload_memory_components(resume_derived_task_names={"Renamed"}) is False
+    assert await runtime.replay_character_outbox("Renamed") == {"status": "success"}
     await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
     await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
 
     handler.assert_awaited_once_with("Renamed", {"work": "retained"})
     assert await outbox.apending_ops("Renamed") == []
     assert len(await outbox.apending_ops("Other")) == 1
+
+
+@pytest.mark.asyncio
+async def test_admission_resume_does_not_replay_the_local_ledger_by_default(tmp_path, monkeypatch):
+    from app.memory_server import outbox_infra, runtime
+    from memory.outbox import OP_POST_TURN_SIGNALS
+
+    outbox, _ = _install_fresh_memory_state(str(tmp_path))
+    name = "小天"
+    await outbox.aappend_pending(name, OP_POST_TURN_SIGNALS, {"work": "predates restore"})
+    handler = AsyncMock()
+    monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, OP_POST_TURN_SIGNALS, handler)
+    monkeypatch.setattr(runtime, "CompressedRecentHistoryManager", MagicMock(side_effect=RuntimeError))
+    before = set(runtime._BACKGROUND_TASKS)
+
+    assert await runtime.reload_memory_components(resume_derived_task_names={name}) is False
+    await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
+    await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
+
+    handler.assert_not_awaited()
+    assert len(await outbox.apending_ops(name)) == 1
 
 
 @pytest.mark.asyncio

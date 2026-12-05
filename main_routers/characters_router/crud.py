@@ -31,6 +31,7 @@ from ._shared import (
 )
 from .notify import (
     create_derived_task_claim_token,
+    notify_memory_server_outbox_replay,
     notify_memory_server_reload,
     release_memory_server_character,
     send_reload_page_notice,
@@ -983,6 +984,7 @@ async def _resume_released_character_admission(
         return f"notify_memory_server_reload failed: {exc}"
     if not resumed:
         return "notify_memory_server_reload failed: returned False"
+    await notify_memory_server_outbox_replay(name)
     return ""
 
 
@@ -1189,6 +1191,9 @@ async def _rollback_character_operation(
         )
         if not reload_notified:
             rollback_errors.append("notify_memory_server_reload failed: returned False")
+        elif not rollback_errors:
+            for name in release_derived_task_claims or {}:
+                await notify_memory_server_outbox_replay(name)
     except Exception as exc:
         rollback_errors.append(f"notify_memory_server_reload failed: {exc}")
 
@@ -1992,7 +1997,12 @@ async def _rename_catgirl_transaction(
             )
             if is_current_catgirl:
                 switch_revision = _advance_current_catgirl_switch_revision(new_name)
-            if finalize_cancelled:
+            # The rename can still roll back after the earlier config reload.
+            # Resume the moved ledger only after committing and releasing its file locks.
+            _, replay_cancelled = await _await_coroutine_to_completion(
+                notify_memory_server_outbox_replay(new_name),
+            )
+            if finalize_cancelled or replay_cancelled:
                 raise asyncio.CancelledError
 
         except asyncio.CancelledError:
