@@ -239,7 +239,7 @@ def neko_line(moment: dt.datetime, seq: int | None, text: str, *, character_name
 
 
 def gap_text(seconds: float) -> str:
-    """How long, in the words of a person: "1 天 11 小时", "3 小时 5 分钟", "25 分钟"."""
+    """How long, the way a person says it: days and hours, hours and minutes, or minutes, in the block's language."""
     minutes = max(0, int(round(seconds / 60.0)))
     days, rest = divmod(minutes, 24 * 60)
     hours, minutes = divmod(rest, 60)
