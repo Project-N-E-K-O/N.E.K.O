@@ -1,26 +1,29 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from plugin.core import host as host_module
 from plugin.core.plugin_layout import resolve_plugin_layout
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.installation_transactions import (
-    ReplacePluginError,
-    replace_plugin,
-)
-from plugin.server.application.plugins.installation_transactions import (
-    replace as replace_transaction,
-)
-from plugin.server.application.plugins.installation_transactions.replace import (
-    _plugin_is_running as plugin_is_running,
+    transaction as transaction_mod,
 )
 from plugin.server.application.plugins.installation_transactions.transaction import (
+    InstallTransactionError,
     InstallTransactionRequest,
     PluginInstallationTransaction,
+    plugin_is_running,
 )
+from plugin.server.infrastructure.config_paths import get_plugin_runtime_config_path
 from plugin.server.infrastructure.config_profiles import load_profiles_cfg_from_file
+from plugin.server.infrastructure.host_state_store import (
+    HostStateStore,
+    make_install_key,
+)
+from plugin.settings import PluginExecStateRootCollisionError
 
 pytestmark = pytest.mark.plugin_unit
 OLD_PLUGIN_MANIFEST = '[plugin]\nid = "demo"\nversion = 1\n'
@@ -38,18 +41,15 @@ def _default_replacement_lifecycle(
     async def no_op(_plugin_id: str) -> None:
         return None
 
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(tmp_path / "state"))
     monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(tmp_path / "plugins"))
-    monkeypatch.setattr(replace_transaction, "_plugin_is_running", not_running)
-    monkeypatch.setattr(replace_transaction, "_stop_plugin", no_op)
-    monkeypatch.setattr(replace_transaction, "_start_plugin", no_op)
+    monkeypatch.setattr(transaction_mod, "plugin_is_running", not_running)
+    monkeypatch.setattr(transaction_mod, "stop_plugin", no_op)
+    monkeypatch.setattr(transaction_mod, "start_plugin", no_op)
 
 
-async def _async_none() -> None:
+async def _async_none(_plugin_dir: Path) -> None:
     return None
-
-
-async def _async_false() -> bool:
-    return False
 
 
 async def _async_true() -> bool:
@@ -60,15 +60,71 @@ async def _record(events: list[str], value: str) -> None:
     events.append(value)
 
 
+def _make_tx_env(
+    tmp_path: Path,
+    *,
+    host_state_store: HostStateStore | None = None,
+) -> tuple[Path, HostStateStore, PluginCodeCatalog]:
+    exec_root = tmp_path / "plugins"
+    store = host_state_store or HostStateStore(path=tmp_path / "host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+    return exec_root, store, catalog
+
+
+def _seed_active_generation(
+    catalog: PluginCodeCatalog,
+    store: HostStateStore,
+    *,
+    plugin_id: str = "demo",
+    manifest_text: str = OLD_PLUGIN_MANIFEST,
+    channel: str = "market",
+    source_detail: dict[str, Any] | None = None,
+) -> tuple[str, Path]:
+    rel_code_path, plugin_dir = catalog.allocate_generation_dir(plugin_id)
+    (plugin_dir / "plugin.toml").write_text(manifest_text, encoding="utf-8")
+
+    def _seed(draft: dict[str, Any]) -> None:
+        installs = draft.setdefault("installs", {})
+        installs[make_install_key("user", rel_code_path)] = {
+            "root_id": "user",
+            "rel_code_path": rel_code_path,
+            "channel": channel,
+            "reason": "user_requested",
+            "source_detail": source_detail,
+            "plugin_id": plugin_id,
+            "removed": False,
+        }
+
+    store.mutate(_seed)
+    return rel_code_path, plugin_dir
+
+
+def _build_tx(
+    catalog: PluginCodeCatalog,
+    store: HostStateStore,
+    *,
+    check_root_separation: bool = False,
+) -> PluginInstallationTransaction:
+    return PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        refresh_registry=None,
+        check_root_separation=check_root_separation,
+    )
+
+
 @pytest.mark.asyncio
-async def test_replace_plugin_replaces_only_payload_and_preserves_external_user_state(
+async def test_install_transaction_replaces_only_payload_and_preserves_external_user_state(
     tmp_path: Path,
 ) -> None:
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
-    (target / "vendor").mkdir()
-    (target / "vendor" / "dependency.txt").write_text("old", encoding="utf-8")
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    _old_rel, old_dir = _seed_active_generation(catalog, store)
+    (old_dir / "vendor").mkdir()
+    (old_dir / "vendor" / "dependency.txt").write_text("old", encoding="utf-8")
 
     storage_root = tmp_path / "state"
     state_root = storage_root / "plugins" / "demo"
@@ -81,38 +137,48 @@ async def test_replace_plugin_replaces_only_payload_and_preserves_external_user_
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
 
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
-        (target / "vendor").mkdir()
-        (target / "vendor" / "dependency.txt").write_text("new", encoding="utf-8")
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, object]:
+        (new_plugin_dir / "plugin.toml").write_text(
+            NEW_PLUGIN_MANIFEST, encoding="utf-8"
+        )
+        (new_plugin_dir / "vendor").mkdir()
+        (new_plugin_dir / "vendor" / "dependency.txt").write_text(
+            "new", encoding="utf-8"
+        )
         return {"installed": True}
 
-    result = await replace_plugin(
-        layout=resolve_plugin_layout("demo", target, storage_root=storage_root),
-        install_new=install_new,
+    tx = _build_tx(catalog, store, check_root_separation=True)
+    result = await tx.install_or_replace(
+        InstallTransactionRequest(plugin_id="demo", channel="market"),
+        prepare_payload=prepare_payload,
         validate_channel_specific=_async_none,
     )
 
-    assert (target / "plugin.toml").read_text(encoding="utf-8") == NEW_PLUGIN_MANIFEST
-    assert (target / "vendor" / "dependency.txt").read_text(encoding="utf-8") == "new"
+    assert result.plugin_dir != old_dir
+    assert (result.plugin_dir / "plugin.toml").read_text(
+        encoding="utf-8"
+    ) == NEW_PLUGIN_MANIFEST
+    assert (result.plugin_dir / "vendor" / "dependency.txt").read_text(
+        encoding="utf-8"
+    ) == "new"
+    assert catalog.resolve_active_dir("demo", include_projects=False) == result.plugin_dir
     for path, content in expected_state.items():
         assert path.read_text(encoding="utf-8") == content
 
 
 @pytest.mark.asyncio
-async def test_replace_plugin_invalidates_module_cache_before_restart(
+async def test_install_transaction_invalidates_module_cache_before_restart(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    _seed_active_generation(catalog, store)
     events: list[str] = []
 
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, object]:
+        (new_plugin_dir / "plugin.toml").write_text(
+            NEW_PLUGIN_MANIFEST, encoding="utf-8"
+        )
         return {"installed": True}
 
     def evict(plugin_id: str) -> None:
@@ -120,24 +186,25 @@ async def test_replace_plugin_invalidates_module_cache_before_restart(
 
     monkeypatch.setattr(host_module, "evict_cached_plugin_modules", evict)
     monkeypatch.setattr(
-        replace_transaction,
-        "_plugin_is_running",
+        transaction_mod,
+        "plugin_is_running",
         lambda _plugin_id: _async_true(),
     )
     monkeypatch.setattr(
-        replace_transaction,
-        "_stop_plugin",
+        transaction_mod,
+        "stop_plugin",
         lambda plugin_id: _record(events, f"stop:{plugin_id}"),
     )
     monkeypatch.setattr(
-        replace_transaction,
-        "_start_plugin",
+        transaction_mod,
+        "start_plugin",
         lambda plugin_id: _record(events, f"start:{plugin_id}"),
     )
 
-    await replace_plugin(
-        layout=resolve_plugin_layout("demo", target),
-        install_new=install_new,
+    tx = _build_tx(catalog, store)
+    await tx.install_or_replace(
+        InstallTransactionRequest(plugin_id="demo", channel="market"),
+        prepare_payload=prepare_payload,
         validate_channel_specific=_async_none,
     )
 
@@ -145,87 +212,88 @@ async def test_replace_plugin_invalidates_module_cache_before_restart(
 
 
 @pytest.mark.asyncio
-async def test_replace_plugin_rejects_shared_identity_mismatch_before_channel_validation(
+async def test_install_transaction_rejects_shared_identity_mismatch_before_channel_validation(
     tmp_path: Path,
 ) -> None:
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(
-        '[plugin]\nid = "demo"\nversion = "1.0.0"\n',
-        encoding="utf-8",
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    _old_rel, old_dir = _seed_active_generation(
+        catalog,
+        store,
+        manifest_text='[plugin]\nid = "demo"\nversion = "1.0.0"\n',
     )
     channel_validation_called = False
 
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, object]:
+        (new_plugin_dir / "plugin.toml").write_text(
             '[plugin]\nid = "other"\nversion = "2.0.0"\n',
             encoding="utf-8",
         )
         return {"installed": True}
 
-    async def validate_channel_specific() -> None:
+    async def validate_channel_specific(_new_plugin_dir: Path) -> None:
         nonlocal channel_validation_called
         channel_validation_called = True
 
-    with pytest.raises(ReplacePluginError) as exc_info:
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target),
-            install_new=install_new,
+    tx = _build_tx(catalog, store)
+    with pytest.raises(InstallTransactionError) as exc_info:
+        await tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=prepare_payload,
             validate_channel_specific=validate_channel_specific,
         )
 
     assert exc_info.value.stage == "validate"
     assert exc_info.value.rollback_status == "completed"
     assert channel_validation_called is False
-    assert 'id = "demo"' in (target / "plugin.toml").read_text(encoding="utf-8")
+    assert catalog.resolve_active_dir("demo", include_projects=False) == old_dir
+    assert 'id = "demo"' in (old_dir / "plugin.toml").read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
-async def test_replace_plugin_rolls_back_new_payload_missing_plugin_table(
+async def test_install_transaction_rolls_back_new_payload_missing_plugin_table(
     tmp_path: Path,
 ) -> None:
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    _old_rel, old_dir = _seed_active_generation(catalog, store)
     channel_validation_called = False
 
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text("version = 2\n", encoding="utf-8")
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, object]:
+        (new_plugin_dir / "plugin.toml").write_text("version = 2\n", encoding="utf-8")
         return {"installed": True}
 
-    async def validate_channel_specific() -> None:
+    async def validate_channel_specific(_new_plugin_dir: Path) -> None:
         nonlocal channel_validation_called
         channel_validation_called = True
 
-    with pytest.raises(ReplacePluginError) as exc_info:
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target),
-            install_new=install_new,
+    tx = _build_tx(catalog, store)
+    with pytest.raises(InstallTransactionError) as exc_info:
+        await tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=prepare_payload,
             validate_channel_specific=validate_channel_specific,
         )
 
     assert exc_info.value.stage == "validate"
     assert exc_info.value.rollback_status == "completed"
     assert channel_validation_called is False
-    assert (target / "plugin.toml").read_text(encoding="utf-8") == OLD_PLUGIN_MANIFEST
+    assert catalog.resolve_active_dir("demo", include_projects=False) == old_dir
+    assert (old_dir / "plugin.toml").read_text(encoding="utf-8") == OLD_PLUGIN_MANIFEST
 
 
 @pytest.mark.asyncio
-async def test_replace_plugin_invalidates_new_cache_before_rollback_restart(
+async def test_install_transaction_invalidates_new_cache_before_rollback_restart(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    _old_rel, old_dir = _seed_active_generation(catalog, store)
     events: list[str] = []
     start_attempts = 0
 
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, object]:
+        (new_plugin_dir / "plugin.toml").write_text(
+            NEW_PLUGIN_MANIFEST, encoding="utf-8"
+        )
         return {"installed": True}
 
     async def start(plugin_id: str) -> None:
@@ -240,21 +308,22 @@ async def test_replace_plugin_invalidates_new_cache_before_rollback_restart(
 
     monkeypatch.setattr(host_module, "evict_cached_plugin_modules", evict)
     monkeypatch.setattr(
-        replace_transaction,
-        "_plugin_is_running",
+        transaction_mod,
+        "plugin_is_running",
         lambda _plugin_id: _async_true(),
     )
     monkeypatch.setattr(
-        replace_transaction,
-        "_stop_plugin",
+        transaction_mod,
+        "stop_plugin",
         lambda plugin_id: _record(events, f"stop:{plugin_id}"),
     )
-    monkeypatch.setattr(replace_transaction, "_start_plugin", start)
+    monkeypatch.setattr(transaction_mod, "start_plugin", start)
 
-    with pytest.raises(ReplacePluginError, match="restart"):
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target),
-            install_new=install_new,
+    tx = _build_tx(catalog, store)
+    with pytest.raises(InstallTransactionError, match="restart"):
+        await tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=prepare_payload,
             validate_channel_specific=_async_none,
         )
 
@@ -265,44 +334,49 @@ async def test_replace_plugin_invalidates_new_cache_before_rollback_restart(
         "evict:demo",
         "start:demo",
     ]
-    assert (target / "plugin.toml").read_text(encoding="utf-8") == OLD_PLUGIN_MANIFEST
+    assert catalog.resolve_active_dir("demo", include_projects=False) == old_dir
+    assert (old_dir / "plugin.toml").read_text(encoding="utf-8") == OLD_PLUGIN_MANIFEST
 
 
 @pytest.mark.asyncio
-async def test_replace_plugin_migrates_manifest_adjacent_user_profiles_to_state_dir(
+async def test_install_transaction_migrates_manifest_adjacent_user_profiles_to_state_dir(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    storage_root = tmp_path / "state"
-    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(storage_root))
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
-    (target / "profiles.toml").write_text(
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    _old_rel, old_dir = _seed_active_generation(catalog, store)
+    (old_dir / "profiles.toml").write_text(
         "[config_profiles]\nactive = 'dev'\n[config_profiles.files]\ndev = 'profiles/dev.toml'\n",
         encoding="utf-8",
     )
-    (target / "profiles").mkdir()
-    (target / "profiles" / "dev.toml").write_text(
+    (old_dir / "profiles").mkdir()
+    (old_dir / "profiles" / "dev.toml").write_text(
         "[feature]\nenabled = true\n",
         encoding="utf-8",
     )
 
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, object]:
+        (new_plugin_dir / "plugin.toml").write_text(
+            NEW_PLUGIN_MANIFEST, encoding="utf-8"
+        )
         return {"installed": True}
 
-    layout = resolve_plugin_layout("demo", target, storage_root=storage_root)
-    await replace_plugin(
-        layout=layout,
-        install_new=install_new,
+    tx = _build_tx(catalog, store)
+    result = await tx.install_or_replace(
+        InstallTransactionRequest(plugin_id="demo", channel="market"),
+        prepare_payload=prepare_payload,
         validate_channel_specific=_async_none,
     )
 
-    assert (target / "plugin.toml").read_text(encoding="utf-8") == NEW_PLUGIN_MANIFEST
-    assert not (target / "profiles.toml").exists()
-    assert not (target / "profiles").exists()
+    layout = resolve_plugin_layout(
+        "demo",
+        result.plugin_dir,
+        storage_root=tmp_path / "state",
+    )
+    assert (result.plugin_dir / "plugin.toml").read_text(
+        encoding="utf-8"
+    ) == NEW_PLUGIN_MANIFEST
+    assert not (result.plugin_dir / "profiles.toml").exists()
+    assert not (result.plugin_dir / "profiles").exists()
     assert load_profiles_cfg_from_file("demo", layout.config_path) == {
         "active": "dev",
         "files": {"dev": "profiles/dev.toml"},
@@ -310,14 +384,10 @@ async def test_replace_plugin_migrates_manifest_adjacent_user_profiles_to_state_
 
 
 @pytest.mark.asyncio
-async def test_replace_plugin_initializes_runtime_config_from_old_payload_before_backup(
+async def test_install_transaction_initializes_runtime_config_from_old_payload_before_commit(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    storage_root = tmp_path / "state"
-    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(storage_root))
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
     old_manifest = (
         "[plugin]\n"
         'id = "demo"\n'
@@ -326,11 +396,10 @@ async def test_replace_plugin_initializes_runtime_config_from_old_payload_before
         "\n[demo]\n"
         'message = "user value"\n'
     )
-    (target / "plugin.toml").write_text(old_manifest, encoding="utf-8")
+    _seed_active_generation(catalog, store, manifest_text=old_manifest)
 
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, object]:
+        (new_plugin_dir / "plugin.toml").write_text(
             "[plugin]\n"
             'id = "demo"\n'
             'version = "2.0.0"\n'
@@ -339,13 +408,17 @@ async def test_replace_plugin_initializes_runtime_config_from_old_payload_before
         )
         return {"installed": True}
 
-    await replace_plugin(
-        layout=resolve_plugin_layout("demo", target, storage_root=storage_root),
-        install_new=install_new,
+    tx = _build_tx(catalog, store)
+    result = await tx.install_or_replace(
+        InstallTransactionRequest(plugin_id="demo", channel="market"),
+        prepare_payload=prepare_payload,
         validate_channel_specific=_async_none,
     )
 
-    runtime_config = storage_root / "plugins" / "demo" / "config" / "plugin.toml"
+    runtime_config = get_plugin_runtime_config_path(
+        "demo",
+        manifest_path=result.plugin_dir / "plugin.toml",
+    )
     runtime_text = runtime_config.read_text(encoding="utf-8")
     assert "[demo]" in runtime_text
     assert 'message = "user value"' in runtime_text
@@ -353,328 +426,69 @@ async def test_replace_plugin_initializes_runtime_config_from_old_payload_before
 
 
 @pytest.mark.asyncio
-async def test_replace_plugin_rejects_invalid_preserve_target_before_side_effects(
+async def test_install_transaction_rejects_exec_state_root_collision_before_side_effects(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(
-        '[plugin]\nid = "demo"\nversion = "1.0.0"\n',
-        encoding="utf-8",
+    state_root = tmp_path / "state" / "plugins"
+    exec_root = state_root / "exec"
+    store = HostStateStore(path=tmp_path / "host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
     )
-    storage_root = tmp_path / "state"
-    events: list[str] = []
-
-    async def is_running(plugin_id: str) -> bool:
-        events.append(f"running:{plugin_id}")
-        return True
-
-    monkeypatch.setattr(replace_transaction, "_plugin_is_running", is_running)
-
-    with pytest.raises(ValueError, match="preserve targets"):
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target, storage_root=storage_root),
-            install_new=lambda: _async_none(),  # type: ignore[arg-type]
-            validate_channel_specific=_async_none,
-            preserve_targets=(tmp_path / "not-a-replacement-target",),
-        )
-
-    assert events == []
-    assert not storage_root.exists()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("target_kind", ["duplicate", "nested"])
-async def test_replace_plugin_rejects_overlapping_targets_before_side_effects(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    target_kind: str,
-) -> None:
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(
-        '[plugin]\nid = "demo"\nversion = "1.0.0"\n',
-        encoding="utf-8",
-    )
-    additional_target = target if target_kind == "duplicate" else target / "profiles"
     events: list[str] = []
 
     async def is_running(plugin_id: str) -> bool:
         events.append(f"running:{plugin_id}")
         return False
 
-    monkeypatch.setattr(replace_transaction, "_plugin_is_running", is_running)
+    async def prepare_payload(_new_plugin_dir: Path) -> dict[str, object]:
+        events.append("prepare")
+        return {"installed": True}
 
-    with pytest.raises(ValueError, match="distinct and non-overlapping"):
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target, storage_root=tmp_path / "state"),
-            install_new=lambda: _async_none(),  # type: ignore[arg-type]
-            validate_channel_specific=_async_none,
-            additional_targets=(additional_target,),
+    monkeypatch.setattr(transaction_mod, "plugin_is_running", is_running)
+
+    tx = _build_tx(catalog, store, check_root_separation=True)
+    with pytest.raises(PluginExecStateRootCollisionError):
+        await tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=prepare_payload,
         )
 
     assert events == []
-    assert (target / "plugin.toml").is_file()
+    assert not exec_root.exists()
 
 
 @pytest.mark.asyncio
-async def test_replace_plugin_rejects_persistent_state_target_before_side_effects(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    state_root = tmp_path / "plugins"
-    target = state_root / "demo"
-    target.mkdir(parents=True)
-    state_db = target / "data" / "study.db"
-    state_db.parent.mkdir()
-    state_db.write_bytes(b"state")
-    events: list[str] = []
-    monkeypatch.setattr(replace_transaction, "get_plugin_state_root", lambda: state_root)
-
-    async def is_running(plugin_id: str) -> bool:
-        events.append(f"running:{plugin_id}")
-        return False
-
-    monkeypatch.setattr(replace_transaction, "_plugin_is_running", is_running)
-
-    with pytest.raises(ValueError, match="persistent state paths"):
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target, storage_root=tmp_path),
-            install_new=lambda: _async_none(),  # type: ignore[arg-type]
-            validate_channel_specific=_async_none,
-        )
-
-    assert events == []
-    assert state_db.read_bytes() == b"state"
-
-
-@pytest.mark.asyncio
-async def test_replace_plugin_uses_layout_state_root_for_custom_storage(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    target = tmp_path / "installed" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
-    storage_root = tmp_path / "custom-state"
-    plugin_state = storage_root / "plugins" / "demo"
-    state_db = plugin_state / "data" / "study.db"
-    state_db.parent.mkdir(parents=True)
-    state_db.write_bytes(b"state")
-    events: list[str] = []
-    monkeypatch.setattr(
-        replace_transaction,
-        "get_plugin_state_root",
-        lambda: tmp_path / "unrelated-global-state",
-    )
-
-    async def is_running(plugin_id: str) -> bool:
-        events.append(f"running:{plugin_id}")
-        return False
-
-    monkeypatch.setattr(replace_transaction, "_plugin_is_running", is_running)
-
-    with pytest.raises(ValueError, match="persistent state paths"):
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target, storage_root=storage_root),
-            install_new=lambda: _async_none(),  # type: ignore[arg-type]
-            validate_channel_specific=_async_none,
-            additional_targets=(plugin_state,),
-        )
-
-    assert events == []
-    assert state_db.read_bytes() == b"state"
-    assert target.is_dir()
-
-
-@pytest.mark.asyncio
-async def test_replace_plugin_rejects_target_containing_persistent_state_before_side_effects(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    target = tmp_path / "exec" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
-    profile_ancestor = tmp_path / "managed"
-    state_root = profile_ancestor / "plugins"
-    state_db = state_root / "study_companion" / "data" / "study.db"
-    state_db.parent.mkdir(parents=True)
-    state_db.write_bytes(b"state")
-    events: list[str] = []
-    monkeypatch.setattr(replace_transaction, "get_plugin_state_root", lambda: state_root)
-
-    async def is_running(plugin_id: str) -> bool:
-        events.append(f"running:{plugin_id}")
-        return False
-
-    monkeypatch.setattr(replace_transaction, "_plugin_is_running", is_running)
-
-    with pytest.raises(ValueError, match="persistent state paths"):
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target),
-            install_new=lambda: _async_none(),  # type: ignore[arg-type]
-            validate_channel_specific=_async_none,
-            additional_targets=(profile_ancestor,),
-        )
-
-    assert events == []
-    assert state_db.read_bytes() == b"state"
-    assert target.is_dir()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("overlap", ["root", "child", "ancestor"])
-async def test_replace_plugin_rejects_builtin_root_overlap_before_side_effects(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    overlap: str,
-) -> None:
-    target = tmp_path / "user-plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
-    builtin_root = tmp_path / "runtime" / "plugin" / "plugins"
-    builtin_plugin = builtin_root / "demo"
-    builtin_plugin.mkdir(parents=True)
-    builtin_file = builtin_plugin / "plugin.toml"
-    builtin_file.write_text("version = builtin\n", encoding="utf-8")
-    forbidden_target = {
-        "root": builtin_root,
-        "child": builtin_plugin,
-        "ancestor": builtin_root.parent,
-    }[overlap]
-    events: list[str] = []
-    monkeypatch.setattr(
-        replace_transaction.settings,
-        "BUILTIN_PLUGIN_CONFIG_ROOT",
-        builtin_root,
-    )
-
-    async def is_running(plugin_id: str) -> bool:
-        events.append(f"running:{plugin_id}")
-        return False
-
-    monkeypatch.setattr(replace_transaction, "_plugin_is_running", is_running)
-
-    with pytest.raises(ValueError, match="immutable builtin plugin paths"):
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target),
-            install_new=lambda: _async_none(),  # type: ignore[arg-type]
-            validate_channel_specific=_async_none,
-            additional_targets=(forbidden_target,),
-        )
-
-    assert events == []
-    assert builtin_file.read_text(encoding="utf-8") == "version = builtin\n"
-    assert target.is_dir()
-
-
-@pytest.mark.asyncio
-async def test_stage_previous_failure_restarts_running_plugin_without_installing(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(
-        '[plugin]\nid = "demo"\nversion = "1.0.0"\n',
-        encoding="utf-8",
-    )
-    events: list[str] = []
-
-    async def is_running(plugin_id: str) -> bool:
-        return True
-
-    async def stop(plugin_id: str) -> None:
-        events.append(f"stop:{plugin_id}")
-
-    async def start(plugin_id: str) -> None:
-        events.append(f"start:{plugin_id}")
-
-    async def install_new() -> dict[str, object]:
-        events.append("install")
-        return {}
-
-    async def validate_new() -> None:
-        events.append("validate")
-
-    def fail_replace(source: Path, destination: Path) -> None:
-        raise PermissionError(destination)
-
-    monkeypatch.setattr(replace_transaction, "replace_long", fail_replace)
-    monkeypatch.setattr(replace_transaction, "_plugin_is_running", is_running)
-    monkeypatch.setattr(replace_transaction, "_stop_plugin", stop)
-    monkeypatch.setattr(replace_transaction, "_start_plugin", start)
-
-    with pytest.raises(ReplacePluginError) as exc_info:
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target),
-            install_new=install_new,
-            validate_channel_specific=validate_new,
-        )
-
-    assert exc_info.value.stage == "stage_previous"
-    assert exc_info.value.rollback_status == "completed"
-    assert events == ["stop:demo", "start:demo"]
-
-
-@pytest.mark.asyncio
-async def test_stage_previous_failure_rolls_back_when_rollback_observer_fails(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text("old", encoding="utf-8")
-
-    def fail_replace(source: Path, destination: Path) -> None:
-        raise PermissionError("staging denied")
-
-    monkeypatch.setattr(replace_transaction, "replace_long", fail_replace)
-
-    def fail_observer() -> None:
-        raise RuntimeError("observer failed")
-
-    with pytest.raises(ReplacePluginError) as exc_info:
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target),
-            install_new=lambda: _async_none(),  # type: ignore[arg-type]
-            validate_channel_specific=_async_none,
-            on_rollback_start=fail_observer,
-        )
-
-    assert exc_info.value.stage == "stage_previous"
-    assert isinstance(exc_info.value.cause, PermissionError)
-    assert (target / "plugin.toml").read_text(encoding="utf-8") == "old"
-
-
-@pytest.mark.asyncio
-async def test_install_failure_rolls_back_when_rollback_observer_fails(
+async def test_install_transaction_failure_rolls_back_when_rollback_observer_fails(
     tmp_path: Path,
 ) -> None:
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text("old", encoding="utf-8")
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    _old_rel, old_dir = _seed_active_generation(catalog, store)
 
-    async def fail_install() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text("new", encoding="utf-8")
+    async def fail_prepare(new_plugin_dir: Path) -> dict[str, object]:
+        (new_plugin_dir / "plugin.toml").write_text("new", encoding="utf-8")
         raise RuntimeError("install failed")
 
     def fail_observer() -> None:
         raise RuntimeError("observer failed")
 
-    with pytest.raises(ReplacePluginError) as exc_info:
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target),
-            install_new=fail_install,
+    tx = _build_tx(catalog, store)
+    with pytest.raises(InstallTransactionError) as exc_info:
+        await tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=fail_prepare,
             validate_channel_specific=_async_none,
             on_rollback_start=fail_observer,
         )
 
-    assert exc_info.value.stage == "install"
+    assert exc_info.value.stage == "prepare"
+    assert exc_info.value.rollback_status == "completed"
     assert str(exc_info.value.cause) == "install failed"
-    assert (target / "plugin.toml").read_text(encoding="utf-8") == "old"
+    assert catalog.resolve_active_dir("demo", include_projects=False) == old_dir
+    assert (old_dir / "plugin.toml").read_text(encoding="utf-8") == OLD_PLUGIN_MANIFEST
 
 
 @pytest.mark.asyncio
@@ -693,24 +507,26 @@ async def test_plugin_is_running_propagates_registry_probe_failure(
 
 
 @pytest.mark.asyncio
-async def test_replace_plugin_revokes_hot_reload_recovery(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+async def test_install_transaction_revokes_hot_reload_recovery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from plugin.server.application.plugins import lifecycle_service
 
     monkeypatch.setattr(lifecycle_service, "_hot_reload_failed", {"demo"})
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    _seed_active_generation(catalog, store)
 
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, object]:
+        (new_plugin_dir / "plugin.toml").write_text(
+            NEW_PLUGIN_MANIFEST, encoding="utf-8"
+        )
         return {"installed": True}
 
-    await replace_plugin(
-        layout=resolve_plugin_layout("demo", target, storage_root=tmp_path / "state"),
-        install_new=install_new,
+    tx = _build_tx(catalog, store)
+    await tx.install_or_replace(
+        InstallTransactionRequest(plugin_id="demo", channel="market"),
+        prepare_payload=prepare_payload,
         validate_channel_specific=_async_none,
     )
 
@@ -719,135 +535,78 @@ async def test_replace_plugin_revokes_hot_reload_recovery(
 
 
 @pytest.mark.asyncio
-async def test_replace_plugin_rollback_keeps_hot_reload_recovery(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+async def test_install_transaction_rollback_keeps_hot_reload_recovery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from plugin.server.application.plugins import lifecycle_service
 
     monkeypatch.setattr(lifecycle_service, "_hot_reload_failed", {"demo"})
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    _seed_active_generation(catalog, store)
 
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text("version = 2\n", encoding="utf-8")
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, object]:
+        (new_plugin_dir / "plugin.toml").write_text("version = 2\n", encoding="utf-8")
         return {"installed": True}
 
-    with pytest.raises(ReplacePluginError) as exc_info:
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target, storage_root=tmp_path / "state"),
-            install_new=install_new,
+    tx = _build_tx(catalog, store)
+    with pytest.raises(InstallTransactionError) as exc_info:
+        await tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=prepare_payload,
             validate_channel_specific=_async_none,
         )
 
-    # The old source is back, so its pending recovery stays valid.
+    # The old generation stays active, so its pending recovery stays valid.
     assert exc_info.value.rollback_status == "completed"
     assert lifecycle_service.plugin_needs_hot_reload_recovery("demo")
 
 
 @pytest.mark.asyncio
-async def test_replace_plugin_incomplete_rollback_revokes_hot_reload_recovery(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+async def test_install_transaction_restored_state_keeps_recovery_despite_cache_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Only the active source decides: a cache eviction failure during rollback
+    still leaves the original generation active in HostStateStore."""
     from plugin.server.application.plugins import lifecycle_service
 
     monkeypatch.setattr(lifecycle_service, "_hot_reload_failed", {"demo"})
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    _old_rel, old_dir = _seed_active_generation(catalog, store)
 
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text("version = 2\n", encoding="utf-8")
-        return {"installed": True}
-
-    real_replace = replace_transaction.replace_long
-    calls = 0
-
-    def fail_on_restore(src: Path, dst: Path) -> None:
-        nonlocal calls
-        calls += 1
-        if calls >= 2:
-            raise PermissionError("restore denied")
-        real_replace(src, dst)
-
-    monkeypatch.setattr(replace_transaction, "replace_long", fail_on_restore)
-    with pytest.raises(ReplacePluginError) as exc_info:
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target, storage_root=tmp_path / "state"),
-            install_new=install_new,
-            validate_channel_specific=_async_none,
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, object]:
+        (new_plugin_dir / "plugin.toml").write_text(
+            NEW_PLUGIN_MANIFEST, encoding="utf-8"
         )
-
-    # The failed new payload could not be replaced by old code; revoke recovery.
-    assert exc_info.value.rollback_status == "incomplete"
-    assert not lifecycle_service.plugin_needs_hot_reload_recovery("demo")
-
-
-@pytest.mark.asyncio
-async def test_replace_plugin_restored_files_keep_recovery_despite_cache_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Only the on-disk source decides: a cache eviction failure after the files
-    were restored still leaves the original source in place."""
-    from plugin.server.application.plugins import lifecycle_service
-
-    monkeypatch.setattr(lifecycle_service, "_hot_reload_failed", {"demo"})
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
-
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text("version = 2\n", encoding="utf-8")
         return {"installed": True}
 
-    def eviction_fails(_plugin_id: str) -> None:
-        raise RuntimeError("module cache")
+    async def fail_post_commit(_new_plugin_dir: Path) -> None:
+        raise RuntimeError("post-commit validation failed")
 
-    monkeypatch.setattr(replace_transaction, "_evict_replaced_plugin_modules", eviction_fails)
-    with pytest.raises(ReplacePluginError) as exc_info:
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target, storage_root=tmp_path / "state"),
-            install_new=install_new,
-            validate_channel_specific=_async_none,
+    evict_calls = 0
+
+    def eviction_fails_on_rollback(_plugin_id: str) -> None:
+        nonlocal evict_calls
+        evict_calls += 1
+        if evict_calls >= 2:
+            raise RuntimeError("module cache")
+
+    monkeypatch.setattr(
+        transaction_mod, "evict_replaced_plugin_modules", eviction_fails_on_rollback
+    )
+    tx = _build_tx(catalog, store)
+    with pytest.raises(InstallTransactionError) as exc_info:
+        await tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=prepare_payload,
+            post_commit_validate=fail_post_commit,
         )
 
     assert exc_info.value.rollback_status == "incomplete"
-    assert (target / "plugin.toml").read_text(encoding="utf-8") == OLD_PLUGIN_MANIFEST
+    assert catalog.resolve_active_dir("demo", include_projects=False) == old_dir
+    assert (old_dir / "plugin.toml").read_text(encoding="utf-8") == OLD_PLUGIN_MANIFEST
     assert lifecycle_service.plugin_needs_hot_reload_recovery("demo")
-
-
-@pytest.mark.asyncio
-async def test_replace_plugin_missing_staged_generation_revokes_hot_reload_recovery(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A displaced generation that vanished before rollback means the old code never came back."""
-    import shutil
-
-    from plugin.server.application.plugins import lifecycle_service
-
-    monkeypatch.setattr(lifecycle_service, "_hot_reload_failed", {"demo"})
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
-
-    async def install_new() -> dict[str, object]:
-        shutil.rmtree(target.parent / ".g")
-        target.mkdir()
-        (target / "plugin.toml").write_text("version = 2\n", encoding="utf-8")
-        return {"installed": True}
-
-    with pytest.raises(ReplacePluginError) as exc_info:
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target, storage_root=tmp_path / "state"),
-            install_new=install_new,
-            validate_channel_specific=_async_none,
-        )
-
-    assert exc_info.value.rollback_status == "incomplete"
-    assert not lifecycle_service.plugin_needs_hot_reload_recovery("demo")
 
 
 def _permission_sources(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
@@ -863,58 +622,78 @@ def _permission_sources(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
 
 @pytest.mark.asyncio
 async def test_committed_installs_persist_each_source_so_old_grants_stay_gone(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from plugin.server.application.plugins import permission_service
+    from plugin.server.application.plugins.capability_analysis_service import (
+        notify_install_committed_async,
+    )
+    from plugin.server.application.plugins.operation_lock import plugin_operation_lock
     from plugin.server.infrastructure.plugin_permissions import PluginSource
 
     source_a = PluginSource("market", "a")
     source_b = PluginSource("imported", "b" * 64)
     holder = _permission_sources(monkeypatch)
-    store = permission_service.permission_store
-    store.decide("demo", "plugin_sdk.main_agent.memory:read", "granted", source=source_a)
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
+    perm_store = permission_service.permission_store
+    host_store = perm_store._host_state_store_override
+    assert host_store is not None
+    perm_store.decide(
+        "demo", "plugin_sdk.main_agent.memory:read", "granted", source=source_a
+    )
+
+    _exec_root, store, catalog = _make_tx_env(tmp_path, host_state_store=host_store)
+    _seed_active_generation(
+        catalog,
+        store,
+        channel="market",
+        source_detail={"plugin_market_id": "a"},
+    )
 
     def installer(source: PluginSource, manifest: str):
-        async def install_new() -> dict[str, object]:
-            target.mkdir()
-            (target / "plugin.toml").write_text(manifest, encoding="utf-8")
+        async def prepare_payload(new_plugin_dir: Path) -> dict[str, object]:
+            (new_plugin_dir / "plugin.toml").write_text(manifest, encoding="utf-8")
             holder["source"] = source
-            return {"installed": True}
+            return {
+                "installed_plugins": [
+                    {
+                        "target_plugin_id": "demo",
+                        "target_dir": str(new_plugin_dir),
+                    }
+                ]
+            }
 
-        return install_new
+        return prepare_payload
 
-    from plugin.server.application.plugins.capability_analysis_service import (
-        notify_install_committed_async,
+    monkeypatch.setenv(
+        "NEKO_PLUGIN_OPERATION_LOCK_PATH", str(tmp_path / "operation.lock")
     )
-    from plugin.server.application.plugins.operation_lock import plugin_operation_lock
 
-    monkeypatch.setenv("NEKO_PLUGIN_OPERATION_LOCK_PATH", str(tmp_path / "operation.lock"))
-
-    # The plugin stays stopped through A -> B -> A. As in the real callers,
-    # the owner replaces and notifies the committed install under the plugin
-    # operation lock: the capability analysis queued by the first notify reads
-    # the plugin tree in the background and must not overlap the next rename.
-    for source, manifest in ((source_b, NEW_PLUGIN_MANIFEST), (source_a, OLD_PLUGIN_MANIFEST)):
+    tx = _build_tx(catalog, store)
+    for channel, source, manifest in (
+        ("imported", source_b, NEW_PLUGIN_MANIFEST),
+        ("market", source_a, OLD_PLUGIN_MANIFEST),
+    ):
         async with plugin_operation_lock.hold():
-            await replace_plugin(
-                layout=resolve_plugin_layout("demo", target),
-                install_new=installer(source, manifest),
+            result = await tx.install_or_replace(
+                InstallTransactionRequest(
+                    plugin_id="demo",
+                    channel=channel,
+                    reset_permissions_on_channel_change=True,
+                ),
+                prepare_payload=installer(source, manifest),
                 validate_channel_specific=_async_none,
             )
-            await notify_install_committed_async(
-                {"installed_plugins": [{"target_plugin_id": "demo", "target_dir": str(target)}]}
-            )
-        assert store.read("demo")["source"] == source.to_dict()
+            await notify_install_committed_async(dict(result.payload_result))
+        assert perm_store.read("demo")["source"] == source.to_dict()
 
-    assert store.read("demo")["permissions"] == {}
+    assert perm_store.read("demo")["permissions"] == {}
 
 
 @pytest.mark.asyncio
-async def test_replace_rollback_after_a_failed_restart_restores_permission_grants(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_install_transaction_rollback_after_failed_restart_restores_permission_grants(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from plugin.server.application.plugins import permission_service
     from plugin.server.infrastructure.plugin_permissions import PluginSource
@@ -922,51 +701,70 @@ async def test_replace_rollback_after_a_failed_restart_restores_permission_grant
     source_a = PluginSource("market", "a")
     holder = _permission_sources(monkeypatch)
     holder["source"] = source_a
-    store = permission_service.permission_store
-    store.decide("demo", "plugin_sdk.main_agent.memory:read", "granted", source=source_a)
-    before = store.read("demo")
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
+    perm_store = permission_service.permission_store
+    host_store = perm_store._host_state_store_override
+    assert host_store is not None
+    perm_store.decide(
+        "demo", "plugin_sdk.main_agent.memory:read", "granted", source=source_a
+    )
+    before = perm_store.read("demo")
+
+    _exec_root, store, catalog = _make_tx_env(tmp_path, host_state_store=host_store)
+    _old_rel, old_dir = _seed_active_generation(
+        catalog,
+        store,
+        channel="market",
+        source_detail={"plugin_market_id": "a"},
+    )
     attempts = 0
 
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, object]:
+        (new_plugin_dir / "plugin.toml").write_text(
+            NEW_PLUGIN_MANIFEST, encoding="utf-8"
+        )
         holder["source"] = PluginSource("imported", "b" * 64)
         return {"installed": True}
 
     async def start(plugin_id: str) -> None:
-        # Like the real start: reconcile first, then fail the first attempt.
         nonlocal attempts
         attempts += 1
         permission_service.reconcile_permission_source(plugin_id)
         if attempts == 1:
-            holder["source"] = source_a  # rollback brings the old code back
+            holder["source"] = source_a
             raise RuntimeError("replacement failed to start")
 
-    monkeypatch.setattr(replace_transaction, "_plugin_is_running", lambda _pid: _async_true())
-    monkeypatch.setattr(replace_transaction, "_start_plugin", start)
+    monkeypatch.setattr(
+        transaction_mod, "plugin_is_running", lambda _pid: _async_true()
+    )
+    monkeypatch.setattr(transaction_mod, "start_plugin", start)
 
-    with pytest.raises(ReplacePluginError, match="restart"):
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target),
-            install_new=install_new,
+    tx = _build_tx(catalog, store)
+    with pytest.raises(InstallTransactionError, match="restart"):
+        await tx.install_or_replace(
+            InstallTransactionRequest(
+                plugin_id="demo",
+                channel="imported",
+                source_detail={"package_sha256": "b" * 64},
+                reset_permissions_on_channel_change=True,
+            ),
+            prepare_payload=prepare_payload,
             validate_channel_specific=_async_none,
         )
 
-    assert store.read("demo") == before
-
+    assert catalog.resolve_active_dir("demo", include_projects=False) == old_dir
+    assert perm_store.read("demo") == before
 
 
 @pytest.mark.asyncio
 async def test_committed_install_reconciles_by_manifest_id_not_directory_name(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from plugin.server.application.plugins import permission_service
     from plugin.server.application.plugins.capability_analysis_service import (
         notify_install_committed_async,
     )
+
     seen: list[str] = []
     monkeypatch.setattr(
         permission_service, "current_source", lambda plugin_id: seen.append(plugin_id)
@@ -1018,9 +816,6 @@ def _populate_external_vendor(exec_root: Path, lock_text: str) -> str:
 async def test_generation_upgrade_with_unchanged_lock_reuses_external_vendor_and_restarts(
     tmp_path: Path,
 ) -> None:
-    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
-    from plugin.server.infrastructure.host_state_store import HostStateStore
-
     exec_root = tmp_path / "plugins"
     store = HostStateStore(path=tmp_path / "host_state.json")
     catalog = PluginCodeCatalog(
@@ -1075,9 +870,6 @@ async def test_generation_upgrade_with_unchanged_lock_reuses_external_vendor_and
 async def test_generation_upgrade_with_changed_lock_stays_installed_and_stopped(
     tmp_path: Path,
 ) -> None:
-    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
-    from plugin.server.infrastructure.host_state_store import HostStateStore
-
     exec_root = tmp_path / "plugins"
     store = HostStateStore(path=tmp_path / "host_state.json")
     catalog = PluginCodeCatalog(
@@ -1125,31 +917,38 @@ async def test_generation_upgrade_with_changed_lock_stays_installed_and_stopped(
     assert result.vendor_key is None
     assert result.restarted is False
     assert started == []
-    assert (result.plugin_dir / "plugin.toml").read_text(encoding="utf-8") == NEW_PLUGIN_MANIFEST
+    assert (result.plugin_dir / "plugin.toml").read_text(
+        encoding="utf-8"
+    ) == NEW_PLUGIN_MANIFEST
 
 
 @pytest.mark.asyncio
 async def test_upgrade_to_package_with_bundled_vendor_keeps_shipped_vendor(
     tmp_path: Path,
 ) -> None:
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
-    (target / "uv.lock").write_text(_LOCK_TEXT, encoding="utf-8")
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    _old_rel, old_dir = _seed_active_generation(catalog, store)
+    (old_dir / "uv.lock").write_text(_LOCK_TEXT, encoding="utf-8")
 
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
-        (target / "uv.lock").write_text(_LOCK_TEXT, encoding="utf-8")
-        (target / "vendor").mkdir()
-        (target / "vendor" / "dependency.txt").write_text("shipped", encoding="utf-8")
+    async def prepare_new(new_plugin_dir: Path) -> dict[str, object]:
+        (new_plugin_dir / "plugin.toml").write_text(
+            NEW_PLUGIN_MANIFEST, encoding="utf-8"
+        )
+        (new_plugin_dir / "uv.lock").write_text(_LOCK_TEXT, encoding="utf-8")
+        (new_plugin_dir / "vendor").mkdir()
+        (new_plugin_dir / "vendor" / "dependency.txt").write_text(
+            "shipped", encoding="utf-8"
+        )
         return {"installed": True}
 
-    await replace_plugin(
-        layout=resolve_plugin_layout("demo", target, storage_root=tmp_path / "state"),
-        install_new=install_new,
+    tx = _build_tx(catalog, store)
+    result = await tx.install_or_replace(
+        InstallTransactionRequest(plugin_id="demo", channel="market"),
+        prepare_payload=prepare_new,
         validate_channel_specific=_async_none,
     )
 
-    assert (target / "vendor" / "dependency.txt").read_text(encoding="utf-8") == "shipped"
-    assert not (target / "vendor" / ".neko-uv-lock.json").exists()
+    assert (result.plugin_dir / "vendor" / "dependency.txt").read_text(
+        encoding="utf-8"
+    ) == "shipped"
+    assert not (result.plugin_dir / "vendor" / ".neko-uv-lock.json").exists()

@@ -18,7 +18,11 @@ from plugin.server.application.install_source import (
 )
 from plugin.server.application.plugin_cli import service as cli
 from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
-from plugin.server.application.plugins.installation_transactions import replace, transaction, uninstall
+from plugin.server.application.plugins.installation_transactions import (
+    InstallTransactionError,
+    transaction,
+    uninstall,
+)
 from plugin.server.application.plugins import operation_lock
 from plugin.server.application.plugins.operation_lock import plugin_operation_lock
 from plugin.server.infrastructure import (
@@ -98,9 +102,9 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     async def no_refresh(*_args, **_kwargs):
         return None
 
-    monkeypatch.setattr(replace, "_plugin_is_running", no_runtime)
-    monkeypatch.setattr(replace, "_evict_replaced_plugin_modules", lambda _id: None)
-    monkeypatch.setattr(replace, "_revoke_hot_reload_recovery", lambda _id: None)
+    monkeypatch.setattr(transaction, "plugin_is_running", no_runtime)
+    monkeypatch.setattr(transaction, "evict_replaced_plugin_modules", lambda _id: None)
+    monkeypatch.setattr(transaction, "revoke_hot_reload_recovery", lambda _id: None)
     monkeypatch.setattr(cli, "_refresh_committed_market_install", no_refresh)
     manager = InstallSourceManager(
         lock_path=tmp_path / "plugins.lock.json", builtin_root=builtin, user_root=user,
@@ -110,7 +114,6 @@ def environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     previous = get_install_source_manager()
     manager.load()
     set_global_manager(manager)
-    monkeypatch.setattr(transaction, "_default_is_running", no_runtime)
     monkeypatch.setattr(transaction, "_default_remove_runtime_metadata", lambda _id: None)
     monkeypatch.setattr(transaction, "_default_clear_llm_tools", lambda _id: None)
     monkeypatch.setattr(transaction, "_default_refresh_registry", no_refresh)
@@ -477,9 +480,9 @@ async def test_running_local_upgrade_restarts_without_the_previous_grants(
             (permission_service.current_source(plugin_id), permission_service.permission_record(plugin_id), active_toml)
         )
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
 
     if record_fails:
         with pytest.raises(ServerDomainError) as captured:
@@ -525,7 +528,7 @@ async def test_failed_local_upgrade_restarts_the_previous_plugin_under_its_own_s
     first_source = permission_service.current_source(PLUGIN_ID)
     if snapshot == "unavailable":
         monkeypatch.setattr(
-            replace, "_snapshot_permissions",
+            permission_service, "snapshot_permissions",
             lambda _plugin_id: permission_service.PermissionSnapshot("unavailable"),
         )
     seen_at_restart: list[tuple[object, dict]] = []
@@ -548,9 +551,9 @@ async def test_failed_local_upgrade_restarts_the_previous_plugin_under_its_own_s
             (permission_service.current_source(plugin_id), permission_service.permission_record(plugin_id))
         )
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
 
     with pytest.raises(ServerDomainError) as captured:
         await env.service.install(
@@ -565,7 +568,7 @@ async def test_failed_local_upgrade_restarts_the_previous_plugin_under_its_own_s
     assert "source_rollback" not in captured.value.details
     # Under PluginInstallationTransaction, HostStateStore snapshots old_entry
     # atomically (install + permissions together), so rollback completes cleanly
-    # regardless of external _snapshot_permissions.
+    # regardless of external snapshot_permissions.
     assert captured.value.details.get("rollback_status") == "completed"
     assert 'version="1.0.0"' in (_active_dir(env) / "plugin.toml").read_text(encoding="utf-8")
     assert permission_service.current_source(PLUGIN_ID) == first_source
@@ -666,7 +669,7 @@ async def test_stopped_local_upgrade_rollback_accounts_for_dropped_grants(
     monkeypatch.setattr(transaction, "validate_generation_manifest", invalid_identity)
     if snapshot == "unavailable":
         monkeypatch.setattr(
-            replace, "_snapshot_permissions",
+            permission_service, "snapshot_permissions",
             lambda _plugin_id: permission_service.PermissionSnapshot("unavailable"),
         )
 
@@ -749,9 +752,9 @@ async def test_local_upgrade_rollback_when_the_previous_lock_row_is_unknown(
             raise RuntimeError("new package failed to start")
 
         monkeypatch.setattr(host_state_store_module, "atomic_write_json", fail_on_rollback_write)
-        monkeypatch.setattr(replace, "_plugin_is_running", running)
-        monkeypatch.setattr(replace, "_stop_plugin", stop)
-        monkeypatch.setattr(replace, "_start_plugin", start)
+        monkeypatch.setattr(transaction, "plugin_is_running", running)
+        monkeypatch.setattr(transaction, "stop_plugin", stop)
+        monkeypatch.setattr(transaction, "start_plugin", start)
 
     with pytest.raises(ServerDomainError) as captured:
         await env.service.install(
@@ -780,7 +783,7 @@ async def test_stopped_local_upgrade_with_a_recorded_source_does_not_need_a_snap
 
     monkeypatch.setattr(transaction, "validate_generation_manifest", invalid_identity)
     monkeypatch.setattr(
-        replace, "_snapshot_permissions",
+        permission_service, "snapshot_permissions",
         lambda _plugin_id: permission_service.PermissionSnapshot("unavailable"),
     )
 
@@ -916,9 +919,9 @@ async def test_running_market_replacement_restarts_under_the_new_source(
             (permission_service.current_source(plugin_id), permission_service.permission_record(plugin_id))
         )
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
 
     await market_bridge._replace_market_plugin_transaction(
         manager=env.manager,
@@ -981,11 +984,11 @@ async def test_failed_market_replacement_restarts_the_previous_plugin_under_its_
             (permission_service.current_source(plugin_id), permission_service.permission_record(plugin_id))
         )
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
 
-    with pytest.raises(replace.ReplacePluginError):
+    with pytest.raises(InstallTransactionError):
         await market_bridge._replace_market_plugin_transaction(
             manager=env.manager,
             expected_plugin_id=PLUGIN_ID,
@@ -1038,12 +1041,12 @@ async def test_market_replacement_rolls_back_when_its_source_cannot_be_recorded(
     def cannot_write(*_args, **_kwargs):
         raise OSError("disk full")
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
     monkeypatch.setattr(host_state_store_module, "atomic_write_json", cannot_write)
 
-    with pytest.raises(replace.ReplacePluginError) as captured:
+    with pytest.raises(InstallTransactionError) as captured:
         await market_bridge._replace_market_plugin_transaction(
             manager=env.manager,
             expected_plugin_id=PLUGIN_ID,
@@ -1094,9 +1097,9 @@ async def test_local_upgrade_rolls_back_when_it_can_neither_record_nor_drop(
         started_versions.append((_active_dir(env, plugin_id) / "plugin.toml").read_text(encoding="utf-8"))
 
     monkeypatch.setattr(host_state_store_module, "atomic_write_json", cannot_write)
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
 
     with pytest.raises(ServerDomainError) as captured:
         await env.service.install(
@@ -1153,9 +1156,9 @@ async def test_rollback_keeps_the_new_source_while_the_new_code_stays_on_disk(
             raise OSError("disk full during rollback flip")
         return real_write(*args, **kwargs)
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
     monkeypatch.setattr(host_state_store_module, "atomic_write_json", fail_rollback_write)
 
     with pytest.raises(ServerDomainError) as captured:
@@ -1207,9 +1210,9 @@ async def test_no_restart_when_neither_source_nor_grants_nor_code_could_be_settl
             raise OSError("host state store unavailable during rollback")
         return real_write(*args, **kwargs)
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
     monkeypatch.setattr(host_state_store_module, "atomic_write_json", fail_rollback_write)
 
     with pytest.raises(ServerDomainError) as captured:
@@ -1256,9 +1259,9 @@ async def test_rollback_does_not_restart_the_previous_plugin_without_its_source(
             raise OSError("host state store is busy")
         return real_write(*args, **kwargs)
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
     monkeypatch.setattr(host_state_store_module, "atomic_write_json", cannot_restore_flip)
 
     with pytest.raises(ServerDomainError) as captured:
@@ -1504,9 +1507,9 @@ async def test_local_rollback_that_leaves_the_new_code_drops_the_grants_again(
             raise OSError("store is busy during rollback flip")
         return real_write(*args, **kwargs)
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
     monkeypatch.setattr(host_state_store_module, "atomic_write_json", fail_rollback_write)
 
     with pytest.raises(ServerDomainError) as captured:
@@ -1561,12 +1564,12 @@ async def test_market_rollback_that_leaves_the_new_code_drops_the_grants(
             raise OSError("disk full during rollback flip")
         return real_write(*args, **kwargs)
 
-    monkeypatch.setattr(replace, "_plugin_is_running", running)
-    monkeypatch.setattr(replace, "_stop_plugin", stop)
-    monkeypatch.setattr(replace, "_start_plugin", start)
+    monkeypatch.setattr(transaction, "plugin_is_running", running)
+    monkeypatch.setattr(transaction, "stop_plugin", stop)
+    monkeypatch.setattr(transaction, "start_plugin", start)
     monkeypatch.setattr(host_state_store_module, "atomic_write_json", fail_rollback_write)
 
-    with pytest.raises(replace.ReplacePluginError) as captured:
+    with pytest.raises(InstallTransactionError) as captured:
         await market_bridge._replace_market_plugin_transaction(
             manager=env.manager,
             expected_plugin_id=PLUGIN_ID,

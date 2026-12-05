@@ -16,9 +16,15 @@ from fastapi import HTTPException
 from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.server.application.install_source import InstallSourceManager
 from plugin.server.application.install_source.scanner import PluginDirectoryScanner
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.installation_transactions import (
-    replace as replacement_transaction,
+    InstallTransactionError,
+    InstallTransactionRequest,
+    InstallTransactionResult,
+    PluginInstallationTransaction,
+    transaction as replacement_transaction,
 )
+from plugin.server.infrastructure.host_state_store import HOST_STATE_FILENAME, HostStateStore
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.routes import market_bridge
 from plugin.server.application.plugins import operation_lock
@@ -684,28 +690,43 @@ async def test_market_upgrade_delegates_file_replacement_to_shared_transaction(
 
     calls: list[dict[str, Any]] = []
 
-    async def shared_replace(**kwargs: Any) -> SimpleNamespace:
-        calls.append(kwargs)
-        return SimpleNamespace(
-            install_result={"operation": "upgrade"},
+    async def shared_install_or_replace(
+        self: PluginInstallationTransaction,
+        request: InstallTransactionRequest,
+        **kwargs: Any,
+    ) -> InstallTransactionResult:
+        calls.append({"tx": self, "request": request, **kwargs})
+        return InstallTransactionResult(
+            plugin_id=request.plugin_id,
+            rel_code_path=".g/12345678/demo",
+            plugin_dir=plugins_root / ".g/12345678/demo",
+            old_rel_code_path="demo",
+            vendor_key=None,
             restarted=False,
             rollback_status="not_needed",
-            backup_dir=tmp_path / "backup",
+            payload_result={"operation": "upgrade"},
         )
 
-    monkeypatch.setattr(market_bridge, "replace_plugin", shared_replace, raising=False)
+    monkeypatch.setattr(
+        PluginInstallationTransaction,
+        "install_or_replace",
+        shared_install_or_replace,
+    )
 
     task: dict[str, Any] = {}
     await market_bridge._do_upgrade(task, _payload(), {})
 
     assert len(calls) == 1
-    assert calls[0]["layout"].installed_dir == plugin_dir.resolve()
-    assert calls[0]["additional_targets"] == ()
-    assert calls[0]["preserve_targets"] == ()
+    assert calls[0]["tx"].catalog.user_exec_root == plugins_root.resolve(strict=False)
+    assert calls[0]["request"].plugin_id == "demo"
+    assert calls[0]["request"].channel == "market"
+    assert calls[0]["request"].migrate_profiles is True
+    assert calls[0]["request"].displaced_rel_code_path == "demo"
     assert task["result"] == {
         "operation": "upgrade",
         "restarted": False,
         "rollback_status": "not_needed",
+        "rel_code_path": ".g/12345678/demo",
     }
 
 
@@ -822,19 +843,31 @@ async def test_market_upgrade_holds_operation_lock_for_entire_replacement(
 
     monkeypatch.setattr(operation_lock._PROCESS_LOCK, "acquire", observed_acquire)
 
-    async def blocked_replace(**kwargs: Any) -> SimpleNamespace:
-        calls.append(kwargs)
+    async def blocked_install_or_replace(
+        self: PluginInstallationTransaction,
+        request: InstallTransactionRequest,
+        **kwargs: Any,
+    ) -> InstallTransactionResult:
+        calls.append({"tx": self, "request": request, **kwargs})
         if len(calls) == 1:
             entered.set()
             await release.wait()
-        return SimpleNamespace(
-            install_result={"operation": "upgrade"},
+        return InstallTransactionResult(
+            plugin_id=request.plugin_id,
+            rel_code_path=".g/12345678/demo",
+            plugin_dir=plugins_root / ".g/12345678/demo",
+            old_rel_code_path="demo",
+            vendor_key=None,
             restarted=False,
             rollback_status="not_needed",
-            backup_dir=tmp_path / "backup",
+            payload_result={"operation": "upgrade"},
         )
 
-    monkeypatch.setattr(market_bridge, "replace_plugin", blocked_replace)
+    monkeypatch.setattr(
+        PluginInstallationTransaction,
+        "install_or_replace",
+        blocked_install_or_replace,
+    )
     first = asyncio.create_task(market_bridge._do_upgrade({}, _payload(), {}))
     await entered.wait()
     second = asyncio.create_task(market_bridge._do_upgrade({}, _payload(), {}))
@@ -872,14 +905,18 @@ async def test_market_upgrade_does_not_hold_operation_lock_while_downloading(
     monkeypatch.setattr(market_bridge, "_verify_sha256_file", lambda *args, **kwargs: "passed")
     monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda _path: None)
     monkeypatch.setattr(
-        market_bridge,
-        "replace_plugin",
-        lambda **_kwargs: _async_value(
-            SimpleNamespace(
-                install_result={"operation": "upgrade"},
+        PluginInstallationTransaction,
+        "install_or_replace",
+        lambda _self, request, **_kwargs: _async_value(
+            InstallTransactionResult(
+                plugin_id=request.plugin_id,
+                rel_code_path=".g/12345678/demo",
+                plugin_dir=plugins_root / ".g/12345678/demo",
+                old_rel_code_path="demo",
+                vendor_key=None,
                 restarted=False,
                 rollback_status="not_needed",
-                backup_dir=tmp_path / "backup",
+                payload_result={"operation": "upgrade"},
             )
         ),
     )
@@ -925,34 +962,48 @@ async def test_market_upgrade_ignores_profile_at_recorded_custom_location(
     monkeypatch.setattr(market_bridge, "_verify_sha256_file", lambda *args, **kwargs: "passed")
     monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda _path: None)
     calls: list[dict[str, Any]] = []
-    upload_calls: list[dict[str, Any]] = []
+    extract_calls: list[dict[str, Any]] = []
 
-    async def fake_replace(**kwargs: Any) -> SimpleNamespace:
-        calls.append(kwargs)
-        await kwargs["install_new"]()
-        return SimpleNamespace(
-            install_result={"operation": "upgrade"},
+    async def fake_install_or_replace(
+        self: PluginInstallationTransaction,
+        request: InstallTransactionRequest,
+        **kwargs: Any,
+    ) -> InstallTransactionResult:
+        calls.append({"tx": self, "request": request, **kwargs})
+        gen_dir = plugins_root / ".g/12345678/demo"
+        await kwargs["prepare_payload"](gen_dir)
+        return InstallTransactionResult(
+            plugin_id=request.plugin_id,
+            rel_code_path=".g/12345678/demo",
+            plugin_dir=gen_dir,
+            old_rel_code_path="demo",
+            vendor_key=None,
             restarted=False,
             rollback_status="not_needed",
-            backup_dir=tmp_path / "backup",
+            payload_result={"operation": "upgrade"},
         )
 
-    monkeypatch.setattr(market_bridge, "replace_plugin", fake_replace)
+    def fake_extract(**kwargs: Any) -> dict[str, object]:
+        extract_calls.append(kwargs)
+        return {"installed_plugins": [{"target_plugin_id": "demo", "target_dir": str(kwargs["dest_dir"])}]}
+
+    monkeypatch.setattr(
+        PluginInstallationTransaction,
+        "install_or_replace",
+        fake_install_or_replace,
+    )
     monkeypatch.setattr(
         plugin_cli_application,
         "_service",
-        SimpleNamespace(
-            upload_and_install=lambda **kwargs: (
-                upload_calls.append(kwargs) or _async_value({"operation": "upgrade"})
-            )
-        ),
+        SimpleNamespace(_extract_single_plugin_into_dir_sync=fake_extract),
     )
     await market_bridge._do_upgrade({}, _payload(), {})
 
-    assert calls[0]["additional_targets"] == ()
-    assert calls[0]["preserve_targets"] == ()
-    assert "profiles_root" not in upload_calls[0]
-    assert "_allow_external_profiles_root" not in upload_calls[0]
+    assert calls[0]["request"].profile_installed is False
+    assert calls[0]["request"].displaced_rel_code_path == "demo"
+    assert "profiles_root" not in extract_calls[0]
+    assert "_allow_external_profiles_root" not in extract_calls[0]
+    assert list(custom_profile_dir.iterdir()) == []
 
 
 @pytest.mark.asyncio
@@ -989,17 +1040,27 @@ async def test_market_upgrade_ignores_symlinked_recorded_profile_ancestor(
 
     calls = []
 
-    async def replace_code(**kwargs):
-        calls.append(kwargs)
-        return SimpleNamespace(
-            install_result={"operation": "upgrade"}, restarted=False,
-            rollback_status="not_needed", backup_dir=tmp_path / "backup",
+    async def replace_code(
+        _self: PluginInstallationTransaction,
+        request: InstallTransactionRequest,
+        **kwargs: Any,
+    ) -> InstallTransactionResult:
+        calls.append({"request": request, **kwargs})
+        return InstallTransactionResult(
+            plugin_id=request.plugin_id,
+            rel_code_path=".g/12345678/demo",
+            plugin_dir=plugins_root / ".g/12345678/demo",
+            old_rel_code_path="demo",
+            vendor_key=None,
+            restarted=False,
+            rollback_status="not_needed",
+            payload_result={"operation": "upgrade"},
         )
 
-    monkeypatch.setattr(market_bridge, "replace_plugin", replace_code)
+    monkeypatch.setattr(PluginInstallationTransaction, "install_or_replace", replace_code)
     await market_bridge._do_upgrade({}, _payload(), {})
-    assert calls[0]["additional_targets"] == ()
-    assert calls[0]["preserve_targets"] == ()
+    assert calls[0]["request"].profile_installed is False
+    assert calls[0]["request"].displaced_rel_code_path == "demo"
 
 
 @pytest.mark.asyncio
@@ -1024,7 +1085,7 @@ async def test_market_upgrade_rejects_stale_lock_snapshot(
 
     manager = ReloadingManager()
 
-    async def install_new() -> dict[str, object]:
+    async def prepare_payload(_new_dir: Path) -> dict[str, object]:
         return {}
 
     plugin_dir = tmp_path / "plugins" / "demo"
@@ -1038,7 +1099,12 @@ async def test_market_upgrade_rejects_stale_lock_snapshot(
             installed_package_id="demo",
             plugin_dir=plugin_dir,
             layout=resolve_plugin_layout("demo", plugin_dir),
-            install_new=install_new,
+            prepare_payload=prepare_payload,
+            transaction_request=InstallTransactionRequest(
+                plugin_id="demo",
+                channel="market",
+                profile_installed=False,
+            ),
         )
 
     assert exc_info.value.code == "plugin_upgrade_plan_changed"
@@ -1067,11 +1133,9 @@ async def test_market_manual_takeover_revalidates_backup_after_stop(
         entry=entry,
         target_dir=plugin_dir,
     )
-    install_called = False
-
-    async def install_new() -> dict[str, object]:
-        nonlocal install_called
-        install_called = True
+    async def prepare_payload(new_dir: Path) -> dict[str, object]:
+        new_dir.mkdir(parents=True, exist_ok=True)
+        (new_dir / "plugin.toml").write_text(DEMO_MANIFEST_V2, encoding="utf-8")
         return {}
 
     async def is_running(_plugin_id: str) -> bool:
@@ -1083,16 +1147,22 @@ async def test_market_manual_takeover_revalidates_backup_after_stop(
     async def start(_plugin_id: str) -> None:
         return None
 
-    monkeypatch.setattr(replacement_transaction, "_plugin_is_running", is_running)
-    monkeypatch.setattr(replacement_transaction, "_stop_plugin", stop)
-    monkeypatch.setattr(replacement_transaction, "_start_plugin", start)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", is_running)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", stop)
+    monkeypatch.setattr(replacement_transaction, "start_plugin", start)
 
+    host_store = HostStateStore(path=tmp_path / "runtime_data" / HOST_STATE_FILENAME)
+    catalog = PluginCodeCatalog(
+        user_exec_root=tmp_path / "plugins",
+        builtin_root=tmp_path / "builtin",
+        host_state_store=host_store,
+    )
     layout = resolve_plugin_layout(
         "demo",
         plugin_dir,
         storage_root=tmp_path / "runtime_data",
     )
-    with pytest.raises(market_bridge.ReplacePluginError) as exc_info:
+    with pytest.raises(InstallTransactionError) as exc_info:
         await market_bridge._replace_market_plugin_transaction(
             manager=manager,
             expected_plugin_id="demo",
@@ -1101,13 +1171,23 @@ async def test_market_manual_takeover_revalidates_backup_after_stop(
             installed_package_id="demo",
             plugin_dir=plugin_dir,
             layout=layout,
-            install_new=install_new,
+            prepare_payload=prepare_payload,
+            transaction_request=InstallTransactionRequest(
+                plugin_id="demo",
+                channel="market",
+                profile_installed=False,
+            ),
+            catalog=catalog,
+            host_state_store=host_store,
             manual_snapshot_sha256=expected_snapshot,
         )
 
+    assert exc_info.value.stage == "post_stop_pre_commit"
+    assert exc_info.value.rollback_status == "completed"
     assert isinstance(exc_info.value.cause, market_bridge.ServerDomainError)
     assert exc_info.value.cause.code == "MANUAL_TAKEOVER_PLAN_CHANGED"
-    assert install_called is False
+    assert not host_store.snapshot().get("installs")
+    assert not list((tmp_path / "plugins" / ".g").glob("*/demo"))
     assert sentinel.read_text(encoding="utf-8") == "edited_during_stop = true\n"
 
 
@@ -1164,17 +1244,27 @@ async def test_market_manual_takeover_ignores_unowned_existing_package_profile(
 
     calls = []
 
-    async def replace_code(**kwargs):
-        calls.append(kwargs)
-        return SimpleNamespace(
-            install_result={"operation": "upgrade"}, restarted=False,
-            rollback_status="not_needed", backup_dir=tmp_path / "backup",
+    async def replace_code(
+        _self: PluginInstallationTransaction,
+        request: InstallTransactionRequest,
+        **kwargs: Any,
+    ) -> InstallTransactionResult:
+        calls.append({"request": request, **kwargs})
+        return InstallTransactionResult(
+            plugin_id=request.plugin_id,
+            rel_code_path=".g/12345678/demo",
+            plugin_dir=plugins_root / ".g/12345678/demo",
+            old_rel_code_path="demo",
+            vendor_key=None,
+            restarted=False,
+            rollback_status="not_needed",
+            payload_result={"operation": "upgrade"},
         )
 
-    monkeypatch.setattr(market_bridge, "replace_plugin", replace_code)
+    monkeypatch.setattr(PluginInstallationTransaction, "install_or_replace", replace_code)
     await market_bridge._do_upgrade({}, payload, {})
-    assert calls[0]["additional_targets"] == ()
-    assert calls[0]["preserve_targets"] == ()
+    assert calls[0]["request"].profile_installed is False
+    assert calls[0]["request"].displaced_rel_code_path == "demo"
     assert sentinel.read_text(encoding="utf-8") == "belongs_to_user = true\n"
     assert plugin_dir.is_dir()
 
@@ -1202,7 +1292,7 @@ async def test_market_upgrade_rolls_back_code_and_leaves_package_profile_untouch
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda plugin_id: _async_false(),
     )
     monkeypatch.setattr(market_bridge, "_download_package", lambda url, task: _async_value(package_path))
@@ -1247,12 +1337,12 @@ async def test_market_upgrade_exposes_rollback_while_files_are_being_restored(
     _configure_paths(monkeypatch, plugins_root=plugins_root, profiles_root=profiles_root)
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_true(),
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_stop_plugin",
+        "stop_plugin",
         lambda _plugin_id: _async_none(),
     )
     monkeypatch.setattr(market_bridge, "_download_package", lambda _url, _task: _async_value(package_path))
@@ -1282,7 +1372,7 @@ async def test_market_upgrade_exposes_rollback_while_files_are_being_restored(
         rollback_started.set()
         await allow_rollback.wait()
 
-    monkeypatch.setattr(replacement_transaction, "_start_plugin", fail_then_pause_on_rollback)
+    monkeypatch.setattr(replacement_transaction, "start_plugin", fail_then_pause_on_rollback)
     _ = tx_module
 
     task: dict[str, Any] = {}
@@ -1371,7 +1461,7 @@ async def test_market_upgrade_preserves_install_source_error_after_rollback(
     _configure_paths(monkeypatch, plugins_root=plugins_root, profiles_root=profiles_root)
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_false(),
     )
     monkeypatch.setattr(market_bridge, "_download_package", lambda _url, _task: _async_value(package_path))
@@ -1420,7 +1510,7 @@ async def test_market_upgrade_preserves_existing_profile_files_on_success(
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda plugin_id: _async_false(),
     )
     monkeypatch.setattr(market_bridge, "_download_package", lambda url, task: _async_value(package_path))
@@ -1484,7 +1574,7 @@ async def test_market_upgrade_leaves_differently_named_package_profile_untouched
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda plugin_id: _async_false(),
     )
     monkeypatch.setattr(market_bridge, "_download_package", lambda url, task: _async_value(package_path))
@@ -1544,7 +1634,7 @@ async def test_market_upgrade_rejects_legacy_rename_despite_stale_incoming_profi
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_false(),
     )
     monkeypatch.setattr(market_bridge, "_download_package", lambda _url, _task: _async_value(package_path))
@@ -1606,7 +1696,7 @@ async def test_market_upgrade_blocks_package_id_change_and_preserves_old_profile
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_false(),
     )
     monkeypatch.setattr(market_bridge, "_download_package", lambda _url, _task: _async_value(package_path))
@@ -1713,12 +1803,12 @@ async def test_market_restart_failure_restores_previous_install_source_entry(
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_true(),
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_stop_plugin",
+        "stop_plugin",
         lambda _plugin_id: _async_none(),
     )
     monkeypatch.setattr(
@@ -1748,7 +1838,7 @@ async def test_market_restart_failure_restores_previous_install_source_entry(
         "_service",
         SimpleNamespace(_extract_single_plugin_into_dir_sync=extract_v2),
     )
-    monkeypatch.setattr(replacement_transaction, "_start_plugin", fail_new_start)
+    monkeypatch.setattr(replacement_transaction, "start_plugin", fail_new_start)
 
     payload = _payload()
     if original_channel == "manual":
@@ -1795,17 +1885,17 @@ async def test_market_backup_failure_reports_incomplete_when_old_plugin_cannot_r
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda plugin_id: _async_true(),
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_stop_plugin",
+        "stop_plugin",
         lambda plugin_id: _async_none(),
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_start_plugin",
+        "start_plugin",
         lambda plugin_id: _async_raise(RuntimeError("old plugin restart failed")),
     )
     package_path = tmp_path / "demo.neko-plugin"
@@ -1930,7 +2020,7 @@ async def test_stopped_builtin_override_upgrade_validates_runtime_and_rolls_back
     monkeypatch.setattr(market_bridge, "_cleanup_download_file", lambda _path: None)
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_false(),
     )
 
@@ -2099,9 +2189,9 @@ async def test_market_full_lifecycle_install_upgrade_override_uninstall_preserve
     )
     set_global_manager(manager)
     monkeypatch.setattr(market_bridge, "get_install_source_manager", lambda: manager)
-    monkeypatch.setattr(replacement_transaction, "_plugin_is_running", lambda _pid: _async_false())
-    monkeypatch.setattr(replacement_transaction, "_evict_replaced_plugin_modules", lambda _pid: None)
-    monkeypatch.setattr(replacement_transaction, "_revoke_hot_reload_recovery", lambda _pid: None)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", lambda _pid: _async_false())
+    monkeypatch.setattr(replacement_transaction, "evict_replaced_plugin_modules", lambda _pid: None)
+    monkeypatch.setattr(replacement_transaction, "revoke_hot_reload_recovery", lambda _pid: None)
 
     service = PluginCliService()
     monkeypatch.setattr(plugin_cli_application, "_service", service)

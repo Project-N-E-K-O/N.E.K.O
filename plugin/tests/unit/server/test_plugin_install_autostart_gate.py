@@ -1764,7 +1764,7 @@ def test_a_manifestless_state_replacement_is_gated() -> None:
     source = inspect.getsource(cli_service.PluginCliService.install)
     gate_at = source.find("if plan.manifestless_state:")
     mark_at = source.find("mark_autostart_pending, plan.plugin_id")
-    replace_at = source.find("replacement_transaction.replace_plugin(")
+    replace_at = source.find("self._replace_with_generation_transaction(")
     assert -1 not in (gate_at, mark_at, replace_at), (
         "无 manifest 的遗留状态目录没有过闸：那里从没装过插件代码，这次是全新"
         "把可执行代码放进去，默认设置会让它在下次开机自己跑起来"

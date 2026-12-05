@@ -83,11 +83,10 @@ from plugin.server.application.plugins.permission_service import (
     bind_entry_permission_source,
 )
 from plugin.server.application.plugins.installation_transactions import (
-    ReplacePluginError,
-    ReplacePluginResult,
+    InstallTransactionError,
+    InstallTransactionResult,
     is_manual_takeover_entry,
     manual_takeover_snapshot_sha256,
-    replace_plugin,
 )
 from plugin.server.application.plugins.source_switch import SourceSwitchError
 from plugin.server.domain.errors import ServerDomainError

@@ -10,7 +10,6 @@ from .ownership import (
     can_neko_uninstall,
     require_uninstall_ownership_for_host_state,
 )
-from .replace import ReplacePluginError, ReplacePluginResult, replace_plugin
 from .transaction import (
     FilesystemRollback,
     InstallTransactionError,
@@ -22,6 +21,12 @@ from .transaction import (
     RuntimeRestart,
     UninstallTransactionError,
     UninstallTransactionResult,
+    build_installation_transaction,
+    evict_replaced_plugin_modules,
+    plugin_is_running,
+    revoke_hot_reload_recovery,
+    start_plugin,
+    stop_plugin,
     validate_generation_manifest,
 )
 from .uninstall import (
@@ -37,8 +42,6 @@ __all__ = [
     "InstallTransactionResult",
     "PluginInstallationTransaction",
     "PreferenceAction",
-    "ReplacePluginError",
-    "ReplacePluginResult",
     "RollbackStatus",
     "RuntimeRestart",
     "UninstallOwnershipError",
@@ -46,12 +49,17 @@ __all__ = [
     "UninstallPluginResult",
     "UninstallTransactionError",
     "UninstallTransactionResult",
+    "build_installation_transaction",
     "can_neko_uninstall",
+    "evict_replaced_plugin_modules",
     "is_manual_takeover_entry",
     "local_manual_takeover_confirmation_token",
     "manual_takeover_snapshot_sha256",
-    "replace_plugin",
+    "plugin_is_running",
     "require_uninstall_ownership_for_host_state",
+    "revoke_hot_reload_recovery",
+    "start_plugin",
+    "stop_plugin",
     "uninstall_plugin",
     "validate_generation_manifest",
 ]

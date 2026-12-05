@@ -122,6 +122,7 @@ class InstallTransactionRequest:
     package_id: str = ""
     profile_installed: bool | None = None
     autostart_approved: bool | None = None
+    disable_autostart_on_install: bool = False
     reset_permissions_on_channel_change: bool = False
     migrate_profiles: bool = True
     vendor_key: str | None = None
@@ -249,7 +250,8 @@ async def _default_is_running(plugin_id: str) -> bool:
     return await asyncio.to_thread(_plugin_is_running_sync, plugin_id)
 
 
-async def _default_stop_plugin(plugin_id: str) -> None:
+async def stop_plugin(plugin_id: str) -> None:
+    """Stop *plugin_id* if running; ignore ``PLUGIN_NOT_RUNNING``."""
     if not plugin_id:
         return
     from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
@@ -262,12 +264,30 @@ async def _default_stop_plugin(plugin_id: str) -> None:
         raise
 
 
-async def _default_start_plugin(plugin_id: str) -> None:
+async def _default_stop_plugin(plugin_id: str) -> None:
+    await stop_plugin(plugin_id)
+
+
+async def start_plugin(plugin_id: str) -> None:
+    """Start *plugin_id* via :class:`PluginLifecycleService`."""
     if not plugin_id:
         return
     from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
 
     await PluginLifecycleService().start_plugin(plugin_id)
+
+
+async def _default_start_plugin(plugin_id: str) -> None:
+    await start_plugin(plugin_id)
+
+
+async def plugin_is_running(plugin_id: str) -> bool:
+    """Return whether *plugin_id* currently has an active host."""
+    return await _default_is_running(plugin_id)
+
+
+async def _dispatch_plugin_is_running(plugin_id: str) -> bool:
+    return await plugin_is_running(plugin_id)
 
 
 async def _default_refresh_registry() -> None:
@@ -276,12 +296,17 @@ async def _default_refresh_registry() -> None:
     await PluginRegistryService().refresh_registry()
 
 
-def _default_evict_modules(plugin_id: str) -> None:
+def evict_replaced_plugin_modules(plugin_id: str) -> None:
+    """Evict cached host modules and i18n cache entries for *plugin_id*."""
     from plugin.core.host import evict_cached_plugin_modules
     from plugin.sdk.shared.i18n import clear_plugin_i18n_cache
 
     evict_cached_plugin_modules(plugin_id)
     clear_plugin_i18n_cache()
+
+
+def _default_evict_modules(plugin_id: str) -> None:
+    evict_replaced_plugin_modules(plugin_id)
 
 
 def _default_dependencies_pending(
@@ -348,11 +373,16 @@ def _default_clear_llm_tools(plugin_id: str) -> None:
         pass
 
 
-def _default_revoke_hot_reload_recovery(plugin_id: str) -> None:
+def revoke_hot_reload_recovery(plugin_id: str) -> None:
+    """Clear hot-reload failure recovery markers for *plugin_id*."""
     from plugin.server.application.plugins.lifecycle_service import (
-        revoke_hot_reload_recovery,
+        revoke_hot_reload_recovery as _impl,
     )
 
+    _impl(plugin_id)
+
+
+def _default_revoke_hot_reload_recovery(plugin_id: str) -> None:
     revoke_hot_reload_recovery(plugin_id)
 
 
@@ -421,7 +451,7 @@ class PluginInstallationTransaction:
         self._store_override = host_state_store
         self._catalog_override = catalog
         self._gc_override = gc
-        self._is_running = is_running or _default_is_running
+        self._is_running = is_running or _dispatch_plugin_is_running
         self._stop_plugin = stop_plugin or _default_stop_plugin
         self._start_plugin = start_plugin or _default_start_plugin
         self._refresh_registry: Callable[[], Awaitable[Any]] | None = (
@@ -673,6 +703,8 @@ class PluginInstallationTransaction:
                     entry["runtime"]["autostart_gate"] = (
                         "approved" if request.autostart_approved else "pending"
                     )
+                    if request.disable_autostart_on_install and not request.autostart_approved:
+                        entry["runtime"]["auto_start"] = False
 
                 if request.reset_permissions_on_channel_change and (
                     not isinstance(prev_install, Mapping)
@@ -1187,6 +1219,20 @@ class PluginInstallationTransaction:
         )
 
 
+def build_installation_transaction(
+    *,
+    catalog: PluginCodeCatalog | None = None,
+    host_state_store: HostStateStore | None = None,
+    gc: PluginGarbageCollector | None = None,
+) -> PluginInstallationTransaction:
+    """Construct :class:`PluginInstallationTransaction` with live-bound runtime hooks."""
+    return PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=host_state_store,
+        gc=gc,
+    )
+
+
 __all__ = [
     "FilesystemRollback",
     "InstallTransactionError",
@@ -1198,5 +1244,11 @@ __all__ = [
     "RuntimeRestart",
     "UninstallTransactionError",
     "UninstallTransactionResult",
+    "build_installation_transaction",
+    "evict_replaced_plugin_modules",
+    "plugin_is_running",
+    "revoke_hot_reload_recovery",
+    "start_plugin",
+    "stop_plugin",
     "validate_generation_manifest",
 ]

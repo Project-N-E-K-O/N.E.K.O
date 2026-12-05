@@ -1296,25 +1296,53 @@ async def test_forget_plugin_removes_report_and_consent_record(
 async def test_market_replacement_notifies_only_after_real_transaction_commit(
     monkeypatch, tmp_path, fail_validation
 ):
-    from plugin.server.routes import market_bridge as market
-    from plugin.server.application.plugins.installation_transactions import replace
     from plugin.core.plugin_layout import resolve_plugin_layout
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.installation_transactions import transaction
+    from plugin.server.application.plugins.installation_transactions.transaction import (
+        InstallTransactionError,
+        InstallTransactionRequest,
+    )
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+    )
+    from plugin.server.routes import market_bridge as market
 
-    root = tmp_path / "demo"
+    exec_root = tmp_path / "plugins"
+    store = HostStateStore(path=tmp_path / "host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+    old_rel, root = catalog.allocate_generation_dir("demo")
     manifest(root)
+    store.mutate(
+        lambda draft: draft.setdefault("installs", {}).__setitem__(
+            make_install_key("user", old_rel),
+            {
+                "root_id": "user",
+                "rel_code_path": old_rel,
+                "channel": "market",
+                "reason": "user_requested",
+                "plugin_id": "demo",
+                "removed": False,
+            },
+        )
+    )
     notifications = []
     monkeypatch.setattr(
         analysis, "analysis_service", SimpleNamespace(installed=notifications.append)
     )
-    monkeypatch.setattr(replace, "ensure_plugin_layout_runtime_config", lambda *_: None)
 
     async def not_running(_):
         return False
 
-    monkeypatch.setattr(replace, "_plugin_is_running", not_running)
+    monkeypatch.setattr(transaction, "plugin_is_running", not_running)
     entry = SimpleNamespace(
         plugin_id="demo",
-        directory_name="demo",
+        directory_name=old_rel,
         package_id="demo",
         channel="market",
         removed=False,
@@ -1323,12 +1351,12 @@ async def test_market_replacement_notifies_only_after_real_transaction_commit(
     )
     manager = SimpleNamespace(find_active_user_entry=lambda _: entry)
 
-    async def install_new():
-        manifest(root, "2")
+    async def prepare_payload(new_plugin_dir: Path):
+        manifest(new_plugin_dir, "2")
         assert notifications == []
-        return {"installed_plugins": [{"target_dir": str(root)}]}
+        return {"installed_plugins": [{"target_dir": str(new_plugin_dir)}]}
 
-    async def validate():
+    async def validate(_new_plugin_dir: Path):
         assert notifications == []
         if fail_validation:
             raise RuntimeError("post-install validation failed")
@@ -1341,17 +1369,25 @@ async def test_market_replacement_notifies_only_after_real_transaction_commit(
         installed_package_id="demo",
         plugin_dir=root,
         layout=resolve_plugin_layout("demo", root, storage_root=tmp_path / "state"),
-        install_new=install_new,
-        validate_channel_specific=validate,
+        prepare_payload=prepare_payload,
+        transaction_request=InstallTransactionRequest(
+            plugin_id="demo",
+            channel="market",
+        ),
+        catalog=catalog,
+        host_state_store=store,
+        post_commit_validate_channel=validate,
     )
     if fail_validation:
-        with pytest.raises(replace.ReplacePluginError):
+        with pytest.raises(InstallTransactionError):
             await operation
         assert notifications == []
+        assert catalog.resolve_active_dir("demo", include_projects=False) == root
         assert 'version="1"' in (root / "plugin.toml").read_text()
     else:
-        await operation
-        assert notifications == [root]
+        result = await operation
+        assert result.plugin_dir != root
+        assert notifications == [result.plugin_dir]
 
 
 def test_v1_consent_document_is_rejected(store):

@@ -50,7 +50,7 @@ from plugin.server.application.install_source.scanner import (
 from plugin.server.application.install_source.models import SourceDetailMarket
 from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.installation_transactions import (
-    replace as replacement_transaction,
+    transaction as replacement_transaction,
 )
 from plugin.neko_plugin_cli.public import build_plugin
 
@@ -4886,9 +4886,9 @@ async def test_upgrade_lifecycle_uses_installed_plugin_id_not_market_id(
     async def fake_start(target: str) -> None:
         calls.append(("start", target))
 
-    monkeypatch.setattr(replacement_transaction, "_plugin_is_running", fake_is_running)
-    monkeypatch.setattr(replacement_transaction, "_stop_plugin", fake_stop)
-    monkeypatch.setattr(replacement_transaction, "_start_plugin", fake_start)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", fake_is_running)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", fake_stop)
+    monkeypatch.setattr(replacement_transaction, "start_plugin", fake_start)
 
     with _serve_bytes(
         filename=f"{plugin_id}-2.0.0.neko-plugin", content=v2_zip,

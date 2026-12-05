@@ -152,11 +152,12 @@ def _shared_state_lock_path(*, state_root: Path | None = None) -> Path:
 
     import plugin.settings as settings
 
-    if state_root is not None:
-        base_dir = Path(state_root).expanduser().resolve(strict=False)
-    else:
-        resolved_state_root = settings.get_plugin_state_root()
-        base_dir = resolved_state_root.parent
+    resolved_state_root = (
+        Path(state_root).expanduser().resolve(strict=False)
+        if state_root is not None
+        else settings.get_plugin_state_root()
+    )
+    base_dir = resolved_state_root.parent
     return (base_dir / "plugins.lock.json").resolve(strict=False)
 
 

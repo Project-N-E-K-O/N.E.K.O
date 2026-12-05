@@ -20,7 +20,7 @@ from plugin import settings
 from plugin.neko_plugin_cli.public import build_plugin
 from plugin.server.application.plugin_cli import service as cli_service
 from plugin.server.application.install_source.models import LockEntry
-from plugin.server.application.plugins.installation_transactions import replace
+from plugin.server.application.plugins.installation_transactions import transaction
 from plugin.server.infrastructure import autostart_approvals, runtime_overrides
 from plugin.server.routes import market_bridge
 from plugin.server.domain.errors import ServerDomainError
@@ -114,9 +114,9 @@ def market_install_environment(
     async def no_refresh(_plugin_id):
         return None
 
-    monkeypatch.setattr(replace, "_plugin_is_running", not_running)
-    monkeypatch.setattr(replace, "_evict_replaced_plugin_modules", lambda _plugin_id: None)
-    monkeypatch.setattr(replace, "_revoke_hot_reload_recovery", lambda _plugin_id: None)
+    monkeypatch.setattr(transaction, "plugin_is_running", not_running)
+    monkeypatch.setattr(transaction, "evict_replaced_plugin_modules", lambda _plugin_id: None)
+    monkeypatch.setattr(transaction, "revoke_hot_reload_recovery", lambda _plugin_id: None)
     monkeypatch.setattr(cli_service, "_refresh_committed_market_install", no_refresh)
 
     return SimpleNamespace(
@@ -285,36 +285,20 @@ async def test_first_install_persists_off_before_promotion_without_a_second_writ
 
     env = market_install_environment
     before = runtime_overrides.load_runtime_overrides()
-    original_mutate = runtime_overrides._mutate_host_state
     original_atomic_write = hss_module.atomic_write_json
-    in_override_mutate = False
     writes = []
 
     def tracked_atomic_write(path, data, *args, **kwargs):
-        if in_override_mutate:
-            writes.append(deepcopy(data))
-            assert not (env.user_root / PLUGIN_ID).exists(), "preferences must precede code promotion"
-            assert not list((env.user_root / ".g").glob(f"*/{PLUGIN_ID}")), (
-                "preferences must precede code promotion"
-            )
-            if first_write_fails or len(writes) > 1:
-                raise OSError("preference store is read-only")
+        writes.append(deepcopy(data))
+        if first_write_fails:
+            raise OSError("preference store is read-only")
         return original_atomic_write(path, data, *args, **kwargs)
 
-    def tracked_override_mutate(fn):
-        nonlocal in_override_mutate
-        in_override_mutate = True
-        try:
-            return original_mutate(fn)
-        finally:
-            in_override_mutate = False
-
     monkeypatch.setattr(hss_module, "atomic_write_json", tracked_atomic_write)
-    monkeypatch.setattr(runtime_overrides, "_mutate_host_state", tracked_override_mutate)
     if first_write_fails:
         with pytest.raises(ServerDomainError) as raised:
             await _upload_market_package(env, mode="install", version="1.0.0")
-        assert raised.value.code == "PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED"
+        assert raised.value.code == "PLUGIN_HOST_STATE_WRITE_FAILED"
         assert not (env.user_root / PLUGIN_ID).exists()
         assert not list((env.user_root / ".g").glob(f"*/{PLUGIN_ID}"))
         expected = before

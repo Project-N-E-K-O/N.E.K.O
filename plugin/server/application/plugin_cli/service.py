@@ -70,12 +70,11 @@ from plugin.server.application.plugin_cli.install_plan import (
     is_manifestless_state_directory,
 )
 from plugin.server.application.plugins.installation_transactions import (
-    replace as replacement_transaction,
-)
-from plugin.server.application.plugins.installation_transactions.transaction import (
     InstallTransactionError,
     InstallTransactionRequest,
+    InstallTransactionResult,
     PluginInstallationTransaction,
+    build_installation_transaction,
 )
 from plugin.server.application.plugins import source_switch
 from plugin.server.application.plugins.registry_service import PluginRegistryService
@@ -129,7 +128,6 @@ from plugin.server.application.plugins.capability_analysis_service import (
 
 logger = get_logger("server.application.plugin_cli")
 plugin_registry_service = PluginRegistryService()
-_DEFAULT_REPLACE_PLUGIN = replacement_transaction.replace_plugin
 
 async def _refresh_committed_market_install(plugin_id: str) -> str | None:
     """Refresh a fresh Market install without rolling back committed files.
@@ -218,7 +216,7 @@ def _classify_package_error(exc: Exception) -> str | None:
 
 
 def _replacement_error_details(
-    exc: replacement_transaction.ReplacePluginError,
+    exc: InstallTransactionError,
 ) -> dict[str, object]:
     details: dict[str, object] = {
         "stage": exc.stage,
@@ -828,182 +826,26 @@ class PluginCliService:
                     status_code=409,
                     details=asdict(plan),
                 )
-        async def validate_manifestless_backup(backup_dir: Path) -> None:
-            if not await asyncio.to_thread(is_manifestless_state_directory, backup_dir):
-                raise ValueError("manifest-less plugin state changed before installation")
-
-        async def validate_manual_takeover_backup(backup_dir: Path) -> None:
-            assert manual_entry is not None
-            staged_snapshot = await asyncio.to_thread(
-                manual_takeover_snapshot_sha256,
-                entry=manual_entry,
-                target_dir=backup_dir,
-            )
-            if not secrets.compare_digest(
-                expected_manual_snapshot,
-                staged_snapshot,
-            ):
-                raise ServerDomainError(
-                    code="PLUGIN_UPGRADE_PLAN_CHANGED",
-                    message="manual plugin changed while it was being stopped",
-                    status_code=409,
-                    details=asdict(plan),
-                )
-
-        source_write_attempted = False
-        requested_source_attempted = False
-        grants_dropped = False
-        requested_source_written = False
         requested_source_warning: str | None = None
-        source_restored = True
-
-        async def install_new() -> dict[str, object]:
-            nonlocal source_write_attempted, requested_source_attempted
-            nonlocal requested_source_written, requested_source_warning
-            nonlocal grants_dropped
-            install_result = await asyncio.to_thread(
-                self._install_sync,
-                package=package,
-                plugins_root=plugins_root,
-                on_conflict="fail",
-                use_staging=use_staging,
-                forced_directory_name=forced_directory_name,
-                _allow_external_profiles_root=_allow_external_profiles_root,
-            )
-            if manual_manager is not None:
-                source_write_attempted = True
-                await self._record_manual_takeover_source(
-                    manager=manual_manager,
-                    install_result=install_result,
-                    package_path=package_path,
-                )
-            elif install_source is not None:
-                # Recorded here, before the replacement restarts the plugin,
-                # so the new code starts under its own source and never
-                # under the previous package's grants.
-                requested_source_attempted = True
-                warning = await self._requested_install_source_warning(
-                    install_result=install_result,
-                    package=package,
-                )
-                requested_source_written = warning is None
-                if warning is not None:
-                    # The source still reads as the previous package's, so
-                    # its grants would carry over: drop them before the
-                    # restart; the plugin is asked again. Only the replaced
-                    # plugin's grants: the package is not validated yet, and
-                    # a rollback restores only this plugin's snapshot.
-                    grants_dropped = True
-                    if not await asyncio.to_thread(
-                        forget_plugin_grants, (plan.plugin_id,)
-                    ):
-                        # The new code must not start with them: fail this
-                        # stage so the replacement rolls back.
-                        logger.error(
-                            "replacement stopped: previous grants could not be dropped plugin_id={}",
-                            plan.plugin_id,
-                        )
-                        raise RuntimeError(
-                            "permission grants of the previous package could not be cleared"
-                        )
-                requested_source_warning = warning
-            return install_result
-
-        async def restore_source_before_restart() -> bool:
-            # Runs on rollback once the previous code is back, before the
-            # previous plugin restarts, so it starts under its own source.
-            # Restoring an entry that was not changed is a no-op, so any
-            # attempted write is undone. Returns whether the source is back.
-            nonlocal source_restored
-            if manual_entry is not None and source_write_attempted:
-                try:
-                    assert manual_manager is not None
-                    await asyncio.to_thread(
-                        manual_manager.restore_entry_for_rollback,
-                        manual_entry,
-                    )
-                except Exception as restore_exc:
-                    source_restored = False
-                    logger.error(
-                        "manual takeover source rollback failed plugin_id={} err_type={}",
-                        plan.plugin_id,
-                        type(restore_exc).__name__,
-                    )
-            if not requested_source_attempted:
-                return source_restored
-            if install_source_manager is None:
-                # Without a manager nothing was recorded.
-                return source_restored
-            try:
-                if previous_lock_row is not None:
-                    await asyncio.to_thread(
-                        install_source_manager.restore_entry_for_rollback,
-                        previous_lock_row,
-                    )
-                elif previous_lock_row_known:
-                    # The directory had no row (manifest-less state): the
-                    # recorded one is soft-deleted, which reads as no row.
-                    await asyncio.to_thread(
-                        functools.partial(
-                            install_source_manager.mark_removed,
-                            directory_path=target_dir,
-                            reason="replace_rollback",
-                        )
-                    )
-                elif requested_source_written:
-                    # The previous row could not be read, so a recorded
-                    # source cannot be undone.
-                    source_restored = False
-            except Exception as restore_exc:
-                source_restored = False
-                logger.error(
-                    "requested install source rollback failed plugin_id={} err_type={}",
-                    plan.plugin_id,
-                    type(restore_exc).__name__,
-                )
-            if not source_restored:
-                logger.error(
-                    "requested install source not restored after rollback plugin_id={}",
-                    plan.plugin_id,
-                )
-            return source_restored
-
         try:
             catalog = self._code_catalog(user_exec_root=target_root)
             host_store = self._host_state_store() or get_host_state_store()
-            if replacement_transaction.replace_plugin is not _DEFAULT_REPLACE_PLUGIN:
-                result = await replacement_transaction.replace_plugin(
-                    layout=resolve_plugin_layout(plan.plugin_id, target_dir),
-                    install_new=install_new,
-                    preserve_targets=((target_dir,) if plan.manifestless_state else ()),
-                    initialize_runtime_config=not plan.manifestless_state,
-                    install_changed_permissions=lambda: grants_dropped,
-                    restore_source_before_restart=restore_source_before_restart,
-                    validate_backup=(
-                        validate_manual_takeover_backup
-                        if manual_manager is not None
-                        else validate_manifestless_backup
-                        if plan.manifestless_state
-                        else None
-                    ),
-                )
-            else:
-                result = await self._replace_with_generation_transaction(
-                    plan=plan,
-                    package_path=package_path,
-                    target_root=target_root,
-                    target_dir=target_dir,
-                    forced_directory_name=forced_directory_name or directory_name,
-                    install_source=install_source,
-                    current_entry=current_entry,
-                    manual_manager=manual_manager,
-                    manual_entry=manual_entry,
-                    expected_manual_snapshot=expected_manual_snapshot,
-                    install_source_manager=install_source_manager,
-                    catalog=catalog,
-                    host_store=host_store,
-                )
-        except replacement_transaction.ReplacePluginError as exc:
+            result = await self._replace_with_generation_transaction(
+                plan=plan,
+                package_path=package_path,
+                target_root=target_root,
+                target_dir=target_dir,
+                forced_directory_name=forced_directory_name or directory_name,
+                install_source=install_source,
+                current_entry=current_entry,
+                manual_manager=manual_manager,
+                manual_entry=manual_entry,
+                expected_manual_snapshot=expected_manual_snapshot,
+                install_source_manager=install_source_manager,
+                catalog=catalog,
+                host_store=host_store,
+            )
+        except InstallTransactionError as exc:
             manifest_gone = plan.manifestless_state and not await asyncio.to_thread(
                 _plugin_manifest_exists,
                 target_root,
@@ -1032,9 +874,6 @@ class PluginCliService:
                     plan.plugin_id,
                 )
             details = _replacement_error_details(exc)
-            if not source_restored:
-                details["rollback_status"] = "incomplete"
-                details["source_rollback"] = "incomplete"
             raise ServerDomainError(
                 code="PLUGIN_UPGRADE_ROLLED_BACK",
                 message="plugin upgrade failed and rollback was attempted",
@@ -1045,7 +884,7 @@ class PluginCliService:
         # This exit path is replacement/upgrade/takeover, not a fresh install by definition. Registering pending approval would revoke autostart
         # for a plugin the user already uses and disguise a regression as a security feature.
         response = {
-            **result.install_result,
+            **result.payload_result,
             # Compatibility response for the existing Package Manager UI.
             # The shared file transaction itself is version-agnostic replace.
             "operation": plan.action,
@@ -1076,7 +915,7 @@ class PluginCliService:
         install_source_manager: InstallSourceManager | None,
         catalog: PluginCodeCatalog,
         host_store: HostStateStore,
-    ) -> replacement_transaction.ReplacePluginResult:
+    ) -> InstallTransactionResult:
         """Replace a user plugin atomically via :class:`PluginInstallationTransaction`."""
         package_sha256 = await asyncio.to_thread(self._sha256_file, package_path)
         if manual_manager is not None or install_source == "imported":
@@ -1188,14 +1027,9 @@ class PluginCliService:
                     profile_dir="",
                 )
 
-        tx = PluginInstallationTransaction(
+        tx = build_installation_transaction(
             catalog=catalog,
             host_state_store=host_store,
-            is_running=replacement_transaction._plugin_is_running,
-            stop_plugin=replacement_transaction._stop_plugin,
-            start_plugin=replacement_transaction._start_plugin,
-            evict_modules=replacement_transaction._evict_replaced_plugin_modules,
-            revoke_hot_reload_recovery=replacement_transaction._revoke_hot_reload_recovery,
         )
         try:
             tx_result = await tx.install_or_replace(
@@ -1215,21 +1049,186 @@ class PluginCliService:
                 except Exception:
                     rollback_status = "incomplete"
             await asyncio.to_thread(self._sync_install_source_manager_sync, install_source_manager)
-            raise replacement_transaction.ReplacePluginError(
-                stage=exc.stage,
-                rollback_status=rollback_status,
-                cause=exc.cause,
-            ) from exc
+            if rollback_status != exc.rollback_status:
+                raise InstallTransactionError(
+                    stage=exc.stage,
+                    rollback_status=rollback_status,
+                    cause=exc.cause,
+                ) from exc
+            raise
 
         await asyncio.to_thread(self._sync_install_source_manager_sync, install_source_manager)
-        return replacement_transaction.ReplacePluginResult(
-            restarted=tx_result.restarted,
-            rollback_status=tx_result.rollback_status,
-            install_result=dict(tx_result.payload_result),
-            backup_dir=None,
-            rel_code_path=tx_result.rel_code_path,
-            plugin_dir=tx_result.plugin_dir,
+        return tx_result
+
+    async def _install_market_fresh_via_transaction(
+        self,
+        *,
+        saved: dict[str, object],
+        saved_path: str,
+        actual_sha256: str,
+        install_plan: dict[str, Any],
+        market_detail: dict[str, Any],
+        forced_directory_name: str | None,
+        preserve_autostart_plugin_id: str | None,
+        analyze_after_commit: bool,
+        warnings: list[str],
+    ) -> dict[str, object]:
+        """Execute a fresh single-plugin Market install via :class:`PluginInstallationTransaction`."""
+        package_path = Path(saved_path)
+        inspected = await asyncio.to_thread(inspect_package, package_path)
+        package_plugin_id = str(install_plan.get("plugin_id") or "").strip()
+        expected_package_id = str(
+            getattr(inspected, "package_id", "") or install_plan.get("package_id") or ""
+        ).strip()
+
+        expected_toml_id = market_detail.get("expected_plugin_toml_id")
+        if (
+            isinstance(expected_toml_id, str)
+            and expected_toml_id
+            and package_plugin_id
+            and expected_toml_id != package_plugin_id
+        ):
+            warnings.append(
+                f"plugin identity mismatch: Market declared '{expected_toml_id}' "
+                f"but the package contains plugin id '{package_plugin_id}'; "
+                "install proceeds but please verify the package source"
+            )
+        market_detail_clean = dict(market_detail)
+        market_detail_clean.pop("expected_plugin_toml_id", None)
+
+        caller_sha = (market_detail_clean.get("package_sha256") or "").lower()
+        if caller_sha and caller_sha != actual_sha256:
+            warnings.append(
+                f"package_sha256 mismatch: market={caller_sha!r}, "
+                f"actual={actual_sha256!r}; recording actual"
+            )
+        market_detail_clean["package_sha256"] = actual_sha256
+
+        inspected_payload_hash = getattr(inspected, "payload_hash", None)
+        if isinstance(inspected_payload_hash, str) and inspected_payload_hash:
+            caller_payload = market_detail_clean.get("payload_hash")
+            if (
+                isinstance(caller_payload, str)
+                and caller_payload
+                and caller_payload.lower() != inspected_payload_hash.lower()
+            ):
+                warnings.append("payload_hash mismatch between market and unpacked package")
+            market_detail_clean["payload_hash"] = inspected_payload_hash
+
+        source_detail_for_tx: dict[str, Any] = {
+            "plugin_market_id": str(market_detail_clean.get("plugin_market_id") or ""),
+            "version": str(market_detail_clean.get("version") or ""),
+            "channel": str(market_detail_clean.get("channel") or "stable"),
+            "package_url": str(market_detail_clean.get("package_url") or ""),
+            "package_sha256": actual_sha256,
+            "payload_hash": market_detail_clean.get("payload_hash"),
+            "published_at": str(
+                market_detail_clean.get("published_at")
+                or datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            ),
+            "previous_version": None,
+        }
+
+        policy = self._path_policy()
+        await asyncio.to_thread(policy.ensure_writable_layout)
+        catalog = self._code_catalog(user_exec_root=policy.user_plugins_root)
+        host_store = self._host_state_store() or get_host_state_store()
+        mgr = self._require_install_source_manager()
+        mock_market_manager = (
+            mgr
+            if not isinstance(getattr(mgr, "host_state_store", None), HostStateStore)
+            else None
         )
+
+        tx_request = InstallTransactionRequest(
+            plugin_id=package_plugin_id,
+            channel="market",
+            reason="user_requested",
+            source_detail=source_detail_for_tx,
+            package_id=expected_package_id,
+            profile_installed=False,
+            autostart_approved=bool(
+                preserve_autostart_plugin_id
+                and preserve_autostart_plugin_id == package_plugin_id
+            ),
+            disable_autostart_on_install=not bool(
+                preserve_autostart_plugin_id
+                and preserve_autostart_plugin_id == package_plugin_id
+            ),
+            reset_permissions_on_channel_change=False,
+            migrate_profiles=True,
+        )
+
+        async def prepare_payload(new_plugin_dir: Path) -> dict[str, Any]:
+            return await asyncio.to_thread(
+                self._extract_single_plugin_into_dir_sync,
+                package=package_path,
+                dest_dir=new_plugin_dir,
+                plugins_root=policy.user_plugins_root,
+                expected_plugin_id=package_plugin_id or None,
+                expected_package_id=expected_package_id or None,
+                forced_directory_name=forced_directory_name,
+            )
+
+        async def post_commit_validate(new_plugin_dir: Path) -> None:
+            if mock_market_manager is not None:
+                root_id, directory_name = await asyncio.to_thread(
+                    classify_plugin_path,
+                    new_plugin_dir,
+                    builtin_root=mock_market_manager.builtin_root,
+                    user_root=mock_market_manager.user_root,
+                )
+                await asyncio.to_thread(
+                    mock_market_manager.record_market_install,
+                    root_id=root_id,
+                    directory_name=directory_name,
+                    plugin_id=package_plugin_id,
+                    market_detail=market_detail_clean,
+                    package_id=expected_package_id,
+                    profile_dir="",
+                )
+
+        tx = build_installation_transaction(
+            catalog=catalog,
+            host_state_store=host_store,
+        )
+        try:
+            tx_result = await tx.install_or_replace(
+                tx_request,
+                prepare_payload=prepare_payload,
+                post_commit_validate=(
+                    post_commit_validate if mock_market_manager is not None else None
+                ),
+            )
+        except InstallTransactionError as exc:
+            if isinstance(exc.cause, InstallSourceError):
+                raise exc.cause from exc
+            raise exc.cause from exc
+
+        await asyncio.to_thread(self._sync_install_source_manager_sync, mgr)
+        refresh_warning = await _refresh_committed_market_install(package_plugin_id)
+        if refresh_warning is not None:
+            warnings.append(refresh_warning)
+
+        install_dict: dict[str, Any] = {
+            "channel": "market",
+            "directory_name": tx_result.rel_code_path,
+            "plugin_id": package_plugin_id,
+            "version": source_detail_for_tx["version"],
+            "package_sha256": source_detail_for_tx["package_sha256"],
+            "payload_hash": source_detail_for_tx["payload_hash"],
+            "published_at": source_detail_for_tx["published_at"],
+            "previous_version": None,
+        }
+        result = self._compose_install_result(
+            saved=saved,
+            unpack_result=dict(tx_result.payload_result),
+            install_dict=install_dict,
+            warnings=warnings,
+        )
+        if analyze_after_commit:
+            await notify_install_committed_async(result)
+        return result
 
     @serialized_plugin_operation
     async def install_builtin_override(
@@ -1886,6 +1885,34 @@ class PluginCliService:
                 profiles_root=profiles_root,
                 _allow_external_profiles_root=_allow_external_profiles_root,
             )
+            required_keys = ("plugin_market_id", "version", "package_url")
+            missing = [k for k in required_keys if not market_detail.get(k)]
+            bundle_ids = install_plan.get("bundle_plugin_ids") or []
+            if (
+                install_mode == "install"
+                and install_plan.get("action") == "install"
+                and not missing
+                and len(bundle_ids) <= 1
+                and on_conflict == "fail"
+                and profiles_root is None
+            ):
+                result = await self._install_market_fresh_via_transaction(
+                    saved=saved,
+                    saved_path=saved_path,
+                    actual_sha256=actual_sha256,
+                    install_plan=install_plan,
+                    market_detail=market_detail,
+                    forced_directory_name=(
+                        forced_directory_name
+                        if isinstance(forced_directory_name, str)
+                        else None
+                    ),
+                    preserve_autostart_plugin_id=_preserve_autostart_plugin_id,
+                    analyze_after_commit=_analyze_after_commit,
+                    warnings=warnings,
+                )
+                return result
+
             if (
                 install_mode in ("upgrade", "reinstall")
                 and install_plan.get("action") == "override_builtin"

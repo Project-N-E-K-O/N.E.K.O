@@ -35,19 +35,14 @@ from plugin.server.application.install_source import (
 from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.operation_lock import serialized_plugin_operation
 from plugin.server.application.plugins.installation_transactions import (
-    ReplacePluginError,
-    ReplacePluginResult,
-    replace as replacement_transaction,
-)
-from plugin.server.application.plugins.installation_transactions.transaction import (
     InstallTransactionError,
     InstallTransactionRequest,
+    InstallTransactionResult,
     PluginInstallationTransaction,
+    build_installation_transaction,
 )
 from plugin.server.application.plugins.source_switch import SourceSwitchError
 from plugin.server.domain.errors import ServerDomainError
-
-_DEFAULT_REPLACE_PLUGIN = replacement_transaction.replace_plugin
 
 if TYPE_CHECKING:
     from .market_bridge import MarketInstallRequest
@@ -742,21 +737,18 @@ async def _replace_market_plugin_transaction(
     installed_package_id: str,
     plugin_dir: Path,
     layout: PluginLayout,
-    install_new: Callable[[], Awaitable[dict[str, object]]] | None = None,
-    prepare_payload: Callable[[Path], Awaitable[dict[str, Any]]] | None = None,
-    transaction_request: InstallTransactionRequest | None = None,
+    prepare_payload: Callable[[Path], Awaitable[dict[str, Any]]],
+    transaction_request: InstallTransactionRequest,
     catalog: PluginCodeCatalog | None = None,
     host_state_store: HostStateStore | None = None,
-    additional_targets: tuple[Path, ...] = (),
-    preserve_targets: tuple[Path, ...] = (),
-    validate_channel_specific: Callable[[], Awaitable[None]] | None = None,
     post_commit_validate_channel: Callable[[Path], Awaitable[None]] | None = None,
     on_rollback_start: Callable[[], None] | None = None,
     manual_snapshot_sha256: str = "",
-    rollback_install_source: Callable[[], Awaitable[bool]] | None = None,
-) -> ReplacePluginResult:
+) -> InstallTransactionResult:
     """Revalidate and replace under the shared plugin filesystem lock."""
     from . import market_bridge as _mb
+
+    _ = layout
     reload_install_source = getattr(manager, "load", None)
     if callable(reload_install_source):
         await _mb.asyncio.to_thread(reload_install_source)
@@ -827,114 +819,62 @@ async def _replace_market_plugin_transaction(
             http_status=exc.status_code,
         ) from exc
 
-    if (
-        prepare_payload is not None
-        and transaction_request is not None
-        and _mb.replace_plugin is _DEFAULT_REPLACE_PLUGIN
-    ):
-        resolved_store = host_state_store
-        if resolved_store is None:
-            mgr_store = getattr(manager, "host_state_store", None)
-            resolved_store = (
-                mgr_store if isinstance(mgr_store, HostStateStore) else get_host_state_store()
-            )
-        resolved_catalog = catalog
-        if resolved_catalog is None:
-            policy = _mb.PluginCliPathPolicy.from_settings()
-            resolved_catalog = PluginCodeCatalog(
-                user_exec_root=policy.user_plugins_root,
-                builtin_root=policy.builtin_plugins_root,
-                host_state_store=resolved_store,
-            )
-
-        old_rel_code_path: str | None = None
-        if plugin_dir.is_dir() and await _mb.asyncio.to_thread(
-            resolved_catalog.is_user_managed_code_path,
-            plugin_dir,
-        ):
-            with suppress(ValueError):
-                _, old_rel_code_path = await _mb.asyncio.to_thread(
-                    resolved_catalog.rel_code_path_for,
-                    plugin_dir,
-                )
-
-        async def _post_stop_pre_commit(_new_plugin_dir: Path) -> None:
-            if original_is_manual and validate_manual_backup is not None:
-                await validate_manual_backup(plugin_dir)
-
-        async def _post_commit_validate(new_plugin_dir: Path) -> None:
-            if post_commit_validate_channel is not None:
-                await post_commit_validate_channel(new_plugin_dir)
-            elif validate_channel_specific is not None:
-                await validate_channel_specific()
-
-        effective_request = (
-            dataclasses.replace(transaction_request, displaced_rel_code_path=old_rel_code_path)
-            if old_rel_code_path is not None and transaction_request.displaced_rel_code_path is None
-            else transaction_request
+    resolved_store = host_state_store
+    if resolved_store is None:
+        mgr_store = getattr(manager, "host_state_store", None)
+        resolved_store = (
+            mgr_store if isinstance(mgr_store, HostStateStore) else get_host_state_store()
         )
-
-        tx = PluginInstallationTransaction(
-            catalog=resolved_catalog,
+    resolved_catalog = catalog
+    if resolved_catalog is None:
+        policy = _mb.PluginCliPathPolicy.from_settings()
+        resolved_catalog = PluginCodeCatalog(
+            user_exec_root=policy.user_plugins_root,
+            builtin_root=policy.builtin_plugins_root,
             host_state_store=resolved_store,
-            is_running=replacement_transaction._plugin_is_running,
-            stop_plugin=replacement_transaction._stop_plugin,
-            start_plugin=replacement_transaction._start_plugin,
-            evict_modules=replacement_transaction._evict_replaced_plugin_modules,
-            revoke_hot_reload_recovery=replacement_transaction._revoke_hot_reload_recovery,
         )
-        try:
-            tx_result = await tx.install_or_replace(
-                effective_request,
-                prepare_payload=prepare_payload,
-                post_stop_pre_commit=_post_stop_pre_commit if original_is_manual else None,
-                post_commit_validate=_post_commit_validate,
-                on_rollback_start=on_rollback_start,
-            )
-        except InstallTransactionError as exc:
-            if callable(reload_install_source) and isinstance(
-                getattr(manager, "host_state_store", None), HostStateStore
-            ):
-                with suppress(Exception):
-                    await _mb.asyncio.to_thread(reload_install_source)
-            raise ReplacePluginError(
-                stage=exc.stage,
-                rollback_status=exc.rollback_status,
-                cause=exc.cause,
-            ) from exc
 
+    old_rel_code_path: str | None = None
+    if plugin_dir.is_dir() and await _mb.asyncio.to_thread(
+        resolved_catalog.is_user_managed_code_path,
+        plugin_dir,
+    ):
+        with suppress(ValueError):
+            _, old_rel_code_path = await _mb.asyncio.to_thread(
+                resolved_catalog.rel_code_path_for,
+                plugin_dir,
+            )
+
+    async def _post_stop_pre_commit(_new_plugin_dir: Path) -> None:
+        if original_is_manual and validate_manual_backup is not None:
+            await validate_manual_backup(plugin_dir)
+
+    effective_request = (
+        dataclasses.replace(transaction_request, displaced_rel_code_path=old_rel_code_path)
+        if old_rel_code_path is not None and transaction_request.displaced_rel_code_path is None
+        else transaction_request
+    )
+
+    tx = build_installation_transaction(
+        catalog=resolved_catalog,
+        host_state_store=resolved_store,
+    )
+    try:
+        result = await tx.install_or_replace(
+            effective_request,
+            prepare_payload=prepare_payload,
+            post_stop_pre_commit=_post_stop_pre_commit if original_is_manual else None,
+            post_commit_validate=post_commit_validate_channel,
+            on_rollback_start=on_rollback_start,
+        )
+    finally:
         if callable(reload_install_source) and isinstance(
             getattr(manager, "host_state_store", None), HostStateStore
         ):
             with suppress(Exception):
                 await _mb.asyncio.to_thread(reload_install_source)
 
-        result = ReplacePluginResult(
-            restarted=tx_result.restarted,
-            rollback_status=tx_result.rollback_status,
-            install_result=dict(tx_result.payload_result),
-            backup_dir=None,
-            rel_code_path=tx_result.rel_code_path,
-            plugin_dir=tx_result.plugin_dir,
-        )
-        await _mb.notify_install_committed_async(result.install_result)
-        return result
-
-    result = await _mb.replace_plugin(
-        layout=layout,
-        install_new=install_new,
-        prepare_payload=prepare_payload,
-        transaction_request=transaction_request,
-        additional_targets=additional_targets,
-        preserve_targets=preserve_targets,
-        validate_backup=validate_manual_backup,
-        validate_channel_specific=validate_channel_specific,
-        on_rollback_start=on_rollback_start,
-        # On rollback the previous entry goes back before the old plugin
-        # restarts, so it starts under its own source.
-        restore_source_before_restart=rollback_install_source,
-    )
-    await _mb.notify_install_committed_async(result.install_result)
+    await _mb.notify_install_committed_async(dict(result.payload_result))
     return result
 
 
@@ -1178,9 +1118,6 @@ async def _do_upgrade(
             migrate_profiles=True,
         )
 
-        source_write_attempted = False
-        source_restored = True
-
         async def prepare_payload(new_plugin_dir: Path) -> dict[str, Any]:
             cli_service = await _mb.get_plugin_cli_service()
             filename = _mb._extract_filename(payload.package_url)
@@ -1219,35 +1156,6 @@ async def _do_upgrade(
                 "install": install_dict,
             }
 
-        async def install_new() -> dict[str, object]:
-            nonlocal source_write_attempted
-            source_write_attempted = True
-            cli_service = await _mb.get_plugin_cli_service()
-            return await cli_service.upload_and_install(
-                filename=_mb._extract_filename(payload.package_url),
-                package_path=str(package_path),
-                on_conflict="fail",
-                install_source_override=market_override,
-                _preserve_autostart_plugin_id=installed_plugin_id,
-                _analyze_after_commit=False,
-            )
-
-        async def rollback_install_source() -> bool:
-            nonlocal source_restored
-            restore_source = getattr(mgr, "restore_entry_for_rollback", None)
-            if not source_write_attempted or not callable(restore_source):
-                return source_restored
-            try:
-                await _mb.asyncio.to_thread(restore_source, entry)
-            except Exception as restore_exc:
-                source_restored = False
-                _mb.logger.error(
-                    "market install source rollback failed plugin_id={} err={}",
-                    installed_plugin_id,
-                    restore_exc,
-                )
-            return source_restored
-
         async def post_commit_validate_channel(new_plugin_dir: Path) -> None:
             if continues_builtin_override:
                 from plugin.server.application.plugins.lifecycle_service import (
@@ -1258,9 +1166,6 @@ async def _do_upgrade(
                     plugin_id=installed_plugin_id,
                     config_path=new_plugin_dir / "plugin.toml",
                 )
-
-        async def validate_channel_specific() -> None:
-            await post_commit_validate_channel(plugin_dir)
 
         def mark_rollback_running() -> None:
             _mb._set_task_stage(
@@ -1277,7 +1182,7 @@ async def _do_upgrade(
             }
 
         # Last cancellable point: everything below hands the plugin directory
-        # to the shared replacement transaction, which owns stop/backup/deploy/
+        # to the shared installation transaction, which owns stop/backup/deploy/
         # restart. Cancelling mid-transaction would mean tearing down a partly
         # written install, so the cancel endpoint rejects the ``replace`` stage.
         _mb._raise_if_task_cancel_requested(task)
@@ -1298,19 +1203,16 @@ async def _do_upgrade(
                 installed_package_id=installed_package_id,
                 plugin_dir=plugin_dir,
                 layout=_mb.resolve_plugin_layout(installed_plugin_id, plugin_dir),
-                install_new=install_new,
                 prepare_payload=prepare_payload,
                 transaction_request=tx_request,
                 catalog=catalog,
                 host_state_store=host_store,
-                validate_channel_specific=validate_channel_specific,
                 post_commit_validate_channel=post_commit_validate_channel,
                 on_rollback_start=mark_rollback_running,
                 manual_snapshot_sha256=manual_snapshot_sha256,
-                rollback_install_source=rollback_install_source,
             )
-        except ReplacePluginError as exc:
-            rollback_ok = exc.rollback_status == "completed" and source_restored
+        except InstallTransactionError as exc:
+            rollback_ok = exc.rollback_status == "completed"
             cause_code = (
                 exc.cause.code
                 if isinstance(exc.cause, (InstallSourceError, ServerDomainError))
@@ -1350,13 +1252,13 @@ async def _do_upgrade(
             raise
 
         result = _mb._with_market_operation_status(
-            replacement.install_result,
+            dict(replacement.payload_result),
             operation="upgrade",
             restarted=replacement.restarted,
             rollback_status=replacement.rollback_status,
         )
         rel_code_path = getattr(replacement, "rel_code_path", None)
-        backup_dir = getattr(replacement, "backup_dir", None)
+        backup_dir = None
         if rel_code_path:
             result["rel_code_path"] = rel_code_path
         task["rollback"] = {
