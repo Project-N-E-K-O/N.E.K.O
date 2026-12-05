@@ -65,6 +65,22 @@ async def test_healthy_provider_still_returns_state_without_error(tmp_path) -> N
 
 
 @pytest.mark.asyncio
+async def test_ui_context_discovery_skips_computed_attributes(tmp_path) -> None:
+    result = await _run_fixture(tmp_path, "ui_ctx_lazy", "DeferredPropertiesUiContextFixturePlugin")
+
+    assert _action_ids(result) == ["ping"]
+    assert result.get("state") == {"service_loaded": False}
+    assert result.get("context_error") is None
+
+
+@pytest.mark.asyncio
+async def test_ui_actions_are_collected_only_from_plugin_entries(tmp_path) -> None:
+    result = await _run_fixture(tmp_path, "ui_ctx_timer", "TimerActionUiContextFixturePlugin")
+
+    assert _action_ids(result) == ["ping"]
+
+
+@pytest.mark.asyncio
 async def test_actions_survive_a_hanging_context_provider(tmp_path) -> None:
     """Child process must stop before caller timeout, or fallback results cannot arrive."""
     result = await _run_fixture(
