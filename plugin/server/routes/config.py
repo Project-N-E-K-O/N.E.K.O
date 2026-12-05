@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from fastapi import APIRouter, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from plugin.logging_config import get_logger
 from plugin.core.state import state
@@ -100,7 +100,7 @@ class ProfileConfigUpsertRequest(BaseModel):
 
 
 class HotUpdateConfigRequest(BaseModel):
-    config: dict[str, object]
+    config: dict[str, object] = Field(default_factory=dict)
     mode: str = "temporary"
     profile: str | None = None
 
@@ -160,8 +160,11 @@ async def parse_toml_to_config_endpoint(
     request: Request,
     _: str = require_admin,
 ) -> dict[str, object]:
+    # Read-only TOML parsing must not acquire the per-plugin mutation lock.
     try:
-        return await _dispatch_config(request, config_query_service.parse_toml_to_config,
+        return await _dispatch_config_access(
+            request,
+            config_query_service.parse_toml_to_config,
             plugin_id=plugin_id,
             toml=payload.toml,
         )
@@ -176,8 +179,11 @@ async def render_config_to_toml_endpoint(
     request: Request,
     _: str = require_admin,
 ) -> dict[str, object]:
+    # Read-only TOML rendering must not acquire the per-plugin mutation lock.
     try:
-        return await _dispatch_config(request, config_query_service.render_config_to_toml,
+        return await _dispatch_config_access(
+            request,
+            config_query_service.render_config_to_toml,
             plugin_id=plugin_id,
             config=payload.config,
         )

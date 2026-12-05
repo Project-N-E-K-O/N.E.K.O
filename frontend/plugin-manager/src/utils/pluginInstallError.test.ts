@@ -72,6 +72,10 @@ describe('permission error codes', () => {
     ['PLUGIN_PERMISSIONS_CORRUPT', 'pluginConsent.errors.corrupt'],
     ['PLUGIN_PERMISSIONS_UNSUPPORTED_VERSION', 'pluginConsent.errors.unsupportedVersion'],
     ['PLUGIN_PERMISSIONS_WRITE_FAILED', 'pluginConsent.errors.writeFailed'],
+    ['PLUGIN_HOST_STATE_READ_FAILED', 'pluginConsent.errors.readFailed'],
+    ['PLUGIN_HOST_STATE_CORRUPT', 'pluginConsent.errors.corrupt'],
+    ['PLUGIN_HOST_STATE_UNSUPPORTED_VERSION', 'pluginConsent.errors.unsupportedVersion'],
+    ['PLUGIN_HOST_STATE_WRITE_FAILED', 'pluginConsent.errors.writeFailed'],
   ] as const
 
   it('covers exactly the listed codes', () => {
@@ -92,6 +96,8 @@ describe('permission error codes', () => {
       const name = key.replace('pluginConsent.errors.', '') as keyof typeof messages.errors
       expect(messages.errors[name]).toEqual(expect.any(String))
     }
+    expect(messages.errors.corrupt).toContain('plugin_host_state.json')
+    expect(messages.errors.corrupt).not.toContain('plugin_permissions.json')
   })
 
   it('ignores other codes', () => {

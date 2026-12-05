@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import os
+import stat
 from collections.abc import Mapping
 from pathlib import Path
 
+from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.server.infrastructure.error_mapping import http_exception
+from plugin.utils.path_resolution import PathResolutionCache
 
 from plugin.logging_config import get_logger, info_once
 from plugin.server.infrastructure.config_merge import RESERVED_TOP_LEVEL_SECTIONS, deep_merge
@@ -27,19 +30,93 @@ def _to_string_key_mapping(raw: Mapping[object, object]) -> dict[str, object]:
             normalized[key_obj] = value
     return normalized
 
-def resolve_profile_path(path_str: str, base_dir: Path) -> Path | None:
+
+def is_symlink_or_reparse_point(path: Path) -> bool:
+    """Return True if *path* is a symlink, Windows junction, or reparse point."""
+    try:
+        if path.is_symlink():
+            return True
+        is_junction = getattr(path, "is_junction", None)
+        if callable(is_junction) and is_junction():
+            return True
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            return True
+        file_attributes = getattr(st, "st_file_attributes", 0)
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+        if file_attributes & reparse_flag:
+            return True
+    except OSError:
+        return False
+    return False
+
+
+def has_symlink_or_reparse_in_chain(target: Path, root: Path) -> bool:
+    """Return True if *target* or any component below *root* is a symlink/reparse point."""
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return True
+    current = root
+    if is_symlink_or_reparse_point(current):
+        return True
+    for part in rel.parts:
+        current = current / part
+        if is_symlink_or_reparse_point(current):
+            return True
+    return False
+
+
+def resolve_profile_path(
+    path_str: str,
+    base_dir: Path,
+    *,
+    reject_symlinks: bool = False,
+) -> Path | None:
     try:
         expanded = os.path.expandvars(os.path.expanduser(path_str))
-        path_obj = Path(expanded)
-        if not path_obj.is_absolute():
-            path_obj = base_dir / path_obj
+        raw_obj = Path(expanded)
         resolved_base = base_dir.resolve()
-        resolved_path = path_obj.resolve()
+        if not raw_obj.is_absolute():
+            candidate = resolved_base / raw_obj
+        else:
+            candidate = raw_obj
+        if reject_symlinks:
+            # Check raw path components before resolve() so symlinks/junctions
+            # pointing inside base_dir are rejected too.
+            if not raw_obj.is_absolute():
+                probe = resolved_base
+                for part in raw_obj.parts:
+                    if part in ("", "."):
+                        continue
+                    probe = probe / part
+                    if is_symlink_or_reparse_point(probe):
+                        logger.warning(
+                            "Rejected symlink/reparse profile path: path={}, base_dir={}",
+                            probe,
+                            resolved_base,
+                        )
+                        return None
+            elif has_symlink_or_reparse_in_chain(candidate, resolved_base):
+                logger.warning(
+                    "Rejected symlink/reparse absolute profile path: path={}, base_dir={}",
+                    candidate,
+                    resolved_base,
+                )
+                return None
+        resolved_path = candidate.resolve()
         try:
             resolved_path.relative_to(resolved_base)
         except ValueError:
             logger.warning(
                 "Rejected profile path outside base_dir: path={}, base_dir={}",
+                resolved_path,
+                resolved_base,
+            )
+            return None
+        if reject_symlinks and has_symlink_or_reparse_in_chain(resolved_path, resolved_base):
+            logger.warning(
+                "Rejected symlink/reparse resolved profile path: path={}, base_dir={}",
                 resolved_path,
                 resolved_base,
             )
@@ -54,12 +131,30 @@ def resolve_profile_path(path_str: str, base_dir: Path) -> Path | None:
         return None
 
 
-def load_profiles_cfg_from_file(
+def _resolve_state_config_dir(
     plugin_id: str,
     config_path: Path,
+    *,
+    state_config_dir: Path | None = None,
+    read_cache: PathResolutionCache | None = None,
+) -> Path | None:
+    if state_config_dir is not None:
+        return state_config_dir
+    try:
+        return resolve_plugin_layout(
+            plugin_id,
+            config_path.parent,
+            read_cache=read_cache,
+        ).config_path.parent
+    except ValueError:
+        return None
+
+
+def _load_profiles_cfg_from_dir(
+    plugin_id: str,
+    profiles_dir: Path,
 ) -> dict[str, object] | None:
-    base_dir = config_path.parent
-    profiles_path = base_dir / "profiles.toml"
+    profiles_path = profiles_dir / "profiles.toml"
 
     if not profiles_path.exists():
         return None
@@ -76,7 +171,7 @@ def load_profiles_cfg_from_file(
             data = tomllib.load(profile_file)
     except (OSError, RuntimeError, ValueError, TypeError) as exc:
         logger.warning(
-            "Plugin {}: failed to load profiles.toml from {}: {}; falling back to plugin.config_profiles",
+            "Plugin {}: failed to load profiles.toml from {}: {}; falling back",
             plugin_id,
             profiles_path,
             exc,
@@ -85,7 +180,7 @@ def load_profiles_cfg_from_file(
 
     if not isinstance(data, Mapping):
         logger.warning(
-            "Plugin {}: profiles.toml at {} is not a TOML table at root; got {!r}; falling back to plugin.config_profiles",
+            "Plugin {}: profiles.toml at {} is not a TOML table at root; got {!r}; falling back",
             plugin_id,
             profiles_path,
             type(data).__name__,
@@ -95,7 +190,7 @@ def load_profiles_cfg_from_file(
     profiles_cfg_obj = data.get("config_profiles")
     if not isinstance(profiles_cfg_obj, Mapping):
         logger.warning(
-            "Plugin {}: 'config_profiles' table not found or invalid in profiles.toml at {}; falling back to plugin.config_profiles",
+            "Plugin {}: 'config_profiles' table not found or invalid in profiles.toml at {}; falling back",
             plugin_id,
             profiles_path,
         )
@@ -110,6 +205,13 @@ def load_profiles_cfg_from_file(
         profiles_path,
     )
     return _to_string_key_mapping(profiles_cfg_obj)
+
+
+def load_profiles_cfg_from_file(
+    plugin_id: str,
+    config_path: Path,
+) -> dict[str, object] | None:
+    return _load_profiles_cfg_from_dir(plugin_id, config_path.parent)
 
 
 def _extract_profiles_cfg_from_base_config(base_config: Mapping[object, object]) -> dict[str, object] | None:
@@ -147,20 +249,77 @@ def _load_base_config_from_file(config_path: Path) -> dict[str, object] | None:
     return _to_string_key_mapping(base_obj)
 
 
+def _resolve_profiles_source(
+    *,
+    plugin_id: str,
+    config_path: Path,
+    base_config: Mapping[object, object] | None = None,
+    state_config_dir: Path | None = None,
+    read_cache: PathResolutionCache | None = None,
+) -> tuple[dict[str, object] | None, Path, Path, bool]:
+    """Read-only dual-root profile lookup:
+
+    1. ``state_dir/config/profiles.toml`` (if present and valid)
+    2. ``installed_dir/profiles.toml`` (read-only fallback)
+    3. ``manifest [plugin.config_profiles]`` (read-only fallback)
+
+    Returns ``(profiles_cfg, active_base_dir, active_profiles_path, profiles_exists)``.
+    Performs zero disk writes.
+    """
+    installed_dir = config_path.parent
+    resolved_state_dir = _resolve_state_config_dir(
+        plugin_id,
+        config_path,
+        state_config_dir=state_config_dir,
+        read_cache=read_cache,
+    )
+
+    if resolved_state_dir is not None:
+        state_profiles_path = resolved_state_dir / "profiles.toml"
+        if state_profiles_path.exists():
+            state_cfg = _load_profiles_cfg_from_dir(plugin_id, resolved_state_dir)
+            if state_cfg is not None:
+                return state_cfg, resolved_state_dir, state_profiles_path, True
+
+    installed_profiles_path = installed_dir / "profiles.toml"
+    if installed_profiles_path.exists():
+        installed_cfg = _load_profiles_cfg_from_dir(plugin_id, installed_dir)
+        if installed_cfg is not None:
+            return installed_cfg, installed_dir, installed_profiles_path, True
+
+    candidate_base = base_config if isinstance(base_config, Mapping) else _load_base_config_from_file(config_path)
+    manifest_cfg = (
+        _extract_profiles_cfg_from_base_config(candidate_base)
+        if isinstance(candidate_base, Mapping)
+        else None
+    )
+    canonical_profiles_path = (
+        resolved_state_dir / "profiles.toml"
+        if resolved_state_dir is not None
+        else installed_profiles_path
+    )
+    if manifest_cfg is not None:
+        return manifest_cfg, installed_dir, canonical_profiles_path, canonical_profiles_path.exists()
+
+    return None, (resolved_state_dir or installed_dir), canonical_profiles_path, canonical_profiles_path.exists()
+
+
 def _resolve_profiles_cfg(
     *,
     plugin_id: str,
     config_path: Path,
     base_config: Mapping[object, object] | None = None,
+    state_config_dir: Path | None = None,
+    read_cache: PathResolutionCache | None = None,
 ) -> dict[str, object] | None:
-    profiles_cfg = load_profiles_cfg_from_file(plugin_id, config_path)
-    if profiles_cfg is not None:
-        return profiles_cfg
-
-    candidate_base = base_config if isinstance(base_config, Mapping) else _load_base_config_from_file(config_path)
-    if not isinstance(candidate_base, Mapping):
-        return None
-    return _extract_profiles_cfg_from_base_config(candidate_base)
+    profiles_cfg, _base_dir, _profiles_path, _exists = _resolve_profiles_source(
+        plugin_id=plugin_id,
+        config_path=config_path,
+        base_config=base_config,
+        state_config_dir=state_config_dir,
+        read_cache=read_cache,
+    )
+    return profiles_cfg
 
 
 def _resolve_active_profile_name(plugin_id: str, profiles_cfg: Mapping[object, object]) -> str | None:
@@ -200,14 +359,18 @@ def apply_user_config_profiles(
     plugin_id: str,
     base_config: dict[str, object],
     config_path: Path,
+    state_config_dir: Path | None = None,
+    read_cache: PathResolutionCache | None = None,
 ) -> dict[str, object]:
     if not isinstance(base_config, Mapping):
         return base_config
 
-    profiles_cfg = _resolve_profiles_cfg(
+    profiles_cfg, active_base_dir, _profiles_path, _exists = _resolve_profiles_source(
         plugin_id=plugin_id,
         config_path=config_path,
         base_config=base_config,
+        state_config_dir=state_config_dir,
+        read_cache=read_cache,
     )
     if profiles_cfg is None:
         return base_config
@@ -236,7 +399,7 @@ def apply_user_config_profiles(
         return base_config
     _, raw_path = active_entry
 
-    profile_path = resolve_profile_path(raw_path, config_path.parent)
+    profile_path = resolve_profile_path(raw_path, active_base_dir)
     if profile_path is None:
         return base_config
 
@@ -324,13 +487,18 @@ def get_profiles_state(
     *,
     plugin_id: str,
     config_path: Path,
+    state_config_dir: Path | None = None,
+    read_cache: PathResolutionCache | None = None,
 ) -> dict[str, object]:
     if tomllib is None:
         raise http_exception(status_code=500, detail="TOML library not available")
 
-    base_dir = config_path.parent
-    profiles_path = base_dir / "profiles.toml"
-    profiles_cfg = _resolve_profiles_cfg(plugin_id=plugin_id, config_path=config_path)
+    profiles_cfg, active_base_dir, profiles_path, profiles_exists = _resolve_profiles_source(
+        plugin_id=plugin_id,
+        config_path=config_path,
+        state_config_dir=state_config_dir,
+        read_cache=read_cache,
+    )
 
     active_name: str | None = None
     files_info: dict[str, object] = {}
@@ -343,7 +511,7 @@ def get_profiles_state(
             for name, raw_path_obj in files_map.items():
                 if not isinstance(raw_path_obj, str):
                     continue
-                resolved = resolve_profile_path(raw_path_obj, base_dir)
+                resolved = resolve_profile_path(raw_path_obj, active_base_dir)
                 files_info[name] = {
                     "path": raw_path_obj,
                     "resolved_path": str(resolved) if resolved is not None else None,
@@ -353,7 +521,7 @@ def get_profiles_state(
     return {
         "plugin_id": plugin_id,
         "profiles_path": str(profiles_path),
-        "profiles_exists": profiles_path.exists(),
+        "profiles_exists": profiles_exists,
         "config_profiles": {
             "active": active_name,
             "files": files_info,
@@ -368,14 +536,20 @@ def get_profile_config(
     plugin_id: str,
     profile_name: str,
     config_path: Path,
+    state_config_dir: Path | None = None,
+    read_cache: PathResolutionCache | None = None,
 ) -> dict[str, object]:
     if tomllib is None:
         raise http_exception(status_code=500, detail="TOML library not available")
     if not profile_name:
         raise http_exception(status_code=400, detail="profile_name is required")
 
-    base_dir = config_path.parent
-    profiles_cfg = _resolve_profiles_cfg(plugin_id=plugin_id, config_path=config_path)
+    profiles_cfg, active_base_dir, _profiles_path, _exists = _resolve_profiles_source(
+        plugin_id=plugin_id,
+        config_path=config_path,
+        state_config_dir=state_config_dir,
+        read_cache=read_cache,
+    )
 
     raw_path: str | None = None
     resolved_name: str | None = None
@@ -396,7 +570,7 @@ def get_profile_config(
             raise http_exception(status_code=400, detail="Invalid profile_name")
         raw_path = f"profiles/{profile_name}.toml"
 
-    profile_path = resolve_profile_path(raw_path, base_dir)
+    profile_path = resolve_profile_path(raw_path, active_base_dir)
     resolved_str: str | None = None
     exists = False
     config: dict[str, object] = {}

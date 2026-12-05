@@ -458,7 +458,10 @@ async def test_replace_plugin_initializes_runtime_config_from_old_payload_before
     )
 
     runtime_config = storage_root / "plugins" / "demo" / "config" / "plugin.toml"
-    assert runtime_config.read_text(encoding="utf-8") == old_manifest
+    runtime_text = runtime_config.read_text(encoding="utf-8")
+    assert "[demo]" in runtime_text
+    assert 'message = "user value"' in runtime_text
+    assert "[plugin]" not in runtime_text
 
 
 @pytest.mark.asyncio

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import tomllib
 from pathlib import Path
 
 from plugin.server.infrastructure.error_mapping import http_exception
@@ -10,7 +11,9 @@ from plugin.core.state import state
 from plugin.logging_config import get_logger
 from plugin.server.infrastructure.config_access import get_config_access
 from plugin.server.infrastructure.config_locking import get_plugin_update_lock
+from plugin.server.infrastructure.config_protected import strip_manifest_only_sections
 from plugin.server.infrastructure.config_storage import atomic_write_bytes
+from plugin.server.infrastructure.config_toml import dump_toml_bytes
 from plugin.settings import PLUGIN_CONFIG_ROOTS
 
 logger = get_logger("server.infrastructure.config_paths")
@@ -177,11 +180,19 @@ def ensure_plugin_layout_runtime_config(layout: PluginLayout) -> Path:
                 detail=f"Plugin '{layout.plugin_id}' runtime config path is not a file: {target}",
             )
 
-        source = layout.installed_dir / "config.example.toml"
-        if not source.is_file():
-            source = layout.manifest_path
+        example_source = layout.installed_dir / "config.example.toml"
         try:
-            payload = source.read_bytes()
+            if example_source.is_file():
+                payload = example_source.read_bytes()
+            else:
+                raw_bytes = layout.manifest_path.read_bytes()
+                try:
+                    manifest_data = tomllib.loads(raw_bytes.decode("utf-8"))
+                except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+                    payload = raw_bytes
+                else:
+                    purified = strip_manifest_only_sections(manifest_data)
+                    payload = dump_toml_bytes(purified)
             target.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_bytes(
                 target=target,

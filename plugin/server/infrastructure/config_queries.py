@@ -8,9 +8,13 @@ from fastapi import HTTPException
 from plugin.logging_config import get_logger
 from plugin.server.infrastructure.config_editor_schema import load_config_editor_schema
 from plugin.server.infrastructure.config_protected import validate_protected_fields_unchanged
-from plugin.server.infrastructure.config_paths import ensure_plugin_runtime_config
+from plugin.server.infrastructure.config_paths import (
+    ensure_plugin_runtime_config,
+    get_plugin_manifest_path,
+)
 from plugin.server.infrastructure.config_resolver import resolve_plugin_config
 from plugin.server.infrastructure.config_toml import (
+    load_toml_from_file,
     parse_toml_text,
     render_toml_text,
 )
@@ -121,16 +125,11 @@ def parse_toml_to_config(plugin_id: str, toml_text: str) -> dict[str, object]:
         raise HTTPException(status_code=400, detail="toml_text cannot be None")
 
     parsed = parse_toml_text(toml_text, context=f"{plugin_id}.toml")
-    current_payload = load_plugin_base_config(plugin_id)
-    current_config_obj = current_payload.get("config")
-    if not isinstance(current_config_obj, dict):
-        raise HTTPException(
-            status_code=500,
-            detail=f"Plugin '{plugin_id}' config payload has invalid shape",
-        )
+    manifest_path = get_plugin_manifest_path(plugin_id)
+    manifest_config = load_toml_from_file(manifest_path)
 
     validate_protected_fields_unchanged(
-        current_config=current_config_obj,
+        manifest_config=manifest_config,
         new_config=parsed,
     )
     return {"plugin_id": plugin_id, "config": parsed}
@@ -140,16 +139,11 @@ def render_config_to_toml(plugin_id: str, config: dict[str, object]) -> dict[str
     if not isinstance(config, dict):
         raise HTTPException(status_code=400, detail="config must be an object")
 
-    current_payload = load_plugin_base_config(plugin_id)
-    current_config_obj = current_payload.get("config")
-    if not isinstance(current_config_obj, dict):
-        raise HTTPException(
-            status_code=500,
-            detail=f"Plugin '{plugin_id}' config payload has invalid shape",
-        )
+    manifest_path = get_plugin_manifest_path(plugin_id)
+    manifest_config = load_toml_from_file(manifest_path)
 
     validate_protected_fields_unchanged(
-        current_config=current_config_obj,
+        manifest_config=manifest_config,
         new_config=config,
     )
     return {
