@@ -221,6 +221,16 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/react-neko-chat/package-lock.json
+
+      # The click-guide / VRM / Live2D emotion suites below load jsdom through
+      # createRequire(frontend/react-neko-chat/package.json), so they need that
+      # package's node_modules. The react-neko-chat job in unit-tests.yml used to
+      # install it before running them.
+      - name: Install react-neko-chat dependencies
+        working-directory: frontend/react-neko-chat
+        run: npm ci
 
       - name: Run frontend contract tests
         run: |
@@ -277,7 +287,8 @@ jobs:
           tests/frontend/collision_deformation.test.cjs
 
       # Moved here from the react-neko-chat job in unit-tests.yml (which now runs
-      # after merge only): plain node scripts, no npm install, a few seconds.
+      # after merge only): plain node scripts, a few seconds. They need the
+      # react-neko-chat dependencies installed above (jsdom).
       - name: Run click-guide, tutorial, VRM and Live2D emotion regressions
         run: |
           node --test --test-force-exit tests/frontend/click-guide.test.cjs tests/frontend/tutorial-seven-day-state.test.cjs

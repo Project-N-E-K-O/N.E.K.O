@@ -315,6 +315,20 @@ def test_node_regressions_moved_from_the_react_job_still_run_on_pull_requests():
     assert "click-guide.test.cjs" not in unit_runs
 
 
+def test_frontend_node_job_installs_the_jsdom_the_moved_suites_load():
+    # click-guide / VRM / Live2D emotion suites resolve jsdom from
+    # frontend/react-neko-chat/package.json, so the job that runs them on PRs
+    # must install that package before the first one.
+    steps = yaml.safe_load(SHARDS_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["frontend-node"]["steps"]
+    install = [
+        i for i, s in enumerate(steps)
+        if s.get("run", "").strip() == "npm ci" and s.get("working-directory") == "frontend/react-neko-chat"
+    ]
+    assert len(install) == 1
+    first_moved = next(i for i, s in enumerate(steps) if "click-guide.test.cjs" in s.get("run", ""))
+    assert install[0] < first_moved
+
+
 def _unit_workflow_runs() -> str:
     jobs = yaml.safe_load(UNIT_WORKFLOW.read_text(encoding="utf-8"))["jobs"]
     return "\n".join(s.get("run", "") for job in jobs.values() for s in job.get("steps", []))
