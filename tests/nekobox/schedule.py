@@ -14,7 +14,9 @@ time drawn inside its window. The calendar can move a day's slots
 slots of the day's own replace or join the routine's (working from home,
 not at badminton after all). The plan says only when she is free, not how
 much she says then or how she leaves: that is hers (see
-``tests/nekobox/simuser/tools.py``).
+``tests/nekobox/simuser/tools.py``). One thing it says of her leaving: on a
+day she goes to work, whether she closes the chat window when the lunch
+break is over (:func:`back_to_work`), which her block tells her.
 
 **What the world does** (:func:`build_downtimes`). Besides what she does
 herself when she leaves (quit the application, shut down, close the lid):
@@ -49,7 +51,7 @@ from __future__ import annotations
 
 import datetime as dt
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from tests.nekobox.config import SLOT_KINDS, AppClosed, Routine
@@ -90,6 +92,9 @@ class PlannedSession:
     window_end: dt.datetime | None = None
     #: When the calendar takes her away from the computer after this start (a busy stretch begins); None: it does not.
     busy_from: dt.datetime | None = None
+    #: The lunch moment of a day she goes to work: how she leaves the chat window when she goes back to
+    #: work, ``close_window`` or ``walk_away`` (see :func:`back_to_work`). Empty for every other moment.
+    back_to_work: str = ""
 
     @property
     def yardstick(self) -> float:
@@ -104,6 +109,7 @@ class PlannedSession:
             "start": self.start.isoformat(timespec="seconds"),
             "window_end": self.window_end.isoformat(timespec="seconds") if self.window_end else None,
             "busy_from": self.busy_from.isoformat(timespec="seconds") if self.busy_from else None,
+            "back_to_work": self.back_to_work,
         }
 
 
@@ -225,6 +231,29 @@ def home_days(routine: Routine, *, run_start: dt.datetime, days: int, calendar: 
         if weekday >= 5 or any(slot[0] in HOME_DAYTIME_KINDS for slot in slots_of_day(routine, weekday, calendar.get(day))):
             home.add(day)
     return home
+
+
+#: How she leaves the lunch moment of a day she goes to work, as ``PlannedSession.back_to_work`` says it.
+BACK_TO_WORK_HOWS = ("close_window", "walk_away")
+
+
+def back_to_work(
+    sessions: list[PlannedSession], *, home: set[int], seed: int, close_probability: float,
+) -> list[PlannedSession]:
+    """The sessions, the lunch moment of each day she goes to work marked with how she leaves it.
+
+    When the lunch break is over she goes back to work: some days she closes
+    the chat window as she goes, some days she leaves it open. Each day has
+    a generator of its own, from the seed and the day, that nothing else
+    draws from: the same seed marks the same days, and nothing else moves.
+    """
+    marked: list[PlannedSession] = []
+    for session in sessions:
+        draw = _rng(seed, "back_to_work", session.day).random()
+        if session.kind == "noon" and session.day not in home:
+            session = replace(session, back_to_work=BACK_TO_WORK_HOWS[0] if draw < close_probability else BACK_TO_WORK_HOWS[1])
+        marked.append(session)
+    return marked
 
 
 DOWNTIME_KINDS = ("overnight", "work", "away", "quit", "restart", "crash")
@@ -437,6 +466,7 @@ def build_plan(config: Any, persona: Any) -> Plan:
     calendar = calendar_schedule(persona)
     drawn = build_schedule(config.routine, run_start=config.start, days=config.days, seed=config.seed, calendar=calendar)
     home = home_days(config.routine, run_start=config.start, days=config.days, calendar=calendar)
+    drawn = back_to_work(drawn, home=home, seed=config.seed, close_probability=config.routine.back_to_work_close_probability)
     downtimes, sessions = build_downtimes(
         config.app_closed, drawn, run_start=config.start, days=config.days, seed=config.seed, home=home,
     )
@@ -459,6 +489,8 @@ def summarize(
             and session.kind != "late_night"
         ),
         "yardstick_messages": round(sum(session.yardstick for session in sessions)),
+        # The lunch moments of days at work, by how she leaves them when she goes back.
+        "back_to_work": {how: sum(1 for session in sessions if session.back_to_work == how) for how in BACK_TO_WORK_HOWS},
     }
     if downtimes is not None:
         summary["app_closed"] = {
@@ -471,6 +503,7 @@ def summarize(
 
 
 __all__ = [
+    "BACK_TO_WORK_HOWS",
     "DOWNTIME_HOWS",
     "DOWNTIME_KINDS",
     "HOME_DAYTIME_KINDS",
@@ -480,6 +513,7 @@ __all__ = [
     "ScheduleError",
     "SESSION_KINDS",
     "YARDSTICK_MESSAGES",
+    "back_to_work",
     "build_downtimes",
     "build_plan",
     "build_schedule",

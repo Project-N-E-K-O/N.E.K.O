@@ -131,6 +131,15 @@ class Routine:
     )
     #: Days (1-based) that are never skipped: the first day, so a run starts with a conversation.
     never_skip_days: tuple[int, ...] = (1,)
+    #: How long the chat window she walked away from (``leave`` with ``walk_away``) stays open with nobody
+    #: at it before it is closed for her, in simulated seconds from her leaving: drawn per moment from the
+    #: seed and the session. She comes back to the same window only when she is back sooner; the lid
+    #: closed, the computer shut down or restarted, the application quit or crashed first: that counts.
+    walk_away_linger_seconds: tuple[float, float] = (2100.0, 5400.0)
+    #: On a day she goes to work, the chance that she closes the chat window when the lunch break is over
+    #: and she goes back to work; otherwise she leaves it open. Drawn once per such day from the seed and
+    #: written into the plan (``back_to_work`` of the lunch moment); her block tells her.
+    back_to_work_close_probability: float = 0.5
 
     def day_slots(self, weekday: int) -> tuple[Slot, ...]:
         """The slots of a day of the week (0 is Monday)."""
@@ -176,8 +185,8 @@ class Proactive:
     #: No longer used: whether she answers a proactive message is hers to decide
     #: (see ``tests/nekobox/simuser/tools.py``). Kept so that older files still load.
     reply_probability: float = 0.35
-    #: No longer used: the window she walks away from stays open until she comes back or the computer
-    #: goes off. Kept so that older files load.
+    #: No longer used: how long the window she walks away from stays open is
+    #: ``routine.walk_away_linger_seconds``. Kept so that older files load.
     linger_seconds: tuple[float, float] = (120.0, 900.0)
     #: An insurance, not a pace: the most proactive requests one stay may send (a stay: from her last
     #: message, or from the window's opening, to her next message). ``stop_when_unanswered`` stops the
@@ -452,7 +461,7 @@ _RETIRED_KEYS: dict[str, dict[str, str]] = {
         key: _ROUTINE_NOW for key in (
             "wake_time", "morning_chat_window", "morning_turns", "morning_probability", "noon_chat_window", "noon_turns",
             "noon_probability", "evening_chat_window", "evening_turns", "evening_probability", "late_night_window",
-            "late_night_turns", "late_night_probability", "walk_away_probability", "walk_away_linger_seconds",
+            "late_night_turns", "late_night_probability", "walk_away_probability",
         )
     },
     "app_closed": {
@@ -497,6 +506,10 @@ def _check_routine(routine: Routine) -> None:
         check_slots(getattr(routine, name), f"routine.{name}")
     if any(not 0.0 <= value <= 1.0 for value in routine.skip_day_probability):
         raise RunConfigError("'routine.skip_day_probability' are chances between 0 and 1, Monday to Sunday")
+    if min(routine.walk_away_linger_seconds) < 0.0:
+        raise RunConfigError("'routine.walk_away_linger_seconds' is a range of simulated seconds, nothing negative")
+    if not 0.0 <= routine.back_to_work_close_probability <= 1.0:
+        raise RunConfigError("'routine.back_to_work_close_probability' must be between 0 and 1")
 
 
 def _whole_number(value: Any, key: str) -> int:

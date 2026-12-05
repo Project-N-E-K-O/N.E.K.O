@@ -793,6 +793,8 @@ async def test_the_screen_and_the_desktop_follow_what_she_is_doing(tmp_path):
 async def test_back_at_the_window_she_left_open_her_screen_is_what_she_does_now(tmp_path):
     steps = [OPEN, say("m1"), leave("walk_away"), say("m2"), leave()]
     engine = _engine(tmp_path, steps=steps, library=True)
+    # About the screen hours later: the window is not closed for her meanwhile (that has tests of its own).
+    engine.config.routine.walk_away_linger_seconds = (24 * 3600.0, 24 * 3600.0)
     morning, evening = _session("d01-morning", hour=8, kind="morning"), _session()
     engine.plan = [morning, evening]
     assert await engine._run_session(morning) is True
@@ -808,6 +810,8 @@ async def test_back_at_the_window_she_left_open_her_screen_is_what_she_does_now(
 async def test_back_at_the_window_left_open_switching_to_it_is_looking_at_it_for_the_floor(tmp_path):
     engine = _engine(tmp_path, steps=[OPEN, say("m1"), leave("walk_away"), OPEN, say("m2"), leave()])
     engine.config.simuser.floor_opens_per_day, engine.config.simuser.floor_refusals = 1, 3
+    # A window left open into the next day: not closed for her meanwhile (that has tests of its own).
+    engine.config.routine.walk_away_linger_seconds = (48 * 3600.0, 48 * 3600.0)
     first, second = _session(), _session("d02-evening", day=2)
     engine.plan = [first, second]
     assert await engine._run_session(first) is True

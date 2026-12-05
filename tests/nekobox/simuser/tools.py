@@ -93,13 +93,14 @@ TOOLS: list[dict[str, Any]] = [
     ),
     _function(
         "leave",
-        "这次不聊了。可以先 say 一句再走，也可以直接走。平时走开都是 walk_away，窗口开着；只有出门去上班才 close_window。",
+        "这次不聊了。可以先 say 一句再走，也可以直接走。平时走开都是 walk_away，窗口开着；早上出门去上班才 close_window，"
+        "午休完回去上班关不关看说明。",
         {
             "how": {
                 "type": "string", "enum": list(LEAVE_HOW),
                 "description": (
                     "walk_away 人走开，聊天窗口开着不关（休息一下、去忙别的、去睡觉、出门办事，平时都这样走）；"
-                    "close_window 关掉聊天窗口（只有出门去上班时才关）；close_lid 合上笔记本（带出门、或者放一边，软件不关，"
+                    "close_window 关掉聊天窗口（早上出门去上班时关，午休完回去上班关不关看说明）；close_lid 合上笔记本（带出门、或者放一边，软件不关，"
                     "打开时一切照旧）；quit_app 退出软件（电脑开着，软件关掉）；shutdown 关机"
                 ),
             },

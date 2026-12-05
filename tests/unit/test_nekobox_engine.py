@@ -389,7 +389,8 @@ async def test_what_she_left_behind_when_she_walked_away_is_what_she_sees_when_s
     # She walked away: the window stays open, nobody closes it for her.
     assert page.connected and page.log.count("close") == 0 and _events(engine, "window_left_open")
     # Until she is back the timer runs, nobody at the window, to the cap of the stay; nothing is answered.
-    assert await engine._run_session(_session(session_id="d01-evening", hours=12.5, kind="evening")) is True
+    # She is back after less than half an hour, before the window would have been closed for her.
+    assert await engine._run_session(_session(session_id="d01-late_morning", hours=1.0, kind="late_morning")) is True
     assert page.log.count("proactive") == 3 and page.sent == ["m1", "m2", "m3"]
     events = _events(engine, "proactive_request")
     assert [event["attended"] for event in events] == [False] * 3
@@ -403,7 +404,7 @@ async def test_what_she_left_behind_when_she_walked_away_is_what_she_sees_when_s
     assert "之后它没有再发" in block and "聊天窗口一直开着，还是你走开时那个" in block
     assert block.count("奈奈：are you there?") == 3
     # She comes back to the window she left: no new window, no new greeting.
-    assert page.log.count("open") == 1 and results(engine)[4].startswith("[20:")
+    assert page.log.count("open") == 1 and results(engine)[4].startswith("[08:3")
     assert "聊天窗口本来就开着" in results(engine)[4]
     moments = engine.recorder.read_stream("simuser_moments")
     assert moments[0]["window_left_open"] is True and moments[1]["found"] == "open"
@@ -1488,7 +1489,12 @@ def _walked_away(**kwargs) -> PlannedSession:
 
 
 async def _away(engine: Engine, session: PlannedSession, *, hours: float = 3.0) -> None:
-    """Her moment, and then ``hours`` from its start with nobody at the machine: the window stays as she left it."""
+    """Her moment, and then ``hours`` from its start with nobody at the machine: the window stays as she left it.
+
+    These are about the proactive timer over a long stretch: the window she
+    walked away from is not closed for her meanwhile (that has tests of its own).
+    """
+    engine.config.routine.walk_away_linger_seconds = (24 * 3600.0, 24 * 3600.0)
     assert await engine._run_session(session) is True
     await engine._reach(session.start + dt.timedelta(hours=hours), why="test")
 
