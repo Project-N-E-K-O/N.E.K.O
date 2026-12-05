@@ -421,7 +421,7 @@ async def test_image_route_rechecks_capture_consent_before_provider_request(prov
 @pytest.mark.parametrize("reenable", [False, True])
 async def test_mixed_tool_batch_revalidates_screen_consent_after_slow_tool(provider, reenable, monkeypatch):
     from main_logic.core.proactive import ProactiveMixin
-    from main_logic.tool_calling import ToolDefinition, ToolResult
+    from main_logic.tool_calling import ToolDefinition
     from tests.unit.test_tool_calling import _GenaiChunk, _GenaiPart, _GenaiFunctionCall
     from tests.unit.test_offline_turn_cancellation_e2e import _text
 
