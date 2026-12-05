@@ -1692,8 +1692,8 @@ async def _generate_phase2_stream(
             )
         else:
             active_logger.info(
-                "[%s] Phase 2 abort，回合未交还 (released=False)，"
-                "跳过 TTS 清理避免误伤正常回复",
+                "[%s] Phase 2 abort，sid 未轮换（已被接管或不再归属），"
+                "不再继续清理以免误伤正常回复",
                 lanlan_name,
             )
         return Phase2Generation(
@@ -1712,8 +1712,8 @@ async def _generate_phase2_stream(
     if not response_text:
         if not await _release_proactive_turn(mgr, proactive_sid):
             active_logger.info(
-                "[%s] cleaned proactive output is empty; turn not "
-                "released (released=False), skip TTS cleanup",
+                "[%s] cleaned proactive output is empty; sid not rotated "
+                "(taken over or no longer owned)",
                 lanlan_name,
             )
         return Phase2Generation(
@@ -1937,7 +1937,7 @@ async def _guard_phase2_output(
         )
         if not await _release_proactive_turn(mgr, proactive_sid):
             active_logger.info(
-                "[%s] repeat guard hit; turn not released (released=False), skip TTS cleanup",
+                "[%s] repeat guard hit; sid not rotated (taken over or no longer owned)",
                 lanlan_name,
             )
         return _output(
@@ -2426,7 +2426,7 @@ async def _guard_phase2_output(
         source_tag = "PASS"
         if not await _release_proactive_turn(mgr, proactive_sid):
             active_logger.info(
-                "[%s] 降级拦截 abort，回合未交还 (released=False)，跳过 TTS 清理",
+                "[%s] 降级拦截 abort，sid 未轮换（已被接管或不再归属）",
                 lanlan_name,
             )
         return _output(

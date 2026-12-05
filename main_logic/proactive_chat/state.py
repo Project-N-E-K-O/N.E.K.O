@@ -653,9 +653,15 @@ async def _release_proactive_turn(mgr: Any, proactive_sid: Any) -> bool:
     """
     if proactive_sid is None or not _proactive_turn_still_owned(mgr, proactive_sid):
         return False
+    # A session takeover starts synchronously but does not rotate the sid, so
+    # ownership of the sid alone would let this cleanup rotate it (and fire
+    # USER_INPUT) in the middle of a takeover that began during the wait.
     return bool(
         await mgr.handle_new_message(
-            still_owned=lambda: _proactive_turn_still_owned(mgr, proactive_sid),
+            still_owned=lambda: (
+                _proactive_turn_still_owned(mgr, proactive_sid)
+                and not getattr(mgr, "_takeover_active", False)
+            ),
         )
     )
 

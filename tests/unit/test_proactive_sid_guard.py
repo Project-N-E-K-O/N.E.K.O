@@ -1307,3 +1307,21 @@ async def test_messenger_exits_release_the_turn_through_the_owned_helper(
         # Taken over mid-cleanup: the user's sid stays, no second USER_INPUT.
         assert mgr.current_speech_id == "s_user"
         mgr.state.fire.assert_not_awaited()
+
+
+async def test_proactive_release_keeps_sid_when_a_session_takeover_starts_mid_cleanup():
+    """A takeover sets its flag synchronously but never rotates the sid, so
+    sid ownership alone would not notice it starting during the cleanup wait."""
+    from main_logic.proactive_chat.state import _release_proactive_turn
+
+    mgr = _release_mgr()
+    mgr._takeover_active = False
+
+    async def _takeover_starts(**_kwargs):
+        mgr._takeover_active = True
+
+    mgr._clear_tts_pipeline = AsyncMock(side_effect=_takeover_starts)
+
+    assert await _release_proactive_turn(mgr, "s_proactive") is False
+    assert mgr.current_speech_id == "s_proactive"
+    mgr.state.fire.assert_not_awaited()
