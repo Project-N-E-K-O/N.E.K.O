@@ -1204,18 +1204,19 @@ async def _aload_reflections_for_recall(
 
 
 def _muted_topic_terms(lanlan_name: str) -> list[str]:
-    """Topics the user currently asked not to hear about, casefolded.
+    """Topics the user currently asked not to hear about, as stored.
 
     These are the ban-topic directives (the user telling the character to
     stop bringing something up) that also feed the system prompt and
     proactive chat. They expire, and a card comes back when the directive
-    covering it does.
+    covering it does. Case is kept: the matcher decides per term whether it
+    matters (``US`` the country vs. ``us``).
     """
     try:
         from memory.user_directives import get_user_directives_manager
 
         return [
-            term.casefold()
+            term
             for term in get_user_directives_manager().get_active_terms(lanlan_name)
             if isinstance(term, str) and term.strip()
         ]
@@ -1225,13 +1226,22 @@ def _muted_topic_terms(lanlan_name: str) -> list[str]:
 
 
 def _drop_muted_experiences(rows: list[dict], terms: list[str]) -> list[dict]:
-    """``rows`` minus the cards whose title or text holds one of ``terms``."""
+    """``rows`` minus the cards whose title or text mentions one of ``terms``.
+
+    Same matching rule as proactive chat's output gate
+    (``find_directive_term_hits``): word boundaries for spaced scripts, so a
+    ban on "it" no longer hides every card containing "favorite"; bare
+    referents ("这个", "me") never hide anything; Traditional/Simplified
+    folded.
+    """  # noqa: DOCSTRING_CJK
     if not terms:
         return rows
+    from memory.user_directives import find_directive_term_hits
+
     kept = []
     for row in rows:
-        haystack = f"{row.get('title') or ''}\n{row.get('text') or ''}".casefold()
-        if not any(term in haystack for term in terms):
+        haystack = f"{row.get('title') or ''}\n{row.get('text') or ''}"
+        if not find_directive_term_hits(haystack, terms):
             kept.append(row)
     return kept
 

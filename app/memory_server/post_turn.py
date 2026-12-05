@@ -66,6 +66,11 @@ def _track_character_post_turn_task(
 
 
 async def cancel_character_post_turn_tasks(lanlan_name: str) -> int:
+    try:
+        from memory.directive_extraction import forget_recent_lines
+        forget_recent_lines(lanlan_name)
+    except Exception:  # pragma: no cover - defensive
+        pass
     tasks = [
         task
         for task in _character_post_turn_tasks.get(lanlan_name, ())
@@ -144,6 +149,16 @@ async def _spawn_outbox_post_turn_signals(
     ``_run_post_turn_signals``. The registered payload contains the whole turn's
     conversation serialized via messages_to_dict, replayable at restart.
     """
+    # Before the first await: this is where a character's turns are seen in
+    # the order they were accepted. The ban-topic extraction later runs
+    # concurrently with other turns, so its context is captured now.
+    try:
+        from memory.directive_extraction import snapshot_directive_context
+
+        directive_context = snapshot_directive_context(lanlan_name, messages)
+    except Exception as e:  # pragma: no cover - defensive: never block the turn's signals
+        logger.debug(f"[MemoryServer] 话题禁令上下文快照失败: {type(e).__name__}")
+        directive_context = []
     from .locale_state import (
         PromptLocalePersistenceError,
         allocate_character_prompt_locale_order,
@@ -189,6 +204,9 @@ async def _spawn_outbox_post_turn_signals(
         # When the turn happened: a replay after a restart can run much
         # later, and the pinned-fact section dates its entries by the turn.
         'turn_at': time.time(),
+        # Lines from the turns before this one, for the ban-topic extraction
+        # (see snapshot_directive_context).
+        'directive_context': directive_context,
     }
     if has_explicit_language:
         if locale_order is not None:
@@ -230,6 +248,7 @@ async def _spawn_outbox_post_turn_signals(
                 language=language,
                 admission_order=locale_admission_order,
                 locale_only=not messages,
+                directive_context=directive_context,
             )
         else:
             operation = _run_post_turn_signals(
@@ -239,6 +258,7 @@ async def _spawn_outbox_post_turn_signals(
                 render_language=payload.get('render_language'),
                 locale_order=locale_order,
                 locale_only=not messages,
+                directive_context=directive_context,
             )
         return _track_character_post_turn_task(
             lanlan_name,
@@ -291,6 +311,7 @@ async def _run_post_turn_signals_after_locale_reservation(
     locale_only: bool = False,
     conversation_at: datetime | None = None,
     activity_op_id: str | None = None,
+    directive_context: list | None = None,
 ):
     locale_order = await _wait_for_character_prompt_locale_order(
         lanlan_name,
@@ -304,6 +325,7 @@ async def _run_post_turn_signals_after_locale_reservation(
         locale_only=locale_only,
         conversation_at=conversation_at,
         activity_op_id=activity_op_id,
+        directive_context=directive_context,
     )
 
 
@@ -389,6 +411,7 @@ async def _run_post_turn_signals(
     locale_only: bool = False,
     conversation_at: datetime | None = None,
     activity_op_id: str | None = None,
+    directive_context: list | None = None,
 ):
     """Background async: per-turn signals at every turn end. Failures are skipped silently.
 
@@ -403,6 +426,8 @@ async def _run_post_turn_signals(
       3. check_feedback — detects user feedback on surfaced reflections (LLM runs
          only when surfaced has pending entries) + NEGATIVE_KEYWORDS hits trigger
          the LLM target check
+      3.4 ban-topic directives — explicit-cue prefilter, one small model call
+         on a hit (runs with powerful_memory off too)
 
     Naming history — this function was introduced in PR-1 (RFC #928) as
     ``_extract_facts_and_check_feedback``, when step 1 still unconditionally ran
@@ -584,6 +609,33 @@ async def _run_post_turn_signals(
     except Exception as e:
         logger.warning(f"[MemoryServer] 反馈检查失败: {e}")
 
+    try:
+        # 3.4 Ban-topic directives: model-free prefilter over this turn's
+        # ordinary user lines, and one small background call only on a hit
+        # (memory.directive_extraction). Deliberately outside the
+        # powerful-memory switch, unlike 3.5 below and the habitual-phrase
+        # review: "stop bringing X up" is a basic conversation boundary the
+        # user stated outright, not a memory-quality feature. Theater lines
+        # are already out of ordinary_messages, so acted lines never count.
+        # Context comes from the snapshot taken when the turn was accepted
+        # (``directive_context``), not from whatever earlier turns have
+        # finished by now.
+        if user_msgs:
+            from memory.directive_extraction import aextract_and_record_directives
+            from utils.language_utils import get_global_language_full
+            _track_character_post_turn_task(
+                lanlan_name,
+                runtime._spawn_background_task(
+                    aextract_and_record_directives(
+                        lanlan_name, ordinary_messages, get_global_language_full(),
+                        context=directive_context,
+                        conversation_at=conversation_at,
+                    ),
+                ),
+            )
+    except Exception as e:
+        logger.debug(f"[MemoryServer] 话题禁令抽取派发失败: {type(e).__name__}")
+
     if powerful_enabled:
         try:
             # 3.5 Negative-keyword hook (§3.4.5): matches dispatch asynchronous small-LLM tasks.
@@ -663,6 +715,8 @@ async def _outbox_post_turn_signals_handler(lanlan_name: str, payload: dict) -> 
     op_id = outbox_infra.get_current_outbox_op_id()
     if op_id:
         dated['activity_op_id'] = op_id
+    if isinstance(payload.get('directive_context'), list):
+        dated['directive_context'] = payload['directive_context']
     if payload.get('locale_order_deferred'):
         kwargs = {
             'language': language,
