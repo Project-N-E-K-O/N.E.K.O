@@ -226,6 +226,82 @@ for (const bound of [true,false]) {
 }
 console.log('Frontend permission regression scenarios passed');
 
+// Main-chat reads pass the same two gates as proactive screenshots.
+{
+    const f=fixture(); f.state.proactiveVisionChatEnabled=false;
+    await run({operation:'overview',request_id:'switch-off'},f.state,f.socket);
+    assert.equal(f.sent[0].error,'disabled'); assert.equal(f.captures.length,0);
+}
+{
+    const f=fixture(); const saved=globalThis.localStorage;
+    globalThis.localStorage={getItem:()=>JSON.stringify({proactiveVisionChatEnabled:false})};
+    try { await run({operation:'overview',request_id:'saved-switch-off'},f.state,f.socket); }
+    finally { if (saved===undefined) delete globalThis.localStorage; else globalThis.localStorage=saved; }
+    assert.equal(f.sent[0].error,'disabled'); assert.equal(f.captures.length,0);
+}
+{
+    const f=fixture(); window.appProactive.isVisionConsentHeldNow=()=>false;
+    await run({operation:'overview',request_id:'consent'},f.state,f.socket);
+    assert.equal(f.sent[0].error,'disabled'); assert.equal(f.captures.length,0);
+}
+{
+    const f=fixture(); window.electronDesktopCapturer.captureSourceAsDataUrl=async id=>{
+        f.captures.push(id); f.state.proactiveVisionChatEnabled=false; return {success:true,dataUrl:'pixels'};};
+    await run({operation:'overview',request_id:'switch-off-mid'},f.state,f.socket);
+    assert.equal(f.sent[0].success,false); assert.equal(f.sent[0].data_url,undefined);
+}
+// The self-UI mask runs on every frame before it is sent.
+{
+    const f=fixture(); const hints=[], contexts=[];
+    window.appCaptureMask={beginMaskSession:hint=>{hints.push(hint);return {id:hints.length};},
+        maskFrameForModel:async(dataUrl,ctx,session)=>{contexts.push([ctx,session]);return dataUrl+'#masked';}};
+    try {
+        await run({operation:'overview',request_id:'masked'},f.state,f.socket);
+        await run({operation:'window',scope:f.sent[0].scope,window_id:'window:3',request_id:'masked-window'},f.state,f.socket);
+    } finally { delete window.appCaptureMask; }
+    assert.equal(f.sent[0].data_url,'data:image/png;base64,test#masked');
+    assert.equal(f.sent[1].data_url,'data:image/png;base64,test#masked');
+    assert.deepEqual(hints.map(h=>h.sourceId),['screen:1','window:3']);
+    assert.equal(contexts[0][0].captureType,'screen'); assert.equal(contexts[1][0].captureType,null);
+    assert.deepEqual(contexts.map(c=>c[1].id),[1,2]);
+}
+{
+    const f=fixture();
+    window.appCaptureMask={beginMaskSession:()=>({}),maskFrameForModel:async()=>null};
+    try { await run({operation:'overview',request_id:'mask-drop'},f.state,f.socket); }
+    finally { delete window.appCaptureMask; }
+    assert.equal(f.sent[0].error,'capture_failed'); assert.equal(f.sent[0].data_url,undefined);
+}
+// Nothing shared and no shell source: the whole-desktop backend screenshot, like proactive chat.
+{
+    const f=fixture(); delete window.electronDesktopCapturer; let calls=0;
+    window.appScreen={fetchBackendScreenshot:async()=>{calls++;return {dataUrl:'data:image/jpeg;base64,backend'};}};
+    try { await run({operation:'overview',request_id:'backend'},f.state,f.socket); }
+    finally { delete window.appScreen; }
+    assert.equal(calls,1); assert.equal(f.sent[0].success,true);
+    assert.equal(f.sent[0].data_url,'data:image/jpeg;base64,backend');
+    assert.equal(f.sent[0].scope,'desktop'); assert.equal(f.sent[0].source_id,null);
+    assert.deepEqual(f.sent[0].windows,[]); assert.ok(f.sent[0].avatar_position);
+}
+for (const setup of ['restricted', 'remembered', 'window-op', 'empty']) {
+    const f=fixture(); delete window.electronDesktopCapturer; let calls=0;
+    window.appScreen={fetchBackendScreenshot:async()=>{calls++;return {dataUrl:setup==='empty'?null:'data:image/jpeg;base64,backend'};}};
+    if (setup==='restricted') {
+        const track={id:'tab',getSettings:()=>({displaySurface:'browser'})};
+        f.state.screenCaptureStream={active:true,getVideoTracks:()=>[track]};
+        global.document={createElement:name=>name==='video'?{videoWidth:0,videoHeight:0,play:async()=>{},pause(){}}:{}};
+    }
+    if (setup==='remembered') window.prepareRememberedWindowCapture=async()=>({required:true,allowed:true,isCurrent:()=>true});
+    try {
+        await run(setup==='window-op'
+            ? {operation:'window',scope:'desktop',window_id:'window:3',request_id:setup}
+            : {operation:'overview',request_id:setup},f.state,f.socket);
+    } finally { delete window.appScreen; delete window.prepareRememberedWindowCapture; }
+    assert.equal(f.sent[0].success,false,setup); assert.equal(f.sent[0].data_url,undefined,setup);
+    assert.equal(calls,setup==='empty'?1:0,setup);
+}
+console.log('Frontend gate, mask and backend fallback scenarios passed');
+
 // Load the real source-selection and manual-sharing module for cross-module contracts.
 const appScreenCode = await readFile(new URL('../../static/app/app-screen.js', import.meta.url), 'utf8');
 const providerCode = await readFile(new URL('../../static/app/desktop-capture-provider.js', import.meta.url), 'utf8');

@@ -5,6 +5,34 @@ function streamKey(stream) {
     return `stream:${streamIds.get(stream)}`;
 }
 
+// The Screen Share switch (proactiveVisionChatEnabled). Proactive chat looks at
+// the screen only with it on; the main chat passes the same gate. Off on either
+// side (this window's value or the latest saved setting) wins.
+function screenShareSwitchOff(state) {
+    if (state.proactiveVisionChatEnabled === false) return true;
+    try {
+        const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('project_neko_settings') : null;
+        const saved = raw ? JSON.parse(raw) : null;
+        return !!saved && saved.proactiveVisionChatEnabled === false;
+    } catch (_) {
+        return false;
+    }
+}
+
+// Same self-UI mask as proactive screenshots (#3474): N.E.K.O's own chat
+// history and option areas are painted over before the frame reaches the model.
+// A missing mask module counts as "regions unknown" and keeps the frame as is.
+function beginMask(hint) {
+    const mask = window.appCaptureMask;
+    if (!mask || typeof mask.beginMaskSession !== 'function') return null;
+    try { return mask.beginMaskSession(hint); } catch (_) { return null; }
+}
+async function applyMask(dataUrl, ctx, session) {
+    const mask = window.appCaptureMask;
+    if (!mask || typeof mask.maskFrameForModel !== 'function') return dataUrl;
+    return mask.maskFrameForModel(dataUrl, ctx, session);
+}
+
 // On-demand visual inspection. Native-resolution pixels go only to the owning turn.
 // Source selection is read-only: inspecting a window never changes screen sharing.
 export async function handleScreenInspection(request, state, socket) {
@@ -22,11 +50,21 @@ export async function handleScreenInspection(request, state, socket) {
             })]);
         } finally { clearTimeout(timer); }
     };
+    // The two gates proactive screenshots pass: privacy mode (consent held on
+    // both sides, isVisionConsentHeldNow) and the Screen Share switch.
+    const consentHeld = () => {
+        const proactive = window.appProactive;
+        if (proactive && typeof proactive.isVisionConsentHeldNow === 'function') {
+            return proactive.isVisionConsentHeldNow();
+        }
+        return proactive && typeof proactive.isProactiveVisionEnabledNow === 'function'
+            ? proactive.isProactiveVisionEnabledNow() : state.proactiveVisionEnabled !== false;
+    };
     const blocked = () => (
         (typeof window.isNekoHomeTutorialProactiveSuppressed === 'function'
             && window.isNekoHomeTutorialProactiveSuppressed())
-        || (window.appProactive && typeof window.appProactive.isProactiveVisionEnabledNow === 'function'
-            ? !window.appProactive.isProactiveVisionEnabledNow() : state.proactiveVisionEnabled === false)
+        || !consentHeld()
+        || screenShareSwitchOff(state)
     );
     const scopeNow = () => {
         const id = state.selectedScreenSourceId || '';
@@ -98,16 +136,22 @@ export async function handleScreenInspection(request, state, socket) {
             } else if (!sourceId && !scope.stream && !scope.restricted) {
                 sourceId = (sources.find(s => s.id.startsWith('screen:')) || {}).id;
             }
-            let dataUrl, captureType, title = '';
+            let dataUrl, captureType, title = '', maskSession = null, maskCtx = null;
+            const screenModule = window.appScreen;
             if (sourceId && provider && !mayPrompt
                 && typeof provider.captureSourceAsDataUrl === 'function') {
+                maskSession = beginMask({sourceId, via: 'stream', stream: null});
                 const result = await bounded(() => provider.captureSourceAsDataUrl(sourceId));
                 check();
                 if (!result || !result.success || !result.dataUrl) throw new Error('capture_failed');
                 dataUrl = result.dataUrl;
                 captureType = sourceId.startsWith('screen:') ? 'screen' : null;
                 title = (sources.find(s => s.id === sourceId) || {}).name || sourceId;
+                maskCtx = {captureType, sourceId, via: 'native', stream: null, jpegQuality: 0.85};
             } else if (request.operation === 'overview' && scope.stream) {
+                const streamSourceId = (typeof window.getScreenCaptureStreamSourceId === 'function'
+                    && window.getScreenCaptureStreamSourceId(scope.stream)) || null;
+                maskSession = beginMask({sourceId: streamSourceId, via: 'stream', stream: scope.stream});
                 const video = document.createElement('video');
                 video.muted = true;
                 video.srcObject = scope.stream;
@@ -122,9 +166,31 @@ export async function handleScreenInspection(request, state, socket) {
                     captureType = scope.restricted ? null : 'screen';
                     sourceId = scope.id || scope.key;
                     title = scope.restricted ? 'Shared window' : 'Shared screen';
+                    maskCtx = {captureType, sourceId: streamSourceId, via: 'stream', stream: scope.stream,
+                        jpegQuality: 0.85};
                 } finally { video.pause(); video.srcObject = null; }
+            } else if (request.operation === 'overview' && !scope.restricted && !scope.stream && !scope.id
+                && !(remembered && remembered.required)
+                && screenModule && typeof screenModule.fetchBackendScreenshot === 'function') {
+                // Nothing shared and no desktop-shell source: the whole-desktop
+                // backend screenshot, the same last resort proactive chat uses.
+                // Never for a restricted (window/tab) scope or a remembered window.
+                maskSession = beginMask({sourceId: null, via: 'backend'});
+                const backend = await bounded(() => screenModule.fetchBackendScreenshot());
+                check();
+                if (!backend || !backend.dataUrl) throw new Error('unsupported_capture');
+                dataUrl = backend.dataUrl;
+                captureType = 'screen';
+                sourceId = '';
+                title = 'Screen';
+                maskCtx = {captureType, sourceId: null, via: 'backend', stream: null, jpegQuality: 0.8};
             } else throw new Error('unsupported_capture');
             check();
+            if (maskCtx) {
+                dataUrl = await bounded(() => applyMask(dataUrl, maskCtx, maskSession));
+                check();
+                if (!dataUrl) throw new Error('capture_failed');
+            }
             // Stay below the WebSocket transport ceiling, including the JSON envelope.
             if (typeof dataUrl !== 'string' || dataUrl.length > 12 * 1024 * 1024) {
                 throw new Error('invalid_image');
