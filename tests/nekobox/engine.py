@@ -1876,8 +1876,11 @@ class Engine:
             return
         await self._greet(session)
 
-    async def _greet(self, session: PlannedSession) -> None:
-        """The page's greeting check, unless an icebreaker holds it back: then it goes once the icebreaker ends."""
+    async def _greet(self, session: PlannedSession) -> bool:
+        """The page's greeting check, unless an icebreaker holds it back: then it goes once the icebreaker ends.
+
+        Returns whether NEKO said something with it.
+        """
         assert self.front is not None and self.stack is not None
         if self.features is not None:
             if not self.features.greeting_allowed(self.sim_epoch()):
@@ -1886,7 +1889,7 @@ class Engine:
                     self._counts["greetings_held"] += 1
                 # Kept for this window: it goes once the hold is over, looked at whenever the page is.
                 self.features.greeting_due = True
-                return
+                return False
             self.features.greeting_due = False
         self._event("greeting_check", session_id=session.session_id)
         await self.front.greeting_check()
@@ -1895,8 +1898,10 @@ class Engine:
         deadline = time.monotonic() + 30.0
         while self.front.turn_in_progress and time.monotonic() < deadline:
             await asyncio.sleep(0.2)
+        spoke = False
         for turn in self.front.take_unsolicited():
-            self._record_unsolicited(turn, session, kind="greeting")
+            spoke = self._record_unsolicited(turn, session, kind="greeting") or spoke
+        return spoke
 
     def _show_features(self, shown: list[Shown], session: PlannedSession) -> None:
         """What the page's features put in the window: NEKO's and her lines into the conversation, the rest as it is."""
@@ -1921,15 +1926,16 @@ class Engine:
                 "feature", what=what, **({"session_id": session.session_id} if session is not None else {}), **entry,
             )
 
-    async def _feature_news(self, session: PlannedSession) -> None:
+    async def _feature_news(self, session: PlannedSession) -> bool:
         """What came for the page's features since the last look: shown with whatever she sees next.
 
         Cards and notices over the websocket, a song card whose ten seconds
         are up, the songs a reply named; a reload the server asked for; the
-        greeting an icebreaker held back, once it is over.
+        greeting an icebreaker held back, once it is over. Returns whether
+        NEKO said something meanwhile (that greeting).
         """
         if self.features is None or self.front is None or not self.front.window_open:
-            return
+            return False
         now = self.sim_epoch()
         shown = await self.features.take_frames(now)
         named, self._music_to_search = self._music_to_search, []
@@ -1940,7 +1946,8 @@ class Engine:
         if self.features.reload_requested:
             await self._reload_page(session)
         if self.features.greeting_due and self.config.greeting and self.front.connected:
-            await self._greet(session)
+            return await self._greet(session)
+        return False
 
     async def _reload_page(self, session: PlannedSession) -> None:
         """The server asked the page to reload (a persona chosen while a session was on): closed and opened again."""
@@ -2581,24 +2588,30 @@ class Engine:
             return "（没点成：你得走了。）"
         return ""
 
-    async def _page_moments_until(self, epoch: float, session: PlannedSession) -> None:
+    async def _page_moments_until(self, epoch: float, session: PlannedSession, *, until_it_speaks: bool = False) -> bool:
         """What the page does by itself by ``epoch``, each at its own time, not later.
 
         A song card whose ten seconds are up is accepted; the greeting an
-        icebreaker held back goes once the hold is over.
+        icebreaker held back goes once the hold is over. Returns whether NEKO
+        said something meanwhile (that greeting); with ``until_it_speaks`` it
+        stops there.
         """
+        spoke = False
         for _guard in range(32):
             if self.features is None or self.front is None or not self.front.connected:
-                return
+                break
             dues = [self.features.countdown_due()]
             if self.config.greeting:
                 dues.append(self.features.greeting_goes_at(self.sim_epoch()))
             due = min((value for value in dues if value is not None), default=None)
             if due is None or due > epoch:
-                return
+                break
             if due > self.sim_epoch():
                 await self._advance(to=dt.datetime.fromtimestamp(due), why="page_timer")
-            await self._feature_news(session)
+            spoke = await self._feature_news(session) or spoke
+            if spoke and until_it_speaks:
+                break
+        return spoke
 
     async def _tool_press(self, call: ToolCall, moment: "_Moment") -> str:
         """She presses something the window shows under a label: an icebreaker answer, a card's button, a preset."""
@@ -2918,7 +2931,9 @@ class Engine:
         ``attended``: she is at the machine (the stack sees someone there). The
         stretch ends after ``seconds``, at ``until`` at the latest, or, with
         ``until_it_speaks``, as soon as NEKO has said something. Returns how
-        many proactive requests delivered a message. She answers none of them
+        many times NEKO said something of its own: a proactive request that
+        delivered a message, or a greeting the page had held back (not a
+        proactive request, and not counted as one). She answers none of them
         here: what she makes of them is hers, with her next call.
         """
         assert self.front is not None and self.stack is not None
@@ -2942,10 +2957,7 @@ class Engine:
                 self._timer_stop_recorded = True
                 if not already and when > self.sim_epoch():
                     # Stopped by the thirty minutes: that is when the request would have come, and when it is on record.
-                    # A song card's ten seconds, or a held greeting, due before then come at their time first.
-                    await self._page_moments_until(when, session)
-                    if when > self.sim_epoch():
-                        await self._advance(to=dt.datetime.fromtimestamp(when), why="proactive_timer")
+                    await self._advance(to=dt.datetime.fromtimestamp(when), why="proactive_timer")
                 self._event("proactive_stopped", session_id=session.session_id, unanswered=timer.unanswered)
             return True
 
@@ -2957,6 +2969,13 @@ class Engine:
             if fire_at >= end_epoch:
                 # The next firing is not in this stretch: whether it would be held back is decided when it comes.
                 break
+            # What the page does by itself before then comes first, at its own time: a song card's ten seconds,
+            # a held greeting (which, NEKO having spoken, may end the stretch).
+            if await self._page_moments_until(fire_at, session, until_it_speaks=until_it_speaks):
+                delivered_total += 1
+                if until_it_speaks:
+                    self._take_what_came(session)
+                    return delivered_total
             # Before the sandbox cap: a stop that happens now is recorded.
             if await stopped_at(fire_at):
                 break
@@ -2973,8 +2992,7 @@ class Engine:
             if not proactive.enabled:
                 break
             await self._control_point(f"idle in {session.session_id}")
-            # A song card's ten seconds, or a held greeting, due first; a window lost meanwhile is seen to just below.
-            await self._page_moments_until(fire_at, session)
+            # A window lost meanwhile is seen to just below.
             if self.sim_epoch() < fire_at:
                 await self._advance(to=dt.datetime.fromtimestamp(fire_at), why="proactive_timer")
             if self.sim_epoch() >= end_epoch:
@@ -2993,7 +3011,11 @@ class Engine:
                 break
             page_fields: dict[str, Any] = {}
             if self.features is not None:
-                await self._feature_news(session)
+                if await self._feature_news(session):
+                    delivered_total += 1
+                    if until_it_speaks:
+                        self._take_what_came(session)
+                        return delivered_total
                 if not self.front.connected:
                     return delivered_total
                 # A reload just now gave the window a timer of its own: from here on it is that one.
@@ -3092,12 +3114,16 @@ class Engine:
                 if until_it_speaks:
                     self._take_what_came(session)
                     return delivered_total
-        await self._page_moments_until(end_epoch, session)
+        if await self._page_moments_until(end_epoch, session, until_it_speaks=until_it_speaks):
+            delivered_total += 1
+            if until_it_speaks:
+                self._take_what_came(session)
+                return delivered_total
         if self.sim_epoch() < end_epoch:
             await self._advance(to=dt.datetime.fromtimestamp(end_epoch), why="idle_attended" if attended else "idle_away")
         self._take_what_came(session)
-        if self.front.connected:
-            await self._feature_news(session)
+        if self.front.connected and await self._feature_news(session):
+            delivered_total += 1
         return delivered_total
 
     def _take_what_came(self, session: PlannedSession) -> None:

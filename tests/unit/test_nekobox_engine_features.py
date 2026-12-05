@@ -475,3 +475,20 @@ async def test_a_firing_the_page_sent_nothing_for_is_not_a_request_of_the_stay(t
     assert len(_events(engine, "proactive_skipped")) >= 2, "the timer went on after the first"
     assert not _events(engine, "proactive_request") and not _events(engine, "proactive_cap_reached")
     assert engine._timer.level == 0, "nothing sent: the level is as it was"
+
+
+async def test_a_held_greeting_that_comes_while_she_says_nothing_ends_that_stretch(tmp_path):
+    import datetime as dt
+
+    from tests.unit.test_nekobox_engine import NOTHING
+
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, NOTHING, leave("walk_away")], backend=backend,
+                                     max_requests=None, greeting="早呀")
+    _icebreaker_left_unfinished(engine, hold_left_seconds=30)
+    await engine._run_session(_session(hours=0.0))
+    assert "早呀" in results(engine)[1], "she sees the greeting as what came while she said nothing"
+    greeted = dt.datetime.fromisoformat(_events(engine, "greeting_check")[0]["sim_time"])
+    left = dt.datetime.fromisoformat(_events(engine, "her_leave")[0]["sim_time"])
+    assert (left - greeted).total_seconds() < 20, "the stretch ended when NEKO spoke, not ninety seconds in"
