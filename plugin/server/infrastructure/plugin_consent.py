@@ -18,7 +18,9 @@ from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.host_state_store import (
     HOST_STATE_FILENAME,
     HostStateStore,
+    adapt_legacy_config_manager,
     get_host_state_store,
+    maintenance_mode_error_types,
     make_default_permissions_entry,
     make_default_runtime_entry,
 )
@@ -27,45 +29,6 @@ from plugin.server.infrastructure.legacy_host_state_import import ensure_importe
 FILENAME = HOST_STATE_FILENAME
 LEGACY_FILENAME = "plugin_consents.json"
 SCHEMA_VERSION = 2
-
-
-class _LegacyManagerWriteFence:
-    """Bridge test ConfigManager doubles onto HostStateStore's write fence."""
-
-    def __init__(self, manager: Any, *, config_dir: Path) -> None:
-        self._manager = manager
-        self.config_dir = config_dir
-
-    def get_runtime_config_path(self, name: str) -> Path:
-        return Path(self._manager.get_runtime_config_path(name))
-
-    def assert_json_config_writable(self, filename: str) -> None:
-        assert_fn = getattr(self._manager, "assert_json_config_writable", None)
-        if callable(assert_fn):
-            assert_fn(filename)
-            return
-        fail = getattr(self._manager, "fail", None)
-        if fail is True:
-            raise OSError("disk full")
-        if isinstance(fail, BaseException):
-            raise fail
-        if isinstance(fail, dict):
-            if filename in fail:
-                raise fail[filename]
-            if LEGACY_FILENAME in fail:
-                raise fail[LEGACY_FILENAME]
-        save_fn = getattr(self._manager, "save_json_config", None)
-        if callable(save_fn):
-            probe_name = f".{filename}.write_probe"
-            try:
-                save_fn(probe_name, {})
-            finally:
-                try:
-                    Path(self._manager.get_runtime_config_path(probe_name)).unlink(
-                        missing_ok=True
-                    )
-                except Exception:
-                    pass
 
 
 def _permissions_to_consent_view(perms: dict[str, Any]) -> dict[str, Any]:
@@ -122,15 +85,6 @@ def _read_error(exc: Exception, *, corrupt_locked: bool = False) -> ServerDomain
     )
 
 
-def _maintenance_mode_error_types() -> tuple[type[BaseException], ...]:
-    try:
-        from utils.cloudsave_runtime._shared import MaintenanceModeError
-
-        return (MaintenanceModeError,)
-    except Exception:
-        return ()
-
-
 def _write_error(exc: Exception, *, corrupt_locked: bool = False) -> ServerDomainError:
     details: dict[str, Any] = {"file": HOST_STATE_FILENAME}
     if corrupt_locked:
@@ -173,12 +127,10 @@ class PluginConsentStore:
                 ) from exc
             config_dir = path.parent
             if self._owned_store is None or self._owned_store_path != path:
-                cm = (
-                    self._manager_override
-                    if hasattr(self._manager_override, "assert_json_config_writable")
-                    else _LegacyManagerWriteFence(
-                        self._manager_override, config_dir=config_dir
-                    )
+                cm = adapt_legacy_config_manager(
+                    self._manager_override,
+                    config_dir=config_dir,
+                    legacy_filenames=(LEGACY_FILENAME,),
                 )
                 self._owned_store = HostStateStore(path=path, config_manager=cm)
                 self._owned_store_path = path
@@ -200,7 +152,7 @@ class PluginConsentStore:
             if exc.code == "PLUGIN_HOST_STATE_WRITE_FAILED":
                 raise _write_error(exc) from exc
             raise _read_error(exc, corrupt_locked=store.corrupt_locked) from exc
-        except (OSError, *_maintenance_mode_error_types()) as exc:
+        except (OSError, *maintenance_mode_error_types()) as exc:
             raise _write_error(exc) from exc
         if store.corrupt_locked:
             raise _read_error(
@@ -258,7 +210,7 @@ class PluginConsentStore:
                 if store.corrupt_locked:
                     raise _read_error(exc, corrupt_locked=True) from exc
                 raise _write_error(exc) from exc
-            except (OSError, *_maintenance_mode_error_types()) as exc:
+            except (OSError, *maintenance_mode_error_types()) as exc:
                 raise _write_error(exc) from exc
             if changed:
                 from plugin.server.infrastructure.plugin_permissions import (

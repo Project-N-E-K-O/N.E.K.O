@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import os
-import tempfile
 import threading
 from pathlib import Path
 
@@ -22,22 +21,14 @@ from plugin.server.infrastructure.config_profiles import (
     resolve_profile_path,
 )
 from plugin.server.infrastructure.config_locking import get_plugin_update_lock, plugin_config_file_lock
-from plugin.server.infrastructure.config_storage import ConfigCommitCancelled, ConfigCommitGuard
+from plugin.server.infrastructure.config_storage import ConfigCommitGuard, atomic_commit_bytes_batch
+from plugin.server.infrastructure.config_toml import (
+    dump_toml_bytes,
+    require_toml_reader,
+    require_toml_writer,
+)
 
 logger = get_logger("server.infrastructure.config_profiles_write")
-
-try:
-    import tomllib  # type: ignore[attr-defined]
-except ImportError:
-    try:
-        import tomli as tomllib  # type: ignore[no-redef]
-    except ImportError:
-        tomllib = None  # type: ignore[assignment]
-
-try:
-    import tomli_w
-except ImportError:
-    tomli_w = None
 
 
 def _get_plugin_lock(plugin_id: str) -> threading.RLock:
@@ -46,19 +37,18 @@ def _get_plugin_lock(plugin_id: str) -> threading.RLock:
 
 
 def _require_toml_read_write() -> None:
-    if tomllib is None or tomli_w is None:
-        raise HTTPException(status_code=500, detail="TOML library not available")
+    require_toml_reader()
+    require_toml_writer()
 
 
 def _load_profiles_file_for_update(*, plugin_id: str, profiles_path: Path, op: str) -> dict[str, object]:
     if not profiles_path.exists():
         return {}
-    if tomllib is None:
-        raise HTTPException(status_code=500, detail="TOML library not available")
+    reader = require_toml_reader()
 
     try:
         with profiles_path.open("rb") as profile_file:
-            data = tomllib.load(profile_file)
+            data = reader.load(profile_file)
     except (OSError, RuntimeError, ValueError, TypeError) as exc:
         logger.warning(
             "Plugin {}: failed to load profiles.toml from {} for {}: {}",
@@ -99,223 +89,6 @@ def _normalize_profiles_config(payload: dict[str, object]) -> tuple[dict[str, ob
     return profiles_cfg, files_map
 
 
-def _fsync_parent_dir(path: Path) -> None:
-    try:
-        dir_fd = os.open(path.parent, os.O_DIRECTORY)
-    except (AttributeError, OSError):
-        return
-    try:
-        os.fsync(dir_fd)
-    except OSError:
-        return
-    finally:
-        os.close(dir_fd)
-
-
-def _write_temp_toml(*, target_path: Path, payload: dict[str, object], prefix: str) -> Path:
-    if tomli_w is None:
-        raise HTTPException(status_code=500, detail="TOML library not available")
-
-    try:
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        temp_fd, temp_path = tempfile.mkstemp(
-            suffix=".toml",
-            prefix=prefix,
-            dir=str(target_path.parent),
-        )
-    except OSError as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to create temporary file for {target_path}",
-        ) from exc
-
-    temp_file_path = Path(temp_path)
-    try:
-        with os.fdopen(temp_fd, "wb") as temp_file:
-            tomli_w.dump(payload, temp_file)
-            temp_file.flush()
-            os.fsync(temp_file.fileno())
-    except (OSError, RuntimeError, ValueError, TypeError) as exc:
-        try:
-            if temp_file_path.exists():
-                temp_file_path.unlink()
-        except OSError:
-            logger.debug(
-                "failed to cleanup temp profile file: {}",
-                str(temp_file_path),
-            )
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to persist {target_path.name}",
-        ) from exc
-    return temp_file_path
-
-
-def _cleanup_temp_files(*paths: Path) -> None:
-    for temp_file_path in paths:
-        try:
-            if temp_file_path.exists():
-                temp_file_path.unlink()
-        except OSError:
-            logger.debug(
-                "failed to cleanup temp profile file: {}",
-                str(temp_file_path),
-            )
-
-
-def _atomic_dump_toml(
-    *,
-    target_path: Path,
-    payload: dict[str, object],
-    prefix: str,
-    commit_guard: ConfigCommitGuard | None = None,
-) -> None:
-    temp_file_path = _write_temp_toml(
-        target_path=target_path,
-        payload=payload,
-        prefix=prefix,
-    )
-    try:
-        if commit_guard is None:
-            os.replace(temp_file_path, target_path)
-        else:
-            commit_guard.commit(lambda: os.replace(temp_file_path, target_path))
-        _fsync_parent_dir(target_path)
-    except ConfigCommitCancelled:
-        _cleanup_temp_files(temp_file_path)
-        raise
-    except (OSError, RuntimeError, ValueError, TypeError) as exc:
-        _cleanup_temp_files(temp_file_path)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to persist {target_path.name}",
-        ) from exc
-
-
-def _write_temp_bytes(*, target_path: Path, payload: bytes, prefix: str) -> Path:
-    try:
-        target_path.parent.mkdir(parents=True, exist_ok=True)
-        temp_fd, temp_path = tempfile.mkstemp(
-            suffix=".toml",
-            prefix=prefix,
-            dir=str(target_path.parent),
-        )
-    except OSError as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to create temporary file for {target_path}",
-        ) from exc
-
-    temp_file_path = Path(temp_path)
-    try:
-        with os.fdopen(temp_fd, "wb") as temp_file:
-            temp_file.write(payload)
-            temp_file.flush()
-            os.fsync(temp_file.fileno())
-    except (OSError, RuntimeError, ValueError, TypeError) as exc:
-        _cleanup_temp_files(temp_file_path)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to persist {target_path.name}",
-        ) from exc
-    return temp_file_path
-
-
-def _atomic_write_bytes_direct(*, target_path: Path, payload: bytes, prefix: str) -> None:
-    temp_file_path = _write_temp_bytes(
-        target_path=target_path,
-        payload=payload,
-        prefix=prefix,
-    )
-    try:
-        os.replace(temp_file_path, target_path)
-        _fsync_parent_dir(target_path)
-    except (OSError, RuntimeError, ValueError, TypeError) as exc:
-        _cleanup_temp_files(temp_file_path)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to persist {target_path.name}",
-        ) from exc
-
-
-def _atomic_dump_toml_pair(
-    *,
-    first_path: Path,
-    first_payload: dict[str, object],
-    first_prefix: str,
-    second_path: Path,
-    second_payload: dict[str, object],
-    second_prefix: str,
-    commit_guard: ConfigCommitGuard,
-) -> None:
-    first_temp = _write_temp_toml(
-        target_path=first_path,
-        payload=first_payload,
-        prefix=first_prefix,
-    )
-    try:
-        second_temp = _write_temp_toml(
-            target_path=second_path,
-            payload=second_payload,
-            prefix=second_prefix,
-        )
-    except BaseException:
-        _cleanup_temp_files(first_temp)
-        raise
-
-    try:
-        had_first = first_path.exists()
-        old_first_bytes = first_path.read_bytes() if had_first else None
-    except OSError as exc:
-        _cleanup_temp_files(first_temp, second_temp)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to snapshot existing {first_path.name}",
-        ) from exc
-
-    def _commit_pair() -> None:
-        os.replace(first_temp, first_path)
-        try:
-            os.replace(second_temp, second_path)
-        except BaseException:
-            rollback_temp: Path | None = None
-            try:
-                if had_first and old_first_bytes is not None:
-                    rollback_temp = _write_temp_bytes(
-                        target_path=first_path,
-                        payload=old_first_bytes,
-                        prefix=".rollback_",
-                    )
-                    os.replace(rollback_temp, first_path)
-                    rollback_temp = None
-                else:
-                    first_path.unlink(missing_ok=True)
-            except BaseException as rollback_exc:
-                logger.warning(
-                    "Failed to rollback {} after second-file replace error: {}",
-                    first_path,
-                    str(rollback_exc),
-                )
-            finally:
-                if rollback_temp is not None:
-                    _cleanup_temp_files(rollback_temp)
-            raise
-
-    try:
-        commit_guard.commit(_commit_pair)
-        _fsync_parent_dir(first_path)
-        _fsync_parent_dir(second_path)
-    except ConfigCommitCancelled:
-        _cleanup_temp_files(first_temp, second_temp)
-        raise
-    except (OSError, RuntimeError, ValueError, TypeError) as exc:
-        _cleanup_temp_files(first_temp, second_temp)
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to persist {first_path.name} / {second_path.name}",
-        ) from exc
-
-
 def _atomic_commit_batch(
     *,
     byte_writes: list[tuple[Path, bytes, str]],
@@ -327,108 +100,14 @@ def _atomic_commit_batch(
     All overlay files are replaced before ``profiles.toml`` (last in ``toml_writes``)
     so a crash mid-migration never exposes a half-migrated ``state_dir/config/profiles.toml``.
     """
-    if commit_guard is None:
-        for dst_path, raw_bytes, prefix in byte_writes:
-            _atomic_write_bytes_direct(target_path=dst_path, payload=raw_bytes, prefix=prefix)
-        for dst_path, payload, prefix in toml_writes:
-            _atomic_dump_toml(target_path=dst_path, payload=payload, prefix=prefix)
-        return
-
-    if not byte_writes:
-        if len(toml_writes) == 1:
-            dst_path, payload, prefix = toml_writes[0]
-            _atomic_dump_toml(
-                target_path=dst_path,
-                payload=payload,
-                prefix=prefix,
-                commit_guard=commit_guard,
-            )
-            return
-        if len(toml_writes) == 2:
-            (p1, d1, pre1), (p2, d2, pre2) = toml_writes
-            _atomic_dump_toml_pair(
-                first_path=p1,
-                first_payload=d1,
-                first_prefix=pre1,
-                second_path=p2,
-                second_payload=d2,
-                second_prefix=pre2,
-                commit_guard=commit_guard,
-            )
-            return
-
-    staged: list[tuple[Path, Path]] = []
-    try:
-        for dst_path, raw_bytes, prefix in byte_writes:
-            temp_path = _write_temp_bytes(target_path=dst_path, payload=raw_bytes, prefix=prefix)
-            staged.append((temp_path, dst_path))
-        for dst_path, payload, prefix in toml_writes:
-            temp_path = _write_temp_toml(target_path=dst_path, payload=payload, prefix=prefix)
-            staged.append((temp_path, dst_path))
-    except BaseException:
-        _cleanup_temp_files(*(tmp for tmp, _ in staged))
-        raise
-
-    snapshots: list[tuple[Path, bool, bytes | None]] = []
-    try:
-        for _tmp, dst_path in staged:
-            had_existing = dst_path.exists()
-            old_bytes = dst_path.read_bytes() if had_existing else None
-            snapshots.append((dst_path, had_existing, old_bytes))
-    except OSError as exc:
-        _cleanup_temp_files(*(tmp for tmp, _ in staged))
-        raise HTTPException(
-            status_code=500,
-            detail=f"Failed to snapshot existing profile files: {exc}",
-        ) from exc
-
-    def _commit_all() -> None:
-        replaced: list[tuple[Path, bool, bytes | None]] = []
-        try:
-            for (tmp_path, dst_path), snap in zip(staged, snapshots):
-                os.replace(tmp_path, dst_path)
-                replaced.append(snap)
-        except BaseException:
-            for dst_path, had_existing, old_bytes in reversed(replaced):
-                rollback_temp: Path | None = None
-                try:
-                    if had_existing and old_bytes is not None:
-                        rollback_temp = _write_temp_bytes(
-                            target_path=dst_path,
-                            payload=old_bytes,
-                            prefix=".rollback_",
-                        )
-                        os.replace(rollback_temp, dst_path)
-                        rollback_temp = None
-                    else:
-                        dst_path.unlink(missing_ok=True)
-                except BaseException as rollback_exc:
-                    logger.warning(
-                        "Failed to rollback {} after batch replace error: {}",
-                        dst_path,
-                        str(rollback_exc),
-                    )
-                finally:
-                    if rollback_temp is not None:
-                        _cleanup_temp_files(rollback_temp)
-            raise
-
-    try:
-        commit_guard.commit(_commit_all)
-        seen_parents: set[Path] = set()
-        for _tmp, dst_path in staged:
-            if dst_path.parent not in seen_parents:
-                seen_parents.add(dst_path.parent)
-                _fsync_parent_dir(dst_path)
-    except ConfigCommitCancelled:
-        _cleanup_temp_files(*(tmp for tmp, _ in staged))
-        raise
-    except (OSError, RuntimeError, ValueError, TypeError) as exc:
-        _cleanup_temp_files(*(tmp for tmp, _ in staged))
-        raise HTTPException(
-            status_code=500,
-            detail="Failed to persist profile files",
-        ) from exc
+    writes = list(byte_writes)
+    for dst_path, payload, prefix in toml_writes:
+        writes.append((dst_path, dump_toml_bytes(payload), prefix))
+    atomic_commit_bytes_batch(
+        writes=writes,
+        commit_guard=commit_guard,
+        ensure_parent=True,
+    )
 
 
 def _validate_profile_name(profile_name: object) -> str:
@@ -622,6 +301,46 @@ def _build_copy_byte_writes(
     return writes
 
 
+def _ensure_profiles_seeded_for_write(
+    *,
+    plugin_id: str,
+    manifest_path: Path,
+    state_config_dir: Path,
+    op: str,
+) -> tuple[dict[str, object], dict[Path, Path], bool, bool]:
+    """Load ``state_dir/config/profiles.toml`` and seed from legacy/manifest if missing.
+
+    Returns ``(data, dst_to_src, state_file_existed, had_profiles_table)``.
+    """
+    state_profiles_path = state_config_dir / "profiles.toml"
+    dst_to_src: dict[Path, Path] = {}
+    if state_profiles_path.exists():
+        data = _load_profiles_file_for_update(
+            plugin_id=plugin_id,
+            profiles_path=state_profiles_path,
+            op=op,
+        )
+        had_profiles_table = isinstance(data.get("config_profiles"), dict)
+        if not had_profiles_table:
+            seeded_data, dst_to_src = _plan_copy_forward_from_installed(
+                plugin_id=plugin_id,
+                manifest_path=manifest_path,
+                state_config_dir=state_config_dir,
+                op=op,
+            )
+            if isinstance(seeded_data.get("config_profiles"), dict):
+                data["config_profiles"] = seeded_data["config_profiles"]
+        return data, dst_to_src, True, had_profiles_table
+
+    data, dst_to_src = _plan_copy_forward_from_installed(
+        plugin_id=plugin_id,
+        manifest_path=manifest_path,
+        state_config_dir=state_config_dir,
+        op=op,
+    )
+    return data, dst_to_src, False, False
+
+
 def migrate_profiles_to_state_dir(
     plugin_id: str,
     *,
@@ -685,30 +404,12 @@ def upsert_profile_config(
         state_config_dir = runtime_config_path.parent
         with plugin_config_file_lock(runtime_config_path):
             state_profiles_path = state_config_dir / "profiles.toml"
-            dst_to_src: dict[Path, Path] = {}
-
-            if state_profiles_path.exists():
-                data = _load_profiles_file_for_update(
-                    plugin_id=plugin_id,
-                    profiles_path=state_profiles_path,
-                    op="upsert",
-                )
-                if not isinstance(data.get("config_profiles"), dict):
-                    seeded_data, dst_to_src = _plan_copy_forward_from_installed(
-                        plugin_id=plugin_id,
-                        manifest_path=config_path,
-                        state_config_dir=state_config_dir,
-                        op="upsert",
-                    )
-                    if isinstance(seeded_data.get("config_profiles"), dict):
-                        data["config_profiles"] = seeded_data["config_profiles"]
-            else:
-                data, dst_to_src = _plan_copy_forward_from_installed(
-                    plugin_id=plugin_id,
-                    manifest_path=config_path,
-                    state_config_dir=state_config_dir,
-                    op="upsert",
-                )
+            data, dst_to_src, _, _ = _ensure_profiles_seeded_for_write(
+                plugin_id=plugin_id,
+                manifest_path=config_path,
+                state_config_dir=state_config_dir,
+                op="upsert",
+            )
 
             profiles_cfg, files_map = _normalize_profiles_config(data)
             previous_active = _resolve_active_profile_name(plugin_id, profiles_cfg)
@@ -792,33 +493,15 @@ def update_profile_config(
         state_config_dir = runtime_config_path.parent
         with plugin_config_file_lock(runtime_config_path):
             state_profiles_path = state_config_dir / "profiles.toml"
-            dst_to_src: dict[Path, Path] = {}
-            needs_profiles_toml_write = False
-
-            if state_profiles_path.exists():
-                data = _load_profiles_file_for_update(
-                    plugin_id=plugin_id,
-                    profiles_path=state_profiles_path,
-                    op="update",
-                )
-                if not isinstance(data.get("config_profiles"), dict):
-                    seeded_data, dst_to_src = _plan_copy_forward_from_installed(
-                        plugin_id=plugin_id,
-                        manifest_path=config_path,
-                        state_config_dir=state_config_dir,
-                        op="update",
-                    )
-                    if isinstance(seeded_data.get("config_profiles"), dict):
-                        data["config_profiles"] = seeded_data["config_profiles"]
-                        needs_profiles_toml_write = True
-            else:
-                data, dst_to_src = _plan_copy_forward_from_installed(
-                    plugin_id=plugin_id,
-                    manifest_path=config_path,
-                    state_config_dir=state_config_dir,
-                    op="update",
-                )
-                needs_profiles_toml_write = True
+            data, dst_to_src, state_existed, had_profiles_table = _ensure_profiles_seeded_for_write(
+                plugin_id=plugin_id,
+                manifest_path=config_path,
+                state_config_dir=state_config_dir,
+                op="update",
+            )
+            needs_profiles_toml_write = (not state_existed) or (
+                not had_profiles_table and isinstance(data.get("config_profiles"), dict)
+            )
 
             profiles_cfg, files_map = _normalize_profiles_config(data)
             registered = lookup_registered_profile_path(files_map, profile_name)
@@ -841,10 +524,10 @@ def update_profile_config(
 
             existing_profile: dict[str, object] = {}
             if existing_source is not None:
-                assert tomllib is not None
+                reader = require_toml_reader()
                 try:
                     with existing_source.open("rb") as profile_file:
-                        loaded = tomllib.load(profile_file)
+                        loaded = reader.load(profile_file)
                 except (ValueError, TypeError) as exc:
                     raise HTTPException(
                         status_code=400,
@@ -915,8 +598,7 @@ def delete_profile_config(
     commit_guard: ConfigCommitGuard | None = None,
 ) -> dict[str, object]:
     _require_toml_read_write()
-    if not profile_name:
-        raise HTTPException(status_code=400, detail="profile_name is required")
+    profile_name = _validate_profile_name(profile_name)
 
     lock = _get_plugin_lock(plugin_id)
     config_path = get_plugin_config_path(plugin_id)
@@ -925,33 +607,12 @@ def delete_profile_config(
         state_config_dir = runtime_config_path.parent
         with plugin_config_file_lock(runtime_config_path):
             state_profiles_path = state_config_dir / "profiles.toml"
-            dst_to_src: dict[Path, Path] = {}
-            had_state_profiles = state_profiles_path.exists()
-
-            if had_state_profiles:
-                data = _load_profiles_file_for_update(
-                    plugin_id=plugin_id,
-                    profiles_path=state_profiles_path,
-                    op="delete",
-                )
-                had_profiles_table = isinstance(data.get("config_profiles"), dict)
-                if not had_profiles_table:
-                    seeded_data, dst_to_src = _plan_copy_forward_from_installed(
-                        plugin_id=plugin_id,
-                        manifest_path=config_path,
-                        state_config_dir=state_config_dir,
-                        op="delete",
-                    )
-                    if isinstance(seeded_data.get("config_profiles"), dict):
-                        data["config_profiles"] = seeded_data["config_profiles"]
-            else:
-                had_profiles_table = False
-                data, dst_to_src = _plan_copy_forward_from_installed(
-                    plugin_id=plugin_id,
-                    manifest_path=config_path,
-                    state_config_dir=state_config_dir,
-                    op="delete",
-                )
+            data, dst_to_src, _, had_profiles_table = _ensure_profiles_seeded_for_write(
+                plugin_id=plugin_id,
+                manifest_path=config_path,
+                state_config_dir=state_config_dir,
+                op="delete",
+            )
 
             if not isinstance(data.get("config_profiles"), dict):
                 return {
@@ -1034,8 +695,7 @@ def set_active_profile(
     commit_guard: ConfigCommitGuard | None = None,
 ) -> dict[str, object]:
     _require_toml_read_write()
-    if not profile_name:
-        raise HTTPException(status_code=400, detail="profile_name is required")
+    profile_name = _validate_profile_name(profile_name)
 
     lock = _get_plugin_lock(plugin_id)
     config_path = get_plugin_config_path(plugin_id)
@@ -1044,30 +704,12 @@ def set_active_profile(
         state_config_dir = runtime_config_path.parent
         with plugin_config_file_lock(runtime_config_path):
             state_profiles_path = state_config_dir / "profiles.toml"
-            dst_to_src: dict[Path, Path] = {}
-
-            if state_profiles_path.exists():
-                data = _load_profiles_file_for_update(
-                    plugin_id=plugin_id,
-                    profiles_path=state_profiles_path,
-                    op="set active",
-                )
-                if not isinstance(data.get("config_profiles"), dict):
-                    seeded_data, dst_to_src = _plan_copy_forward_from_installed(
-                        plugin_id=plugin_id,
-                        manifest_path=config_path,
-                        state_config_dir=state_config_dir,
-                        op="set active",
-                    )
-                    if isinstance(seeded_data.get("config_profiles"), dict):
-                        data["config_profiles"] = seeded_data["config_profiles"]
-            else:
-                data, dst_to_src = _plan_copy_forward_from_installed(
-                    plugin_id=plugin_id,
-                    manifest_path=config_path,
-                    state_config_dir=state_config_dir,
-                    op="set active",
-                )
+            data, dst_to_src, _, _ = _ensure_profiles_seeded_for_write(
+                plugin_id=plugin_id,
+                manifest_path=config_path,
+                state_config_dir=state_config_dir,
+                op="set active",
+            )
 
             if not isinstance(data.get("config_profiles"), dict):
                 raise HTTPException(status_code=404, detail="profiles.toml not found")

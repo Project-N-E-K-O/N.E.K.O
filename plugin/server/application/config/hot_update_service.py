@@ -4,7 +4,6 @@ import asyncio
 import copy
 import inspect
 from collections.abc import Mapping
-from datetime import datetime, timezone
 from typing import Any, Protocol, cast
 
 from plugin._types.exceptions import PluginError
@@ -14,9 +13,8 @@ from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.config_access import get_config_access
 from plugin.server.infrastructure.config_fingerprint import fingerprint_config
 from plugin.server.infrastructure.config_locking import get_plugin_update_lock
-from plugin.server.infrastructure.config_merge import deep_merge, strip_reserved_sections
+from plugin.server.infrastructure.config_merge import strip_reserved_sections
 from plugin.server.infrastructure.config_profiles_write import update_profile_config
-from plugin.server.infrastructure.config_protected import strip_manifest_only_sections
 from plugin.server.infrastructure.config_resolver import resolve_plugin_config
 from plugin.server.infrastructure.config_updates import update_plugin_config
 
@@ -73,6 +71,28 @@ def _get_host_sync(plugin_id: str) -> object | None:
         return host
 
 
+def _resolve_effective_snapshot(plugin_id: str) -> tuple[dict[str, object], str]:
+    resolved = resolve_plugin_config(
+        plugin_id,
+        include_effective_config=True,
+        validate_schema=False,
+    )
+    full_obj = resolved.get("effective_config")
+    if not isinstance(full_obj, Mapping):
+        raise ServerDomainError(
+            code="INVALID_DATA_SHAPE",
+            message=f"Plugin {plugin_id} config payload has invalid shape",
+            status_code=500,
+            details={"plugin_id": plugin_id, "payload_type": type(full_obj).__name__},
+        )
+    full_snapshot = copy.deepcopy(_ensure_mapping(full_obj, field="config"))
+    fp_obj = resolved.get("config_fingerprint")
+    snapshot_fingerprint = (
+        fp_obj if isinstance(fp_obj, str) and fp_obj else fingerprint_config(full_snapshot)
+    )
+    return full_snapshot, snapshot_fingerprint
+
+
 def _prepare_hot_update_snapshot_sync(
     *,
     plugin_id: str,
@@ -118,101 +138,26 @@ def _prepare_hot_update_snapshot_sync(
             else:
                 update_plugin_config(plugin_id, normalized_updates)
 
-            resolved = resolve_plugin_config(
-                plugin_id,
-                include_effective_config=True,
-                validate_schema=False,
-            )
-            full_obj = resolved.get("effective_config")
-            if not isinstance(full_obj, Mapping):
-                raise ServerDomainError(
-                    code="INVALID_DATA_SHAPE",
-                    message=f"Plugin {plugin_id} config payload has invalid shape",
-                    status_code=500,
-                    details={"plugin_id": plugin_id, "payload_type": type(full_obj).__name__},
-                )
-            full_snapshot = copy.deepcopy(_ensure_mapping(full_obj, field="config"))
-            fp_obj = resolved.get("config_fingerprint")
-            snapshot_fingerprint = (
-                fp_obj if isinstance(fp_obj, str) and fp_obj else fingerprint_config(full_snapshot)
-            )
-            prev_live_config = copy.deepcopy(getattr(host, "_live_config", None))
-            host._live_config = None  # type: ignore[attr-defined]
-            rev = int(getattr(host, "_config_rev", 0) or 0) + 1
-            host._config_rev = rev  # type: ignore[attr-defined]
-            return {
-                "skip_push": False,
-                "full_snapshot": full_snapshot,
-                "snapshot_fingerprint": snapshot_fingerprint,
-                "config_rev": rev,
-                "prev_live_config": prev_live_config,
-            }
+        if mode == "temporary":
+            from plugin.core.host import merge_live_config_overlay
 
-        if mode == "sync":
-            resolved = resolve_plugin_config(
-                plugin_id,
-                include_effective_config=True,
-                validate_schema=False,
-            )
-            full_obj = resolved.get("effective_config")
-            if not isinstance(full_obj, Mapping):
-                raise ServerDomainError(
-                    code="INVALID_DATA_SHAPE",
-                    message=f"Plugin {plugin_id} config payload has invalid shape",
-                    status_code=500,
-                    details={"plugin_id": plugin_id, "payload_type": type(full_obj).__name__},
-                )
-            full_snapshot = copy.deepcopy(_ensure_mapping(full_obj, field="config"))
-            fp_obj = resolved.get("config_fingerprint")
-            snapshot_fingerprint = (
-                fp_obj if isinstance(fp_obj, str) and fp_obj else fingerprint_config(full_snapshot)
-            )
-            prev_live_config = copy.deepcopy(getattr(host, "_live_config", None))
-            host._live_config = None  # type: ignore[attr-defined]
-            rev = int(getattr(host, "_config_rev", 0) or 0) + 1
-            host._config_rev = rev  # type: ignore[attr-defined]
-            return {
-                "skip_push": False,
-                "full_snapshot": full_snapshot,
-                "snapshot_fingerprint": snapshot_fingerprint,
-                "config_rev": rev,
-                "prev_live_config": prev_live_config,
-            }
-
-        # mode == "temporary"
-        prev_live_obj = getattr(host, "_live_config", None)
-        prev_live_config = copy.deepcopy(prev_live_obj) if isinstance(prev_live_obj, dict) else None
-        if isinstance(prev_live_obj, dict):
-            base_snapshot = copy.deepcopy(prev_live_obj)
+            prev_live_obj = getattr(host, "_live_config", None)
+            if isinstance(prev_live_obj, dict):
+                base_snapshot: Mapping[str, object] = prev_live_obj
+            else:
+                base_snapshot, _ = _resolve_effective_snapshot(plugin_id)
+            full_snapshot = merge_live_config_overlay(base_snapshot, normalized_updates)
+            snapshot_fingerprint = fingerprint_config(full_snapshot)
         else:
-            resolved = resolve_plugin_config(
-                plugin_id,
-                include_effective_config=True,
-                validate_schema=False,
-            )
-            full_obj = resolved.get("effective_config")
-            if not isinstance(full_obj, Mapping):
-                raise ServerDomainError(
-                    code="INVALID_DATA_SHAPE",
-                    message=f"Plugin {plugin_id} config payload has invalid shape",
-                    status_code=500,
-                    details={"plugin_id": plugin_id, "payload_type": type(full_obj).__name__},
-                )
-            base_snapshot = copy.deepcopy(_ensure_mapping(full_obj, field="config"))
+            full_snapshot, snapshot_fingerprint = _resolve_effective_snapshot(plugin_id)
 
-        manifest_plugin = (
-            copy.deepcopy(dict(base_snapshot["plugin"]))
-            if isinstance(base_snapshot.get("plugin"), Mapping)
-            else None
+        from plugin.core.host import apply_host_live_config_state
+
+        rev, prev_live_config = apply_host_live_config_state(
+            host,
+            mode=mode,
+            full_snapshot=full_snapshot,
         )
-        purified_updates = strip_manifest_only_sections(normalized_updates)
-        full_snapshot = strip_reserved_sections(deep_merge(base_snapshot, purified_updates))
-        if manifest_plugin is not None:
-            full_snapshot["plugin"] = manifest_plugin
-        snapshot_fingerprint = fingerprint_config(full_snapshot)
-        host._live_config = copy.deepcopy(full_snapshot)  # type: ignore[attr-defined]
-        rev = int(getattr(host, "_config_rev", 0) or 0) + 1
-        host._config_rev = rev  # type: ignore[attr-defined]
         return {
             "skip_push": False,
             "full_snapshot": full_snapshot,
@@ -220,31 +165,6 @@ def _prepare_hot_update_snapshot_sync(
             "config_rev": rev,
             "prev_live_config": prev_live_config,
         }
-
-
-def _record_applied_fingerprint_sync(
-    *,
-    plugin_id: str,
-    host: object,
-    config_rev: int,
-    snapshot_fingerprint: str,
-) -> None:
-    with get_plugin_update_lock(plugin_id):
-        if getattr(host, "_config_rev", None) == config_rev:
-            host.applied_config_fingerprint = snapshot_fingerprint  # type: ignore[attr-defined]
-            host.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()  # type: ignore[attr-defined]
-
-
-def _restore_live_config_sync(
-    *,
-    plugin_id: str,
-    host: object,
-    config_rev: int,
-    prev_live_config: dict[str, Any] | None,
-) -> None:
-    with get_plugin_update_lock(plugin_id):
-        if getattr(host, "_config_rev", None) == config_rev:
-            host._live_config = prev_live_config  # type: ignore[attr-defined]
 
 
 async def _send_config_update_to_host(
@@ -393,11 +313,13 @@ async def hot_update_plugin_config(
         return response_payload
     except (PluginError, *IO_RUNTIME_ERRORS) as exc:
         if normalized_mode == "temporary":
+            from plugin.core.host import restore_host_live_config_sync
+
             await asyncio.to_thread(
-                _restore_live_config_sync,
+                restore_host_live_config_sync,
                 plugin_id=plugin_id,
                 host=host,
-                config_rev=config_rev,
+                expected_rev=config_rev,
                 prev_live_config=prev_live_config,
             )
         logger.warning(
@@ -415,11 +337,13 @@ async def hot_update_plugin_config(
 
     if isinstance(result_obj, Mapping) and result_obj.get("success") is False:
         if normalized_mode == "temporary":
+            from plugin.core.host import restore_host_live_config_sync
+
             await asyncio.to_thread(
-                _restore_live_config_sync,
+                restore_host_live_config_sync,
                 plugin_id=plugin_id,
                 host=host,
-                config_rev=config_rev,
+                expected_rev=config_rev,
                 prev_live_config=prev_live_config,
             )
         error_msg = result_obj.get("error")
@@ -466,12 +390,14 @@ async def hot_update_plugin_config(
             response_payload["profile"] = profile_name
         return response_payload
 
+    from plugin.core.host import commit_host_applied_config_sync
+
     await asyncio.to_thread(
-        _record_applied_fingerprint_sync,
+        commit_host_applied_config_sync,
         plugin_id=plugin_id,
         host=host,
-        config_rev=config_rev,
         snapshot_fingerprint=snapshot_fingerprint,
+        effective_rev=config_rev,
     )
 
     response_payload = {

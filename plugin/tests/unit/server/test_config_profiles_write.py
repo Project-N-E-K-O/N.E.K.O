@@ -55,12 +55,12 @@ def test_profile_writes_exclude_child_snapshot_reads(
     spawn = multiprocessing.get_context("spawn")
     parent, child = spawn.Pipe()
     process = spawn.Process(target=_resolve_profile_in_other_process, args=(str(manifest), str(runtime), child))
-    atomic_dump = module._atomic_dump_toml
+    real_commit = module._atomic_commit_batch
     started = False
 
-    def _write_and_start_reader(**kwargs):
+    def _commit_and_start_reader(**kwargs):
         nonlocal started
-        atomic_dump(**kwargs)
+        real_commit(**kwargs)
         if not started:
             started = True
             process.start()
@@ -69,7 +69,7 @@ def test_profile_writes_exclude_child_snapshot_reads(
             assert parent.recv() == "blocked"
             assert not parent.poll(0.1), "reader escaped the writer's transaction"
 
-    monkeypatch.setattr(module, "_atomic_dump_toml", _write_and_start_reader)
+    monkeypatch.setattr(module, "_atomic_commit_batch", _commit_and_start_reader)
     try:
         if operation == "upsert":
             module.upsert_profile_config(plugin_id="demo", profile_name="new", config={"feature": {"value": 3}}, make_active=True)
@@ -113,13 +113,14 @@ def test_delete_profile_config_removes_active_key_in_payload(tmp_path: Path, mon
 
     captured_payloads: list[dict[str, object]] = []
 
-    def _fake_atomic_dump_toml(*, target_path: Path, payload: dict[str, object], prefix: str) -> None:
-        if target_path.name == "profiles.toml":
-            captured_payloads.append(payload)
+    def _fake_atomic_commit_batch(*, byte_writes, toml_writes, commit_guard) -> None:
+        del byte_writes, commit_guard
+        for target_path, payload, _prefix in toml_writes:
+            if target_path.name == "profiles.toml":
+                captured_payloads.append(payload)
 
-    monkeypatch.setattr(module, "tomli_w", object())
     monkeypatch.setattr(module, "get_plugin_config_path", lambda plugin_id: config_path)
-    monkeypatch.setattr(module, "_atomic_dump_toml", _fake_atomic_dump_toml)
+    monkeypatch.setattr(module, "_atomic_commit_batch", _fake_atomic_commit_batch)
 
     result = module.delete_profile_config(plugin_id="demo", profile_name="dev")
 
@@ -142,12 +143,13 @@ def test_upsert_profile_config_drops_reserved_permissions_table(
 
     written: dict[str, dict[str, object]] = {}
 
-    def _fake_atomic_dump_toml(*, target_path: Path, payload: dict[str, object], prefix: str) -> None:
-        written[target_path.name] = payload
+    def _fake_atomic_commit_batch(*, byte_writes, toml_writes, commit_guard) -> None:
+        del byte_writes, commit_guard
+        for target_path, payload, _prefix in toml_writes:
+            written[target_path.name] = payload
 
-    monkeypatch.setattr(module, "tomli_w", object())
     monkeypatch.setattr(module, "get_plugin_config_path", lambda plugin_id: config_path)
-    monkeypatch.setattr(module, "_atomic_dump_toml", _fake_atomic_dump_toml)
+    monkeypatch.setattr(module, "_atomic_commit_batch", _fake_atomic_commit_batch)
     monkeypatch.setattr(module, "get_profile_config", lambda **kwargs: {})
 
     module.upsert_profile_config(
@@ -278,13 +280,14 @@ def test_update_profile_config_migrates_once_then_does_not_rewrite_profiles_toml
     state_profiles = state_config_dir / "profiles.toml"
 
     dump_targets: list[_Path] = []
-    real_dump = module._atomic_dump_toml
+    real_commit = module._atomic_commit_batch
 
-    def _spied_dump(*, target_path: _Path, payload: dict[str, object], prefix: str) -> None:
-        dump_targets.append(target_path)
-        real_dump(target_path=target_path, payload=payload, prefix=prefix)
+    def _spied_commit(*, byte_writes, toml_writes, commit_guard) -> None:
+        for target_path, _payload, _prefix in toml_writes:
+            dump_targets.append(target_path)
+        real_commit(byte_writes=byte_writes, toml_writes=toml_writes, commit_guard=commit_guard)
 
-    monkeypatch.setattr(module, "_atomic_dump_toml", _spied_dump)
+    monkeypatch.setattr(module, "_atomic_commit_batch", _spied_commit)
 
     # First write migrates profiles.toml into state_dir/config/ (never installed_dir).
     module.update_profile_config(
@@ -407,23 +410,28 @@ def test_profile_writes_detect_shared_file_alias_with_active_profile(
 
 
 @pytest.mark.plugin_unit
+@pytest.mark.parametrize("with_guard", [True, False])
 def test_upsert_profile_config_rolls_back_first_file_if_second_replace_fails(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_guard: bool
 ) -> None:
     import os
     import time
     from fastapi import HTTPException
     from plugin.server.infrastructure.config_storage import ConfigCommitGuard
 
+    storage_root = tmp_path / "storage"
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(storage_root))
     plugin_dir = tmp_path / "demo"
     (plugin_dir / "profiles").mkdir(parents=True)
     config_path = plugin_dir / "plugin.toml"
     config_path.write_text("[plugin]\nid='demo'\nentry='demo:Plugin'\n", encoding="utf-8")
-    (plugin_dir / "profiles.toml").write_text(
+    state_config_dir = storage_root / "plugins" / "demo" / "config"
+    (state_config_dir / "profiles").mkdir(parents=True)
+    (state_config_dir / "profiles.toml").write_text(
         "[config_profiles]\nactive='work'\n[config_profiles.files]\nwork='profiles/work.toml'\n",
         encoding="utf-8",
     )
-    work_path = plugin_dir / "profiles" / "work.toml"
+    work_path = state_config_dir / "profiles" / "work.toml"
     work_path.write_text("[feature]\nx=1\n", encoding="utf-8")
     monkeypatch.setattr(module, "get_plugin_config_path", lambda _pid: config_path)
 
@@ -435,7 +443,7 @@ def test_upsert_profile_config_rolls_back_first_file_if_second_replace_fails(
         return real_replace(src, dst)
 
     monkeypatch.setattr(module.os, "replace", _fail_on_profiles)
-    guard = ConfigCommitGuard(deadline=time.monotonic() + 10.0)
+    guard = ConfigCommitGuard(deadline=time.monotonic() + 10.0) if with_guard else None
     with pytest.raises(HTTPException) as exc_info:
         module.upsert_profile_config(
             plugin_id="demo",
@@ -449,7 +457,7 @@ def test_upsert_profile_config_rolls_back_first_file_if_second_replace_fails(
 
 
 @pytest.mark.plugin_unit
-@pytest.mark.parametrize("bad_name", ["../plugin", "..\\plugin", "nested/name", ".", ".."])
+@pytest.mark.parametrize("bad_name", ["../plugin", "..\\plugin", "nested/name", ".", "..", "   "])
 def test_profile_writes_reject_path_traversal_names(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_name: str
 ) -> None:
@@ -478,6 +486,20 @@ def test_profile_writes_reject_path_traversal_names(
             updates={"feature": {"x": 1}},
         )
     assert update_exc.value.status_code == 400
+
+    with pytest.raises(HTTPException) as delete_exc:
+        module.delete_profile_config(
+            plugin_id="demo",
+            profile_name=bad_name,
+        )
+    assert delete_exc.value.status_code == 400
+
+    with pytest.raises(HTTPException) as activate_exc:
+        module.set_active_profile(
+            plugin_id="demo",
+            profile_name=bad_name,
+        )
+    assert activate_exc.value.status_code == 400
     assert config_path.read_text(encoding="utf-8") == manifest_text
 
 
@@ -744,7 +766,7 @@ def test_get_profile_config_and_delete_profile_config_numeric_alias_rules(
 
 
 @pytest.mark.plugin_unit
-def test_atomic_dump_toml_pair_cleans_rollback_temp_when_rollback_replace_fails(
+def test_atomic_commit_batch_cleans_rollback_temp_when_rollback_replace_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import time
@@ -776,13 +798,12 @@ def test_atomic_dump_toml_pair_cleans_rollback_temp_when_rollback_replace_fails(
     monkeypatch.setattr(module.os, "replace", _failing_replace)
     guard = ConfigCommitGuard(deadline=time.monotonic() + 10.0)
     with pytest.raises(HTTPException) as exc_info:
-        module._atomic_dump_toml_pair(
-            first_path=first_path,
-            first_payload={"feature": {"x": 2}},
-            first_prefix=".profile_",
-            second_path=second_path,
-            second_payload={"config_profiles": {"active": "home"}},
-            second_prefix=".profiles_",
+        module._atomic_commit_batch(
+            byte_writes=[],
+            toml_writes=[
+                (first_path, {"feature": {"x": 2}}, ".profile_"),
+                (second_path, {"config_profiles": {"active": "home"}}, ".profiles_"),
+            ],
             commit_guard=guard,
         )
     assert exc_info.value.status_code == 500

@@ -207,53 +207,6 @@ def _utc_now_iso() -> str:
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def _reset_permissions_for_source_change_in_draft(
-    draft: dict[str, Any],
-    plugin_id: str,
-) -> bool:
-    fn = getattr(_plugin_permissions, "reset_permissions_for_source_change_in_draft", None)
-    if callable(fn):
-        return bool(fn(draft, plugin_id))
-    plugins = draft.get("plugins")
-    if not isinstance(plugins, dict):
-        return False
-    entry = plugins.get(plugin_id)
-    if not isinstance(entry, dict):
-        return False
-    default_perms = make_default_permissions_entry()
-    if entry.get("permissions") == default_perms:
-        return False
-    entry["permissions"] = default_perms
-    return True
-
-
-def _forget_permissions_in_draft(draft: dict[str, Any], plugin_id: str) -> bool:
-    fn = getattr(_plugin_permissions, "forget_permissions_in_draft", None)
-    if callable(fn):
-        return bool(fn(draft, plugin_id))
-    plugins = draft.get("plugins")
-    if not isinstance(plugins, dict):
-        return False
-    entry = plugins.get(plugin_id)
-    if not isinstance(entry, dict):
-        return False
-    default_perms = make_default_permissions_entry()
-    if entry.get("permissions") == default_perms:
-        return False
-    entry["permissions"] = default_perms
-    return True
-
-
-def _notify_permissions_changed(plugin_ids: frozenset[str]) -> None:
-    if not plugin_ids:
-        return
-    fn = getattr(_plugin_permissions, "notify_permissions_changed", None)
-    if callable(fn):
-        fn(plugin_ids)
-        return
-    _plugin_permissions._notify_change(plugin_ids)
-
-
 def validate_generation_manifest(plugin_id: str, plugin_dir: Path) -> Path:
     """Validate that ``plugin_dir/plugin.toml`` exists, parses, and declares ``plugin_id``."""
     if is_symlink_or_reparse_point(plugin_dir):
@@ -684,7 +637,7 @@ class PluginInstallationTransaction:
                     not isinstance(prev_install, Mapping)
                     or prev_install.get("channel") != request.channel
                 ):
-                    commit_perms_changed = _reset_permissions_for_source_change_in_draft(
+                    commit_perms_changed = _plugin_permissions.reset_permissions_for_source_change_in_draft(
                         draft,
                         plugin_id,
                     )
@@ -718,7 +671,7 @@ class PluginInstallationTransaction:
             await asyncio.to_thread(store.mutate, _apply_commit_flip)
             committed = True
             if commit_perms_changed:
-                _notify_permissions_changed(frozenset({plugin_id}))
+                _plugin_permissions.notify_permissions_changed(frozenset({plugin_id}))
 
             # ---- Phase 3: PostStart Verification ----
             if request.migrate_profiles:
@@ -840,7 +793,7 @@ class PluginInstallationTransaction:
                     )
                 else:
                     if rollback_perms_changed:
-                        _notify_permissions_changed(frozenset({plugin_id}))
+                        _plugin_permissions.notify_permissions_changed(frozenset({plugin_id}))
 
                 try:
                     await asyncio.to_thread(self._evict_modules, plugin_id)
@@ -1083,7 +1036,7 @@ class PluginInstallationTransaction:
                     else:
                         entry["runtime"] = make_default_runtime_entry()
 
-                    if _forget_permissions_in_draft(draft, key):
+                    if _plugin_permissions.forget_permissions_in_draft(draft, key):
                         uninstall_perm_affected_ids.add(key)
 
                     if (
@@ -1108,7 +1061,7 @@ class PluginInstallationTransaction:
 
             await asyncio.to_thread(store.mutate, _apply_uninstall_flip)
             if uninstall_perm_affected_ids:
-                _notify_permissions_changed(frozenset(uninstall_perm_affected_ids))
+                _plugin_permissions.notify_permissions_changed(frozenset(uninstall_perm_affected_ids))
 
         except BaseException as exc:
             runtime_restart: RuntimeRestart = "not_needed"

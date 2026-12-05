@@ -30,6 +30,7 @@ from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.host_state_store import (
     HOST_STATE_FILENAME,
     HostStateStore,
+    adapt_legacy_config_manager,
     get_host_state_store,
 )
 from plugin.server.infrastructure.legacy_host_state_import import ensure_imported_or_load
@@ -52,43 +53,6 @@ def _push_states() -> None:
     from plugin.server.application.plugins.permission_push import permission_push_service
 
     permission_push_service.notify(None)
-
-
-class _LegacyManagerWriteFence:
-    """Bridge test ConfigManager doubles onto HostStateStore's write fence."""
-
-    def __init__(self, manager: Any, *, config_dir: Path) -> None:
-        self._manager = manager
-        self.config_dir = config_dir
-
-    def get_runtime_config_path(self, name: str) -> Path:
-        return Path(self._manager.get_runtime_config_path(name))
-
-    def assert_json_config_writable(self, filename: str) -> None:
-        assert_fn = getattr(self._manager, "assert_json_config_writable", None)
-        if callable(assert_fn):
-            assert_fn(filename)
-            return
-        fail = getattr(self._manager, "fail", None)
-        if isinstance(fail, BaseException):
-            raise fail
-        if isinstance(fail, dict):
-            if filename in fail:
-                raise fail[filename]
-            if LEGACY_FILENAME in fail:
-                raise fail[LEGACY_FILENAME]
-        save_fn = getattr(self._manager, "save_json_config", None)
-        if callable(save_fn):
-            probe_name = f".{filename}.write_probe"
-            try:
-                save_fn(probe_name, {})
-            finally:
-                try:
-                    Path(self._manager.get_runtime_config_path(probe_name)).unlink(
-                        missing_ok=True
-                    )
-                except Exception:
-                    pass
 
 
 class PermissionSwitchStore:
@@ -130,12 +94,10 @@ class PermissionSwitchStore:
             path = Path(self._manager_override.get_runtime_config_path(HOST_STATE_FILENAME))
             config_dir = path.parent
             if self._owned_store is None or self._owned_store_path != path:
-                cm = (
-                    self._manager_override
-                    if hasattr(self._manager_override, "assert_json_config_writable")
-                    else _LegacyManagerWriteFence(
-                        self._manager_override, config_dir=config_dir
-                    )
+                cm = adapt_legacy_config_manager(
+                    self._manager_override,
+                    config_dir=config_dir,
+                    legacy_filenames=(LEGACY_FILENAME,),
                 )
                 self._owned_store = HostStateStore(path=path, config_manager=cm)
                 self._owned_store_path = path

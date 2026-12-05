@@ -537,13 +537,13 @@ def test_approval_is_not_granted_when_the_preference_fails_to_persist(
 def test_the_override_gate_is_written_before_the_source_switch() -> None:
     """Third-party code must not be promoted and started before it is gated.
 
-    ``switch_builtin_source`` commits the new install-source lock, refreshes the
-    registry and can start the replacement while the builtin is running. A
+    ``switch_builtin_to_generation`` commits the new install-source state, refreshes
+    the registry and can start the replacement while the builtin is running. A
     pending record written only after it returns leaves a window where the
     process can die with the new code already promoted — and it then inherits
     the builtin's autostart eligibility (greptile and coderabbit, independently).
 
-    Mutation: move the mark back below the ``switch_builtin_source`` call.
+    Mutation: move the mark back below the ``switch_builtin_to_generation`` call.
     """
     import inspect
 
@@ -695,7 +695,7 @@ def test_a_failed_rollback_keeps_the_override_gated() -> None:
 def test_the_override_refuses_to_promote_without_a_durable_gate() -> None:
     """A lost gate write must stop the promotion, not just get logged.
 
-    The mark now precedes ``switch_builtin_source``, so refusing is clean —
+    The mark now precedes ``switch_builtin_to_generation``, so refusing is clean —
     nothing has been promoted yet. Proceeding would put third-party code in
     place as the effective source with no pending record, and it would autostart
     unapproved at the next boot (coderabbit).

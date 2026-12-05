@@ -3570,44 +3570,29 @@ def _plugin_directory_exists(plugins_root: Path, plugin_id: str) -> bool:
             exc,
         )
         return True
+    try:
+        catalog = PluginCodeCatalog(
+            user_exec_root=plugins_root,
+            host_state_store=PluginCliService._host_state_store(),
+        )
+        if any(
+            candidate.plugin_id == wanted
+            for candidate in catalog.list_user_candidates(include_projects=False)
+        ):
+            return True
+    except OSError:
+        return True
     for entry in entries:
         try:
             if not entry.is_dir():
                 continue
         except OSError:
             continue
-        if entry.name == GENERATIONS_DIR_NAME:
-            try:
-                gen_parents = list(entry.iterdir())
-            except OSError:
-                return True
-            for gen_parent in gen_parents:
-                try:
-                    if not gen_parent.is_dir():
-                        continue
-                    gen_children = list(gen_parent.iterdir())
-                except OSError:
-                    return True
-                for gen_child in gen_children:
-                    try:
-                        if not gen_child.is_dir():
-                            continue
-                    except OSError:
-                        continue
-                    manifest_id = _installed_manifest_plugin_id(gen_child)
-                    if manifest_id == wanted:
-                        return True
-                    if not manifest_id and gen_child.name == wanted:
-                        return True
-            continue
         if entry.name.startswith("."):
-            # Staging directories (.neko_staging_*) and .v are not installation artifacts.
+            # Staging directories (.neko_staging_*) and .g/.v are not flat installation artifacts.
             continue
-        manifest_id = _installed_manifest_plugin_id(entry)
-        if manifest_id == wanted:
-            return True
-        if not manifest_id and entry.name == wanted:
-            # If a same-name directory has an unreadable manifest, its ownership is unknown; treat it as present.
+        if entry.name == wanted and not _installed_manifest_plugin_id(entry):
+            # If a same-name directory has a missing or unreadable manifest, its ownership is unknown; treat it as present.
             return True
     return False
 
@@ -3617,28 +3602,14 @@ def _plugin_manifest_exists(plugins_root: Path, plugin_id: str) -> bool:
     wanted = plugin_id.strip()
     if not wanted or not plugins_root.is_dir():
         return False
-    for entry in plugins_root.iterdir():
-        if not entry.is_dir():
-            continue
-        if entry.name == GENERATIONS_DIR_NAME:
-            for gen_dir in entry.iterdir():
-                if not gen_dir.is_dir():
-                    continue
-                for candidate in gen_dir.iterdir():
-                    if not candidate.is_dir() or not (candidate / "plugin.toml").is_file():
-                        continue
-                    manifest_id = _installed_manifest_plugin_id(candidate)
-                    if manifest_id == wanted or (not manifest_id and candidate.name == wanted):
-                        return True
-            continue
-        if entry.name.startswith("."):
-            continue
-        if not (entry / "plugin.toml").is_file():
-            continue
-        manifest_id = _installed_manifest_plugin_id(entry)
-        if manifest_id == wanted or (not manifest_id and entry.name == wanted):
-            return True
-    return False
+    catalog = PluginCodeCatalog(
+        user_exec_root=plugins_root,
+        host_state_store=PluginCliService._host_state_store(),
+    )
+    return any(
+        candidate.plugin_id == wanted
+        for candidate in catalog.list_user_candidates(include_projects=False)
+    )
 
 
 def _installed_manifest_plugin_id(target_dir: object) -> str:

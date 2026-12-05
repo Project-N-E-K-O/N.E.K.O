@@ -2,19 +2,27 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from plugin.core.host import evict_cached_plugin_modules
 from plugin.core.state import state
 from plugin.server.application.plugins import source_switch as source_switch_module
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+from plugin.server.application.plugins.installation_transactions.transaction import (
+    InstallTransactionRequest,
+    PluginInstallationTransaction,
+)
 from plugin.server.application.plugins.source_switch import (
     SourceSwitchError,
-    SourceSwitchRequest,
-    switch_builtin_source,
+    switch_builtin_to_generation,
 )
+from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure.host_state_store import HostStateStore
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -55,43 +63,100 @@ def _plan(token: str) -> dict[str, object]:
     }
 
 
-@pytest.mark.asyncio
-async def test_switch_rejects_dotted_plugin_id_before_transaction_callbacks(
+def _tx_request(
+    *,
+    plugin_id: str = "study_companion",
+    reset_permissions_on_channel_change: bool = True,
+    autostart_approved: bool | None = False,
+) -> InstallTransactionRequest:
+    return InstallTransactionRequest(
+        plugin_id=plugin_id,
+        channel="market",
+        reason="user_requested",
+        source_detail={"plugin_market_id": "mk-study", "version": "2.0.0"},
+        package_id=plugin_id,
+        profile_installed=False,
+        autostart_approved=autostart_approved,
+        reset_permissions_on_channel_change=reset_permissions_on_channel_change,
+        migrate_profiles=False,
+    )
+
+
+def _make_env(
     tmp_path: Path,
-) -> None:
+    *,
+    create_builtin: bool = True,
+) -> tuple[Path, Path, Path, HostStateStore, PluginCodeCatalog]:
+    exec_root = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    exec_root.mkdir(parents=True, exist_ok=True)
+    builtin_root.mkdir(parents=True, exist_ok=True)
+    builtin_dir = builtin_root / "study_companion"
+    if create_builtin:
+        builtin_dir.mkdir(parents=True, exist_ok=True)
+        (builtin_dir / "plugin.toml").write_text(
+            "[plugin]\nid = 'study_companion'\nversion = '1.0.0'\n",
+            encoding="utf-8",
+        )
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=builtin_root,
+        host_state_store=store,
+        project_records_provider=list,
+    )
+    return exec_root, builtin_root, builtin_dir, store, catalog
+
+
+def _write_market_manifest(gen_dir: Path, *, plugin_id: str = "study_companion") -> None:
+    (gen_dir / "plugin.toml").write_text(
+        f"[plugin]\nid = '{plugin_id}'\nversion = '2.0.0'\n",
+        encoding="utf-8",
+    )
+
+
+async def _async_value(value: Any) -> Any:
+    return value
+
+
+@pytest.mark.asyncio
+async def test_switch_rejects_dotted_or_empty_plugin_id_before_transaction_callbacks() -> None:
     async def unexpected(*_args: object) -> object:
         raise AssertionError("transaction callback must not run")
 
     with pytest.raises(ValueError, match="must not contain dots"):
-        await switch_builtin_source(
-            SourceSwitchRequest(
-                plugin_id="study.companion",
-                staged_plugin_dir=tmp_path / ".staging",
-                target_plugin_dir=tmp_path / "study.companion",
-                confirmation_token="token",
-            ),
+        await switch_builtin_to_generation(
+            plugin_id="study.companion",
+            confirmation_token="token",
+            request=_tx_request(plugin_id="study.companion"),
             rebuild_plan=unexpected,
-            read_lock_snapshot=unexpected,
-            commit_lock=unexpected,
-            restore_lock=unexpected,
-            clear_user_source=unexpected,
-            refresh_registry=unexpected,
-            validate_promoted_source=unexpected,
-            is_running=unexpected,
-            stop=unexpected,
-            start=unexpected,
+            prepare_payload=unexpected,
+        )
+
+    with pytest.raises(ValueError, match="requires plugin id and confirmation token"):
+        await switch_builtin_to_generation(
+            plugin_id="",
+            confirmation_token="token",
+            request=_tx_request(plugin_id=""),
+            rebuild_plan=unexpected,
+            prepare_payload=unexpected,
+        )
+
+    with pytest.raises(ValueError, match="requires plugin id and confirmation token"):
+        await switch_builtin_to_generation(
+            plugin_id="study_companion",
+            confirmation_token="",
+            request=_tx_request(),
+            rebuild_plan=unexpected,
+            prepare_payload=unexpected,
         )
 
 
 @pytest.mark.asyncio
-async def test_switch_builtin_source_promotes_user_code_without_touching_state(
+async def test_switch_builtin_to_generation_promotes_user_code_without_touching_state(
     tmp_path: Path,
 ) -> None:
-    exec_root = tmp_path / "exec"
-    staging = exec_root / ".study_companion.staging-test"
-    target = exec_root / "study_companion"
-    staging.mkdir(parents=True)
-    (staging / "plugin.toml").write_text("[plugin]\nid='study_companion'\n", encoding="utf-8")
+    exec_root, _builtin_root, builtin_dir, store, catalog = _make_env(tmp_path)
     state_db = tmp_path / "plugins" / "study_companion" / "data" / "study.db"
     state_db.parent.mkdir(parents=True)
     state_db.write_bytes(b"database-before")
@@ -100,11 +165,12 @@ async def test_switch_builtin_source_promotes_user_code_without_touching_state(
     plugins_backup = copy.deepcopy(state.plugins)
 
     async def refresh() -> None:
-        source = target if target.exists() else tmp_path / "builtin" / "study_companion"
+        active = catalog.resolve_active_dir("study_companion", include_projects=False)
+        source_dir = active if active is not None else builtin_dir
         with state.acquire_plugins_write_lock():
             state.plugins["study_companion"] = {
-                "config_path": str(source / "plugin.toml"),
-                "effective_source": "user" if target.exists() else "builtin",
+                "config_path": str(source_dir / "plugin.toml"),
+                "effective_source": "user" if source_dir != builtin_dir else "builtin",
             }
 
     async def is_running(_plugin_id: str) -> bool:
@@ -120,31 +186,51 @@ async def test_switch_builtin_source_promotes_user_code_without_touching_state(
         running = True
         events.append("start")
 
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, Any]:
+        _write_market_manifest(new_plugin_dir)
+        return {"prepared": True}
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=is_running,
+        stop_plugin=stop,
+        start_plugin=start,
+        refresh_registry=refresh,
+        evict_modules=lambda _pid: None,
+        dependencies_pending_fn=lambda *_a, **_kw: False,
+        reusable_vendor_key_fn=lambda *_a, **_kw: None,
+        migrate_profiles_fn=lambda _pid, _mp: False,
+        revoke_hot_reload_recovery=lambda _pid: None,
+        check_root_separation=False,
+    )
+
     try:
-        result = await switch_builtin_source(
-            SourceSwitchRequest(
-                plugin_id="study_companion",
-                staged_plugin_dir=staging,
-                target_plugin_dir=target,
-                confirmation_token="token",
-            ),
+        result = await switch_builtin_to_generation(
+            plugin_id="study_companion",
+            confirmation_token="token",
+            request=_tx_request(),
             rebuild_plan=lambda: _async_value(_plan("token")),
-            read_lock_snapshot=lambda: _async_value({"old": True}),
-            commit_lock=lambda: _async_value(None),
-            restore_lock=lambda _snapshot: _async_value(None),
-            clear_user_source=lambda: _async_value(None),
-            refresh_registry=refresh,
-            validate_promoted_source=lambda: _async_value(None),
-            is_running=is_running,
-            stop=stop,
-            start=start,
+            prepare_payload=prepare_payload,
+            transaction=tx,
         )
 
         assert result.code == "override_completed"
         assert result.effective_source == "market"
+        assert result.restarted is True
+        assert result.rel_code_path is not None and result.rel_code_path.startswith(".g/")
+        assert result.plugin_dir is not None and result.plugin_dir.parent.parent == exec_root / ".g"
+        assert (result.plugin_dir / "plugin.toml").is_file()
         assert events == ["stop", "start"]
-        assert (target / "plugin.toml").is_file()
         assert state_db.read_bytes() == b"database-before"
+
+        entry = store.get_plugin_entry("study_companion")
+        assert entry is not None
+        assert entry["install"]["channel"] == "market"
+        assert entry["install"]["rel_code_path"] == result.rel_code_path
+        assert entry["runtime"]["autostart_approved"] is False
+        assert entry["runtime"]["autostart_pending"] is True
+        assert catalog.resolve_active_dir("study_companion", include_projects=False) == result.plugin_dir
     finally:
         with state.acquire_plugins_write_lock():
             state.plugins.clear()
@@ -152,33 +238,66 @@ async def test_switch_builtin_source_promotes_user_code_without_touching_state(
 
 
 @pytest.mark.asyncio
-async def test_switch_start_failure_rolls_back_code_profile_lock_and_builtin_runtime(
+async def test_switch_skips_restart_when_dependencies_pending(tmp_path: Path) -> None:
+    _exec_root, _builtin_root, _builtin_dir, store, catalog = _make_env(tmp_path)
+    events: list[str] = []
+
+    async def stop(_pid: str) -> None:
+        events.append("stop")
+
+    async def start(_pid: str) -> None:
+        events.append("start")
+
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, Any]:
+        _write_market_manifest(new_plugin_dir)
+        return {"prepared": True}
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=lambda _pid: _async_value(True),
+        stop_plugin=stop,
+        start_plugin=start,
+        refresh_registry=None,
+        evict_modules=lambda _pid: None,
+        dependencies_pending_fn=lambda *_a, **_kw: True,
+        reusable_vendor_key_fn=lambda *_a, **_kw: None,
+        migrate_profiles_fn=lambda _pid, _mp: False,
+        revoke_hot_reload_recovery=lambda _pid: None,
+        check_root_separation=False,
+    )
+
+    result = await switch_builtin_to_generation(
+        plugin_id="study_companion",
+        confirmation_token="token",
+        request=_tx_request(),
+        rebuild_plan=lambda: _async_value(_plan("token")),
+        prepare_payload=prepare_payload,
+        transaction=tx,
+    )
+
+    assert result.code == "override_completed"
+    assert result.restarted is False
+    assert events == ["stop"]
+
+
+@pytest.mark.asyncio
+async def test_switch_start_failure_rolls_back_generation_host_state_and_builtin_runtime(
     tmp_path: Path,
 ) -> None:
-    exec_root = tmp_path / "exec"
-    staging = exec_root / ".study_companion.staging-test"
-    target = exec_root / "study_companion"
-    staging.mkdir(parents=True)
-    (staging / "plugin.toml").write_text("new", encoding="utf-8")
-    profiles_root = tmp_path / "profiles"
-    staged_profile = profiles_root / ".study_companion.staging-test"
-    target_profile = profiles_root / "study_companion"
-    staged_profile.mkdir(parents=True)
-    (staged_profile / "default.toml").write_text("profile", encoding="utf-8")
-    builtin_config = tmp_path / "builtin" / "study_companion" / "plugin.toml"
-    builtin_config.parent.mkdir(parents=True)
-    builtin_config.write_text("builtin", encoding="utf-8")
+    exec_root, _builtin_root, builtin_dir, store, catalog = _make_env(tmp_path)
+    builtin_config = builtin_dir / "plugin.toml"
     state_db = tmp_path / "plugins" / "study_companion" / "data" / "study.db"
     state_db.parent.mkdir(parents=True)
     state_db.write_bytes(b"stable-db")
     running = True
-    lock_value: object = {"source": "builtin"}
     plugins_backup = copy.deepcopy(state.plugins)
 
     async def refresh() -> None:
-        source = target if target.exists() else builtin_config.parent
+        active = catalog.resolve_active_dir("study_companion", include_projects=False)
+        source_dir = active if active is not None else builtin_dir
         with state.acquire_plugins_write_lock():
-            state.plugins["study_companion"] = {"config_path": str(source / "plugin.toml")}
+            state.plugins["study_companion"] = {"config_path": str(source_dir / "plugin.toml")}
 
     async def is_running(_plugin_id: str) -> bool:
         return running
@@ -189,54 +308,54 @@ async def test_switch_start_failure_rolls_back_code_profile_lock_and_builtin_run
 
     async def start(_plugin_id: str) -> None:
         nonlocal running
-        if target.exists():
+        active = catalog.resolve_active_dir("study_companion", include_projects=False)
+        if active is not None and active != builtin_dir:
             raise RuntimeError("market failed to start")
         running = True
 
-    async def commit_lock() -> None:
-        nonlocal lock_value
-        lock_value = {"source": "market"}
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, Any]:
+        _write_market_manifest(new_plugin_dir)
+        return {"prepared": True}
 
-    async def restore_lock(snapshot: object) -> None:
-        nonlocal lock_value
-        lock_value = snapshot
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=is_running,
+        stop_plugin=stop,
+        start_plugin=start,
+        refresh_registry=refresh,
+        evict_modules=lambda _pid: None,
+        dependencies_pending_fn=lambda *_a, **_kw: False,
+        reusable_vendor_key_fn=lambda *_a, **_kw: None,
+        migrate_profiles_fn=lambda _pid, _mp: False,
+        revoke_hot_reload_recovery=lambda _pid: None,
+        check_root_separation=False,
+    )
 
     try:
         with pytest.raises(SourceSwitchError) as exc_info:
-            await switch_builtin_source(
-                SourceSwitchRequest(
-                    plugin_id="study_companion",
-                    staged_plugin_dir=staging,
-                    target_plugin_dir=target,
-                    confirmation_token="token",
-                    staged_profile_dir=staged_profile,
-                    target_profile_dir=target_profile,
-                ),
+            await switch_builtin_to_generation(
+                plugin_id="study_companion",
+                confirmation_token="token",
+                request=_tx_request(),
                 rebuild_plan=lambda: _async_value(_plan("token")),
-                read_lock_snapshot=lambda: _async_value(lock_value),
-                commit_lock=commit_lock,
-                restore_lock=restore_lock,
-                clear_user_source=lambda: _async_value(None),
-                refresh_registry=refresh,
-                validate_promoted_source=lambda: _async_value(None),
-                is_running=is_running,
-                stop=stop,
-                start=start,
+                prepare_payload=prepare_payload,
+                transaction=tx,
             )
 
         assert exc_info.value.code == "override_start_failed"
         assert exc_info.value.rollback_code == "override_rollback_completed"
         assert exc_info.value.as_payload() == {
             "code": "override_start_failed",
-            "stage": "start_market",
+            "stage": "restart",
             "error_type": "RuntimeError",
             "rollback_code": "override_rollback_completed",
             "running": False,
             "restored": True,
         }
-        assert target.exists() is False
-        assert target_profile.exists() is False
-        assert lock_value == {"source": "builtin"}
+        assert store.get_install_record("study_companion") is None
+        assert list((exec_root / ".g").iterdir()) == [] if (exec_root / ".g").exists() else True
+        assert catalog.resolve_active_dir("study_companion", include_projects=False) == builtin_dir
         assert running is True
         assert state_db.read_bytes() == b"stable-db"
         with state.acquire_plugins_read_lock():
@@ -251,74 +370,88 @@ async def test_switch_start_failure_rolls_back_code_profile_lock_and_builtin_run
 async def test_switch_registry_load_failure_rolls_back_disabled_builtin(
     tmp_path: Path,
 ) -> None:
-    plugin_id = "study_companion"
-    exec_root = tmp_path / "exec"
-    staging = exec_root / ".study_companion.staging-test"
-    target = exec_root / plugin_id
-    staging.mkdir(parents=True)
-    (staging / "plugin.toml").write_text("market", encoding="utf-8")
-    builtin_config = tmp_path / "builtin" / plugin_id / "plugin.toml"
-    builtin_config.parent.mkdir(parents=True)
-    builtin_config.write_text("builtin", encoding="utf-8")
+    exec_root, _builtin_root, builtin_dir, store, catalog = _make_env(tmp_path)
+    builtin_config = builtin_dir / "plugin.toml"
     plugins_backup = copy.deepcopy(state.plugins)
-    lock_value: object = {"source": "builtin"}
     start_calls: list[str] = []
 
     async def refresh() -> None:
+        active = catalog.resolve_active_dir("study_companion", include_projects=False)
         with state.acquire_plugins_write_lock():
-            if target.exists():
-                state.plugins[plugin_id] = {
-                    "config_path": str(target / "plugin.toml"),
+            if active is not None and active != builtin_dir:
+                state.plugins["study_companion"] = {
+                    "config_path": str(active / "plugin.toml"),
                     "runtime_load_state": "failed",
                     "runtime_load_error_type": "ModuleNotFoundError",
                     "runtime_load_error_phase": "import_module",
                 }
             else:
-                state.plugins[plugin_id] = {
+                state.plugins["study_companion"] = {
                     "config_path": str(builtin_config),
                     "runtime_load_state": "ready",
                 }
 
-    async def commit_lock() -> None:
-        nonlocal lock_value
-        lock_value = {"source": "market"}
+    async def validate_promoted_source(new_plugin_dir: Path) -> None:
+        effective = await asyncio.to_thread(
+            source_switch_module._effective_config_path_sync,
+            "study_companion",
+        )
+        expected = (new_plugin_dir / "plugin.toml").resolve(strict=False)
+        if effective != expected:
+            raise RuntimeError("registry did not select the promoted user source")
+        load_failure = await asyncio.to_thread(
+            source_switch_module._runtime_load_failure_sync,
+            "study_companion",
+        )
+        if load_failure is not None:
+            error_type, error_phase = load_failure
+            raise RuntimeError(
+                "registry could not load the promoted user source "
+                f"({error_type} during {error_phase})"
+            )
 
-    async def restore_lock(snapshot: object) -> None:
-        nonlocal lock_value
-        lock_value = snapshot
+    async def start(plugin_id: str) -> None:
+        start_calls.append(plugin_id)
 
-    async def start(_plugin_id: str) -> None:
-        start_calls.append(_plugin_id)
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, Any]:
+        _write_market_manifest(new_plugin_dir)
+        return {"prepared": True}
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=lambda _pid: _async_value(False),
+        stop_plugin=lambda _pid: _async_value(None),
+        start_plugin=start,
+        refresh_registry=refresh,
+        evict_modules=lambda _pid: None,
+        dependencies_pending_fn=lambda *_a, **_kw: False,
+        reusable_vendor_key_fn=lambda *_a, **_kw: None,
+        migrate_profiles_fn=lambda _pid, _mp: False,
+        revoke_hot_reload_recovery=lambda _pid: None,
+        check_root_separation=False,
+    )
 
     try:
         with pytest.raises(SourceSwitchError) as exc_info:
-            await switch_builtin_source(
-                SourceSwitchRequest(
-                    plugin_id=plugin_id,
-                    staged_plugin_dir=staging,
-                    target_plugin_dir=target,
-                    confirmation_token="token",
-                ),
+            await switch_builtin_to_generation(
+                plugin_id="study_companion",
+                confirmation_token="token",
+                request=_tx_request(),
                 rebuild_plan=lambda: _async_value(_plan("token")),
-                read_lock_snapshot=lambda: _async_value(lock_value),
-                commit_lock=commit_lock,
-                restore_lock=restore_lock,
-                clear_user_source=lambda: _async_value(None),
-                refresh_registry=refresh,
-                validate_promoted_source=lambda: _async_value(None),
-                is_running=lambda _plugin_id: _async_value(False),
-                stop=lambda _plugin_id: _async_value(None),
-                start=start,
+                prepare_payload=prepare_payload,
+                validate_promoted_source=validate_promoted_source,
+                transaction=tx,
             )
 
-        assert exc_info.value.stage == "refresh_registry"
+        assert exc_info.value.stage == "post_commit_validate"
         assert exc_info.value.rollback_code == "override_rollback_completed"
         assert "ModuleNotFoundError during import_module" in str(exc_info.value.cause)
-        assert target.exists() is False
-        assert lock_value == {"source": "builtin"}
+        assert store.get_install_record("study_companion") is None
+        assert list((exec_root / ".g").iterdir()) == [] if (exec_root / ".g").exists() else True
         assert start_calls == []
         with state.acquire_plugins_read_lock():
-            assert state.plugins[plugin_id]["config_path"] == str(builtin_config)
+            assert state.plugins["study_companion"]["config_path"] == str(builtin_config)
     finally:
         with state.acquire_plugins_write_lock():
             state.plugins.clear()
@@ -329,44 +462,27 @@ async def test_switch_registry_load_failure_rolls_back_disabled_builtin(
 @pytest.mark.parametrize(
     "cancel_stage",
     (
-        "stop_builtin",
-        "promote_plugin",
-        "promote_profile",
-        "write_lock",
+        "prepare",
+        "stop",
+        "invalidate_cache",
         "refresh_registry",
-        "validate_promoted_source",
-        "start_market",
+        "post_commit_validate",
+        "restart",
     ),
 )
 async def test_switch_cancellation_completes_rollback_and_reraises_cancelled_error(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
     cancel_stage: str,
 ) -> None:
-    plugin_id = "study_companion"
-    exec_root = tmp_path / "exec"
-    staging = exec_root / ".study_companion.staging-test"
-    target = exec_root / plugin_id
-    staging.mkdir(parents=True)
-    (staging / "plugin.toml").write_text("market", encoding="utf-8")
-    profiles_root = tmp_path / "profiles"
-    staged_profile = profiles_root / ".study_companion.staging-test"
-    target_profile = profiles_root / plugin_id
-    staged_profile.mkdir(parents=True)
-    (staged_profile / "default.toml").write_text("profile", encoding="utf-8")
-    builtin_config = tmp_path / "builtin" / plugin_id / "plugin.toml"
-    builtin_config.parent.mkdir(parents=True)
-    builtin_config.write_text("builtin", encoding="utf-8")
-    state_db = tmp_path / "state" / plugin_id / "data" / "study.db"
+    exec_root, _builtin_root, builtin_dir, store, catalog = _make_env(tmp_path)
+    builtin_config = builtin_dir / "plugin.toml"
+    state_db = tmp_path / "state" / "study_companion" / "data" / "study.db"
     state_db.parent.mkdir(parents=True)
     state_db.write_bytes(b"persistent-state")
 
     plugins_backup = copy.deepcopy(state.plugins)
     running = True
     cancelled = False
-    lock_value: object = {"source": "builtin"}
-    restore_calls: list[object] = []
-    clear_calls = 0
 
     def cancel_once(stage: str) -> None:
         nonlocal cancelled
@@ -374,23 +490,23 @@ async def test_switch_cancellation_completes_rollback_and_reraises_cancelled_err
             cancelled = True
             raise asyncio.CancelledError()
 
-    original_promote = source_switch_module._promote_directory_sync
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, Any]:
+        _write_market_manifest(new_plugin_dir)
+        cancel_once("prepare")
+        return {"prepared": True}
 
-    def promote(staging_path: Path, target_path: Path) -> None:
-        original_promote(staging_path, target_path)
-        if target_path == target:
-            cancel_once("promote_plugin")
-        elif target_path == target_profile:
-            cancel_once("promote_profile")
+    def evict_modules(_plugin_id: str) -> None:
+        cancel_once("invalidate_cache")
 
     async def refresh() -> None:
-        source = target if target.exists() else builtin_config.parent
+        active = catalog.resolve_active_dir("study_companion", include_projects=False)
+        source_dir = active if active is not None else builtin_dir
         with state.acquire_plugins_write_lock():
-            state.plugins[plugin_id] = {"config_path": str(source / "plugin.toml")}
+            state.plugins["study_companion"] = {"config_path": str(source_dir / "plugin.toml")}
         cancel_once("refresh_registry")
 
-    async def validate_promoted_source() -> None:
-        cancel_once("validate_promoted_source")
+    async def validate_promoted_source(_new_plugin_dir: Path) -> None:
+        cancel_once("post_commit_validate")
 
     async def is_running(_plugin_id: str) -> bool:
         return running
@@ -398,70 +514,51 @@ async def test_switch_cancellation_completes_rollback_and_reraises_cancelled_err
     async def stop(_plugin_id: str) -> None:
         nonlocal running
         running = False
-        cancel_once("stop_builtin")
+        cancel_once("stop")
 
     async def start(_plugin_id: str) -> None:
         nonlocal running
         running = True
-        cancel_once("start_market")
+        cancel_once("restart")
 
-    async def commit_lock() -> None:
-        nonlocal lock_value
-        lock_value = {"source": "market"}
-        cancel_once("write_lock")
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=is_running,
+        stop_plugin=stop,
+        start_plugin=start,
+        refresh_registry=refresh,
+        evict_modules=evict_modules,
+        dependencies_pending_fn=lambda *_a, **_kw: False,
+        reusable_vendor_key_fn=lambda *_a, **_kw: None,
+        migrate_profiles_fn=lambda _pid, _mp: False,
+        revoke_hot_reload_recovery=lambda _pid: None,
+        check_root_separation=False,
+    )
 
-    async def restore_lock(snapshot: object) -> None:
-        nonlocal lock_value
-        restore_calls.append(snapshot)
-        lock_value = snapshot
-
-    async def clear_user_source() -> None:
-        nonlocal clear_calls
-        clear_calls += 1
-
-    monkeypatch.setattr(source_switch_module, "_promote_directory_sync", promote)
     try:
         with state.acquire_plugins_write_lock():
-            state.plugins[plugin_id] = {"config_path": str(builtin_config)}
+            state.plugins["study_companion"] = {"config_path": str(builtin_config)}
 
         with pytest.raises(asyncio.CancelledError):
-            await switch_builtin_source(
-                SourceSwitchRequest(
-                    plugin_id=plugin_id,
-                    staged_plugin_dir=staging,
-                    target_plugin_dir=target,
-                    confirmation_token="token",
-                    staged_profile_dir=staged_profile,
-                    target_profile_dir=target_profile,
-                ),
+            await switch_builtin_to_generation(
+                plugin_id="study_companion",
+                confirmation_token="token",
+                request=_tx_request(),
                 rebuild_plan=lambda: _async_value(_plan("token")),
-                read_lock_snapshot=lambda: _async_value(lock_value),
-                commit_lock=commit_lock,
-                restore_lock=restore_lock,
-                clear_user_source=clear_user_source,
-                refresh_registry=refresh,
+                prepare_payload=prepare_payload,
                 validate_promoted_source=validate_promoted_source,
-                is_running=is_running,
-                stop=stop,
-                start=start,
+                transaction=tx,
             )
 
         assert cancelled is True
-        assert target.exists() is False
-        assert target_profile.exists() is False
-        assert lock_value == {"source": "builtin"}
+        assert store.get_install_record("study_companion") is None
+        assert list((exec_root / ".g").iterdir()) == [] if (exec_root / ".g").exists() else True
+        assert catalog.resolve_active_dir("study_companion", include_projects=False) == builtin_dir
         assert running is True
         assert state_db.read_bytes() == b"persistent-state"
         with state.acquire_plugins_read_lock():
-            assert state.plugins[plugin_id]["config_path"] == str(builtin_config)
-        lock_was_attempted = cancel_stage in {
-            "write_lock",
-            "refresh_registry",
-            "validate_promoted_source",
-            "start_market",
-        }
-        assert restore_calls == ([{"source": "builtin"}] if lock_was_attempted else [])
-        assert clear_calls == (1 if lock_was_attempted else 0)
+            assert state.plugins["study_companion"]["config_path"] == str(builtin_config)
     finally:
         with state.acquire_plugins_write_lock():
             state.plugins.clear()
@@ -470,107 +567,121 @@ async def test_switch_cancellation_completes_rollback_and_reraises_cancelled_err
 
 @pytest.mark.asyncio
 async def test_switch_rejects_changed_source_before_mutating(tmp_path: Path) -> None:
-    exec_root = tmp_path / "exec"
-    staging = exec_root / ".study_companion.staging-test"
-    target = exec_root / "study_companion"
-    staging.mkdir(parents=True)
+    exec_root, _builtin_root, _builtin_dir, store, catalog = _make_env(tmp_path)
+    prepare_called = False
+
+    async def prepare_payload(_new_plugin_dir: Path) -> dict[str, Any]:
+        nonlocal prepare_called
+        prepare_called = True
+        return {}
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=lambda _pid: _async_value(False),
+        refresh_registry=None,
+        check_root_separation=False,
+    )
 
     plan = _plan("token")
     plan["current_source"] = "market"
     with pytest.raises(SourceSwitchError) as exc_info:
-        await switch_builtin_source(
-            SourceSwitchRequest(
-                plugin_id="study_companion",
-                staged_plugin_dir=staging,
-                target_plugin_dir=target,
-                confirmation_token="token",
-            ),
+        await switch_builtin_to_generation(
+            plugin_id="study_companion",
+            confirmation_token="token",
+            request=_tx_request(),
             rebuild_plan=lambda: _async_value(plan),
-            read_lock_snapshot=lambda: _async_value(None),
-            commit_lock=lambda: _async_value(None),
-            restore_lock=lambda _snapshot: _async_value(None),
-            clear_user_source=lambda: _async_value(None),
-            refresh_registry=lambda: _async_value(None),
-            validate_promoted_source=lambda: _async_value(None),
-            is_running=lambda _plugin_id: _async_value(False),
-            stop=lambda _plugin_id: _async_value(None),
-            start=lambda _plugin_id: _async_value(None),
+            prepare_payload=prepare_payload,
+            transaction=tx,
         )
 
     assert exc_info.value.code == "override_source_changed"
-    assert staging.is_dir()
-    assert target.exists() is False
+    assert exc_info.value.stage == "rebuild_plan"
+    assert prepare_called is False
+    assert not (exec_root / ".g").exists()
+    assert store.get_install_record("study_companion") is None
 
 
 @pytest.mark.asyncio
-async def test_switch_failure_before_lock_commit_does_not_restore_lock_metadata(
+@pytest.mark.parametrize("failure_mode", ["prepare_error", "missing_manifest", "mismatched_id"])
+async def test_switch_pre_commit_failure_cleans_up_without_mutating_host_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    failure_mode: str,
 ) -> None:
-    exec_root = tmp_path / "exec"
-    staging = exec_root / ".study_companion.staging-test"
-    target = exec_root / "study_companion"
-    staging.mkdir(parents=True)
-    calls: list[str] = []
+    exec_root, _builtin_root, _builtin_dir, store, catalog = _make_env(tmp_path)
+    before_rev = store.state_rev
+    mutate_calls = 0
 
-    async def record(name: str) -> None:
-        calls.append(name)
+    original_mutate = store.mutate
 
-    def promote_fails(_staging: Path, _target: Path) -> None:
-        raise PermissionError("promote failed")
+    def spy_mutate(*args: Any, **kwargs: Any) -> Any:
+        nonlocal mutate_calls
+        mutate_calls += 1
+        return original_mutate(*args, **kwargs)
 
-    monkeypatch.setattr(source_switch_module, "_promote_directory_sync", promote_fails)
+    monkeypatch.setattr(store, "mutate", spy_mutate)
+
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, Any]:
+        if failure_mode == "prepare_error":
+            raise PermissionError("prepare failed")
+        if failure_mode == "mismatched_id":
+            _write_market_manifest(new_plugin_dir, plugin_id="other_plugin")
+        return {"prepared": True}
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=lambda _pid: _async_value(False),
+        refresh_registry=None,
+        evict_modules=lambda _pid: None,
+        dependencies_pending_fn=lambda *_a, **_kw: False,
+        reusable_vendor_key_fn=lambda *_a, **_kw: None,
+        migrate_profiles_fn=lambda _pid, _mp: False,
+        revoke_hot_reload_recovery=lambda _pid: None,
+        check_root_separation=False,
+    )
 
     with pytest.raises(SourceSwitchError) as exc_info:
-        await switch_builtin_source(
-            SourceSwitchRequest(
-                plugin_id="study_companion",
-                staged_plugin_dir=staging,
-                target_plugin_dir=target,
-                confirmation_token="token",
-            ),
+        await switch_builtin_to_generation(
+            plugin_id="study_companion",
+            confirmation_token="token",
+            request=_tx_request(),
             rebuild_plan=lambda: _async_value(_plan("token")),
-            read_lock_snapshot=lambda: _async_value({"source": "builtin"}),
-            commit_lock=lambda: record("commit"),
-            restore_lock=lambda _snapshot: record("restore"),
-            clear_user_source=lambda: record("clear"),
-            refresh_registry=lambda: record("refresh"),
-            validate_promoted_source=lambda: record("validate"),
-            is_running=lambda _plugin_id: _async_value(False),
-            stop=lambda _plugin_id: _async_value(None),
-            start=lambda _plugin_id: _async_value(None),
+            prepare_payload=prepare_payload,
+            transaction=tx,
         )
 
     assert exc_info.value.rollback_code == "override_rollback_completed"
-    assert calls == ["refresh"]
-    assert staging.is_dir()
-    assert target.exists() is False
-
-
-async def _async_value(value):
-    return value
+    assert mutate_calls == 0
+    assert store.state_rev == before_rev
+    assert list((exec_root / ".g").iterdir()) == [] if (exec_root / ".g").exists() else True
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "scenario", ["running_start_fails", "cleanup_fails", "cleanup_fails_after_denial", "stopped_succeeds"]
+    "scenario",
+    [
+        "running_start_fails",
+        "rollback_flip_fails",
+        "rollback_flip_fails_after_denial",
+        "stopped_succeeds",
+    ],
 )
-@pytest.mark.parametrize("builtin_resolvable", [True, False], ids=["resolved", "unresolved"])
 async def test_switch_keeps_builtin_grants_with_the_builtin_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scenario: str, builtin_resolvable: bool
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    scenario: str,
 ) -> None:
-    """Legacy grants are bound to the builtin before the switch; a failed
-    switch restores them, a committed one discards them for the new source.
-
-    ``unresolved``: the builtin's source cannot be looked up when the legacy
-    record is imported, so the switch binds it from its confirmed plan."""
-    import json
-
+    """Builtin grants stay bound to builtin on rollback and reset on commit."""
     from plugin.server.application.plugins import permission_service
     from plugin.server.infrastructure.plugin_permissions import (
         PluginPermissionStore,
         PluginSource,
     )
+
+    _exec_root, _builtin_root, builtin_dir, host_store, catalog = _make_env(tmp_path)
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(host_store.path))
 
     class _Manager:
         def get_runtime_config_path(self, name: str) -> Path:
@@ -597,49 +708,62 @@ async def test_switch_keeps_builtin_grants_with_the_builtin_source(
         ),
         encoding="utf-8",
     )
-    lock_value: object = {"source": "builtin"}
-    sources = {
-        "builtin": PluginSource("builtin") if builtin_resolvable else None,
-        "market": PluginSource("market", "mk-study"),
-    }
 
     def _current(_plugin_id: str) -> PluginSource | None:
-        return sources[lock_value["source"]]  # type: ignore[index]
+        inst = host_store.get_install_record("study_companion")
+        if isinstance(inst, dict) and not bool(inst.get("removed", False)):
+            channel = inst.get("channel")
+            if channel == "market":
+                detail = inst.get("source_detail") or {}
+                return PluginSource("market", detail.get("plugin_market_id"))
+            if isinstance(channel, str):
+                return PluginSource(channel)
+        return PluginSource("builtin")
 
     monkeypatch.setattr(permission_service, "current_source", _current)
-    store = PluginPermissionStore(_Manager(), source_resolver=_current)
-    monkeypatch.setattr(permission_service, "permission_store", store)
+    perm_store = PluginPermissionStore(
+        _Manager(),
+        source_resolver=_current,
+        host_state_store=host_store,
+    )
+    monkeypatch.setattr(permission_service, "permission_store", perm_store)
 
-    exec_root = tmp_path / "exec"
-    staging = exec_root / ".study_companion.staging-test"
-    target = exec_root / "study_companion"
-    staging.mkdir(parents=True)
-    (staging / "plugin.toml").write_text("new", encoding="utf-8")
-    builtin_config = tmp_path / "builtin" / "study_companion" / "plugin.toml"
-    builtin_config.parent.mkdir(parents=True)
-    builtin_config.write_text("builtin", encoding="utf-8")
-    running = scenario in ("running_start_fails", "cleanup_fails", "cleanup_fails_after_denial")
-    if scenario == "cleanup_fails_after_denial":
-        # The user denied the plugin; a grant decided per permission stays.
-        builtin = sources["builtin"] or PluginSource("builtin")
-        store.apply_legacy_decision("study_companion", "denied", source=builtin)
-        store.decide(
+    running = scenario in (
+        "running_start_fails",
+        "rollback_flip_fails",
+        "rollback_flip_fails_after_denial",
+    )
+    builtin = PluginSource("builtin")
+    if scenario == "rollback_flip_fails_after_denial":
+        perm_store.apply_legacy_decision("study_companion", "denied", source=builtin)
+        perm_store.decide(
             "study_companion", "plugin_sdk.main_agent.memory:read", "granted", source=builtin
         )
-        record = store.read("study_companion")
+        record = perm_store.read("study_companion")
         assert record.get("legacy_denied") is True
         assert record["permissions"]["plugin_sdk.main_agent.memory:read"]["state"] == "granted"
-    if scenario in ("cleanup_fails", "cleanup_fails_after_denial"):
-        def _cannot_remove(_path: Path) -> None:
-            raise OSError("directory in use")
+    else:
+        perm_store.decide(
+            "study_companion", "plugin_sdk.main_agent.memory:read", "granted", source=builtin
+        )
 
-        monkeypatch.setattr(source_switch_module, "_remove_owned_directory_sync", _cannot_remove)
+    if scenario in ("rollback_flip_fails", "rollback_flip_fails_after_denial"):
+        original_mutate = host_store.mutate
+
+        def fail_on_rollback_mutate(mutator: Any, *, skip_if_unchanged: bool = False) -> Any:
+            if getattr(mutator, "__name__", "") == "_apply_rollback_flip":
+                raise OSError("host state write failed during rollback")
+            return original_mutate(mutator, skip_if_unchanged=skip_if_unchanged)
+
+        monkeypatch.setattr(host_store, "mutate", fail_on_rollback_mutate)
+
     plugins_backup = copy.deepcopy(state.plugins)
 
     async def refresh() -> None:
-        source = target if target.exists() else builtin_config.parent
+        active = catalog.resolve_active_dir("study_companion", include_projects=False)
+        source_dir = active if active is not None else builtin_dir
         with state.acquire_plugins_write_lock():
-            state.plugins["study_companion"] = {"config_path": str(source / "plugin.toml")}
+            state.plugins["study_companion"] = {"config_path": str(source_dir / "plugin.toml")}
 
     async def is_running(_plugin_id: str) -> bool:
         return running
@@ -649,75 +773,88 @@ async def test_switch_keeps_builtin_grants_with_the_builtin_source(
         running = False
 
     async def start(plugin_id: str) -> None:
-        # Like the real start: reconcile the source first.
         nonlocal running
         permission_service.reconcile_permission_source(plugin_id)
-        if target.exists():
+        active = catalog.resolve_active_dir(plugin_id, include_projects=False)
+        if active is not None and active != builtin_dir:
             raise RuntimeError("market failed to start")
         running = True
 
-    async def commit_lock() -> None:
-        nonlocal lock_value
-        lock_value = {"source": "market"}
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, Any]:
+        _write_market_manifest(new_plugin_dir)
+        return {"prepared": True}
 
-    async def restore_lock(snapshot: object) -> None:
-        nonlocal lock_value
-        lock_value = snapshot
-
-    request = SourceSwitchRequest(
-        plugin_id="study_companion",
-        staged_plugin_dir=staging,
-        target_plugin_dir=target,
-        confirmation_token="token",
-    )
-    callbacks = dict(
-        rebuild_plan=lambda: _async_value(_plan("token")),
-        read_lock_snapshot=lambda: _async_value(lock_value),
-        commit_lock=commit_lock,
-        restore_lock=restore_lock,
-        clear_user_source=lambda: _async_value(None),
-        refresh_registry=refresh,
-        validate_promoted_source=lambda: _async_value(None),
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=host_store,
         is_running=is_running,
-        stop=stop,
-        start=start,
+        stop_plugin=stop,
+        start_plugin=start,
+        refresh_registry=refresh,
+        evict_modules=lambda _pid: None,
+        dependencies_pending_fn=lambda *_a, **_kw: False,
+        reusable_vendor_key_fn=lambda *_a, **_kw: None,
+        migrate_profiles_fn=lambda _pid, _mp: False,
+        revoke_hot_reload_recovery=lambda _pid: None,
+        check_root_separation=False,
     )
+
     try:
         if scenario == "running_start_fails":
             with pytest.raises(SourceSwitchError) as exc_info:
-                await switch_builtin_source(request, **callbacks)
+                await switch_builtin_to_generation(
+                    plugin_id="study_companion",
+                    confirmation_token="token",
+                    request=_tx_request(),
+                    rebuild_plan=lambda: _async_value(_plan("token")),
+                    prepare_payload=prepare_payload,
+                    transaction=tx,
+                )
             assert exc_info.value.rollback_code == "override_rollback_completed"
-            record = store.read("study_companion")
+            record = perm_store.read("study_companion")
             assert record["source"] == {"channel": "builtin", "fingerprint": None}
             assert "plugin_sdk.main_agent.memory:read" in record["permissions"]
-        elif scenario == "cleanup_fails":
-            # The Market code could not be removed: the builtin's grants must
-            # not be put back for it; the rollback is incomplete.
+        elif scenario == "rollback_flip_fails":
             with pytest.raises(SourceSwitchError) as exc_info:
-                await switch_builtin_source(request, **callbacks)
-            assert target.exists()
+                await switch_builtin_to_generation(
+                    plugin_id="study_companion",
+                    confirmation_token="token",
+                    request=_tx_request(),
+                    rebuild_plan=lambda: _async_value(_plan("token")),
+                    prepare_payload=prepare_payload,
+                    transaction=tx,
+                )
             assert exc_info.value.rollback_code == "override_rollback_incomplete"
-            record = store.read("study_companion")
+            record = perm_store.read("study_companion")
             assert record["permissions"] == {}
-            # Only the note that the grants were reset is left.
             assert record["grants_reset"]["reason"] == "source_changed"
-        elif scenario == "cleanup_fails_after_denial":
-            # Dropped as a source change would: approvals go, the denial stays,
-            # still superseded by the per-permission decision made after it.
+        elif scenario == "rollback_flip_fails_after_denial":
             with pytest.raises(SourceSwitchError) as exc_info:
-                await switch_builtin_source(request, **callbacks)
-            assert target.exists()
+                await switch_builtin_to_generation(
+                    plugin_id="study_companion",
+                    confirmation_token="token",
+                    request=_tx_request(),
+                    rebuild_plan=lambda: _async_value(_plan("token")),
+                    prepare_payload=prepare_payload,
+                    transaction=tx,
+                )
             assert exc_info.value.rollback_code == "override_rollback_incomplete"
-            record = store.read("study_companion")
+            record = perm_store.read("study_companion")
             assert record["permissions"] == {}
             assert record.get("legacy_denied") is True
             assert record.get("legacy_denial_superseded") is True
             assert permission_service.consent_record("study_companion") == {}
         else:
-            await switch_builtin_source(request, **callbacks)
-            # The install owner's post-commit reconciliation.
+            await switch_builtin_to_generation(
+                plugin_id="study_companion",
+                confirmation_token="token",
+                request=_tx_request(),
+                rebuild_plan=lambda: _async_value(_plan("token")),
+                prepare_payload=prepare_payload,
+                transaction=tx,
+            )
             permission_service.reconcile_permission_source("study_companion")
-            record = store.read("study_companion")
+            record = perm_store.read("study_companion")
             assert record["source"] == {"channel": "market", "fingerprint": "mk-study"}
             assert record["permissions"] == {}
     finally:
@@ -727,125 +864,37 @@ async def test_switch_keeps_builtin_grants_with_the_builtin_source(
 
 
 @pytest.mark.asyncio
-async def test_switch_rollback_without_a_snapshot_is_incomplete_even_when_stopped(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+async def test_switch_corrupt_host_state_fails_closed_before_stopping_or_mutating(
+    tmp_path: Path,
 ) -> None:
-    """The source switches inside the transaction, so a concurrent first-use
-    import can bind grants to the Market source; without a snapshot the
-    rollback cannot claim the builtin's grants are back."""
-    from plugin.server.application.plugins import permission_service
-
-    monkeypatch.setattr(
-        permission_service,
-        "snapshot_permissions",
-        lambda _plugin_id: permission_service.PermissionSnapshot("unavailable"),
-    )
-    exec_root = tmp_path / "exec"
-    staging = exec_root / ".study_companion.staging-test"
-    target = exec_root / "study_companion"
-    staging.mkdir(parents=True)
-    (staging / "plugin.toml").write_text("new", encoding="utf-8")
-    plugins_backup = copy.deepcopy(state.plugins)
-
-    async def failing_validation() -> None:
-        raise RuntimeError("promoted source rejected")
-
-    try:
-        with pytest.raises(SourceSwitchError) as exc_info:
-            await switch_builtin_source(
-                SourceSwitchRequest(
-                    plugin_id="study_companion",
-                    staged_plugin_dir=staging,
-                    target_plugin_dir=target,
-                    confirmation_token="token",
-                ),
-                rebuild_plan=lambda: _async_value(_plan("token")),
-                read_lock_snapshot=lambda: _async_value({"source": "builtin"}),
-                commit_lock=lambda: _async_value(None),
-                restore_lock=lambda _snapshot: _async_value(None),
-                clear_user_source=lambda: _async_value(None),
-                refresh_registry=lambda: _async_value(None),
-                validate_promoted_source=failing_validation,
-                is_running=lambda _plugin_id: _async_value(False),
-                stop=lambda _plugin_id: _async_value(None),
-                start=lambda _plugin_id: _async_value(None),
-            )
-        assert exc_info.value.rollback_code == "override_rollback_incomplete"
-    finally:
-        with state.acquire_plugins_write_lock():
-            state.plugins.clear()
-            state.plugins.update(plugins_backup)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("code", "proceeds"),
-    [
-        ("PLUGIN_PERMISSIONS_WRITE_FAILED", False),
-        ("PLUGIN_PERMISSIONS_READ_FAILED", False),
-        ("PLUGIN_PERMISSIONS_CORRUPT", True),
-        ("PLUGIN_PERMISSIONS_UNSUPPORTED_VERSION", True),
-    ],
-)
-async def test_switch_stops_unchanged_when_the_builtin_binding_cannot_be_saved(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: str, proceeds: bool
-) -> None:
-    """Binding grants to the builtin happens before anything changes; when it
-    cannot be saved the switch stops there. A damaged or newer store holds no
-    usable grant, so it does not stop the switch."""
-    from plugin.server.application.plugins import permission_service
-    from plugin.server.domain.errors import ServerDomainError
-
-    def cannot_bind(_plugin_id, _source):
-        raise ServerDomainError(code, "permission store unavailable", 503)
-
-    monkeypatch.setattr(permission_service.permission_store, "bind_unbound_source", cannot_bind)
-    exec_root = tmp_path / "exec"
-    staging = exec_root / ".study_companion.staging-test"
-    target = exec_root / "study_companion"
-    staging.mkdir(parents=True)
-    (staging / "plugin.toml").write_text("new", encoding="utf-8")
+    exec_root, _builtin_root, _builtin_dir, store, catalog = _make_env(tmp_path)
+    store.path.write_text("{corrupt", encoding="utf-8")
     calls: list[str] = []
-    plugins_backup = copy.deepcopy(state.plugins)
 
-    async def refresh() -> None:
-        with state.acquire_plugins_write_lock():
-            state.plugins["study_companion"] = {"config_path": str(target / "plugin.toml")}
+    async def prepare_payload(_new_plugin_dir: Path) -> dict[str, Any]:
+        calls.append("prepare")
+        return {}
 
-    async def record(name: str) -> None:
-        calls.append(name)
-
-    request = SourceSwitchRequest(
-        plugin_id="study_companion",
-        staged_plugin_dir=staging,
-        target_plugin_dir=target,
-        confirmation_token="token",
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=lambda _pid: _async_value(True),
+        stop_plugin=lambda _pid: _async_value(calls.append("stop")),
+        start_plugin=lambda _pid: _async_value(calls.append("start")),
+        refresh_registry=None,
+        check_root_separation=False,
     )
-    callbacks = dict(
-        rebuild_plan=lambda: _async_value(_plan("token")),
-        read_lock_snapshot=lambda: _async_value({"source": "builtin"}),
-        commit_lock=lambda: record("commit_lock"),
-        restore_lock=lambda _snapshot: record("restore_lock"),
-        clear_user_source=lambda: record("clear_user_source"),
-        refresh_registry=refresh,
-        validate_promoted_source=lambda: _async_value(None),
-        is_running=lambda _plugin_id: _async_value(True),
-        stop=lambda _plugin_id: record("stop"),
-        start=lambda _plugin_id: record("start"),
-    )
-    try:
-        if proceeds:
-            result = await switch_builtin_source(request, **callbacks)
-            assert result.code == "override_completed"
-            assert calls == ["stop", "commit_lock", "start"]
-        else:
-            with pytest.raises(ServerDomainError) as exc_info:
-                await switch_builtin_source(request, **callbacks)
-            assert exc_info.value.code == code
-            assert calls == []
-            assert staging.is_dir()
-            assert not target.exists()
-    finally:
-        with state.acquire_plugins_write_lock():
-            state.plugins.clear()
-            state.plugins.update(plugins_backup)
+
+    with pytest.raises(ServerDomainError) as exc_info:
+        await switch_builtin_to_generation(
+            plugin_id="study_companion",
+            confirmation_token="token",
+            request=_tx_request(),
+            rebuild_plan=lambda: _async_value(_plan("token")),
+            prepare_payload=prepare_payload,
+            transaction=tx,
+        )
+
+    assert exc_info.value.code == "PLUGIN_HOST_STATE_CORRUPT"
+    assert calls == []
+    assert not (exec_root / ".g").exists()

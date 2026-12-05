@@ -8,7 +8,6 @@ from .manual_takeover import (
 from .ownership import (
     UninstallOwnershipError,
     can_neko_uninstall,
-    require_uninstall_ownership,
     require_uninstall_ownership_for_host_state,
 )
 from .replace import ReplacePluginError, ReplacePluginResult, replace_plugin
@@ -52,7 +51,6 @@ __all__ = [
     "local_manual_takeover_confirmation_token",
     "manual_takeover_snapshot_sha256",
     "replace_plugin",
-    "require_uninstall_ownership",
     "require_uninstall_ownership_for_host_state",
     "uninstall_plugin",
     "validate_generation_manifest",

@@ -2413,6 +2413,98 @@ if hasattr(os, "register_at_fork"):
     _HOST_CREDENTIAL_FORK_HOOK_REGISTERED = True
 
 
+def merge_live_config_overlay(
+    base_snapshot: Mapping[str, Any],
+    updates: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Merge ``updates`` onto ``base_snapshot`` while preserving manifest ``[plugin]``."""
+    from plugin.server.infrastructure.config_merge import deep_merge, strip_reserved_sections
+    from plugin.server.infrastructure.config_protected import strip_manifest_only_sections
+
+    base_copy = copy.deepcopy(dict(base_snapshot))
+    manifest_plugin = (
+        copy.deepcopy(dict(base_copy["plugin"]))
+        if isinstance(base_copy.get("plugin"), Mapping)
+        else None
+    )
+    purified_updates = strip_manifest_only_sections(strip_reserved_sections(dict(updates)))
+    full_snapshot = strip_reserved_sections(deep_merge(base_copy, purified_updates))
+    if manifest_plugin is not None:
+        full_snapshot["plugin"] = manifest_plugin
+    return full_snapshot
+
+
+def apply_host_live_config_state(
+    host: object,
+    *,
+    mode: str,
+    full_snapshot: Mapping[str, Any],
+    config_rev: int | None = None,
+) -> tuple[int, dict[str, Any] | None]:
+    """Update ``host._live_config`` and ``host._config_rev``; return ``(rev, prev_live)``."""
+    prev_live_obj = getattr(host, "_live_config", None)
+    prev_live = copy.deepcopy(prev_live_obj) if isinstance(prev_live_obj, dict) else None
+    if mode == "temporary":
+        host._live_config = copy.deepcopy(dict(full_snapshot))  # type: ignore[attr-defined]
+    else:
+        host._live_config = None  # type: ignore[attr-defined]
+    current_rev = int(getattr(host, "_config_rev", 0) or 0)
+    if isinstance(config_rev, int) and not isinstance(config_rev, bool):
+        next_rev = config_rev
+        if next_rev > current_rev:
+            host._config_rev = next_rev  # type: ignore[attr-defined]
+    else:
+        next_rev = current_rev + 1
+        host._config_rev = next_rev  # type: ignore[attr-defined]
+    return next_rev, prev_live
+
+
+def restore_host_live_config_sync(
+    *,
+    plugin_id: str,
+    host: object,
+    expected_rev: int,
+    prev_live_config: dict[str, Any] | None,
+) -> None:
+    """Restore ``host._live_config`` under plugin lock if ``_config_rev`` still matches."""
+    from plugin.server.infrastructure.config_locking import get_plugin_update_lock
+
+    with get_plugin_update_lock(plugin_id):
+        if getattr(host, "_config_rev", None) == expected_rev:
+            host._live_config = prev_live_config  # type: ignore[attr-defined]
+
+
+def commit_host_applied_config_sync(
+    *,
+    plugin_id: str,
+    host: object,
+    effective_config: Mapping[str, Any] | None = None,
+    snapshot_fingerprint: str | None = None,
+    effective_rev: int | None = None,
+    expected_start_rev: int | None = None,
+) -> None:
+    """Record applied config fingerprint/timestamp under lock if revision matches."""
+    from plugin.server.infrastructure.config_fingerprint import fingerprint_config
+    from plugin.server.infrastructure.config_locking import get_plugin_update_lock
+
+    resolved_fp = (
+        snapshot_fingerprint
+        if isinstance(snapshot_fingerprint, str) and snapshot_fingerprint
+        else fingerprint_config(dict(effective_config or {}))
+    )
+    with get_plugin_update_lock(plugin_id):
+        current_rev = int(getattr(host, "_config_rev", 0) or 0)
+        if effective_rev is not None:
+            if current_rev <= effective_rev:
+                host._config_rev = effective_rev  # type: ignore[attr-defined]
+                host.applied_config_fingerprint = resolved_fp  # type: ignore[attr-defined]
+                host.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()  # type: ignore[attr-defined]
+        elif expected_start_rev is not None and current_rev == expected_start_rev:
+            host._config_rev = current_rev + 1  # type: ignore[attr-defined]
+            host.applied_config_fingerprint = resolved_fp  # type: ignore[attr-defined]
+            host.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()  # type: ignore[attr-defined]
+
+
 class PluginHost:
     """
     Plugin-process host.
@@ -2979,14 +3071,11 @@ class PluginHost:
     ) -> tuple[dict[str, Any], int, dict[str, Any] | None]:
         """Merge a partial direct update onto the host's effective config under lock."""
         from plugin.server.infrastructure.config_locking import get_plugin_update_lock
-        from plugin.server.infrastructure.config_merge import deep_merge, strip_reserved_sections
-        from plugin.server.infrastructure.config_protected import strip_manifest_only_sections
         from plugin.server.infrastructure.config_resolver import resolve_plugin_config_from_path
 
         with get_plugin_update_lock(self.plugin_id):
-            prev_live = copy.deepcopy(self._live_config) if isinstance(self._live_config, dict) else None
             if isinstance(self._live_config, dict):
-                base_snapshot = copy.deepcopy(self._live_config)
+                base_snapshot: Mapping[str, Any] = self._live_config
             else:
                 base_snapshot = {}
                 try:
@@ -2998,7 +3087,7 @@ class PluginHost:
                     )
                     eff = resolved.get("effective_config")
                     if isinstance(eff, Mapping):
-                        base_snapshot = copy.deepcopy(dict(eff))
+                        base_snapshot = eff
                 except Exception as exc:
                     self.logger.debug(
                         "Plugin {} direct send_config_update could not resolve base config: err_type={}, err={}",
@@ -3006,68 +3095,20 @@ class PluginHost:
                         type(exc).__name__,
                         str(exc),
                     )
-            manifest_plugin = (
-                copy.deepcopy(dict(base_snapshot["plugin"]))
-                if isinstance(base_snapshot.get("plugin"), Mapping)
-                else None
+            full_snapshot = merge_live_config_overlay(base_snapshot, updates)
+            next_rev, prev_live = apply_host_live_config_state(
+                self,
+                mode=mode,
+                full_snapshot=full_snapshot,
+                config_rev=config_rev,
             )
-            purified = strip_manifest_only_sections(strip_reserved_sections(dict(updates)))
-            full_snapshot = strip_reserved_sections(deep_merge(base_snapshot, purified))
-            if manifest_plugin is not None:
-                full_snapshot["plugin"] = manifest_plugin
-            if mode == "temporary":
-                self._live_config = copy.deepcopy(full_snapshot)
-            else:
-                self._live_config = None
-            if isinstance(config_rev, int) and not isinstance(config_rev, bool):
-                next_rev = config_rev
-                if next_rev > int(self._config_rev or 0):
-                    self._config_rev = next_rev
-            else:
-                self._config_rev = int(self._config_rev or 0) + 1
-                next_rev = self._config_rev
             return full_snapshot, next_rev, prev_live
-
-    def _restore_direct_live_config_sync(
-        self,
-        *,
-        expected_rev: int,
-        prev_live: dict[str, Any] | None,
-    ) -> None:
-        from plugin.server.infrastructure.config_locking import get_plugin_update_lock
-
-        with get_plugin_update_lock(self.plugin_id):
-            if self._config_rev == expected_rev:
-                self._live_config = prev_live
 
     def _read_config_rev_sync(self) -> int:
         from plugin.server.infrastructure.config_locking import get_plugin_update_lock
 
         with get_plugin_update_lock(self.plugin_id):
             return int(getattr(self, "_config_rev", 0) or 0)
-
-    def _commit_config_update_applied_sync(
-        self,
-        *,
-        effective_config: Mapping[str, Any],
-        effective_rev: int | None,
-        expected_start_rev: int | None = None,
-    ) -> None:
-        from plugin.server.infrastructure.config_fingerprint import fingerprint_config
-        from plugin.server.infrastructure.config_locking import get_plugin_update_lock
-
-        snapshot_fp = fingerprint_config(dict(effective_config))
-        with get_plugin_update_lock(self.plugin_id):
-            current_rev = int(getattr(self, "_config_rev", 0) or 0)
-            if effective_rev is not None:
-                if current_rev <= effective_rev:
-                    self._config_rev = effective_rev
-                    self.applied_config_fingerprint = snapshot_fp
-                    self.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
-            elif expected_start_rev is not None and current_rev == expected_start_rev:
-                self._config_rev = current_rev + 1
-                self.applied_config_fingerprint = snapshot_fp
-                self.applied_config_loaded_at = datetime.now(timezone.utc).isoformat()
 
     async def send_config_update(
         self,
@@ -3146,9 +3187,11 @@ class PluginHost:
         except Exception:
             if merged_temporarily and effective_rev is not None:
                 await asyncio.to_thread(
-                    self._restore_direct_live_config_sync,
+                    restore_host_live_config_sync,
+                    plugin_id=self.plugin_id,
+                    host=self,
                     expected_rev=effective_rev,
-                    prev_live=prev_live,
+                    prev_live_config=prev_live,
                 )
             raise
         if (
@@ -3158,9 +3201,11 @@ class PluginHost:
             and result.get("success") is False
         ):
             await asyncio.to_thread(
-                self._restore_direct_live_config_sync,
+                restore_host_live_config_sync,
+                plugin_id=self.plugin_id,
+                host=self,
                 expected_rev=effective_rev,
-                prev_live=prev_live,
+                prev_live_config=prev_live,
             )
         is_failed = isinstance(result, Mapping) and result.get("success") is False
         is_stale = isinstance(result, Mapping) and (
@@ -3176,7 +3221,9 @@ class PluginHost:
         )
         if not is_failed and not is_stale and not config_not_applied:
             await asyncio.to_thread(
-                self._commit_config_update_applied_sync,
+                commit_host_applied_config_sync,
+                plugin_id=self.plugin_id,
+                host=self,
                 effective_config=effective_config,
                 effective_rev=effective_rev,
                 expected_start_rev=start_rev,

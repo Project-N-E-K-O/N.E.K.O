@@ -1171,6 +1171,84 @@ class HostStateStore:
 
 
 # ---------------------------------------------------------------------------
+# Legacy ConfigManager write-fence adapter (test doubles & compatibility)
+# ---------------------------------------------------------------------------
+
+
+def maintenance_mode_error_types() -> tuple[type[BaseException], ...]:
+    """Return ``(MaintenanceModeError,)`` when cloudsave runtime is importable."""
+    try:
+        from utils.cloudsave_runtime._shared import MaintenanceModeError
+
+        return (MaintenanceModeError,)
+    except Exception:
+        return ()
+
+
+class LegacyManagerWriteFence:
+    """Bridge legacy/test ConfigManager doubles onto ``HostStateStore``'s write fence."""
+
+    def __init__(
+        self,
+        manager: Any,
+        *,
+        config_dir: Path,
+        legacy_filenames: tuple[str, ...] = (),
+    ) -> None:
+        self._manager = manager
+        self.config_dir = config_dir
+        self._legacy_filenames = legacy_filenames
+
+    def get_runtime_config_path(self, name: str) -> Path:
+        return Path(self._manager.get_runtime_config_path(name))
+
+    def assert_json_config_writable(self, filename: str) -> None:
+        assert_fn = getattr(self._manager, "assert_json_config_writable", None)
+        if callable(assert_fn):
+            assert_fn(filename)
+            return
+        fail = getattr(self._manager, "fail", None)
+        if fail is True:
+            raise OSError("disk full")
+        if isinstance(fail, BaseException):
+            raise fail
+        if isinstance(fail, dict):
+            for candidate in (filename, *self._legacy_filenames):
+                if candidate in fail:
+                    raise fail[candidate]
+        fail_name = getattr(self._manager, "fail_name", None)
+        if fail_name is not None and fail_name in (filename, *self._legacy_filenames):
+            raise OSError("disk full")
+        save_fn = getattr(self._manager, "save_json_config", None)
+        if callable(save_fn):
+            probe_name = f".{filename}.write_probe"
+            try:
+                save_fn(probe_name, {})
+            finally:
+                with suppress(Exception):
+                    Path(self._manager.get_runtime_config_path(probe_name)).unlink(
+                        missing_ok=True
+                    )
+
+
+def adapt_legacy_config_manager(
+    manager: Any,
+    *,
+    config_dir: Path,
+    legacy_filenames: tuple[str, ...] = (),
+) -> Any:
+    """Return ``manager`` if it already exposes ``assert_json_config_writable``,
+    otherwise wrap it with :class:`LegacyManagerWriteFence`."""
+    if manager is None or callable(getattr(manager, "assert_json_config_writable", None)):
+        return manager
+    return LegacyManagerWriteFence(
+        manager,
+        config_dir=config_dir,
+        legacy_filenames=legacy_filenames,
+    )
+
+
+# ---------------------------------------------------------------------------
 # Process-level singleton
 # ---------------------------------------------------------------------------
 
@@ -1209,9 +1287,12 @@ __all__ = [
     "HOST_STATE_UNSUPPORTED_VERSION",
     "HOST_STATE_WRITE_FAILED",
     "HostStateStore",
+    "LegacyManagerWriteFence",
+    "adapt_legacy_config_manager",
     "build_host_state_error",
     "compute_exec_root_scope",
     "get_host_state_store",
+    "maintenance_mode_error_types",
     "make_default_permissions_entry",
     "make_default_plugin_entry",
     "make_default_runtime_entry",
