@@ -618,3 +618,25 @@ test('a stop for the 30-minute line also reaches the other window', async () => 
     assert.equal(chat.window.isProactiveLeader(), true);
     assert.equal(chat.appState.proactiveChatTimer, null, 'the window taking over stays stopped');
 });
+
+test('a temporary suppression ending (theater over, or another window expired) is not the user', async () => {
+    const pet = single();
+    let suppressed = false;
+    pet.window.nekoTheaterRuntime = { suppressesProactiveChat: () => suppressed };
+    pet.window.scheduleProactiveChat();
+    await deliver(pet, 3);
+    suppressed = true;
+    pet.window.appProactive.refreshProactiveSuppression();
+    suppressed = false;
+    pet.window.appProactive.refreshProactiveSuppression();
+    assert.equal(pet.state().count, 3, 'the count survives the suppression');
+    assert.equal(pet.appState.proactiveChatBackoffLevel, 0, 'the back-off still restarts as before');
+    await deliver(pet, STOP_COUNT - 3);
+    assert.equal(pet.state().stopped, true);
+    suppressed = true;
+    pet.window.appProactive.refreshProactiveSuppression();
+    suppressed = false;
+    pet.window.appProactive.refreshProactiveSuppression();
+    assert.equal(pet.state().stopped, true, 'a stopped run stays stopped');
+    assert.equal(pet.appState.proactiveChatTimer, null);
+});

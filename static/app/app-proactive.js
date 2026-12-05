@@ -120,6 +120,9 @@
     //     第 6 次之前 ×2，第 7 次之前 ×4，第 8 次之前 ×8）；
     //   - 连续 STOP_COUNT 次没人回应就停下，不再请求；
     //   - 或者从第一次没人回应起累计 STOP_MS：下一次请求会落在这条线之后，也停下。
+    //     基础间隔本来就在 30 分钟上下（设置里最长 60 分钟），或者退避已经爬到 30 分钟以上时，
+    //     说出一句没人回，下一次就落在线外，于是说一句就停；用户有动静后从初始节奏恢复。
+    //     这是「累计 30 分钟没人回应就停」的直接结果，有意保留。
     //
     // 只管文字模式的定时器（含屏幕专注态的固定间隔）。语音通话本来就有
     // 「连续 10 次无回复就停」，这里不动它。
@@ -135,7 +138,8 @@
     // 每个窗口都留一份计数的副本：leader 每次改动都广播一次，心跳里也带着；
     // 别的窗口的动静和发消息通过同一个频道送到 leader。leader 换人（Pet 关掉、
     // chat.html 接班，或 Pet 重新打开）时，新 leader 用手里最新的那份接着算，
-    // 已经停下的不会因为换了窗口又开始发。
+    // 已经停下的不会因为换了窗口又开始发。计数只在内存里：只开着一个窗口时页面重新加载
+    // （比如后端下发重载）会从零开始，最多再说一轮。
     var PROACTIVE_UNANSWERED_SLOWDOWN_AFTER = 5;
     var PROACTIVE_UNANSWERED_STOP_COUNT = 8;
     var PROACTIVE_UNANSWERED_STOP_MS = 30 * 60 * 1000;
@@ -991,9 +995,11 @@
             if (isProactiveLeader()) stopProactiveChatSchedule();
             return;
         }
-        // 解除时视同一次用户活动：清退避并重新调度（仅本窗口，各窗口各自处理自己的解除）。
+        // 解除时清退避并重新调度（仅本窗口，各窗口各自处理自己的解除）。没人回应的计数不清：
+        // 解除也可能是另一个窗口崩溃后抑制按 TTL 过期，不是用户的动静；用户在小剧场里的
+        // 点按、按键已经各自清过计数。
         try {
-            resetProactiveChatBackoff({ _fromIpc: true });
+            resetProactiveChatBackoff({ _fromIpc: true, keepUnanswered: true });
         } catch (e) {
             console.warn('[Proactive] 解除临时抑制后重新调度失败:', e);
         }
@@ -2545,6 +2551,7 @@
      * 同时通过 BroadcastChannel 广播，让所有窗口（包括 leader）同步 reset。
      * @param {Object} [opts]
      * @param {boolean} [opts._fromIpc] 标记本次调用源自 IPC 消息，避免回环广播。
+     * @param {boolean} [opts.keepUnanswered] 不清没人回应的计数（调用方不是用户的动静）。
      */
     function resetProactiveChatBackoff(opts) {
         // 重置退避级别
@@ -2554,7 +2561,7 @@
         S._voiceProactiveBackoffResetVersion =
             (S._voiceProactiveBackoffResetVersion || 0) + 1;
         // 用户发了消息（或做了同等的操作）：没人回应的计数清零，已停下的恢复。
-        _resetUnanswered();
+        if (!opts || !opts.keepUnanswered) _resetUnanswered();
         // 重新安排定时器
         scheduleProactiveChat();
         // 跨窗口同步：分发环境下 chat.html 输入只会 reset 它自己这份无用的 state，
