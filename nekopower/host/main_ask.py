@@ -130,6 +130,9 @@ class Ranked:
     candidate: Candidate
     score: float
     hits: int
+    # Whether it is of every kind and on every platform the description names
+    # ("the QQ group" is not a task session, nor a group on another platform).
+    meets: bool = True
 
 
 def _texts(lang: str) -> dict[str, str]:
@@ -156,22 +159,36 @@ def _platform_patterns(platform: str) -> tuple[str, ...]:
     clean = platform.casefold()
     if not clean:
         return ()
-    return (re.escape(clean), *ASK_ROUTE_PLATFORM_ALIASES.get(clean, ()))
+    # The platform's own key as a word of its own in Latin letters ("line" is not in "online"),
+    # but next to any other script ("QQ群").
+    own = rf"(?<![a-z0-9]){re.escape(clean)}(?![a-z0-9])"
+    return (own, *ASK_ROUTE_PLATFORM_ALIASES.get(clean, ()))
+
+
+def cue_tokens(description: str, platforms: set[str]) -> frozenset[str]:
+    """Return the kinds of session and the chat platforms a description names, as router tokens.
+
+    Platforms are looked for among those the candidates are on and those
+    users are known to call by other names (``ASK_ROUTE_PLATFORM_ALIASES``),
+    so that one no candidate is on is still seen to be named.
+    """
+    from config.prompts.prompts_task_tools import ASK_ROUTE_CUES, ASK_ROUTE_PLATFORM_ALIASES
+
+    found: set[str] = set()
+    for kind, patterns in ASK_ROUTE_CUES.items():
+        if _cue_hits(description, patterns):
+            found.add(_KIND_TOKEN + kind)
+    for platform in {item.casefold() for item in platforms if item} | set(ASK_ROUTE_PLATFORM_ALIASES):
+        if _cue_hits(description, _platform_patterns(platform)):
+            found.add(_PLATFORM_TOKEN + platform)
+    return frozenset(found)
 
 
 def description_tokens(description: str, platforms: set[str]) -> frozenset[str]:
     """Return the words of a description that the router matches: its own, and the kinds and platforms it names."""
-    from config.prompts.prompts_task_tools import ASK_ROUTE_CUES
     from nekopower.host.orchestrator import content_tokens
 
-    words = set(content_tokens(description))
-    for kind, patterns in ASK_ROUTE_CUES.items():
-        if _cue_hits(description, patterns):
-            words.add(_KIND_TOKEN + kind)
-    for platform in platforms:
-        if platform and _cue_hits(description, _platform_patterns(platform)):
-            words.add(_PLATFORM_TOKEN + platform.casefold())
-    return frozenset(words)
+    return frozenset(content_tokens(description)) | cue_tokens(description, platforms)
 
 
 def candidate_tokens(candidate: Candidate) -> frozenset[str]:
@@ -193,13 +210,20 @@ def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
     (as BM25 weighs them; see ``orchestrator.rank``). Words no candidate has
     are left out of the share: they tell no candidate from another. Ties go
     to the session last in use.
+
+    A kind of session or a chat platform the description names is more
+    than a word: a candidate not of that kind or not on that platform does
+    not meet the description (``Ranked.meets``) whatever else it shares
+    with it, also when no candidate is on that platform at all.
     """
     import math
 
     if not candidates:
         return []
     documents = [candidate_tokens(candidate) for candidate in candidates]
-    words = description_tokens(description, {candidate.platform for candidate in candidates})
+    platforms = {candidate.platform for candidate in candidates}
+    words = description_tokens(description, platforms)
+    required = cue_tokens(description, platforms)
     count = len(documents)
     weights: dict[str, float] = {}
     for token in words:
@@ -211,20 +235,34 @@ def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
     for candidate, tokens in zip(candidates, documents, strict=True):
         shared = [token for token in weights if token in tokens]
         score = sum(weights[token] for token in shared) / total if total > 0 else 0.0
-        ranked.append(Ranked(candidate=candidate, score=score, hits=len(shared)))
-    ranked.sort(key=lambda item: (item.score, item.hits, item.candidate.session.last_active_at), reverse=True)
+        ranked.append(Ranked(candidate=candidate, score=score, hits=len(shared), meets=required <= tokens))
+    ranked.sort(
+        key=lambda item: (item.meets, item.score, item.hits, item.candidate.session.last_active_at), reverse=True
+    )
     return ranked
 
 
 def settle(ranked: list[Ranked]) -> Candidate | None:
-    """Return the candidate the description settles on, or None when it does not settle it."""
-    if not ranked or ranked[0].hits == 0:
+    """Return the candidate the description settles on, or None when it does not settle it.
+
+    Only among those that meet the description: the best of them, when it
+    holds enough of the description's words and is well ahead of the next.
+    """
+    meeting = [item for item in ranked if item.meets]
+    if not meeting or meeting[0].hits == 0:
         return None
-    best = ranked[0]
-    runner_up = ranked[1].score if len(ranked) > 1 else 0.0
+    best = meeting[0]
+    runner_up = meeting[1].score if len(meeting) > 1 else 0.0
     if best.score >= settings.ASK_TASK_AGENT_ROUTE_MIN_SCORE and best.score - runner_up >= settings.ASK_TASK_AGENT_ROUTE_MARGIN:
         return best.candidate
     return None
+
+
+def _shown_name(session: Session) -> str:
+    """Return a session's name as it is put in what she is told outside the frame: one line, short."""
+    from utils.tokenize import truncate_to_tokens
+
+    return truncate_to_tokens(" ".join(str(session.name or session.id).split()), settings.ASK_TASK_AGENT_CANDIDATE_MAX_TOKENS)
 
 
 def _platform_and_type(channel_kind: str) -> tuple[str, str]:
@@ -295,9 +333,10 @@ class MainAsk:
         if chosen is not None:
             return chosen
         matched = [item.candidate for item in ranked if item.hits > 0]
+        met = any(item.meets and item.hits > 0 for item in ranked)
         # Nothing matched at all: the sessions last in use, for her to choose from.
         shown = matched or sorted(pool, key=lambda item: item.session.last_active_at, reverse=True)
-        return self._candidates(shown, words, lang, "ambiguous" if matched else "no_match")
+        return self._candidates(shown, words, lang, "ambiguous" if met else "no_match")
 
     async def _pool(self, bindings: dict[str, Any], shown_as: dict[tuple[str, str], str]) -> list[Candidate]:
         rows = await self._ledger.find_sessions(
@@ -353,7 +392,7 @@ class MainAsk:
         text = words.get(reason) or words["failed"]
         return MainAskAnswer(
             REFUSED,
-            text.format(name=session.name or session.id, days=settings.SESSION_SINGLE_LIFETIME_DAYS),
+            text.format(name=_shown_name(session), days=settings.SESSION_SINGLE_LIFETIME_DAYS),
             reason,
             session_id=session.id,
         )
@@ -394,7 +433,7 @@ class MainAsk:
         from utils.tokenize import atruncate_to_tokens
 
         session = chosen.session
-        name = session.name or session.id
+        name = _shown_name(session)
         available, _why = await self._task_agents.available(session)
         if not available:
             return MainAskAnswer(REFUSED, words["unavailable"].format(name=name), "unavailable", session_id=session.id)
@@ -433,7 +472,9 @@ class MainAsk:
             await self._ledger.void_main_ask(counted, "no_record")
             return MainAskAnswer(REFUSED, words["no_record"].format(name=name), "no_record", session.id)
         except (RuntimeError, ValueError) as exc:
-            # Turned down before any model was called (no model, a spent budget or quota, another runtime).
+            # Turned down before any model was called (no model, a spent budget or quota, another runtime):
+            # every RuntimeError and ValueError ``side_ask`` raises today is raised before it prompts the copy.
+            # One raised after a model call would be given back here; keep it that way when changing side_ask.
             await self._ledger.void_main_ask(counted, "refused")
             logger.info("[ask_task_agent] side_ask refused session=%s (%s)", session.id, type(exc).__name__)
             return MainAskAnswer(FAILED, words["failed"].format(name=name), "side_ask_refused", session.id)
