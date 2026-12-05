@@ -1216,6 +1216,7 @@ async def emotion_analysis(request: Request):
                     "base_url": emotion_base_url,
                     "api_key": api_key,
                     "provider_type": emotion_provider_type,
+                    "api_protocol": emotion_config.get('api_protocol'),
                 },
                 config_manager=_config_manager,
             )
