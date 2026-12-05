@@ -28,8 +28,9 @@ The life of a run:
      time per moment, the message length, ids she cannot know of, checks of
      her memory tests, model failures, a budget);
    - between her moments the world goes on: a window she walked away from
-     stays open, with the proactive timer running, until she is back or the
-     computer goes off; the computer is shut down, its lid closed, the
+     stays open, with the proactive timer running, until she is back, or it
+     is closed for her after a while (``routine.walk_away_linger_seconds``),
+     or the computer goes off or to sleep; the computer is shut down, its lid closed, the
      application quit, restarted or killed, by her (how she left) or by the
      plan (:mod:`tests.nekobox.schedule`). The stack is stopped (in order, or
      killed) and started again later in simulated time, on the same data;
@@ -136,7 +137,7 @@ EMBEDDING_MODEL_FILE = Path("data") / "embedding_models" / "local-text-retrieval
 LIMIT_STATUS_CODES = frozenset({"API_QUOTA_TIME", "API_RATE_LIMIT", "API_RATE_LIMIT_SESSION", "API_ARREARS"})
 #: What the stack is told the graphics card is doing while a game is in front.
 GAMING_GPU_PERCENT = 72.0
-CHECKPOINT_VERSION = 3
+CHECKPOINT_VERSION = 4
 #: Taking the run directory: how often it is tried, and how long between tries.
 OWNERSHIP_ATTEMPTS = 5
 #: How long a resume waits for the stack of the leg before to be gone. That stack looks for its
@@ -447,6 +448,16 @@ def _quiet_closed_socket_noise(loop: asyncio.AbstractEventLoop) -> None:
     loop.set_exception_handler(handler)
 
 
+def walk_away_linger_seconds(seed: int, session_id: str, bounds: tuple[float, float]) -> float:
+    """How long the window she walked away from in ``session_id`` stays open before it is closed for her.
+
+    A generator of its own, from the seed and the session: the engine's own
+    draws are not moved, and the same run draws the same time again.
+    """
+    low, high = bounds
+    return low + (high - low) * random.Random(f"{seed}:walk_away_linger:{session_id}").random()
+
+
 def plan_fingerprint(sessions: list[PlannedSession], downtimes: list[PlannedDowntime]) -> str:
     """A digest of a plan: a resumed run must be walking the plan it was stopped in."""
     payload = json.dumps(
@@ -496,6 +507,12 @@ class Engine:
         self._resume_window: str = ""
         #: The proactive timer of that window and its stay, as the checkpoint kept them.
         self._resume_timer: dict[str, Any] | None = None
+        #: When the window she walked away from is closed for her (simulated epoch), while it stands open
+        #: with nobody at it; None otherwise. Whatever comes first takes this away: the window closed
+        #: (with the application, too), the lid closed. When she is back first, how she leaves this
+        #: time decides anew. Kept by the checkpoint.
+        self._window_close_at: float | None = None
+        self._resume_window_close_at: float | None = None
         #: The lock that makes this process the one orchestrator of the run directory.
         self._owner: Any = None
         #: A planned closure whose session is over and whose stop has not happened yet.
@@ -537,9 +554,11 @@ class Engine:
         self._earlier_port_names: dict[int, str] = {}
         #: What happened to her between two moments, for the block of the next one: when and how she
         #: left, which closures of the application came since, what NEKO sent that she has not seen
-        #: (simulated epoch, conversation seq, text). Kept by the checkpoint.
+        #: (simulated epoch, conversation seq, text), and when the window she walked away from was closed
+        #: for her, if it was. Kept by the checkpoint.
         self._her: dict[str, Any] = {
             "last_left": None, "last_left_day": 0, "last_how": "", "closed": [], "unseen": [], "window_left_open": False,
+            "window_closed_at": None,
         }
         #: NEKO's messages recorded since she last looked: (simulated epoch, conversation seq, text, kind).
         self._fresh: list[tuple[float, int, str, str]] = []
@@ -1048,6 +1067,7 @@ class Engine:
             "last_how": str(between.get("last_how") or ""), "closed": list(between.get("closed") or []),
             "unseen": [list(item) for item in between.get("unseen") or []],
             "window_left_open": bool(between.get("window_left_open")),
+            "window_closed_at": between.get("window_closed_at"),
         }
         self.simuser.shown_fact_ids = set(kept.get("shown_fact_ids") or [])
         self.simuser.last_prompt_tokens = int(kept.get("last_prompt_tokens") or 0)
@@ -1242,6 +1262,8 @@ class Engine:
         self._resume_window = str(checkpoint.get("window_session") or "")
         timer = checkpoint.get("window_timer")
         self._resume_timer = timer if isinstance(timer, dict) else None
+        close_at = checkpoint.get("window_close_at")
+        self._resume_window_close_at = float(close_at) if close_at is not None else None
         self._counts["resumes"] += 1
         self._event(
             "run_resumed", from_day=day, checkpoint_sim_time=checkpoint["sim_time"], next_session=self._next_session,
@@ -1315,6 +1337,8 @@ class Engine:
             and self.front.window_open else "",
             # Its proactive timer and the stay it is in: the window goes on as it was, a stopped one stays stopped.
             "window_timer": self._window_timer_state(),
+            # And when it is closed for her, if she walked away from it: put back, it is closed at the same time.
+            "window_close_at": self._window_close_at,
             "simuser": self._her_checkpoint(),
         }
 
@@ -1415,6 +1439,8 @@ class Engine:
         self._down_until = until
         self._down_kind = kind
         self._timer = None
+        # The window went with the application: nothing is left to close for her.
+        self._window_close_at = None
         label = f"{kind}:{how}" if how else kind
         if tell_later:
             self._her["closed"].append(label)
@@ -1443,6 +1469,8 @@ class Engine:
             self._event("collect_failed", error=f"{type(exc).__name__}: {exc}"[:300])
         self._note_awake()
         self._lid_virtual = self._lid_since = self.sim_epoch()
+        # The lid came first: a window she walked away from stays open under it, and she finds it so.
+        self._window_close_at = None
         if tell_later:
             self._her["closed"].append(f"{kind}:lid")
         self._counts[f"lid_closed:{kind}"] += 1
@@ -1558,10 +1586,13 @@ class Engine:
 
     async def _reach(self, target: dt.datetime, *, why: str) -> None:
         """Bring the run to ``target`` between her moments, handling on the way every day that ends,
-        every reopening that is due, and every restart or crash that comes at its time.
+        every reopening that is due, every restart or crash that comes at its time, and the closing of
+        the window she walked away from.
 
-        A window she left open stays open through it, with the proactive timer
-        running and nobody at the machine (see :meth:`_move_to`).
+        A window she left open stays open with the proactive timer running and
+        nobody at the machine (see :meth:`_move_to`) until it is closed for her
+        (``routine.walk_away_linger_seconds`` after she left), or something
+        else comes first: whatever comes first counts.
         """
         while True:
             due: list[tuple[dt.datetime, int, str]] = []
@@ -1574,6 +1605,8 @@ class Engine:
             timed = self._next_timed(target.timestamp())
             if timed is not None:
                 due.append((dt.datetime.fromtimestamp(timed["at"]), 2, "timed"))
+            if self._window_close_at is not None and self._window_close_at <= target.timestamp():
+                due.append((dt.datetime.fromtimestamp(self._window_close_at), 3, "window_close"))
             if not due:
                 break
             moment, _order, what = min(due)
@@ -1589,8 +1622,32 @@ class Engine:
                 assert timed is not None
                 await self._fire_timed(timed, present=False, moment=None)
                 continue
+            if what == "window_close":
+                await self._close_window_left_open()
+                continue
             await self._end_of_day(self._day_done + 1)
         await self._move_to(target, why=why)
+
+    async def _close_window_left_open(self) -> None:
+        """The window she walked away from has stood open long enough: it is closed for her, nobody there.
+
+        What NEKO said into it up to then is still hers to see when she is
+        back, as it would be in the window's history; her next block says how
+        long the window stayed open and when it was closed.
+        """
+        assert self.front is not None
+        self._window_close_at = None
+        session = self._page_session
+        if session is None or not self.front.window_open:
+            return
+        await self._close_page(session, ok=True, ending="left_open_too_long")
+        self._fold_unseen()
+        now = self.sim_now()
+        self._her["window_closed_at"] = now.isoformat(timespec="seconds")
+        left = self._her.get("last_left")
+        minutes = round((now - dt.datetime.fromisoformat(left)).total_seconds() / 60.0, 1) if left else None
+        self._counts["windows_closed_for_her"] += 1
+        self._event("window_closed_for_her", session_id=session.session_id, open_minutes=minutes)
 
     async def _move_to(self, when: dt.datetime, *, why: str) -> None:
         """Let simulated time go on to ``when`` outside her moments, whatever state the computer is in.
@@ -2180,6 +2237,7 @@ class Engine:
         assert self.front is not None
         her = self._her
         last_left = her.get("last_left")
+        closed_for_her = her.get("window_closed_at")
         found = self._found()
         return MomentView(
             session_kind=session.kind, sim_now=start, sim_day=logical_day(start, self.config.start),
@@ -2193,9 +2251,11 @@ class Engine:
             window_open=found == "open",
             window_dropped=found == "dropped",
             same_window=found == "open" and bool(her.get("window_left_open")),
+            window_closed_for_her=dt.datetime.fromisoformat(closed_for_her) if closed_for_her else None,
             app_running=self.stack_up,
             app_down=self._down_kind if not self.stack_up else "",
             home_day=session.day in self._home_days,
+            back_to_work=session.back_to_work,
         )
 
     async def _sit_down(self, session: PlannedSession) -> None:
@@ -2660,7 +2720,7 @@ class Engine:
             # Before the sandbox cap: a stop that happens now is recorded.
             if await stopped_at(fire_at):
                 break
-            if proactive.enabled and cap and self._stay_requests >= cap and fire_at < end_epoch:
+            if proactive.enabled and cap and self._stay_requests >= cap:
                 # The insurance: the sandbox's own stop should have come long before.
                 if not self._stay_cap_recorded:
                     self._stay_cap_recorded = True
@@ -2670,7 +2730,7 @@ class Engine:
                         unanswered=timer.unanswered, stopped=timer.stopped,
                     )
                 break
-            if not proactive.enabled or fire_at >= end_epoch:
+            if not proactive.enabled:
                 break
             await self._control_point(f"idle in {session.session_id}")
             await self._advance(to=dt.datetime.fromtimestamp(fire_at), why="proactive_timer")
@@ -2769,7 +2829,9 @@ class Engine:
         self._her = {
             "last_left": left.isoformat(timespec="seconds"), "last_left_day": logical_day(left, self.config.start),
             "last_how": moment.how or "close_window", "closed": [], "unseen": unseen, "window_left_open": left_open,
+            "window_closed_at": None,
         }
+        closes_at = self._window_close_at
         floor = moment.floor
         short = False
         if floor is not None:
@@ -2796,6 +2858,8 @@ class Engine:
                 "checks": moment.checks, "checks_not_scored": moment.checks_not_scored, "tools": dict(moment.tools),
                 "found": moment.found, "found_neko_stopped": moment.found_neko_stopped, "waits_away": moment.waits_away,
                 "window_left_open": left_open, "unseen_after": len(unseen),
+                "window_closes_at": dt.datetime.fromtimestamp(closes_at).isoformat(timespec="seconds") if closes_at is not None else None,
+                "back_to_work": session.back_to_work or None,
                 "crashed": moment.crashed, "restarted": moment.restarted,
                 "floor": {**floor.to_dict(), "short": short} if floor is not None else None,
             },
@@ -2811,8 +2875,19 @@ class Engine:
         session = moment.session
         how = moment.how
         if how in ("walk_away", "close_lid") and self.front.connected:
-            # Open, and nobody at it: the proactive timer goes on until she is back or the computer goes off.
-            self._event("window_left_open", session_id=session.session_id, how=how)
+            # Open, and nobody at it: the proactive timer goes on until she is back, the window is closed for
+            # her, or the computer goes off or to sleep. Under a closed lid it just stays open.
+            close_at = None
+            if how == "walk_away":
+                left = moment.left_at if moment.left_at is not None else self.sim_epoch()
+                close_at = left + walk_away_linger_seconds(
+                    self.config.seed, session.session_id, self.config.routine.walk_away_linger_seconds,
+                )
+                self._window_close_at = close_at
+            self._event(
+                "window_left_open", session_id=session.session_id, how=how,
+                closes_at=dt.datetime.fromtimestamp(close_at).isoformat(timespec="seconds") if close_at is not None else None,
+            )
         elif self._page_session is not None or self.front.window_open:
             await self._close_page(self._page_session or session, ok=moment.ok, ending=how or "closed")
         else:
@@ -2924,6 +2999,7 @@ class Engine:
         self._page_session = None
         self._page_opening = False
         self._screen_scene = None
+        self._window_close_at = None
         if was_open:
             self._event(
                 "page_closed", session_id=session.session_id, ending=ending, ok=ok,
@@ -3209,6 +3285,7 @@ class Engine:
             try:
                 await self._open_page(session, greet=False, attended=False)
                 self._put_back_window_timer()
+                self._window_close_at = self._resume_window_close_at
                 self._event("window_put_back", session_id=session.session_id)
             except (FrontendError, httpx.HTTPError, OSError) as exc:
                 self._event("open_failed", session_id=session.session_id, after="resume", error=f"{type(exc).__name__}: {exc}"[:300])

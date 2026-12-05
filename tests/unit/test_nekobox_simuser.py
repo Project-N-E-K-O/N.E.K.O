@@ -414,9 +414,10 @@ def test_system_prompt_states_who_she_is_and_how_she_acts():
     prompt = su.build_system_prompt(persona, character_name="奈奈")
     assert "奈奈" in prompt and "[p-job]" in prompt and "调用工具" in prompt
     assert "只是一张清单" in prompt and "say_nothing" in prompt and "leave" in prompt and "R8" in prompt
-    # NEKO speaking while she is away from the screen is no fault of its (owner, 12-05); she closes the window only for work.
+    # NEKO speaking while she is away from the screen is no fault of its (owner, 12-05); she closes the window when she
+    # leaves for work in the morning, and going back to work after lunch is the block's to say (owner, 12-05).
     assert "不管发了几条，都没问题，不算不合适，不为这个记 R6" in prompt
-    assert "只有出门去上班才关掉聊天窗口" in prompt
+    assert "早上出门去上班才关掉聊天窗口（close_window），午休完回去上班关不关，看那段说明" in prompt
     assert "JSON" not in prompt, "she does not write JSON any more; the tools carry what she reports"
     # The digest of what she is shown before anything happens changes with the prompt and with the tools.
     digest = su.prompt_digest(persona, character_name="奈奈")
@@ -433,7 +434,7 @@ def test_the_tools_are_the_six_she_acts_through_and_their_arguments_are_read_len
     # Leaving the window open is how she leaves as a rule; closing it is for going off to work (owner, 12-05).
     # Closing the lid, quitting the application and shutting the computer down are hers too.
     assert leave["parameters"]["properties"]["how"]["enum"] == ["walk_away", "close_window", "close_lid", "quit_app", "shutdown"]
-    assert "只有出门去上班" in leave["parameters"]["properties"]["how"]["description"]
+    assert "早上出门去上班时关，午休完回去上班关不关看说明" in leave["parameters"]["properties"]["how"]["description"]
     output = [
         {"type": "reasoning", "id": "rs_1", "encrypted_content": "sealed"},
         {"type": "function_call", "call_id": "c1", "name": "wait", "arguments": '{"minutes": 9999, "doing": "dishes", "at_screen": "yes"}'},
