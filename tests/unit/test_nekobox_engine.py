@@ -280,6 +280,8 @@ def _engine(tmp_path, *, page: FakePage, max_requests: int | None = 3, steps=Non
     # One wait of no real time, so a second failure in a row ends the session at once.
     config.resilience.no_reply_waits = (0.0,)
     config.resilience.rate_limit_waits = (0.0,)
+    # Off unless a test is about it: with a plan of one day, every moment would be the day's last.
+    config.simuser.floor_opens_per_day = config.simuser.floor_messages_per_day = 0
     engine = Engine(config, run_dir=tmp_path / "run", log=lambda _line: None)
     engine.recorder = RunRecorder(tmp_path / "record")
     engine.ledger = Ledger(engine.persona)
@@ -1157,6 +1159,88 @@ async def test_her_calls_are_costed_with_the_cache_and_a_miss_is_counted(tmp_pat
     )
     assert summary["cache_misses"] == 1 and summary["messages"] == 2 and summary["messages_by_session"] == {"d01-morning": 2}
     assert summary["moments_by_how"] == {"close_window": 1} and summary["want_to_come_back"] == [[1, "morning", 3]]
+
+
+# --------------------------------------------------------------------------- the floor
+
+
+def _with_floor(engine: Engine, *, opens: int = 1, messages: int = 3, refusals: int = 3, plan=None) -> None:
+    engine.config.simuser.floor_opens_per_day = opens
+    engine.config.simuser.floor_messages_per_day = messages
+    engine.config.simuser.floor_refusals = refusals
+    engine.plan = plan if plan is not None else [_session()]
+
+
+async def test_the_floor_has_her_open_the_window_on_a_day_she_has_not_and_marks_what_it_drew_out(tmp_path):
+    engine = _engine(tmp_path, page=FakePage(), max_requests=None, steps=[say("hi"), OPEN, say("m1"), say("m2"), say("m3"), leave()])
+    _with_floor(engine)
+    assert await engine._run_session(_session()) is True
+    assert blocks(engine)[0].endswith("你今天还没看过它，这会儿还是打开看一眼。")
+    # Anything but opening the window is refused while it is closed.
+    assert results(engine)[0] == "（你今天还没看过它，先打开看看。）" and engine.front.sent == ["m1", "m2", "m3"]
+    rows = [row for row in engine.recorder.read_stream("conversation") if row["role"] == "user"]
+    assert [row.get("floor") for row in rows] == ["opened"] * 3
+    assert _events(engine, "floor_open") and not _events(engine, "floor_short")
+    assert engine._her_days == {"1": {"opened": 1, "messages": 3}}
+
+
+async def test_the_floor_keeps_her_until_the_day_has_its_messages_and_only_marks_what_came_after(tmp_path):
+    engine = _engine(tmp_path, page=FakePage(), max_requests=None, steps=[OPEN, say("m1"), leave(), say("m2"), say("m3"), leave()])
+    _with_floor(engine)
+    engine._her_days = {"1": {"opened": 1, "messages": 0}}  # she had the window open earlier today
+    assert await engine._run_session(_session()) is True
+    assert "你今天还没看过它" not in blocks(engine)[0]
+    assert results(engine)[2] == "（你还想再说几句。）" and results(engine)[-1].endswith("你关了聊天窗口。")
+    rows = [row for row in engine.recorder.read_stream("conversation") if row["role"] == "user"]
+    assert [row.get("floor") for row in rows] == [None, "kept", "kept"]
+    kept = _events(engine, "floor_kept")
+    assert [(event["said_today"], event["wanted"]) for event in kept] == [(1, 3)]
+    moment = engine.recorder.read_stream("simuser_moments")[0]
+    assert moment["floor"]["leave_refusals"] == 1 and moment["floor"]["short"] is False
+
+
+async def test_the_floor_lets_her_go_after_its_refusals_and_says_it_fell_short(tmp_path):
+    engine = _engine(tmp_path, page=FakePage(), max_requests=None, steps=[OPEN, say("m1"), leave(), leave(), leave()])
+    _with_floor(engine, messages=10, refusals=2)
+    assert await engine._run_session(_session()) is True
+    assert results(engine)[2:] == ["（你还想再说几句。）", "（你还想再说几句。）", results(engine)[-1]]
+    assert results(engine)[-1].endswith("你关了聊天窗口。")
+    short = _events(engine, "floor_short")
+    assert len(short) == 1 and short[0]["why"] == "she kept leaving" and short[0]["said_today"] == 1
+    assert engine.recorder.read_stream("simuser_moments")[0]["floor"]["short"] is True
+
+
+async def test_the_floor_is_only_in_the_last_moment_of_a_day_she_is_not_away_and_can_be_turned_off(tmp_path):
+    first, last = _session(), _session(session_id="d01-evening", hours=12.5, kind="evening")
+    engine = _engine(tmp_path, page=FakePage(), max_requests=None)
+    _with_floor(engine, plan=[first, last])
+    assert engine._floor_for(first) is None and engine._floor_for(last) is not None
+    engine.config.app_closed.away_days = (1,)
+    assert engine._floor_for(last) is None
+    engine.config.app_closed.away_days = ()
+    engine.config.simuser.floor_opens_per_day = engine.config.simuser.floor_messages_per_day = 0
+    assert engine._floor_for(last) is None
+    # What the floor goes by is kept by the checkpoint.
+    engine._her_days = {"1": {"opened": 2, "messages": 7}}
+    assert engine._her_checkpoint()["days"] == {"1": {"opened": 2, "messages": 7}}
+
+
+def test_the_summary_says_what_the_floor_did_and_when_there_is_too_little_to_compare():
+    moments = [
+        {"how": "close_window", "messages": 3, "floor": {"need_open": True, "leave_refusals": 0, "short": False}},
+        {"how": "close_window", "messages": 2, "floor": {"need_open": False, "leave_refusals": 2, "short": True}},
+        {"how": "walk_away", "messages": 1, "floor": None},
+    ]
+    conversation = [
+        {"role": "user", "kind": "message", "session_id": "a", "floor": "opened"},
+        {"role": "user", "kind": "message", "session_id": "a"},
+        {"role": "user", "kind": "message", "session_id": "b", "floor": "kept"},
+        {"role": "assistant", "kind": "reply", "session_id": "b"},
+    ]
+    summary = engine_module.her_side_summary([], moments, conversation, planned_turns=7)
+    assert summary["floor"] == {"moments": 2, "opened": 1, "held": 1, "messages": 2, "messages_by_kind": {"opened": 1, "kept": 1}, "short": 1}
+    assert summary["messages"] == 3 and summary["material_short"] is True
+    assert engine_module.her_side_summary([], moments, conversation, planned_turns=6)["material_short"] is False
 
 
 # ------------------------------------------------------------------- her side at a resume

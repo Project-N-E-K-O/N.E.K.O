@@ -496,7 +496,25 @@ def _her_lines(simuser: dict[str, Any]) -> list[str]:
         f"走法 {simuser.get('moments_by_how') or {}}，不接话 {simuser.get('said_nothing') or 0} 次，去干别的 {simuser.get('waits') or 0} 次，"
         f"特意考它 {simuser.get('checks') or 0} 次。题量由她定，和别的运行比分数时要看这一行",
         f"- 她的请求读缓存占输入 {'—' if share is None else f'{share:.1%}'}，整份没读到 {simuser.get('cache_misses') or 0} 次",
+        *_floor_lines(simuser),
     ]
+
+
+def _floor_lines(simuser: dict[str, Any]) -> list[str]:
+    """What the floor did, and whether the run has too little material for its scores to be compared."""
+    lines: list[str] = []
+    floor = simuser.get("floor") or {}
+    if floor.get("moments") or floor.get("short"):
+        lines.append(
+            f"- 底线起作用 {floor.get('moments', 0)} 次（当天没打开、拉她打开 {floor.get('opened', 0)} 次，不够句数、留住她 "
+            f"{floor.get('held', 0)} 次），被底线拉出来的消息 {floor.get('messages', 0)} 条，没拉够 {floor.get('short', 0)} 次"
+        )
+    if simuser.get("material_short"):
+        lines.append(
+            f"- **材料太少，各项分数不比**：她只发了 {simuser.get('messages')} 条，"
+            f"不到日程原来安排的 {simuser.get('planned_turns')} 条的一半"
+        )
+    return lines
 
 
 def cost_and_time(run_dir: Path) -> dict[str, Any]:
@@ -534,6 +552,8 @@ def cost_and_time(run_dir: Path) -> dict[str, Any]:
             "moments_by_how": simuser.get("moments_by_how"), "said_nothing": simuser.get("said_nothing"),
             "waits": simuser.get("waits"), "checks": simuser.get("checks"),
             "cache_read_share": simuser.get("cache_read_share"), "cache_misses": simuser.get("cache_misses"),
+            "floor": simuser.get("floor"), "planned_turns": simuser.get("planned_turns"),
+            "material_short": simuser.get("material_short"),
         },
         "neko": {
             "free_tier_requests": free_tier, "prompt_tokens": neko.get("prompt_tokens"),

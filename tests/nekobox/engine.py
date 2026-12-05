@@ -210,6 +210,28 @@ class TurnOutcome:
 
 
 @dataclass
+class _Floor:
+    """The floor at work in the last moment of a day (see ``SimUserModel.floor_opens_per_day``)."""
+
+    #: She has not opened the window today: until she does, nothing else she does is carried out.
+    need_open: bool
+    #: Messages the day is to have before a ``leave`` is carried out (0: no such part).
+    messages_wanted: int
+    open_refusals: int = 0
+    leave_refusals: int = 0
+    #: A ``leave`` was refused: what she says from then on was held out of her by the floor.
+    held: bool = False
+    #: Why the floor let her go short of what it wanted; empty while it holds.
+    gave_up: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "need_open": self.need_open, "messages_wanted": self.messages_wanted, "open_refusals": self.open_refusals,
+            "leave_refusals": self.leave_refusals, "held": self.held, "gave_up": self.gave_up,
+        }
+
+
+@dataclass
 class _Moment:
     """One moment she is free, as it goes: what she did in it and how it ended."""
 
@@ -242,27 +264,49 @@ class _Moment:
     how: str = ""
     why: str = ""
     want_to_come_back: int | None = None
+    #: The floor, when this is the last moment of a day it applies to.
+    floor: _Floor | None = None
 
     def end(self, *, ok: bool, how: str, why: str) -> None:
         self.over, self.ok, self.how, self.why = True, ok, how, why
 
 
+#: Below this share of what the schedule planned for her (what she said before she decided for herself),
+#: the report says the run has too little material for its scores to be compared.
+MATERIAL_SHORT_SHARE = 0.5
+
+
 def her_side_summary(
     calls: list[dict[str, Any]], moments: list[dict[str, Any]], conversation: list[dict[str, Any]],
+    *, planned_turns: int = 0,
 ) -> dict[str, Any]:
-    """Her side of a run in figures: cost and cache, how much she said and where, how her moments ended."""
+    """Her side of a run in figures: cost and cache, how much she said and where, how her moments ended.
+
+    ``planned_turns`` is what the schedule's sessions planned: as many
+    messages as she said when the engine set the number. Under half of it,
+    ``material_short`` is set; she is not made to say more for it.
+    """
     ok_calls = [row for row in calls if row.get("ok")]
     prompt = sum(int(row.get("prompt_tokens") or 0) for row in calls)
     cached = sum(int(row.get("cached_tokens") or 0) for row in calls)
     durations = [int(row.get("duration_ms") or 0) for row in ok_calls]
     per_session: Counter[str] = Counter()
+    pulled: Counter[str] = Counter()
     for row in conversation:
         if row.get("role") == "user" and row.get("kind") == "message":
             per_session[str(row.get("session_id") or "")] += 1
+            if row.get("floor"):
+                pulled[str(row["floor"])] += 1
     totals: Counter[str] = Counter()
     tools: Counter[str] = Counter()
+    floor_moments = floor_held = 0
     for row in moments:
         totals[f"left:{row.get('how') or 'unknown'}"] += 1
+        floor = row.get("floor") or {}
+        if floor.get("need_open") or floor.get("leave_refusals"):
+            floor_moments += 1
+        if floor.get("leave_refusals"):
+            floor_held += 1
         for name in ("said_nothing", "waits", "notes", "checks", "checks_not_scored", "messages"):
             totals[name] += int(row.get(name) or 0)
         tools.update({str(name): int(count) for name, count in (row.get("tools") or {}).items()})
@@ -286,6 +330,13 @@ def her_side_summary(
             [row.get("day"), row.get("kind"), row.get("want_to_come_back")] for row in moments
             if row.get("want_to_come_back") is not None
         ],
+        "floor": {
+            "moments": floor_moments, "opened": sum(1 for row in moments if (row.get("floor") or {}).get("need_open")),
+            "held": floor_held, "messages": sum(pulled.values()), "messages_by_kind": dict(pulled),
+            "short": sum(1 for row in moments if (row.get("floor") or {}).get("short")),
+        },
+        "planned_turns": planned_turns,
+        "material_short": bool(planned_turns) and sum(per_session.values()) < MATERIAL_SHORT_SHARE * planned_turns,
     }
 
 
@@ -420,6 +471,9 @@ class Engine:
         self._fresh: list[tuple[float, int, str]] = []
         #: Her memory tests that counted, per simulated day. Kept by the checkpoint.
         self._her_checks: Counter[str] = Counter()
+        #: Per day of the plan: how often she opened the window and how many messages she sent. The floor
+        #: goes by it. Kept by the checkpoint.
+        self._her_days: dict[str, dict[str, int]] = {}
         #: The proactive timer of the window that is open; a new window starts a new one. Whether its
         #: stop (nobody answering) is on record yet: once per stop, however many stretches meet it.
         self._timer: ProactiveTimer | None = None
@@ -913,6 +967,7 @@ class Engine:
         self.simuser.shown_fact_ids = set(kept.get("shown_fact_ids") or [])
         self.simuser.last_prompt_tokens = int(kept.get("last_prompt_tokens") or 0)
         self._her_checks = Counter(kept.get("checks_by_day") or {})
+        self._her_days = {str(day): {str(key): int(value) for key, value in counts.items()} for day, counts in (kept.get("days") or {}).items()}
         self._simuser_usd = sum(
             usage_usd(
                 str(row.get("model") or ""), prompt_tokens=int(row.get("prompt_tokens") or 0),
@@ -1124,6 +1179,7 @@ class Engine:
             "shown_fact_ids": sorted(self.simuser.shown_fact_ids),
             "last_prompt_tokens": self.simuser.last_prompt_tokens,
             "checks_by_day": dict(self._her_checks),
+            "days": {day: dict(counts) for day, counts in self._her_days.items()},
         }
 
     def _checkpoint(self, day: int) -> dict[str, Any]:
@@ -1546,6 +1602,9 @@ class Engine:
         self._last_user_message_epoch = sent_at.timestamp()
         moment.messages += 1
         turn_index = moment.messages
+        self._her_day(session)["messages"] += 1
+        floor = moment.floor
+        pulled = "" if floor is None else "opened" if floor.need_open else "kept" if floor.held else ""
         written = self.simuser.record(
             message, sim_time=sent_at, sim_day=sim_day, session_id=session.session_id, turn_index=turn_index,
         )
@@ -1578,6 +1637,7 @@ class Engine:
             request_id=getattr(pending, "request_id", None), **image_fields,
             **({"probe": probe} if probe is not None else {}),
             **({"probe_not_scored": not_scored} if not_scored is not None else {}),
+            **({"floor": pulled} if pulled else {}),
         )
         if probe is not None:
             self._her_checks[f"d{sim_day}"] += 1
@@ -1691,6 +1751,53 @@ class Engine:
 
     # ------------------------------------------------------------- her moments
 
+    def _her_day(self, session: PlannedSession) -> dict[str, int]:
+        return self._her_days.setdefault(str(session.day), {"opened": 0, "messages": 0})
+
+    def _floor_for(self, session: PlannedSession) -> _Floor | None:
+        """The floor, when ``session`` is the last moment of a day it applies to: days away are not such days."""
+        settings = self.config.simuser
+        if settings.floor_opens_per_day <= 0 and settings.floor_messages_per_day <= 0:
+            return None
+        if session.day in self.config.app_closed.away_days:
+            return None
+        todays = [item for item in self.plan if item.day == session.day]
+        if not todays or todays[-1].session_id != session.session_id:
+            return None
+        day = self._her_day(session)
+        return _Floor(
+            need_open=day["opened"] < settings.floor_opens_per_day,
+            messages_wanted=max(0, settings.floor_messages_per_day),
+        )
+
+    def _floor_refuses(self, call: ToolCall, moment: "_Moment") -> str:
+        """What the floor says to a call it does not let through; empty when it lets it through."""
+        floor = moment.floor
+        if floor is None or floor.gave_up:
+            return ""
+        session = moment.session
+        limit = self.config.simuser.floor_refusals
+        if floor.need_open and not moment.opened and call.name != "open_app":
+            if floor.open_refusals < limit:
+                floor.open_refusals += 1
+                self._counts["floor_refusals"] += 1
+                self._event("floor_refused", session_id=session.session_id, tool=call.name, why="not opened today")
+                return "（你今天还没看过它，先打开看看。）"
+            floor.gave_up = "she would not open the window"
+            return ""
+        if call.name == "leave" and floor.messages_wanted and self._her_day(session)["messages"] < floor.messages_wanted:
+            if floor.leave_refusals < limit:
+                floor.leave_refusals += 1
+                floor.held = True
+                self._counts["floor_refusals"] += 1
+                self._event(
+                    "floor_kept", session_id=session.session_id, said_today=self._her_day(session)["messages"],
+                    wanted=floor.messages_wanted,
+                )
+                return "（你还想再说几句。）"
+            floor.gave_up = "she kept leaving"
+        return ""
+
     def _hard_end(self, session: PlannedSession, start: dt.datetime) -> float:
         """The latest a window of this session may stay open: before the next session and the end of the day."""
         ends = [self.day_end(logical_day(start, self.config.start)).timestamp() - MOMENT_END_MARGIN_SECONDS]
@@ -1750,6 +1857,11 @@ class Engine:
         block, new_ids = build_moment_block(
             self.persona, self.ledger, view, shown=self.simuser.shown_fact_ids, pictures=self._pictures_on_hand(),
         )
+        moment.floor = self._floor_for(session)
+        if moment.floor is not None and moment.floor.need_open:
+            block += "\n你今天还没看过它，这会儿还是打开看一眼。"
+            self._event("floor_open", session_id=session.session_id, day=session.day)
+            self._counts["floor_opened"] += 1
         self.simuser.shown_fact_ids.update(new_ids)
         self.simuser.tell(block)
         self._fresh = []
@@ -1813,6 +1925,9 @@ class Engine:
         )
         if call.error:
             return f"（没有做：{call.error}。）"
+        refused = self._floor_refuses(call, moment)
+        if refused:
+            return refused
         if call.name == "note":
             return self._tool_note(call, moment)
         handlers = {
@@ -1846,6 +1961,7 @@ class Engine:
         self._page_opening = False
         moment.opened += 1
         moment.trigger = "open"
+        self._her_day(session)["opened"] += 1
         return self._seen(f"[{clock(self.sim_now())}] 聊天窗口打开了。", empty="它还没说话。")
 
     async def _tool_say(self, call: ToolCall, moment: "_Moment") -> str:
@@ -2142,6 +2258,17 @@ class Engine:
         if moment.crash is not None and not moment.crashed:
             self._event("crash_not_reached", session_id=session.session_id, crash_at=moment.crash_at, exchanges=moment.exchanges)
             self._counts["crashes_not_reached"] += 1
+        floor = moment.floor
+        short = False
+        if floor is not None:
+            day = self._her_day(session)
+            short = (floor.need_open and not moment.opened) or day["messages"] < floor.messages_wanted
+            if short:
+                self._event(
+                    "floor_short", session_id=session.session_id, opened=moment.opened, said_today=day["messages"],
+                    wanted=floor.messages_wanted, why=floor.gave_up or moment.why,
+                )
+                self._counts["floor_short"] += 1
         self._counts[f"moments_left:{moment.how or 'unknown'}"] += 1
         self.recorder.append(
             MOMENTS_STREAM,
@@ -2155,6 +2282,7 @@ class Engine:
                 "opened": moment.opened, "said_nothing": moment.said_nothing, "waits": moment.waits, "notes": moment.notes,
                 "checks": moment.checks, "checks_not_scored": moment.checks_not_scored, "tools": dict(moment.tools),
                 "unseen_after": len(unseen), "crashed": moment.crashed if moment.crash is not None else None,
+                "floor": {**floor.to_dict(), "short": short} if floor is not None else None,
             },
         )
 
@@ -2621,6 +2749,7 @@ class Engine:
             "model": self.simuser.model.model if self.simuser else "",
             **her_side_summary(
                 simuser_rows, self.recorder.read_stream(MOMENTS_STREAM), self.recorder.read_stream("conversation"),
+                planned_turns=sum(session.planned_turns for session in self.plan),
             ),
             "writing": self._writing_note() if self.simuser else None,
             "spent_usd": round(self._simuser_usd, 4),

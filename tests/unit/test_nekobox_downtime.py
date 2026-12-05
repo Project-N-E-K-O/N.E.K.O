@@ -226,6 +226,8 @@ def _engine(tmp_path, *, page=None, steps=None, turns=2, how="close_window", lib
     config.proactive.enabled = False
     config.resilience.no_reply_waits = (0.0, 0.0)
     config.resilience.rate_limit_waits = (0.0,)
+    # The floor has tests of its own (test_nekobox_engine); here a moment is what her script makes it.
+    config.simuser.floor_opens_per_day = config.simuser.floor_messages_per_day = 0
     run_dir = tmp_path / "run"
     engine = Engine(config, run_dir=run_dir, log=lambda _line: None)
     engine.layout = provision.run_paths(run_dir)
