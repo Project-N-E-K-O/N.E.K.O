@@ -19,6 +19,7 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from main_logic.music_context import record_music_playback, receipt_is_routine, track_netease_id
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -47,8 +48,15 @@ def _clean_playback_started_at(value: Any) -> float | None:
     return started_at if math.isfinite(started_at) and started_at > 0 else None
 
 
-def handle_music_playback_state(manager: Any, event: dict[str, Any]) -> bool:
-    """Store a player-confirmed state without waking the LLM immediately."""
+def handle_music_playback_state(
+    manager: Any, event: dict[str, Any], *, websocket: Any = None,
+) -> bool:
+    """Store a player-confirmed state without waking the LLM immediately.
+
+    Routine states only update the character's listening record
+    (``main_logic.music_context``), which the reply reads on demand; a failure
+    is also queued for the conversation.
+    """
     state = _clean_playback_text(event.get("state"), 16).lower()
     if state not in _PLAYBACK_STATES:
         return False
@@ -87,6 +95,18 @@ def handle_music_playback_state(manager: Any, event: dict[str, Any]) -> bool:
     if getattr(manager, "_music_playback_event_key", None) == event_key:
         return False
     manager._music_playback_event_key = event_key
+
+    record_music_playback(
+        manager,
+        state=state,
+        name=name,
+        artist=artist,
+        netease_id=track_netease_id(event),
+        owner_key=owner_key,
+        websocket=websocket,
+    )
+    if receipt_is_routine(state):
+        return True
 
     if state == "error":
         logger.warning(

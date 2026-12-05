@@ -510,3 +510,23 @@ async def play_netease_music(song_id: str):
     mark_audio_unavailable(fallback_url, candidate_url=f'/api/music/play/netease/{song_id_int}')
     logger.warning(f"[音乐播放] 歌曲 {song_id_int} 没有可用音源")
     return JSONResponse(content={"success": False, "error": "歌曲没有可用音源"}, status_code=502)
+
+
+@router.post("/api/music/mood")
+async def classify_music_mood(request: Request):
+    """Whole-track mood of the audible track, for the listening expression.
+
+    Playback and replies never wait on this endpoint: the page asks once per
+    audible track and the result is cached by track (utils.music_mood).
+    """
+    from pydantic import ValidationError
+
+    from utils.music_mood import MoodTrack, classifier as music_mood_classifier
+
+    try:
+        track = MoodTrack.model_validate(await request.json())
+    except (ValidationError, ValueError):
+        return JSONResponse(content={"error": "invalid_track"}, status_code=422)
+    if not track.netease_id and not track.name.strip():
+        return JSONResponse(content={"error": "invalid_track"}, status_code=422)
+    return await music_mood_classifier.classify(track)

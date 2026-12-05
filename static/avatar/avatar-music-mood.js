@@ -1,0 +1,93 @@
+/*
+ * Song mood for the track that is audible right now.
+ *
+ * When a track becomes audible, ask the backend once (POST /api/music/mood)
+ * for its whole-track mood. The backend caches by track, so a resume or a
+ * second window costs no further model call. Only title, artist, NetEase id
+ * and tags are sent: never a signed media URL, cover, playback id or chat.
+ * Replies never wait for this; the listening expression simply starts with
+ * the default pose and switches once a confident mood arrives.
+ *
+ * Reads the player through window.getMusicPlaybackSnapshot(); without it this
+ * file stays idle.
+ */
+(function () {
+    'use strict';
+    if (window.nekoMusicMood) return;
+
+    const REQUEST_TIMEOUT_MS = 21000;
+    const MIN_CONFIDENCE = 0.6;
+    let key = '', controller = null, result = null, state = 'idle';
+    let changedAt = Date.now(), playbackId = '';
+
+    function describe(track) {
+        if (!track || typeof track !== 'object') return null;
+        const id = Number(track.neteaseId);
+        const neteaseId = Number.isSafeInteger(id) && id > 0 ? id : null;
+        const name = String(track.name || '').slice(0, 200);
+        const artist = String(track.artist || '').slice(0, 200);
+        if (!neteaseId && !name) return null;
+        const tags = Array.isArray(track.tags)
+            ? track.tags.slice(0, 12).map(tag => String(tag).slice(0, 60)).filter(Boolean)
+            : [];
+        return { name, artist, netease_id: neteaseId, tags };
+    }
+
+    function notify() {
+        window.dispatchEvent(new CustomEvent('neko-music-mood-change'));
+    }
+
+    function sync() {
+        let snapshot = null;
+        try { snapshot = window.getMusicPlaybackSnapshot?.() || null; } catch (_) { snapshot = null; }
+        const body = snapshot && snapshot.audible ? describe(snapshot.track) : null;
+        const nextKey = body ? JSON.stringify([String(snapshot.playbackId || ''), body]) : '';
+        if (nextKey === key) return;
+        if (controller) controller.abort();
+        controller = null;
+        key = nextKey; result = null;
+        playbackId = body ? String(snapshot.playbackId || '') : '';
+        state = key ? 'pending' : 'idle'; changedAt = Date.now();
+        notify();
+        if (!key) return;
+        const token = key, abort = new AbortController();
+        controller = abort;
+        const timer = window.setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
+        fetch('/api/music/mood', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+            signal: abort.signal
+        }).then(response => {
+            if (!response.ok) throw new Error('classification unavailable');
+            return response.json();
+        }).then(data => {
+            if (controller !== abort || key !== token || abort.signal.aborted) return;
+            result = data && typeof data === 'object' ? data : null;
+            state = result ? 'ready' : 'unavailable'; changedAt = Date.now();
+        }).catch(() => {
+            if (controller === abort) { state = 'unavailable'; changedAt = Date.now(); }
+        }).finally(() => {
+            window.clearTimeout(timer);
+            if (controller === abort) notify();
+        });
+    }
+
+    function category() {
+        return result && typeof result.confidence === 'number' && result.confidence >= MIN_CONFIDENCE
+            && typeof result.category === 'string' ? result.category : 'unknown';
+    }
+
+    window.nekoMusicMood = {
+        sync,
+        category,
+        snapshot: () => ({ state, changedAt, result, playbackId })
+    };
+    window.addEventListener('neko-music-playback-change', sync);
+    const timer = window.setInterval(sync, 1000);
+    window.addEventListener('pagehide', event => {
+        if (event.persisted) return;
+        if (controller) controller.abort();
+        window.clearInterval(timer);
+    });
+})();
