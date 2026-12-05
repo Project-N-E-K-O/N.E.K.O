@@ -450,7 +450,7 @@ def away_windows(run_dir: Path) -> list[tuple[str, str, str]]:
         if name == "walked_away":
             end = next(
                 (str(later.get("sim_time") or "") for later in events[index + 1:]
-                 if later.get("event") == "page_closed" and str(later.get("session_id") or "") == session),
+                 if _closes_for_good(later) and str(later.get("session_id") or "") == session),
                 "9999",
             )
             windows.append((session, start, end))
@@ -479,6 +479,13 @@ def away_messages(messages: list[blackbox.Message], windows: list[tuple[str, str
 _FLOOR_START = re.compile("^floor_(?!short$)")
 #: Events that mean she has gone, however the moment ended: she left, walked away, or the window was closed.
 _GONE = frozenset({"her_leave", "walked_away", "page_closed"})
+#: Ways the window closes that the engine opens it again from within the same moment.
+_REOPENED = frozenset({"app_crash"})
+
+
+def _closes_for_good(row: dict[str, Any]) -> bool:
+    """An event that ends what she is doing at the window: anything but a closing the engine reopens from (a crash)."""
+    return not (row.get("event") == "page_closed" and str(row.get("ending") or "") in _REOPENED)
 
 
 def floor_messages(run_dir: Path, messages: list[blackbox.Message]) -> set[int]:
@@ -501,7 +508,7 @@ def floor_messages(run_dir: Path, messages: list[blackbox.Message]) -> set[int]:
     ended: dict[str, str] = {}
     for row in events:
         session, moment = str(row.get("session_id") or ""), str(row.get("sim_time") or "")
-        if row.get("event") in _GONE and session in started and moment >= started[session]:
+        if row.get("event") in _GONE and _closes_for_good(row) and session in started and moment >= started[session]:
             if session not in ended or moment < ended[session]:
                 ended[session] = moment
     out = set()

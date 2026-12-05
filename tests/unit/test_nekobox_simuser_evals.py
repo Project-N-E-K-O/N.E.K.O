@@ -394,6 +394,10 @@ def test_scores_without_the_floor_leave_out_its_messages_and_what_was_told_only_
 def test_the_floor_ends_where_she_left(run_dir):
     events = run_dir / "record" / "events.jsonl"
     rows = [json.loads(line) for line in events.read_bytes().decode("utf-8").splitlines()]
+    # A crash closes the window and the engine opens it again in the same moment: the floor goes on.
+    crashed = rows + [{"sim_time": "2027-03-02T20:05:00", "event": "page_closed", "session_id": "d02-evening", "ending": "app_crash"}]
+    _jsonl(events, crashed)
+    assert simuser_side.floor_messages(run_dir, _messages(run_dir)) == {15, 16, 17}
     rows.append({"sim_time": "2027-03-02T20:10:00", "event": "her_leave", "session_id": "d02-evening", "how": "walk_away"})
     _jsonl(events, rows)
     # She walked away at 20:10: what NEKO said at 20:20 to the open window is not the floor's doing.
@@ -467,6 +471,9 @@ def test_scores_without_a_left_out_answer_or_picture_count_neither(run_dir, box)
     # The first telling of what she asked about goes, a later one stays: the question was asked before that one.
     made = report_module.scores_without(run_dir, box, JUDGE, built, messages, black, message_seqs={5})
     assert made["left_out"]["facts"] == 0 and made["left_out"]["probes"] == 1
+    # And the judge's word on a reply about it before the later telling (6 got the trip wrong) no longer counts.
+    full = report_module.audit_summary(run_dir, JUDGE, messages, built)
+    assert full["uses_judged"] == 1 and made["scores"]["samples"]["use_accuracy"] == 0
     # A misreading of the picture of a message left out goes with it; the reply itself stays.
     tasks_module.submit_verdict(run_dir, "conv-d01-evening", JUDGE, {"items": [{"seq": 2, "verdict": "misread_image"}]})
     kept = report_module.audit_summary(run_dir, JUDGE, messages, built)

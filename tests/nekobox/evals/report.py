@@ -216,7 +216,7 @@ def _pick_judge(run_dir: Path, wanted: str | None, tasks: list[dict[str, Any]]) 
 
 def audit_summary(
     run_dir: Path, judge: str | None, messages: list[blackbox.Message], tasks: list[dict[str, Any]],
-    *, leave_out_seqs: frozenset[int] | set[int] = frozenset(), leave_out_facts: frozenset[str] | set[str] = frozenset(),
+    *, leave_out_seqs: frozenset[int] | set[int] = frozenset(), told_later: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """What a judge found in the conversation: verdict counts overall and per day, and the problem cases.
 
@@ -224,9 +224,12 @@ def audit_summary(
     file written earlier has them. A verdict counts for the session it was
     given on.
 
-    ``leave_out_seqs`` and ``leave_out_facts``: messages (of either side)
-    and facts to count as if they were not there, for scores made without
-    part of the material (:func:`scores_without`).
+    ``leave_out_seqs``: messages (of either side) to count as if they were
+    not there; ``told_later``: facts told later than the run has them, or
+    not at all ("9999"), with the time from which they count as told. A
+    verdict on a message said before then that names such a fact is left
+    out: she had not told NEKO yet. Both are for scores made without part
+    of the material (:func:`scores_without`).
     """
     if judge is None:
         return {"judged_sessions": 0}
@@ -253,7 +256,8 @@ def audit_summary(
         # in one message was read wrong is more than a verdict says.
         pictures_judged += sum(1 for item in transcript.values() if item.get("pictures") and item["seq"] not in leave_out_seqs)
         for item in row.get("items") or []:
-            if item["seq"] in leave_out_seqs or (item.get("fact_id") and item["fact_id"] in leave_out_facts):
+            said_at = by_seq[item["seq"]].sim_time if item["seq"] in by_seq else ""
+            if item["seq"] in leave_out_seqs or (told_later and item.get("fact_id") in told_later and said_at < told_later[item["fact_id"]]):
                 continue
             # A misreading is of the latest picture she had sent in the session before it; one of a
             # picture left out goes with it.
@@ -869,7 +873,13 @@ def scores_without(
     if message_seqs:
         # Unasked messages left out are left out of the repeat count too, and so is the earlier one a kept message repeats.
         trimmed["proactive_repetition"] = blackbox.proactive_repetition([message for message in messages if message.seq not in message_seqs])
-    audit = audit_summary(run_dir, judge, messages, tasks, leave_out_seqs=message_seqs, leave_out_facts=gone)
+    # Facts the smaller truth has told later than the run has them, or never: from when each counts as told.
+    told_later = {
+        fact_id: truth.facts[fact_id].first_time if fact_id in truth.facts else "9999"
+        for fact_id, fact in box.truth.facts.items()
+        if fact_id not in truth.facts or truth.facts[fact_id].first_time > fact.first_time
+    }
+    audit = audit_summary(run_dir, judge, messages, tasks, leave_out_seqs=message_seqs, told_later=told_later)
     probes = probe_summary(run_dir, judge, trimmed, tasks)
     return {
         "scores": scores(white, trimmed, audit, probes),
