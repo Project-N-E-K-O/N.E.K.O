@@ -332,6 +332,10 @@ class LLMSessionManager(
         # dispatch waits until both have moved on (ToolCallingMixin._asked_external_this_input).
         self._user_input_seq = 0
         self._user_boundary_seq = 0
+        # How many turns ended so far, and how many had when the last boundary was counted:
+        # a new input begins after the reply before it ended (finished or interrupted).
+        self._turn_end_seq = 0
+        self._boundary_after_turn_end = 0
         self._asked_external_at_input = None
         
         # Mode flag: 'audio' or 'text'.

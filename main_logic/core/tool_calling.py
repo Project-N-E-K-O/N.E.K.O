@@ -974,7 +974,11 @@ class ToolCallingMixin:
         question = question.strip() if isinstance(question, str) else ""
         # Where the user's input stood when she asked: the answer may come back after the user
         # has said something new, and the hold is for the input she asked in, not that one.
-        asked_at = (int(getattr(self, "_user_input_seq", 0)), int(getattr(self, "_user_boundary_seq", 0)))
+        asked_at = (
+            int(getattr(self, "_user_input_seq", 0)),
+            int(getattr(self, "_user_boundary_seq", 0)),
+            int(getattr(self, "_turn_end_seq", 0)),
+        )
         data, may_have_arrived = await self._post_to_task_system(
             "/nekopower/ask_session",
             {
@@ -992,7 +996,7 @@ class ToolCallingMixin:
             # must not set the hold back to an input the user has already gone past.
             held = getattr(self, "_asked_external_at_input", None)
             self._asked_external_at_input = (
-                asked_at if held is None else (max(held[0], asked_at[0]), max(held[1], asked_at[1]))
+                asked_at if held is None else tuple(max(pair) for pair in zip(held, asked_at, strict=True))
             )
         logger.info(
             "[ask_task_agent] called by name=%s mode=%s lang=%s → %s",
@@ -1009,23 +1013,35 @@ class ToolCallingMixin:
         Counted by user input, not by turn: a realtime reply that goes on
         after a tool result is a turn of its own, and must stay held. No
         provider names the input a voice transcript belongs to, so the hold
-        lifts only once both have moved on since she asked: a user utterance
-        was published (``_user_input_seq``: text, or a transcript) and a
-        user-input boundary was seen (``_user_boundary_seq``: text input, or
-        the realtime client opening a turn for the user). The transcript of
-        the same input arriving late is an utterance with no boundary; a
-        Gemini turn opened after a tool result is a boundary with no
-        utterance: neither lifts it. A new input whose tool call comes before
-        its own transcript stays held until that transcript is in (the safe
-        side).
+        lifts only once all three have happened since she asked:
+
+        - a user utterance was published (``_user_input_seq``: text, or a
+          transcript);
+        - a user-input boundary was counted (``_user_boundary_seq``: text
+          input, or the realtime client opening a turn for the user);
+        - and that boundary came after a turn had ended
+          (``_boundary_after_turn_end`` past ``_turn_end_seq`` as it stood):
+          a new input begins after the reply before it ended, finished or
+          interrupted, while the reply to the input she asked in is still
+          that reply.
+
+        So none of these lifts it: the late transcript of the same input (an
+        utterance alone); a Gemini turn the model opens after a slow tool
+        result (no boundary, ``turn_opened_without_user``); the first words
+        of the very reply that asked, when Gemini sent its tool call before
+        them (a boundary, but no turn ended since). A new input whose tool
+        call comes before its own transcript stays held until that
+        transcript is in, and one that cut in where no turn end was sent
+        stays held until the next: the safe side.
         """
         at = getattr(self, "_asked_external_at_input", None)
         if at is None:
             return False
-        utterances, boundaries = at
+        utterances, boundaries, turn_ends = at
         return not (
             int(getattr(self, "_user_input_seq", 0)) > utterances
             and int(getattr(self, "_user_boundary_seq", 0)) > boundaries
+            and int(getattr(self, "_boundary_after_turn_end", 0)) > turn_ends
         )
 
     # ------------------------------------------------------------------

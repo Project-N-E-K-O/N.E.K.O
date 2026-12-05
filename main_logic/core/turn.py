@@ -1379,6 +1379,7 @@ class TurnMixin:
         external chat answered (``ToolCallingMixin._asked_external_this_input``).
         """
         self._user_boundary_seq = int(getattr(self, "_user_boundary_seq", 0)) + 1
+        self._boundary_after_turn_end = int(getattr(self, "_turn_end_seq", 0))
 
     def _close_turn_tool_state(self) -> bool:
         """Reset what a turn noted about its tool calls; returns whether it acted through one.
@@ -1392,6 +1393,8 @@ class TurnMixin:
         # external chat is not checked afterwards either: the check could file what
         # outsiders said there as work she agreed to, which dispatch itself refuses then.
         acted = acted or bool(getattr(self, "_asked_external_this_input", lambda: False)())
+        # A turn ended: a boundary counted from now on begins a new input (see there).
+        self._turn_end_seq = int(getattr(self, "_turn_end_seq", 0)) + 1
         self._turn_acted_through_tools = False
         self._turn_has_spoken = False
         # The user's words belong to the turn they started. A later turn she

@@ -576,7 +576,9 @@ def _paths(process) -> list[str]:
 
 
 def _new_input(manager, text: str, *, voice: bool) -> None:
-    """A user input as the session sees one: its boundary, then its words (text or transcript)."""
+    """A user input as the session sees one: the reply before it ends (finished or cut off), then
+    its boundary, then its words (text or transcript)."""
+    manager._close_turn_tool_state()
     manager._note_user_input_boundary()
     manager._publish_user_utterance_to_plugin_bus(text, is_voice_source=voice)
 
@@ -671,6 +673,29 @@ async def test_a_late_transcript_and_a_turn_the_model_opened_on_its_own_do_not_l
 
     assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
     assert manager._close_turn_tool_state() is True
+
+
+@pytest.mark.asyncio
+async def test_gemini_sending_the_tool_call_before_any_words_does_not_lift_the_hold(agent_process):
+    # The order Gemini can take: the tool call comes on its own, before any text or audio, so no
+    # turn was opened (no boundary) when she asked; the answer comes back; the late transcript of
+    # the same input is delivered; then the first AI content opens the turn, for the user.
+    agent_process(_routes({"status": "answered", "external": True, "text": "答案"}))
+    manager = _manager()
+    manager.session = SimpleNamespace(turn_opened_without_user=False)
+    _new_input(manager, "上一句", voice=True)
+    manager._close_turn_tool_state()  # the reply to the sentence before ends
+
+    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
+    manager._publish_user_utterance_to_plugin_bus("问问 QQ 群里刚才怎么回事，然后照那个去办", is_voice_source=True)
+    if manager._opened_for_the_user():
+        manager._note_user_input_boundary()
+
+    assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
+    assert manager._close_turn_tool_state() is True
+    # Once that reply has ended, the user's next input lifts it.
+    _new_input(manager, "好，派吧", voice=True)
+    assert await manager._handle_dispatch_task_call({"task": "整理成文档"}) == "已受理。"
 
 
 @pytest.mark.parametrize(
