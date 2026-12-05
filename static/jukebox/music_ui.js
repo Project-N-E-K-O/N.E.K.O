@@ -1003,7 +1003,10 @@
                 artist: currentPlayingTrack.artist,
                 cover: currentPlayingTrack.cover,
                 url: currentPlayingTrack.url,
-                neteaseId: resolveNeteaseTrackId(currentPlayingTrack)
+                // Same source as the receipts: a same-track reuse may bring a newly known id.
+                neteaseId: (localPlayer._musicPlaybackReportContext
+                    && localPlayer._musicPlaybackReportContext.neteaseId)
+                    || resolveNeteaseTrackId(currentPlayingTrack)
             } : null,
             paused: audio ? !!audio.paused : true,
             ended: audio ? !!audio.ended : false,

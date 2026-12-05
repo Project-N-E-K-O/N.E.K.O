@@ -1694,3 +1694,14 @@ test('reconnecting after the data came back confirms playing and stops the stall
     assert.equal(player._musicStallTimer, null);
     assert.equal(r.s.w.isMusicAudible(), true);
 });
+
+test('a same-track reuse that brings a song id updates the snapshot as well as the receipts', async t => {
+    const r = receiptSurface(t);
+    await r.play();
+    assert.equal(r.s.w.getMusicPlaybackSnapshot().track.neteaseId, null);
+    r.events.length = 0;
+    await r.s.w.sendMusicMessageDetailed({ name: 'Song', artist: 'Band', url: 'https://music.163.com/test.mp3', neteaseId: 123 }, true);
+    assert.equal(r.s.players.length, 1);
+    assert.equal(r.events.at(-1).track.netease_id, 123);
+    assert.equal(r.s.w.getMusicPlaybackSnapshot().track.neteaseId, 123);
+});
