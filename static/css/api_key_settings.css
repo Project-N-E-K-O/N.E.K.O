@@ -473,6 +473,65 @@ margin-bottom: 16px;
     color: var(--text-blue);
 }
 
+.bailian-host-help {
+    width: 100%;
+    max-width: 600px;
+    margin-top: 6px;
+    color: var(--api-guide-muted);
+    font-size: 0.875rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.bailian-host-help p {
+    margin: 0;
+}
+
+.bailian-host-help summary {
+    width: fit-content;
+    padding-block: 4px;
+    color: var(--api-guide-accent);
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.bailian-host-guide {
+    padding: 10px 14px;
+    border: 1px solid var(--api-guide-border);
+    border-radius: 12px;
+    background: var(--api-guide-highlight);
+}
+
+.bailian-host-guide ol {
+    margin: 0 0 8px;
+    padding-inline-start: 1.25em;
+}
+
+#bailianWorkspaceRow .bailian-host-guide li {
+    margin: 0;
+    color: var(--api-guide-text);
+    font-weight: inherit;
+    line-height: inherit;
+}
+
+#bailianWorkspaceRow .bailian-host-guide li + li {
+    margin-top: 6px;
+}
+
+#bailianWorkspaceRow .bailian-host-guide a {
+    /* The other links in this settings card use button styling. */
+    all: revert;
+    color: var(--api-guide-accent);
+    font-weight: 600;
+    text-underline-offset: 2px;
+}
+
+.bailian-host-help summary:focus-visible,
+#bailianWorkspaceRow .bailian-host-guide a:focus-visible {
+    outline: 2px solid var(--api-guide-accent);
+    outline-offset: 2px;
+}
+
 .field-row input,
 .field-row select {
     width: 100%;
