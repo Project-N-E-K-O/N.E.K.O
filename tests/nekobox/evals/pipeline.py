@@ -8,6 +8,8 @@ Everything it writes goes into ``<run>/eval/``:
 ``tasks.json``      the judge tasks
 ``verdicts.jsonl``  every judge's verdicts (appended to, never rewritten)
 ``judge_calls.jsonl``  the model judge's calls with tokens and cost
+``ledger_spot_check.jsonl``, ``ledger_check_calls.jsonl``  the ledger's model spot check and its calls
+``simuser_verdicts.json``  her notes as verdicts, worked out anew with every report (in no score)
 ``whitebox.json``, ``blackbox.json``  the full results
 ``report.json``, ``report.md``        the report
 ``cache/``          vectors computed for the matcher
@@ -27,15 +29,20 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
 
-from tests.nekobox.evals import judge_model, report as report_module, tasks as tasks_module, whitebox
+from tests.nekobox.evals import judge_model, ledger_check, report as report_module, tasks as tasks_module, whitebox
 from tests.nekobox.evals.cleaning import scrub_deep
 
 
 def evaluate_run(
     run_dir: Path, *, judge: judge_model.JudgeSettings | None = None, use_vectors: bool = True,
-    report_judge: str | None = "auto", log: Callable[[str], None] = print,
+    report_judge: str | None = "auto", log: Callable[[str], None] = print, ledger_spot_check: bool | None = None,
 ) -> dict[str, Any]:
-    """Evaluate a run and write everything. ``judge`` None: no model is called."""
+    """Evaluate a run and write everything. ``judge`` None: no model is called.
+
+    ``ledger_spot_check``: also put a sample of her messages to the model to check
+    the ledger (:mod:`.ledger_check`); None does it whenever the model judge
+    runs, with the judge's model.
+    """
     started = time.monotonic()
     directory = tasks_module.eval_dir(run_dir)
     directory.mkdir(parents=True, exist_ok=True)
@@ -54,13 +61,33 @@ def evaluate_run(
             f"[nekobox eval] model judge {judged['judge']}: {judged['tasks_judged']} judged, {judged['tasks_failed']} failed, "
             f"${judged['cost_usd']:.2f}, {judged['real_seconds']:.0f} s" + (f"; stopped ({judged['stopped']})" if judged["stopped"] else "")
         )
+    spot = None
+    if ledger_spot_check if ledger_spot_check is not None else judge is not None:
+        spot = check_ledger(run_dir, model=judge.model if judge is not None else "", log=log)
     report = report_module.build(run_dir, box=box, judge=report_judge)
     files = report_module.write(run_dir, report)
     return {
-        "run": run_dir.name, "eval_dir": str(directory), "tasks": dict(counts), "judge": judged,
+        "run": run_dir.name, "eval_dir": str(directory), "tasks": dict(counts), "judge": judged, "ledger_spot_check": spot,
         "judge_used": report["judge_used"], "scores": report["scores"], "report": files,
         "real_seconds": round(time.monotonic() - started, 1),
     }
+
+
+def check_ledger(
+    run_dir: Path, *, model: str = "", budget_usd: float = 1.0, log: Callable[[str], None] = print,
+) -> dict[str, Any] | None:
+    """The ledger's model spot check (new model calls; see :mod:`.ledger_check`). None when it could not start.
+
+    A missing key or address leaves the evaluation as it is: the literal
+    check still goes into the report, and the log says why the spot check did not run.
+    """
+    from tests.nekobox import keys
+
+    try:
+        return asyncio.run(ledger_check.spot_check(run_dir, ledger_check.SpotSettings(model=model, budget_usd=budget_usd), log=log))
+    except keys.KeyError_ as exc:
+        log(f"[nekobox ledger] spot check not run: {exc}")
+        return None
 
 
 def rebuild_report(run_dir: Path, *, judge: str | None = "auto", prefer: str | None = None) -> dict[str, Any]:
@@ -86,4 +113,4 @@ def rebuild_report(run_dir: Path, *, judge: str | None = "auto", prefer: str | N
     return {"run": run_dir.name, "judge_used": report["judge_used"], "scores": report["scores"], "report": files}
 
 
-__all__ = ["evaluate_run", "rebuild_report"]
+__all__ = ["check_ledger", "evaluate_run", "rebuild_report"]

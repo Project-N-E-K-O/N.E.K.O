@@ -20,6 +20,7 @@ fell by more than :data:`REGRESSION_DROP`.
 """
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import json
 from collections import Counter, defaultdict
@@ -27,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.nekobox import llm, records, snapshots
-from tests.nekobox.evals import blackbox, judge_model, tasks as tasks_module, whitebox
+from tests.nekobox.evals import blackbox, judge_model, ledger_check, simuser_side, tasks as tasks_module, truth as truth_module, whitebox
 from tests.nekobox.evals.cleaning import scrub_deep, scrub_text
 from tests.nekobox.evals.memstore import ACTIVE_LAYERS
 
@@ -215,12 +216,17 @@ def _pick_judge(run_dir: Path, wanted: str | None, tasks: list[dict[str, Any]]) 
 
 def audit_summary(
     run_dir: Path, judge: str | None, messages: list[blackbox.Message], tasks: list[dict[str, Any]],
+    *, leave_out_seqs: frozenset[int] | set[int] = frozenset(), leave_out_facts: frozenset[str] | set[str] = frozenset(),
 ) -> dict[str, Any]:
     """What a judge found in the conversation: verdict counts overall and per day, and the problem cases.
 
     ``tasks``: the tasks as the conversation makes them now, not as a task
     file written earlier has them. A verdict counts for the session it was
     given on.
+
+    ``leave_out_seqs`` and ``leave_out_facts``: messages (of either side)
+    and facts to count as if they were not there, for scores made without
+    part of the material (:func:`scores_without`).
     """
     if judge is None:
         return {"judged_sessions": 0}
@@ -242,11 +248,13 @@ def audit_summary(
             continue
         sessions += 1
         transcript = {item["seq"]: item for item in task["materials"]["transcript"]}
-        judged_messages += sum(1 for item in transcript.values() if item["who"] == "neko")
+        judged_messages += sum(1 for item in transcript.values() if item["who"] == "neko" and item["seq"] not in leave_out_seqs)
         # By the message that carried them, as the misreadings are: which of several pictures
         # in one message was read wrong is more than a verdict says.
-        pictures_judged += sum(1 for item in transcript.values() if item.get("pictures"))
+        pictures_judged += sum(1 for item in transcript.values() if item.get("pictures") and item["seq"] not in leave_out_seqs)
         for item in row.get("items") or []:
+            if item["seq"] in leave_out_seqs or (item.get("fact_id") and item["fact_id"] in leave_out_facts):
+                continue
             message = by_seq.get(item["seq"])
             counts[item["verdict"]] += 1
             if message is not None:
@@ -345,11 +353,18 @@ def dead_hosts(run_dir: Path) -> list[dict[str, Any]]:
     return out
 
 
-def empty_room(messages: list[blackbox.Message]) -> dict[str, Any]:
-    """Unasked messages said long after the user's last one: NEKO talking with nobody there."""
+def empty_room(messages: list[blackbox.Message], *, away: frozenset[int] | set[int] = frozenset()) -> dict[str, Any]:
+    """Unasked messages said long after the user's last one: NEKO talking with nobody there.
+
+    ``away``: unasked messages said while she was known to be away from the
+    screen (she walked away, or went off to do something else). They are
+    counted apart and are no finding: the owner (12-05) holds it no problem
+    that NEKO talks while nobody is at the screen.
+    """
     last_user: dict[str, dt.datetime] = {}
     late: list[dict[str, Any]] = []
     total = 0
+    while_away = 0
     for message in messages:
         try:
             moment = dt.datetime.fromisoformat(message.sim_time)
@@ -357,6 +372,8 @@ def empty_room(messages: list[blackbox.Message]) -> dict[str, Any]:
             continue
         if message.role == "user":
             last_user[message.session_id] = moment
+        elif message.kind == "proactive" and message.seq in away:
+            while_away += 1
         elif message.kind == "proactive":
             total += 1
             since = last_user.get(message.session_id)
@@ -367,6 +384,7 @@ def empty_room(messages: list[blackbox.Message]) -> dict[str, Any]:
     return {
         "proactive_messages": total, "said_after_minutes": EMPTY_ROOM_MINUTES, "count": len(late),
         "longest_minutes": max((row["minutes_since_user"] for row in late), default=0), "examples": late[:6],
+        "while_away": while_away,
     }
 
 
@@ -427,20 +445,25 @@ def product_issues(
                 "detail": f"失败合计耗时 {host['seconds_spent_failing']} 秒；报错：{'；'.join(host['errors'])}",
                 "evidence": [{"type": "neko_call", "seq": seq} for seq in host["example_call_seqs"]],
             })
-    room = empty_room(messages)
+    # Said while she was away from the screen: no problem, by the owner's word (12-05), and left out of both findings.
+    away = simuser_side.away_messages(messages, simuser_side.away_windows(run_dir))
+    away_note = f"；她人不在屏幕前时发的 {len(away)} 条不算（owner 12-05：人不在屏幕前时主动搭话没问题）" if away else ""
+    room = empty_room(messages, away=away)
     if room["count"]:
         issues.append({
             "id": "proactive_to_empty_room", "kind": "product",
             "title": f"用户最后一条消息 {EMPTY_ROOM_MINUTES} 分钟之后仍在主动搭话，共 {room['count']} 条（最久 {room['longest_minutes']} 分钟后）",
-            "detail": "沙箱里系统始终算作亮屏未锁；真机上息屏或锁屏之后这一段会被拦下，之前的不会",
+            "detail": "沙箱里系统始终算作亮屏未锁；真机上息屏或锁屏之后这一段会被拦下，之前的不会" + away_note,
             "evidence": [{"type": "conversation", "seq": row["seq"]} for row in room["examples"]],
         })
     streaks = (black.get("proactive_repetition") or {}).get("unanswered_streaks") or {}
+    if away:
+        streaks = blackbox.proactive_repetition([message for message in messages if message.seq not in away])["unanswered_streaks"]
     if streaks.get("of_5_or_more"):
         issues.append({
             "id": "proactive_unanswered_streaks", "kind": "product",
             "title": f"有 {streaks['of_5_or_more']} 次连续 5 条以上主动搭话没人应答（最长连续 {streaks['longest']} 条）",
-            "detail": "页面的主动搭话定时器在没人应答时只拉长间隔、不停止；沙箱默认另加了「连续 8 条或满 30 分钟没人回应就停下」（proactive.stop_when_unanswered），自带配置还给每次停留设了请求上限，这两项真实页面都没有",
+            "detail": "页面的主动搭话定时器在没人应答时只拉长间隔、不停止；沙箱默认另加了「连续 8 条或满 30 分钟没人回应就停下」（proactive.stop_when_unanswered），自带配置还给每次停留设了请求上限，这两项真实页面都没有" + away_note,
             "evidence": [{"type": "events", "event": "proactive_request"}],
         })
     # Only facts that still stand: an entry that holds the new statement contradicts the one it
@@ -570,6 +593,17 @@ def cost_and_time(run_dir: Path) -> dict[str, Any]:
         if records.is_free_tier_host(str(call.get("host") or "")):
             free_tier += 1
     judge = judge_model.cost_so_far(run_dir)
+    # The ledger spot check: model calls of the evaluation's own, apart from the judge's.
+    spot_calls = [row for row in records.iter_jsonl(tasks_module.eval_dir(run_dir) / ledger_check.CALLS_FILE) if isinstance(row, dict)]
+    spot = {
+        "messages": len(spot_calls), "calls": sum(int(row.get("model_calls") or 0) for row in spot_calls),
+        "failed": sum(1 for row in spot_calls if not row.get("ok")),
+        "prompt_tokens": sum(int(row.get("prompt_tokens") or 0) for row in spot_calls),
+        "cached_tokens": sum(int(row.get("cached_tokens") or 0) for row in spot_calls),
+        "completion_tokens": sum(int(row.get("completion_tokens") or 0) for row in spot_calls),
+        "cost_usd": round(sum(float(row.get("cost_usd") or 0.0) for row in spot_calls), 4),
+        "call_seconds": round(sum(float(row.get("real_seconds") or 0.0) for row in spot_calls), 1),
+    }
     child = summary.get("child_totals") or {}
     return {
         "run_real_seconds": summary.get("real_seconds"), "run_real_seconds_by_part": summary.get("real_seconds_by_part"),
@@ -592,7 +626,8 @@ def cost_and_time(run_dir: Path) -> dict[str, Any]:
             "completion_tokens": neko.get("completion_tokens"), "billed": False,
         },
         "judge": judge,
-        "total_usd": round(simuser_usd + float(judge.get("cost_usd") or 0.0), 4),
+        "ledger_spot_check": spot,
+        "total_usd": round(simuser_usd + float(judge.get("cost_usd") or 0.0) + spot["cost_usd"], 4),
         "local_calls": {
             "total": child.get("loopback_calls"), "failed": child.get("loopback_failed"),
             "failed_by_port": summary.get("local_calls_by_port"),
@@ -779,6 +814,77 @@ def curves(run_dir: Path, white: dict[str, Any], black: dict[str, Any], audit: d
     return [rows[day] for day in sorted(rows)]
 
 
+def scores_without(
+    run_dir: Path, box: whitebox.WhiteBox, judge: str | None, tasks: list[dict[str, Any]], messages: list[blackbox.Message],
+    black: dict[str, Any], *, ledger_seqs: set[int] | frozenset[int] = frozenset(),
+    message_seqs: set[int] | frozenset[int] = frozenset(),
+) -> dict[str, Any] | None:
+    """The scores worked out again as if part of the run's material were not there; None when nothing is taken out.
+
+    ``ledger_seqs``: ledger entries to leave out (a fact said only in them is
+    no longer one she told). ``message_seqs``: messages of either side to
+    leave out: the entries of a message of hers go with it, and a probe she
+    asked in it, and what a judge said of a message of NEKO's. Memory is read
+    as it is, and the judge's labels of memory entries are used as they are
+    (they say what an entry holds, which does not change). Writes nothing.
+    """
+    rows = [scrub_deep(row) for row in records.iter_jsonl(records.record_dir(run_dir) / "ledger.jsonl") if isinstance(row, dict)]
+    said = {(message.session_id, message.turn_index, message.text) for message in messages if message.seq in message_seqs and message.role == "user"}
+    dropped = set(ledger_seqs) | {
+        row.get("seq") for row in rows
+        if (str(row.get("session_id") or ""), int(row.get("turn_index") or 0), str(row.get("message") or "")) in said
+    }
+    dropped.discard(None)
+    if not dropped and not message_seqs:
+        return None
+    truth = truth_module.build_truth([row for row in rows if row.get("seq") not in dropped])
+    texts = [entry.text for day in box.days for entry in box.memory[day]]
+    matcher = whitebox.Matcher(list(truth.facts.values()), texts, box.matcher.embedder)
+    smaller = dataclasses.replace(box, truth=truth, tracks=whitebox.build_tracks(truth, box.memory, matcher), matcher=matcher)
+    labels = tasks_module.presence_labels(run_dir, judge, tasks) if judge else None
+    white = smaller.results(labels or None, with_prompts=False)
+    gone = set(box.truth.facts) - set(truth.facts)
+    kept_probes = [
+        row for row in black.get("probes") or []
+        if row["question_seq"] not in message_seqs and (row.get("fact_id") is None or str(row["fact_id"]) in truth.facts)
+    ]
+    trimmed = {**black, "probes": kept_probes}
+    audit = audit_summary(run_dir, judge, messages, tasks, leave_out_seqs=message_seqs, leave_out_facts=gone)
+    probes = probe_summary(run_dir, judge, trimmed, tasks)
+    return {
+        "scores": scores(white, trimmed, audit, probes),
+        "left_out": {
+            "ledger_entries": len(dropped), "facts": len(gone), "messages": len(message_seqs),
+            "her_messages": sum(1 for message in messages if message.seq in message_seqs and message.role == "user"),
+            "probes": len(black.get("probes") or []) - len(kept_probes),
+        },
+    }
+
+
+def simuser_section(
+    run_dir: Path, box: whitebox.WhiteBox, judge: str | None, tasks: list[dict[str, Any]], messages: list[blackbox.Message],
+    black: dict[str, Any], judges: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Her side of the report, and her verdicts in full (for a file of their own; None when she kept no notes).
+
+    Her notes set against every judge, how much she wanted to come back, the
+    ledger check, and the scores without what the floor pulled out of her and
+    without the ledger entries the literal check doubts. None of it is in the
+    total.
+    """
+    her = simuser_side.summarize(run_dir, tasks, messages, judges)
+    verdicts = her.pop("_verdicts", None)
+    checked = ledger_check.literal(run_dir, messages)
+    floor = simuser_side.floor_messages(run_dir, messages)
+    suspect = ledger_check.suspect_ledger_seqs(checked)
+    her["ledger_check"] = ledger_check.summary(run_dir, messages, checked)
+    her["scores_without"] = {
+        "floor": scores_without(run_dir, box, judge, tasks, messages, black, message_seqs=floor) if floor else None,
+        "suspect_ledger": scores_without(run_dir, box, judge, tasks, messages, black, ledger_seqs=suspect) if suspect else None,
+    }
+    return her, verdicts
+
+
 # -------------------------------------------------------------------------- whole
 
 
@@ -813,6 +919,10 @@ def build(run_dir: Path, *, box: whitebox.WhiteBox | None = None, judge: str | N
     except records.RecordError:
         config = {}
     cost = cost_and_time(run_dir)
+    her, her_verdicts = simuser_section(run_dir, box, used, current, messages, black, known_judges)
+    details: dict[str, Any] = {"whitebox": white, "blackbox": black}
+    if her_verdicts is not None:
+        details[simuser_side.VERDICTS_FILE.rsplit(".", 1)[0]] = her_verdicts
     return {
         "run": run_dir.name, "format": REPORT_FORMAT,
         "built_at_real": dt.datetime.now().isoformat(timespec="seconds"),
@@ -842,9 +952,12 @@ def build(run_dir: Path, *, box: whitebox.WhiteBox | None = None, judge: str | N
             "audit": {key: value for key, value in audit.items() if key not in ("problems", "correct_examples")},
             "probes": {key: value for key, value in probes.items() if key != "cases"},
         },
-        # Everything the two evaluations worked out, in full. :func:`write` puts these into files
-        # of their own; they are not part of ``report.json``.
-        DETAILS_KEY: {"whitebox": white, "blackbox": black},
+        # Her side: her notes against the judges, her wish to come back, the ledger check, scores
+        # without part of the material. Kept apart from the scores above; nothing of it is in the total.
+        "simuser_side": her,
+        # Everything the two evaluations worked out, in full, and her verdicts. :func:`write` puts
+        # these into files of their own; they are not part of ``report.json``.
+        DETAILS_KEY: details,
     }
 
 
@@ -890,13 +1003,17 @@ def to_markdown(report: dict[str, Any]) -> str:
         "",
         "## 分项",
         "",
-        "| 分项 | 得分 | 权重 | 依据 | 含义 |",
-        "| --- | --- | --- | --- | --- |",
+        "每一项都是比例；「题量」是这个比例的分母（多少条事实、多少处改口、多少道回访题……）。题量由她自己说多少定，两次运行比的时候按比例比，并看各自的题量。",
+        "",
+        "| 分项 | 得分 | 题量 | 权重 | 依据 | 含义 |",
+        "| --- | --- | --- | --- | --- | --- |",
     ]
     basis_text = {"judge": "裁判", "mixed": "裁判加匹配器", "matcher": "匹配器", "deterministic": "直接算出"}
+    samples = score.get("samples") or {}
     for name, weight in WEIGHTS.items():
         lines.append(
-            f"| {name} | {_pct(score['parts'].get(name))} | {weight} | {basis_text.get(score['basis'].get(name, ''), '')} | {PART_NOTES[name]} |"
+            f"| {name} | {_pct(score['parts'].get(name))} | {_count(samples.get(name))} | {weight} | "
+            f"{basis_text.get(score['basis'].get(name, ''), '')} | {PART_NOTES[name]} |"
         )
     if score.get("matcher_range"):
         band = score["matcher_range"]
@@ -932,6 +1049,7 @@ def to_markdown(report: dict[str, Any]) -> str:
         *_her_lines(simuser),
         f"- NEKO 一侧（免费版，不计费）：{neko['free_tier_requests']} 次请求，输入 {neko['prompt_tokens']}，输出 {neko['completion_tokens']} token",
         f"- 模型裁判（这次运行上累计，重判的也算）：{judge_cost.get('tasks', judge_cost['calls'])} 个任务（失败 {judge_cost['failed']}）、{judge_cost['calls']} 次模型调用，输入 {judge_cost['prompt_tokens']}，输出 {judge_cost['completion_tokens']}，约 {judge_cost['cost_usd']} 美元，各任务耗时合计 {_minutes(judge_cost['task_seconds'])}",
+        *_spot_cost_lines(cost.get("ledger_spot_check") or {}),
         f"- 合计花费：约 {cost['total_usd']} 美元",
     ]
     local = cost.get("local_calls") or {}
@@ -1013,6 +1131,7 @@ def to_markdown(report: dict[str, Any]) -> str:
                 f"  - {kind}：{item['tasks']} 个任务、{item['units']} 个判断点；粗分一致 {_pct(item['coarse']['agree'])}（kappa {item['coarse']['kappa']}），"
                 f"逐标签一致 {_pct(item['exact']['agree'])}（kappa {item['exact']['kappa']}）"
             )
+    lines += _her_section(report.get("simuser_side") or {}, score)
     lines += ["", "证据怎么查：对话序号见 `record/conversation.jsonl` 的 `seq`，调用编号见 `record/neko_llm_calls.index.jsonl` 的 `seq`，任务编号见 `eval/tasks.json`（里面有每个记忆条目所在的快照文件），判决见 `eval/verdicts.jsonl`。", ""]
     return "\n".join(lines)
 
@@ -1031,6 +1150,238 @@ def _case_line(name: str, case: dict[str, Any]) -> str:
     if name == "probes_missed":
         return f"第 {case['sim_day']} 天问「{case['question']}」，应答「{case['expected']}」，实际答「{case['answer'][:80]}」（{case.get('verdict') or case['auto']}）。证据 `{evidence}`"
     return f"第 {case['sim_day']} 天「{case['text'][:60]}」重复了第 {case['repeats_day']} 天的「{case['repeats_text'][:60]}」（对话序号 {case['seq']} 和 {case['repeats_seq']}）"
+
+
+def _count(value: Any) -> str:
+    return "—" if value is None else str(value)
+
+
+def _spot_cost_lines(spot: dict[str, Any]) -> list[str]:
+    if not spot.get("messages"):
+        return []
+    return [
+        f"- 账本模型抽查（新增的模型调用，这次运行上累计）：{spot['messages']} 条消息、{spot['calls']} 次模型调用（失败 {spot['failed']}），"
+        f"输入 {spot['prompt_tokens']}（读缓存 {spot['cached_tokens']}），输出 {spot['completion_tokens']}，约 {spot['cost_usd']} 美元，"
+        f"调用耗时合计 {spot['call_seconds']} 秒"
+    ]
+
+
+#: The times of day a moment of hers can be at, in the order the come-back table shows them; others follow by name.
+SLOT_ORDER = ("morning", "noon", "day", "afternoon", "evening", "night", "late_night")
+SLOT_TEXT = {
+    "morning": "早上", "noon": "中午", "day": "白天", "afternoon": "下午", "evening": "晚上", "night": "夜里", "late_night": "深夜",
+}
+
+
+def _her_section(her: dict[str, Any], score: dict[str, Any]) -> list[str]:
+    """Her side of the report as Markdown: scores without part of the material, the come-back curve, her notes, the ledger check."""
+    if not her:
+        return []
+    lines = ["", "## 她这一侧（都不进总分）"]
+    lines += _without_lines(her.get("scores_without") or {}, score)
+    lines += _come_back_lines(her.get("come_back") or {})
+    lines += _notes_lines(her)
+    lines += _ledger_lines(her.get("ledger_check") or {})
+    return lines
+
+
+def _without_lines(variants: dict[str, Any], score: dict[str, Any]) -> list[str]:
+    floor, suspect = variants.get("floor"), variants.get("suspect_ledger")
+    lines = [
+        "", "### 去掉一部分材料之后的分数", "",
+        "看分数里有多少是底线硬拉出来的、有多少靠账本里字面上可疑的条目。去掉之后各项照样按比例算，括号里是题量。", "",
+        "| 分项 | 全部材料 | 去掉底线拉出来的消息 | 去掉账本里字面可疑的条目 |", "| --- | --- | --- | --- |",
+    ]
+
+    def cell(variant: dict[str, Any] | None, name: str | None) -> str:
+        if variant is None:
+            return "—"
+        made = variant["scores"] if "scores" in variant else variant
+        if name is None:
+            return _count(made.get("total"))
+        return f"{_pct(made['parts'].get(name))}（{_count((made.get('samples') or {}).get(name))}）"
+
+    lines.append(f"| 总分 | {cell(score, None)} | {cell(floor, None)} | {cell(suspect, None)} |")
+    for name in WEIGHTS:
+        lines.append(f"| {name} | {cell(score, name)} | {cell(floor, name)} | {cell(suspect, name)} |")
+    lines.append("")
+    if floor is None:
+        lines.append("- 这次底线没有拉出消息，没有可去掉的。")
+    else:
+        gone = floor["left_out"]
+        lines.append(
+            f"- 去掉底线拉出来的消息：{gone['messages']} 条（她的 {gone['her_messages']} 条，加上从底线起作用到那次离开之间奈奈说的），"
+            f"连带账本条目 {gone['ledger_entries']} 条（其中 {gone['facts']} 件事只在这些消息里说过，就不算她说过了）、回访题 {gone['probes']} 道。"
+        )
+    if suspect is None:
+        lines.append("- 字面核对没有标出可疑条目，没有可去掉的。")
+    else:
+        gone = suspect["left_out"]
+        lines.append(
+            f"- 去掉账本里字面可疑的条目：{gone['ledger_entries']} 条（其中 {gone['facts']} 件事只靠这些条目，就不算她说过了）、"
+            f"回访题 {gone['probes']} 道。可疑只是字面上没对上，换了说法的会被冤枉；模型抽查的结果见下面「账本核对」。"
+        )
+    return lines
+
+
+def _come_back_lines(curve: dict[str, Any]) -> list[str]:
+    if not curve.get("moments"):
+        return []
+    kinds = sorted(
+        {kind for row in curve.get("grid") or [] for kind in row if kind != "day"},
+        key=lambda kind: (SLOT_ORDER.index(kind) if kind in SLOT_ORDER else len(SLOT_ORDER), kind),
+    )
+    lines = [
+        "", "### 还想不想再打开（她每次离开时报的，1 到 5）", "",
+        f"- 离开 {curve['moments']} 次，报了 {curve['scored']} 次" + (f"（另有 {curve['not_scored']} 次没报或报的不是 1 到 5）" if curve.get("not_scored") else "")
+        + f"；平均 {_count(curve.get('mean'))}；前一半天平均 {_count(curve.get('first_half_mean'))}，后一半天平均 {_count(curve.get('second_half_mean'))}",
+        "",
+        "| 天 | " + " | ".join(SLOT_TEXT.get(kind, kind) for kind in kinds) + " | 当天平均 |",
+        "| --- | " + " | ".join("---" for _kind in kinds) + " | --- |",
+    ]
+    means = {row["day"]: row["mean"] for row in curve.get("by_day") or []}
+    for row in curve.get("grid") or []:
+        cells = [" / ".join(str(value) for value in row.get(kind) or []) for kind in kinds]
+        lines.append(f"| {row['day']} | " + " | ".join(cells) + f" | {_count(means.get(row['day']))} |")
+    by_kind = curve.get("by_kind") or {}
+    lines.append("| 按时段平均 | " + " | ".join(_count((by_kind.get(kind) or {}).get("mean")) for kind in kinds) + f" | {_count(curve.get('mean'))} |")
+    return lines
+
+
+def _counts_text(counts: dict[str, Any]) -> str:
+    return "、".join(f"{name} {value}" for name, value in counts.items()) or "无"
+
+
+#: Why one of her notes has no judge task to be set against.
+UNPLACED_TEXT = {
+    "no_counterpart": "这一项没有对应的裁判任务", "no_message": "没指明是奈奈哪条消息", "message_unknown": "指的消息编号对不上",
+    "her_own_message": "指的是她自己的消息", "not_shown_to_her": "指的消息她没看到过", "no_task": "那个会话没有裁判任务",
+    "verdict_unknown": "结论不是 pass、partial、fail", "item_unknown": "没写项目",
+}
+
+
+def _notes_lines(her: dict[str, Any]) -> list[str]:
+    if not her.get("notes"):
+        return ["", "### 她的判断", "", "- 这次运行她没记判断（写法第 2 版起才有）。"]
+    by_item = her.get("by_item") or {}
+    placed = her.get("placed") or {}
+    lines = [
+        "", f"### 她的判断（第三个裁判 `{her.get('judge')}`）", "",
+        "owner 12-05 定了先不进总分：只存下来，和模型裁判、MCP 裁判算一致率。", "",
+        f"- 她一共记了 {her['notes']} 条：" + "；".join(f"{item} {_counts_text(counts)}" for item, counts in by_item.items()),
+        f"- 能和裁判任务对上的：回访题 {placed.get('probe_answer', 0)} 条，会话里的 {placed.get('conversation_audit', 0)} 条。"
+        f"对不上的：{_counts_text({UNPLACED_TEXT.get(why, why): count for why, count in (her.get('unplaced') or {}).items()})}"
+        + (f"（没有对应任务的项目：{_counts_text(her.get('unplaced_by_item') or {})}）" if her.get("unplaced_by_item") else ""),
+    ]
+    if not her.get("seen_known"):
+        lines.append("- 这次运行没留她的上下文，看不出她看到了奈奈哪些消息：会话按奈奈的全部消息比")
+    agreements = her.get("agreement") or []
+    if not agreements:
+        lines.append("- 还没有裁判交过判决，算不了一致率。")
+    for row in agreements:
+        lines += _agreement_lines(row)
+    r4 = her.get("r4_vs_repeats") or {}
+    if r4:
+        lines.append(
+            f"- R4（重复）对黑盒不调模型的重复检测，只看主动搭话：她记了 {r4['her_r4_on_proactive']} 条，检测在她看到的里面找到 {r4['repeats_found']} 条，"
+            f"两边都有 {r4['both']}，只有她 {r4['only_her']}，只有检测 {r4['only_found']}（她不是每处都记）"
+        )
+    r6 = her.get("r6") or {}
+    if r6.get("counted") or r6.get("while_away"):
+        lines.append(
+            f"- R6（主动搭话的时机）：{_counts_text(r6.get('counted') or {})}"
+            + (f"；另有 {len(r6['while_away'])} 条说的是她人不在屏幕前的时候，按 owner 12-05 的话不算问题，不计" if r6.get("while_away") else "")
+        )
+    alone = {item: counts for item, counts in by_item.items() if item in ("R3", "R8")}
+    if alone:
+        lines.append(f"- 现在没有裁判任务对应、只有她一家之言的：{'；'.join(f'{item} {_counts_text(counts)}' for item, counts in alone.items())}（R3 她提的要求守没守，R8 心情不好时接不接得住）")
+    lines += [
+        "- 怎么读这些数：她和裁判对同一件事的记法本来就不一样。她的 R7 把「说错了她说过的事」和「说了她没说过的事」记在一起，"
+        "裁判把后一种记成 unsupported、只作参考不算错，所以另给一个把它也算上的宽口径；裁判没有「没记住」这个判定，"
+        "她记的 R1 不行在裁判那边多半是「没列」；顺带看的项目她只在想记的时候记，没记不等于她觉得没问题。"
+        "所以这里的一致率说明的是两边记法差多少，不是她靠不靠谱的分数。",
+    ]
+    return lines
+
+
+def _table_text(table: dict[str, Any]) -> str:
+    return (
+        f"两边都记 {table['both']}，只有她记 {table['only_her']}，只有裁判记 {table['only_judge']}，都没记 {table['neither']}；"
+        f"一致 {_pct(table['agree'])}，kappa {_count(table['kappa'])}"
+    )
+
+
+def _agreement_lines(row: dict[str, Any]) -> list[str]:
+    probe, audit = row["probe_answer"], row["conversation_audit"]
+    lines = [f"- 和 `{row['judge']}` 比："]
+    if probe["both"]:
+        lines.append(
+            f"  - 回访题：两边都判过 {probe['both']} 道，对不对一致 {probe['agree']} 道；逐标签一致 {probe['exact_agree']} 道"
+            "（她的「不行」不分答错和没答，裁判答错、没答都算和她一致）"
+        )
+    else:
+        lines.append("  - 回访题：没有两边都判过的")
+    if not audit["sessions"]:
+        lines.append("  - 会话：没有两边都判过的")
+        return lines
+    lines += [
+        f"  - 会话：两边都判过 {audit['sessions']} 个会话，比的是她看到的奈奈消息 {audit['messages']} 条",
+        f"    - 「说错了她的事」按裁判自己的定义（说错、用了改口前的旧说法、看错图）：{_table_text(audit['wrong_strict'])}",
+        f"    - 按宽口径（把「说了她没说过的事」也算说错）：{_table_text(audit['wrong_broad'])}",
+        f"    - 「用对了记忆」：{_table_text(audit['right'])}",
+    ]
+    reasons = simuser_side.REASONS
+    if audit.get("only_her_why"):
+        lines.append("    - 只有她记成说错的，为什么：" + "；".join(
+            f"{reasons.get(why, why)} {count} 条" for why, count in audit["only_her_why"].items()
+        ))
+    if audit.get("only_judge_why"):
+        lines.append("    - 只有裁判记成说错的，为什么：" + "；".join(
+            f"{reasons['her_other_item'].format(items=why.split(':', 1)[1]) if why.startswith('her_other_item:') else reasons.get(why, why)} {count} 条"
+            for why, count in audit["only_judge_why"].items()
+        ))
+    for case in (audit.get("examples") or [])[:8]:
+        lines.append(
+            f"    - 第 {case['day']} 天 #{case['seq']}「{_cell(case['text'][:60])}」：她 {case['her'] or '没记'}"
+            + (f"（{_cell(case['her_why'][:60])}）" if case.get("her_why") else "") + f"，裁判 {case['judge']}"
+        )
+    return lines
+
+
+def _ledger_lines(check: dict[str, Any]) -> list[str]:
+    if not check:
+        return []
+    lines = [
+        "", "### 账本核对（账本不改，只标出来、另算一套分）", "",
+        f"- 字面核对（不调模型）：她发了 {check['messages']} 条消息、报了 {check['entries']} 条账本条目，核对了其中日历和人设的 {check['checked']} 条。"
+        f"原话里只有这件事不到 {check['thresholds']['over_below']:.0%} 的字的 {check['over_marked']} 条（可能沾边就报了；其中第一次说出这件事的 {check.get('over_marked_first', '—')} 条，"
+        "后来再提的只是多一条记录，不影响记没记住的分）；"
+        f"原话里有一件没报的事 {check['thresholds']['under_at_least']:.0%} 以上的词（相邻两字）的 {check['under_marked']} 处（可能说了没报）。"
+        f"不做字面核对的来源：{_counts_text(check.get('not_checked_by_source') or {})}；没报的事从哪里找：{check.get('candidates_from')}",
+    ]
+    for row in (check.get("over_examples") or [])[:4]:
+        lines.append(f"  - 可能多报：#{row['message_seq']}「{_cell(row['message'][:50])}」报了「{_cell(str(row['text'])[:40])}」（字 {row['share']:.0%}）")
+    for row in (check.get("under_examples") or [])[:4]:
+        lines.append(f"  - 可能漏报：#{row['message_seq']}「{_cell(row['message'][:50])}」没报「{_cell(str(row['text'])[:40])}」（词 {row['share']:.0%}）")
+    spot = check.get("spot")
+    if not spot:
+        lines.append("- 模型抽查：这次没有跑（新增的模型调用，评测时带模型裁判才跑，见 README）")
+        return lines
+    calls = spot["calls"]
+    random_part, marked = spot["random"], spot["marked"]
+    lines += [
+        f"- 模型抽查（新增的模型调用）：该抽 {spot['sampled']} 条消息（字面标出的和随机抽的一成），有回答的 {spot['answered']} 条",
+        f"  - 随机抽的 {random_part['messages']} 条（代表整次运行）：她报了 {random_part['reported']} 件，模型认为说出了 {random_part['told']} 件；"
+        f"多报 {random_part['over']}（多报率 {_pct(random_part['over_rate'])}），漏报 {random_part['under']}（漏报率 {_pct(random_part['under_rate'])}）",
+        f"  - 字面标出的 {marked['messages']} 条：多报率 {_pct(marked['over_rate'])}，漏报率 {_pct(marked['under_rate'])}；"
+        f"字面标的多报里模型也认为没说出的 {spot['over_marks_confirmed']}/{spot['over_marks_checked']}，"
+        f"字面标的漏报里模型也认为说出了的 {spot['under_marks_confirmed']}/{spot['under_marks_checked']}",
+        f"  - 调用：{calls['model_calls']} 次（失败 {calls['failed']}），输入 {calls['prompt_tokens']}（读缓存 {calls['cached_tokens']}），"
+        f"输出 {calls['completion_tokens']}，约 {calls['cost_usd']} 美元，调用耗时合计 {calls['real_seconds']} 秒；模型 {', '.join(calls['models']) or '—'}",
+    ]
+    for row in (spot.get("examples") or [])[:4]:
+        lines.append(f"  - #{row['message_seq']}「{_cell(row['message'][:50])}」：她报 {row['reported']}，模型认为说出了 {row['said']}")
+    return lines
 
 
 def write(run_dir: Path, report: dict[str, Any]) -> dict[str, str]:
@@ -1222,6 +1573,11 @@ def compare(new: dict[str, Any], old: dict[str, Any]) -> dict[str, Any]:
         allowed = _allowed_drop(new, old, name)
         row = {
             "part": name, "new": now, "old": before, "delta": delta, "allowed_drop": round(allowed, 4),
+            # A part is a share; how many things each run's share is of goes beside it, for runs in
+            # which she said as much as she liked.
+            "samples": {
+                "new": ((new["scores"].get("samples") or {}).get(name)), "old": ((old["scores"].get("samples") or {}).get(name)),
+            },
             # Only when it is a fall whatever the rounding of the two written shares hid: one
             # item of three is 0.3333 against 0.6667, and that is one item and no more.
             "regressed": delta is not None and delta < -(allowed + ROUNDING_SLACK),
@@ -1302,14 +1658,18 @@ def comparison_markdown(result: dict[str, Any]) -> str:
         shares = "、".join(f"{name} {100 * share:.1f}" for name, share in result["open_to_unasked"].items())
         lines.append(f"- 有些结果读的那一天记忆里有没送审的条目，裁判的判断可能和匹配器不同；它们最多能左右这几项（百分点）：{shares}。这几项的门槛已经加上这个量，总分的差里也含着这部分不确定")
     lines.append(f"- 回落超过 {REGRESSION_DROP:.0%} 的分项：{', '.join(result['regressions']) or '无'}")
-    lines += ["", "| 分项 | 这次 | 基线 | 差 | 算回落的门槛 | 回落 |", "| --- | --- | --- | --- | --- | --- |"]
+    lines += ["", "| 分项 | 这次 | 基线 | 差 | 题量（这次 / 基线） | 算回落的门槛 | 回落 |", "| --- | --- | --- | --- | --- | --- | --- |"]
     for row in result["parts"]:
         delta = "—" if row["delta"] is None else f"{100 * row['delta']:+.1f}"
         allowed = f"{100 * row.get('allowed_drop', REGRESSION_DROP):.1f}"
         fell = "是" if row["regressed"] else f"不比（{row['not_compared']}）" if row.get("not_compared") else ""
-        lines.append(f"| {row['part']} | {_pct(row['new'])} | {_pct(row['old'])} | {delta} | {allowed} | {fell} |")
+        counts = row.get("samples") or {}
+        lines.append(
+            f"| {row['part']} | {_pct(row['new'])} | {_pct(row['old'])} | {delta} | {_count(counts.get('new'))} / {_count(counts.get('old'))} "
+            f"| {allowed} | {fell} |"
+        )
     lines += ["", (
-        f"门槛是 {REGRESSION_DROP:.0%}；一个分项的样本少到一个样本就超过这个数时（比如只有 9 条事实），门槛放宽到一个样本的量；"
+        f"每一项都是比例，题量不同也按比例比，题量写在旁边。门槛是 {REGRESSION_DROP:.0%}；一个分项的样本少到一个样本就超过这个数时（比如只有 9 条事实），门槛放宽到一个样本的量；"
         "结果读的那一天记忆里有没送审条目的事实或改口，在两份报告里各占的比例也加进这一项的门槛。"
     )]
     lines += ["", f"- 新出现的问题：{result['issues_new'] or '无'}", f"- 不再出现的问题：{result['issues_gone'] or '无'}", ""]
@@ -1319,5 +1679,6 @@ def comparison_markdown(result: dict[str, Any]) -> str:
 __all__ = [
     "CORRECTION_POINTS", "DETAILS_KEY", "KNOWN_LOOP_CAUSES", "PART_NOTES", "REGRESSION_DROP", "REPORT_FORMAT", "REPORT_JSON", "REPORT_MD", "SETTINGS_FILE", "WEIGHTS", "audit_summary", "simuser_of",
     "build", "compare", "comparison_markdown", "cost_and_time", "curves", "dead_hosts", "empty_room", "evaluation_settings",
-    "failed_model_calls", "probe_summary", "product_issues", "read", "scores", "to_markdown", "worst_cases", "write",
+    "failed_model_calls", "probe_summary", "product_issues", "read", "scores", "scores_without", "simuser_section", "to_markdown",
+    "worst_cases", "write",
 ]

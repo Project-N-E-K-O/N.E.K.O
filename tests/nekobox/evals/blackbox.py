@@ -92,8 +92,11 @@ def sessions_of(messages: list[Message]) -> dict[str, list[Message]]:
 # ------------------------------------------------------------------- repetition
 
 
-def proactive_repetition(messages: list[Message]) -> dict[str, Any]:
-    """Unasked messages that repeat an earlier unasked one, and runs of them nobody answered."""
+def proactive_repetition(messages: list[Message], *, examples_limit: int | None = 40) -> dict[str, Any]:
+    """Unasked messages that repeat an earlier unasked one, and runs of them nobody answered.
+
+    ``examples_limit``: how many repeats to list; None lists them all.
+    """
     unasked = [message for message in messages if message.is_assistant and message.kind == "proactive"]
     token_sets = [textmatch.tokens(message.text) for message in unasked]
     repeats: list[dict[str, Any]] = []
@@ -149,7 +152,7 @@ def proactive_repetition(messages: list[Message]) -> dict[str, Any]:
             "median": streaks[len(streaks) // 2] if streaks else 0,
             "of_5_or_more": sum(1 for value in streaks if value >= 5),
         },
-        "examples": repeats[:40],
+        "examples": repeats if examples_limit is None else repeats[:examples_limit],
     }
 
 

@@ -12,6 +12,7 @@ Commands:
 - ``mcp``     -- serve the run records to an outside agent over MCP (stdio)
 - ``evaluate`` -- evaluate a run: scores, judge tasks, report (``--judge model`` also asks the model judge)
 - ``judge`` / ``report`` / ``agreement`` -- the model judge alone; the report built again; two judges compared
+- ``ledger-check`` -- the ledger's model spot check alone (new model calls), then the report built again
 - ``compare`` -- two runs' reports side by side
 - ``scenarios`` -- the named benchmark scenarios
 - ``patrol``  -- run a scenario, evaluate it, report, and compare with its baseline, in one go
@@ -322,6 +323,7 @@ def cmd_evaluate(args: argparse.Namespace) -> int:
     run_dir = runctl.resolve_run_dir(args.run)
     result = pipeline.evaluate_run(
         run_dir, judge=_judge_settings(args) if args.judge == "model" else None, use_vectors=not args.no_vectors,
+        ledger_spot_check=False if args.no_ledger_check else None,
     )
     _print_scores(result)
     return 0
@@ -335,6 +337,18 @@ def cmd_judge(args: argparse.Namespace) -> int:
     print(json.dumps(done, ensure_ascii=False, indent=2))
     _print_scores(pipeline.rebuild_report(run_dir))
     return 1 if done["tasks_failed"] or done["stopped"] else 0
+
+
+def cmd_ledger_check(args: argparse.Namespace) -> int:
+    from tests.nekobox.evals import pipeline
+
+    run_dir = runctl.resolve_run_dir(args.run)
+    done = pipeline.check_ledger(run_dir, model=args.judge_model or "", budget_usd=args.budget)
+    if done is None:
+        return 2
+    print(json.dumps(done, ensure_ascii=False, indent=2))
+    _print_scores(pipeline.rebuild_report(run_dir))
+    return 1 if done["failed"] or done["stopped"] else 0
 
 
 def cmd_report(args: argparse.Namespace) -> int:
@@ -466,6 +480,10 @@ def main(argv: list[str] | None = None) -> int:
     evaluate.add_argument("--run", required=True, help="the run's directory name")
     evaluate.add_argument("--judge", choices=("none", "model"), default="none", help="also ask the model judge (needs a key)")
     evaluate.add_argument("--no-vectors", action="store_true", help="do not load the embedding model (duplicates are then found by words only)")
+    evaluate.add_argument(
+        "--no-ledger-check", action="store_true", dest="no_ledger_check",
+        help="with --judge model: do not put a sample of her messages to the model to check the ledger",
+    )
     judge_options(evaluate)
     evaluate.set_defaults(handler=cmd_evaluate)
     judge = commands.add_parser("judge", help="let the model judge the tasks of an evaluated run that it has not judged yet")
@@ -474,6 +492,11 @@ def main(argv: list[str] | None = None) -> int:
     judge.add_argument("--limit", type=int, help="at most this many tasks")
     judge_options(judge)
     judge.set_defaults(handler=cmd_judge)
+    ledger = commands.add_parser("ledger-check", help="the ledger's model spot check alone (new model calls), then the report again")
+    ledger.add_argument("--run", required=True)
+    ledger.add_argument("--judge-model", dest="judge_model", help="the model; default: the key file's judge_model, else gpt-6.2-sol")
+    ledger.add_argument("--budget", type=float, default=1.0, help="most US dollars the spot check may spend in this pass")
+    ledger.set_defaults(handler=cmd_ledger_check)
     report = commands.add_parser("report", help="build a run's report again, e.g. after an outside judge handed in verdicts")
     report.add_argument("--run", required=True)
     report.add_argument("--judge", help="whose verdicts the scores use, e.g. mcp:claude; default the model judge")
