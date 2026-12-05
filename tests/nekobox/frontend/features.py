@@ -1004,12 +1004,15 @@ class Features:
         fate = "answered" if status == 200 else "stale" if status == 409 else "refused"
         if status is None or status == 504:
             waits = await self._still_waits(task_id, question_id)
-            fate = "unsure" if waits is None else "refused" if waits else "gone"
+            fate = "unsure" if waits is None else "waits" if waits else "gone"
         self._note("settings_answer", now, task_id=task_id, setting_key=card.get("key", ""), choice=button.action["choice"],
                    status=status, outcome=outcome, fate=fate)
         if fate == "refused":
-            # The card stays and can be pressed again.
+            # Turned away: nothing was taken. The card stays and can be pressed again.
             return [Shown(UI, f"{stamp}，但没送出去（出错了），卡片还在，可以再点。", now, "settings")]
+        if fate == "waits":
+            # Not known whether it got there; the question still waited when looked at, so it can be answered again.
+            return [Shown(UI, f"{stamp}，不知道送到没有；刚才看它还在等答复，卡片还在，可以再点。", now, "settings")]
         if fate == "unsure":
             # Not to be answered again until it is known whether this one was taken: the card stays, greyed,
             # and is looked into at every look of the page (``lookFor`` on the page) until that is known.
@@ -1198,7 +1201,7 @@ class Features:
             self._note("settings_answer_looked_into", now, task_id=task_id, waits=waits)
             if waits:
                 buttons = self.pressables.offer(f"settings:{task_id}", list(card.get("items") or []))
-                shown.append(Shown(UI, f"[{_clock(now)}] 「调整设置」卡片（{card['name']}）上次没送到，又能点了：{buttons_text(buttons)}",
+                shown.append(Shown(UI, f"[{_clock(now)}] 「调整设置」卡片（{card['name']}）刚才看还在等答复，又能点了：{buttons_text(buttons)}",
                                    now, "settings"))
             else:
                 self._settings_cards.pop(task_id, None)
@@ -1267,6 +1270,11 @@ class Features:
                     self._note("settings_withdrawn", now, task_id=task_id, was_up=had)
                     if had and card is not None:
                         shown.append(Shown(UI, f"[{_clock(now)}] 「调整设置」卡片（{card['name']}）收起了。", now, "settings"))
+                elif task_id in self._settings_cards:
+                    # The same card again (the page reconnected): it is up already, or greyed while the fate of
+                    # an answer is not known. Either stays as it is.
+                    self._note("settings_card_again", now, task_id=task_id,
+                               unsure=bool(self._settings_cards[task_id].get("unsure")))
                 else:
                     shown.extend(await self._settings_card(frame, now))
         return shown

@@ -918,7 +918,7 @@ def test_a_settings_answer_that_did_not_get_through_leaves_the_card_to_press_aga
     assert len([item for item in backend.requests if item["path"].endswith("/answer")]) == 2
 
 
-@pytest.mark.parametrize("still_waiting, card_stays, says", [(True, True, "卡片还在"), (False, False, "不知道改没改成")])
+@pytest.mark.parametrize("still_waiting, card_stays, says", [(True, True, "刚才看它还在等答复"), (False, False, "不知道改没改成")])
 def test_an_answer_of_unknown_fate_is_looked_into_like_the_page_does(still_waiting, card_stays, says):
     backend = Backend()
     backend.answer_outcome = "drop"
@@ -959,7 +959,7 @@ def test_an_answer_whose_fate_cannot_even_be_looked_into_greys_the_card_until_it
         return pressed, meanwhile, known
 
     pressed, meanwhile, known = _run(scenario())
-    assert "不知道送到没有" in pressed[0].text
+    assert "不知道送到没有" in pressed[0].text and "卡片先灰着" in pressed[0].text
     # Greyed: nothing to press while its fate is not known, and nothing said while it is still not known.
     assert meanwhile == []
     if still_waiting:
@@ -986,3 +986,36 @@ def test_an_accepted_song_keeps_the_music_taken_for_a_songs_length_though_nothin
     assert features.proactive_request()["is_music_occupied"] is False
     _run(features.on_page_closed(DAY1_MORNING + 70))
     assert features.proactive_request(DAY1_MORNING + 71)["is_music_occupied"] is False
+
+
+def test_the_same_card_coming_again_leaves_a_greyed_card_greyed_and_a_card_up_as_it_is():
+    backend = Backend()
+    backend.answer_outcome = "drop"
+    backend.questions_unreadable = True
+    features = _features(backend)
+
+    async def scenario():
+        features.page._ui_frames.append(_card())
+        card = await features.take_frames(DAY1_MORNING)
+        label = _labels(card)["只这一次"]
+        await features.press(label, DAY1_MORNING + 5)
+        # The page reconnects and the server sends the waiting card again: still greyed, nothing to press.
+        features.page._ui_frames.append(_card())
+        again = await features.take_frames(DAY1_MORNING + 20)
+        return again
+
+    again = _run(scenario())
+    assert again == [] and not features.pressables.groups()
+    assert features._settings_cards["self-settings:Nana:ss-abc"]["unsure"] is True
+
+    up = _features(Backend())
+
+    async def twice():
+        up.page._ui_frames.append(_card())
+        first = await up.take_frames(DAY1_MORNING)
+        up.page._ui_frames.append(_card())
+        return first, await up.take_frames(DAY1_MORNING + 1)
+
+    first, second = _run(twice())
+    assert len(first) == 1 and second == [] and _labels(first)["只这一次"] == "b1"
+    assert up.pressables.get("b1") is not None
