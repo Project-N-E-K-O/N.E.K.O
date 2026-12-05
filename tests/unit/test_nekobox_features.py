@@ -75,6 +75,7 @@ class Backend:
         self.questions: list[dict] = []
         self.answer_outcome = "accepted"
         self.expired: set[str] = set()
+        self.disabled: set[str] = set()
         self.choice_failures = 0
         self.search_results: list[dict] = []
         self.stale_token_once = False
@@ -136,9 +137,11 @@ class Backend:
         if path.startswith("/api/proactive/recommendations/") and path.endswith("/events"):
             recommendation_id = path.split("/")[4]
             if recommendation_id in self.unavailable:
-                return httpx.Response(503, json={"success": False, "error": "feedback_store_unavailable"})
+                return httpx.Response(503, json={"success": False, "error_code": "feedback_unavailable"})
             if recommendation_id in self.expired:
-                return httpx.Response(409, json={"success": False, "error": "recommendation_expired"})
+                return httpx.Response(409, json={"success": False, "error_code": "recommendation_expired"})
+            if recommendation_id in self.disabled:
+                return httpx.Response(409, json={"success": False, "error_code": "recommendation_disabled"})
             return httpx.Response(200, json={"success": True, "applied": True, "state": body["kind"],
                                              "playback_grant": body["kind"] == "accepted", "action_grant": True})
         if path == "/api/proactive/music_card_decision":
@@ -609,7 +612,18 @@ def test_an_expired_card_says_so_and_an_unknown_label_presses_nothing():
         return expired, unknown
 
     expired, unknown = _run(scenario())
-    assert "已经过期" in expired[0].text and "没有 [b99] 可点" in unknown[0].text
+    assert "这张卡片已经过期了" in expired[0].text and "没有 [b99] 可点" in unknown[0].text
+
+    # A category turned off in the settings meanwhile says so, from the error code the endpoint sends.
+    backend2 = Backend()
+    backend2.disabled = {"r-video"}
+    features2 = _features(backend2)
+
+    async def disabled_card():
+        shown = await features2.on_proactive_answer({**ANSWER, "music_recommendation": None}, DAY1_MORNING)
+        return await features2.press(_labels(shown)["查看"], DAY1_MORNING + 2)
+
+    assert "这类推荐已经在设置里关掉了" in _run(disabled_card())[0].text
 
 
 def test_closing_the_window_takes_every_card_down():

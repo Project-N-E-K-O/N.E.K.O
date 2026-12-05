@@ -981,7 +981,8 @@ class Features:
     @staticmethod
     def _gone_text(answer: dict[str, Any]) -> str:
         """What a 409 on a card's event means to her."""
-        error = str(answer.get("error") or answer.get("detail") or "")
+        # The endpoint answers ``{"success": false, "error_code": ...}`` (``recommendation_router.py``).
+        error = str(answer.get("error_code") or answer.get("error") or answer.get("detail") or "")
         if "disabled" in error:
             return "这类推荐已经在设置里关掉了"
         if "expired" in error:
