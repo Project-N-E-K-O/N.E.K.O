@@ -252,7 +252,9 @@ def test_no_unlisted_production_call_site():
             if relative in ("memory/embeddings.py", "memory/embeddings_fallback.py"):
                 continue
             text = path.read_text(encoding="utf-8", errors="replace")
-            if ".embed(" not in text and "embed_batch" not in text:
+            # Cheap text filter only; the AST decides (``svc.embed ("x")`` with
+            # a space before the bracket is still a call).
+            if "embed" not in text:
                 continue
             if _purposes_in(path):
                 unlisted.append(relative)
