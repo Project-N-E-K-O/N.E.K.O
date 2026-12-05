@@ -1,15 +1,31 @@
+"""Source-switch transactions (builtin -> user/market override).
+
+Provides both:
+* :func:`switch_builtin_to_generation` — unified Stage D2+ 2-phase generation
+  override backed directly by :class:`PluginInstallationTransaction`.
+* :func:`switch_builtin_source` — compatibility entry point for existing
+  ``plugin_cli/service.py`` callers until Stage D2 migrates them, updated to use
+  Windows long-path helpers (:func:`replace_long`, :func:`rmtree_long`).
+"""
+
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
+import os
 from pathlib import Path
-import shutil
 from typing import Any
 
 from plugin.core.state import state
 from plugin.logging_config import get_logger
+from plugin.server.application.plugins.installation_transactions.transaction import (
+    InstallTransactionError,
+    InstallTransactionRequest,
+    PluginInstallationTransaction,
+)
 from plugin.server.domain.errors import ServerDomainError
+from plugin.utils.long_path import replace_long, rmtree_long, to_long_path
 
 logger = get_logger("server.application.plugins.source_switch")
 
@@ -78,6 +94,8 @@ class SourceSwitchResult:
     code: str
     effective_source: str
     restarted: bool
+    rel_code_path: str | None = None
+    plugin_dir: Path | None = None
 
 
 class SourceSwitchError(RuntimeError):
@@ -108,6 +126,67 @@ class SourceSwitchError(RuntimeError):
         return payload
 
 
+async def switch_builtin_to_generation(
+    *,
+    plugin_id: str,
+    confirmation_token: str,
+    request: InstallTransactionRequest,
+    rebuild_plan: Callable[[], Awaitable[Mapping[str, object]]],
+    prepare_payload: Callable[[Path], Awaitable[dict[str, Any]]],
+    validate_promoted_source: Callable[[Path], Awaitable[None]] | None = None,
+    transaction: PluginInstallationTransaction | None = None,
+) -> SourceSwitchResult:
+    """Atomically override a built-in plugin with a new ``.g/<8hex>/<id>`` generation."""
+    if not plugin_id or not confirmation_token:
+        raise ValueError("source switch requires plugin id and confirmation token")
+    if "." in plugin_id:
+        raise ValueError("source switch plugin id must not contain dots")
+
+    rebuilt_plan = await rebuild_plan()
+    if (
+        rebuilt_plan.get("action") != "override_builtin"
+        or rebuilt_plan.get("plugin_id") != plugin_id
+        or rebuilt_plan.get("current_source") != "builtin"
+        or rebuilt_plan.get("target_source") != request.channel
+        or rebuilt_plan.get("confirmation_token") != confirmation_token
+    ):
+        raise SourceSwitchError(
+            code="override_source_changed",
+            stage="rebuild_plan",
+            cause=RuntimeError("builtin override plan changed before promotion"),
+        )
+
+    tx = transaction if transaction is not None else PluginInstallationTransaction()
+    try:
+        tx_result = await tx.install_or_replace(
+            request,
+            prepare_payload=prepare_payload,
+            post_commit_validate=validate_promoted_source,
+        )
+    except InstallTransactionError as exc:
+        rollback_code = (
+            "override_rollback_completed"
+            if exc.rollback_status == "completed"
+            else "override_rollback_incomplete"
+        )
+        primary_code = "override_start_failed" if exc.stage == "restart" else rollback_code
+        raise SourceSwitchError(
+            code=primary_code,
+            stage=exc.stage,
+            cause=exc.cause,
+            rollback_code=rollback_code,
+        ) from exc
+
+    return SourceSwitchResult(
+        plugin_id=plugin_id,
+        code="override_completed",
+        effective_source=request.channel,
+        restarted=tx_result.restarted,
+        rel_code_path=tx_result.rel_code_path,
+        plugin_dir=tx_result.plugin_dir,
+    )
+
+
 def _validate_switch_paths_sync(request: SourceSwitchRequest) -> None:
     pairs = [(request.staged_plugin_dir, request.target_plugin_dir, "plugin")]
     if (request.staged_profile_dir is None) != (request.target_profile_dir is None):
@@ -129,13 +208,12 @@ def _validate_switch_paths_sync(request: SourceSwitchRequest) -> None:
 
 
 def _promote_directory_sync(staging: Path, target: Path) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
-    staging.rename(target)
+    os.makedirs(to_long_path(target.parent), exist_ok=True)
+    replace_long(staging, target)
 
 
 async def _promote_directory(staging: Path, target: Path) -> None:
     """Finish the atomic rename before propagating task cancellation."""
-
     promotion = asyncio.create_task(
         asyncio.to_thread(_promote_directory_sync, staging, target)
     )
@@ -146,20 +224,18 @@ async def _promote_directory(staging: Path, target: Path) -> None:
             try:
                 await promotion
             except BaseException:
-                # The original cancellation remains the transaction's cause;
-                # rollback derives ownership from the settled filesystem.
                 pass
         raise
 
 
 def _remove_owned_directory_sync(path: Path) -> None:
-    if not path.exists():
+    if not os.path.lexists(to_long_path(path)):
         return
     if path.is_symlink():
         raise OSError(f"refusing to remove symbolic-link source switch path: {path}")
     if not path.is_dir():
         raise NotADirectoryError(path)
-    shutil.rmtree(path)
+    rmtree_long(path)
 
 
 def _evict_plugin_modules_sync(plugin_id: str) -> None:
@@ -184,17 +260,15 @@ def _runtime_load_failure_sync(plugin_id: str) -> tuple[str, str] | None:
             return None
         error_type = str(raw_meta.get("runtime_load_error_type") or "unknown")
         if error_type == "PythonDependenciesPending":
-            # Not broken: the package ships uv.lock instead of vendor/, and
-            # starting it offers to install them (plugin_lock_dependencies.py).
             return None
         error_phase = str(raw_meta.get("runtime_load_error_phase") or "unknown")
     return error_type, error_phase
 
 
-def _needs_lock_dependencies(plugin_dir: Path) -> bool:
+def _needs_lock_dependencies(plugin_dir: Path, *, plugin_id: str | None = None) -> bool:
     from plugin.server.application.plugin_lock_dependencies import dependencies_pending
 
-    return dependencies_pending(plugin_dir)
+    return dependencies_pending(plugin_dir, plugin_id=plugin_id)
 
 
 def _validate_rebuilt_plan(plan: Mapping[str, object], request: SourceSwitchRequest) -> None:
@@ -213,9 +287,6 @@ def _validate_rebuilt_plan(plan: Mapping[str, object], request: SourceSwitchRequ
 
 
 def _drop_permissions(plugin_id: str) -> None:
-    """Fail-safe after an incomplete rollback: no grants for code that may
-    still be the Market version (dropped as a source change would). Never
-    raises."""
     from plugin.server.application.plugins.permission_service import (
         drop_grants_on_source_change,
     )
@@ -276,10 +347,7 @@ async def _rollback_switch(
 
     if plugin_promoted:
         try:
-            await asyncio.to_thread(
-                _evict_plugin_modules_sync,
-                request.plugin_id,
-            )
+            await asyncio.to_thread(_evict_plugin_modules_sync, request.plugin_id)
         except Exception as exc:
             complete = False
             logger.error(
@@ -335,12 +403,7 @@ async def switch_builtin_source(
     stop: AsyncPluginAction,
     start: AsyncPluginAction,
 ) -> SourceSwitchResult:
-    """Atomically switch a running builtin plugin to its Market override.
-
-    Package download, SHA verification, extraction and manifest inspection are
-    deliberately caller-owned. This transaction begins with a validated hidden
-    staging directory and never reads, copies, moves or removes plugin state.
-    """
+    """Atomically switch a running builtin plugin to its Market override."""
     if not request.plugin_id or not request.confirmation_token:
         raise ValueError("source switch requires plugin id and confirmation token")
     if "." in request.plugin_id:
@@ -356,14 +419,7 @@ async def switch_builtin_source(
     )
     from plugin.server.infrastructure.plugin_permissions import PluginSource
 
-    # The rebuilt plan has confirmed the builtin is the current source. A
-    # record without a source yet (e.g. one imported on first use while the
-    # source could not be resolved) is bound to it before anything changes,
-    # so the Market source that follows is a source change, not a first
-    # binding. When that cannot be saved the switch stops here, unchanged.
     await asyncio.to_thread(bind_permission_source, request.plugin_id, PluginSource("builtin"))
-    # A rollback can put the builtin's grants back after a restart has
-    # reconciled them to the Market source. Never raises.
     permissions_before = await asyncio.to_thread(snapshot_permissions, request.plugin_id)
     was_running = await is_running(request.plugin_id)
     plugin_promoted = False
@@ -376,10 +432,7 @@ async def switch_builtin_source(
 
         stage = "promote_plugin"
         try:
-            await _promote_directory(
-                request.staged_plugin_dir,
-                request.target_plugin_dir,
-            )
+            await _promote_directory(request.staged_plugin_dir, request.target_plugin_dir)
         finally:
             plugin_promoted = (
                 request.target_plugin_dir.is_dir()
@@ -388,10 +441,7 @@ async def switch_builtin_source(
         if request.staged_profile_dir is not None and request.target_profile_dir is not None:
             stage = "promote_profile"
             try:
-                await _promote_directory(
-                    request.staged_profile_dir,
-                    request.target_profile_dir,
-                )
+                await _promote_directory(request.staged_profile_dir, request.target_profile_dir)
             finally:
                 profile_promoted = (
                     request.target_profile_dir.is_dir()
@@ -399,8 +449,6 @@ async def switch_builtin_source(
                 )
 
         stage = "write_lock"
-        # A callback may persist the new row and then be cancelled before it
-        # returns, so rollback must treat the write as attempted.
         lock_may_have_changed = True
         await commit_lock()
         stage = "refresh_registry"
@@ -409,10 +457,7 @@ async def switch_builtin_source(
         expected_path = (request.target_plugin_dir / "plugin.toml").resolve(strict=False)
         if effective_path != expected_path:
             raise RuntimeError("registry did not select the promoted user source")
-        load_failure = await asyncio.to_thread(
-            _runtime_load_failure_sync,
-            request.plugin_id,
-        )
+        load_failure = await asyncio.to_thread(_runtime_load_failure_sync, request.plugin_id)
         if load_failure is not None:
             error_type, error_phase = load_failure
             raise RuntimeError(
@@ -422,10 +467,11 @@ async def switch_builtin_source(
         stage = "validate_promoted_source"
         await validate_promoted_source()
 
-        # As in replace_plugin: an override waiting for its uv.lock
-        # dependencies stays installed and stopped instead of being started
-        # (the start would refuse) and rolled back.
-        restarted = was_running and not await asyncio.to_thread(_needs_lock_dependencies, request.target_plugin_dir)
+        restarted = was_running and not await asyncio.to_thread(
+            _needs_lock_dependencies,
+            request.target_plugin_dir,
+            plugin_id=request.plugin_id,
+        )
         if restarted:
             stage = "start_market"
             await start(request.plugin_id)
@@ -434,6 +480,7 @@ async def switch_builtin_source(
             code="override_completed",
             effective_source="market",
             restarted=restarted,
+            plugin_dir=request.target_plugin_dir,
         )
     except BaseException as exc:
         rollback_code = await _rollback_switch(
@@ -450,16 +497,7 @@ async def switch_builtin_source(
             stop=stop,
             start=start,
         )
-        # After the rollback restart (which reconciles to the builtin source).
-        # Inspect disk, not intent: the builtin's grants go back only if the
-        # Market code is really gone; otherwise they must not stay with it.
-        if not plugin_promoted or not await asyncio.to_thread(
-            request.target_plugin_dir.exists
-        ):
-            # Unlike replace_plugin, the install source switches inside this
-            # transaction, so a concurrent first-use import may bind grants to
-            # the Market source even while the plugin is stopped: a missing
-            # snapshot always leaves the rollback incomplete.
+        if not plugin_promoted or not await asyncio.to_thread(request.target_plugin_dir.exists):
             if not await asyncio.to_thread(permissions_before.restore, request.plugin_id):
                 rollback_code = "override_rollback_incomplete"
         else:
@@ -476,3 +514,15 @@ async def switch_builtin_source(
             cause=exc,
             rollback_code=rollback_code,
         ) from exc
+
+
+__all__ = [
+    "SourceSwitchError",
+    "SourceSwitchRequest",
+    "SourceSwitchResult",
+    "plugin_is_running_for_source_switch",
+    "start_plugin_for_source_switch",
+    "stop_plugin_for_source_switch",
+    "switch_builtin_source",
+    "switch_builtin_to_generation",
+]

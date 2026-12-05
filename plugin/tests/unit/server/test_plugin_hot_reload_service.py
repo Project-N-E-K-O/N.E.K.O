@@ -913,3 +913,78 @@ async def test_restart_drain_keeps_the_largest_recorded_timeout(tmp_path: Path, 
     finally:
         release.set()
         assert await task  # the helper task exits cleanly
+
+
+@pytest.mark.asyncio
+async def test_hot_reload_switches_watched_root_on_generation_upgrade(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_default_plugin_entry,
+    )
+
+    user_exec_root = tmp_path / "exec"
+    gen1_dir = user_exec_root / ".g" / "aaaaaaaa" / "demo"
+    gen2_dir = user_exec_root / ".g" / "bbbbbbbb" / "demo"
+    _write_plugin_source(gen1_dir)
+    _write_plugin_source(gen2_dir)
+
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+
+    def _seed_gen1(doc: dict) -> None:
+        plugin_rec = make_default_plugin_entry()
+        plugin_rec["install"] = {
+            "root_id": "user",
+            "rel_code_path": ".g/aaaaaaaa/demo",
+            "plugin_id": "demo",
+            "channel": "market",
+            "reason": "user_requested",
+            "removed": False,
+        }
+        doc.setdefault("plugins", {})["demo"] = plugin_rec
+
+    store.mutate(_seed_gen1)
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.code_catalog.get_host_state_store",
+        lambda: store,
+    )
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(user_exec_root))
+    monkeypatch.setattr(module, "PLUGIN_HOT_RELOAD", True)
+    monkeypatch.setattr(module, "PLUGIN_HOT_RELOAD_DEBOUNCE", 0.0)
+    monkeypatch.setattr(module, "plugin_is_running_sync", lambda pid: pid == "demo")
+    monkeypatch.setattr(module, "_project_lease_busy_sync", lambda pid: False)
+    monkeypatch.setattr(
+        module.state,
+        "plugins",
+        {"demo": {"config_path": str((gen1_dir / "plugin.toml").resolve())}},
+    )
+
+    lifecycle = _FakeLifecycleService()
+    service = module.PluginHotReloadService(lifecycle_service=lifecycle)
+    stop_event = asyncio.Event()
+
+    # Baseline on gen1
+    await service._tick(stop_event)
+    assert list(service._signatures.keys()) == [("demo", gen1_dir.resolve())]
+    assert lifecycle.reload_calls == []
+
+    # Upgrade to gen2: watcher switches key to (demo, gen2) cleanly without spurious reload.
+    def _switch_gen2(doc: dict) -> None:
+        doc["plugins"]["demo"]["install"]["rel_code_path"] = ".g/bbbbbbbb/demo"
+
+    store.mutate(_switch_gen2)
+    await service._tick(stop_event)
+    assert list(service._signatures.keys()) == [("demo", gen2_dir.resolve())]
+    assert lifecycle.reload_calls == []
+
+    # Editing stale gen1 does not trigger reload, while editing active gen2 does.
+    (gen1_dir / "__init__.py").write_text("VALUE = 999\n", encoding="utf-8")
+    await service._tick(stop_event)
+    assert lifecycle.reload_calls == []
+
+    (gen2_dir / "__init__.py").write_text("VALUE = 42\n", encoding="utf-8")
+    await service._tick(stop_event)
+    await service._tick(stop_event)
+    assert lifecycle.reload_calls == ["demo"]

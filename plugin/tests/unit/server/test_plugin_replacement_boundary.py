@@ -50,6 +50,8 @@ def test_replacement_callers_share_one_narrow_typed_transaction() -> None:
     assert set(transaction_parameters) == {
         "layout",
         "install_new",
+        "prepare_payload",
+        "transaction_request",
         "additional_targets",
         "preserve_targets",
         "initialize_runtime_config",

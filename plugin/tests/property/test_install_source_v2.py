@@ -347,7 +347,8 @@ def test_property_3_record_market_install_field_fidelity(
     and field-faithful for ``record_market_install``.
     """
 
-    directory_name = "p_" + plugin_id[:6].lower().replace(" ", "_") or "p"
+    safe_suffix = "".join(ch for ch in plugin_id[:6].lower() if ch.isalnum() or ch in {"_", "-"})
+    directory_name = f"p_{safe_suffix or 'x'}"
     market_detail = {
         "plugin_market_id": plugin_id,
         "version": latest["version"],
@@ -405,7 +406,8 @@ def test_property_3_record_market_upgrade_previous_version(
 
     assume(latest_old["version"] != latest_new["version"])
 
-    directory_name = "u_" + plugin_id[:6].lower().replace(" ", "_") or "u"
+    safe_suffix = "".join(ch for ch in plugin_id[:6].lower() if ch.isalnum() or ch in {"_", "-"})
+    directory_name = f"u_{safe_suffix or 'x'}"
 
     # First install (creates the prior entry).
     old_entry, _ = manager.record_market_install(

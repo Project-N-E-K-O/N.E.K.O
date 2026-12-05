@@ -1143,3 +1143,134 @@ async def test_override_refresh_preserves_only_running_config_path_alias(
             module.state.plugin_hosts.update(hosts_backup)
         with module.state._snapshot_cache_lock:
             module.state._snapshot_cache = cache_backup
+
+
+@pytest.mark.asyncio
+async def test_generation_switch_replaces_in_place_never_renames_and_clears_pending_gc(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_default_plugin_entry,
+    )
+
+    user_exec_root = tmp_path / "exec"
+    gen1_dir = user_exec_root / ".g" / "11111111" / "demo"
+    gen2_dir = user_exec_root / ".g" / "22222222" / "demo"
+    for target_dir, version in ((gen1_dir, "1.0.0"), (gen2_dir, "2.0.0")):
+        target_dir.mkdir(parents=True, exist_ok=True)
+        (target_dir / "__init__.py").write_text("class DemoPlugin:\n    pass\n", encoding="utf-8")
+        (target_dir / "plugin.toml").write_text(
+            "\n".join(
+                [
+                    "[plugin]",
+                    'id = "demo"',
+                    'name = "demo"',
+                    'type = "plugin"',
+                    'entry = "plugins.demo:DemoPlugin"',
+                    f'version = "{version}"',
+                    "",
+                    "[plugin_runtime]",
+                    "enabled = true",
+                    "auto_start = false",
+                    "",
+                ]
+            ),
+            encoding="utf-8",
+        )
+        _write_packaged_metadata_fixture(target_dir, entry_ids=["ping"])
+
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+
+    def _activate_gen1(doc: dict) -> None:
+        plugin_rec = make_default_plugin_entry()
+        plugin_rec["install"] = {
+            "root_id": "user",
+            "rel_code_path": ".g/11111111/demo",
+            "plugin_id": "demo",
+            "channel": "market",
+            "reason": "user_requested",
+            "removed": False,
+        }
+        doc.setdefault("plugins", {})["demo"] = plugin_rec
+
+    store.mutate(_activate_gen1)
+    monkeypatch.setattr(
+        "plugin.server.infrastructure.host_state_store.get_host_state_store",
+        lambda: store,
+    )
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.code_catalog.get_host_state_store",
+        lambda: store,
+    )
+    monkeypatch.setattr(module, "PLUGIN_CONFIG_ROOTS", (user_exec_root,))
+
+    plugins_backup = copy.deepcopy(module.state.plugins)
+    hosts_backup = dict(module.state.plugin_hosts)
+    cache_backup = copy.deepcopy(module.state._snapshot_cache)
+    try:
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins.clear()
+        with module.state.acquire_plugin_hosts_write_lock():
+            module.state.plugin_hosts.clear()
+
+        service = module.PluginRegistryService()
+        first = await service.refresh_registry()
+        assert first["success"] is True
+        assert first["added"] == ["demo"]
+        with module.state.acquire_plugins_read_lock():
+            assert Path(module.state.plugins["demo"]["config_path"]).resolve() == (gen1_dir / "plugin.toml").resolve()
+            assert "demo_1" not in module.state.plugins
+
+        # Switch HostStateStore to gen2 while gen1 still lingers on disk in pending_gc.
+        def _switch_to_gen2(doc: dict) -> None:
+            doc["plugins"]["demo"]["install"]["rel_code_path"] = ".g/22222222/demo"
+            doc["pending_gc"] = [
+                {
+                    "kind": "code",
+                    "rel_path": ".g/11111111/demo",
+                    "plugin_id": "demo",
+                    "enqueued_at": "2026-01-01T00:00:00Z",
+                }
+            ]
+
+        store.mutate(_switch_to_gen2)
+
+        upgraded = await service.refresh_registry()
+        assert upgraded["success"] is True
+        with module.state.acquire_plugins_read_lock():
+            assert set(module.state.plugins.keys()) == {"demo"}
+            assert "demo_1" not in module.state.plugins
+            assert Path(module.state.plugins["demo"]["config_path"]).resolve() == (gen2_dir / "plugin.toml").resolve()
+            assert module.state.plugins["demo"]["version"] == "2.0.0"
+
+        # Uninstall gen2 into pending_gc while gen2/plugin.toml still sits briefly on disk.
+        def _uninstall_gen2(doc: dict) -> None:
+            doc["plugins"]["demo"]["install"]["removed"] = True
+            doc["plugins"]["demo"]["install"]["removed_at"] = "2026-01-02T00:00:00Z"
+            doc["pending_gc"].append(
+                {
+                    "kind": "code",
+                    "rel_path": ".g/22222222/demo",
+                    "plugin_id": "demo",
+                    "enqueued_at": "2026-01-02T00:00:00Z",
+                }
+            )
+
+        store.mutate(_uninstall_gen2)
+
+        removed = await service.refresh_registry()
+        assert removed["success"] is True
+        assert removed["removed"] == ["demo"]
+        with module.state.acquire_plugins_read_lock():
+            assert "demo" not in module.state.plugins
+    finally:
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins.clear()
+            module.state.plugins.update(plugins_backup)
+        with module.state.acquire_plugin_hosts_write_lock():
+            module.state.plugin_hosts.clear()
+            module.state.plugin_hosts.update(hosts_backup)
+        with module.state._snapshot_cache_lock:
+            module.state._snapshot_cache = cache_backup

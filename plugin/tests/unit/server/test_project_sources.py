@@ -67,16 +67,22 @@ def test_cli_and_reload_scan_the_same_plugin_python_files(tmp_path, monkeypatch)
 
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch, tmp_path):
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        reset_host_state_store_for_testing,
+    )
+
     installed = tmp_path / "installed"
     installed.mkdir()
+    host_store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    reset_host_state_store_for_testing()
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(tmp_path / "plugin_host_state.json"))
+    monkeypatch.setattr(autostart_approvals, "_store", lambda: host_store)
     monkeypatch.setattr(settings, "get_plugin_state_root", lambda: tmp_path / "state" / "plugins")
     monkeypatch.setattr(settings, "PLUGIN_CONFIG_ROOTS", (installed,))
     monkeypatch.setattr(registry_service, "PLUGIN_CONFIG_ROOTS", (installed,))
     monkeypatch.setenv("NEKO_PLUGIN_OPERATION_LOCK_PATH", str(tmp_path / "operation.lock"))
     monkeypatch.setattr(state, "plugins", {})
-    monkeypatch.setattr(autostart_approvals, "_cache", set())
-    monkeypatch.setattr(autostart_approvals, "_load_failed", False)
-    monkeypatch.setattr(autostart_approvals, "_save_locked", lambda _value: True)
     return installed
 
 

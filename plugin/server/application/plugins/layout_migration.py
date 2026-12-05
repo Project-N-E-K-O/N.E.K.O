@@ -17,6 +17,11 @@ from pathlib import Path
 from typing import Any
 
 
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+from plugin.server.infrastructure.host_state_store import (
+    HostStateStore,
+    get_host_state_store,
+)
 from plugin.settings import (
     PLUGIN_EXEC_STATE_ROOT_COLLISION,
     PluginExecStateRootCollisionError,
@@ -346,6 +351,59 @@ def _copy_legacy_plugin_tree(source: Path, staging: Path) -> None:
     shutil.copytree(source, staging, symlinks=False, ignore=_ignore)
 
 
+def _resolve_layout_host_state_store(
+    exec_root: Path,
+    *,
+    host_state_store: HostStateStore | None = None,
+) -> HostStateStore | None:
+    """Return the ``HostStateStore`` scoped to ``exec_root`` when applicable."""
+    if host_state_store is not None:
+        return host_state_store
+    try:
+        active_exec_root = get_user_plugin_exec_root().resolve(strict=False)
+    except Exception:
+        return None
+    if exec_root.resolve(strict=False) != active_exec_root:
+        return None
+    try:
+        return get_host_state_store()
+    except Exception:
+        return None
+
+
+def _read_host_state_migrated_ids(store: HostStateStore | None) -> set[str]:
+    if store is None:
+        return set()
+    try:
+        store.refresh_if_changed()
+        if store.corrupt_locked:
+            return set()
+        return set(store.list_legacy_layout_migrated_ids())
+    except Exception:
+        return set()
+
+
+def _record_host_state_migrated_id(
+    store: HostStateStore | None,
+    plugin_id: str,
+) -> None:
+    if store is None or not plugin_id:
+        return
+    try:
+        store.refresh_if_changed()
+        if store.corrupt_locked:
+            return
+
+        def _append(draft: dict[str, Any]) -> None:
+            ids = draft.setdefault("legacy_layout_migrated_ids", [])
+            if plugin_id not in ids:
+                ids.append(plugin_id)
+
+        store.mutate(_append, skip_if_unchanged=True)
+    except Exception:
+        pass
+
+
 def _migrate_legacy_plugin_layout_sync(
     *,
     state_root: Path,
@@ -353,6 +411,7 @@ def _migrate_legacy_plugin_layout_sync(
     ledger_path: Path,
     builtin_root: Path,
     profiles_root: Path | None = None,
+    host_state_store: HostStateStore | None = None,
 ) -> LayoutMigrationResult:
     state_root = state_root.resolve(strict=False)
     exec_root = exec_root.resolve(strict=False)
@@ -412,8 +471,17 @@ def _migrate_legacy_plugin_layout_sync(
             cleaned_staging=tuple(cleaned),
         )
 
+    resolved_store = _resolve_layout_host_state_store(
+        exec_root,
+        host_state_store=host_state_store,
+    )
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=builtin_root,
+        host_state_store=resolved_store,
+    )
     ledger_entries = ledger["entries"]
-    migrated_ids: set[str] = set()
+    migrated_ids: set[str] = _read_host_state_migrated_ids(resolved_store)
     for item in ledger_entries:
         if not isinstance(item, dict):
             continue
@@ -426,7 +494,10 @@ def _migrate_legacy_plugin_layout_sync(
             recorded_destination = Path(recorded_new_path).resolve(strict=False)
         except (OSError, RuntimeError, ValueError):
             continue
-        if recorded_destination == expected_destination:
+        if recorded_destination == expected_destination or (
+            recorded_destination.name == plugin_id
+            and catalog.is_user_managed_code_path(recorded_destination)
+        ):
             migrated_ids.add(plugin_id)
     migrated: list[str] = []
     skipped: list[str] = []
@@ -522,6 +593,7 @@ def _migrate_legacy_plugin_layout_sync(
                     "PLUGIN_LAYOUT_MIGRATION_LEDGER_WRITE_FAILED",
                     f"failed to persist migration ledger for {directory_id}: {exc}",
                 ) from exc
+            _record_host_state_migrated_id(resolved_store, directory_id)
             migrated_ids.add(directory_id)
             migrated.append(directory_id)
         except _LayoutMigrationBlocked as exc:
@@ -574,6 +646,7 @@ def _migrate_configured_layout_sync(
     ledger_path: Path | None = None,
     profiles_root: Path | None = None,
     builtin_root: Path | None = None,
+    host_state_store: HostStateStore | None = None,
 ) -> LayoutMigrationResult:
     """Resolve one coherent root set, then migrate with fresh ownership checks."""
 
@@ -598,6 +671,7 @@ def _migrate_configured_layout_sync(
         ledger_path=resolved_ledger,
         profiles_root=resolved_profiles,
         builtin_root=resolved_builtin,
+        host_state_store=host_state_store,
     )
 
 
@@ -608,6 +682,7 @@ async def migrate_legacy_plugin_layout(
     ledger_path: Path | None = None,
     profiles_root: Path | None = None,
     builtin_root: Path | None = None,
+    host_state_store: HostStateStore | None = None,
 ) -> LayoutMigrationResult:
     """Resolve storage roots and migrate without blocking the event loop."""
 
@@ -618,6 +693,7 @@ async def migrate_legacy_plugin_layout(
         ledger_path=ledger_path,
         profiles_root=profiles_root,
         builtin_root=builtin_root,
+        host_state_store=host_state_store,
     )
 
 

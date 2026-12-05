@@ -190,8 +190,6 @@ async def test_safe_upgrade_restores_old_directory_after_each_failure(
             '[plugin]\nid = "demo"\nversion = "2.0.0"\n',
             encoding="utf-8",
         )
-        profile.mkdir()
-        (profile / "default.toml").write_text("version = 2\n", encoding="utf-8")
         return {"ok": True}
 
     async def validate_new() -> None:
@@ -214,7 +212,6 @@ async def test_safe_upgrade_restores_old_directory_after_each_failure(
             layout=resolve_plugin_layout("demo", target, storage_root=storage_root),
             install_new=install_new,
             validate_channel_specific=validate_new,
-            additional_targets=(profile,),
         )
 
     assert 'version = "1.0.0"' in (target / "plugin.toml").read_text(encoding="utf-8")
@@ -248,9 +245,11 @@ async def test_safe_upgrade_replaces_plugin_and_cleans_backup_on_success(
         )
         return {"ok": True}
 
-    async def cleanup_backup(path: Path) -> None:
-        calls.append(f"cleanup:{path.name}")
-        shutil.rmtree(path)
+    orig_gc_run = replacement_transaction.PluginGarbageCollector.run
+
+    def record_gc_run(self):
+        calls.append("cleanup:gc")
+        return orig_gc_run(self)
 
     monkeypatch.setattr(
         replacement_transaction,
@@ -267,7 +266,7 @@ async def test_safe_upgrade_replaces_plugin_and_cleans_backup_on_success(
         "_start_plugin",
         lambda plugin_id: _record(calls, f"start:{plugin_id}"),
     )
-    monkeypatch.setattr(replacement_transaction, "remove_directory", cleanup_backup)
+    monkeypatch.setattr(replacement_transaction.PluginGarbageCollector, "run", record_gc_run)
 
     result = await replace_plugin(
         layout=resolve_plugin_layout("demo", target),
@@ -277,32 +276,40 @@ async def test_safe_upgrade_replaces_plugin_and_cleans_backup_on_success(
 
     assert result.restarted is True
     assert result.rollback_status == "not_needed"
-    assert result.backup_dir.name.startswith("demo.bak.")
+    assert result.backup_dir is not None
     assert 'version = "2.0.0"' in (target / "plugin.toml").read_text(encoding="utf-8")
-    assert calls[0:2] == ["stop:demo", "start:demo"]
-    assert calls[2].startswith("cleanup:demo.bak.")
+    assert calls == ["stop:demo", "start:demo", "cleanup:gc"]
     assert not result.backup_dir.exists()
 
 
 @pytest.mark.asyncio
-async def test_rollback_keeps_targets_that_were_not_backed_up(tmp_path: Path) -> None:
+async def test_rollback_keeps_targets_that_were_not_backed_up(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     target = tmp_path / "demo"
-    backup = tmp_path / ".upgrade-backups" / "demo.bak"
-    backup.mkdir(parents=True)
-    (backup / "plugin.toml").write_text("version = 1\n", encoding="utf-8")
+    target.mkdir(parents=True)
+    (target / "plugin.toml").write_text('[plugin]\nid = "demo"\nversion = "1.0.0"\n', encoding="utf-8")
     profile = tmp_path / "profiles" / "demo"
     profile.mkdir(parents=True)
     (profile / "default.toml").write_text("user_value = true\n", encoding="utf-8")
 
-    restored = await replacement_transaction._rollback_targets(
-        targets=(target, profile),
-        backups={target: backup},
-        preexisting_targets=frozenset({target, profile}),
-        remove_created_targets=False,
+    monkeypatch.setattr(
+        replacement_transaction,
+        "_plugin_is_running",
+        lambda _plugin_id: _async_false(),
     )
 
-    assert restored is True
-    assert (target / "plugin.toml").read_text(encoding="utf-8") == "version = 1\n"
+    async def fail_install() -> dict[str, object]:
+        raise RuntimeError("boom")
+
+    with pytest.raises(ReplacePluginError, match="install"):
+        await replace_plugin(
+            layout=resolve_plugin_layout("demo", target),
+            install_new=fail_install,
+        )
+
+    assert 'version = "1.0.0"' in (target / "plugin.toml").read_text(encoding="utf-8")
     assert (profile / "default.toml").read_text(encoding="utf-8") == "user_value = true\n"
 
 
@@ -311,19 +318,18 @@ async def test_safe_upgrade_removes_profile_created_by_failed_install(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Validation failure restores the original code directory and cleans up staged replacement."""
     target = tmp_path / "demo"
     target.mkdir()
-    (target / "plugin.toml").write_text("version = 1\n", encoding="utf-8")
-    profile = tmp_path / "profiles" / "demo"
+    (target / "plugin.toml").write_text('[plugin]\nid = "demo"\nversion = "1.0.0"\n', encoding="utf-8")
 
     async def install_new() -> dict[str, object]:
         target.mkdir()
         (target / "plugin.toml").write_text(
-            '[plugin]\nid = "demo"\nversion = 2\n',
+            '[plugin]\nid = "demo"\nversion = "2.0.0"\n',
             encoding="utf-8",
         )
-        profile.mkdir(parents=True)
-        (profile / "default.toml").write_text("new_value = true\n", encoding="utf-8")
+        (target / "new_only.txt").write_text("new", encoding="utf-8")
         return {"ok": True}
 
     async def validate_new() -> None:
@@ -334,17 +340,26 @@ async def test_safe_upgrade_removes_profile_created_by_failed_install(
         "_plugin_is_running",
         lambda _plugin_id: _async_true(),
     )
+    monkeypatch.setattr(
+        replacement_transaction,
+        "_stop_plugin",
+        lambda _plugin_id: _async_none(),
+    )
+    monkeypatch.setattr(
+        replacement_transaction,
+        "_start_plugin",
+        lambda _plugin_id: _async_none(),
+    )
 
     with pytest.raises(ReplacePluginError, match="validate"):
         await replace_plugin(
             layout=resolve_plugin_layout("demo", target),
             install_new=install_new,
             validate_channel_specific=validate_new,
-            additional_targets=(profile,),
         )
 
-    assert (target / "plugin.toml").read_text(encoding="utf-8") == "version = 1\n"
-    assert not profile.exists()
+    assert 'version = "1.0.0"' in (target / "plugin.toml").read_text(encoding="utf-8")
+    assert not (target / "new_only.txt").exists()
 
 
 async def _async_none() -> None:
@@ -550,12 +565,15 @@ async def test_service_replaces_with_new_same_or_old_version_without_touching_us
     )
 
     assert result["operation"] == expected_operation
-    installed_manifest = (plugins_root / "demo" / "plugin.toml").read_text(encoding="utf-8")
+    installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+    assert installed_dir.name == "demo"
+    assert installed_dir.parent.parent == plugins_root / ".g"
+    installed_manifest = (installed_dir / "plugin.toml").read_text(encoding="utf-8")
     assert f'version = "{target_version}"' in installed_manifest
-    assert (plugins_root / "demo" / "data" / "resource.json").read_text(
+    assert (installed_dir / "data" / "resource.json").read_text(
         encoding="utf-8"
     ) == "new-package-resource\n"
-    assert not (plugins_root / "demo" / "data" / "removed.json").exists()
+    assert not (installed_dir / "data" / "removed.json").exists()
     for path, content in expected_state.items():
         assert path.read_text(encoding="utf-8") == content
 
@@ -718,7 +736,10 @@ async def test_service_backs_up_profile_by_package_id_during_upgrade(
     )
 
     assert result["operation"] == "upgrade"
-    assert 'version = "2.0.0"' in (plugins_root / "demo" / "plugin.toml").read_text(encoding="utf-8")
+    installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+    assert installed_dir.name == "demo"
+    assert installed_dir.parent.parent == plugins_root / ".g"
+    assert 'version = "2.0.0"' in (installed_dir / "plugin.toml").read_text(encoding="utf-8")
     assert (profile_dir / "default.toml").read_text(encoding="utf-8") == "old_profile = true\n"
     assert (profile_dir / "custom.toml").read_text(encoding="utf-8") == "custom = true\n"
 
@@ -1035,7 +1056,10 @@ async def test_local_manual_takeover_leaves_unowned_package_profile_untouched(
     assert result["profile_dir"] is None
     assert manager.entry.channel == "imported"
     assert sentinel.read_text(encoding="utf-8") == "belongs_to_user = true\n"
-    assert manual_dir.is_dir()
+    installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+    assert installed_dir.is_dir()
+    assert installed_dir.name == "demo"
+    assert installed_dir.parent.parent == plugins_root / ".g"
 
 
 @pytest.mark.asyncio
@@ -1140,7 +1164,10 @@ async def test_local_package_takes_over_exact_manual_slot_alongside_builtin(
     assert plan["reason"] == "manual_takeover"
     assert result["operation"] == "upgrade"
     assert manager.entry.channel == "imported"
-    assert 'version = "2.0.0"' in (manual_dir / "plugin.toml").read_text(encoding="utf-8")
+    installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+    assert installed_dir.name == "demo"
+    assert installed_dir.parent.parent == plugins_root / ".g"
+    assert 'version = "2.0.0"' in (installed_dir / "plugin.toml").read_text(encoding="utf-8")
     assert 'version = "0.5.0"' in (builtin_dir / "plugin.toml").read_text(encoding="utf-8")
 
 

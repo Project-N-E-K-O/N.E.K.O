@@ -281,6 +281,13 @@ def classify_plugin_path(
     itself; it is classified as given (the roots are still resolved).
     """
 
+    from plugin.server.application.plugins.code_catalog import (
+        GENERATION_ID_RE,
+        GENERATIONS_DIR_NAME,
+        VENDORS_DIR_NAME,
+        _is_valid_plugin_dir_name,
+    )
+
     p_key, p_resolved = _normalise_path_for_compare(p, already_resolved=already_resolved)
     b_key, b_resolved = _normalise_path_for_compare(builtin_root)
     u_key, u_resolved = _normalise_path_for_compare(user_root)
@@ -289,8 +296,15 @@ def classify_plugin_path(
     # ``startswith`` with a trailing separator so that e.g. ``/foo/bar``
     # does not match ``/foo/barbell``. Equality with the root itself
     # means "the plugin *is* the root" which is never legal — we still
-    # want parts[0] under the root.
-    def _matches(resolved: Path, key: str, root_key: str, root_resolved: Path) -> str | None:
+    # want parts[0] (or ``.g/<8hex>/<plugin_id>``) under the root.
+    def _matches(
+        resolved: Path,
+        key: str,
+        root_key: str,
+        root_resolved: Path,
+        *,
+        allow_generations: bool,
+    ) -> str | None:
         if key == root_key:
             return None  # p == root: no directory under root
         prefix = root_key if root_key.endswith(sep) else root_key + sep
@@ -310,12 +324,24 @@ def classify_plugin_path(
             rel_parts = tuple(part for part in rel.split(sep) if part)
         if not rel_parts:
             return None
-        return rel_parts[0]
+        first = rel_parts[0]
+        if allow_generations:
+            if first == GENERATIONS_DIR_NAME:
+                if (
+                    len(rel_parts) >= 3
+                    and GENERATION_ID_RE.fullmatch(rel_parts[1]) is not None
+                    and _is_valid_plugin_dir_name(rel_parts[2])
+                ):
+                    return f"{GENERATIONS_DIR_NAME}/{rel_parts[1]}/{rel_parts[2]}"
+                return None
+            if first == VENDORS_DIR_NAME:
+                return None
+        return first
 
-    dir_name = _matches(p_resolved, p_key, b_key, b_resolved)
+    dir_name = _matches(p_resolved, p_key, b_key, b_resolved, allow_generations=False)
     if dir_name is not None:
         return ("builtin", dir_name)
-    dir_name = _matches(p_resolved, p_key, u_key, u_resolved)
+    dir_name = _matches(p_resolved, p_key, u_key, u_resolved, allow_generations=True)
     if dir_name is not None:
         return ("user", dir_name)
 
@@ -2295,6 +2321,16 @@ class InstallSourceManager:
             old_lock = self._current
             now = self._now_iso()
             existing = self._find_entry(old_lock, root_id, directory_name)
+            superseded_key: tuple[str, str] | None = None
+            if existing is None and is_upgrade and root_id == "user" and plugin_id:
+                active_matches = [
+                    e
+                    for e in old_lock.entries
+                    if not e.removed and e.root_id == "user" and e.plugin_id == plugin_id
+                ]
+                if len(active_matches) == 1:
+                    existing = active_matches[0]
+                    superseded_key = existing.primary_key
             manual_takeover = (
                 existing is not None
                 and existing.channel == "manual"
@@ -2364,7 +2400,15 @@ class InstallSourceManager:
             )
 
             try:
-                new_lock = self._replace_entry(old_lock, new_entry, updated_at=now)
+                base_lock = old_lock
+                if superseded_key is not None and superseded_key != new_entry.primary_key:
+                    base_lock = dataclasses.replace(
+                        old_lock,
+                        entries=tuple(
+                            e for e in old_lock.entries if e.primary_key != superseded_key
+                        ),
+                    )
+                new_lock = self._replace_entry(base_lock, new_entry, updated_at=now)
                 self._persist_lock_to_host_store(new_lock)
                 self._current = new_lock
                 self._has_verified_snapshot = True
@@ -2832,7 +2876,8 @@ class InstallSourceManager:
                 candidates = [
                     e
                     for e in snapshot.entries
-                    if e.plugin_id == "" and e.directory_name == plugin_id
+                    if e.plugin_id == ""
+                    and (e.directory_name == plugin_id or Path(e.directory_name).name == plugin_id)
                 ]
             if candidates:
                 # Prefer non-removed rows; break ties by newest

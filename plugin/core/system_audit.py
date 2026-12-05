@@ -383,6 +383,28 @@ def _inside_rmtree() -> bool:
     )
 
 
+def vendor_read_exempt_directories(plugin_dir: os.PathLike | str) -> list[str]:
+    """Return the plugin's bound external ``.v/<vendor_key>/`` directory for read-only exemption.
+
+    External lock-installed dependencies live outside ``plugin_dir`` under
+    ``<USER_PLUGIN_EXEC_ROOT>/.v/<vendor_key>/``. Exempting it in
+    ``_read_exempt`` (never ``_exempt_dirs``) prevents false-positive
+    ``system.fs:read`` records when libraries load data files/wheels from their
+    own vendor directory while still recording any write attempts.
+    """
+    try:
+        from pathlib import Path
+        from plugin.core.host import resolve_child_plugin_external_vendor_dir
+
+        config_path = Path(os.fspath(plugin_dir)) / "plugin.toml"
+        vendor_dir = resolve_child_plugin_external_vendor_dir(config_path)
+        if vendor_dir is not None and vendor_dir.is_dir():
+            return [os.fspath(vendor_dir)]
+    except Exception:
+        pass
+    return []
+
+
 class SystemAuditor:
     """The hook's state for one plugin process. ``hook`` is what is installed."""
 
@@ -391,6 +413,7 @@ class SystemAuditor:
         *,
         plugin_dir: os.PathLike | str,
         exempt_dirs: Iterable[os.PathLike | str] = (),
+        read_exempt_dirs: Iterable[os.PathLike | str] = (),
         project_root: os.PathLike | str | None = None,
         permissions: Any = None,
         sender: Callable[[dict], None] | None = None,
@@ -406,10 +429,16 @@ class SystemAuditor:
             except Exception:
                 pass  # an unusable directory exempts nothing
         self._exempt_dirs = tuple(sorted(exempt))
-        # The interpreter's directories are exempt for reading only: a plugin
-        # writing into site-packages (or next to a frozen launcher) is recorded.
+        # The interpreter's directories and external .v/<vendor_key>/ are exempt
+        # for reading only: a plugin writing into site-packages or shared vendor
+        # directories is still recorded.
         read_exempt = set()
-        for path in (*interpreter_directories(), *system_read_paths()):
+        for path in (
+            *interpreter_directories(),
+            *system_read_paths(),
+            *vendor_read_exempt_directories(self._plugin_dir),
+            *(os.fspath(directory) for directory in read_exempt_dirs),
+        ):
             try:
                 read_exempt |= _forms(path)
             except Exception:

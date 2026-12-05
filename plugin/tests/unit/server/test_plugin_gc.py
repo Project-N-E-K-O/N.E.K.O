@@ -1,0 +1,585 @@
+"""Unit tests for PluginGarbageCollector, MAX_PATH GC, runtime cache purge, and 2-phase PluginInstallationTransaction."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+
+import pytest
+
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+from plugin.server.application.plugins.gc import (
+    PluginGarbageCollector,
+    enqueue_pending_gc_in_draft,
+    purge_uninstalled_runtime_caches,
+)
+from plugin.server.application.plugins.installation_transactions.transaction import (
+    InstallTransactionError,
+    InstallTransactionRequest,
+    PluginInstallationTransaction,
+    UninstallTransactionError,
+)
+from plugin.server.infrastructure.host_state_store import (
+    HostStateStore,
+    make_default_plugin_entry,
+)
+from plugin.utils.long_path import to_long_path
+
+
+def _write_manifest(plugin_dir: Path, plugin_id: str, *, version: str = "1.0.0") -> Path:
+    os.makedirs(to_long_path(plugin_dir), exist_ok=True)
+    manifest = plugin_dir / "plugin.toml"
+    manifest.write_text(
+        f'[plugin]\nid = "{plugin_id}"\nname = "{plugin_id}"\nversion = "{version}"\n',
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def _make_env(tmp_path: Path):
+    exec_root = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    runtime_data_root = tmp_path / "runtime_data"
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=builtin_root,
+        host_state_store=store,
+        project_records_provider=list,
+    )
+    gc = PluginGarbageCollector(catalog=catalog, host_state_store=store)
+    return exec_root, builtin_root, runtime_data_root, store, catalog, gc
+
+
+def _seed_active_gen(
+    store: HostStateStore,
+    catalog: PluginCodeCatalog,
+    plugin_id: str,
+    *,
+    channel: str = "market",
+    version: str = "1.0.0",
+    vendor_key: str | None = None,
+) -> tuple[str, Path]:
+    rel_path, plugin_dir = catalog.allocate_generation_dir(plugin_id)
+    _write_manifest(plugin_dir, plugin_id, version=version)
+
+    def _mut(draft: dict) -> None:
+        entry = draft["plugins"].setdefault(plugin_id, make_default_plugin_entry())
+        entry["install"] = {
+            "root_id": "user",
+            "rel_code_path": rel_path,
+            "channel": channel,
+            "reason": "user_requested",
+            "source_detail": {"version": version} if channel == "market" else None,
+            "vendor_key": vendor_key,
+            "installed_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+            "last_seen_at": "2026-01-01T00:00:00.000000Z",
+            "plugin_id": plugin_id,
+            "removed": False,
+        }
+        entry["permissions"]["grants"] = {"system.network:connect": {"state": "granted"}}
+        entry["runtime"]["enabled"] = True
+        entry["runtime"]["autostart_approved"] = True
+
+    store.mutate(_mut)
+    return rel_path, plugin_dir
+
+
+class TestPluginGarbageCollector:
+    def test_gc_drains_pending_gc_including_max_path_tree_and_prunes_empty_gen_parent(
+        self, tmp_path: Path
+    ):
+        exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+
+        rel_old, old_dir = catalog.allocate_generation_dir("deep_plugin")
+        _write_manifest(old_dir, "deep_plugin")
+
+        # Build a nested directory tree exceeding Windows MAX_PATH (260 chars).
+        deep = old_dir
+        for idx in range(12):
+            deep = deep / f"segment_{idx:02d}_{'a' * 20}"
+        os.makedirs(to_long_path(deep), exist_ok=True)
+        deep_file = deep / "payload_file.bin"
+        assert len(str(deep_file)) > 270
+        with open(to_long_path(deep_file), "wb") as handle:
+            handle.write(b"long-path-bytes")
+
+        store.mutate(lambda d: enqueue_pending_gc_in_draft(d, rel_old, kind="code_gen"))
+
+        report = gc.run()
+        assert rel_old in report.pending_gc_deleted
+        assert report.pending_gc_failed == ()
+        assert not os.path.lexists(to_long_path(old_dir))
+        # Empty .g/<8hex> parent should also be pruned.
+        assert not os.path.lexists(to_long_path(old_dir.parent))
+        assert store.list_pending_gc() == []
+
+    def test_gc_retains_pending_gc_when_delete_fails_and_cleans_on_retry(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        _exec, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+        rel_old, old_dir = catalog.allocate_generation_dir("locked_plugin")
+        _write_manifest(old_dir, "locked_plugin")
+        store.mutate(lambda d: enqueue_pending_gc_in_draft(d, rel_old, kind="code_gen"))
+
+        import plugin.server.application.plugins.gc as gc_mod
+
+        real_delete = gc_mod._delete_target_long
+        monkeypatch.setattr(
+            gc_mod,
+            "_delete_target_long",
+            lambda _target: (_ for _ in ()).throw(PermissionError("WinError 32 locked")),
+        )
+        first = gc.run()
+        assert rel_old in first.pending_gc_failed
+        assert len(store.list_pending_gc()) == 1
+        assert old_dir.exists()
+
+        # Retry once lock is released
+        monkeypatch.setattr(gc_mod, "_delete_target_long", real_delete)
+        second = gc.run()
+        assert rel_old in second.pending_gc_deleted
+        assert store.list_pending_gc() == []
+        assert not old_dir.exists()
+
+    def test_gc_sweeps_orphan_generations_and_unreferenced_vendors_preserving_active(
+        self, tmp_path: Path
+    ):
+        exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+
+        active_vendor = "cp312-aaaa11112222"
+        orphan_vendor = "cp312-deadbeef0000"
+        (exec_root / ".v" / active_vendor).mkdir(parents=True)
+        (exec_root / ".v" / orphan_vendor).mkdir(parents=True)
+        # Fresh in-flight staging dir should be preserved under default staging grace
+        staging_vendor = exec_root / ".v" / ".staging-12345678"
+        staging_vendor.mkdir(parents=True)
+
+        _rel_active, active_dir = _seed_active_gen(
+            store, catalog, "active_p", vendor_key=active_vendor
+        )
+        store.mutate(
+            lambda d: d["vendor_refs"].update(
+                {
+                    active_vendor: {
+                        "lock_sha256": "a" * 64,
+                        "python_tag": "cp312-win_amd64",
+                        "rel_vendor_path": f".v/{active_vendor}",
+                        "created_at": "2026-01-01T00:00:00.000000Z",
+                    },
+                    orphan_vendor: {
+                        "lock_sha256": "b" * 64,
+                        "python_tag": "cp312-win_amd64",
+                        "rel_vendor_path": f".v/{orphan_vendor}",
+                        "created_at": "2026-01-01T00:00:00.000000Z",
+                    },
+                }
+            )
+        )
+
+        # Create an orphan generation simulating crash-before-flip
+        _rel_orphan, orphan_dir = catalog.allocate_generation_dir("crashed_p")
+        _write_manifest(orphan_dir, "crashed_p")
+
+        report = gc.run()
+        assert f".g/{orphan_dir.parent.name}" in report.orphan_generations_deleted
+        assert f".v/{orphan_vendor}" in report.orphan_vendors_deleted
+        assert orphan_vendor in report.orphan_vendor_refs_pruned
+
+        assert active_dir.is_dir()
+        assert (exec_root / ".v" / active_vendor).is_dir()
+        assert staging_vendor.is_dir()
+        assert not orphan_dir.parent.exists()
+        assert not (exec_root / ".v" / orphan_vendor).exists()
+        assert store.get_vendor_ref(active_vendor) is not None
+        assert store.get_vendor_ref(orphan_vendor) is None
+
+    def test_gc_is_fail_closed_when_host_state_corrupt_locked(self, tmp_path: Path):
+        exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+        _rel, orphan_dir = catalog.allocate_generation_dir("keep_on_corrupt")
+        _write_manifest(orphan_dir, "keep_on_corrupt")
+        store.path.write_text("{not valid json", encoding="utf-8")
+
+        report = gc.run()
+        assert report.skipped_corrupt_state is True
+        assert orphan_dir.is_dir()
+
+    def test_purge_uninstalled_runtime_caches_removes_meta_and_capability_report(
+        self, tmp_path: Path
+    ):
+        rt_root = tmp_path / "runtime"
+        meta_dir = rt_root / "plugin-runtime" / "meta-cache" / "alpha"
+        meta_dir.mkdir(parents=True)
+        (meta_dir / "abc.json").write_text("{}", encoding="utf-8")
+
+        other_meta = rt_root / "plugin-runtime" / "meta-cache" / "beta"
+        other_meta.mkdir(parents=True)
+        (other_meta / "xyz.json").write_text("{}", encoding="utf-8")
+
+        reports_dir = rt_root / "plugin-runtime" / "capability-reports"
+        reports_dir.mkdir(parents=True)
+        alpha_report = reports_dir / f"{hashlib.sha256(b'alpha').hexdigest()}.json"
+        beta_report = reports_dir / f"{hashlib.sha256(b'beta').hexdigest()}.json"
+        alpha_report.write_text('{"status": "ok"}', encoding="utf-8")
+        beta_report.write_text('{"status": "ok"}', encoding="utf-8")
+
+        res = purge_uninstalled_runtime_caches("alpha", runtime_data_root=rt_root)
+        assert res == {"meta_cache_removed": True, "capability_report_removed": True}
+        assert not meta_dir.exists()
+        assert not alpha_report.exists()
+        assert other_meta.is_dir()
+        assert beta_report.is_file()
+
+
+class TestPluginInstallationTransaction:
+    @pytest.mark.asyncio
+    async def test_upgrade_commits_atomically_and_gcs_old_only_after_poststart(
+        self, tmp_path: Path
+    ):
+        _exec, _builtin, rt_root, store, catalog, gc = _make_env(tmp_path)
+        old_rel, old_dir = _seed_active_gen(store, catalog, "demo", version="1.0.0")
+        events: list[str] = []
+
+        async def _is_running(_pid: str) -> bool:
+            return True
+
+        async def _stop(pid: str) -> None:
+            events.append(f"stop:{pid}")
+
+        async def _start(pid: str) -> None:
+            # Critical invariant: old_dir MUST STILL EXIST during PostStart so rollback is possible!
+            assert old_dir.is_dir()
+            events.append(f"start:{pid}")
+
+        tx = PluginInstallationTransaction(
+            catalog=catalog,
+            host_state_store=store,
+            gc=gc,
+            is_running=_is_running,
+            stop_plugin=_stop,
+            start_plugin=_start,
+            refresh_registry=None,
+            evict_modules=lambda pid: events.append(f"evict:{pid}"),
+            dependencies_pending_fn=lambda *_a, **_kw: False,
+            reusable_vendor_key_fn=lambda *_a, **_kw: None,
+            migrate_profiles_fn=lambda _pid, _mp: False,
+            revoke_hot_reload_recovery=lambda pid: events.append(f"revoke:{pid}"),
+            runtime_data_root=rt_root,
+            check_root_separation=False,
+        )
+
+        async def _prepare(new_dir: Path) -> dict:
+            _write_manifest(new_dir, "demo", version="2.0.0")
+            return {"version": "2.0.0"}
+
+        result = await tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=_prepare,
+        )
+
+        assert result.restarted is True
+        assert result.rollback_status == "not_needed"
+        assert result.old_rel_code_path == old_rel
+        assert result.rel_code_path != old_rel
+        assert result.plugin_dir.is_dir()
+        assert store.get_install_record("demo")["rel_code_path"] == result.rel_code_path
+        # Old generation was garbage-collected AFTER PostStart succeeded.
+        assert not old_dir.exists()
+        assert store.list_pending_gc() == []
+        assert events == ["stop:demo", "evict:demo", "start:demo", "revoke:demo"]
+
+    @pytest.mark.asyncio
+    async def test_crash_before_flip_preserves_old_state_and_orphan_swept_by_gc(
+        self, tmp_path: Path
+    ):
+        _exec, _builtin, rt_root, store, catalog, gc = _make_env(tmp_path)
+        old_rel, old_dir = _seed_active_gen(store, catalog, "demo", version="1.0.0")
+
+        tx = PluginInstallationTransaction(
+            catalog=catalog,
+            host_state_store=store,
+            gc=gc,
+            is_running=lambda _pid: _async_val(False),
+            evict_modules=lambda _pid: None,
+            dependencies_pending_fn=lambda *_a, **_kw: False,
+            reusable_vendor_key_fn=lambda *_a, **_kw: None,
+            migrate_profiles_fn=lambda _pid, _mp: False,
+            runtime_data_root=rt_root,
+            check_root_separation=False,
+        )
+
+        created_new_dir: list[Path] = []
+
+        async def _failing_prepare(new_dir: Path) -> dict:
+            created_new_dir.append(new_dir)
+            _write_manifest(new_dir, "demo", version="2.0.0")
+            raise RuntimeError("simulated crash during unpack")
+
+        with pytest.raises(InstallTransactionError) as exc_info:
+            await tx.install_or_replace(
+                InstallTransactionRequest(plugin_id="demo", channel="market"),
+                prepare_payload=_failing_prepare,
+            )
+
+        assert exc_info.value.stage == "prepare"
+        assert exc_info.value.rollback_status == "completed"
+        assert store.get_install_record("demo")["rel_code_path"] == old_rel
+        assert old_dir.is_dir()
+        assert not created_new_dir[0].exists()
+
+        # Also simulate an abrupt SIGKILL leaving an uncleaned .g/<8hex> orphan before flip
+        _orphan_rel, orphan_dir = catalog.allocate_generation_dir("demo")
+        _write_manifest(orphan_dir, "demo", version="2.1.0")
+        report = gc.run()
+        assert f".g/{orphan_dir.parent.name}" in report.orphan_generations_deleted
+        assert old_dir.is_dir()
+
+    @pytest.mark.asyncio
+    async def test_crash_after_flip_poststart_failure_rolls_back_atomically(
+        self, tmp_path: Path
+    ):
+        _exec, _builtin, rt_root, store, catalog, gc = _make_env(tmp_path)
+        old_rel, old_dir = _seed_active_gen(store, catalog, "demo", version="1.0.0")
+        start_calls: list[str] = []
+
+        async def _start(pid: str) -> None:
+            current_rel = store.get_install_record(pid)["rel_code_path"]
+            start_calls.append(current_rel)
+            if current_rel != old_rel:
+                raise RuntimeError("new generation crashed on startup")
+
+        tx = PluginInstallationTransaction(
+            catalog=catalog,
+            host_state_store=store,
+            gc=gc,
+            is_running=lambda _pid: _async_val(True),
+            stop_plugin=lambda _pid: _async_val(None),
+            start_plugin=_start,
+            evict_modules=lambda _pid: None,
+            dependencies_pending_fn=lambda *_a, **_kw: False,
+            reusable_vendor_key_fn=lambda *_a, **_kw: None,
+            migrate_profiles_fn=lambda _pid, _mp: False,
+            runtime_data_root=rt_root,
+            check_root_separation=False,
+        )
+
+        created_new_dir: list[Path] = []
+
+        async def _prepare(new_dir: Path) -> dict:
+            created_new_dir.append(new_dir)
+            _write_manifest(new_dir, "demo", version="2.0.0")
+            return {"version": "2.0.0"}
+
+        with pytest.raises(InstallTransactionError) as exc_info:
+            await tx.install_or_replace(
+                InstallTransactionRequest(plugin_id="demo", channel="market"),
+                prepare_payload=_prepare,
+            )
+
+        assert exc_info.value.stage == "restart"
+        assert exc_info.value.rollback_status == "completed"
+        # First start attempted the new gen; rollback flipped back and restarted old_rel!
+        assert len(start_calls) == 2
+        assert start_calls[0] != old_rel
+        assert start_calls[1] == old_rel
+        # HostStateStore is atomically back at old_rel, old_dir intact, broken new_dir GC'd!
+        assert store.get_install_record("demo")["rel_code_path"] == old_rel
+        assert store.get_permissions_record("demo")["grants"]["system.network:connect"]["state"] == "granted"
+        assert old_dir.is_dir()
+        assert not created_new_dir[0].exists()
+        assert store.list_pending_gc() == []
+
+    @pytest.mark.asyncio
+    async def test_uninstall_clears_state_purges_caches_and_restores_builtin_when_present(
+        self, tmp_path: Path
+    ):
+        _exec, builtin_root, rt_root, store, catalog, gc = _make_env(tmp_path)
+        _old_rel, old_dir = _seed_active_gen(store, catalog, "override_p", channel="market")
+        _write_manifest(builtin_root / "override_p", "override_p", version="0.9.0")
+
+        # Seed runtime caches
+        meta_dir = rt_root / "plugin-runtime" / "meta-cache" / "override_p"
+        meta_dir.mkdir(parents=True)
+        (meta_dir / "cache.json").write_text("{}", encoding="utf-8")
+        reports_dir = rt_root / "plugin-runtime" / "capability-reports"
+        reports_dir.mkdir(parents=True)
+        report_file = reports_dir / f"{hashlib.sha256(b'override_p').hexdigest()}.json"
+        report_file.write_text('{"status": "ok"}', encoding="utf-8")
+
+        restarted: list[str] = []
+        tx = PluginInstallationTransaction(
+            catalog=catalog,
+            host_state_store=store,
+            gc=gc,
+            is_running=lambda _pid: _async_val(True),
+            stop_plugin=lambda _pid: _async_val(None),
+            start_plugin=lambda pid: _async_append(restarted, pid),
+            refresh_registry=lambda: _async_val(None),
+            evict_modules=lambda _pid: None,
+            remove_runtime_metadata=lambda _pid: None,
+            clear_llm_tools=lambda _pid: None,
+            revoke_hot_reload_recovery=lambda _pid: None,
+            forget_consent=lambda _pid: None,
+            schedule_capability_analysis=lambda _pid: None,
+            forget_capability_analysis=lambda _pid: None,
+            runtime_data_root=rt_root,
+            check_root_separation=False,
+        )
+
+        result = await tx.uninstall("override_p")
+        assert result.deleted_from_disk is True
+        assert result.restored_builtin is True
+        assert result.preference_action == "preserved"
+        assert result.runtime_restart == "succeeded"
+        assert result.cleanup_pending is False
+        assert restarted == ["override_p"]
+        assert not old_dir.exists()
+        assert not meta_dir.exists()
+        assert not report_file.exists()
+        assert store.get_install_record("override_p") is None
+        assert store.get_permissions_record("override_p")["grants"] == {}
+        assert store.get_runtime_record("override_p")["enabled"] is True
+        assert store.list_pending_gc() == []
+
+    @pytest.mark.asyncio
+    async def test_uninstall_rejects_manual_and_builtin_ownership(self, tmp_path: Path):
+        _exec, builtin_root, rt_root, store, catalog, gc = _make_env(tmp_path)
+        _seed_active_gen(store, catalog, "manual_p", channel="manual")
+        _write_manifest(builtin_root / "builtin_p", "builtin_p")
+
+        tx = PluginInstallationTransaction(
+            catalog=catalog,
+            host_state_store=store,
+            gc=gc,
+            runtime_data_root=rt_root,
+            check_root_separation=False,
+        )
+
+        with pytest.raises(UninstallTransactionError) as manual_exc:
+            await tx.uninstall("manual_p")
+        assert manual_exc.value.code == "PLUGIN_MANUAL_NOT_MANAGED"
+        assert manual_exc.value.status_code == 409
+
+        with pytest.raises(UninstallTransactionError) as builtin_exc:
+            await tx.uninstall("builtin_p")
+        assert builtin_exc.value.code == "PLUGIN_UNINSTALL_BUILTIN_FORBIDDEN"
+        assert builtin_exc.value.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_uninstall_without_builtin_clears_runtime_overrides_and_plugin_entry(
+        self, tmp_path: Path
+    ):
+        _exec, _builtin, rt_root, store, catalog, gc = _make_env(tmp_path)
+        _old_rel, old_dir = _seed_active_gen(store, catalog, "solo_user_p", channel="imported")
+
+        tx = PluginInstallationTransaction(
+            catalog=catalog,
+            host_state_store=store,
+            gc=gc,
+            is_running=lambda _pid: _async_val(False),
+            refresh_registry=lambda: _async_val(None),
+            evict_modules=lambda _pid: None,
+            remove_runtime_metadata=lambda _pid: None,
+            clear_llm_tools=lambda _pid: None,
+            revoke_hot_reload_recovery=lambda _pid: None,
+            forget_consent=lambda _pid: None,
+            forget_capability_analysis=lambda _pid: None,
+            runtime_data_root=rt_root,
+            check_root_separation=False,
+        )
+
+        result = await tx.uninstall("solo_user_p")
+        assert result.deleted_from_disk is True
+        assert result.restored_builtin is False
+        assert result.preference_action == "cleared"
+        assert result.runtime_restart == "not_needed"
+        assert not old_dir.exists()
+        assert store.get_plugin_entry("solo_user_p") is None
+        assert store.list_pending_gc() == []
+
+    @pytest.mark.asyncio
+    async def test_uninstall_runtime_alias_clears_declared_id_owner_and_deletes_dir(
+        self, tmp_path: Path
+    ):
+        exec_root, _builtin, rt_root, store, catalog, gc = _make_env(tmp_path)
+        alias_dir = exec_root / "demo_1"
+        manifest = _write_manifest(alias_dir, "demo", version="1.0.0")
+
+        def _seed_alias(draft: dict) -> None:
+            entry = draft["plugins"].setdefault("demo", make_default_plugin_entry())
+            entry["install"] = {
+                "root_id": "user",
+                "rel_code_path": "demo_1",
+                "channel": "market",
+                "reason": "user_requested",
+                "source_detail": None,
+                "vendor_key": None,
+                "installed_at": "2026-01-01T00:00:00.000000Z",
+                "updated_at": "2026-01-01T00:00:00.000000Z",
+                "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                "plugin_id": "demo",
+                "removed": False,
+            }
+
+        store.mutate(_seed_alias)
+
+        tx = PluginInstallationTransaction(
+            catalog=catalog,
+            host_state_store=store,
+            gc=gc,
+            is_running=lambda _pid: _async_val(False),
+            refresh_registry=lambda: _async_val(None),
+            evict_modules=lambda _pid: None,
+            remove_runtime_metadata=lambda _pid: None,
+            clear_llm_tools=lambda _pid: None,
+            revoke_hot_reload_recovery=lambda _pid: None,
+            forget_consent=lambda _pid: None,
+            forget_capability_analysis=lambda _pid: None,
+            runtime_data_root=rt_root,
+            check_root_separation=False,
+        )
+
+        result = await tx.uninstall("demo_1", config_path=manifest)
+        assert result.deleted_from_disk is True
+        assert result.cleanup_pending is False
+        assert result.preference_action == "cleared"
+        assert not alias_dir.exists()
+        assert store.get_plugin_entry("demo") is None
+        assert store.list_pending_gc() == []
+
+    @pytest.mark.asyncio
+    async def test_hard_crash_after_flip_before_gc_drains_on_next_startup_collect_now(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        _exec, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+        monkeypatch.setenv("NEKO_PLUGIN_OPERATION_LOCK_PATH", str(tmp_path / ".op.lock"))
+        old_rel, old_dir = _seed_active_gen(store, catalog, "crash_after_p", version="1.0.0")
+        new_rel, new_dir = catalog.allocate_generation_dir("crash_after_p")
+        _write_manifest(new_dir, "crash_after_p", version="2.0.0")
+
+        # Simulate process dying immediately after the atomic HostStateStore flip before GC ran.
+        def _flip(draft: dict) -> None:
+            draft["plugins"]["crash_after_p"]["install"]["rel_code_path"] = new_rel
+            enqueue_pending_gc_in_draft(draft, old_rel, kind="code_gen")
+
+        store.mutate(_flip)
+        assert old_dir.is_dir()
+        assert new_dir.is_dir()
+
+        # Next startup GC runs asynchronously via collect_now() under plugin_operation_lock
+        report = await gc.collect_now()
+        assert old_rel in report.pending_gc_deleted
+        assert not old_dir.exists()
+        assert new_dir.is_dir()
+        assert catalog.resolve_active_dir("crash_after_p") == new_dir
+        assert store.list_pending_gc() == []
+
+
+async def _async_val(value):
+    return value
+
+
+async def _async_append(target: list[str], item: str) -> None:
+    target.append(item)

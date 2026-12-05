@@ -595,3 +595,41 @@ async def test_invalid_ledger_blocks_migration_without_overwrite(tmp_path: Path)
     ]
     assert ledger.read_text(encoding="utf-8") == "not-json"
     assert not (exec_root / "legacy").exists()
+
+
+@pytest.mark.asyncio
+async def test_host_state_legacy_layout_migrated_ids_prevents_resurrection(
+    tmp_path: Path,
+) -> None:
+    """A plugin recorded in HostStateStore.legacy_layout_migrated_ids never resurrects after uninstall."""
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    state_root = tmp_path / "user" / "plugins"
+    exec_root = tmp_path / "exec" / "plugins"
+    builtin_root = tmp_path / "builtin" / "plugins"
+    _write_plugin(state_root, "study_companion")
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+
+    first = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        builtin_root=builtin_root,
+        host_state_store=store,
+    )
+    assert first.migrated == ("study_companion",)
+    assert store.list_legacy_layout_migrated_ids() == ["study_companion"]
+
+    # Simulate upgrading to .g/, removing the flat dir and legacy ledger file, then uninstalling.
+    shutil.rmtree(exec_root / "study_companion")
+    ledger_path = state_root.parent / LAYOUT_LEDGER_FILENAME
+    ledger_path.unlink()
+
+    second = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        builtin_root=builtin_root,
+        host_state_store=store,
+    )
+    assert second.migrated == ()
+    assert second.skipped == ("study_companion",)
+    assert not (exec_root / "study_companion").exists()

@@ -270,3 +270,57 @@ def test_path_policy_does_not_treat_archive_root_as_plugin_tree(tmp_path: Path) 
     )
 
     policy.ensure_writable_layout()
+
+
+def test_config_routes_and_config_paths_accept_compact_generation_layout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.infrastructure import config_paths
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_default_plugin_entry,
+    )
+    from plugin.server.routes import config as config_routes
+
+    exec_root = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    builtin_root.mkdir()
+    gen_dir = exec_root / ".g" / "deadbeef" / "demo"
+    gen_dir.mkdir(parents=True)
+    manifest_path = gen_dir / "plugin.toml"
+    manifest_path.write_text('[plugin]\nid = "demo"\n', encoding="utf-8")
+
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+
+    def _seed(doc: dict) -> None:
+        plugin_rec = make_default_plugin_entry()
+        plugin_rec["install"] = {
+            "root_id": "user",
+            "rel_code_path": ".g/deadbeef/demo",
+            "plugin_id": "demo",
+            "channel": "market",
+            "reason": "user_requested",
+            "removed": False,
+        }
+        doc.setdefault("plugins", {})["demo"] = plugin_rec
+
+    store.mutate(_seed)
+    monkeypatch.setattr(
+        "plugin.server.application.plugins.code_catalog.get_host_state_store",
+        lambda: store,
+    )
+    monkeypatch.setattr(settings, "USER_PLUGIN_EXEC_ROOT", exec_root)
+    monkeypatch.setattr(settings, "BUILTIN_PLUGIN_CONFIG_ROOT", builtin_root)
+    monkeypatch.setattr(settings, "PLUGIN_CONFIG_ROOTS", (exec_root, builtin_root))
+    monkeypatch.setattr(config_paths, "PLUGIN_CONFIG_ROOTS", (exec_root, builtin_root))
+    monkeypatch.setattr(config_paths.state, "plugins", {})
+    monkeypatch.setattr(config_routes.state, "plugins", {})
+    monkeypatch.setattr(config_routes.state, "plugin_hosts", {})
+
+    resolved = config_paths.get_plugin_config_path("demo")
+    assert resolved == manifest_path.resolve()
+
+    snapshot = config_routes._config_snapshot_sync("demo")
+    assert snapshot is not None
+    assert snapshot.manifest_path == manifest_path.resolve()

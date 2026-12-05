@@ -564,18 +564,119 @@ def _prepare_child_current_plugin_import_root(config_path: Path, logger: Any) ->
     _ensure_plugins_namespace(plugin_root, logger)
 
 
-def _prepare_child_plugin_vendor_path(config_path: Path, logger: Any) -> None:
-    """Add the current plugin's vendor/ directory before importing its entry."""
+def resolve_child_plugin_external_vendor_dir(
+    config_path: Path,
+    *,
+    plugin_id: str | None = None,
+    vendor_key: str | None = None,
+) -> Path | None:
+    """Resolve ``<USER_PLUGIN_EXEC_ROOT>/.v/<vendor_key>/`` for a plugin child process.
 
-    vendor_dir = config_path.parent / "vendor"
-    if not vendor_dir.is_dir():
-        return
+    Checks (in order):
+    1. Explicit ``vendor_key`` argument or ``NEKO_PLUGIN_VENDOR_KEY`` env var.
+    2. ``HostStateStore.get_install_record(plugin_id)["vendor_key"]`` when the
+       active install record's ``rel_code_path`` matches ``config_path.parent``.
 
-    value = str(vendor_dir)
-    if value in sys.path:
-        return
-    sys.path.insert(0, value)
-    logger.info("[Plugin Process] Added plugin vendor path to sys.path: {}", vendor_dir)
+    Returns ``None`` on missing/invalid keys, symlinks/escapes, or corrupt store.
+    """
+    try:
+        from plugin.server.application.plugins.code_catalog import (
+            PluginCodeCatalog,
+            is_valid_vendor_key,
+        )
+    except Exception:
+        return None
+
+    catalog = PluginCodeCatalog()
+    explicit_key = (
+        vendor_key
+        if isinstance(vendor_key, str) and vendor_key.strip()
+        else os.environ.get("NEKO_PLUGIN_VENDOR_KEY", "").strip()
+    )
+    resolved_key: str | None = explicit_key if is_valid_vendor_key(explicit_key) else None
+
+    if resolved_key is None:
+        plugin_dir = Path(config_path).parent.resolve(strict=False)
+        candidate_ids: list[str] = []
+        if isinstance(plugin_id, str) and plugin_id.strip():
+            candidate_ids.append(plugin_id.strip())
+        try:
+            import tomllib
+
+            with open(config_path, "rb") as handle:
+                parsed = tomllib.load(handle)
+            raw_id = (parsed.get("plugin") or {}).get("id") if isinstance(parsed, dict) else None
+            if isinstance(raw_id, str) and raw_id.strip() and raw_id.strip() not in candidate_ids:
+                candidate_ids.append(raw_id.strip())
+        except Exception:
+            pass
+        if plugin_dir.name and plugin_dir.name not in candidate_ids:
+            candidate_ids.append(plugin_dir.name)
+
+        try:
+            from plugin.server.infrastructure.host_state_store import get_host_state_store
+
+            store = get_host_state_store()
+            store.refresh_if_changed()
+            if not store.corrupt_locked:
+                for pid in candidate_ids:
+                    inst = store.get_install_record(pid)
+                    if not isinstance(inst, dict) or bool(inst.get("removed", False)):
+                        continue
+                    if inst.get("root_id") != "user":
+                        continue
+                    rel = inst.get("rel_code_path")
+                    vk = inst.get("vendor_key")
+                    if not isinstance(rel, str) or not isinstance(vk, str) or not is_valid_vendor_key(vk):
+                        continue
+                    try:
+                        if catalog.resolve_rel_code_path(rel, root_id="user") == plugin_dir:
+                            resolved_key = vk
+                            break
+                    except ValueError:
+                        continue
+        except Exception:
+            return None
+
+    if not resolved_key:
+        return None
+
+    try:
+        vendor_dir = catalog.resolve_vendor_dir(resolved_key)
+    except ValueError:
+        return None
+    return vendor_dir if vendor_dir.is_dir() else None
+
+
+def _prepare_child_plugin_vendor_path(
+    config_path: Path,
+    logger: Any,
+    *,
+    plugin_id: str | None = None,
+    vendor_key: str | None = None,
+) -> None:
+    """Add the plugin's external ``.v/<vendor_key>/`` and bundled ``vendor/`` to ``sys.path``."""
+    vendor_dirs: list[Path] = []
+    bundled_vendor_dir = config_path.parent / "vendor"
+    if bundled_vendor_dir.is_dir():
+        vendor_dirs.append(bundled_vendor_dir)
+
+    external_vendor_dir = resolve_child_plugin_external_vendor_dir(
+        config_path,
+        plugin_id=plugin_id,
+        vendor_key=vendor_key,
+    )
+    if external_vendor_dir is not None:
+        vendor_dirs.append(external_vendor_dir)
+
+    # Insert bundled first, then external at sys.path[0] so external .v/<vendor_key>
+    # has top precedence when bound while pre-packaged vendor/ remains supported.
+    for vendor_dir in vendor_dirs:
+        value = str(vendor_dir)
+        if value in sys.path:
+            continue
+        sys.path.insert(0, value)
+        logger.info("[Plugin Process] Added plugin vendor path to sys.path: {}", vendor_dir)
 
 
 def _is_target_module_missing(exc: ModuleNotFoundError, module_path: str) -> bool:

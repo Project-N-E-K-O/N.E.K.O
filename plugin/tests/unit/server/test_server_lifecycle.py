@@ -451,18 +451,14 @@ async def test_startup_reconciles_existing_install_source_after_migration_before
             async def run(self) -> None:
                 calls.append(("install_source", "reconcile"))
 
+        class _GarbageCollector:
+            def run(self) -> object:
+                calls.append(("gc", "run"))
+                return type("Report", (), {"total_deleted": 0, "pending_gc_failed": ()})()
+
+        monkeypatch.setattr(module, "PluginGarbageCollector", _GarbageCollector)
         monkeypatch.setattr(module, "get_install_source_manager", lambda: install_source_manager)
         monkeypatch.setattr(module, "StartupReconciler", _StartupReconciler)
-
-        async def _retry_deferred_profile_cleanup() -> int:
-            calls.append(("profile_cleanup", "retry"))
-            return 0
-
-        monkeypatch.setattr(
-            service._plugin_lifecycle_service,
-            "retry_deferred_profile_cleanup",
-            _retry_deferred_profile_cleanup,
-        )
 
         async def _refresh_registry() -> dict[str, object]:
             calls.append(("registry", "refresh"))
@@ -514,8 +510,8 @@ async def test_startup_reconciles_existing_install_source_after_migration_before
 
         assert calls == [
             ("layout", "migrate"),
+            ("gc", "run"),
             ("install_source", "reconcile"),
-            ("profile_cleanup", "retry"),
             ("registry", "refresh"),
             ("start", "auto_plugin:False"),
         ]
@@ -886,9 +882,6 @@ async def test_startup_starts_the_delivery_path_on_itself_not_the_singleton(
     monkeypatch.setattr(module.metrics_collector, "start", _noop)
     monkeypatch.setattr(service, "_migrate_layout_and_reconcile_install_sources", _noop)
     monkeypatch.setattr(service, "_refresh_registry_and_start_autostart_plugins", _noop)
-    monkeypatch.setattr(
-        service._plugin_lifecycle_service, "retry_deferred_profile_cleanup", _noop
-    )
 
     await service.startup()
 

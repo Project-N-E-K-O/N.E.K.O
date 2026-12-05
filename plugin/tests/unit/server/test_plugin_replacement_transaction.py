@@ -15,8 +15,10 @@ from plugin.server.application.plugins.installation_transactions import (
 )
 from plugin.server.application.plugins.installation_transactions.replace import (
     _plugin_is_running as plugin_is_running,
-    remove_directory,
-    run_rollback,
+)
+from plugin.server.application.plugins.installation_transactions.transaction import (
+    InstallTransactionRequest,
+    PluginInstallationTransaction,
 )
 from plugin.server.infrastructure.config_profiles import load_profiles_cfg_from_file
 
@@ -26,13 +28,17 @@ NEW_PLUGIN_MANIFEST = '[plugin]\nid = "demo"\nversion = 2\n'
 
 
 @pytest.fixture(autouse=True)
-def _default_replacement_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
+def _default_replacement_lifecycle(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
     async def not_running(_plugin_id: str) -> bool:
         return False
 
     async def no_op(_plugin_id: str) -> None:
         return None
 
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(tmp_path / "plugins"))
     monkeypatch.setattr(replace_transaction, "_plugin_is_running", not_running)
     monkeypatch.setattr(replace_transaction, "_stop_plugin", no_op)
     monkeypatch.setattr(replace_transaction, "_start_plugin", no_op)
@@ -52,13 +58,6 @@ async def _async_true() -> bool:
 
 async def _record(events: list[str], value: str) -> None:
     events.append(value)
-
-
-def test_legacy_profile_case_variants_cannot_share_one_canonical_target() -> None:
-    with pytest.raises(OSError, match="multiple legacy profile paths map to profiles.toml"):
-        replace_transaction._canonical_profile_sources(
-            [Path("profiles.toml"), Path("Profiles.toml")]
-        )
 
 
 @pytest.mark.asyncio
@@ -270,14 +269,17 @@ async def test_replace_plugin_invalidates_new_cache_before_rollback_restart(
 
 
 @pytest.mark.asyncio
-async def test_replace_plugin_preserves_manifest_adjacent_user_profiles(
+async def test_replace_plugin_migrates_manifest_adjacent_user_profiles_to_state_dir(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    storage_root = tmp_path / "state"
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(storage_root))
     target = tmp_path / "plugins" / "demo"
     target.mkdir(parents=True)
     (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
     (target / "profiles.toml").write_text(
-        "[config_profiles]\nactive = 'dev'\n",
+        "[config_profiles]\nactive = 'dev'\n[config_profiles.files]\ndev = 'profiles/dev.toml'\n",
         encoding="utf-8",
     )
     (target / "profiles").mkdir()
@@ -291,134 +293,20 @@ async def test_replace_plugin_preserves_manifest_adjacent_user_profiles(
         (target / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
         return {"installed": True}
 
+    layout = resolve_plugin_layout("demo", target, storage_root=storage_root)
     await replace_plugin(
-        layout=resolve_plugin_layout("demo", target),
+        layout=layout,
         install_new=install_new,
         validate_channel_specific=_async_none,
     )
 
     assert (target / "plugin.toml").read_text(encoding="utf-8") == NEW_PLUGIN_MANIFEST
-    assert (target / "profiles.toml").read_text(encoding="utf-8") == (
-        "[config_profiles]\nactive = 'dev'\n"
-    )
-    assert (target / "profiles" / "dev.toml").read_text(encoding="utf-8") == (
-        "[feature]\nenabled = true\n"
-    )
-
-
-@pytest.mark.asyncio
-async def test_replace_plugin_canonicalizes_legacy_profile_path_case_for_reader(
-    tmp_path: Path,
-) -> None:
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
-    (target / "Profiles.toml").write_text(
-        "[config_profiles]\nactive = 'dev'\n[config_profiles.files]\ndev = 'profiles/dev.toml'\n",
-        encoding="utf-8",
-    )
-    (target / "Profiles").mkdir()
-    (target / "Profiles" / "dev.toml").write_text(
-        "[feature]\nenabled = true\n",
-        encoding="utf-8",
-    )
-
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
-        return {"installed": True}
-
-    await replace_plugin(
-        layout=resolve_plugin_layout("demo", target),
-        install_new=install_new,
-        validate_channel_specific=_async_none,
-    )
-
-    restored_names = {path.name for path in target.iterdir()}
-    assert "profiles.toml" in restored_names
-    assert "profiles" in restored_names
-    assert load_profiles_cfg_from_file("demo", target / "plugin.toml") == {
+    assert not (target / "profiles.toml").exists()
+    assert not (target / "profiles").exists()
+    assert load_profiles_cfg_from_file("demo", layout.config_path) == {
         "active": "dev",
         "files": {"dev": "profiles/dev.toml"},
     }
-
-
-@pytest.mark.asyncio
-async def test_replace_plugin_rejects_duplicate_casefolded_profile_paths(
-    tmp_path: Path,
-) -> None:
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
-    (target / "profiles.toml").write_text("canonical\n", encoding="utf-8")
-    (target / "Profiles.toml").write_text("variant\n", encoding="utf-8")
-    variants = [
-        path
-        for path in target.iterdir()
-        if path.name.casefold() == "profiles.toml"
-    ]
-    if len(variants) < 2:
-        pytest.skip("filesystem does not support case-distinct profile paths")
-
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
-        return {"installed": True}
-
-    with pytest.raises(ReplacePluginError) as exc_info:
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target),
-            install_new=install_new,
-            validate_channel_specific=_async_none,
-        )
-
-    assert exc_info.value.stage == "preserve"
-    assert exc_info.value.rollback_status == "completed"
-    assert (target / "plugin.toml").read_text(encoding="utf-8") == OLD_PLUGIN_MANIFEST
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("relative_path", "link_target_exists"),
-    (("profiles.toml", True), ("profiles", True), ("profiles.toml", False)),
-)
-async def test_replace_plugin_rejects_manifest_adjacent_profile_symlinks(
-    tmp_path: Path,
-    relative_path: str,
-    link_target_exists: bool,
-) -> None:
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
-    link_target = tmp_path / f"external-{relative_path.replace('.', '-')}"
-    if link_target_exists:
-        if relative_path == "profiles":
-            link_target.mkdir()
-            (link_target / "dev.toml").write_text("external\n", encoding="utf-8")
-        else:
-            link_target.write_text("external\n", encoding="utf-8")
-    profile_path = target / relative_path
-    try:
-        profile_path.symlink_to(link_target, target_is_directory=relative_path == "profiles")
-    except (NotImplementedError, OSError) as exc:
-        pytest.skip(f"symbolic links are unavailable: {exc}")
-
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
-        return {"installed": True}
-
-    with pytest.raises(ReplacePluginError) as exc_info:
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target),
-            install_new=install_new,
-            validate_channel_specific=_async_none,
-        )
-
-    assert exc_info.value.stage == "preserve"
-    assert exc_info.value.rollback_status == "completed"
-    assert (target / "plugin.toml").read_text(encoding="utf-8") == OLD_PLUGIN_MANIFEST
-    assert profile_path.is_symlink()
 
 
 @pytest.mark.asyncio
@@ -682,42 +570,12 @@ async def test_replace_plugin_rejects_builtin_root_overlap_before_side_effects(
 
 
 @pytest.mark.asyncio
-async def test_run_rollback_removes_new_directory_restores_backup_and_restarts(
+async def test_stage_previous_failure_restarts_running_plugin_without_installing(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    target = tmp_path / "demo"
-    backup = tmp_path / "demo.bak"
-    target.mkdir()
-    (target / "new.txt").write_text("new", encoding="utf-8")
-    backup.mkdir()
-    (backup / "old.txt").write_text("old", encoding="utf-8")
-    restarted: list[str] = []
-
-    async def start(plugin_id: str) -> None:
-        restarted.append(plugin_id)
-
-    monkeypatch.setattr(replace_transaction, "_start_plugin", start)
-
-    restored = await run_rollback(
-        plugin_id="demo",
-        target_dir=target,
-        backup_dir=backup,
-        restart=True,
-    )
-
-    assert restored is True
-    assert (target / "old.txt").read_text(encoding="utf-8") == "old"
-    assert restarted == ["demo"]
-
-
-@pytest.mark.asyncio
-async def test_backup_failure_restarts_running_plugin_without_installing(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    target = tmp_path / "demo"
-    target.mkdir()
+    target = tmp_path / "plugins" / "demo"
+    target.mkdir(parents=True)
     (target / "plugin.toml").write_text(
         '[plugin]\nid = "demo"\nversion = "1.0.0"\n',
         encoding="utf-8",
@@ -740,17 +598,13 @@ async def test_backup_failure_restarts_running_plugin_without_installing(
     async def validate_new() -> None:
         events.append("validate")
 
-    async def cleanup_backup(path: Path) -> None:
-        events.append(f"cleanup:{path.name}")
-
-    def fail_rename(self: Path, destination: Path) -> Path:
+    def fail_replace(source: Path, destination: Path) -> None:
         raise PermissionError(destination)
 
-    monkeypatch.setattr(Path, "rename", fail_rename)
+    monkeypatch.setattr(replace_transaction, "replace_long", fail_replace)
     monkeypatch.setattr(replace_transaction, "_plugin_is_running", is_running)
     monkeypatch.setattr(replace_transaction, "_stop_plugin", stop)
     monkeypatch.setattr(replace_transaction, "_start_plugin", start)
-    monkeypatch.setattr(replace_transaction, "remove_directory", cleanup_backup)
 
     with pytest.raises(ReplacePluginError) as exc_info:
         await replace_plugin(
@@ -759,30 +613,24 @@ async def test_backup_failure_restarts_running_plugin_without_installing(
             validate_channel_specific=validate_new,
         )
 
-    assert exc_info.value.stage == "backup"
+    assert exc_info.value.stage == "stage_previous"
     assert exc_info.value.rollback_status == "completed"
     assert events == ["stop:demo", "start:demo"]
 
 
 @pytest.mark.asyncio
-async def test_backup_failure_rolls_back_when_rollback_observer_fails(
+async def test_stage_previous_failure_rolls_back_when_rollback_observer_fails(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    target = tmp_path / "demo"
-    target.mkdir()
+    target = tmp_path / "plugins" / "demo"
+    target.mkdir(parents=True)
     (target / "plugin.toml").write_text("old", encoding="utf-8")
-    additional_target = tmp_path / "profile"
-    additional_target.mkdir()
-    (additional_target / "default.toml").write_text("old profile", encoding="utf-8")
-    original_rename = Path.rename
 
-    def fail_second_backup(source: Path, destination: Path) -> Path:
-        if source == additional_target:
-            raise PermissionError("profile backup denied")
-        return original_rename(source, destination)
+    def fail_replace(source: Path, destination: Path) -> None:
+        raise PermissionError("staging denied")
 
-    monkeypatch.setattr(Path, "rename", fail_second_backup)
+    monkeypatch.setattr(replace_transaction, "replace_long", fail_replace)
 
     def fail_observer() -> None:
         raise RuntimeError("observer failed")
@@ -792,22 +640,20 @@ async def test_backup_failure_rolls_back_when_rollback_observer_fails(
             layout=resolve_plugin_layout("demo", target),
             install_new=lambda: _async_none(),  # type: ignore[arg-type]
             validate_channel_specific=_async_none,
-            additional_targets=(additional_target,),
             on_rollback_start=fail_observer,
         )
 
-    assert exc_info.value.stage == "backup"
+    assert exc_info.value.stage == "stage_previous"
     assert isinstance(exc_info.value.cause, PermissionError)
     assert (target / "plugin.toml").read_text(encoding="utf-8") == "old"
-    assert (additional_target / "default.toml").read_text(encoding="utf-8") == "old profile"
 
 
 @pytest.mark.asyncio
 async def test_install_failure_rolls_back_when_rollback_observer_fails(
     tmp_path: Path,
 ) -> None:
-    target = tmp_path / "demo"
-    target.mkdir()
+    target = tmp_path / "plugins" / "demo"
+    target.mkdir(parents=True)
     (target / "plugin.toml").write_text("old", encoding="utf-8")
 
     async def fail_install() -> dict[str, object]:
@@ -844,33 +690,6 @@ async def test_plugin_is_running_propagates_registry_probe_failure(
 
     with pytest.raises(RuntimeError, match="registry unavailable"):
         await plugin_is_running("demo")
-
-
-@pytest.mark.asyncio
-async def test_remove_directory_propagates_cleanup_failure(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    target = tmp_path / "demo"
-    target.mkdir()
-    ignore_values: list[bool] = []
-
-    def fail_unless_errors_are_suppressed(path: Path, ignore_errors: bool = False) -> None:
-        assert path == target
-        ignore_values.append(ignore_errors)
-        if not ignore_errors:
-            raise PermissionError("cleanup denied")
-
-    monkeypatch.setattr(
-        replace_transaction.shutil,
-        "rmtree",
-        fail_unless_errors_are_suppressed,
-    )
-
-    with pytest.raises(PermissionError, match="cleanup denied"):
-        await remove_directory(target)
-
-    assert ignore_values == [False]
 
 
 @pytest.mark.asyncio
@@ -943,11 +762,17 @@ async def test_replace_plugin_incomplete_rollback_revokes_hot_reload_recovery(
         (target / "plugin.toml").write_text("version = 2\n", encoding="utf-8")
         return {"installed": True}
 
-    async def rollback_fails(**kwargs) -> bool:
-        kwargs["failed_targets"].add(target)
-        return False
+    real_replace = replace_transaction.replace_long
+    calls = 0
 
-    monkeypatch.setattr(replace_transaction, "_rollback_targets", rollback_fails)
+    def fail_on_restore(src: Path, dst: Path) -> None:
+        nonlocal calls
+        calls += 1
+        if calls >= 2:
+            raise PermissionError("restore denied")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(replace_transaction, "replace_long", fail_on_restore)
     with pytest.raises(ReplacePluginError) as exc_info:
         await replace_plugin(
             layout=resolve_plugin_layout("demo", target, storage_root=tmp_path / "state"),
@@ -955,7 +780,7 @@ async def test_replace_plugin_incomplete_rollback_revokes_hot_reload_recovery(
             validate_channel_specific=_async_none,
         )
 
-    # The failed new payload may still be on disk; it must not inherit the retry.
+    # The failed new payload could not be replaced by old code; revoke recovery.
     assert exc_info.value.rollback_status == "incomplete"
     assert not lifecycle_service.plugin_needs_hot_reload_recovery("demo")
 
@@ -995,53 +820,10 @@ async def test_replace_plugin_restored_files_keep_recovery_despite_cache_failure
 
 
 @pytest.mark.asyncio
-async def test_replace_plugin_profile_target_failure_keeps_hot_reload_recovery(
+async def test_replace_plugin_missing_staged_generation_revokes_hot_reload_recovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Only the plugin's own code tree decides: an additional (profile) target
-    that fails to come back does not change which code is on disk."""
-    from plugin.server.application.plugins import lifecycle_service
-
-    monkeypatch.setattr(lifecycle_service, "_hot_reload_failed", {"demo"})
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
-    extra = tmp_path / "profiles" / "demo"
-    extra.mkdir(parents=True)
-    (extra / "settings.toml").write_text("value = 1\n", encoding="utf-8")
-
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text("version = 2\n", encoding="utf-8")
-        return {"installed": True}
-
-    original_restore = replace_transaction.restore_directory
-
-    async def restore_fails_for_extra(backup: Path, restore_target: Path) -> None:
-        if restore_target == extra:
-            raise PermissionError("profile is in use")
-        await original_restore(backup, restore_target)
-
-    monkeypatch.setattr(replace_transaction, "restore_directory", restore_fails_for_extra)
-    with pytest.raises(ReplacePluginError) as exc_info:
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target, storage_root=tmp_path / "state"),
-            install_new=install_new,
-            additional_targets=(extra,),
-            validate_channel_specific=_async_none,
-        )
-
-    assert exc_info.value.rollback_status == "incomplete"
-    assert (target / "plugin.toml").read_text(encoding="utf-8") == OLD_PLUGIN_MANIFEST
-    assert lifecycle_service.plugin_needs_hot_reload_recovery("demo")
-
-
-@pytest.mark.asyncio
-async def test_replace_plugin_missing_backup_revokes_hot_reload_recovery(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A backup that vanished before rollback means the old code never came back;
-    the rollback must not count the code tree as restored."""
+    """A displaced generation that vanished before rollback means the old code never came back."""
     import shutil
 
     from plugin.server.application.plugins import lifecycle_service
@@ -1052,7 +834,7 @@ async def test_replace_plugin_missing_backup_revokes_hot_reload_recovery(
     (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
 
     async def install_new() -> dict[str, object]:
-        shutil.rmtree(target.parent / ".upgrade-backups")
+        shutil.rmtree(target.parent / ".g")
         target.mkdir()
         (target / "plugin.toml").write_text("version = 2\n", encoding="utf-8")
         return {"installed": True}
@@ -1066,22 +848,6 @@ async def test_replace_plugin_missing_backup_revokes_hot_reload_recovery(
 
     assert exc_info.value.rollback_status == "incomplete"
     assert not lifecycle_service.plugin_needs_hot_reload_recovery("demo")
-
-
-@pytest.mark.asyncio
-async def test_run_rollback_reports_missing_backup_as_not_restored(tmp_path: Path) -> None:
-    target = tmp_path / "demo"
-    target.mkdir()
-    (target / "new.txt").write_text("new", encoding="utf-8")
-
-    restored = await run_rollback(
-        plugin_id="demo",
-        target_dir=target,
-        backup_dir=tmp_path / "demo.bak",
-        restart=False,
-    )
-
-    assert restored is False
 
 
 def _permission_sources(monkeypatch: pytest.MonkeyPatch) -> dict[str, object]:
@@ -1226,218 +992,162 @@ async def test_committed_install_reconciles_by_manifest_id_not_directory_name(
 
 
 _LOCK_TEXT = "version = 1\n"
+_PYPROJECT_TEXT = '[project]\nname = "demo"\nversion = "1"\ndependencies = ["demo-lib==1"]\n'
 
 
-async def _upgrade_with_lock(
-    tmp_path: Path, *, old_vendor: str, new_lock: str, new_vendor: bool = False,
-) -> Path:
-    """Upgrade an install whose vendor/ is ``old_vendor`` ("locked" or "hand") to a lock-only package."""
+def _populate_external_vendor(exec_root: Path, lock_text: str) -> str:
+    """Seed an external ``.v/<vendor_key>/`` dir satisfying ``_PYPROJECT_TEXT``."""
+    import hashlib
     from plugin.neko_plugin_cli.core import uv_lock_install as lock_install
+    from plugin.server.application.plugin_lock_dependencies import make_vendor_key
 
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
-    (target / "uv.lock").write_text(_LOCK_TEXT, encoding="utf-8")
-    (target / "vendor").mkdir()
-    (target / "vendor" / "dependency.txt").write_text("old", encoding="utf-8")
-    if old_vendor == "locked":
-        lock_install.write_lock_marker(target / "vendor", lock_install.lock_sha256(target))
-
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
-        (target / "uv.lock").write_text(new_lock, encoding="utf-8")
-        if new_vendor:
-            (target / "vendor").mkdir()
-            (target / "vendor" / "dependency.txt").write_text("shipped", encoding="utf-8")
-        return {"installed": True}
-
-    await replace_plugin(
-        layout=resolve_plugin_layout("demo", target, storage_root=tmp_path / "state"),
-        install_new=install_new,
-        validate_channel_specific=_async_none,
+    digest = hashlib.sha256(lock_text.encode("utf-8")).hexdigest()
+    vendor_key = make_vendor_key(digest)
+    vendor_dir = exec_root / ".v" / vendor_key
+    dist = vendor_dir / "demo_lib-1.dist-info"
+    dist.mkdir(parents=True, exist_ok=True)
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: demo-lib\nVersion: 1\n",
+        encoding="utf-8",
     )
-    return target
+    lock_install.write_lock_marker(vendor_dir, digest)
+    return vendor_key
 
 
 @pytest.mark.asyncio
-async def test_upgrade_with_an_unchanged_lock_keeps_the_lock_installed_vendor(tmp_path: Path) -> None:
-    target = await _upgrade_with_lock(tmp_path, old_vendor="locked", new_lock=_LOCK_TEXT)
-
-    assert (target / "plugin.toml").read_text(encoding="utf-8") == NEW_PLUGIN_MANIFEST
-    assert (target / "vendor" / "dependency.txt").read_text(encoding="utf-8") == "old"
-    assert (target / "vendor" / ".neko-uv-lock.json").is_file()
-
-
-@pytest.mark.asyncio
-async def test_upgrade_with_a_changed_lock_drops_the_old_vendor(tmp_path: Path) -> None:
-    target = await _upgrade_with_lock(tmp_path, old_vendor="locked", new_lock=_LOCK_TEXT + "# new\n")
-
-    assert not (target / "vendor").exists()
-
-
-@pytest.mark.asyncio
-async def test_upgrade_never_carries_a_hand_copied_vendor_even_with_the_same_lock(tmp_path: Path) -> None:
-    target = await _upgrade_with_lock(tmp_path, old_vendor="hand", new_lock=_LOCK_TEXT)
-
-    assert not (target / "vendor").exists()
-
-
-@pytest.mark.asyncio
-async def test_upgrade_to_a_package_with_its_own_vendor_keeps_the_shipped_one(tmp_path: Path) -> None:
-    target = await _upgrade_with_lock(tmp_path, old_vendor="locked", new_lock=_LOCK_TEXT, new_vendor=True)
-
-    assert (target / "vendor" / "dependency.txt").read_text(encoding="utf-8") == "shipped"
-    assert not (target / "vendor" / ".neko-uv-lock.json").exists()
-
-
-@pytest.mark.asyncio
-async def test_upgrade_carries_the_vendor_over_an_empty_shipped_vendor_dir(tmp_path: Path) -> None:
-    from plugin.neko_plugin_cli.core import uv_lock_install as lock_install
-
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
-    (target / "uv.lock").write_text(_LOCK_TEXT, encoding="utf-8")
-    (target / "vendor").mkdir()
-    (target / "vendor" / "dependency.txt").write_text("old", encoding="utf-8")
-    lock_install.write_lock_marker(target / "vendor", lock_install.lock_sha256(target))
-
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
-        (target / "uv.lock").write_text(_LOCK_TEXT, encoding="utf-8")
-        (target / "vendor").mkdir()  # an explicit empty vendor/ entry in the archive
-        return {"installed": True}
-
-    await replace_plugin(
-        layout=resolve_plugin_layout("demo", target, storage_root=tmp_path / "state"),
-        install_new=install_new,
-        validate_channel_specific=_async_none,
-    )
-
-    assert (target / "vendor" / "dependency.txt").read_text(encoding="utf-8") == "old"
-    assert not any(path.name.startswith(".vendor.") for path in target.iterdir())
-
-
-@pytest.mark.asyncio
-async def test_failed_carry_over_copy_leaves_no_partial_vendor(tmp_path: Path, monkeypatch) -> None:
-    def failing_copytree(source, destination, **kwargs):
-        Path(destination).mkdir()
-        (Path(destination) / "half.txt").write_text("partial", encoding="utf-8")
-        raise OSError("disk full")
-
-    monkeypatch.setattr(replace_transaction.shutil, "copytree", failing_copytree)
-    target = await _upgrade_with_lock(tmp_path, old_vendor="locked", new_lock=_LOCK_TEXT)
-
-    # No half-copied vendor/: the plugin asks for its dependencies again instead.
-    assert not (target / "vendor").exists()
-
-
-@pytest.mark.asyncio
-async def test_running_plugin_upgraded_to_a_new_lock_stays_installed_and_stopped(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+async def test_generation_upgrade_with_unchanged_lock_reuses_external_vendor_and_restarts(
+    tmp_path: Path,
 ) -> None:
-    from plugin.neko_plugin_cli.core import uv_lock_install as lock_install
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.infrastructure.host_state_store import HostStateStore
 
+    exec_root = tmp_path / "plugins"
+    store = HostStateStore(path=tmp_path / "host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+    expected_vendor_key = _populate_external_vendor(exec_root, _LOCK_TEXT)
     started: list[str] = []
 
-    async def running(_plugin_id: str) -> bool:
+    async def _is_running(_pid: str) -> bool:
         return True
 
-    async def start(plugin_id: str) -> None:
-        started.append(plugin_id)
-        raise AssertionError("a start would refuse with PLUGIN_PYTHON_DEPENDENCIES_PENDING and roll back")
+    async def _stop(_pid: str) -> None:
+        return None
 
-    monkeypatch.setattr(replace_transaction, "_plugin_is_running", running)
-    monkeypatch.setattr(replace_transaction, "_start_plugin", start)
-    target = tmp_path / "plugins" / "demo"
-    target.mkdir(parents=True)
-    (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
-    (target / "uv.lock").write_text(_LOCK_TEXT, encoding="utf-8")
-    (target / "vendor").mkdir()
-    lock_install.write_lock_marker(target / "vendor", lock_install.lock_sha256(target))
+    async def _start(pid: str) -> None:
+        started.append(pid)
 
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
-        (target / "pyproject.toml").write_text(
-            '[project]\nname = "demo"\nversion = "2"\ndependencies = ["orjson>=3"]\n', encoding="utf-8",
-        )
-        (target / "uv.lock").write_text(_LOCK_TEXT + "# new\n", encoding="utf-8")
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=_is_running,
+        stop_plugin=_stop,
+        start_plugin=_start,
+        evict_modules=lambda _pid: None,
+        revoke_hot_reload_recovery=lambda _pid: None,
+        check_root_separation=False,
+    )
+
+    async def prepare_new(gen_dir: Path) -> dict[str, object]:
+        (gen_dir / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+        (gen_dir / "pyproject.toml").write_text(_PYPROJECT_TEXT, encoding="utf-8")
+        (gen_dir / "uv.lock").write_bytes(_LOCK_TEXT.encode("utf-8"))
         return {"installed": True}
 
-    result = await replace_plugin(
-        layout=resolve_plugin_layout("demo", target, storage_root=tmp_path / "state"),
-        install_new=install_new,
-        validate_channel_specific=_async_none,
+    result = await tx.install_or_replace(
+        InstallTransactionRequest(plugin_id="demo", channel="market"),
+        prepare_payload=prepare_new,
     )
 
     assert result.rollback_status == "not_needed"
-    assert result.restarted is False and started == []
-    assert (target / "plugin.toml").read_text(encoding="utf-8") == NEW_PLUGIN_MANIFEST
-    assert not (target / "vendor").exists()
-
-
-@pytest.mark.asyncio
-async def test_running_plugin_upgraded_with_the_same_lock_restarts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    started: list[str] = []
-
-    async def running(_plugin_id: str) -> bool:
-        return True
-
-    async def start(plugin_id: str) -> None:
-        started.append(plugin_id)
-
-    monkeypatch.setattr(replace_transaction, "_plugin_is_running", running)
-    monkeypatch.setattr(replace_transaction, "_start_plugin", start)
-    target = await _upgrade_with_lock(tmp_path, old_vendor="locked", new_lock=_LOCK_TEXT)
-
+    assert result.vendor_key == expected_vendor_key
+    assert result.restarted is True
     assert started == ["demo"]
-    assert (target / "vendor" / "dependency.txt").is_file()
+    assert not (result.plugin_dir / "vendor").exists()
+    assert store.get_install_record("demo")["vendor_key"] == expected_vendor_key
 
 
 @pytest.mark.asyncio
-async def test_carried_vendor_satisfies_the_restart_gate(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+async def test_generation_upgrade_with_changed_lock_stays_installed_and_stopped(
+    tmp_path: Path,
 ) -> None:
-    """With declared dependencies, the restart is allowed only because the vendor/ was carried over first."""
-    from plugin.neko_plugin_cli.core import uv_lock_install as lock_install
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.infrastructure.host_state_store import HostStateStore
 
+    exec_root = tmp_path / "plugins"
+    store = HostStateStore(path=tmp_path / "host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+    _populate_external_vendor(exec_root, _LOCK_TEXT)
     started: list[str] = []
 
-    async def running(_plugin_id: str) -> bool:
+    async def _is_running(_pid: str) -> bool:
         return True
 
-    async def start(plugin_id: str) -> None:
-        started.append(plugin_id)
+    async def _stop(_pid: str) -> None:
+        return None
 
-    monkeypatch.setattr(replace_transaction, "_plugin_is_running", running)
-    monkeypatch.setattr(replace_transaction, "_start_plugin", start)
-    pyproject = '[project]\nname = "demo"\nversion = "1"\ndependencies = ["demo-lib==1"]\n'
+    async def _start(pid: str) -> None:
+        started.append(pid)
+        raise AssertionError("should not restart when new uv.lock deps are pending")
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=_is_running,
+        stop_plugin=_stop,
+        start_plugin=_start,
+        evict_modules=lambda _pid: None,
+        revoke_hot_reload_recovery=lambda _pid: None,
+        check_root_separation=False,
+    )
+
+    async def prepare_new(gen_dir: Path) -> dict[str, object]:
+        (gen_dir / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+        (gen_dir / "pyproject.toml").write_text(_PYPROJECT_TEXT, encoding="utf-8")
+        (gen_dir / "uv.lock").write_text(_LOCK_TEXT + "# new\n", encoding="utf-8")
+        return {"installed": True}
+
+    result = await tx.install_or_replace(
+        InstallTransactionRequest(plugin_id="demo", channel="market"),
+        prepare_payload=prepare_new,
+    )
+
+    assert result.rollback_status == "not_needed"
+    assert result.vendor_key is None
+    assert result.restarted is False
+    assert started == []
+    assert (result.plugin_dir / "plugin.toml").read_text(encoding="utf-8") == NEW_PLUGIN_MANIFEST
+
+
+@pytest.mark.asyncio
+async def test_upgrade_to_package_with_bundled_vendor_keeps_shipped_vendor(
+    tmp_path: Path,
+) -> None:
     target = tmp_path / "plugins" / "demo"
-    dist = target / "vendor" / "demo_lib-1.dist-info"
-    dist.mkdir(parents=True)
-    (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: demo-lib\nVersion: 1\n", encoding="utf-8")
+    target.mkdir(parents=True)
     (target / "plugin.toml").write_text(OLD_PLUGIN_MANIFEST, encoding="utf-8")
-    (target / "pyproject.toml").write_text(pyproject, encoding="utf-8")
     (target / "uv.lock").write_text(_LOCK_TEXT, encoding="utf-8")
-    lock_install.write_lock_marker(target / "vendor", lock_install.lock_sha256(target))
 
     async def install_new() -> dict[str, object]:
         target.mkdir()
         (target / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
-        (target / "pyproject.toml").write_text(pyproject, encoding="utf-8")
         (target / "uv.lock").write_text(_LOCK_TEXT, encoding="utf-8")
+        (target / "vendor").mkdir()
+        (target / "vendor" / "dependency.txt").write_text("shipped", encoding="utf-8")
         return {"installed": True}
 
-    result = await replace_plugin(
+    await replace_plugin(
         layout=resolve_plugin_layout("demo", target, storage_root=tmp_path / "state"),
         install_new=install_new,
         validate_channel_specific=_async_none,
     )
 
-    assert result.restarted is True and started == ["demo"]
-    assert (target / "vendor" / "demo_lib-1.dist-info" / "METADATA").is_file()
+    assert (target / "vendor" / "dependency.txt").read_text(encoding="utf-8") == "shipped"
+    assert not (target / "vendor" / ".neko-uv-lock.json").exists()

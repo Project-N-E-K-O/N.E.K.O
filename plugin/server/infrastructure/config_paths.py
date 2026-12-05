@@ -79,6 +79,46 @@ def _resolve_registered_plugin_config_path(
     return None
 
 
+def _catalogs_for_configured_roots() -> list:
+    from plugin import settings as _settings
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+
+    configured = tuple(Path(root).resolve(strict=False) for root in PLUGIN_CONFIG_ROOTS)
+    if not configured:
+        return []
+    builtin_default = Path(_settings.BUILTIN_PLUGIN_CONFIG_ROOT).resolve(strict=False)
+    default_roots = (
+        _settings.get_user_plugin_exec_root().resolve(strict=False),
+        builtin_default,
+    )
+    if configured == default_roots:
+        return [PluginCodeCatalog()]
+    if len(configured) == 2:
+        return [
+            PluginCodeCatalog(
+                user_exec_root=configured[0],
+                builtin_root=configured[1],
+            )
+        ]
+    if len(configured) == 1:
+        root = configured[0]
+        if root == builtin_default:
+            return [PluginCodeCatalog(user_exec_root=root, builtin_root=root)]
+        return [
+            PluginCodeCatalog(
+                user_exec_root=root,
+                builtin_root=root / ".__no_builtin__",
+            )
+        ]
+    return [
+        PluginCodeCatalog(
+            user_exec_root=root,
+            builtin_root=root / ".__no_builtin__",
+        )
+        for root in configured
+    ]
+
+
 def get_plugin_config_path(plugin_id: str) -> Path:
     snapshot = get_config_access(plugin_id)
     if snapshot is not None:
@@ -96,6 +136,27 @@ def get_plugin_config_path(plugin_id: str) -> Path:
     if registered_path is not None:
         return registered_path
 
+    # Resolve active manifest via PluginCodeCatalog (HostStateStore active
+    # rel_code_path first, then flat user fallback, then builtin).
+    for catalog in _catalogs_for_configured_roots():
+        try:
+            active_dir = catalog.resolve_active_dir(plugin_id, include_projects=False)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise http_exception(
+                status_code=400,
+                detail=f"Invalid plugin_id: '{plugin_id}'. {str(exc)}",
+            ) from exc
+        if active_dir is not None:
+            config_file = (active_dir / "plugin.toml").resolve(strict=False)
+            if config_file.is_file():
+                logger.debug(
+                    "Plugin config path resolved from code catalog: plugin_id={}, config_path={}",
+                    plugin_id,
+                    config_file,
+                )
+                return config_file
+
+    # Directory-name fallback for manifests whose [plugin].id differs from directory name.
     for root in PLUGIN_CONFIG_ROOTS:
         config_file = root / plugin_id / "plugin.toml"
         try:

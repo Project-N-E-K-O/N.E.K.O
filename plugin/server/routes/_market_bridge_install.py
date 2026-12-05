@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 import dataclasses
 import errno
 import hashlib
@@ -15,6 +16,10 @@ from urllib.parse import quote
 from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
 from plugin.core.plugin_layout import PluginLayout
+from plugin.server.infrastructure.host_state_store import (
+    HostStateStore,
+    get_host_state_store,
+)
 from plugin.server.infrastructure.package_download import (
     PackageDownloadDeadline,
     PackageDownloadWriteError,
@@ -25,14 +30,28 @@ from plugin.server.application.install_source import (
     InstallSourceError,
     InstallSourceManager,
     LockEntry,
+    SourceDetailMarket,
+)
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+from plugin.server.application.plugins.gc import (
+    PluginGarbageCollector,
+    enqueue_pending_gc_in_draft,
 )
 from plugin.server.application.plugins.operation_lock import serialized_plugin_operation
 from plugin.server.application.plugins.installation_transactions import (
     ReplacePluginError,
     ReplacePluginResult,
+    replace as replacement_transaction,
+)
+from plugin.server.application.plugins.installation_transactions.transaction import (
+    InstallTransactionError,
+    InstallTransactionRequest,
+    PluginInstallationTransaction,
 )
 from plugin.server.application.plugins.source_switch import SourceSwitchError
 from plugin.server.domain.errors import ServerDomainError
+
+_DEFAULT_REPLACE_PLUGIN = replacement_transaction.replace_plugin
 
 if TYPE_CHECKING:
     from .market_bridge import MarketInstallRequest
@@ -727,10 +746,15 @@ async def _replace_market_plugin_transaction(
     installed_package_id: str,
     plugin_dir: Path,
     layout: PluginLayout,
-    install_new: Callable[[], Awaitable[dict[str, object]]],
+    install_new: Callable[[], Awaitable[dict[str, object]]] | None = None,
+    prepare_payload: Callable[[Path], Awaitable[dict[str, Any]]] | None = None,
+    transaction_request: InstallTransactionRequest | None = None,
+    catalog: PluginCodeCatalog | None = None,
+    host_state_store: HostStateStore | None = None,
     additional_targets: tuple[Path, ...] = (),
     preserve_targets: tuple[Path, ...] = (),
     validate_channel_specific: Callable[[], Awaitable[None]] | None = None,
+    post_commit_validate_channel: Callable[[Path], Awaitable[None]] | None = None,
     on_rollback_start: Callable[[], None] | None = None,
     manual_snapshot_sha256: str = "",
     rollback_install_source: Callable[[], Awaitable[bool]] | None = None,
@@ -806,9 +830,118 @@ async def _replace_market_plugin_transaction(
             message=exc.message,
             http_status=exc.status_code,
         ) from exc
+
+    if (
+        prepare_payload is not None
+        and transaction_request is not None
+        and _mb.replace_plugin is _DEFAULT_REPLACE_PLUGIN
+    ):
+        resolved_store = host_state_store
+        if resolved_store is None:
+            mgr_store = getattr(manager, "host_state_store", None)
+            resolved_store = (
+                mgr_store if isinstance(mgr_store, HostStateStore) else get_host_state_store()
+            )
+        resolved_catalog = catalog
+        if resolved_catalog is None:
+            policy = _mb.PluginCliPathPolicy.from_settings()
+            resolved_catalog = PluginCodeCatalog(
+                user_exec_root=policy.user_plugins_root,
+                builtin_root=policy.builtin_plugins_root,
+                host_state_store=resolved_store,
+            )
+
+        old_rel_code_path: str | None = None
+        if plugin_dir.is_dir() and await _mb.asyncio.to_thread(
+            resolved_catalog.is_user_managed_code_path,
+            plugin_dir,
+        ):
+            with suppress(ValueError):
+                _, old_rel_code_path = await _mb.asyncio.to_thread(
+                    resolved_catalog.rel_code_path_for,
+                    plugin_dir,
+                )
+
+        async def _post_commit_validate(new_plugin_dir: Path) -> None:
+            if original_is_manual and validate_manual_backup is not None:
+                await validate_manual_backup(plugin_dir)
+            if post_commit_validate_channel is not None:
+                await post_commit_validate_channel(new_plugin_dir)
+            elif validate_channel_specific is not None:
+                await validate_channel_specific()
+
+        tx = PluginInstallationTransaction(
+            catalog=resolved_catalog,
+            host_state_store=resolved_store,
+            is_running=replacement_transaction._plugin_is_running,
+            stop_plugin=replacement_transaction._stop_plugin,
+            start_plugin=replacement_transaction._start_plugin,
+            evict_modules=replacement_transaction._evict_replaced_plugin_modules,
+            revoke_hot_reload_recovery=replacement_transaction._revoke_hot_reload_recovery,
+        )
+        try:
+            tx_result = await tx.install_or_replace(
+                transaction_request,
+                prepare_payload=prepare_payload,
+                post_commit_validate=_post_commit_validate,
+                on_rollback_start=on_rollback_start,
+            )
+        except InstallTransactionError as exc:
+            if callable(reload_install_source) and isinstance(
+                getattr(manager, "host_state_store", None), HostStateStore
+            ):
+                with suppress(Exception):
+                    await _mb.asyncio.to_thread(reload_install_source)
+            raise ReplacePluginError(
+                stage=exc.stage,
+                rollback_status=exc.rollback_status,
+                cause=exc.cause,
+            ) from exc
+
+        if (
+            old_rel_code_path is not None
+            and old_rel_code_path != tx_result.rel_code_path
+            and plugin_dir.exists()
+            and not resolved_store.corrupt_locked
+        ):
+            with suppress(Exception):
+                await _mb.asyncio.to_thread(
+                    resolved_store.mutate,
+                    lambda draft: enqueue_pending_gc_in_draft(
+                        draft,
+                        old_rel_code_path,
+                        kind="code_gen",
+                    ),
+                )
+                await _mb.asyncio.to_thread(
+                    PluginGarbageCollector(
+                        catalog=resolved_catalog,
+                        host_state_store=resolved_store,
+                    ).run
+                )
+
+        if callable(reload_install_source) and isinstance(
+            getattr(manager, "host_state_store", None), HostStateStore
+        ):
+            with suppress(Exception):
+                await _mb.asyncio.to_thread(reload_install_source)
+
+        result = ReplacePluginResult(
+            restarted=tx_result.restarted,
+            rollback_status=tx_result.rollback_status,
+            install_result=dict(tx_result.payload_result),
+            backup_dir=None,
+            rel_code_path=tx_result.rel_code_path,
+            plugin_dir=tx_result.plugin_dir,
+        )
+        await _mb.notify_install_committed_async(result.install_result)
+        return result
+
     result = await _mb.replace_plugin(
         layout=layout,
         install_new=install_new,
+        prepare_payload=prepare_payload,
+        transaction_request=transaction_request,
         additional_targets=additional_targets,
         preserve_targets=preserve_targets,
         validate_backup=validate_manual_backup,
@@ -912,8 +1045,25 @@ async def _do_upgrade(
     entry_fingerprint = _mb._market_entry_fingerprint(entry)
 
     path_policy = _mb.PluginCliPathPolicy.from_settings()
-    plugin_dir = (path_policy.user_plugins_root / entry.directory_name).resolve()
-    builtin_manifest = path_policy.builtin_plugins_root / installed_plugin_id / "plugin.toml"
+    mgr_store = getattr(mgr, "host_state_store", None)
+    host_store = mgr_store if isinstance(mgr_store, HostStateStore) else get_host_state_store()
+    catalog = PluginCodeCatalog(
+        user_exec_root=path_policy.user_plugins_root,
+        builtin_root=path_policy.builtin_plugins_root,
+        host_state_store=host_store,
+    )
+    try:
+        plugin_dir = catalog.resolve_rel_code_path(entry.directory_name, root_id="user")
+    except ValueError as exc:
+        raise _mb._TaskError(
+            code="install_failed",
+            message=f"plugin directory escapes managed user root: {entry.directory_name!r}",
+            http_status=400,
+        ) from exc
+    builtin_dir = await _mb.asyncio.to_thread(catalog.resolve_builtin_dir, installed_plugin_id)
+    builtin_manifest = (
+        (builtin_dir or (path_policy.builtin_plugins_root / installed_plugin_id)) / "plugin.toml"
+    )
     builtin_plugin_id = await _mb.asyncio.to_thread(_mb._read_plugin_toml_id, builtin_manifest)
     continues_builtin_override = builtin_plugin_id == installed_plugin_id
     authoritative_release: dict[str, object] | None = None
@@ -1004,15 +1154,87 @@ async def _do_upgrade(
         market_override = _mb._build_market_override(
             payload,
             mode="reinstall" if record_as_reinstall else "upgrade",
-            directory_name=entry.directory_name,
+            directory_name=Path(entry.directory_name).name,
         )
         if authoritative_release is not None:
             market_detail = market_override["market_detail"]
             market_detail.update(authoritative_release)
             market_detail["expected_plugin_toml_id"] = payload.expected_plugin_toml_id
 
+        market_detail_dict = dict(market_override["market_detail"])
+        previous_version: str | None = None
+        if not manual_takeover and isinstance(getattr(entry, "source_detail", None), SourceDetailMarket):
+            previous_version = entry.source_detail.version or None
+        source_detail_for_tx: dict[str, Any] = {
+            "plugin_market_id": str(market_detail_dict.get("plugin_market_id") or ""),
+            "version": str(market_detail_dict.get("version") or ""),
+            "channel": str(market_detail_dict.get("channel") or "stable"),
+            "package_url": str(market_detail_dict.get("package_url") or ""),
+            "package_sha256": str(market_detail_dict.get("package_sha256") or payload.package_sha256 or "").lower(),
+            "payload_hash": market_detail_dict.get("payload_hash") or getattr(inspected, "payload_hash", None),
+            "published_at": str(market_detail_dict.get("published_at") or _mb._utc_iso_now()),
+            "previous_version": previous_version,
+        }
+        from plugin.server.infrastructure.autostart_approvals import (
+            is_autostart_approved,
+        )
+
+        was_autostart_approved = await _mb.asyncio.to_thread(
+            is_autostart_approved,
+            installed_plugin_id,
+        )
+        tx_request = InstallTransactionRequest(
+            plugin_id=installed_plugin_id,
+            channel="market",
+            reason="user_requested",
+            source_detail=source_detail_for_tx,
+            package_id=package_id,
+            profile_installed=False,
+            autostart_approved=was_autostart_approved,
+            reset_permissions_on_channel_change=manual_takeover,
+            migrate_profiles=True,
+        )
+
         source_write_attempted = False
         source_restored = True
+
+        async def prepare_payload(new_plugin_dir: Path) -> dict[str, Any]:
+            cli_service = await _mb.get_plugin_cli_service()
+            filename = _mb._extract_filename(payload.package_url)
+            expected_toml_id = str(payload.expected_plugin_toml_id or "").strip()
+            if expected_toml_id and expected_toml_id != installed_plugin_id:
+                raise ValueError(
+                    f"plugin identity mismatch: Market declared '{expected_toml_id}' "
+                    f"but active plugin is '{installed_plugin_id}'"
+                )
+            unpack_result = await _mb.asyncio.to_thread(
+                cli_service._extract_single_plugin_into_dir_sync,
+                package=package_path,
+                dest_dir=new_plugin_dir,
+                plugins_root=path_policy.user_plugins_root,
+                expected_plugin_id=installed_plugin_id,
+                expected_package_id=package_id,
+                forced_directory_name=Path(entry.directory_name).name,
+            )
+            install_dict: dict[str, Any] = {
+                "channel": "market",
+                "directory_name": new_plugin_dir.name,
+                "plugin_id": installed_plugin_id,
+                "version": source_detail_for_tx["version"],
+                "package_sha256": source_detail_for_tx["package_sha256"],
+                "payload_hash": unpack_result.get("payload_hash") or source_detail_for_tx["payload_hash"],
+                "published_at": source_detail_for_tx["published_at"],
+                "previous_version": previous_version,
+            }
+            return {
+                "upload": {
+                    "name": filename,
+                    "path": str(package_path),
+                    "size_bytes": package_path.stat().st_size if package_path.is_file() else 0,
+                },
+                "unpack": unpack_result,
+                "install": install_dict,
+            }
 
         async def install_new() -> dict[str, object]:
             nonlocal source_write_attempted
@@ -1043,7 +1265,7 @@ async def _do_upgrade(
                 )
             return source_restored
 
-        async def validate_channel_specific() -> None:
+        async def post_commit_validate_channel(new_plugin_dir: Path) -> None:
             if continues_builtin_override:
                 from plugin.server.application.plugins.lifecycle_service import (
                     plugin_registry_service,
@@ -1051,8 +1273,11 @@ async def _do_upgrade(
 
                 await plugin_registry_service.validate_plugin_runtime_source(
                     plugin_id=installed_plugin_id,
-                    config_path=plugin_dir / "plugin.toml",
+                    config_path=new_plugin_dir / "plugin.toml",
                 )
+
+        async def validate_channel_specific() -> None:
+            await post_commit_validate_channel(plugin_dir)
 
         def mark_rollback_running() -> None:
             _mb._set_task_stage(
@@ -1091,7 +1316,12 @@ async def _do_upgrade(
                 plugin_dir=plugin_dir,
                 layout=_mb.resolve_plugin_layout(installed_plugin_id, plugin_dir),
                 install_new=install_new,
+                prepare_payload=prepare_payload,
+                transaction_request=tx_request,
+                catalog=catalog,
+                host_state_store=host_store,
                 validate_channel_specific=validate_channel_specific,
+                post_commit_validate_channel=post_commit_validate_channel,
                 on_rollback_start=mark_rollback_running,
                 manual_snapshot_sha256=manual_snapshot_sha256,
                 rollback_install_source=rollback_install_source,
@@ -1142,9 +1372,14 @@ async def _do_upgrade(
             restarted=replacement.restarted,
             rollback_status=replacement.rollback_status,
         )
+        rel_code_path = getattr(replacement, "rel_code_path", None)
+        backup_dir = getattr(replacement, "backup_dir", None)
+        if rel_code_path:
+            result["rel_code_path"] = rel_code_path
         task["rollback"] = {
             "prepared": True,
-            "backup_dir": str(replacement.backup_dir),
+            "backup_dir": str(backup_dir) if backup_dir is not None else None,
+            "rel_code_path": rel_code_path,
             "restored": False,
         }
 

@@ -188,26 +188,24 @@ async def test_market_replacement_preserves_autostart_state(
 
     monkeypatch.setattr(market_bridge, "_download_package", download)
 
-    original_plan = env.service.plan_install
-    plans = []
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.installation_transactions import (
+        transaction as tx_module,
+    )
+    from plugin.server.infrastructure.host_state_store import get_host_state_store
 
-    async def trace_plan(**kwargs):
-        assert not target.exists(), "Market must back up the old code before planning"
-        result = await original_plan(**kwargs)
-        plans.append(result["action"])
-        return result
+    original_validate = tx_module.validate_generation_manifest
 
-    monkeypatch.setattr(env.service, "plan_install", trace_plan)
-    original_validate = replace._validate_installed_identity
-
-    def validate_new(layout):
-        original_validate(layout)
-        assert (target / "payload.txt").read_text(encoding="utf-8") == "new code"
-        validation_observations.append(True)
+    def validate_new(plugin_id: str, new_plugin_dir: Path) -> Path:
+        manifest = original_validate(plugin_id, new_plugin_dir)
+        assert target.is_dir(), "2-phase transaction must keep old code untouched during staging"
+        assert (new_plugin_dir / "payload.txt").read_text(encoding="utf-8") == "new code"
+        validation_observations.append(new_plugin_dir)
         if validation_fails:
             raise ValueError("simulated Market post-install validation failure")
+        return manifest
 
-    monkeypatch.setattr(replace, "_validate_installed_identity", validate_new)
+    monkeypatch.setattr(tx_module, "validate_generation_manifest", validate_new)
     task = {}
     replacement = market_bridge._do_upgrade(
         task,
@@ -231,13 +229,24 @@ async def test_market_replacement_preserves_autostart_state(
     else:
         await replacement
         assert task["result"]["rollback_status"] == "not_needed"
-    assert validation_observations == [True]
-    assert plans == ["install", "install"]
+    assert len(validation_observations) == 1
 
+    catalog = PluginCodeCatalog(
+        user_exec_root=env.user_root,
+        builtin_root=env.root / "builtin",
+        host_state_store=get_host_state_store(),
+    )
+    active_dir = target if validation_fails else catalog.resolve_active_dir(
+        PLUGIN_ID, include_projects=False
+    )
+    assert active_dir is not None
+    if not validation_fails:
+        assert active_dir.name == PLUGIN_ID
+        assert active_dir.parent.parent == env.user_root / ".g"
     expected_payload = "old code" if validation_fails else "new code"
     expected_version = "1.0.0" if validation_fails else next_version
-    assert (target / "payload.txt").read_text(encoding="utf-8") == expected_payload
-    manifest = tomllib.loads((target / "plugin.toml").read_text(encoding="utf-8"))
+    assert (active_dir / "payload.txt").read_text(encoding="utf-8") == expected_payload
+    manifest = tomllib.loads((active_dir / "plugin.toml").read_text(encoding="utf-8"))
     assert manifest["plugin"]["version"] == expected_version
     assert manifest["plugin_runtime"]["auto_start"] is True
     # Drop the preference cache to verify durable state, not just this process.
@@ -257,9 +266,11 @@ async def test_market_first_install_still_disables_and_gates_autostart(
     if previous_auto_start is not None:
         env.preference_store[PLUGIN_ID] = {"enabled": True, "auto_start": previous_auto_start}
 
-    await _upload_market_package(env, mode="install", version="1.0.0")
+    result = await _upload_market_package(env, mode="install", version="1.0.0")
 
-    target = env.user_root / PLUGIN_ID
+    target = Path(result["unpack"]["installed_plugins"][0]["target_dir"])
+    assert target.name == PLUGIN_ID
+    assert target.parent.parent == env.user_root / ".g"
     assert (target / "payload.txt").read_text(encoding="utf-8") == "new code"
     runtime_overrides.reset_cache_for_testing()
     override = runtime_overrides.get_runtime_override_entry(PLUGIN_ID)
@@ -287,6 +298,9 @@ async def test_first_install_persists_off_before_promotion_without_a_second_writ
     def fail_if_not_preflight(value):
         writes.append(deepcopy(value))
         assert not (env.user_root / PLUGIN_ID).exists(), "preferences must precede code promotion"
+        assert not list((env.user_root / ".g").glob(f"*/{PLUGIN_ID}")), (
+            "preferences must precede code promotion"
+        )
         if first_write_fails or len(writes) > 1:
             raise runtime_overrides.RuntimeOverrideWriteError("preference store is read-only")
         save_preferences(value)
@@ -297,12 +311,16 @@ async def test_first_install_persists_off_before_promotion_without_a_second_writ
             await _upload_market_package(env, mode="install", version="1.0.0")
         assert raised.value.code == "PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED"
         assert not (env.user_root / PLUGIN_ID).exists()
+        assert not list((env.user_root / ".g").glob(f"*/{PLUGIN_ID}"))
         expected = before
         autostart_approvals._reset_cache_for_testing()
         assert autostart_approvals.get_autostart_pending_snapshot() == {"unrelated_pending"}
     else:
         result = await _upload_market_package(env, mode="install", version="1.0.0")
-        assert (env.user_root / PLUGIN_ID / "plugin.toml").is_file()
+        installed_dir = Path(result["unpack"]["installed_plugins"][0]["target_dir"])
+        assert installed_dir.name == PLUGIN_ID
+        assert installed_dir.parent.parent == env.user_root / ".g"
+        assert (installed_dir / "plugin.toml").is_file()
         assert not result.get("autostart_gate_warning")
         expected = {**before, PLUGIN_ID: {"auto_start": False}}
         autostart_approvals._reset_cache_for_testing()

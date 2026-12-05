@@ -69,12 +69,16 @@ from plugin.server.application.plugins.registry_service import (
     PluginRegistryService,
     config_overrides_packaged_entries,
 )
+from plugin.server.application.plugin_lock_dependencies import (
+    _lookup_bound_vendor_key,
+    dependencies_pending as lock_dependencies_pending,
+    resolve_effective_vendor_dir,
+)
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.installation_transactions import (
     UninstallOwnershipError,
     UninstallPluginError,
     require_uninstall_ownership,
-    retry_deferred_plugin_code_cleanup_sync,
-    retry_deferred_profile_cleanup_sync,
     uninstall_plugin,
 )
 from plugin.server.application.plugins._env_budgets import env_seconds
@@ -272,13 +276,31 @@ def _resolve_python_requirements(
 ) -> tuple[list[str], list[Path], list[str]]:
     """Read a plugin's declared Python deps and check them against its vendor dir.
 
+    Includes bound external ``.v/<vendor_key>/`` alongside bundled ``vendor/``.
     All three steps are disk I/O: read pyproject.toml, list each dist-info under vendor/, then read each
     METADATA. Combining them lets callers offload everything with one to_thread call; see start_plugin.
     """
     requirements = _collect_plugin_python_requirements(conf, config_path, logger, plugin_id)
     paths = _collect_plugin_python_requirement_paths(config_path)
+    effective_vendor = resolve_effective_vendor_dir(
+        config_path.parent,
+        plugin_id=plugin_id,
+    )
+    if effective_vendor is not None and effective_vendor not in paths:
+        paths.insert(0, effective_vendor)
     missing = _find_missing_python_requirements(requirements, search_paths=paths)
     return requirements, paths, missing
+
+
+def _resolve_bound_vendor_key_sync(plugin_id: str, config_path: Path) -> str | None:
+    """Return the validated ``vendor_key`` bound to ``(plugin_id, config_path.parent)``, if any."""
+    try:
+        return _lookup_bound_vendor_key(
+            config_path.parent,
+            plugin_id=plugin_id,
+        )
+    except Exception:
+        return None
 
 
 _MIN_CLAMPED_STOP_TIMEOUT = 1.0
@@ -756,10 +778,45 @@ def _set_plugin_runtime_metadata_sync(
     state.invalidate_snapshot_cache("plugins")
 
 
+def _catalog_for_lifecycle_roots() -> PluginCodeCatalog:
+    from plugin import settings as _settings
+
+    resolved_roots = tuple(Path(root).resolve(strict=False) for root in PLUGIN_CONFIG_ROOTS)
+    builtin_root = Path(BUILTIN_PLUGIN_CONFIG_ROOT).resolve(strict=False)
+    default_roots = tuple(
+        Path(root).resolve(strict=False)
+        for root in (_settings.USER_PLUGIN_EXEC_ROOT, _settings.BUILTIN_PLUGIN_CONFIG_ROOT)
+    )
+    if (
+        resolved_roots == default_roots
+        and builtin_root == Path(_settings.BUILTIN_PLUGIN_CONFIG_ROOT).resolve(strict=False)
+    ):
+        return PluginCodeCatalog()
+    if builtin_root in resolved_roots:
+        user_roots = [root for root in resolved_roots if root != builtin_root]
+        user_root = user_roots[0] if user_roots else (builtin_root / ".__no_user__")
+        return PluginCodeCatalog(user_exec_root=user_root, builtin_root=builtin_root)
+    if resolved_roots:
+        user_root = resolved_roots[0]
+        return PluginCodeCatalog(
+            user_exec_root=user_root,
+            builtin_root=user_root / ".__no_builtin__",
+        )
+    sentinel = builtin_root / ".__empty__"
+    return PluginCodeCatalog(user_exec_root=sentinel, builtin_root=sentinel)
+
+
 def _get_plugin_config_path(plugin_id: str) -> Path | None:
     normalized_plugin_id = plugin_id.strip()
     if not is_valid_plugin_id(normalized_plugin_id):
         return None
+
+    catalog = _catalog_for_lifecycle_roots()
+    active_dir = catalog.resolve_active_dir(normalized_plugin_id, include_projects=False)
+    if active_dir is not None:
+        manifest = (active_dir / "plugin.toml").resolve(strict=False)
+        if manifest.is_file():
+            return manifest
 
     for root in PLUGIN_CONFIG_ROOTS:
         resolved_root = root.resolve()
@@ -845,13 +902,17 @@ def _resolve_registered_config_path_sync(plugin_meta: dict[str, object] | None) 
         return Path(config_path_obj)
 
 
-def _lock_dependencies_pending(plugin_dir: Path, missing: bool) -> str | None:
+def _lock_dependencies_pending(
+    plugin_dir: Path,
+    missing: bool,
+    *,
+    plugin_id: str | None = None,
+) -> str | None:
     """Why a plugin installing from uv.lock is not ready to start; None when it is.
 
-    Missing dependencies, a lock-installed vendor/ made for another Python
-    (the host was updated; its compiled wheels may not load), or a
-    pyproject.toml that cannot be read: the dependency status reads that as
-    not installed too, so the start gate must not let it through.
+    Checks external ``.v/<vendor_key>/`` (via ``dependencies_pending``) as well
+    as legacy lock-installed ``vendor/`` made for another Python or lock, or an
+    unreadable ``pyproject.toml``.
     """
     from plugin.core.registry import is_builtin_plugin_dir
     from plugin.server.application.plugin_lock_dependencies import unreadable_declaration
@@ -861,9 +922,11 @@ def _lock_dependencies_pending(plugin_dir: Path, missing: bool) -> str | None:
             return None
         if missing:
             return "missing"
-        if lock_vendor_stale(plugin_dir):
+        if unreadable_declaration(plugin_dir) is not None:
+            return "unreadable"
+        if lock_dependencies_pending(plugin_dir, plugin_id=plugin_id) or lock_vendor_stale(plugin_dir):
             return "stale"
-        return None if unreadable_declaration(plugin_dir) is None else "unreadable"
+        return None
     except OSError:
         return None
 
@@ -1412,7 +1475,12 @@ class PluginLifecycleService:
                 current_plugin_id,
             )
             lock_pending = await asyncio.to_thread(
-                _lock_dependencies_pending, config_path.parent, bool(unsatisfied_python_requirements),
+                partial(
+                    _lock_dependencies_pending,
+                    config_path.parent,
+                    bool(unsatisfied_python_requirements),
+                    plugin_id=current_plugin_id,
+                )
             )
             if lock_pending is not None:
                 # The package ships uv.lock instead of vendor/: the plugin
@@ -1461,6 +1529,19 @@ class PluginLifecycleService:
                     error_type=type(created_host).__name__,
                 )
             host_obj = created_host
+            bound_vendor_key = await asyncio.to_thread(
+                _resolve_bound_vendor_key_sync,
+                current_plugin_id,
+                config_path,
+            )
+            if bound_vendor_key is not None:
+                set_vendor_key = getattr(created_host, "set_vendor_key", None)
+                if callable(set_vendor_key):
+                    set_vendor_key(bound_vendor_key)
+                else:
+                    startup_options = getattr(created_host, "_startup_options", None)
+                    if isinstance(startup_options, dict):
+                        startup_options["vendor_key"] = bound_vendor_key
             # The child starts with its permission snapshot, so ctx.permissions
             # is filled before plugin code runs.
             set_initial_permissions = getattr(created_host, "set_initial_permissions", None)
@@ -2458,14 +2539,6 @@ class PluginLifecycleService:
             "message": "Plugin deleted successfully",
         }
         return response
-
-    async def retry_deferred_profile_cleanup(self) -> int:
-        """Retry persisted uninstall cleanup jobs during server startup."""
-        cleaned_profiles = await asyncio.to_thread(
-            retry_deferred_profile_cleanup_sync
-        )
-        await asyncio.to_thread(retry_deferred_plugin_code_cleanup_sync)
-        return cleaned_profiles
 
     async def _safe_stop_for_reload(
         self, plugin_id: str, *, stop_deadline: float | None = None,

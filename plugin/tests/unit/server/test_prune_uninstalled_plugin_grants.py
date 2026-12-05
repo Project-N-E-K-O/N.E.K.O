@@ -686,3 +686,89 @@ def test_unavailable_root_hides_the_manifest_id_and_skips_the_pass(
 
     assert permission_service.prune_uninstalled_plugin_grants(lock) == []
     assert _grants_on_disk(tmp_path) == {"demo"}
+
+
+def test_grant_pruning_and_source_binding_work_for_compact_generations(
+    tmp_path: Path,
+    plugin_roots: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    removed_after_grants: datetime,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_default_plugin_entry,
+    )
+
+    user_root = plugin_roots / "user"
+    gen_dir = user_root / ".g" / "1234abcd" / "compact_demo"
+    gen_dir.mkdir(parents=True)
+    (gen_dir / "plugin.toml").write_text('[plugin]\nid = "compact_demo"\n', encoding="utf-8")
+
+    store = HostStateStore(path=tmp_path / "compact_host_state.json")
+
+    def _seed_active(doc: dict) -> None:
+        plugin_rec = make_default_plugin_entry()
+        plugin_rec["install"] = {
+            "root_id": "user",
+            "rel_code_path": ".g/1234abcd/compact_demo",
+            "plugin_id": "compact_demo",
+            "channel": "market",
+            "reason": "user_requested",
+            "removed": False,
+            "source_detail": {
+                "package_sha256": "abc123",
+                "plugin_market_id": "mkt-compact-demo",
+            },
+        }
+        doc.setdefault("plugins", {})["compact_demo"] = plugin_rec
+
+    store.mutate(_seed_active)
+    _grant("compact_demo")
+
+    class _CompactLock(_Lock):
+        def __init__(self, *entries: LockEntry) -> None:
+            super().__init__(*entries, root=plugin_roots)
+            self.host_state_store = store
+
+    # While active in HostStateStore under .g/1234abcd/compact_demo, source resolves and grants stay protected.
+    active_lock = _CompactLock(
+        _entry(
+            "compact_demo",
+            directory_name=".g/1234abcd/compact_demo",
+            removed_at=removed_after_grants,
+        )
+    )
+    monkeypatch.setattr(
+        "plugin.server.application.install_source.get_install_source_manager",
+        lambda: active_lock,
+    )
+    monkeypatch.setattr(
+        state,
+        "plugins",
+        {"compact_demo": {"id": "compact_demo", "config_path": str((gen_dir / "plugin.toml").resolve())}},
+    )
+    source = permission_service.current_source("compact_demo")
+    assert source is not None
+    assert source.channel == "market"
+    assert source.fingerprint == "mkt-compact-demo"
+
+    monkeypatch.setattr(state, "plugins", {})
+    assert permission_service.prune_uninstalled_plugin_grants(active_lock) == []
+    assert _grants_on_disk(tmp_path) == {"compact_demo"}
+
+    # Once uninstalled and queued in pending_gc (even while gen_dir still lingers on disk), grants prune cleanly.
+    def _mark_pending_gc(doc: dict) -> None:
+        doc["plugins"]["compact_demo"]["install"]["removed"] = True
+        doc["plugins"]["compact_demo"]["install"]["removed_at"] = _iso(removed_after_grants)
+        doc["pending_gc"] = [
+            {
+                "kind": "code",
+                "rel_path": ".g/1234abcd/compact_demo",
+                "plugin_id": "compact_demo",
+                "enqueued_at": _iso(removed_after_grants),
+            }
+        ]
+
+    store.mutate(_mark_pending_gc)
+    assert permission_service.prune_uninstalled_plugin_grants(active_lock) == ["compact_demo"]
+    assert _grants_on_disk(tmp_path) == set()

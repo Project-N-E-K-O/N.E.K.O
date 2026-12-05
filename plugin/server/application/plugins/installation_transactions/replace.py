@@ -1,29 +1,53 @@
+"""Plugin replacement transaction built on :class:`PluginInstallationTransaction`.
+
+Legacy ``.upgrade-backups``, ``_carry_over_locked_vendor``, and
+``_restore_manifest_adjacent_profiles`` have been removed:
+* Legacy profiles are migrated once into ``state_dir/config/`` via
+  :func:`migrate_profiles_to_state_dir`.
+* External locked dependencies live in ``.v/<vendor_key>/`` and are bound via
+  ``HostStateStore`` without copying into ``installed_dir``.
+* Generation-based callers pass ``request`` + ``prepare_payload`` directly to
+  :class:`PluginInstallationTransaction`. Legacy callers still passing a
+  zero-arg ``install_new`` targeting ``layout.installed_dir`` are served via a
+  compact generation swap helper until Stage D2 migrates them.
+"""
+
 from __future__ import annotations
 
 import asyncio
-import functools
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+import functools
 import os
 from pathlib import Path
 import shutil
-import stat
-import tomllib
+from typing import Any
 
 from plugin import settings
 from plugin.core.plugin_layout import PluginLayout
 from plugin.logging_config import get_logger
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+from plugin.server.application.plugins.gc import (
+    PluginGarbageCollector,
+    enqueue_pending_gc_in_draft,
+)
+from plugin.server.application.plugins.installation_transactions.transaction import (
+    InstallTransactionError,
+    InstallTransactionRequest,
+    PluginInstallationTransaction,
+    validate_generation_manifest,
+)
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure.config_paths import ensure_plugin_layout_runtime_config
+from plugin.server.infrastructure.config_profiles_write import (
+    migrate_profiles_to_state_dir,
+)
+from plugin.server.infrastructure.host_state_store import get_host_state_store
 from plugin.settings import get_plugin_state_root
+from plugin.utils.long_path import replace_long, rmtree_long, to_long_path
 
 logger = get_logger("server.application.plugins.installation_transactions.replace")
-
-_MANIFEST_ADJACENT_PROFILE_NAMES = {
-    "profiles.toml": "profiles.toml",
-    "profiles": "profiles",
-}
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,7 +55,9 @@ class ReplacePluginResult:
     restarted: bool
     rollback_status: str
     install_result: dict[str, object]
-    backup_dir: Path
+    backup_dir: Path | None = None
+    rel_code_path: str | None = None
+    plugin_dir: Path | None = None
 
 
 class ReplacePluginError(RuntimeError):
@@ -45,17 +71,9 @@ class ReplacePluginError(RuntimeError):
 async def _plugin_is_running(plugin_id: str) -> bool:
     if not plugin_id:
         return False
-    try:
-        from plugin.server.application.plugins.lifecycle_service import _plugin_is_running_sync
+    from plugin.server.application.plugins.lifecycle_service import _plugin_is_running_sync
 
-        return await asyncio.to_thread(_plugin_is_running_sync, plugin_id)
-    except Exception as exc:  # pragma: no cover - defensive host-registry boundary
-        logger.warning(
-            "lifecycle running-state probe failed plugin_id={} err_type={}",
-            plugin_id,
-            type(exc).__name__,
-        )
-        raise
+    return await asyncio.to_thread(_plugin_is_running_sync, plugin_id)
 
 
 async def _stop_plugin(plugin_id: str) -> None:
@@ -71,8 +89,18 @@ async def _stop_plugin(plugin_id: str) -> None:
         raise
 
 
+async def _start_plugin(plugin_id: str) -> None:
+    if not plugin_id:
+        return
+    from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
+
+    await PluginLifecycleService().start_plugin(plugin_id)
+
+
 def _revoke_hot_reload_recovery(plugin_id: str) -> None:
-    from plugin.server.application.plugins.lifecycle_service import revoke_hot_reload_recovery
+    from plugin.server.application.plugins.lifecycle_service import (
+        revoke_hot_reload_recovery,
+    )
 
     revoke_hot_reload_recovery(plugin_id)
 
@@ -94,217 +122,18 @@ def _drop_grants(plugin_id: str) -> bool:
     return forget_plugin_grants((plugin_id,))
 
 
-async def _start_plugin(plugin_id: str) -> None:
-    if not plugin_id:
-        return
-    from plugin.server.application.plugins.lifecycle_service import PluginLifecycleService
-
-    # This previously cleared metadata-scan caches explicitly after replacement/rollback changed disk content: cache keys
-    # (path + mtime_ns + size) cannot see external dependency changes, and rollback often preserves timestamps.
-    # No cache remains: every refresh rereads manifest and plugin.meta.json from disk, eliminating this step
-    # together with the stale results it prevented.
-    try:
-        await PluginLifecycleService().start_plugin(plugin_id)
-        return
-    except Exception as exc:
-        logger.error(
-            "lifecycle restart failed plugin_id={} err_type={}",
-            plugin_id,
-            type(exc).__name__,
-        )
-        raise
-
-
-def backup_path_for(target_dir: Path, *, backup_root: Path | None = None) -> Path:
-    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S_%f")
-    root = backup_root or target_dir.parent / ".upgrade-backups"
-    return root / f"{target_dir.name}.bak.{timestamp}"
-
-
-async def restore_directory(backup_dir: Path, target_dir: Path) -> None:
-    if not backup_dir.exists():
-        # A caller-held backup proves the old tree was moved; a missing backup means old source was not restored.
-        # Do not treat that as success or record rollback as code restoration.
-        raise FileNotFoundError(f"plugin backup missing: {backup_dir.name}")
-    await remove_directory(target_dir)
-    await asyncio.to_thread(backup_dir.rename, target_dir)
-
-
-async def remove_directory(target_dir: Path) -> None:
-    if not target_dir.exists():
-        return
-    await asyncio.to_thread(shutil.rmtree, target_dir)
-
-
-def _validate_installed_identity(layout: PluginLayout) -> None:
-    manifest_path = layout.installed_dir / "plugin.toml"
-    if manifest_path.resolve(strict=False) != layout.manifest_path.resolve(strict=False):
-        raise ValueError("plugin layout manifest does not belong to the replacement target")
-    try:
-        data = tomllib.loads(manifest_path.read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
-        raise ValueError(f"installed plugin.toml not found: {manifest_path}") from exc
-    except tomllib.TOMLDecodeError as exc:
-        raise ValueError(f"installed plugin.toml is invalid TOML: {manifest_path}") from exc
-    plugin_table = data.get("plugin")
-    if not isinstance(plugin_table, dict):
-        raise ValueError(f"installed plugin.toml missing [plugin] table: {manifest_path}")
-    installed_plugin_id = plugin_table.get("id")
-    if not isinstance(installed_plugin_id, str) or not installed_plugin_id.strip():
-        raise ValueError(f"installed plugin.toml missing [plugin].id: {manifest_path}")
-    if installed_plugin_id.strip() != layout.plugin_id:
-        raise ValueError("installed plugin identity does not match the replacement target")
-
-
-async def merge_directory_contents(source_dir: Path, target_dir: Path) -> None:
-    if not source_dir.exists():
-        return
-    if not source_dir.is_dir():
-        raise NotADirectoryError(source_dir)
-    await asyncio.to_thread(target_dir.mkdir, parents=True, exist_ok=True)
-    await asyncio.to_thread(shutil.copytree, source_dir, target_dir, dirs_exist_ok=True)
-
-
-def _assert_preserved_tree_has_no_links_or_reparse_points(source: Path) -> None:
-    pending = [source]
-    while pending:
-        current = pending.pop()
-        metadata = current.lstat()
-        file_attributes = getattr(metadata, "st_file_attributes", 0)
-        reparse_attribute = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
-        if stat.S_ISLNK(metadata.st_mode) or bool(file_attributes & reparse_attribute):
-            raise OSError(
-                f"links and reparse points are not supported for preserved plugin state: {current.name}"
-            )
-        if not stat.S_ISDIR(metadata.st_mode):
-            continue
-        with os.scandir(current) as entries:
-            pending.extend(Path(entry.path) for entry in entries)
-
-
-def _canonical_profile_sources(sources: list[Path]) -> dict[str, Path]:
-    sources_by_name: dict[str, Path] = {}
-    for source in sources:
-        canonical_name = _MANIFEST_ADJACENT_PROFILE_NAMES.get(source.name.casefold())
-        if canonical_name is None:
-            continue
-        if canonical_name in sources_by_name:
-            raise OSError(f"multiple legacy profile paths map to {canonical_name}")
-        sources_by_name[canonical_name] = source
-    return sources_by_name
-
-
-async def _restore_manifest_adjacent_profiles(backup_dir: Path, target_dir: Path) -> None:
-    sources = await asyncio.to_thread(lambda: list(backup_dir.iterdir()))
-    sources_by_name = _canonical_profile_sources(sources)
-
-    for canonical_name, source in sources_by_name.items():
-        await asyncio.to_thread(_assert_preserved_tree_has_no_links_or_reparse_points, source)
-        target = target_dir / canonical_name
-        if source.is_dir():
-            await merge_directory_contents(source, target)
-            continue
-        if not source.is_file():
-            raise OSError(f"unsupported profile path: {source}")
-        await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
-        await asyncio.to_thread(shutil.copy2, source, target)
-
-
-async def run_rollback(
-    *,
-    plugin_id: str,
-    target_dir: Path,
-    backup_dir: Path,
-    restart: bool,
-) -> bool:
-    restored = True
-    try:
-        await restore_directory(backup_dir, target_dir)
-        # Rollback also changes the tree and fools fingerprints more easily than upgrades because copied backups
-        # may retain timestamps. This path bypasses invalidate_cache above, so clear its own state.
-        await asyncio.to_thread(_evict_replaced_plugin_modules, plugin_id)
-    except Exception as exc:
-        restored = False
-        logger.error(
-            "plugin directory rollback failed plugin_id={} err_type={}",
-            plugin_id,
-            type(exc).__name__,
-        )
-    if restart:
-        try:
-            await _start_plugin(plugin_id)
-        except Exception as exc:
-            restored = False
-            logger.error(
-                "plugin rollback restart failed plugin_id={} err_type={}",
-                plugin_id,
-                type(exc).__name__,
-            )
-    return restored
-
-
-async def _rollback_targets(
-    *,
-    targets: tuple[Path, ...],
-    backups: dict[Path, Path],
-    preexisting_targets: frozenset[Path],
-    remove_created_targets: bool,
-    failed_targets: set[Path] | None = None,
-) -> bool:
-    restored = True
-    for target in reversed(targets):
-        backup = backups.get(target)
-        if backup is None:
-            if remove_created_targets and target not in preexisting_targets:
-                try:
-                    await remove_directory(target)
-                except Exception as exc:
-                    restored = False
-                    if failed_targets is not None:
-                        failed_targets.add(target)
-                    logger.error(
-                        "plugin replacement created-target cleanup failed target={} err_type={}",
-                        target.name,
-                        type(exc).__name__,
-                    )
-            continue
-        try:
-            await remove_directory(target)
-            await restore_directory(backup, target)
-        except Exception as exc:
-            restored = False
-            if failed_targets is not None:
-                failed_targets.add(target)
-            logger.error(
-                "plugin replacement target rollback failed target={} err_type={}",
-                target.name,
-                type(exc).__name__,
-            )
-    return restored
-
-
-def _notify_rollback_start(callback: Callable[[], None] | None) -> None:
-    if callback is None:
-        return
-    try:
-        callback()
-    except Exception as exc:
-        logger.warning(
-            "plugin replacement rollback observer failed err_type={}",
-            type(exc).__name__,
-        )
-
-
 def _evict_replaced_plugin_modules(plugin_id: str) -> None:
     from plugin.core.host import evict_cached_plugin_modules
     from plugin.sdk.shared.i18n import clear_plugin_i18n_cache
 
-    # Imported modules still need clearing: replaced code may remain in this process. Metadata-scan caches
-    # were previously cleared here too, but no longer exist.
     evict_cached_plugin_modules(plugin_id)
-    # Language-pack caches validate stat fingerprints; copy2/copytree preserve timestamps, so equal-sized replacements can
-    # fool them. Clear explicitly after tree replacement.
     clear_plugin_i18n_cache()
+
+
+def _needs_lock_dependencies(target_dir: Path, *, plugin_id: str | None = None) -> bool:
+    from plugin.server.application.plugin_lock_dependencies import dependencies_pending
+
+    return dependencies_pending(target_dir, plugin_id=plugin_id)
 
 
 def _path_is_within(path: Path, root: Path) -> bool:
@@ -360,74 +189,90 @@ def _validate_replacement_targets(
         )
 
 
-def _needs_lock_dependencies(target_dir: Path) -> bool:
-    """Whether the new install waits for its uv.lock dependencies to be confirmed.
-
-    Then a running plugin is not restarted: the start would refuse with
-    PLUGIN_PYTHON_DEPENDENCIES_PENDING and roll a valid upgrade back before
-    the user could install them. The new version stays installed and
-    stopped; starting it offers the install.
-    """
-    from plugin.server.application.plugin_lock_dependencies import dependencies_pending
-
-    return dependencies_pending(target_dir)
-
-
-def _carry_over_locked_vendor(backup_dir: Path, target_dir: Path) -> None:
-    """Keep the dependencies the host installed from uv.lock when the lock did not change.
-
-    Only when the new package ships no vendor/ but a uv.lock with the same
-    digest as the one recorded in the old vendor/'s marker: a vendor/ the old
-    package shipped or a user copied in has no marker and is never carried
-    over. Copied, not moved, so a rollback still finds the backup complete.
-    A failed copy leaves the new install without vendor/: the plugin then
-    asks for its dependencies again, as after a lock change.
-    """
-    import secrets
-
-    from plugin.neko_plugin_cli.core.uv_lock_install import VENDOR_DIR_NAME, vendor_matches_lock
-    from plugin.utils.source_paths import VENDOR_SYNC_STAGING_PREFIX
-
-    if not vendor_matches_lock(backup_dir, target_dir):
+def _notify_rollback_start(callback: Callable[[], None] | None) -> None:
+    if callback is None:
         return
-    destination = target_dir / VENDOR_DIR_NAME
-    # Copied beside vendor/ and renamed into place: a copy that fails halfway
-    # (and a cleanup that fails too) never sits at vendor/, where it would
-    # read as a shipped vendor/ and block installing from the lock.
-    staging = target_dir / f"{VENDOR_SYNC_STAGING_PREFIX}{secrets.token_hex(4)}"
-    try:
-        shutil.copytree(backup_dir / VENDOR_DIR_NAME, staging, symlinks=True)
-        if destination.is_dir():
-            destination.rmdir()  # vendor_matches_lock() allows only an empty one here
-        staging.rename(destination)
-    except OSError as exc:
-        shutil.rmtree(staging, ignore_errors=True)
-        logger.warning(
-            "carrying over the lock-installed vendor/ failed plugin_dir={} err_type={}",
-            target_dir.name,
-            type(exc).__name__,
-        )
+    with suppress(Exception):
+        callback()
+
+
+async def _merge_directory_contents(source_dir: Path, target_dir: Path) -> None:
+    if not source_dir.exists():
+        return
+    if not source_dir.is_dir():
+        raise NotADirectoryError(source_dir)
+    await asyncio.to_thread(os.makedirs, to_long_path(target_dir), exist_ok=True)
+    await asyncio.to_thread(
+        shutil.copytree,
+        to_long_path(source_dir),
+        to_long_path(target_dir),
+        dirs_exist_ok=True,
+    )
 
 
 async def replace_plugin(
     *,
     layout: PluginLayout,
-    install_new: Callable[[], Awaitable[dict[str, object]]],
+    install_new: Callable[[], Awaitable[dict[str, object]]] | None = None,
+    prepare_payload: Callable[[Path], Awaitable[dict[str, Any]]] | None = None,
+    transaction_request: InstallTransactionRequest | None = None,
     additional_targets: tuple[Path, ...] = (),
     preserve_targets: tuple[Path, ...] = (),
     initialize_runtime_config: bool = True,
     install_changed_permissions: Callable[[], bool] | None = None,
-    # Rollback only: puts the previous install source back and returns
-    # whether it is back (anything falsy counts as not restored).
     restore_source_before_restart: Callable[[], Awaitable[bool]] | None = None,
     validate_backup: Callable[[Path], Awaitable[None]] | None = None,
     validate_channel_specific: Callable[[], Awaitable[None]] | None = None,
     on_rollback_start: Callable[[], None] | None = None,
 ) -> ReplacePluginResult:
+    """Replace an installed user plugin.
+
+    When ``prepare_payload`` and ``transaction_request`` are supplied (Stage D2+
+    generation flow), delegates directly to
+    :meth:`PluginInstallationTransaction.install_or_replace`.
+
+    Legacy callers still passing zero-arg ``install_new`` are supported without
+    creating ``.upgrade-backups`` or copying legacy profiles/``vendor/`` back
+    into ``installed_dir`` (profiles migrate into ``state_dir/config/``).
+    """
     plugin_id = layout.plugin_id
     target_dir = layout.installed_dir
     if not plugin_id:
         raise ValueError("plugin replacement requires a plugin id")
+
+    # Fast path: unified 2-phase generation transaction
+    if prepare_payload is not None and transaction_request is not None:
+        tx = PluginInstallationTransaction()
+
+        async def _channel_validator(_new_dir: Path) -> None:
+            if validate_channel_specific is not None:
+                await validate_channel_specific()
+
+        try:
+            tx_result = await tx.install_or_replace(
+                transaction_request,
+                prepare_payload=prepare_payload,
+                validate_channel_specific=_channel_validator if validate_channel_specific else None,
+                on_rollback_start=on_rollback_start,
+            )
+        except InstallTransactionError as exc:
+            raise ReplacePluginError(
+                stage=exc.stage,
+                rollback_status=exc.rollback_status,
+                cause=exc.cause,
+            ) from exc
+        return ReplacePluginResult(
+            restarted=tx_result.restarted,
+            rollback_status=tx_result.rollback_status,
+            install_result=dict(tx_result.payload_result),
+            backup_dir=None,
+            rel_code_path=tx_result.rel_code_path,
+            plugin_dir=tx_result.plugin_dir,
+        )
+
+    # Compatibility transition path for Stage D1 callers passing zero-arg install_new
+    if install_new is None:
+        raise ValueError("replace_plugin requires either install_new or (prepare_payload, transaction_request)")
     if not target_dir.is_dir():
         raise FileNotFoundError(f"installed plugin directory is missing: {target_dir.name}")
     targets = (target_dir, *additional_targets)
@@ -439,150 +284,145 @@ async def replace_plugin(
     )
 
     if initialize_runtime_config:
-        await asyncio.to_thread(
-            ensure_plugin_layout_runtime_config,
-            layout,
-        )
-    # Taken before anything changes (stopping does not touch grants): a
-    # restart below reconciles the stored grants with the new source, so a
-    # rollback must put the old source's grants back. Never raises.
+        await asyncio.to_thread(ensure_plugin_layout_runtime_config, layout)
+    if (target_dir / "plugin.toml").is_file():
+        with suppress(Exception):
+            await asyncio.to_thread(
+                migrate_profiles_to_state_dir,
+                plugin_id,
+                manifest_path=layout.manifest_path,
+            )
+
     permissions_before = await asyncio.to_thread(_snapshot_permissions, plugin_id)
     was_running = await _plugin_is_running(plugin_id)
     if was_running:
         await _stop_plugin(plugin_id)
 
-    preexisting_targets = frozenset(target for target in targets if target.exists())
-    backups: dict[Path, Path] = {}
-    backup_dir = backup_path_for(target_dir)
+    # Stage displaced old directory under compact .g/<8hex>/<plugin_id> (no .upgrade-backups).
+    catalog = PluginCodeCatalog()
+    staged_rel_path, staged_old_dir = await asyncio.to_thread(
+        catalog.allocate_generation_dir,
+        plugin_id,
+        create=False,
+    )
+    staged_moved = False
     try:
-        for target in targets:
-            if not target.exists():
-                continue
-            if not target.is_dir():
-                raise NotADirectoryError(target)
-            backup = backup_dir if target == target_dir else backup_path_for(target)
-            await asyncio.to_thread(backup.parent.mkdir, parents=True, exist_ok=True)
-            await asyncio.to_thread(target.rename, backup)
-            backups[target] = backup
+        await asyncio.to_thread(os.makedirs, to_long_path(staged_old_dir.parent), exist_ok=True)
+        await asyncio.to_thread(replace_long, target_dir, staged_old_dir)
+        staged_moved = True
     except Exception as exc:
         _notify_rollback_start(on_rollback_start)
-        failed_targets: set[Path] = set()
-        recovered = await _rollback_targets(
-            targets=targets,
-            backups=backups,
-            preexisting_targets=preexisting_targets,
-            remove_created_targets=False,
-            failed_targets=failed_targets,
-        )
-        # Only the plugin's own code tree decides the recovery permission; an
-        # additional (profile) target that failed to come back does not.
-        code_restored = target_dir not in failed_targets
+        recovered = True
         if was_running:
             try:
                 await _start_plugin(plugin_id)
-            except Exception as restart_exc:
+            except Exception:
                 recovered = False
-                logger.error(
-                    "plugin restart after backup failure failed plugin_id={} err_type={}",
-                    plugin_id,
-                    type(restart_exc).__name__,
-                )
-        if not code_restored:
-            # Old source was not restored exactly: remaining disk content is not what the grant originally authorized.
-            # Inspect only the plugin code directory; auxiliary directories and restart failures do not change source identity.
-            _revoke_hot_reload_recovery(plugin_id)
         raise ReplacePluginError(
-            stage="backup",
+            stage="stage_previous",
             rollback_status="completed" if recovered else "incomplete",
             cause=exc,
         ) from exc
+
     stage = "backup_validation"
     try:
         if validate_backup is not None:
-            await validate_backup(backups[target_dir])
+            await validate_backup(staged_old_dir)
         stage = "install"
         install_result = await install_new()
         stage = "validate"
-        await asyncio.to_thread(_validate_installed_identity, layout)
+        await asyncio.to_thread(validate_generation_manifest, plugin_id, target_dir)
         if validate_channel_specific is not None:
             await validate_channel_specific()
-        stage = "preserve"
-        for target in preserve_targets:
-            backup = backups.get(target)
-            if backup is not None:
-                await merge_directory_contents(backup, target)
-        await _restore_manifest_adjacent_profiles(backup_dir, target_dir)
-        await asyncio.to_thread(_carry_over_locked_vendor, backup_dir, target_dir)
+        if target_dir in preserve_targets:
+            stage = "preserve"
+            await _merge_directory_contents(staged_old_dir, target_dir)
+        if (target_dir / "plugin.toml").is_file():
+            with suppress(Exception):
+                await asyncio.to_thread(
+                    migrate_profiles_to_state_dir,
+                    plugin_id,
+                    manifest_path=target_dir / "plugin.toml",
+                )
         stage = "invalidate_cache"
         await asyncio.to_thread(_evict_replaced_plugin_modules, plugin_id)
-        restarted = was_running and not await asyncio.to_thread(_needs_lock_dependencies, target_dir)
+        restarted = was_running and not await asyncio.to_thread(
+            _needs_lock_dependencies,
+            target_dir,
+            plugin_id=plugin_id,
+        )
         if restarted:
             stage = "restart"
             await _start_plugin(plugin_id)
-        # New source is installed: recovery grants from an earlier failed automatic reload no longer apply. Do this after
-        # commit; complete rollback restores old source and must retain its grant.
+
         _revoke_hot_reload_recovery(plugin_id)
+
+        # PostStart succeeded: enqueue displaced generation for GC and collect best-effort.
         stage = "cleanup"
-        for backup in backups.values():
-            try:
-                await remove_directory(backup)
-            except Exception as exc:  # cleanup must not roll back a valid replacement
-                logger.warning(
-                    "plugin backup cleanup failed plugin_id={} err_type={}",
-                    plugin_id,
-                    type(exc).__name__,
+        try:
+            store = get_host_state_store()
+            if not store.corrupt_locked:
+                await asyncio.to_thread(
+                    store.mutate,
+                    lambda draft: enqueue_pending_gc_in_draft(
+                        draft,
+                        staged_rel_path,
+                        kind="code_gen",
+                    ),
                 )
+                await asyncio.to_thread(PluginGarbageCollector(catalog=catalog, host_state_store=store).run)
+            else:
+                await asyncio.to_thread(rmtree_long, staged_old_dir.parent, ignore_errors=True)
+        except Exception as cleanup_exc:
+            logger.warning(
+                "post-replace GC failed (will retry on startup) plugin_id={} err_type={}",
+                plugin_id,
+                type(cleanup_exc).__name__,
+            )
+
         return ReplacePluginResult(
             restarted=restarted,
             rollback_status="not_needed",
             install_result=install_result,
-            backup_dir=backup_dir,
+            backup_dir=staged_old_dir,
+            plugin_dir=target_dir,
         )
     except Exception as exc:
         _notify_rollback_start(on_rollback_start)
-        failed_targets = set()
-        restored = await _rollback_targets(
-            targets=targets,
-            backups=backups,
-            preexisting_targets=preexisting_targets,
-            remove_created_targets=True,
-            failed_targets=failed_targets,
-        )
-        code_restored = target_dir not in failed_targets
+        restored = True
+        code_restored = True
+        if staged_moved:
+            try:
+                if os.path.lexists(to_long_path(target_dir)):
+                    await asyncio.to_thread(rmtree_long, target_dir)
+                await asyncio.to_thread(replace_long, staged_old_dir, target_dir)
+                with suppress(OSError):
+                    os.rmdir(to_long_path(staged_old_dir.parent))
+            except Exception as restore_exc:
+                restored = False
+                code_restored = False
+                logger.error(
+                    "plugin replacement rollback restore failed plugin_id={} err_type={}",
+                    plugin_id,
+                    type(restore_exc).__name__,
+                )
         try:
             await asyncio.to_thread(_evict_replaced_plugin_modules, plugin_id)
-        except Exception as eviction_exc:
+        except Exception:
             restored = False
-            logger.error(
-                "plugin rollback cache invalidation failed plugin_id={} err_type={}",
-                plugin_id,
-                type(eviction_exc).__name__,
-            )
-        # The source and the grants go back before the old plugin restarts:
-        # its start reconciles the grants with the recorded source and hands
-        # them to the plugin, so both must already be the old package's. The
-        # source goes back only with the old code: while the new code stays
-        # on disk the lock keeps naming it, so its start drops the grants.
+
         source_restored = True
         if restore_source_before_restart is not None:
             if code_restored:
                 try:
                     source_restored = bool(await restore_source_before_restart())
-                except Exception as source_exc:
+                except Exception:
                     source_restored = False
-                    logger.error(
-                        "plugin rollback source restore failed plugin_id={} err_type={}",
-                        plugin_id,
-                        type(source_exc).__name__,
-                    )
             else:
                 source_restored = False
             if not source_restored:
                 restored = False
-        # Grants change only through a plugin start (which reconciles them)
-        # or through ``install_new`` when the caller reports that it dropped
-        # them; without either, a missing snapshot does not make this
-        # incomplete.
+
         if code_restored and not await asyncio.to_thread(
             functools.partial(
                 permissions_before.restore,
@@ -595,45 +435,28 @@ async def replace_plugin(
             )
         ):
             restored = False
-        # Nothing is restarted unless the previous code and its source are
-        # both back: with the code directory not restored, what is on disk
-        # (possibly the new code) may not match the recorded source and
-        # grants; with the source not restored, the previous code would run
-        # under the new package's source. The plugin stays stopped and the
-        # rollback is incomplete.
-        if was_running and not (code_restored and source_restored):
-            restored = False
-            logger.error(
-                "plugin rollback restart skipped plugin_id={} code_restored={} source_restored={}",
-                plugin_id,
-                code_restored,
-                source_restored,
-            )
-        elif was_running:
+
+        if was_running and code_restored and source_restored:
             try:
                 await _start_plugin(plugin_id)
-            except Exception as restart_exc:
+            except Exception:
                 restored = False
-                logger.error(
-                    "plugin rollback restart failed plugin_id={} err_type={}",
-                    plugin_id,
-                    type(restart_exc).__name__,
-                )
+        elif was_running:
+            restored = False
+
         if not code_restored:
-            # Old source was not restored exactly: the failed new package may remain, so old grants cannot authorize autostart.
-            # Inspect only the plugin code directory; auxiliary directories, cache cleanup, and restart failures do not change source identity.
             _revoke_hot_reload_recovery(plugin_id)
-            # The new code may still be on disk while the recorded source
-            # and grants are the previous package's: drop the grants as a
-            # source change would, so a later start does not hand them to
-            # it. Never raises; the rollback is already incomplete.
-            if not await asyncio.to_thread(_drop_grants, plugin_id):
-                logger.error(
-                    "plugin rollback could not drop grants left with the new code plugin_id={}",
-                    plugin_id,
-                )
+            await asyncio.to_thread(_drop_grants, plugin_id)
+
         raise ReplacePluginError(
             stage=stage,
             rollback_status="completed" if restored else "incomplete",
             cause=exc,
         ) from exc
+
+
+__all__ = [
+    "ReplacePluginError",
+    "ReplacePluginResult",
+    "replace_plugin",
+]
