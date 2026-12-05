@@ -875,7 +875,7 @@ def test_dev_servers_started_before_an_interrupt_are_registered(tmp_path: Path, 
         def poll(self):
             return None
 
-    def fake_start(config, bus, *, dry_run, changed_paths=(), pending=None, on_started=None, on_deps_result=None):
+    def fake_start(config, bus, *, dry_run, changed_paths=(), pending=None, on_started=None, on_deps_result=None, **_kwargs):
         server = frontend_mod.DevServer("plugin-manager", 5173, FakeProcess(), __import__("collections").deque())
         started.append(server)
         if on_started is not None:
@@ -884,7 +884,7 @@ def test_dev_servers_started_before_an_interrupt_are_registered(tmp_path: Path, 
 
     monkeypatch.setattr(frontend_mod, "start_dev_servers", fake_start)
     monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
-    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
+    _ready_backend_stubs(monkeypatch)
     config = _config(
         work,
         frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",)),
@@ -1221,7 +1221,7 @@ def test_lockfile_pulled_while_reusing_the_backend_is_still_reinstalled(
     # The next launch pulls nothing, so only the saved flag can still force npm ci.
     seen: dict[str, object] = {}
 
-    def fake_start(config, bus, *, dry_run, changed_paths=(), pending=None, on_started=None, on_deps_result=None):
+    def fake_start(config, bus, *, dry_run, changed_paths=(), pending=None, on_started=None, on_deps_result=None, **_kwargs):
         seen["changed"] = list(changed_paths)
         seen["pending"] = dict(pending or {})
         return []
@@ -2113,3 +2113,104 @@ def test_complete_node_modules_records_nothing_before_starting(tmp_path: Path, m
         )
 
     assert results == []
+
+
+# --------------------------------------------------------------------------- #
+# The dev proxy follows the negotiated plugin-server port (round-9 item 3)
+# --------------------------------------------------------------------------- #
+
+
+def test_port_plan_records_the_negotiated_plugin_port(tmp_path: Path) -> None:
+    import io
+
+    backend = backend_mod.Backend(_config(tmp_path), LogBus())
+    payload = {
+        "event": "port_plan",
+        "payload": {
+            "instance_id": "inst",
+            "selected": {"MAIN_SERVER_PORT": 48911},
+            "internal_selected": {"USER_PLUGIN_SERVER_PORT": 48990},
+        },
+    }
+
+    class FakeProcess:
+        stdout = io.StringIO("NEKO_EVENT " + json.dumps(payload) + "\n")
+
+    backend.process = FakeProcess()
+    backend._pump()
+
+    assert backend.plugin_server_port() == 48990
+    assert backend.ports == {"MAIN_SERVER_PORT": 48911}
+
+
+def _captured_dev_env(tmp_path: Path, monkeypatch, *, plugin_port: int | None) -> dict | None:
+    """Start one dev server with a Popen stub and return the env it was given."""
+    _npm_project(tmp_path)
+    seen: dict[str, object] = {}
+
+    def fake_popen(*_args, **kwargs):
+        seen["env"] = kwargs.get("env")
+        raise OSError("stop here")
+
+    monkeypatch.setattr(frontend_mod.shutil, "which", lambda name: "npm")
+    monkeypatch.setattr(frontend_mod, "_port_open", lambda port, timeout=0.4: False)
+    monkeypatch.setattr(frontend_mod.subprocess, "Popen", fake_popen)
+    config = _config(
+        tmp_path, frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",))
+    )
+
+    frontend_mod.start_dev_servers(
+        config, LogBus(), dry_run=False, plugin_server_port=plugin_port
+    )
+
+    return seen["env"]
+
+
+def test_dev_server_proxies_to_the_negotiated_plugin_port(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("VITE_BACKEND_URL", raising=False)
+
+    env = _captured_dev_env(tmp_path, monkeypatch, plugin_port=48990)
+
+    assert env is not None
+    assert env["VITE_BACKEND_URL"] == "http://localhost:48990"
+
+
+def test_an_explicit_backend_url_is_left_alone(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("VITE_BACKEND_URL", "http://remote.example:1234")
+
+    assert _captured_dev_env(tmp_path, monkeypatch, plugin_port=48990) is None
+
+
+def test_unknown_plugin_port_keeps_the_inherited_environment(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("VITE_BACKEND_URL", raising=False)
+
+    assert _captured_dev_env(tmp_path, monkeypatch, plugin_port=None) is None
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_dev_servers_start_after_the_backend_negotiated_its_ports(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _seed_, work = _seed(tmp_path)
+    order: list[object] = []
+
+    def fake_wait(backend, config, **_kwargs):
+        # port_plan arrives while the backend starts, before it reports ready.
+        backend.internal_ports["USER_PLUGIN_SERVER_PORT"] = 48990
+        order.append("ready")
+        return backend_mod.ReadyResult(ready=True, instance_id="x", ports={})
+
+    def fake_start(config, bus, *, plugin_server_port=None, **_kwargs):
+        order.append(("dev", plugin_server_port))
+        return []
+
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend_mod, "start_dev_servers", fake_start)
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
+    monkeypatch.setattr(backend_mod.Backend, "spawn", lambda self: order.append("spawn"))
+    monkeypatch.setattr(backend_mod, "wait_until_ready", fake_wait)
+
+    result = Pipeline(_dev_config(work), LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert result.ok is True
+    assert order == ["spawn", "ready", ("dev", 48990)]

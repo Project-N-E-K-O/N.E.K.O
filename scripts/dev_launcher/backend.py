@@ -27,6 +27,8 @@ from .logbus import LogBus
 HEALTH_APP_SIGNATURE = "N.E.K.O"
 HEALTH_PATHS = ("/health",)
 SERVICE_PORTS = ("MAIN_SERVER_PORT", "MEMORY_SERVER_PORT", "TOOL_SERVER_PORT")
+#: Key of the plugin server in ``port_plan.internal_selected``.
+PLUGIN_SERVER_PORT_KEY = "USER_PLUGIN_SERVER_PORT"
 
 #: Local probes must never go through a system/HTTP proxy.
 _HEALTH_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -150,6 +152,14 @@ class LaunchEvent:
     payload: dict
 
 
+def _int_ports(raw: dict) -> dict[str, int]:
+    return {
+        str(key): int(value)
+        for key, value in raw.items()
+        if isinstance(value, (int, float)) and not isinstance(value, bool)
+    }
+
+
 def parse_event_line(line: str) -> LaunchEvent | None:
     """``NEKO_EVENT {json}`` lines are the launcher's structured progress channel."""
     if not line.startswith("NEKO_EVENT "):
@@ -177,6 +187,7 @@ class Backend:
         self.attached = False
         self.instance_id = ""
         self.ports: dict[str, int] = {}
+        self.internal_ports: dict[str, int] = {}
         self.events: list[LaunchEvent] = []
         self.failure_message = ""
         self._lock = threading.Lock()
@@ -247,13 +258,17 @@ class Backend:
                     self.instance_id = instance_id
                 selected = event.payload.get("selected")
                 if isinstance(selected, dict):
-                    self.ports.update(
-                        {
-                            str(key): int(value)
-                            for key, value in selected.items()
-                            if isinstance(value, (int, float))
-                        }
-                    )
+                    self.ports.update(_int_ports(selected))
+                # ``port_plan`` also carries the negotiated internal ports (the
+                # plugin server among them); the dev server needs them to proxy.
+                internal = event.payload.get("internal_selected")
+                if isinstance(internal, dict):
+                    self.internal_ports.update(_int_ports(internal))
+
+    def plugin_server_port(self) -> int | None:
+        """The plugin-server port the backend negotiated, when it reported one."""
+        with self._lock:
+            return self.internal_ports.get(PLUGIN_SERVER_PORT_KEY)
 
     def healthy(self) -> HealthSnapshot:
         with self._lock:

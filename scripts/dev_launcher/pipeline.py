@@ -370,21 +370,6 @@ class Pipeline:
                 )
             self.bus.write("复用实例在确认前失联，改为自行启动")
 
-        if config.frontend.mode == "dev":
-            self.state("启动前端 dev server", "热更新模式")
-            self.dev_servers = frontend_mod.start_dev_servers(
-                config,
-                self.bus,
-                dry_run=dry_run,
-                changed_paths=paths,
-                pending=self._state.node_deps_pending,
-                on_started=self.dev_servers.append,
-                on_deps_result=self._record_deps_result,
-            )
-            if not self.dev_servers and not dry_run:
-                self.bus.write("没有 dev server 成功启动，前端可能不可用")
-                report.frontend_action = "dev-server-failed"
-
         try:
             backend.spawn()
         except OSError as exc:
@@ -424,6 +409,24 @@ class Pipeline:
                     kind=KIND_CANCELLED,
                 )
             return self._fail(report, text, exit_code=result.exit_code)
+
+        if config.frontend.mode == "dev":
+            # Started only now: the backend may have moved the plugin server off its
+            # default port, and vite must proxy to the port it actually negotiated.
+            self.state("启动前端 dev server", "热更新模式")
+            self.dev_servers = frontend_mod.start_dev_servers(
+                config,
+                self.bus,
+                dry_run=dry_run,
+                changed_paths=paths,
+                pending=self._state.node_deps_pending,
+                on_started=self.dev_servers.append,
+                on_deps_result=self._record_deps_result,
+                plugin_server_port=backend.plugin_server_port(),
+            )
+            if not self.dev_servers:
+                self.bus.write("没有 dev server 成功启动，前端可能不可用")
+                report.frontend_action = "dev-server-failed"
 
         self.state("已就绪", f"实例 {report.instance_id[:8]}")
         self.bus.write(f"启动成功（实例 {report.instance_id[:8] or '?'}）")

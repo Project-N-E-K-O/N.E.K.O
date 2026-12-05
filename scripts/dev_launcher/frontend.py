@@ -32,6 +32,9 @@ BUILD_INSTALL_PROJECTS = ("plugin-manager",)
 
 DEV_READY_TIMEOUT_SECONDS = 60.0
 
+#: Read by ``frontend/plugin-manager/vite.config.ts`` as the proxy target.
+BACKEND_URL_ENV = "VITE_BACKEND_URL"
+
 
 def needs_dependency_sync(paths: Sequence[str]) -> bool:
     return any(path in DEPENDENCY_FILES for path in paths)
@@ -297,18 +300,25 @@ def start_dev_servers(
     pending: dict[str, bool] | None = None,
     on_started: Callable[[DevServer], None] | None = None,
     on_deps_result: Callable[[str, bool], None] | None = None,
+    plugin_server_port: int | None = None,
 ) -> list[DevServer]:
     """Start one vite dev server per configured project and wait until it listens.
 
     ``on_started`` runs as soon as each server is ready, so an interruption while a
     later project is still starting can still stop the earlier ones. ``on_deps_result``
     reports every install attempt so the caller can persist a retry flag.
+    ``plugin_server_port`` is the port the backend negotiated for the plugin server;
+    vite proxies to the fixed default otherwise, which is wrong after a fallback.
     """
     repo = config.repo.path
     npm = shutil.which("npm")
     if npm is None:
         bus.write("找不到 npm，跳过 dev server")
         return []
+    env: dict[str, str] | None = None
+    if plugin_server_port and not os.environ.get(BACKEND_URL_ENV):
+        # An explicit VITE_BACKEND_URL from the user still wins.
+        env = {**os.environ, BACKEND_URL_ENV: f"http://localhost:{plugin_server_port}"}
     servers: list[DevServer] = []
     pending_flags = pending if pending is not None else {}
     port = config.frontend.dev_port
@@ -365,6 +375,7 @@ def start_dev_servers(
                 text=True,
                 encoding="utf-8",
                 errors="replace",
+                env=env,
                 **popen_kwargs,
             )
         except OSError as exc:
