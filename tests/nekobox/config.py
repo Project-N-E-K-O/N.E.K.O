@@ -38,6 +38,10 @@ class SimUserModel:
     max_tokens: int = 2048
     timeout: float = 90.0
     extra_body: dict[str, Any] = field(default_factory=dict)
+    #: What she may cost in one run (US dollars) before the run stops, resumably. An insurance against a
+    #: run gone wrong (a cache that keeps missing, a loop of calls), not a target. 0: by the number of days,
+    #: 20 dollars for 18 days and at least 1 (see ``engine.simuser_budget_usd``).
+    budget_usd: float = 0.0
 
 
 #: What ``neko.free_route`` may say, and what each makes of the product's
@@ -124,8 +128,8 @@ class Proactive:
     enabled: bool = True
     base_interval_seconds: float = 15.0
     enabled_modes: tuple[str, ...] = ("video", "music", "meme")
-    #: Chance the simulated user answers a proactive message while she is still
-    #: at the screen. After walking away she answers none.
+    #: No longer used: whether she answers a proactive message is hers to decide
+    #: (see ``tests/nekobox/simuser/tools.py``). Kept so that older files still load.
     reply_probability: float = 0.35
     #: After a session's last turn, how long the window stays open with the
     #: user idle (simulated seconds), giving proactive chat room to fire.
@@ -341,6 +345,9 @@ class RunConfig:
         timeout = self.simuser.timeout
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout >= 1.0:
             raise RunConfigError("'simuser.timeout' must be a number of seconds, at least 1")
+        budget = self.simuser.budget_usd
+        if isinstance(budget, bool) or not isinstance(budget, (int, float)) or not budget >= 0.0:
+            raise RunConfigError("'simuser.budget_usd' must be a number of dollars, 0 or more (0: by the number of days)")
         if not isinstance(self.simuser.key_source, dict):
             raise RunConfigError("'simuser.key_source' must be an object")
         base = self.ports.base

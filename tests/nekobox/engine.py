@@ -14,11 +14,16 @@ The life of a run:
 3. Start the stack; simulated time begins at the configured start.
 4. Walk the plan in time order:
 
-   - a **session**: fast-forward to its start, open the page, exchange turns
-     (the simulated user writes each message with one model call and may
-     attach a picture; reading and typing time are spent by moving the
-     simulated clock), linger with the proactive timer running and her
-     screen visible to it, close the page;
+   - a **session** (a moment the schedule says she is free): fast-forward to
+     its start and hand the moment to the simulated user. She acts through
+     tool calls (:mod:`tests.nekobox.simuser.tools`): opens the window, says
+     something (and may attach a picture), lets a message go unanswered, goes
+     off for a while with the proactive timer running, leaves -- closing the
+     window or walking away from it. The engine carries each call out and
+     hands her what came of it; reading and typing time are spent by moving
+     the simulated clock. It decides nothing for her beyond its safety net
+     (a cap on calls and on time per moment, the message length, ids she
+     cannot know of, checks of her memory tests, model failures, a budget);
    - the **application closed**: the stack is stopped (in order, or killed)
      and started again later in simulated time, on the same data;
    - the **end of a simulated day**: the data root is copied as that day's
@@ -43,38 +48,66 @@ import random
 import re
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from tests.nekobox import filelock, keys, loops, paths, probes, realroot, records, runctl, snapshots
+from tests.nekobox import filelock, keys, loops, paths, realroot, records, runctl, snapshots
 from tests.nekobox.config import CONTENT_REGIONS, FREE_ROUTES, RunConfig, parse_run_config
 from tests.nekobox.frontend.headless import FrontendError, HeadlessFrontend, Turn
 from tests.nekobox.frontend.proactive import MIN_SECONDS_AFTER_USER_INPUT, ProactiveTimer
 from tests.nekobox.llm import LlmCallRecord, LlmError
 from tests.nekobox.recorder import RunRecorder
 from tests.nekobox.schedule import PlannedDowntime, PlannedSession, build_downtimes, build_schedule, summarize
+from tests.nekobox.llm import usage_usd
+from tests.nekobox.simuser.context import CONTEXT_FILE, ContextError
 from tests.nekobox.simuser.ledger import Ledger
-from tests.nekobox.simuser.persona import Persona, load_persona
+from tests.nekobox.simuser.persona import IMPROVISED_PREFIX, Persona, load_persona
 from tests.nekobox.simuser.simulated_user import (
     DAY_ROLLOVER_HOUR,
+    MAX_MESSAGE_CHARS,
     WEEKDAYS,
+    WRITING_NAME,
+    WRITING_VERSION,
+    MomentView,
     SimulatedUser,
     SimUserMessage,
-    TurnContext,
+    build_moment_block,
+    clock,
     logical_day,
+    neko_line,
+    prompt_digest,
 )
+from tests.nekobox.simuser.tools import ToolCall, read_leave, read_note, read_wait
 from tests.nekobox.stack import LOCAL_CALLS_PREFIX, LOCAL_FAILED_PREFIX
 from tests.nekobox.stack import process as stack_process
 from tests.nekobox.stack import provision
 from tests.nekobox.visuals.library import Library, Picture, Scene
 
 SESSION_KIND_LABEL = {"morning": "早上", "noon": "中午", "evening": "晚上", "late_night": "深夜"}
-MAX_EXTRA_TURNS = 4
-MAX_PROACTIVE_REPLY_TURNS = 3
 MAX_CONSECUTIVE_SESSION_FAILURES = 2
+# The safety net around her moments: the only things the engine decides for her.
+#: Model calls of hers in one moment; at the cap she is told she has to go and the window is closed for her.
+MAX_CALLS_PER_MOMENT = 60
+#: Simulated minutes one moment may last, by the kind of moment the schedule gave her, before she has to go.
+MOMENT_MINUTES = {"morning": 60, "noon": 75, "evening": 210, "late_night": 150}
+#: What she is told when her time is up, by the kind of moment.
+TIME_UP_TEXT = {"morning": "该出门了", "noon": "午休结束了", "evening": "该睡了", "late_night": "该睡了"}
+#: A moment, and the window she walks away from, end at least this long before the next session or the end of the day.
+MOMENT_END_MARGIN_SECONDS = 600.0
+#: Simulated seconds that pass when she reads something and does not answer, unless NEKO speaks again first.
+SAY_NOTHING_SECONDS = 90.0
+#: Her own memory tests ("checking") that count, per simulated day; more are sent and not scored.
+MAX_CHECKS_PER_DAY = 5
+#: A planned crash comes after this many of her answered messages at the latest (the plan's own number if smaller).
+CRASH_AFTER_AT_MOST = 2
+#: The simulated user's spending stops the run at this much per simulated day, unless the configuration says otherwise.
+SIMUSER_BUDGET_USD_PER_DAY = 20.0 / 18.0
+SIMUSER_BUDGET_USD_MIN = 1.0
+#: A call that read back less than this share of what the call before sent did not find its prefix in the cache.
+CACHE_MISS_SHARE = 0.5
 #: How long (real seconds) a run that stopped inside a session lets the stack
 #: settle after its window is closed, before the last figures are taken.
 WIND_DOWN_QUIET_SECONDS = 30.0
@@ -85,7 +118,7 @@ EMBEDDING_MODEL_FILE = Path("data") / "embedding_models" / "local-text-retrieval
 LIMIT_STATUS_CODES = frozenset({"API_QUOTA_TIME", "API_RATE_LIMIT", "API_RATE_LIMIT_SESSION", "API_ARREARS"})
 #: What the stack is told the graphics card is doing while a game is in front.
 GAMING_GPU_PERCENT = 72.0
-CHECKPOINT_VERSION = 1
+CHECKPOINT_VERSION = 2
 #: Taking the run directory: how often it is tried, and how long between tries.
 OWNERSHIP_ATTEMPTS = 5
 #: How long a resume waits for the stack of the leg before to be gone. That stack looks for its
@@ -98,6 +131,11 @@ SNAPSHOT_ATTEMPTS = 3
 OWNERSHIP_RETRY_SECONDS = 0.2
 #: Record files that are whole documents, not streams: a resume leaves them alone.
 _DOCUMENT_FILES = frozenset({"run_config.json", "plan.json", "progress.json", "wakes.json", records.FINDINGS_FILE})
+#: What ``run_config.json`` holds besides the configuration: notes of the run that a resume does not parse.
+_RUN_CONFIG_NOTES = frozenset({"simuser_model", "simuser_writing", "source_path"})
+#: Streams of hers besides the context: one line per moment, one per note she wrote.
+MOMENTS_STREAM = "simuser_moments"
+NOTES_STREAM = "simuser_notes"
 #: Documents about how the run ended. A run that is taken up again has not ended:
 #: they go where the cut-off part of the record goes, and the end of this leg writes new ones.
 _RETIRED_ON_RESUME = frozenset({"summary.json"})
@@ -158,7 +196,7 @@ class StopRequested(Exception):
 
 @dataclass
 class TurnOutcome:
-    """What became of one exchange."""
+    """What became of one message of hers."""
 
     message: SimUserMessage | None = None
     #: The message reached the stack (it is in the conversation whatever followed).
@@ -167,6 +205,95 @@ class TurnOutcome:
     #: The provider answered with a rate limit or a quota error.
     limited: bool = False
     reason: str = ""
+    #: What the message put into the truth ledger: (fact id, text).
+    ledger: list[tuple[str, str]] = field(default_factory=list)
+
+
+@dataclass
+class _Moment:
+    """One moment she is free, as it goes: what she did in it and how it ended."""
+
+    session: PlannedSession
+    started: float
+    #: Simulated epoch at which the safety net ends the moment.
+    deadline: float
+    calls: int = 0
+    messages: int = 0
+    #: Messages that got an answer.
+    exchanges: int = 0
+    opened: int = 0
+    said_nothing: int = 0
+    waits: int = 0
+    notes: int = 0
+    checks: int = 0
+    checks_not_scored: int = 0
+    tools: Counter[str] = field(default_factory=Counter)
+    #: Failures in a row of messages that got nothing back, and waits on a rate limit in a row.
+    failures: int = 0
+    limited_waits: int = 0
+    #: What led to the next message she sends, for its conversation row: open, chat, proactive, no_reply, crash_reopen.
+    trigger: str = "open"
+    crash: PlannedDowntime | None = None
+    crash_at: int = 0
+    crashed: bool = False
+    over: bool = False
+    ok: bool = True
+    #: close_window, walk_away (hers); capped, interrupted, gave_up (the safety net's).
+    how: str = ""
+    why: str = ""
+    want_to_come_back: int | None = None
+
+    def end(self, *, ok: bool, how: str, why: str) -> None:
+        self.over, self.ok, self.how, self.why = True, ok, how, why
+
+
+def her_side_summary(
+    calls: list[dict[str, Any]], moments: list[dict[str, Any]], conversation: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Her side of a run in figures: cost and cache, how much she said and where, how her moments ended."""
+    ok_calls = [row for row in calls if row.get("ok")]
+    prompt = sum(int(row.get("prompt_tokens") or 0) for row in calls)
+    cached = sum(int(row.get("cached_tokens") or 0) for row in calls)
+    durations = [int(row.get("duration_ms") or 0) for row in ok_calls]
+    per_session: Counter[str] = Counter()
+    for row in conversation:
+        if row.get("role") == "user" and row.get("kind") == "message":
+            per_session[str(row.get("session_id") or "")] += 1
+    totals: Counter[str] = Counter()
+    tools: Counter[str] = Counter()
+    for row in moments:
+        totals[f"left:{row.get('how') or 'unknown'}"] += 1
+        for name in ("said_nothing", "waits", "notes", "checks", "checks_not_scored", "messages"):
+            totals[name] += int(row.get(name) or 0)
+        tools.update({str(name): int(count) for name, count in (row.get("tools") or {}).items()})
+    return {
+        "cost_usd": round(sum(float(row.get("cost_usd") or 0.0) for row in calls), 4),
+        "cache_read_share": round(cached / prompt, 4) if prompt else None,
+        "cache_misses": sum(1 for row in calls if row.get("cache_missed")),
+        "call_ms_mean": round(sum(durations) / len(durations)) if durations else None,
+        "call_ms_max": max(durations) if durations else None,
+        "messages": sum(per_session.values()),
+        "messages_by_session": dict(per_session),
+        "moments": len(moments),
+        "moments_by_how": {key.split(":", 1)[1]: count for key, count in sorted(totals.items()) if key.startswith("left:")},
+        "said_nothing": totals["said_nothing"],
+        "waits": totals["waits"],
+        "notes": totals["notes"],
+        "checks": totals["checks"],
+        "checks_not_scored": totals["checks_not_scored"],
+        "tools": dict(tools),
+        "want_to_come_back": [
+            [row.get("day"), row.get("kind"), row.get("want_to_come_back")] for row in moments
+            if row.get("want_to_come_back") is not None
+        ],
+    }
+
+
+def simuser_budget_usd(config: RunConfig) -> float:
+    """What the simulated user may cost this run before it stops: the configured amount, else by the number of days."""
+    if config.simuser.budget_usd > 0:
+        return float(config.simuser.budget_usd)
+    return max(SIMUSER_BUDGET_USD_MIN, round(SIMUSER_BUDGET_USD_PER_DAY * config.days, 2))
 
 
 def preflight(config: RunConfig, persona: Persona) -> list[str]:
@@ -187,6 +314,11 @@ def preflight(config: RunConfig, persona: Persona) -> list[str]:
         warnings.append(
             f"local embedding model not found at {EMBEDDING_MODEL_FILE}: vector search and the loops that need "
             "vectors will be degraded (see docs/deployment/embedding-models.md)"
+        )
+    if config.probes.enabled:
+        warnings.append(
+            "'probes' is on, but the engine no longer asks memory questions for her: she tests NEKO's memory "
+            "herself when she wants to (say.checking), and only probes.min_age_days is used, to check those tests"
         )
     listening = realroot.real_app_ports_in_use()
     if listening:
@@ -238,7 +370,6 @@ class Engine:
         self.library: Library | None = None
         self.plan: list[PlannedSession] = []
         self.downtimes: list[PlannedDowntime] = []
-        self.dialogue: list[dict[str, Any]] = []
         self._shift = 0.0
         #: Simulated time while the stack is stopped: nothing moves it but the orchestrator.
         self._frozen_sim: float | None = None
@@ -281,15 +412,23 @@ class Engine:
         self._ports: dict[str, int] = {}
         #: Port -> service of the legs before a resume, read back from the checkpoint.
         self._earlier_port_names: dict[int, str] = {}
-        #: Probe turns: the days that have them, the questions chosen and not yet asked, and what
-        #: was asked. The last two are read back from the conversation when a run is resumed.
-        self._probe_days = set(probes.probe_days(
-            enabled=config.probes.enabled, days=config.probes.days, every_days=config.probes.every_days,
-            first_day=config.probes.first_day, run_days=config.days,
-        ))
-        self._probe_backlog: list[dict[str, Any]] = []
-        self._probe_days_chosen: set[int] = set()
-        self._probes_asked: set[str] = set()
+        #: What happened to her between two moments, for the block of the next one: when and how she
+        #: left, which closures of the application came since, what NEKO sent that she has not seen
+        #: (simulated epoch, conversation seq, text). Kept by the checkpoint.
+        self._her: dict[str, Any] = {"last_left": None, "last_left_day": 0, "last_how": "", "closed": [], "unseen": []}
+        #: NEKO's messages recorded since she last looked: (simulated epoch, conversation seq, text).
+        self._fresh: list[tuple[float, int, str]] = []
+        #: Her memory tests that counted, per simulated day. Kept by the checkpoint.
+        self._her_checks: Counter[str] = Counter()
+        #: The proactive timer of the window that is open; a new window starts a new one.
+        self._timer: ProactiveTimer | None = None
+        #: Real time when the last thing she did began: typing time is counted from there.
+        self._her_last_action = time.monotonic()
+        #: What the simulated user has cost so far, and where the run stops for her spending.
+        self._simuser_usd = 0.0
+        self._simuser_budget_usd = 0.0
+        #: The simulated user's part of the checkpoint a resumed run starts from.
+        self._resume_simuser: dict[str, Any] | None = None
         self._loopback_current: dict[str, int] = {}
         self._totals_done: Counter[str] = Counter()
         self._totals_current: dict[str, int] = {}
@@ -314,7 +453,7 @@ class Engine:
             raise EngineError(f"{run_dir} is not a run that can be resumed: cannot read {path} ({exc})") from exc
         if isinstance(raw, dict):
             # Anything else is left for the parser to refuse in its own words.
-            raw = {key: value for key, value in raw.items() if key not in ("simuser_model", "source_path")}
+            raw = {key: value for key, value in raw.items() if key not in _RUN_CONFIG_NOTES}
         return cls(parse_run_config(raw, source_path=str(path)), run_dir=run_dir, log=log, resume=True)
 
     # ------------------------------------------------------------------- clock
@@ -405,7 +544,8 @@ class Engine:
             "events", {"sim_time": self.sim_now().isoformat(timespec="seconds"), "event": event_name, **fields}
         )
 
-    def _say(self, *, role: str, kind: str, text: str, session: PlannedSession, moment: dt.datetime, **extra: Any) -> None:
+    def _say(self, *, role: str, kind: str, text: str, session: PlannedSession, moment: dt.datetime, **extra: Any) -> int:
+        """Put one message into the conversation record. Returns its number there."""
         assert self.recorder is not None
         self._conversation_seq += 1
         self._counts[f"{role}:{kind}"] += 1
@@ -424,15 +564,46 @@ class Engine:
                 **extra,
             },
         )
-        item = {"role": role, "text": text, "session_id": session.session_id, "sim_label": label}
-        if extra.get("image_caption"):
-            item["image"] = extra["image_caption"]
-            item["image_count"] = len(extra.get("images") or [None])
-        self.dialogue.append(item)
+        if role == "assistant":
+            # On her screen from now on; she sees it with the result of whatever she does next.
+            self._fresh.append((moment.timestamp(), self._conversation_seq, text))
+        return self._conversation_seq
 
     def _on_simuser_call(self, record: LlmCallRecord) -> None:
+        """Keep one of her model calls: its tokens, what it cost, and whether it found its prefix in the cache."""
         assert self.recorder is not None
-        self.recorder.append("simuser_calls", {"sim_time": self.sim_now().isoformat(timespec="seconds"), **record.to_dict()})
+        usd = usage_usd(
+            record.model, prompt_tokens=record.prompt_tokens, cached_tokens=record.cached_tokens,
+            completion_tokens=record.completion_tokens, cache_write_tokens=record.cache_write_tokens,
+        )
+        self._simuser_usd += usd
+        previous = int(record.extra.get("previous_prompt_tokens") or 0)
+        # Everything the call before sent is the beginning of this one: read back far less of it, the cache missed.
+        missed = bool(record.ok and previous and record.cached_tokens < previous * CACHE_MISS_SHARE)
+        self.recorder.append(
+            "simuser_calls",
+            {
+                "sim_time": self.sim_now().isoformat(timespec="seconds"), **record.to_dict(),
+                "cost_usd": round(usd, 6), "cache_missed": missed,
+            },
+        )
+        if missed:
+            self._counts["simuser_cache_misses"] += 1
+            self._event(
+                "simuser_cache_miss", previous_prompt_tokens=previous, prompt_tokens=record.prompt_tokens,
+                cached_tokens=record.cached_tokens, cache_write_tokens=record.cache_write_tokens,
+            )
+
+    def _check_budget(self, where: str) -> None:
+        """The simulated user's spending is the insurance against a run gone wrong: at the limit the run stops, resumably."""
+        if self._simuser_budget_usd and self._simuser_usd >= self._simuser_budget_usd:
+            self._event("simuser_budget_reached", spent_usd=round(self._simuser_usd, 4), budget_usd=self._simuser_budget_usd)
+            self.log(
+                f"[nekobox] the simulated user has cost ${self._simuser_usd:.2f} of the ${self._simuser_budget_usd:.2f} "
+                "this run may spend on her; stopping (raise simuser.budget_usd in record/run_config.json to go on)"
+            )
+            self._stop_requested = True
+            raise StopRequested(f"simulated user budget reached ({where})")
 
     async def _collect_from_child(self) -> None:
         """Pull what the child has observed since the last pull: outbound calls and wake-ups."""
@@ -683,11 +854,21 @@ class Engine:
             self._take_ownership()
             self.recorder = RunRecorder(self.layout.record)
             self.ledger = Ledger(self.persona, path=self.recorder.path("ledger.jsonl"))
-            self.recorder.write_json("run_config.json", {**config.to_record(), "simuser_model": model.summary()})
         assert self.recorder is not None and self.ledger is not None
         self.simuser = SimulatedUser(
-            self.persona, self.ledger, model, extra_body=config.simuser.extra_body, on_call=self._on_simuser_call
+            self.persona, self.ledger, model, character_name=config.neko.character_name,
+            context_path=self.recorder.path(CONTEXT_FILE), extra_body=config.simuser.extra_body,
+            on_call=self._on_simuser_call,
         )
+        self._simuser_budget_usd = simuser_budget_usd(config)
+        if self.resuming:
+            self._take_up_her_side()
+        else:
+            self.simuser.begin()
+            self.recorder.write_json(
+                "run_config.json",
+                {**config.to_record(), "simuser_model": model.summary(), "simuser_writing": self._writing_note()},
+            )
         self.recorder.write_json(
             "plan.json",
             {
@@ -698,6 +879,47 @@ class Engine:
                 "pictures": self.library.summary() if self.library is not None else None,
             },
         )
+
+    def _writing_note(self) -> dict[str, Any]:
+        """How the simulated user is written, for ``run_config.json`` and the report."""
+        assert self.simuser is not None
+        return {
+            "version": WRITING_VERSION, "name": WRITING_NAME, "prompt_digest": self.simuser.prompt_digest,
+            "api": "responses", "budget_usd": round(self._simuser_budget_usd, 2),
+        }
+
+    def _take_up_her_side(self) -> None:
+        """A resumed run: her context read back from its file, checked against what the checkpoint kept of it."""
+        assert self.simuser is not None and self.recorder is not None
+        kept = self._resume_simuser or {}
+        try:
+            self.simuser.restore(self.recorder.path(CONTEXT_FILE))
+        except ContextError as exc:
+            raise EngineError(f"the simulated user's context cannot be taken up: {exc}") from exc
+        items, digest = len(self.simuser.context), self.simuser.context.digest()
+        if items != int(kept.get("context_items") or 0) or digest != kept.get("context_sha256"):
+            raise EngineError(
+                f"the simulated user's context read back ({items} items, {digest[:16]}) is not the one the checkpoint "
+                f"kept ({kept.get('context_items')} items, {str(kept.get('context_sha256'))[:16]})"
+            )
+        between = kept.get("between") or {}
+        self._her = {
+            "last_left": between.get("last_left"), "last_left_day": int(between.get("last_left_day") or 0),
+            "last_how": str(between.get("last_how") or ""), "closed": list(between.get("closed") or []),
+            "unseen": [list(item) for item in between.get("unseen") or []],
+        }
+        self.simuser.shown_fact_ids = set(kept.get("shown_fact_ids") or [])
+        self.simuser.last_prompt_tokens = int(kept.get("last_prompt_tokens") or 0)
+        self._her_checks = Counter(kept.get("checks_by_day") or {})
+        self._simuser_usd = sum(
+            usage_usd(
+                str(row.get("model") or ""), prompt_tokens=int(row.get("prompt_tokens") or 0),
+                cached_tokens=int(row.get("cached_tokens") or 0), completion_tokens=int(row.get("completion_tokens") or 0),
+                cache_write_tokens=int(row.get("cache_write_tokens") or 0),
+            )
+            for row in self.recorder.read_stream("simuser_calls")
+        )
+        self._event("simuser_context_restored", items=items, sha256=digest, matches_checkpoint=True)
 
     def _take_ownership(self) -> None:
         """Become the one orchestrator of the run directory, or refuse to go on."""
@@ -763,6 +985,14 @@ class Engine:
         day, checkpoint = found
         if checkpoint.get("version") != CHECKPOINT_VERSION:
             raise EngineError(f"snapshot of day {day} was written by another version of nekobox")
+        her = checkpoint.get("simuser") or {}
+        written_now = prompt_digest(self.persona, character_name=self.config.neko.character_name)
+        if her.get("writing_version") != WRITING_VERSION or her.get("prompt_digest") != written_now:
+            raise EngineError(
+                f"the simulated user of this run was written as version {her.get('writing_version')} "
+                f"({her.get('prompt_digest')}); this code writes version {WRITING_VERSION} ({written_now}): "
+                "her context would not go on as it was"
+            )
         fingerprint = plan_fingerprint(self.plan, self.downtimes)
         if checkpoint.get("plan_fingerprint") != fingerprint:
             raise EngineError(
@@ -829,18 +1059,8 @@ class Engine:
             no_stack.release()
         self.recorder = RunRecorder(self.layout.record)
         self.ledger = Ledger.load(self.persona, self.recorder.path("ledger.jsonl"))
-        for row in self.recorder.read_stream("conversation"):
-            item = {"role": row["role"], "text": row["text"], "session_id": row["session_id"], "sim_label": row.get("sim_label", "")}
-            if row.get("image_caption"):
-                item["image"] = row["image_caption"]
-                item["image_count"] = len(row.get("images") or [None])
-            self.dialogue.append(item)
-            asked = row.get("probe")
-            if isinstance(asked, dict):
-                # A day whose questions were chosen is not chosen for again; what was not asked by the
-                # end of that day is not asked later.
-                self._probes_asked.add(str(asked.get("fact_id") or ""))
-                self._probe_days_chosen.add(int(asked.get("for_day") or 0))
+        # Her context is read back once she exists (prepare); what the checkpoint kept of it is checked then.
+        self._resume_simuser = checkpoint.get("simuser") or {}
         for row in self.recorder.read_stream("wakes"):
             for number, origin in (row.get("new_origins") or {}).items():
                 while len(self._wake_origins) <= int(number):
@@ -890,6 +1110,20 @@ class Engine:
                 "what is counted from the logs of the day that is walked again may be off"
             )
 
+    def _her_checkpoint(self) -> dict[str, Any]:
+        """What a resume needs of her side beyond the record: how far her context went, and her state between moments."""
+        assert self.simuser is not None
+        return {
+            "writing_version": WRITING_VERSION,
+            "prompt_digest": self.simuser.prompt_digest,
+            "context_items": len(self.simuser.context),
+            "context_sha256": self.simuser.context.digest(),
+            "between": {**self._her, "unseen": [list(item) for item in self._her["unseen"]]},
+            "shown_fact_ids": sorted(self.simuser.shown_fact_ids),
+            "last_prompt_tokens": self.simuser.last_prompt_tokens,
+            "checks_by_day": dict(self._her_checks),
+        }
+
     def _checkpoint(self, day: int) -> dict[str, Any]:
         assert self.layout is not None and self.stack is not None
         state = self.rng.getstate()
@@ -918,6 +1152,7 @@ class Engine:
             "stream_offsets": snapshots.stream_offsets(self.layout.record),
             "log_offsets": snapshots.stream_offsets(self.layout.root / "logs"),
             "pending_closure": self._pending_closure,
+            "simuser": self._her_checkpoint(),
         }
 
     # ------------------------------------------------- the application, on and off
@@ -969,6 +1204,10 @@ class Engine:
         self._frozen_sim = frozen_at
         self._down_until = until
         self._down_kind = kind
+        self._timer = None
+        if kind != "crash":
+            # Between her moments: she hears of it when she next sits down. A crash happens while she is there.
+            self._her["closed"].append(kind)
         self._counts[f"app_closed:{kind}"] += 1
         self._event(
             "app_stopped", kind=kind, killed=killed, exit_code=exit_code, boot=self.stack.boot,
@@ -1176,6 +1415,8 @@ class Engine:
             return
         self.front.vision_enabled = bool(self.config.proactive.vision and self.library is not None)
         await self.front.open()
+        # A new window has a timer of its own, from the shortest interval.
+        self._new_timer()
         self._event("page_opened", session_id=session.session_id)
         await self._show_screen(session, attended=True, touch=True)
         if not self.config.greeting:
@@ -1228,73 +1469,53 @@ class Engine:
         except (httpx.HTTPError, OSError, ValueError, TypeError, AttributeError):
             return None
 
-    def _next_probe(self, session: PlannedSession, exchanges: int) -> dict[str, Any] | None:
-        """The question to ask in the turn that is about to happen, when this is the moment for one."""
-        assert self.ledger is not None
-        day = logical_day(self.sim_now(), self.config.start)
-        settings = self.config.probes
-        if day in self._probe_days and day not in self._probe_days_chosen:
-            self._probe_days_chosen.add(day)
-            chosen = probes.select(
-                self.ledger.current_truth(), day=day, per_day=settings.per_day, min_age_days=settings.min_age_days,
-                asked=self._probes_asked, seed=self.config.seed,
-            )
-            self._probe_backlog.extend(chosen)
-            self._event("probes_chosen", day=day, session_id=session.session_id, facts=[item["fact_id"] for item in chosen])
-        stale = [item for item in self._probe_backlog if item["for_day"] != day]
-        if stale:
-            self._event("probes_dropped", facts=[item["fact_id"] for item in stale], why="their day is over")
-            self._probe_backlog = [item for item in self._probe_backlog if item["for_day"] == day]
-        if not self._probe_backlog or exchanges < settings.after_exchange:
-            return None
-        # What she has taken back since the questions were chosen is no question any more: its
-        # text would be the expected answer, and the answer would be scored against what no longer holds.
-        taken_back = {row["fact_id"] for row in self.ledger.current_truth() if row.get("superseded_by")}
-        outdated = [item for item in self._probe_backlog if item["fact_id"] in taken_back]
-        if outdated:
-            self._event("probes_dropped", facts=[item["fact_id"] for item in outdated], why="taken back since they were chosen")
-            self._probe_backlog = [item for item in self._probe_backlog if item["fact_id"] not in taken_back]
-        return self._probe_backlog[0] if self._probe_backlog else None
+    def _check_her_checking(self, message: SimUserMessage, sim_day: int) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """Her memory test, if this message is one: the probe it counts as, or why it does not count.
 
-    async def _user_turn(
-        self, session: PlannedSession, *, turn_index: int, planned_turns: int, trigger: str,
-        probe: dict[str, Any] | None = None,
-    ) -> TurnOutcome:
-        """One exchange: the simulated user writes, NEKO answers. With ``probe``, she asks about that fact."""
+        It counts when the fact is in the ledger (she really told it), was
+        first told long enough ago, has not been taken back since, and the day
+        has room for one more. One that does not count is still sent as she
+        wrote it; it is only not scored. A test that counts has the shape the
+        evaluation knows from the probes the engine used to ask, plus who
+        asked and what she hoped to hear.
+        """
+        checking = message.checking
+        if checking is None:
+            return None, None
+        assert self.ledger is not None
+        truth = {row["fact_id"]: row for row in self.ledger.current_truth()}
+        row = truth.get(checking.fact_id)
+        why = ""
+        if row is None:
+            why = "not_in_ledger"
+        elif row.get("superseded_by"):
+            why = "taken_back"
+        elif int(row.get("first_said_day") or 0) > sim_day - self.config.probes.min_age_days:
+            why = "too_recent"
+        elif self._her_checks[f"d{sim_day}"] >= MAX_CHECKS_PER_DAY:
+            why = "daily_cap"
+        if why:
+            return None, {"fact_id": checking.fact_id, "her_expectation": checking.expect, "why": why}
+        return {
+            "fact_id": row["fact_id"], "expected": row["text"], "said_on_day": int(row.get("first_said_day") or 0),
+            "replaces": row.get("supersedes") or "", "for_day": sim_day, "by": "simuser",
+            "her_expectation": checking.expect,
+        }, None
+
+    async def _send(self, session: PlannedSession, message: SimUserMessage, moment: "_Moment") -> TurnOutcome:
+        """Send one message of hers and wait for NEKO's answer; everything is put on record on the way."""
         assert self.front is not None and self.simuser is not None and self.stack is not None and self.ledger is not None
         speed = self.config.speed
-        moment = self.sim_now()
-        context = TurnContext(
-            session_id=session.session_id,
-            session_kind=session.kind,
-            sim_now=moment,
-            sim_day=logical_day(moment, self.config.start),
-            turn_index=turn_index,
-            planned_turns=planned_turns,
-            character_name=self.config.neko.character_name,
-            trigger=trigger,
-            probe=probe,
-        )
-        generation_started = time.monotonic()
-        try:
-            message = await self.simuser.next_message(context, self.dialogue, pictures=self._pictures_on_hand())
-        except LlmError as exc:
-            self._event("simuser_failed", session_id=session.session_id, error=str(exc)[:300])
-            self._counts["simuser_failures"] += 1
-            return TurnOutcome(reason="simuser_failed")
-        if probe is not None:
-            message.end_session = False  # a question is not a goodbye, whatever the model put there
-            # Nor does it tell anything, whatever the model listed: a fact listed here would send
-            # its picture along with the question (and the answer with it) and go into the ledger
-            # as said once more.
-            message.revealed = []
-            message.improvised = []
-        # Typing takes simulated time; the real seconds the model took are part of it.
+        # Typing takes simulated time; the real seconds she took to decide on it are part of it.
         typing = min(max(len(message.text) * speed.type_seconds_per_char, speed.type_seconds_bounds[0]), speed.type_seconds_bounds[1])
-        await self._advance(by=typing - (time.monotonic() - generation_started), why="typing")
+        await self._advance(by=typing - (time.monotonic() - self._her_last_action), why="typing")
         sent_at = self.sim_now()
-        context.sim_now = sent_at
-        context.sim_day = logical_day(sent_at, self.config.start)
+        sim_day = logical_day(sent_at, self.config.start)
+        if message.checking is not None:
+            # A test does not tell what it asks about: listed as told, the fact would go into the
+            # ledger once more, and its picture -- the answer -- would go out with the question.
+            message.revealed = [fact_id for fact_id in message.revealed if fact_id != message.checking.fact_id]
+        probe, not_scored = self._check_her_checking(message, sim_day)
         pictures = self._pictures_for(message)
         limited_before = await self._rate_limited_total()
         try:
@@ -1321,14 +1542,18 @@ class Engine:
         # ledger before the wait for the answer: a run cut off during that wait
         # would otherwise leave the product knowing what the record does not.
         self._last_user_message_epoch = sent_at.timestamp()
-        written = self.simuser.record(message, context)
+        moment.messages += 1
+        turn_index = moment.messages
+        written = self.simuser.record(
+            message, sim_time=sent_at, sim_day=sim_day, session_id=session.session_id, turn_index=turn_index,
+        )
         image_fields: dict[str, Any] = {}
         for picture in pictures:
             self.ledger.record_image(
                 image_id=picture.scene.id, caption=picture.scene.caption, depicts=list(picture.depicts),
                 depicts_source=picture.depicts_source,
                 facts=[fact for fact in picture.scene.facts if fact in message.revealed],
-                sim_time=sent_at, sim_day=context.sim_day, session_id=session.session_id,
+                sim_time=sent_at, sim_day=sim_day, session_id=session.session_id,
                 turn_index=turn_index, message=message.text,
             )
             self._counts["images_sent"] += 1
@@ -1346,16 +1571,22 @@ class Engine:
         self._say(
             role="user", kind="message", text=message.text, session=session, moment=sent_at,
             turn_index=turn_index, revealed=message.revealed, improvised=message.improvised,
-            ledger_entries=written, end_session=message.end_session, parse_error=message.parse_error,
-            unknown_fact_ids=message.unknown_fact_ids, trigger=trigger,
+            ledger_entries=len(written), parse_error=message.parse_error,
+            unknown_fact_ids=message.unknown_fact_ids, trigger=moment.trigger,
             request_id=getattr(pending, "request_id", None), **image_fields,
-            **({"probe": dict(probe)} if probe is not None else {}),
+            **({"probe": probe} if probe is not None else {}),
+            **({"probe_not_scored": not_scored} if not_scored is not None else {}),
         )
         if probe is not None:
-            # Asked, whatever comes back: the question is in the product's history now.
-            self._probes_asked.add(probe["fact_id"])
-            self._probe_backlog = [item for item in self._probe_backlog if item["fact_id"] != probe["fact_id"]]
+            self._her_checks[f"d{sim_day}"] += 1
+            moment.checks += 1
             self._counts["probes_asked"] += 1
+        if not_scored is not None:
+            moment.checks_not_scored += 1
+            self._counts["simuser_checks_not_scored"] += 1
+        if self._timer is not None:
+            # Only a message she really sent resets the page's timer.
+            self._timer.reset()
         # Only now anything that waits: an interruption during it finds the message on record.
         await self._set_desktop(self._screen_scene, attended=True, touch=True)
         reply = await self.front.wait_reply(pending, timeout=speed.turn_timeout_real_seconds)
@@ -1378,7 +1609,7 @@ class Engine:
             self._counts["turns_without_reply"] += 1
             if limited:
                 self._counts["turns_rate_limited"] += 1
-            return TurnOutcome(message=message, sent=True, limited=limited, reason=reason[:200])
+            return TurnOutcome(message=message, sent=True, limited=limited, reason=reason[:200], ledger=written)
         self._say(
             role="assistant", kind="reply", text=reply.text, session=session, moment=self.sim_now(),
             turn_index=turn_index, real_seconds=round(reply.real_seconds, 2),
@@ -1391,7 +1622,7 @@ class Engine:
             self._event("emotion_failed", session_id=session.session_id, result=emotion)
         reading = min(max(len(reply.text) * speed.read_seconds_per_char, speed.read_seconds_bounds[0]), speed.read_seconds_bounds[1])
         await self._advance(by=reading, why="reading")
-        return TurnOutcome(message=message, sent=True, replied=True)
+        return TurnOutcome(message=message, sent=True, replied=True, ledger=written)
 
     async def _wait_real(self, seconds: float, *, why: str, session: PlannedSession) -> None:
         """Wait in real time (the provider's limits live there), then read the clock again."""
@@ -1409,80 +1640,6 @@ class Engine:
                 raise StopRequested(why)
             await asyncio.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
         await self._read_clock_again(after=why)
-
-    async def _converse(
-        self, session: PlannedSession, *, planned_turns: int, first_trigger: str, hard_cap: int,
-        crash: PlannedDowntime | None = None,
-    ) -> bool:
-        """Exchange turns until the simulated user leaves. Returns False when it broke down.
-
-        A turn that gets no answer is not sent again as it was: the message is
-        with the stack (the product keeps it in its history), so the simulated
-        user is told that nothing came back and writes whatever she writes
-        next. After a rate-limit or quota answer the run first waits, in real
-        time, for as long as the configuration says.
-        """
-        assert self.front is not None
-        resilience = self.config.resilience
-        trigger = first_trigger
-        failures = 0
-        limited_waits = 0
-        turn_index = 0
-        exchanges = 0
-        unanswered = 0
-        probe_turns = 0
-        while turn_index < hard_cap:
-            await self._control_point(f"session {session.session_id}")
-            turn_index += 1
-            # A message that got nothing back was not an exchange: it does not
-            # use up one of the turns she meant to have.
-            probe = self._next_probe(session, exchanges)
-            outcome = await self._user_turn(
-                session, turn_index=turn_index, planned_turns=planned_turns + unanswered + probe_turns, trigger=trigger,
-                probe=probe,
-            )
-            if probe is not None and outcome.replied:
-                # A question is on top of what she meant to say: it uses up none of her turns. One
-                # that got no answer is made up for below, like any message that got none.
-                probe_turns += 1
-                hard_cap += 1
-            if not outcome.replied:
-                unanswered += 1
-                if outcome.limited:
-                    limited_waits += 1
-                    if limited_waits > resilience.rate_limit_attempts:
-                        self._event("session_gave_up", session_id=session.session_id, why="rate limited too often")
-                        return False
-                    waits = resilience.rate_limit_waits
-                    await self._wait_real(waits[min(limited_waits, len(waits)) - 1], why="rate_limit", session=session)
-                else:
-                    failures += 1
-                    if failures > len(resilience.no_reply_waits):
-                        self._event("session_gave_up", session_id=session.session_id, why=outcome.reason)
-                        return False
-                    await self._wait_real(resilience.no_reply_waits[failures - 1], why="no_reply", session=session)
-                if not self.front.connected and not await self._reopen_after_drop(session):
-                    # The socket went with the failure and the page could not
-                    # reconnect: this session is over, the run is not.
-                    return False
-                # She saw that nothing came back; what she does about it is hers.
-                if outcome.sent:
-                    trigger = "no_reply"
-                hard_cap += 1
-                continue
-            failures = 0
-            limited_waits = 0
-            exchanges += 1
-            trigger = "chat"
-            assert outcome.message is not None
-            if outcome.message.end_session:
-                break
-            if crash is not None and exchanges == crash.after_turn:
-                if not await self._crash_and_reopen(session, crash):
-                    return False
-                crash = None
-                trigger = "crash_reopen"
-        return True
 
     async def _reopen_page(self, session: PlannedSession, *, after: str) -> bool:
         """Open the page again in the middle of a session. Returns False when it would not open.
@@ -1529,19 +1686,334 @@ class Engine:
         await self._start_stack(reopen_at, why="reopened after crash")
         return await self._reopen_page(session, after="crash")
 
-    async def _linger(self, session: PlannedSession) -> None:
-        """The window stays open with the user idle; the proactive timer runs."""
-        assert self.front is not None and self.stack is not None
+    # ------------------------------------------------------------- her moments
+
+    def _hard_end(self, session: PlannedSession, start: dt.datetime) -> float:
+        """The latest a window of this session may stay open: before the next session and the end of the day."""
+        ends = [self.day_end(logical_day(start, self.config.start)).timestamp() - MOMENT_END_MARGIN_SECONDS]
+        index = next((number for number, item in enumerate(self.plan) if item.session_id == session.session_id), None)
+        if index is not None and index + 1 < len(self.plan):
+            ends.append(self.plan[index + 1].start.timestamp() - MOMENT_END_MARGIN_SECONDS)
+        return max(start.timestamp() + 60.0, min(ends))
+
+    def _moment_deadline(self, session: PlannedSession, start: dt.datetime) -> float:
+        """Until when this moment may last: her time for this kind of moment, within :meth:`_hard_end`."""
+        return min(start.timestamp() + 60.0 * MOMENT_MINUTES.get(session.kind, 120), self._hard_end(session, start))
+
+    def _seen(self, head: str, *, empty: str) -> str:
+        """What she sees now: ``head``, then NEKO's messages since she last looked; ``empty`` stands in for none."""
+        fresh, self._fresh = self._fresh, []
+        name = self.config.neko.character_name
+        lines = [neko_line(dt.datetime.fromtimestamp(epoch), seq, text, character_name=name) for epoch, seq, text in fresh]
+        if not lines:
+            return f"{head}{empty}"
+        return "\n".join(([head] if head else []) + lines)
+
+    def _new_timer(self) -> None:
         proactive = self.config.proactive
-        end_epoch = self.sim_epoch() + session.linger_seconds
-        # Someone who walked away is not at the machine; someone who stays is using it.
-        attended = session.ending != "walk_away"
-        await self._show_screen(session, attended=attended)
-        timer = ProactiveTimer(
+        self._timer = ProactiveTimer(
             proactive.base_interval_seconds, self.rng, stop_when_unanswered=proactive.stop_when_unanswered
         )
+
+    def _moment_view(self, session: PlannedSession, start: dt.datetime) -> MomentView:
+        assert self.front is not None
+        her = self._her
+        last_left = her.get("last_left")
+        return MomentView(
+            session_kind=session.kind, sim_now=start, sim_day=logical_day(start, self.config.start),
+            character_name=self.config.neko.character_name,
+            last_left=dt.datetime.fromisoformat(last_left) if last_left else None,
+            last_left_day=int(her.get("last_left_day") or 0), last_how=str(her.get("last_how") or ""),
+            closed=[str(kind) for kind in her.get("closed") or []],
+            unseen=[
+                (dt.datetime.fromtimestamp(float(epoch)), int(seq), str(text)) for epoch, seq, text in her.get("unseen") or []
+            ],
+            window_open=self.front.connected,
+        )
+
+    async def _her_moment(self, session: PlannedSession) -> "_Moment":
+        """A moment she is free: she is told where things stand and acts until she leaves or the safety net ends it."""
+        assert self.simuser is not None and self.ledger is not None and self.front is not None
+        start = self.sim_now()
+        moment = _Moment(session=session, started=start.timestamp(), deadline=self._moment_deadline(session, start))
+        moment.crash = next(
+            (item for item in self.downtimes if item.kind == "crash" and item.session_id == session.session_id), None
+        )
+        if moment.crash is not None:
+            # She decides how much she says now; a crash planned after more messages than she sends would never come.
+            moment.crash_at = max(1, min(moment.crash.after_turn, CRASH_AFTER_AT_MOST))
+        view = self._moment_view(session, start)
+        block, new_ids = build_moment_block(
+            self.persona, self.ledger, view, shown=self.simuser.shown_fact_ids, pictures=self._pictures_on_hand(),
+        )
+        self.simuser.shown_fact_ids.update(new_ids)
+        self.simuser.tell(block)
+        self._fresh = []
+        self._event(
+            "moment_start", session_id=session.session_id,
+            until=dt.datetime.fromtimestamp(moment.deadline).isoformat(timespec="seconds"),
+            new_facts=new_ids, unseen=len(view.unseen), closed=view.closed, context_items=len(self.simuser.context),
+        )
+        while not moment.over:
+            await self._control_point(f"session {session.session_id}")
+            self._check_budget(f"session {session.session_id}")
+            if moment.calls >= MAX_CALLS_PER_MOMENT:
+                self._time_is_up(moment, why="calls")
+                break
+            if self.sim_epoch() >= moment.deadline:
+                self._time_is_up(moment, why="time")
+                break
+            self._her_last_action = time.monotonic()
+            try:
+                calls = await self.simuser.act()
+            except LlmError as exc:
+                self._event("simuser_failed", session_id=session.session_id, error=str(exc)[:300])
+                self._counts["simuser_failures"] += 1
+                moment.end(ok=False, how="interrupted", why="her model call failed")
+                break
+            moment.calls += 1
+            if not calls:
+                self._counts["simuser_without_tool"] += 1
+            for call in calls:
+                if moment.over:
+                    # Every call gets a result, or the next request would be refused.
+                    self.simuser.answer(call, "（没有做：你已经走了。）")
+                    continue
+                moment.tools[call.name] += 1
+                self._counts[f"simuser_tool:{call.name}"] += 1
+                result = await self._carry_out(call, moment)
+                self.simuser.answer(call, result)
+                self._her_last_action = time.monotonic()
+        if moment.how == "walk_away" and moment.ok and self.front.connected:
+            await self._walk_away(session, moment)
+        return moment
+
+    def _time_is_up(self, moment: "_Moment", *, why: str) -> None:
+        """The safety net: the moment is over whatever she would do next. She is told, the window is closed for her."""
+        assert self.simuser is not None
+        session = moment.session
+        reason = TIME_UP_TEXT.get(session.kind, "有别的事了") if why == "time" else "有别的事了"
+        self.simuser.tell(f"[{clock(self.sim_now())}] 你{reason}，不能再待了，聊天窗口关了。")
+        self._event(
+            "moment_capped", session_id=session.session_id, why=why, calls=moment.calls,
+            minutes=round((self.sim_epoch() - moment.started) / 60.0, 1),
+        )
+        self._counts["moments_capped"] += 1
+        moment.end(ok=True, how="capped", why=why)
+
+    async def _carry_out(self, call: ToolCall, moment: "_Moment") -> str:
+        """Do what one of her calls asks; return what she sees of it."""
+        self._event(
+            "simuser_tool", session_id=moment.session.session_id, name=call.name, args=call.args,
+            **({"error": call.error} if call.error else {}),
+        )
+        if call.error:
+            return f"（没有做：{call.error}。）"
+        if call.name == "note":
+            return self._tool_note(call, moment)
+        handlers = {
+            "open_app": self._tool_open_app, "say": self._tool_say, "say_nothing": self._tool_say_nothing,
+            "wait": self._tool_wait, "leave": self._tool_leave,
+        }
+        handler = handlers.get(call.name)
+        if handler is None:
+            return f"（没有 {call.name} 这个工具。）"
+        return await handler(call, moment)
+
+    async def _tool_open_app(self, call: ToolCall, moment: "_Moment") -> str:
+        assert self.front is not None
+        session = moment.session
+        if self.front.connected:
+            return self._seen(f"[{clock(self.sim_now())}] 聊天窗口本来就开着。", empty="")
+        self._page_session = session
+        self._page_opening = True
+        try:
+            await self._open_page(session)
+        except (FrontendError, httpx.HTTPError, OSError) as exc:
+            self._event("open_failed", session_id=session.session_id, error=f"{type(exc).__name__}: {exc}"[:300])
+            # Opening can fail after the socket is up (the wait for the greeting
+            # goes through the control channel). Left open, the next session
+            # would take this page for its own: no greeting, no "just opened".
+            # What it had pushed by then is the greeting that was asked for.
+            await self._close_page(session, ok=False, ending="open_failed", unsolicited_kind="greeting")
+            self._fresh = []
+            moment.end(ok=False, how="gave_up", why="the window would not open")
+            return f"[{clock(self.sim_now())}] 聊天窗口打不开，软件没反应。"
+        self._page_opening = False
+        moment.opened += 1
+        moment.trigger = "open"
+        return self._seen(f"[{clock(self.sim_now())}] 聊天窗口打开了。", empty="它还没说话。")
+
+    async def _tool_say(self, call: ToolCall, moment: "_Moment") -> str:
+        assert self.front is not None and self.simuser is not None
+        session = moment.session
+        message = self.simuser.read_say(call)
+        if not message.text:
+            return "（没发出去：这条消息是空的。）"
+        if message.too_long:
+            self._counts["simuser_too_long"] += 1
+            self._event("simuser_too_long", session_id=session.session_id, chars=len(message.text))
+            return f"（没发出去：这条有 {len(message.text)} 个字，超过 {MAX_MESSAGE_CHARS} 字了。重新写一条短一点的。）"
+        if not self.front.connected:
+            return f"[{clock(self.sim_now())}] 聊天窗口没开着，消息没发出去。要说话先 open_app。"
+        outcome = await self._send(session, message, moment)
+        told = self._ledger_note(message, outcome)
+        if not outcome.replied:
+            went = outcome.sent
+            if not await self._after_failure(moment, outcome):
+                return self._seen("", empty="") + f"\n[{clock(self.sim_now())}] {'它一直没有回复' if went else '消息一直发不出去'}，你不等了。" + told
+            text = self._seen("", empty="")
+            if went:
+                return (text + "\n" if text else "") + f"[{clock(self.sim_now())}] 它没有回复。" + told
+            return (text + "\n" if text else "") + f"[{clock(self.sim_now())}] 这条没发出去（连接出错了）。"
+        moment.failures = 0
+        moment.limited_waits = 0
+        moment.exchanges += 1
+        moment.trigger = "chat"
+        text = self._seen("", empty="")
+        if moment.crash is not None and not moment.crashed and moment.exchanges >= moment.crash_at:
+            text += await self._crash_during(moment)
+        return text + told
+
+    def _ledger_note(self, message: SimUserMessage, outcome: TurnOutcome) -> str:
+        """What the safety net tells her about her report: ids it did not know, and the ids of what she made up."""
+        parts: list[str] = []
+        if message.unknown_fact_ids:
+            parts.append(f"（about 里的 {'、'.join(message.unknown_fact_ids)} 不是你知道的事的 id，没记。）")
+        made_up = [f"[{fact_id}] {text}" for fact_id, text in outcome.ledger if fact_id.startswith(IMPROVISED_PREFIX)]
+        if made_up:
+            parts.append(f"（你临场说的记下了：{'；'.join(made_up)}。以后再提到时把 id 写进 about。）")
+        return "".join("\n" + part for part in parts)
+
+    async def _after_failure(self, moment: "_Moment", outcome: TurnOutcome) -> bool:
+        """A message that got nothing back, or did not go: wait as configured. False when the session gives up.
+
+        A message that got no answer is not sent again as it was: it is with
+        the stack (the product keeps it in its history), so she is told that
+        nothing came back and does whatever she does next. After a rate-limit
+        or quota answer the run first waits, in real time, as long as the
+        configuration says.
+        """
+        assert self.front is not None
+        resilience = self.config.resilience
+        session = moment.session
+        if outcome.limited:
+            moment.limited_waits += 1
+            if moment.limited_waits > resilience.rate_limit_attempts:
+                self._event("session_gave_up", session_id=session.session_id, why="rate limited too often")
+                moment.end(ok=False, how="gave_up", why="rate limited too often")
+                return False
+            waits = resilience.rate_limit_waits
+            await self._wait_real(waits[min(moment.limited_waits, len(waits)) - 1], why="rate_limit", session=session)
+        else:
+            moment.failures += 1
+            if moment.failures > len(resilience.no_reply_waits):
+                self._event("session_gave_up", session_id=session.session_id, why=outcome.reason)
+                moment.end(ok=False, how="gave_up", why=outcome.reason or "no reply")
+                return False
+            await self._wait_real(resilience.no_reply_waits[moment.failures - 1], why="no_reply", session=session)
+        if not self.front.connected and not await self._reopen_after_drop(session):
+            # The socket went with the failure and the page could not reconnect:
+            # this session is over, the run is not.
+            moment.end(ok=False, how="gave_up", why="the page could not reconnect")
+            return False
+        if outcome.sent:
+            moment.trigger = "no_reply"
+        return True
+
+    async def _crash_during(self, moment: "_Moment") -> str:
+        """The planned crash of this session, right after the answer she has just read."""
+        assert moment.crash is not None
+        moment.crashed = True
+        minutes = max(1, round(moment.crash.downtime_seconds / 60.0))
+        if not await self._crash_and_reopen(moment.session, moment.crash):
+            moment.end(ok=False, how="gave_up", why="the window would not open after the crash")
+            self._fresh = []
+            return f"\n[{clock(self.sim_now())}] 软件突然自己关掉了。过了 {minutes} 分钟你想重新打开，没打开。"
+        moment.trigger = "crash_reopen"
+        return "\n" + self._seen(f"[{clock(self.sim_now())}] 刚才软件突然自己关掉了，你过了 {minutes} 分钟重新打开了它。", empty="")
+
+    async def _tool_say_nothing(self, call: ToolCall, moment: "_Moment") -> str:
+        assert self.front is not None
+        moment.said_nothing += 1
+        if not self.front.connected:
+            return f"[{clock(self.sim_now())}] 聊天窗口没开着。"
+        await self._idle(moment.session, SAY_NOTHING_SECONDS, attended=True, until=moment.deadline, until_it_speaks=True)
+        if self._fresh:
+            moment.trigger = "proactive"
+        return self._seen("", empty=f"[{clock(self.sim_now())}] 它没有再说什么。")
+
+    async def _tool_wait(self, call: ToolCall, moment: "_Moment") -> str:
+        assert self.front is not None
+        minutes, doing, at_screen = read_wait(call.args)
+        moment.waits += 1
+        seconds = max(0.0, min(minutes * 60.0, moment.deadline - self.sim_epoch()))
+        self._event(
+            "her_wait", session_id=moment.session.session_id, minutes=minutes, doing=doing, at_screen=at_screen,
+            seconds_given=round(seconds),
+        )
+        if self.front.connected:
+            await self._idle(moment.session, seconds, attended=at_screen, until=moment.deadline)
+        elif seconds > 0:
+            await self._advance(by=seconds, why="her_wait")
+        if self._fresh:
+            moment.trigger = "proactive"
+        now = f"现在 {clock(self.sim_now())}。"
+        if not self.front.connected:
+            return now + "聊天窗口关着。"
+        return self._seen(
+            now + ("这期间它发来：" if at_screen else "你回到屏幕前，看到它发来："), empty="",
+        ) if self._fresh else now + "这期间它没有发消息。"
+
+    async def _tool_leave(self, call: ToolCall, moment: "_Moment") -> str:
+        how, want = read_leave(call.args)
+        moment.end(ok=True, how=how, why="she left")
+        moment.want_to_come_back = want
+        self._event(
+            "her_leave", session_id=moment.session.session_id, how=how, want_to_come_back=want,
+            how_as_written=call.args.get("how"),
+        )
+        if how == "walk_away":
+            return f"[{clock(self.sim_now())}] 你走开了，聊天窗口还开着。"
+        return f"[{clock(self.sim_now())}] 你关了聊天窗口。"
+
+    def _tool_note(self, call: ToolCall, moment: "_Moment") -> str:
+        assert self.recorder is not None
+        now = self.sim_now()
+        self.recorder.append(
+            NOTES_STREAM,
+            {
+                "sim_time": now.isoformat(timespec="seconds"), "sim_day": logical_day(now, self.config.start),
+                "session_id": moment.session.session_id, "after_message": moment.messages, **read_note(call.args),
+            },
+        )
+        moment.notes += 1
+        self._counts["simuser_notes"] += 1
+        return "记下了。"
+
+    async def _idle(
+        self, session: PlannedSession, seconds: float, *, attended: bool, until: float, until_it_speaks: bool = False,
+    ) -> int:
+        """The window is open and she does not write: simulated time goes on and the proactive timer runs.
+
+        ``attended``: she is at the machine (the stack sees someone there). The
+        stretch ends after ``seconds``, at ``until`` at the latest, or, with
+        ``until_it_speaks``, as soon as NEKO has said something. Returns how
+        many proactive requests delivered a message. She answers none of them
+        here: what she makes of them is hers, with her next call.
+        """
+        assert self.front is not None and self.stack is not None
+        proactive = self.config.proactive
+        end_epoch = min(self.sim_epoch() + max(0.0, seconds), until)
+        await self._show_screen(session, attended=attended)
+        if self._timer is None:
+            self._new_timer()
+        timer = self._timer
+        assert timer is not None
         requests = 0
+        delivered_total = 0
         cap = proactive.max_requests_per_linger
+
         def stopped_at(when: float) -> bool:
             # Nobody answered for long enough: the sandbox sends nothing more until she writes.
             if not timer.stop_due(when):
@@ -1553,20 +2025,20 @@ class Engine:
             delay = timer.next_delay()
             earliest = self._last_user_message_epoch + MIN_SECONDS_AFTER_USER_INPUT
             fire_at = max(self.sim_epoch() + delay, earliest)
-            # Before the window's end and the sandbox cap: a stop that already happened is recorded.
+            # Before the stretch's end and the sandbox cap: a stop that already happened is recorded.
             if stopped_at(fire_at):
                 break
             if not proactive.enabled or (cap and requests >= cap) or fire_at >= end_epoch:
                 break
-            await self._control_point(f"lingering in {session.session_id}")
+            await self._control_point(f"idle in {session.session_id}")
             await self._advance(to=dt.datetime.fromtimestamp(fire_at), why="proactive_timer")
             if self.sim_epoch() >= end_epoch:
-                # Simulated time went on while the run was paused, and the window's
-                # time is up: the request that was due belongs to no window any more.
+                # Simulated time went on while the run was paused, and the stretch is
+                # over: the request that was due belongs to no stretch any more.
                 break
             if not self.front.connected:
                 self._event("page_lost_during_linger", session_id=session.session_id, closed=self.front.closed_by_server)
-                return
+                return delivered_total
             await self._show_screen(session, attended=attended)
             if stopped_at(self.sim_epoch()):
                 # A pause, or the screen being set up, took the firing past the line.
@@ -1599,6 +2071,7 @@ class Engine:
                 source_mode=body.get("source_mode"), error=result.get("error"),
                 real_seconds=round(request_seconds, 2), modes=sent.get("enabled_modes"),
                 screenshot=bool(sent.get("screenshot")), window_title=sent.get("window_title"), scene=scene_id,
+                attended=attended,
             )
             if action != "chat":
                 continue
@@ -1619,30 +2092,67 @@ class Engine:
                 )
                 for turn in turns
             ]
-            delivered = any(recorded)
-            # Someone who walked away is not looking at the screen: nothing is answered.
-            answers = session.ending != "walk_away" and self.rng.random() < proactive.reply_probability
-            if delivered and answers and self.sim_epoch() < end_epoch:
-                reading = min(self.rng.uniform(5.0, 40.0), max(0.0, end_epoch - self.sim_epoch()))
-                await self._advance(by=reading, why="noticing_proactive")
-                last_message = self._last_user_message_epoch
-                answered = await self._converse(
-                    session,
-                    planned_turns=self.rng.randint(1, MAX_PROACTIVE_REPLY_TURNS),
-                    first_trigger="proactive",
-                    hard_cap=MAX_PROACTIVE_REPLY_TURNS + 1,
-                )
-                if not answered and not self.front.connected:
-                    # The page went and would not come back: nothing is left to linger in.
-                    self._event("page_lost_during_linger", session_id=session.session_id, closed=self.front.closed_by_server)
-                    return
-                if self._last_user_message_epoch != last_message:
-                    # Only a message she really sent resets the page's timer.
-                    timer.reset()
+            if any(recorded):
+                delivered_total += 1
+                if until_it_speaks:
+                    return delivered_total
         if self.sim_epoch() < end_epoch:
-            await self._advance(to=dt.datetime.fromtimestamp(end_epoch), why=f"linger_{session.ending}")
+            await self._advance(to=dt.datetime.fromtimestamp(end_epoch), why="idle_attended" if attended else "idle_away")
+        return delivered_total
+
+    async def _walk_away(self, session: PlannedSession, moment: "_Moment") -> None:
+        """She left the window open and went: nobody at the machine, the timer runs, until the window is closed for her.
+
+        How long it stays open: what the schedule says for a session it meant
+        to end that way, else a draw from the configured range with a random
+        generator of this session's own, so the run's main one is not moved.
+        It is closed before the next session and before the day ends.
+        """
+        if session.ending == "walk_away":
+            seconds = session.linger_seconds
+        else:
+            low, high = self.config.routine.walk_away_linger_seconds
+            seconds = random.Random(f"{self.config.seed}:walk_away:{session.session_id}").uniform(low, high)
+        until = self._hard_end(session, dt.datetime.fromtimestamp(moment.started))
+        self._event(
+            "walked_away", session_id=session.session_id, linger_seconds=round(seconds),
+            until=dt.datetime.fromtimestamp(until).isoformat(timespec="seconds"),
+        )
+        await self._idle(session, seconds, attended=False, until=until)
+
+    def _after_her_moment(self, moment: "_Moment") -> None:
+        """Her moment is over: keep how it went, and what the next block tells her about it."""
+        assert self.recorder is not None
+        now = self.sim_now()
+        session = moment.session
+        # What NEKO said after she walked away she sees when she is back; after a window she closed, nothing more came.
+        unseen = [list(item) for item in self._fresh] if moment.how == "walk_away" else []
+        self._fresh = []
+        self._her = {
+            "last_left": now.isoformat(timespec="seconds"), "last_left_day": logical_day(now, self.config.start),
+            "last_how": moment.how or "close_window", "closed": [], "unseen": unseen,
+        }
+        if moment.crash is not None and not moment.crashed:
+            self._event("crash_not_reached", session_id=session.session_id, crash_at=moment.crash_at, exchanges=moment.exchanges)
+            self._counts["crashes_not_reached"] += 1
+        self._counts[f"moments_left:{moment.how or 'unknown'}"] += 1
+        self.recorder.append(
+            MOMENTS_STREAM,
+            {
+                "session_id": session.session_id, "kind": session.kind, "day": session.day,
+                "started": dt.datetime.fromtimestamp(moment.started).isoformat(timespec="seconds"),
+                "ended": now.isoformat(timespec="seconds"),
+                "minutes": round((now.timestamp() - moment.started) / 60.0, 1),
+                "ok": moment.ok, "how": moment.how, "why": moment.why, "want_to_come_back": moment.want_to_come_back,
+                "calls": moment.calls, "messages": moment.messages, "answered": moment.exchanges,
+                "opened": moment.opened, "said_nothing": moment.said_nothing, "waits": moment.waits, "notes": moment.notes,
+                "checks": moment.checks, "checks_not_scored": moment.checks_not_scored, "tools": dict(moment.tools),
+                "unseen_after": len(unseen), "crashed": moment.crashed if moment.crash is not None else None,
+            },
+        )
 
     async def _run_session(self, session: PlannedSession) -> bool:
+        """One moment the schedule says she is free. What happens in it is hers (see :meth:`_her_moment`)."""
         assert self.front is not None and self.stack is not None
         await self._reach(session.start, why="until_session")
         if not self.stack_up:
@@ -1650,40 +2160,13 @@ class Engine:
             await self._start_stack(self.sim_now(), why=f"reopened for {session.session_id}")
         await self._control_point(f"before {session.session_id}")
         self._current_session = session.session_id
-        self.log(
-            f"[nekobox] {self.sim_now().strftime('%m-%d %H:%M')} session {session.session_id} "
-            f"(~{session.planned_turns} turns, ends by {session.ending})"
-        )
+        self.log(f"[nekobox] {self.sim_now().strftime('%m-%d %H:%M')} session {session.session_id} ({session.kind})")
         self._event("session_start", session=session.to_dict())
-        was_open = self.front.connected
-        self._page_session = session
-        self._page_opening = True
-        try:
-            await self._open_page(session)
-            self._page_opening = False
-        except (FrontendError, httpx.HTTPError, OSError) as exc:
-            self._event("open_failed", session_id=session.session_id, error=f"{type(exc).__name__}: {exc}"[:300])
-            # Opening can fail after the socket is up (the wait for the greeting
-            # goes through the control channel). Left open, the next session
-            # would take this page for its own: no greeting, no "just opened".
-            # What it had pushed by then is the greeting that was asked for.
-            await self._close_page(session, ok=False, ending="open_failed", unsolicited_kind="greeting")
-            return False
-        crash = next(
-            (item for item in self.downtimes if item.kind == "crash" and item.session_id == session.session_id), None
-        )
-        ok = await self._converse(
-            session,
-            planned_turns=session.planned_turns,
-            first_trigger="chat" if was_open else "open",
-            hard_cap=session.planned_turns + MAX_EXTRA_TURNS,
-            crash=crash,
-        )
-        if ok:
-            await self._linger(session)
-        await self._close_page(session, ok=ok, ending=session.ending)
+        moment = await self._her_moment(session)
+        await self._close_page(session, ok=moment.ok, ending=moment.how or "closed")
+        self._after_her_moment(moment)
         self._current_session = ""
-        return ok
+        return moment.ok
 
     async def _after_session(self, session: PlannedSession) -> None:
         """Close the application if the plan says it is closed after this session."""
@@ -2115,9 +2598,19 @@ class Engine:
             "failed_calls": sum(1 for row in simuser_rows if not row.get("ok")),
             **{
                 key: sum(int(row.get(key) or 0) for row in simuser_rows)
-                for key in ("prompt_tokens", "completion_tokens", "cached_tokens", "reasoning_tokens", "total_tokens")
+                for key in (
+                    "prompt_tokens", "completion_tokens", "cached_tokens", "cache_write_tokens", "reasoning_tokens",
+                    "total_tokens",
+                )
             },
             "model": self.simuser.model.model if self.simuser else "",
+            **her_side_summary(
+                simuser_rows, self.recorder.read_stream(MOMENTS_STREAM), self.recorder.read_stream("conversation"),
+            ),
+            "writing": self._writing_note() if self.simuser else None,
+            "spent_usd": round(self._simuser_usd, 4),
+            "budget_usd": round(self._simuser_budget_usd, 2),
+            "context_items": len(self.simuser.context) if self.simuser else 0,
         }
         token_usage = parts["token_usage"] or {}
         neko_tokens: dict[str, Any] = {"by_model": {}, "by_call_type": {}, "prompt_tokens": 0, "completion_tokens": 0, "calls": 0}
@@ -2197,4 +2690,7 @@ class Engine:
         }
 
 
-__all__ = ["Engine", "EngineError", "StopRequested", "TurnOutcome", "plan_fingerprint", "preflight", "title_is_from"]
+__all__ = [
+    "Engine", "EngineError", "StopRequested", "TurnOutcome", "her_side_summary", "plan_fingerprint", "preflight",
+    "simuser_budget_usd", "title_is_from",
+]

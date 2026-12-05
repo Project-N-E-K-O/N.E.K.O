@@ -483,6 +483,22 @@ def product_issues(
     return issues
 
 
+def _her_lines(simuser: dict[str, Any]) -> list[str]:
+    """How much she said and how, for runs written with the tools (version 2 on); nothing for older ones."""
+    if int(simuser.get("writing_version") or 1) < 2 or simuser.get("messages") is None:
+        return []
+    per_session = simuser.get("messages_by_session") or {}
+    counts = sorted(per_session.values())
+    share = simuser.get("cache_read_share")
+    return [
+        f"- 她这次一共发了 {simuser['messages']} 条，{len(per_session)} 个会话各 {counts[0] if counts else 0} 到 {counts[-1] if counts else 0} 条"
+        f"（逐个：{', '.join(f'{name} {count}' for name, count in per_session.items())}）；"
+        f"走法 {simuser.get('moments_by_how') or {}}，不接话 {simuser.get('said_nothing') or 0} 次，去干别的 {simuser.get('waits') or 0} 次，"
+        f"特意考它 {simuser.get('checks') or 0} 次。题量由她定，和别的运行比分数时要看这一行",
+        f"- 她的请求读缓存占输入 {'—' if share is None else f'{share:.1%}'}，整份没读到 {simuser.get('cache_misses') or 0} 次",
+    ]
+
+
 def cost_and_time(run_dir: Path) -> dict[str, Any]:
     """What the run cost, in time and money, and what its judging cost on top."""
     try:
@@ -491,10 +507,13 @@ def cost_and_time(run_dir: Path) -> dict[str, Any]:
         summary = {}
     simuser = summary.get("simuser") or {}
     model = str(simuser.get("model") or "")
+    # A run from before cache writes were counted has none; its uncached input is costed as plain input, as then.
     simuser_usd = llm.usage_usd(
         model, prompt_tokens=int(simuser.get("prompt_tokens") or 0), cached_tokens=int(simuser.get("cached_tokens") or 0),
         completion_tokens=int(simuser.get("completion_tokens") or 0),
+        cache_write_tokens=int(simuser.get("cache_write_tokens") or 0),
     ) if simuser else 0.0
+    writing = simuser.get("writing") if isinstance(simuser.get("writing"), dict) else {}
     neko = summary.get("neko_tokens") or {}
     free_tier = 0
     for call in records.iter_jsonl(records.record_dir(run_dir) / "neko_calls.jsonl"):
@@ -506,8 +525,15 @@ def cost_and_time(run_dir: Path) -> dict[str, Any]:
         "run_real_seconds": summary.get("real_seconds"), "run_real_seconds_by_part": summary.get("real_seconds_by_part"),
         "simuser": {
             "model": model, "calls": simuser.get("calls"), "prompt_tokens": simuser.get("prompt_tokens"),
-            "cached_tokens": simuser.get("cached_tokens"), "completion_tokens": simuser.get("completion_tokens"),
+            "cached_tokens": simuser.get("cached_tokens"), "cache_write_tokens": simuser.get("cache_write_tokens"),
+            "completion_tokens": simuser.get("completion_tokens"),
             "cost_usd": round(simuser_usd, 4), "price_known": llm.price_is_known(model),
+            # Written before the simulated user acted through tools: one JSON message per turn, version 1.
+            "writing_version": int(writing.get("version") or 1),
+            "messages": simuser.get("messages"), "messages_by_session": simuser.get("messages_by_session"),
+            "moments_by_how": simuser.get("moments_by_how"), "said_nothing": simuser.get("said_nothing"),
+            "waits": simuser.get("waits"), "checks": simuser.get("checks"),
+            "cache_read_share": simuser.get("cache_read_share"), "cache_misses": simuser.get("cache_misses"),
         },
         "neko": {
             "free_tier_requests": free_tier, "prompt_tokens": neko.get("prompt_tokens"),
@@ -845,7 +871,8 @@ def to_markdown(report: dict[str, Any]) -> str:
     simuser, judge_cost, neko = cost["simuser"], cost["judge"], cost["neko"]
     lines += [
         f"- 运行：{_minutes(cost['run_real_seconds'])}；各部分（秒）：{cost['run_real_seconds_by_part']}",
-        f"- 模拟用户（{simuser['model']}）：{simuser['calls']} 次调用，输入 {simuser['prompt_tokens']}（缓存命中 {simuser['cached_tokens']}），输出 {simuser['completion_tokens']}，约 {simuser['cost_usd']} 美元",
+        f"- 模拟用户（{simuser['model']}，写法第 {simuser.get('writing_version') or 1} 版）：{simuser['calls']} 次调用，输入 {simuser['prompt_tokens']}（读缓存 {simuser['cached_tokens']}，写缓存 {simuser.get('cache_write_tokens') if simuser.get('cache_write_tokens') is not None else '没记'}），输出 {simuser['completion_tokens']}，约 {simuser['cost_usd']} 美元",
+        *_her_lines(simuser),
         f"- NEKO 一侧（免费版，不计费）：{neko['free_tier_requests']} 次请求，输入 {neko['prompt_tokens']}，输出 {neko['completion_tokens']} token",
         f"- 模型裁判（这次运行上累计，重判的也算）：{judge_cost.get('tasks', judge_cost['calls'])} 个任务（失败 {judge_cost['failed']}）、{judge_cost['calls']} 次模型调用，输入 {judge_cost['prompt_tokens']}，输出 {judge_cost['completion_tokens']}，约 {judge_cost['cost_usd']} 美元，各任务耗时合计 {_minutes(judge_cost['task_seconds'])}",
         f"- 合计花费：约 {cost['total_usd']} 美元",
