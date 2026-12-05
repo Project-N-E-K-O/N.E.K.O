@@ -286,8 +286,11 @@ def is_semantically_empty_term(term: str) -> bool:
     return normalized.casefold() in _SEMANTICALLY_EMPTY_TERMS
 
 
+# Horizontal whitespace only: a line break is a real boundary (a card's title
+# and its text, two messages), and joining across it would invent words.
 _CJK_GAP_RE = re.compile(
-    r"(?<=[⺀-鿿぀-ヿ\uF900-\uFAFFｦ-ﾟ])\s+(?=[⺀-鿿぀-ヿ\uF900-\uFAFFｦ-ﾟ])"
+    r"(?<=[⺀-鿿぀-ヿ\uF900-\uFAFFｦ-ﾟ])[^\S\r\n\v\f\x1c-\x1f\x85\u2028\u2029]+"
+    r"(?=[⺀-鿿぀-ヿ\uF900-\uFAFFｦ-ﾟ])"
 )
 
 
@@ -404,7 +407,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
         "don't want to talk about", "don't wanna talk about",
         "do not want to talk about", "don't want to hear about",
         "no more talk about", "change the topic", "change the subject",
-        "drop the subject", "off limits", "off-limits",
+        "drop the subject", "off limits", "off-limits", "off the table",
     ),
     "ja": (
         "話はやめて", "話をやめて", "話はしないで", "話をしないで",
@@ -439,6 +442,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
     ),
     "es": (
         "no hables de", "no me hables de", "deja de hablar de",
+        "no hables del", "no me hables del", "deja de hablar del",
         "no digas", "no vuelvas a decir", "deja de decir",
         "no menciones", "deja de mencionar", "no vuelvas a mencionar",
         "cambia de tema", "cambiemos de tema", "no me llames",

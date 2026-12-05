@@ -699,6 +699,7 @@ class UserDirectivesManager:
         term: str,
         source: str = "manual",
         now: Optional[float] = None,
+        said_at: Optional[float] = None,
         raise_on_error: bool = False,
     ) -> Dict[str, Any]:
         """Register a directive; an existing ``(kind, term.casefold())`` hit refreshes it.
@@ -726,6 +727,11 @@ class UserDirectivesManager:
             # cross-process pending check compares it, so it must follow the
             # order writes land in, whatever the turns' own times are.
             ts = float(now if now is not None else _now())
+            # ``said`` dates the directive (last_seen / TTL); ``ts`` is the
+            # commit time and decides what is already expired when rotating. A
+            # replayed old turn must not count as alive just because it is
+            # dated in the past, nor push out a directive that still is.
+            said = float(said_at) if said_at is not None else ts
             entries = self._load_unlocked(name)
             # Strictly after every write already in the file: Windows clocks
             # tick about every 15.6 ms, and two writes in one tick must still
@@ -746,12 +752,12 @@ class UserDirectivesManager:
                     hits = int(e.get("hit_count", 1)) + 1
                     # Never moved backwards: an older turn confirmed after a newer
                     # one must not shorten a directive that is already longer-lived.
-                    e["last_seen_at"] = max(float(e.get("last_seen_at", 0)), ts)
+                    e["last_seen_at"] = max(float(e.get("last_seen_at", 0)), said)
                     # Renewal uses the incremented repeat count; this repetition itself
                     # proves another user reminder and must affect current renewal,
                     # not wait for another future hit.
                     e["expire_at"] = max(
-                        float(e.get("expire_at", 0)), ts + _effective_ttl(hits),
+                        float(e.get("expire_at", 0)), said + _effective_ttl(hits),
                     )
                     e["hit_count"] = hits
                     e["written_at"] = written_at
@@ -764,9 +770,9 @@ class UserDirectivesManager:
                     "term": term,
                     "kind": kind,
                     "locale": locale or "zh",
-                    "created_at": ts,
-                    "last_seen_at": ts,
-                    "expire_at": ts + _effective_ttl(1),
+                    "created_at": said,
+                    "last_seen_at": said,
+                    "expire_at": said + _effective_ttl(1),
                     "hit_count": 1,
                     "source": source,
                     "written_at": written_at,
@@ -1008,6 +1014,10 @@ class UserDirectivesManager:
                 self._cache.pop(name, None)
                 self._cache_stat.pop(name, None)
             else:
+                # Load first: the file's write_mark must survive the clear, or
+                # a later write in the same clock tick could reuse a stamp a
+                # reader already reported (see ``record``).
+                self._load_unlocked(name)
                 self._cache[name] = []
                 if self._save_unlocked(name) == _SAVE_SKIPPED:
                     self._cache.pop(name, None)
@@ -1093,6 +1103,7 @@ class UserDirectivesManager:
         term: str,
         source: str = "manual",
         now: Optional[float] = None,
+        said_at: Optional[float] = None,
     ) -> Dict[str, Any]:
         import asyncio
 
@@ -1104,6 +1115,7 @@ class UserDirectivesManager:
                 term=term,
                 source=source,
                 now=now,
+                said_at=said_at,
                 raise_on_error=True,
             )
             if result:

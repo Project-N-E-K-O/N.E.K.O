@@ -447,17 +447,33 @@ def test_entries_older_than_the_reader_are_not_pending(tmp_path, monkeypatch):
     assert reader.take_pending_injection(name) is False
 
 
-def test_same_mtime_size_and_inode_still_reloads(tmp_path):
+def _pin_store_clock(monkeypatch, value: float) -> None:
+    """Pin the wall clock the directive store reads, for that module only."""
+    import importlib
+
+    from tests.fake_clock import patch_module_clock
+
+    patch_module_clock(
+        monkeypatch, importlib.import_module("memory.user_directives"), time=lambda: value,
+    )
+
+
+def test_same_mtime_size_and_inode_still_reloads(tmp_path, monkeypatch):
     """The reader sees exactly the same (mtime_ns, size, inode) twice, yet the
     content changed (coarse timestamps, reused inode). A read taken that close
-    to the file's mtime must not be trusted."""
+    to the file's mtime must not be trusted. Clocks are pinned: the file's
+    mtime is T and the reader reads at T + 1 s, inside the 2 s window, however
+    slow the machine running the test is."""
     import os
 
+    t = 1_800_000_000
     reader = _build_manager(tmp_path)
     writer = _build_manager(tmp_path)
     name = "Neko"
     writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=1000.0)
     path = os.path.join(str(tmp_path), name, "user_directives.json")
+    os.utime(path, ns=(t * 10**9, t * 10**9))
+    _pin_store_clock(monkeypatch, t + 1.0)
     assert reader.get_active_terms(name, now=1001.0) == ["考研"]
     before = os.stat(path)
     # Same-length content, rewritten in place (same inode), mtime put back.
@@ -465,12 +481,63 @@ def test_same_mtime_size_and_inode_still_reloads(tmp_path):
     with open(path, "r+", encoding="utf-8") as f:
         f.write(text)
         f.truncate()
-    os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+    os.utime(path, ns=(t * 10**9, t * 10**9))
     after = os.stat(path)
     assert (after.st_mtime_ns, after.st_size, after.st_ino) == (
         before.st_mtime_ns, before.st_size, before.st_ino,
     )
     assert reader.get_active_terms(name, now=1001.0) == ["加班"]
+
+
+def test_a_settled_file_is_served_from_the_cache(tmp_path, monkeypatch):
+    """Control: read well after the mtime, the cache is trusted again."""
+    import os
+
+    t = 1_800_000_000
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=1000.0)
+    path = os.path.join(str(tmp_path), name, "user_directives.json")
+    os.utime(path, ns=(t * 10**9, t * 10**9))
+    _pin_store_clock(monkeypatch, t + 10.0)
+    assert reader.get_active_terms(name, now=1001.0) == ["考研"]
+    text = _read_text(path).replace("考研", "加班")
+    with open(path, "r+", encoding="utf-8") as f:
+        f.write(text)
+        f.truncate()
+    os.utime(path, ns=(t * 10**9, t * 10**9))
+    assert reader.get_active_terms(name, now=1001.0) == ["考研"]
+
+
+def test_clear_after_a_writer_restart_keeps_the_write_mark(tmp_path, monkeypatch):
+    frozen = 1_800_000_000.0
+    monkeypatch.setattr("memory.user_directives._now", lambda: frozen)
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm")
+    assert reader.take_pending_injection(name, now=frozen) is True
+    restarted = _build_manager(tmp_path)
+    restarted.clear(name)
+    restarted.record(name, locale="zh", kind="ban_topic", term="加班", source="llm")
+    assert reader.take_pending_injection(name, now=frozen) is True
+
+
+def test_a_late_expired_record_never_evicts_a_live_one(tmp_path):
+    """At the cap, a replayed turn whose lifetime already ended must not push
+    out a directive that is still alive."""
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    now = 10_000_000.0
+    for i in range(USER_DIRECTIVE_MAX_STORED):
+        mgr.record(name, locale="zh", kind="ban_topic", term=f"t{i:03d}", now=now + i)
+    long_ago = now - USER_DIRECTIVE_TTL_MAX_SECONDS * 2
+    mgr.record(name, locale="zh", kind="ban_topic", term="late", now=now + 500, said_at=long_ago)
+    terms = {e["term"] for e in mgr.get_active(name, now=now + 501, limit=0)}
+    assert "late" not in terms
+    assert len(terms) == USER_DIRECTIVE_MAX_STORED
+    assert "t000" in terms
 
 
 def test_a_removed_latest_entry_never_lends_its_stamp(tmp_path, monkeypatch):

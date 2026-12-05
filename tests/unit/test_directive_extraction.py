@@ -590,6 +590,46 @@ def test_spawn_records_context_in_the_outbox_payload(monkeypatch):
     ]
 
 
+def test_snapshot_survives_an_earlier_turn_still_suspended(monkeypatch):
+    """Turn A is accepted and then stalls at its first await (the outbox
+    write); turn B is accepted meanwhile and finishes first. B's context must
+    still hold A's lines, because the snapshot is taken before any await."""
+    from app.memory_server import post_turn
+
+    payloads = {}
+    release_a = None
+
+    async def _append(name, op, payload):
+        texts = [m["data"]["content"] for m in payload["messages"]]
+        if "最近在准备考研" in texts:
+            await release_a.wait()
+            payloads["a"] = payload
+        else:
+            payloads["b"] = payload
+        return "op"
+
+    monkeypatch.setattr(post_turn.runtime, "outbox", SimpleNamespace(aappend_pending=_append), raising=False)
+    monkeypatch.setattr(post_turn.runtime, "_spawn_background_task", lambda coro: coro.close() or MagicMock())
+    monkeypatch.setattr(post_turn, "_track_character_post_turn_task", lambda name, task: task)
+    turn_a = [HumanMessage(content="最近在准备考研"), AIMessage(content="考研复习得怎么样了？")]
+    turn_b = [HumanMessage(content="别提这个了")]
+
+    async def _run():
+        nonlocal release_a
+        release_a = asyncio.Event()
+        task_a = asyncio.create_task(post_turn._spawn_outbox_post_turn_signals("Neko", turn_a))
+        await asyncio.sleep(0)  # A is accepted and now waits inside the outbox write.
+        await post_turn._spawn_outbox_post_turn_signals("Neko", turn_b)
+        assert "a" not in payloads and "b" in payloads  # B finished first.
+        release_a.set()
+        await task_a
+
+    asyncio.run(_run())
+    assert payloads["b"]["directive_context"] == [
+        ["human", "最近在准备考研"], ["ai", "考研复习得怎么样了？"],
+    ]
+
+
 def test_outbox_replay_hands_the_stored_context_to_extraction(monkeypatch):
     from app.memory_server import post_turn
 
@@ -607,7 +647,14 @@ def test_outbox_replay_hands_the_stored_context_to_extraction(monkeypatch):
     assert seen["directive_context"] == [["ai", "考研复习得怎么样了？"]]
 
 
-@pytest.mark.parametrize("raw", [None, "x", [["system", "a"], ["human", ""], ["ai"], 5]])
+_BAD_CONTEXT_MARKER = "MARKER-7f3a-should-never-reach-the-prompt"
+
+
+@pytest.mark.parametrize("raw", [
+    None,
+    _BAD_CONTEXT_MARKER,
+    [["system", _BAD_CONTEXT_MARKER], ["human", ""], ["ai"], 5, [_BAD_CONTEXT_MARKER, "x"]],
+])
 def test_malformed_payload_context_is_ignored(monkeypatch, raw):
     created = _install_llm(monkeypatch, ['{"bans": []}'])
     asyncio.run(dx.aextract_and_record_directives(
@@ -616,6 +663,7 @@ def test_malformed_payload_context_is_ignored(monkeypatch, raw):
         manager=SimpleNamespace(arecord=AsyncMock()),
     ))
     assert len(created) == 1
+    assert _BAD_CONTEXT_MARKER not in created[0].prompt
 
 
 def test_model_rejection_stores_nothing(monkeypatch):

@@ -501,7 +501,7 @@ async def aextract_and_record_directives(
             try:
                 written = await manager.arecord(
                     lanlan_name, locale=locale, kind=_KIND, term=term, source="llm",
-                    **({"now": stamp} if stamp is not None else {}),
+                    **({"said_at": stamp} if stamp is not None else {}),
                 )
             except Exception as exc:  # noqa: BLE001 — fenced / retired / disk errors
                 logger.debug("[Directives] %s: store skipped: %s", lanlan_name, type(exc).__name__)
