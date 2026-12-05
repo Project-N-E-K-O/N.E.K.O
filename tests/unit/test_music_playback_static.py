@@ -367,7 +367,10 @@ def test_music_player_reports_confirmed_state_to_backend():
         "function reportMusicPlaybackFailureIfNeeded", 1
     )[1].split("function getOwnedMusicPlaybackReportContext", 1)[0]
     assert "playbackContext.lastReportedState === 'error'" in failure_helper
-    assert "!['playing', 'paused'].includes(playbackContext.lastReportedState)" in failure_helper
+    assert (
+        "!['playing', 'buffering', 'paused'].includes(playbackContext.lastReportedState)"
+        in failure_helper
+    )
     assert "reportMusicPlaybackState('error', null, playbackContext, failureReason)" in failure_helper
     media_failure_source = player_source.split(
         "const mediaResult = await mediaReadyPromise;", 1

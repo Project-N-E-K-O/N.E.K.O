@@ -227,7 +227,7 @@ function offerRecommendation(s, awarenessState, options = {}) {
     const id = '19f3bbca-a275-43d4-923d-1b2ceee91943';
     s.w.nekoMusicRecommendations.offer({ id, state: 'pending', expires_at: s.w.Date.now()/1000+1800,
         ...(options.offerContext ? {offer_context:options.offerContext} : {}),
-        track: { name: 'Recommended', artist: 'Neko', url: 'https://music.163.com/test.mp3', cover: '' } });
+        track: options.track || { name: 'Recommended', artist: 'Neko', url: 'https://music.163.com/test.mp3', cover: '' } });
     const message = messages.values().next().value;
     const action = name => s.w.dispatchEvent(new s.w.CustomEvent('react-chat-window:action', { detail: { message,
         action: { action: name, payload: { recommendationId: id, kind: 'accepted' } } } }));
@@ -1308,4 +1308,243 @@ test('non-full teardown releases the real keyboard shortcut before the next play
     pressSpace();
     assert.equal(oldCalls, 1);
     assert.equal(newCalls, 1, 'replacement player must receive the shortcut');
+});
+
+// --- Mid-playback buffering, stall timeout, reconnect, and NetEase song id ---
+
+function receiptSurface(t, options = {}) {
+    const s = createSurface(t, options);
+    const events = [];
+    s.w.lanlan_config = { lanlan_name: 'Neko' };
+    const connect = () => {
+        const socket = { readyState: 1, send: raw => events.push(JSON.parse(raw)) };
+        s.w.appState = { socket };
+        return socket;
+    };
+    connect();
+    return {
+        s, events, connect,
+        disconnect() { s.w.appState.socket.readyState = 3; },
+        reconnect() {
+            const socket = connect();
+            s.w.dispatchEvent(new s.w.CustomEvent('voice-input-socket-open', { detail: { socket } }));
+            return socket;
+        },
+        states() { return events.map(e => e.state); },
+        async play(track = {}) {
+            await s.w.sendMusicMessageDetailed({ name: 'Song', artist: 'Band',
+                url: 'https://music.163.com/test.mp3', ...track }, false);
+            const player = s.players.at(-1);
+            player.play();
+            return player;
+        },
+        starve(player) {
+            player.audio.readyState = 2;
+            player.emit('waiting');
+        }
+    };
+}
+
+test('mid-playback waiting reports buffering once and recovers to playing on the playing event', async t => {
+    const r = receiptSurface(t);
+    const player = await r.play();
+    r.events.length = 0;
+    r.starve(player);
+    player.emit('stalled');
+    assert.deepEqual(r.states(), ['buffering'], 'a second interruption signal does not repeat the receipt');
+    assert.ok(r.s.bar().classList.contains('is-loading'));
+    player.audio.readyState = 4;
+    player.emit('playing');
+    assert.deepEqual(r.states(), ['buffering', 'playing']);
+    assert.ok(r.s.bar().classList.contains('is-playing'));
+    await r.s.advance(31000);
+    assert.ok(!r.events.some(e => e.state === 'error'), 'recovery disarms the stall timeout');
+});
+
+test('buffering is never recorded as recommendation evidence', async t => {
+    const s = createSurface(t), rec = await startRecommendation(s, 1);
+    const player = s.players[0];
+    player.audio.readyState = 2;
+    player.emit('waiting');
+    assert.equal(rec.awareness.at(-1).state, 'buffering');
+    assert.ok(!rec.events.some(e => e.kind === 'buffering'));
+    assert.equal(player._musicPlaybackReportContext.recommendationLastState, 'playing');
+    s.clickClose(); await flush();
+    assert.equal(rec.events.filter(e => ['stopped', 'ended', 'failed'].includes(e.kind)).length, 1);
+    assert.equal(rec.awareness.at(-1).state, 'ended', 'closing a buffering track still sends its terminal receipt');
+});
+
+for (const scenario of ['buffered', 'refilled', 'progress', 'starved']) {
+    test(`network stall timeout respects actual media state: ${scenario}`, async t => {
+        const r = receiptSurface(t);
+        const player = await r.play();
+        player.audio.readyState = scenario === 'buffered' ? 3 : 2;
+        player.emit('stalled');
+        if (scenario === 'refilled') player.audio.readyState = 3;  // data back, no 'playing' event
+        if (scenario === 'progress') player.audio.currentTime += 5;
+        await r.s.advance(15001);
+        const timedOut = r.events.filter(e => e.state === 'error' && e.reason === 'load_timeout');
+        assert.equal(timedOut.length, scenario === 'starved' ? 1 : 0);
+        assert.equal(player.audio.paused, scenario === 'starved');
+        if (scenario === 'buffered') assert.ok(!r.states().includes('buffering'), 'enough buffered data is not an interruption');
+        if (scenario === 'refilled') {
+            assert.equal(r.states().at(-1), 'playing');
+            assert.equal(player._musicBuffering, false);
+        }
+        if (scenario === 'progress') {
+            assert.equal(player._musicBuffering, true, 'progress restarts the wait instead of failing');
+            await r.s.advance(15001);
+            assert.equal(r.events.filter(e => e.reason === 'load_timeout').length, 1, 'no further progress then fails');
+        }
+        if (scenario === 'starved') {
+            assert.ok(!r.states().slice(r.states().indexOf('error')).includes('paused'),
+                'silencing a failed stream is not reported as a user pause');
+            assert.ok(r.s.bar().classList.contains('is-error'));
+            await r.s.advance(3400);
+            assert.equal(r.s.bar(), null, 'a failed stream is cleaned up like a media error');
+        }
+    });
+}
+
+for (const delivered of [true, false]) {
+    test(`reconnect during buffering re-confirms buffering and keeps the stall timeout (receipt delivered: ${delivered})`, async t => {
+        const r = receiptSurface(t);
+        const player = await r.play();
+        if (!delivered) r.disconnect();
+        r.starve(player);
+        if (delivered) r.disconnect();
+        await r.s.advance(5000);
+        r.events.length = 0;
+        r.reconnect();
+        assert.deepEqual(r.states(), ['buffering'], 'a buffering track is not re-reported as playing');
+        assert.equal(r.events[0].playback_id.length > 0, true);
+        await r.s.advance(10001);
+        assert.deepEqual(r.states(), ['buffering', 'error']);
+        assert.equal(r.events.at(-1).reason, 'load_timeout');
+    });
+}
+
+test('reconnect re-confirms playing and paused tracks with their song id', async t => {
+    const r = receiptSurface(t);
+    const player = await r.play({ url: '/api/music/play/netease/7' });
+    const original = r.events.find(e => e.state === 'playing');
+    r.events.length = 0;
+    r.reconnect();
+    assert.deepEqual(r.states(), ['playing']);
+    assert.equal(r.events[0].playback_id, original.playback_id);
+    assert.equal(r.events[0].track.netease_id, 7);
+    player.pause();
+    r.events.length = 0;
+    r.reconnect();
+    assert.deepEqual(r.states(), ['paused']);
+});
+
+test('reconnecting to another character does not hand it the old playback', async t => {
+    const r = receiptSurface(t);
+    const player = await r.play();
+    r.starve(player);
+    r.events.length = 0;
+    r.s.w.lanlan_config = { lanlan_name: 'Other' };
+    r.reconnect();
+    assert.deepEqual(r.events, []);
+});
+
+test('pausing during buffering clears the stall timeout so a later stall is still detected', async t => {
+    const r = receiptSurface(t);
+    const player = await r.play();
+    r.starve(player);
+    player.pause();
+    await r.s.advance(20000);
+    assert.ok(!r.events.some(e => e.state === 'error'), 'a paused track is not timed out');
+    assert.equal(player._musicStallTimer, null);
+    player.play();
+    player.emit('waiting');
+    await r.s.advance(15001);
+    assert.equal(r.events.filter(e => e.reason === 'load_timeout').length, 1, 'the next stall arms a fresh timeout');
+});
+
+for (const pauseThrows of [false, true]) {
+    test(`closing a buffering track ends it and releases its stall timeout (pause throws: ${pauseThrows})`, async t => {
+        const r = receiptSurface(t, { pauseThrows });
+        const player = await r.play();
+        r.starve(player);
+        r.s.clickClose(); await flush();
+        assert.equal(r.states().at(-1), 'ended', 'a buffering track gets its terminal receipt');
+        assert.equal(player._musicStallTimer, null);
+        await r.s.advance(20000);
+        assert.ok(!r.events.some(e => e.state === 'error'));
+    });
+}
+
+test('the stall timeout still fires when the buffering receipt could not be delivered', async t => {
+    const r = receiptSurface(t);
+    const player = await r.play();
+    r.disconnect();
+    r.starve(player);
+    await r.s.advance(15001);
+    assert.equal(player.audio.paused, true, 'a dead stream is silenced without waiting for the socket');
+    assert.ok(r.s.bar().classList.contains('is-error'));
+});
+
+test('a lookalike play path on another origin carries no song id', async t => {
+    const r = receiptSurface(t);
+    r.s.w.MusicPluginAPI.addAllowlist('plugin.example');
+    await r.play({ url: 'https://plugin.example/api/music/play/netease/123' });
+    const receipt = r.events.find(e => e.state === 'playing');
+    assert.ok(receipt, 'a plugin-allowlisted direct URL still plays');
+    assert.ok(!('netease_id' in receipt.track));
+});
+
+for (const [track, expected] of [
+    [{ url: '/api/music/play/netease/123' }, 123],
+    [{ url: '/api/music/play/netease/123?br=320000' }, 123],
+    [{ url: 'https://music.163.com/test.mp3', id: 123, source: 'netease' }, 123],
+    [{ url: 'https://music.163.com/test.mp3', id: '123', source: 'NetEase' }, 123],
+    [{ url: '/api/music/play/netease/999', neteaseId: 123 }, 123],
+    [{ url: '/api/music/play/netease/123', neteaseId: 'not-an-id' }, 123],
+    [{ url: 'https://music.163.com/test.mp3' }, undefined],
+    [{ url: 'https://music.163.com/test.mp3', id: 123 }, undefined],
+    [{ url: 'https://music.163.com/api/music/play/netease/123' }, undefined],
+    [{ url: '/api/music/play/netease/0' }, undefined],
+    [{ url: '/api/music/play/netease/99999999999999999999' }, undefined],
+    [{ url: 'https://music.163.com/test.mp3', neteaseId: -5 }, undefined],
+]) {
+    test(`playback receipt song id from ${JSON.stringify(track)}`, async t => {
+        const r = receiptSurface(t);
+        await r.play(track);
+        const receipt = r.events.find(e => e.state === 'playing');
+        assert.ok(receipt);
+        assert.equal(receipt.track.netease_id, expected);
+        if (expected === undefined) assert.ok(!('netease_id' in receipt.track), 'an unknown id is omitted, not sent empty');
+    });
+}
+
+test('a recommendation card for a NetEase track reports its song id', async t => {
+    const s = createSurface(t);
+    const rec = offerRecommendation(s, 1, { track: { name: 'Recommended', artist: 'Neko',
+        url: '/api/music/play/netease/2070160351', cover: '' } });
+    rec.choose();
+    await s.advance(100);
+    const receipt = rec.awareness.find(e => e.state === 'playing');
+    assert.ok(receipt, 'the accepted card started playback');
+    assert.equal(receipt.track.netease_id, 2070160351);
+});
+
+test('mirror windows see buffering and the song id of the owner', async t => {
+    const { owner, follower } = pair(t);
+    owner.w.appState = { socket: null };
+    await owner.w.sendMusicMessageDetailed({ name: 'Song', artist: 'Band', url: '/api/music/play/netease/42' }, false);
+    const player = owner.players[0];
+    player.play();
+    await follower.advance(20);
+    player.audio.readyState = 2;
+    player.emit('waiting');
+    await follower.advance(20);
+    assert.ok(follower.bar().classList.contains('is-loading'));
+    const states = owner.sent.filter(e => e.type === 'bar_state' || e.type === 'state');
+    assert.equal((states.at(-1).payload || states.at(-1)).track.neteaseId, 42);
+    player.audio.readyState = 4;
+    player.emit('playing');
+    await follower.advance(20);
+    assert.ok(follower.bar().classList.contains('is-playing'));
 });
