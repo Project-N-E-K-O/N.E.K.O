@@ -13,6 +13,7 @@ out and decides nothing for her beyond its safety net.
 | ``wait`` | do something else for a while, at the screen or away from it | move the simulated clock on, the proactive timer running |
 | ``leave`` | stop for now, and how: walk away from the window, close it, quit the application, shut the computer down, close the lid | leave the page open with nobody at it, close it, stop the stack, put it to sleep |
 | ``note`` | write down a judgement only she sees | keep it in ``record/simuser_notes.jsonl`` |
+| ``press`` | press what the window shows under a label: an icebreaker answer, a card's button, a preset | carry it out the way the page does (:mod:`tests.nekobox.frontend.features`) |
 
 The definitions are part of every request and of the cached prefix: any
 change to them is a change of how she is written (``WRITING_VERSION`` in
@@ -22,6 +23,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -126,6 +128,18 @@ TOOLS: list[dict[str, Any]] = [
         ["item", "verdict", "message", "fact_id", "why"],
     ),
 ]
+#: Pressing something in the window: an option, a button of a card, a song, a recommendation. What can be
+#: pressed comes with a label in square brackets (``[b3]``) in what she sees; the engine knows what each
+#: label stands for (see :mod:`tests.nekobox.frontend.features`).
+PRESS = _function(
+    "press",
+    "点窗口里的东西：开场的选项、确认卡片上的按钮、它给的歌、它推荐的内容。能点的东西前面有一个方括号里的编号，比如 [b3]。"
+    "不想点就不点，直接说话也行。结果是点了之后窗口里的变化。",
+    {"button": {"type": "string", "description": "要点的那个东西的编号，比如 b3"}},
+    ["button"],
+)
+FEATURE_TOOLS: list[dict[str, Any]] = [PRESS]
+TOOLS.extend(FEATURE_TOOLS)
 TOOL_NAMES = tuple(tool["name"] for tool in TOOLS)
 
 
@@ -218,6 +232,21 @@ def read_leave(args: dict[str, Any]) -> tuple[str, int | None]:
     return how, int(min(max(round(want), 1), 5))
 
 
+def read_press(args: dict[str, Any]) -> str:
+    """The label of what she pressed, as the window shows it (``b3``); empty when she named none.
+
+    Read leniently: brackets, spaces, a capital letter, a bare number for ``b<number>``, the button's words
+    written after it.
+    """
+    raw = args.get("button")
+    if isinstance(raw, bool) or not isinstance(raw, (str, int)):
+        return ""
+    text = str(raw).strip().lower()
+    # The first label in it (``[b7] 只这一次``, the label with the button's words), or a bare number at its start.
+    found = re.search(r"b(\d+)", text) or re.match(r"[\[【\s]*(\d+)", text)
+    return f"b{found.group(1)}" if found else text.strip("[]【】").strip()
+
+
 def read_note(args: dict[str, Any]) -> dict[str, Any]:
     item = str(args.get("item") or "")
     verdict = str(args.get("verdict") or "")
@@ -235,11 +264,13 @@ def read_note(args: dict[str, Any]) -> dict[str, Any]:
 
 __all__ = [
     "Checking",
+    "FEATURE_TOOLS",
     "LEAVE_HOW",
     "MAX_WAIT_MINUTES",
     "MIN_WAIT_MINUTES",
     "NOTE_ITEMS",
     "NOTE_VERDICTS",
+    "PRESS",
     "TOOLS",
     "TOOL_NAMES",
     "ToolCall",
@@ -247,6 +278,7 @@ __all__ = [
     "read_checking",
     "read_leave",
     "read_note",
+    "read_press",
     "read_wait",
     "string_list",
 ]
