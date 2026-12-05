@@ -84,7 +84,8 @@ RECOMMENDATION_CATEGORY_TEXT = {
 #: Sources of a proactive message whose song the page offers (``source_mode`` in ``app-proactive.js``).
 MUSIC_SOURCE_MODES = frozenset({"music", "both"})
 #: What the page takes for an icebreaker route that is no longer this session's
-#: (``isIcebreakerRouteInactiveError``): the session is dropped, its route left alone.
+#: (``isIcebreakerRouteInactiveError``): the session is dropped, its route left alone. Only the answer of
+#: ``/free-text/interpret`` is read for them; ``/context`` and ``/choice`` know only a ``stale_session`` skip.
 ROUTE_INACTIVE_REASONS = frozenset({"route_not_active", "stale_session", "session_id_mismatch", "missing_session_id"})
 #: The page's defaults for a first start (``static/app/app-state.js``), as far as the proactive request goes.
 PAGE_DEFAULT_SETTINGS: dict[str, Any] = {
@@ -186,9 +187,12 @@ def content_url(value: Any) -> str:
         return ""
     try:
         parts = urlsplit(value)
+        parts.port  # noqa: B018 -- a port out of range is no link to the page either
     except ValueError:
         return ""
-    if parts.scheme not in ("http", "https") or not parts.netloc or parts.username or parts.password:
+    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
+        return ""
+    if any(character.isspace() for character in parts.netloc):
         return ""
     return value
 
@@ -736,13 +740,14 @@ class Features:
         return answer
 
     def _context_failed(self, answer: dict[str, Any], now: float, *, step: str) -> bool:
-        """Whether a context write that did not go through ends the icebreaker: only when its session is over.
+        """Whether a context write that did not go through ends the icebreaker: only a ``stale_session`` skip.
 
-        Any other failure the page notes and goes on from (``appendLlmContext`` resolves to false).
+        Any other failure, a ``route_not_active`` answer included, the page notes and goes on from
+        (``appendLlmContext`` resolves to false).
         """
         if answer.get("ok"):
             return False
-        if str(answer.get("reason")) in ROUTE_INACTIVE_REASONS:
+        if str(answer.get("reason")) == "stale_session":
             return True
         session = self._icebreaker
         self._note("icebreaker_context_failed", now, step=step, reason=str(answer.get("reason") or ""),
@@ -868,14 +873,15 @@ class Features:
             "node_id": choice_node, "choice": choice, "label": label, "handoff": handoff, "completed": handoff,
             "seq": session.choice_seq,
         }
-        # The page's choice body carries no language fields; a failed write is tried once more.
+        # The page's choice body carries no language fields; a failed write is tried once more, a session the
+        # server says is over is not.
         answer = await self._post_icebreaker("/choice", body, now, language=False)
-        if not answer.get("ok"):
+        if not answer.get("ok") and str(answer.get("reason")) != "stale_session":
             answer = await self._post_icebreaker("/choice", body, now, language=False)
         self._note("icebreaker_choice", now, day=session.day, node=choice_node, choice=choice, by=by,
                    recorded=answer.get("ok") is True)
         if not answer.get("ok"):
-            if str(answer.get("reason")) in ROUTE_INACTIVE_REASONS:
+            if str(answer.get("reason")) == "stale_session":
                 return await self._abandon(now, step="choice", answer=answer)
             # The page puts the same answers up again.
             return [self._options_shown(now)]
@@ -1196,7 +1202,7 @@ class Features:
         if category not in CONTENT_CATEGORIES or (not content_url(content.get("url")) and not screen_observation):
             self._note("recommendation_not_shown", now, id=recommendation_id, category=category)
             return []
-        title = str(raw_title or "（没有标题）").strip()
+        title = str(raw_title or "").strip() or "（没有标题）"
         source = str(content.get("source") or "")
         status, answer = await self._event(recommendation_id, "shown", now)
         self._note("recommendation_offered", now, id=recommendation_id, category=category, title=title,

@@ -303,14 +303,34 @@ async def test_a_greeting_held_back_goes_once_the_hold_is_over_with_the_window_s
     assert hold_ends <= greeted <= hold_ends + 60
 
 
-async def test_what_she_typed_that_the_icebreaker_did_not_take_is_not_on_record(tmp_path):
+async def test_what_she_typed_that_the_icebreaker_did_not_write_is_said_but_not_told(tmp_path):
     backend = Backend()
     backend.refuse_user_context = True
     engine, page, _ = _with_features(tmp_path, [OPEN, say("我叫小满", about=["p-name"]), leave("walk_away")], backend=backend)
     await engine._run_session(_session())
-    assert not [row for row in _conversation(engine) if row[:2] == ("user", "message")]
+    # The icebreaker asked about it and answered, as the page does: a message she sent, not one that failed.
+    hers = [row for row in engine.recorder.read_stream("conversation") if row["role"] == "user" and row["kind"] == "message"]
+    assert len(hers) == 1 and hers[0]["revealed"] == [] and hers[0]["ledger_entries"] == 0
+    assert hers[0]["not_in_context"] == {"revealed": ["p-name"], "improvised": []}
+    # NEKO's conversation never got it: nothing of it is in the ledger.
     assert "p-name" not in engine.ledger.disclosed_ids()
-    assert _events(engine, "send_failed")
+    assert not _events(engine, "send_failed") and "没发出去" not in results(engine)[1]
+
+
+async def test_what_she_typed_into_an_icebreaker_the_server_says_is_over_was_not_sent(tmp_path):
+    backend = Backend()
+    engine, page, _ = _with_features(tmp_path, [OPEN, say("我叫小满", about=["p-name"]), leave("walk_away")], backend=backend)
+    original = backend._icebreaker
+
+    def stale_for_her(path, body, request):
+        if path == "/context" and body.get("role") == "user":
+            return httpx.Response(200, json={"ok": True, "skipped": "stale_session", "handled": False})
+        return original(path, body, request)
+
+    backend._icebreaker = stale_for_her
+    await engine._run_session(_session())
+    assert not [row for row in _conversation(engine) if row[:2] == ("user", "message")]
+    assert "p-name" not in engine.ledger.disclosed_ids() and _events(engine, "send_failed")
 
 
 async def test_a_press_her_time_runs_out_on_presses_nothing(tmp_path, monkeypatch):
@@ -614,3 +634,23 @@ async def test_what_came_due_while_neko_spoke_happens_before_her_wait_ends(tmp_p
         told = await engine._let_time_pass(moment, 90.0, attended=True, until_it_speaks=True)
         # Due while NEKO spoke: it happens before she looks. Not due yet: it waits for its time.
         assert fired == expected and (("电脑重启了" in told) == bool(expected))
+
+
+async def test_a_late_greeting_that_cannot_go_is_tried_once_a_look_not_over_and_over(tmp_path):
+    from tests.nekobox.frontend.headless import FrontendError
+
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(5), leave("walk_away")], backend=backend,
+                                     max_requests=None, greeting="早呀")
+    _icebreaker_left_unfinished(engine, hold_left_seconds=30)
+    tries = []
+
+    async def socket_going():
+        # The reader has not noticed yet: the window still looks connected.
+        tries.append(1)
+        raise FrontendError("sending on the websocket failed")
+
+    page.greeting_check = socket_going
+    await engine._run_session(_session(hours=0.0))
+    assert _events(engine, "greeting_failed") and 1 <= len(tries) <= 6, "once a look, a handful of looks"

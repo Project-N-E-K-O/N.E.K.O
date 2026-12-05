@@ -1223,3 +1223,41 @@ def test_recommendation_cards_are_offered_as_the_page_offers_them():
     # What NEKO saw on the screen is a card of its own, delivered as it is: shown, nothing to press.
     assert len(shown) == 1 and "你在改活动页的海报" in shown[0].text and "[b" not in shown[0].text
     assert [item["body"]["kind"] for item in backend.sent("/api/proactive/recommendations/r-seen/events")] == ["shown"]
+
+
+def test_a_choice_the_page_could_not_record_puts_the_answers_up_again_and_a_stale_one_drops_the_session():
+    backend = Backend()
+    features = _features(backend)
+    shown = _run(features.on_page_load(DAY1_MORNING))
+    # The route is gone on the server: lines and choices fail, as plain failures to the page.
+    backend.route = None
+    again = _run(features.press(_labels(shown)["选甲"], DAY1_MORNING + 5))
+    assert features.icebreaker_active and any(item.source == "icebreaker" and "可以点" in item.text for item in again)
+    assert len(backend.sent("/api/icebreaker/choice")) == 2, "tried once more"
+    # A stale_session skip on the first answer drops the session at once, with no second try.
+    backend2 = Backend()
+    features2 = _features(backend2)
+    shown2 = _run(features2.on_page_load(DAY1_MORNING))
+    original = backend2._icebreaker
+
+    def stale_choice(path, body, request):
+        if path == "/choice":
+            return httpx.Response(200, json={"ok": True, "skipped": "stale_session", "handled": False})
+        return original(path, body, request)
+
+    backend2._icebreaker = stale_choice
+    _run(features2.press(_labels(shown2)["选甲"], DAY1_MORNING + 5))
+    assert not features2.icebreaker_active and len(backend2.sent("/api/icebreaker/choice")) == 1
+
+
+def test_links_the_page_would_not_open_and_blank_titles():
+    assert ft.content_url("https://v.example/1") == "https://v.example/1"
+    for link in ("https://x.example:99999/1", "https://bad host.example/1", "ftp://x.example/1", "https://u:p@x.example/",
+                 "javascript:alert(1)", "", None):
+        assert ft.content_url(link) == "", link
+    backend = Backend()
+    features = _features(backend)
+    shown = _run(features.on_proactive_answer({"success": True, "action": "chat", "source_mode": "chat",
+        "proactive_recommendations": [{"id": "r-blank", "category": "video", "content": {"title": "  ", "url": "https://v.example/2"}}],
+    }, DAY1_MORNING))
+    assert "「（没有标题）」" in shown[0].text

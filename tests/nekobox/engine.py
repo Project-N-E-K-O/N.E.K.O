@@ -2101,6 +2101,8 @@ class Engine:
         limited_before = None if icebreaker else await self._rate_limited_total()
         request_id: str | None = None
         ice_shown: list[Shown] = []
+        #: What she typed went to the icebreaker, which went on, but was not written into the conversation.
+        not_in_context = False
         try:
             if icebreaker:
                 assert self.features is not None
@@ -2109,8 +2111,10 @@ class Engine:
                 # Said only once the page has written it: a line it could not write was not said.
                 ice_shown = await self.features.icebreaker_text(message.text, self.sim_epoch(), request_id=request_id)
                 if not self.features.last_text_written:
-                    self._show_features(ice_shown, session)
-                    raise FrontendError("what she typed into the icebreaker was not written into the conversation")
+                    if not ice_shown:
+                        raise FrontendError("the icebreaker took nothing of what she typed")
+                    # It was asked about and answered, as on the page: said, but NEKO's conversation lacks it.
+                    not_in_context = True
             elif pictures:
                 pending = await self.front.begin_text(message.text, images=[picture.read() for picture in pictures])
             else:
@@ -2139,7 +2143,7 @@ class Engine:
         self._her_day(session)["messages"] += 1
         floor = moment.floor
         pulled = "" if floor is None else "opened" if floor.need_open else "kept" if floor.held else ""
-        written = self.simuser.record(
+        written = [] if not_in_context else self.simuser.record(
             message, sim_time=sent_at, sim_day=sim_day, session_id=session.session_id, turn_index=turn_index,
         )
         image_fields: dict[str, Any] = {}
@@ -2165,12 +2169,15 @@ class Engine:
                 ]
         self._say(
             role="user", kind="message", text=message.text, session=session, moment=sent_at,
-            turn_index=turn_index, revealed=message.revealed, improvised=message.improvised,
+            turn_index=turn_index, revealed=[] if not_in_context else message.revealed,
+            improvised=[] if not_in_context else message.improvised,
             ledger_entries=len(written), parse_error=message.parse_error,
             unknown_fact_ids=message.unknown_fact_ids, trigger=moment.trigger,
             request_id=request_id or getattr(pending, "request_id", None), **image_fields,
             **({"to": "icebreaker"} if icebreaker else {}),
             **({"kept_for_picture": kept_for_picture} if kept_for_picture else {}),
+            **({"not_in_context": {"revealed": message.revealed, "improvised": message.improvised}}
+               if not_in_context else {}),
             **({"probe": probe} if probe is not None else {}),
             **({"probe_not_scored": not_scored} if not_scored is not None else {}),
             **({"floor": pulled} if pulled else {}),
@@ -2633,16 +2640,17 @@ class Engine:
         for _guard in range(32):
             if self.features is None or self.front is None or not self.front.connected:
                 break
-            dues = [self.features.countdown_due()]
-            if self.config.greeting:
-                dues.append(self.features.greeting_goes_at(self.sim_epoch()))
-            due = min((value for value in dues if value is not None), default=None)
+            greeting_at = self.features.greeting_goes_at(self.sim_epoch()) if self.config.greeting else None
+            due = min((value for value in (self.features.countdown_due(), greeting_at) if value is not None), default=None)
             if due is None or due > epoch:
                 break
             if due > self.sim_epoch():
                 await self._advance(to=dt.datetime.fromtimestamp(due), why="page_timer")
             spoke = await self._feature_news(session) or spoke
             if spoke and until_it_speaks:
+                break
+            if due == greeting_at and self.features.greeting_due:
+                # It could not go (the socket went as it was sent): the next look at the page tries again.
                 break
         return spoke
 
