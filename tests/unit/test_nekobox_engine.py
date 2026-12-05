@@ -1781,8 +1781,26 @@ async def test_a_window_the_server_had_dropped_is_put_back_after_a_resume(tmp_pa
     (tmp_path / "root" / "logs").mkdir(parents=True)
     checkpoint = engine._checkpoint(1)
     # Open but cut off: still the window she left, kept; it comes back connected, as the page reconnects after a restart.
-    assert checkpoint["window_session"] == session.session_id and checkpoint["window_timer"] is None
+    assert checkpoint["window_session"] == session.session_id and checkpoint["window_timer"] is not None
     second = _engine(tmp_path / "second", page=FakePage(), max_requests=None)
     second.plan, second._resume_window = [session], checkpoint["window_session"]
     await second._put_back_what_was_open()
     assert second.front.connected and second._page_session == session
+
+
+async def test_a_dropped_window_keeps_its_timer_at_a_checkpoint_too(tmp_path):
+    page = _SpeakingPage()
+    engine = _engine(tmp_path, page=page, max_requests=0, steps=talk("m1", how="walk_away"))
+    await _away(engine, _session(), hours=2.0)
+    page.connected = False
+
+    class Dropped(type(page)):
+        @property
+        def window_open(self) -> bool:
+            return True
+
+    page.__class__ = Dropped
+    engine.layout = SimpleNamespace(record=engine.recorder.dir, root=tmp_path / "root")
+    (tmp_path / "root" / "logs").mkdir(parents=True)
+    kept = engine._checkpoint(1)["window_timer"]
+    assert kept is not None and kept["timer"]["stopped"] is True

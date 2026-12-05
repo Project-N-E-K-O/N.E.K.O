@@ -316,7 +316,7 @@ async def test_a_night_with_the_computer_off_stops_the_stack_and_starts_it_when_
     await engine._after_session(first)
     # Ten simulated minutes later the stack is stopped in order, and time stands still.
     assert engine.stack.lifecycle == ["stop:nekobox:overnight"] and not engine.stack_up
-    assert engine.sim_now() - closed_at == pytest.approx(dt.timedelta(seconds=600), abs=dt.timedelta(seconds=2))
+    assert abs((engine.sim_now() - closed_at) - dt.timedelta(seconds=600)) <= dt.timedelta(seconds=2)
     with pytest.raises(EngineError, match="while the application is closed"):
         await engine._advance(by=10.0, why="nothing may move the clock now")
 
@@ -391,11 +391,11 @@ async def test_a_crash_at_its_time_kills_the_stack_and_with_her_there_she_opens_
     stopped, started = _events(engine, "app_stopped")[0], _events(engine, "app_started")[0]
     assert stopped["killed"] is True and stopped["kind"] == "crash"
     # At its simulated time, not after so many messages, and not at the end of the typing it fell into.
-    assert dt.datetime.fromisoformat(stopped["sim_time"]) == pytest.approx(session.start + dt.timedelta(seconds=at), abs=dt.timedelta(seconds=2))
+    assert abs(dt.datetime.fromisoformat(stopped["sim_time"]) - (session.start + dt.timedelta(seconds=at))) <= dt.timedelta(seconds=2)
     # The message she was typing never reached the application that died; the first one after is in the new window.
     assert engine.front.sent[:2] == ["m1", "m3"] and "（你正打着字，这条没发出去。）" in results(engine)[2]
     gap = dt.datetime.fromisoformat(started["sim_time"]) - dt.datetime.fromisoformat(stopped["sim_time"])
-    assert gap == pytest.approx(dt.timedelta(seconds=300), abs=dt.timedelta(seconds=2))
+    assert abs((gap) - dt.timedelta(seconds=300)) <= dt.timedelta(seconds=2)
     # Before it she had said something; the message after it is the first in the window she opened again.
     triggers = [row["trigger"] for row in _her_rows(engine)]
     assert triggers[0] == "open" and "crash_reopen" in triggers and triggers.index("crash_reopen") >= 1
@@ -457,9 +457,9 @@ async def test_a_restart_stops_the_application_in_order_and_it_comes_back_by_its
     assert engine.stack.lifecycle[0] == "stop:nekobox:restart" and engine.stack.lifecycle[1].startswith("start:")
     stopped, started = _events(engine, "app_stopped")[0], _events(engine, "app_started")[0]
     gap = dt.datetime.fromisoformat(started["sim_time"]) - dt.datetime.fromisoformat(stopped["sim_time"])
-    assert gap == pytest.approx(dt.timedelta(seconds=180), abs=dt.timedelta(seconds=2))
+    assert abs((gap) - dt.timedelta(seconds=180)) <= dt.timedelta(seconds=2)
     # It came at its time, in the middle of her typing: that message never went.
-    assert dt.datetime.fromisoformat(stopped["sim_time"]) == pytest.approx(session.start + dt.timedelta(seconds=at), abs=dt.timedelta(seconds=2))
+    assert abs(dt.datetime.fromisoformat(stopped["sim_time"]) - (session.start + dt.timedelta(seconds=at))) <= dt.timedelta(seconds=2)
     told = results(engine)[2]
     assert "电脑要装更新，自己重启了一次。过了 3 分钟软件跟着开机又启动了，聊天窗口是关着的" in told
     assert told.endswith("（你正打着字，这条没发出去。）")
@@ -842,6 +842,19 @@ async def test_a_restart_that_runs_across_the_end_of_the_day_lets_the_day_end_fi
     assert day_end["sim_time"] == "2027-03-02T04:00:00" and day_end["application_running"] is False
     assert _events(engine, "app_started")[0]["sim_time"] == "2027-03-02T04:03:00"
     assert engine._counts.get("crashes_not_reached", 0) == 0
+
+
+async def test_a_day_that_ends_inside_one_of_her_moments_is_copied_but_not_resumed_from(tmp_path):
+    engine = _engine(tmp_path, days=3)
+    engine._started_real = 1.0
+    engine._current_session = "d01-late_night"  # a restart ran past four in the middle of her moment
+    await engine._reach(engine.day_end(1), why="test")
+    meta = snapshots.read_meta(engine.run_dir, 1)
+    assert meta["resumable"] is False and snapshots.latest_resumable(engine.run_dir) is None
+    assert _events(engine, "day_snapshot_inside_a_moment")[0]["session_id"] == "d01-late_night"
+    engine._current_session = ""
+    await engine._reach(engine.day_end(2), why="test")
+    assert snapshots.latest_resumable(engine.run_dir)[0] == 2
 
 
 async def test_without_a_library_nothing_is_shown_and_nothing_is_sent(tmp_path):

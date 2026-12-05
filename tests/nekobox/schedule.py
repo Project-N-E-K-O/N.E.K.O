@@ -200,6 +200,8 @@ def build_schedule(
                 if last <= run_start:
                     continue
                 start = run_start + dt.timedelta(seconds=30)
+                if start >= last:
+                    continue  # pushed past what was left of the window
             busy_from = next((busy_start for busy_start, _busy_end in busy if busy_start > start), None)
             if busy_from is not None and busy_from - start > dt.timedelta(hours=18):
                 busy_from = None  # another day's

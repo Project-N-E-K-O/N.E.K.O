@@ -1537,6 +1537,11 @@ class Engine:
         self._event("day_end", day=day, application_running=self.stack_up)
         if self.config.snapshots.enabled:
             started = time.monotonic()
+            if self._current_session:
+                # A day that ends inside one of her moments (a restart running past four o'clock): the copy is
+                # kept for what it shows, but no run is resumed from the middle of a moment it could not finish.
+                self._event("day_snapshot_inside_a_moment", day=day, session_id=self._current_session)
+                quiet = False
             meta, quiet = await self._snapshot_of(day, quiet)
             if not quiet:
                 self._event("day_snapshot_while_busy", day=day)
@@ -3202,7 +3207,7 @@ class Engine:
 
     def _window_timer_state(self) -> dict[str, Any] | None:
         """The open window's proactive timer and its stay, for the checkpoint; None without a window or a timer."""
-        if self._timer is None or self.front is None or not self.front.connected:
+        if self._timer is None or self.front is None or not self.front.window_open:
             return None
         return {
             "timer": self._timer.state(), "due": self._timer_due, "stop_recorded": self._timer_stop_recorded,

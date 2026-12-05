@@ -359,3 +359,12 @@ def test_a_file_of_the_routine_format_before_the_week_is_told_so():
         parse_run_config({"name": "x", "start": "2027-03-01T07:30:00", "routine": {"evening_probability": 1.0}})
     with pytest.raises(RunConfigError, match="app_closed.overnight, a .shutdown, lid. pair"):
         parse_run_config({"name": "x", "start": "2027-03-01T07:30:00", "app_closed": {"overnight_probability": 0.25}})
+
+
+def test_a_slot_whose_rest_the_run_start_pushes_past_is_not_planned():
+    routine = Routine(monday=(("morning", "07:50", "09:30", 1.0),), skip_day_probability=(0.0,) * 7)
+    busy = {1: DaySchedule(busy=(("08:40", "12:00"),))}
+    late = START.replace(hour=8, minute=39, second=50)
+    assert build_schedule(routine, run_start=late, days=1, seed=7, calendar=busy) == []
+    earlier = build_schedule(routine, run_start=START.replace(hour=8, minute=39, second=20), days=1, seed=7, calendar=busy)
+    assert [_clock(session.start) for session in earlier] == ["08:39"]
