@@ -633,7 +633,7 @@ def _configure_paths(
     monkeypatch.setattr(
         market_bridge,
         "_inspect_package_sync",
-        lambda path: SimpleNamespace(package_id="demo"),
+        lambda path: SimpleNamespace(package_id="demo", plugins=[SimpleNamespace(plugin_id="demo")]),
     )
 
 
@@ -850,6 +850,54 @@ async def test_confirmed_upgrade_survives_the_waiter_timeout_race(monkeypatch: p
     ))
     await _market_bridge_install._wait_for_upgrade_confirmation(task, preview)
     assert "upgrade_preview" not in task
+
+
+@pytest.mark.parametrize("preview", [True, False])
+async def test_market_bundle_upgrade_stops_before_replacement(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, preview: bool,
+) -> None:
+    package = tmp_path / "demo.neko-bundle"
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("manifest.toml", 'id = "demo"\nversion = "2.0.0"\npackage_type = "bundle"\n')
+        for plugin_id in ("demo", "companion"):
+            archive.writestr(
+                f"payload/plugins/{plugin_id}/plugin.toml",
+                f'[plugin]\nid = "{plugin_id}"\nversion = "2.0.0"\n',
+            )
+
+    inspect_package = market_bridge._inspect_package_sync
+    _configure_paths(
+        monkeypatch, plugins_root=tmp_path / "plugins", profiles_root=tmp_path / "profiles",
+        entry=_entry(package_id="demo", version="1.0.0"),
+    )
+    monkeypatch.setattr(market_bridge, "_inspect_package_sync", inspect_package)
+    monkeypatch.setattr(market_bridge, "_tasks", {})
+    monkeypatch.setattr(market_bridge, "_task_workers", {})
+    monkeypatch.setattr(market_bridge, "_download_package", AsyncMock(return_value=package))
+    monkeypatch.setattr(market_bridge, "_bind_market_package_hash", AsyncMock(side_effect=lambda payload: (payload, {})))
+    replace = AsyncMock(side_effect=AssertionError("a multi-plugin package must not reach the replacement transaction"))
+    monkeypatch.setattr(market_bridge, "_replace_market_plugin_transaction", replace)
+    params = {
+        "expected_plugin_toml_id": "demo", "plugin_id": "demo", "mode": "upgrade", "version": "2.0.0",
+        "package_url": "https://market.test/demo.neko-bundle",
+        "package_sha256": hashlib.sha256(package.read_bytes()).hexdigest(),
+    }
+    token = market_bridge.get_bridge_token()
+    if preview:
+        response = await market_bridge.market_upgrade_preview(
+            market_bridge.MarketUpgradePreviewRequest(expected_current_version="1.0.0", **params), token=token,
+        )
+    else:
+        response = await market_bridge.market_install(market_bridge.MarketInstallRequest(**params), token=token)
+
+    task_id = response.task_id
+    await asyncio.wait_for(market_bridge._task_workers[task_id], timeout=5)
+    task = await market_bridge.market_task_status(task_id, token=token)
+    assert task.status == "failed"
+    assert task.error_code == "market_bundle_upgrade_unsupported"
+    assert task.upgrade_preview is None
+    replace.assert_not_called()
+    assert not package.exists()
 
 
 @pytest.mark.parametrize(
@@ -1432,6 +1480,7 @@ async def test_market_manual_takeover_ignores_unowned_existing_package_profile(
         "_inspect_package_sync",
         lambda _path: SimpleNamespace(
             package_id="demo",
+            plugins=[SimpleNamespace(plugin_id="demo")],
             profile_names=["payload/profiles/default.toml"],
         ),
     )
@@ -1758,7 +1807,7 @@ async def test_market_upgrade_leaves_differently_named_package_profile_untouched
     monkeypatch.setattr(
         market_bridge,
         "_inspect_package_sync",
-        lambda path: SimpleNamespace(package_id=package_id),
+        lambda path: SimpleNamespace(package_id=package_id, plugins=[SimpleNamespace(plugin_id="demo")]),
         raising=False,
     )
 
@@ -1816,7 +1865,7 @@ async def test_market_upgrade_rejects_legacy_rename_despite_stale_incoming_profi
     monkeypatch.setattr(
         market_bridge,
         "_inspect_package_sync",
-        lambda _path: SimpleNamespace(package_id="new-package"),
+        lambda _path: SimpleNamespace(package_id="new-package", plugins=[SimpleNamespace(plugin_id="demo")]),
     )
 
     install_called = False
@@ -1878,7 +1927,7 @@ async def test_market_upgrade_blocks_package_id_change_and_preserves_old_profile
     monkeypatch.setattr(
         market_bridge,
         "_inspect_package_sync",
-        lambda _path: SimpleNamespace(package_id="new-package"),
+        lambda _path: SimpleNamespace(package_id="new-package", plugins=[SimpleNamespace(plugin_id="demo")]),
     )
 
     install_called = False
@@ -1949,6 +1998,7 @@ async def test_market_restart_failure_restores_previous_install_source_entry(
         "_inspect_package_sync",
         lambda _path: SimpleNamespace(
             package_id="demo",
+            plugins=[SimpleNamespace(plugin_id="demo")],
             profile_names=["payload/profiles/default.toml"],
         ),
     )

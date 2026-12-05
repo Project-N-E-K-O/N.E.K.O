@@ -536,6 +536,7 @@ export default {
     updateAllProgress: '正在更新 {done}/{total}',
     updateSucceeded: '已更新：{name}',
     manualRequired: '請至外掛市集頁面更新此外掛',
+    bundleUpgradeUnavailable: '外掛市集目前僅支援單一外掛套件就地升級。',
     previewTitle: '升級預覽',
     previewVersions: '版本 {from} → {to}',
     previewPermission: {

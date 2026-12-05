@@ -536,6 +536,7 @@ export default {
     updateAllProgress: 'Обновление {done}/{total}',
     updateSucceeded: 'Обновлено: {name}',
     manualRequired: 'Обновите этот плагин на странице магазина',
+    bundleUpgradeUnavailable: 'В магазине можно обновлять на месте только пакеты с одним плагином.',
     previewTitle: 'Предпросмотр обновления',
     previewVersions: 'Версия {from} → {to}',
     previewPermission: {

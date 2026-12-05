@@ -105,6 +105,7 @@ export interface InstallStep {
 export interface TrackOutcome {
   ok: boolean
   errorKey?: string
+  errorCode?: string | null
   canceled?: boolean
   /** Tracking was dropped (``dismiss`` / a newer task). Not a failure. */
   aborted?: boolean
@@ -600,7 +601,7 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
         const errorKey = await messageKeyReady(resolvePluginInstallErrorKey(current.error_code))
         // The dialog may have been closed or a new task started meanwhile.
         if (myGeneration !== generation) return { ok: false, aborted: true }
-        return { ok: false, errorKey }
+        return { ok: false, errorKey, errorCode: current.error_code }
       }
       if (current.status === 'canceled') {
         log.info('task canceled', { taskId: id, pluginId: ctx.pluginId })
@@ -612,7 +613,7 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
     }
   }
 
-  async function confirmUpgrade(): Promise<'ok' | 'unpaired' | 'unavailable'> {
+  async function confirmUpgrade(): Promise<'ok' | 'unpaired' | 'unavailable' | 'conflict'> {
     const id = taskId.value
     if (!id || !upgradePreview.value || upgradeConfirmation.value !== 'idle'
       || cancelling.value || task.value?.cancel_requested) return 'unavailable'
@@ -626,6 +627,7 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
       )
       if (myGeneration !== generation) return 'unavailable'
       if (!res || res.status === 401 || res.status === 403) return 'unpaired'
+      if (res.status === 409) return 'conflict'
       if (!res.ok) return 'unavailable'
       // An earlier poll may still return the preview after confirmation.
       upgradeConfirmation.value = 'accepted'

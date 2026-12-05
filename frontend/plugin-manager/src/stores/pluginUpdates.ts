@@ -24,7 +24,7 @@ import { useMarketInstallTaskStore } from '@/stores/marketInstallTask'
 import { useMarketVersionsStore } from '@/stores/marketVersions'
 import { usePluginStore } from '@/stores/plugin'
 import { narrowMarketChannel } from '@/utils/narrowChannel'
-import { resolvePluginInstallErrorKey } from '@/utils/pluginInstallError'
+import { normalizePluginInstallErrorCode, resolvePluginInstallErrorKey } from '@/utils/pluginInstallError'
 import { messageKeyReady } from '@/i18n'
 import { hasNewerVersion } from '@/utils/version'
 import type { PluginInstallSourceDetailMarket, PluginMeta } from '@/types/api'
@@ -44,7 +44,7 @@ export interface MarketUpdateCandidate {
   status: 'idle' | 'updating' | 'failed'
   /** i18n key, already resolved through `resolvePluginInstallErrorKey`. */
   errorKey: string | null
-  /** This one needs the Market page (builtin override / ownership confirmation). */
+  /** This release needs manual confirmation or is unavailable for in-place upgrades. */
   needsManualUpgrade: boolean
 }
 
@@ -55,6 +55,8 @@ interface MarketUpdateTarget {
   channel: 'stable' | 'beta'
   currentVersion: string
 }
+
+const BUNDLE_UPGRADE_UNSUPPORTED = 'market_bundle_upgrade_unsupported'
 
 const MANUAL_UPGRADE_CODES = new Set([
   'override_confirmation_required',
@@ -69,6 +71,7 @@ const MANUAL_UPGRADE_CODES = new Set([
   'plugin_install_blocked',
   'plugin_builtin_override_market_required',
   'plugin_builtin_override_blocked',
+  BUNDLE_UPGRADE_UNSUPPORTED,
 ])
 
 const updateLog = {
@@ -300,12 +303,13 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
           && priorEntry.channel === target.channel
           ? priorEntry
           : undefined
+        const needsManualUpgrade = prior?.needsManualUpgrade === true && prior.latestVersion === latest
         next.push({
           ...target,
           latestVersion: latest,
           status: prior?.status === 'failed' ? 'failed' : 'idle',
-          errorKey: prior?.status === 'failed' ? prior.errorKey : null,
-          needsManualUpgrade: prior?.needsManualUpgrade === true,
+          errorKey: prior?.status === 'failed' || needsManualUpgrade ? prior?.errorKey ?? null : null,
+          needsManualUpgrade,
         })
       }
 
@@ -342,6 +346,14 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
       errorKey,
       detail,
     })
+    return false
+  }
+
+  function requireManualUpgrade(candidate: MarketUpdateCandidate, code: string): false {
+    updateLog.warn('upgrade needs manual handling', { pluginId: candidate.pluginId, code })
+    candidate.status = 'idle'
+    candidate.errorKey = code === BUNDLE_UPGRADE_UNSUPPORTED ? resolvePluginInstallErrorKey(code) : null
+    candidate.needsManualUpgrade = true
     return false
   }
 
@@ -523,18 +535,8 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
           return failCandidate(candidate, 'pluginUpdates.previewUnavailable', 'upgrade preview endpoint unavailable')
         }
         const body = await res.json().catch(() => null)
-        const code = readErrorCode(body)
-        if (MANUAL_UPGRADE_CODES.has(code.toLowerCase())) {
-          updateLog.warn('upgrade needs the Market page', {
-            pluginId: candidate.pluginId,
-            status: res.status,
-            code,
-          })
-          candidate.status = 'idle'
-          candidate.errorKey = null
-          candidate.needsManualUpgrade = true
-          return false
-        }
+        const code = normalizePluginInstallErrorCode(readErrorCode(body))
+        if (MANUAL_UPGRADE_CODES.has(code)) return requireManualUpgrade(candidate, code)
         return failCandidate(
           candidate,
           // Shown once by the update window (ElMessage): its words must be there.
@@ -561,6 +563,10 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
         toVersion: candidate.latestVersion,
       }, 'float')
       if (!outcome.ok) {
+        if (outcome.errorCode === BUNDLE_UPGRADE_UNSUPPORTED) {
+          installTask.dismiss('float')
+          return requireManualUpgrade(candidate, outcome.errorCode)
+        }
         if (outcome.refused) {
           updateLog.warn('upgrade refused after POST; leaving the candidate untouched', { pluginId })
           candidate.status = 'idle'

@@ -264,7 +264,7 @@ describe('plugin update float window', () => {
     expect(mocks.messages.success).toHaveBeenCalledWith('pluginUpdates.updateSucceeded')
   })
 
-  it('shows the permission, lock and Python changes before confirmation', async () => {
+  it.each(['ok', 'conflict'])('shows upgrade changes and lets the task report confirmation (%s)', async (result) => {
     makeStore({ candidates: [candidate({ status: 'updating' })] })
     installTask.owner = 'float'
     installTask.task = { status: 'awaiting_confirmation' }
@@ -290,9 +290,11 @@ describe('plugin update float window', () => {
       const confirm = [...preview.querySelectorAll('button')]
         .find(button => button.textContent === 'pluginUpdates.previewConfirm')
       expect(confirm).toBeDefined()
+      installTask.confirmUpgrade.mockResolvedValueOnce(result)
       confirm!.click()
       await nextTick()
       expect(installTask.confirmUpgrade).toHaveBeenCalledOnce()
+      expect(mocks.messages.warning).not.toHaveBeenCalled()
     } finally {
       installTask.task = null
       installTask.owner = null
@@ -322,6 +324,28 @@ describe('plugin update float window', () => {
       }
     },
   )
+
+  it('retries a transient close cancellation without a toast', async () => {
+    const store = makeStore({ candidates: [candidate()] })
+    installTask.taskId = 'preview'
+    installTask.owner = 'float'
+    installTask.upgradePreview = {
+      current_version: '1.0.0', target_version: '1.1.0', permission_changes: [],
+      lock_changed: false, python_version: '3.11.11', excluding_python_requirement: null,
+    }
+    installTask.cancel.mockResolvedValueOnce('failed').mockResolvedValueOnce('ok')
+    try {
+      mount()
+      store.popupOpen = false
+      await vi.waitFor(() => expect(installTask.cancel).toHaveBeenCalledTimes(2))
+      expect(installTask.cancel).toHaveBeenLastCalledWith('float')
+      expect(mocks.messages.warning).not.toHaveBeenCalled()
+    } finally {
+      installTask.taskId = null
+      installTask.owner = null
+      installTask.upgradePreview = null
+    }
+  })
 
   it('reports a warned upgrade as a warning, not a clean success', async () => {
     const store = makeStore({ candidates: [candidate()] })

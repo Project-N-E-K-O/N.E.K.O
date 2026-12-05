@@ -536,6 +536,7 @@ export default {
     updateAllProgress: '正在更新 {done}/{total}',
     updateSucceeded: '已更新：{name}',
     manualRequired: '请到插件市场页更新此插件',
+    bundleUpgradeUnavailable: '插件市场目前仅支持单插件包原地升级。',
     previewTitle: '升级预览',
     previewVersions: '版本 {from} → {to}',
     previewPermission: {

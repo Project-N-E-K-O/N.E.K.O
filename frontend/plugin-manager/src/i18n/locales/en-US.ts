@@ -536,6 +536,7 @@ export default {
     updateAllProgress: 'Updating {done}/{total}',
     updateSucceeded: 'Updated: {name}',
     manualRequired: 'Update this one from the Plugin Market page',
+    bundleUpgradeUnavailable: 'The Plugin Market can only upgrade single-plugin packages in place.',
     previewTitle: 'Upgrade preview',
     previewVersions: 'Version {from} → {to}',
     previewPermission: {

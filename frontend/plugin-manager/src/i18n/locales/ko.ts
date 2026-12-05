@@ -536,6 +536,7 @@ export default {
     updateAllProgress: '업데이트 중 {done}/{total}',
     updateSucceeded: '업데이트 완료: {name}',
     manualRequired: '이 플러그인은 마켓 페이지에서 업데이트하세요',
+    bundleUpgradeUnavailable: '마켓에서는 단일 플러그인 패키지만 덮어써서 업데이트할 수 있습니다.',
     previewTitle: '업그레이드 미리보기',
     previewVersions: '버전 {from} → {to}',
     previewPermission: {

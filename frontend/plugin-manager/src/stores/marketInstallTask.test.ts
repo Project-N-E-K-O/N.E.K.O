@@ -95,7 +95,9 @@ describe('market install task store — tracking', () => {
     const store = useMarketInstallTaskStore()
     const pending = store.track('t', context(), 'panel')
     await tick()
-    await expect(pending).resolves.toEqual({ ok: false, errorKey: 'market.packageSizeExceeded' })
+    await expect(pending).resolves.toEqual({
+      ok: false, errorKey: 'market.packageSizeExceeded', errorCode: 'package_size_exceeded',
+    })
     expect(store.task?.error_details).toEqual(details)
     expect(store.task?.retryable).toBe(false)
     expect(store.transferText).toBe('0 B / 600.0 MiB')
@@ -140,6 +142,27 @@ describe('market install task store — tracking', () => {
 
     expect(store.warnings).toEqual(['lock unavailable', 'ledger not written'])
     expect(store.barStatus).toBe('warning')
+  })
+
+  it('uses the polled task error after a preview confirmation conflict', async () => {
+    const request = vi.mocked(fetchBridge)
+    request.mockResolvedValueOnce(task({
+      task_id: 't', status: 'awaiting_confirmation', stage: 'verify',
+      upgrade_preview: { current_version: '1.0.0', target_version: '2.0.0' },
+    }) as never)
+    const store = useMarketInstallTaskStore()
+    const pending = store.track('t', context(), 'float')
+    await tick()
+
+    request.mockResolvedValueOnce({ ok: false, status: 409 } as never)
+    await expect(store.confirmUpgrade()).resolves.toBe('conflict')
+    request.mockResolvedValueOnce(task({
+      task_id: 't', status: 'failed', stage: 'verify', error_code: 'plugin_upgrade_preview_expired',
+    }) as never)
+    await tick()
+    await expect(pending).resolves.toMatchObject({
+      ok: false, errorKey: 'pluginUpdates.previewExpired', errorCode: 'plugin_upgrade_preview_expired',
+    })
   })
 
   it('maps a failed task to its preserved stage and error key', async () => {

@@ -40,6 +40,7 @@ const INSTALL_ERROR_KEYS: Record<string, string> = {
   plugin_upgrade_plan_changed: 'market.confirmationChanged',
   plugin_upgrade_preview_unavailable: 'pluginUpdates.previewUnavailable',
   plugin_upgrade_preview_expired: 'pluginUpdates.previewExpired',
+  market_bundle_upgrade_unsupported: 'pluginUpdates.bundleUpgradeUnavailable',
   plugin_upgrade_confirmation_required: 'market.confirmationRequired',
   manual_takeover_confirmation_required: 'market.confirmationRequired',
   manual_takeover_plan_changed: 'market.confirmationChanged',

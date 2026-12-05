@@ -1068,6 +1068,13 @@ async def _do_upgrade(
         except Exception as exc:
             raise _mb._TaskError(code="install_failed", message=str(exc)) from exc
         _mb._raise_if_task_cancel_requested(task)
+        plugins = inspected.plugins
+        if len(plugins) > 1:
+            raise _mb._TaskError(
+                code="market_bundle_upgrade_unsupported",
+                message="Market replacement requires a package with a single plugin",
+                retryable=False,
+            )
         package_id = str(inspected.package_id).strip()
         if (
             not package_id
@@ -1093,10 +1100,9 @@ async def _do_upgrade(
 
         preview_inputs = None
         if preview_fingerprint is not None:
-            plugins = inspected.plugins
             user_plugins_root = await asyncio.to_thread(path_policy.user_plugins_root.resolve)
             if (
-                len(plugins) != 1
+                not plugins
                 or plugins[0].plugin_id != installed_plugin_id
                 or plugin_dir.parent != user_plugins_root
                 or plugin_dir != user_plugins_root / entry.directory_name

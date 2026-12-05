@@ -69,7 +69,7 @@
               </el-tag>
             </div>
             <div v-if="candidate.needsManualUpgrade" class="update-item__note">
-              {{ t('pluginUpdates.manualRequired') }}
+              {{ t(candidate.errorKey ?? 'pluginUpdates.manualRequired') }}
             </div>
             <div
               v-else-if="candidate.status === 'failed' && candidate.errorKey"
@@ -215,14 +215,17 @@ watch(
 
 // Closing during the download also cancels the preview when the first poll
 // delivers it. Watch the ID so later polls of the same task cannot resend it.
-watch(
-  () => !updates.popupOpen && installTask.owner === 'float'
-    && installTask.upgradePreview && installTask.upgradeConfirmation === 'idle'
-    && !installTask.task?.cancel_requested ? installTask.taskId : null,
-  (taskId) => {
-    if (taskId && !installTask.cancelling) void handleCancelUpdate()
-  },
-)
+const hiddenPreviewTaskId = computed(() => !updates.popupOpen && installTask.owner === 'float'
+  && installTask.upgradePreview && installTask.upgradeConfirmation === 'idle'
+  && !installTask.task?.cancel_requested ? installTask.taskId : null)
+
+watch(hiddenPreviewTaskId, async (taskId) => {
+  if (!taskId || installTask.cancelling) return
+  const result = await installTask.cancel('float')
+  if (result === 'failed' && hiddenPreviewTaskId.value === taskId) {
+    await installTask.cancel('float')
+  }
+})
 
 // ─── drag handle ────────────────────────────────────────────────────────────
 //
@@ -410,7 +413,7 @@ function announceOutcome(pluginId: string, name: string, succeeded: boolean): vo
   // row simply disappears, which is the whole answer.
   if (!candidate) return
   if (candidate.needsManualUpgrade) {
-    ElMessage.warning(t('pluginUpdates.manualRequired'))
+    ElMessage.warning(t(candidate.errorKey ?? 'pluginUpdates.manualRequired'))
     return
   }
   if (candidate.status === 'failed' && candidate.errorKey) {
@@ -427,7 +430,7 @@ async function handleUpdate(pluginId: string): Promise<void> {
 async function handleConfirmUpgrade(): Promise<void> {
   const result = await installTask.confirmUpgrade()
   if (result === 'unpaired') ElMessage.warning(t('market.pairRequired'))
-  else if (result !== 'ok') ElMessage.warning(t('pluginUpdates.previewConfirmFailed'))
+  else if (result === 'unavailable') ElMessage.warning(t('pluginUpdates.previewConfirmFailed'))
 }
 
 async function handleCancelUpdate(): Promise<void> {

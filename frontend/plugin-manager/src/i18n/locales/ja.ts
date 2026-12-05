@@ -536,6 +536,7 @@ export default {
     updateAllProgress: '更新中 {done}/{total}',
     updateSucceeded: '更新しました：{name}',
     manualRequired: 'このプラグインはマーケットページから更新してください',
+    bundleUpgradeUnavailable: 'マーケットで上書き更新できるのは、プラグインが1つのパッケージだけです。',
     previewTitle: 'アップグレードのプレビュー',
     previewVersions: 'バージョン {from} → {to}',
     previewPermission: {
