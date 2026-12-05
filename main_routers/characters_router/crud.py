@@ -31,6 +31,7 @@ from ._shared import (
 )
 from .notify import (
     create_derived_task_claim_token,
+    notify_memory_server_outbox_replay,
     notify_memory_server_reload,
     release_memory_server_character,
     send_reload_page_notice,
@@ -978,6 +979,7 @@ async def _resume_released_character_admission(
         resumed = await notify_memory_server_reload(
             reason=reason,
             release_derived_task_claims={name: (claim_token,)},
+            replay_released_outbox=True,
         )
     except Exception as exc:
         return f"notify_memory_server_reload failed: {exc}"
@@ -1166,6 +1168,9 @@ async def _rollback_character_operation(
         except Exception as exc:
             rollback_errors.append(f"recent delete rollback failed: {exc}")
     release_character_recent_transaction(recent_transaction)
+    # Replay only once the character's files and roster have been restored.
+    # Tombstone and runtime initialization errors still belong in the diagnostic.
+    memory_restored = not rollback_errors
 
     if tombstone_snapshot is not None:
         try:
@@ -1186,6 +1191,7 @@ async def _rollback_character_operation(
             reason=reason,
             resume_derived_task_names=resume_derived_task_names,
             release_derived_task_claims=release_derived_task_claims,
+            replay_released_outbox=memory_restored and bool(release_derived_task_claims),
         )
         if not reload_notified:
             rollback_errors.append("notify_memory_server_reload failed: returned False")
@@ -1992,7 +1998,12 @@ async def _rename_catgirl_transaction(
             )
             if is_current_catgirl:
                 switch_revision = _advance_current_catgirl_switch_revision(new_name)
-            if finalize_cancelled:
+            # The rename can still roll back after the earlier config reload.
+            # Resume the moved ledger only after committing and releasing its file locks.
+            _, replay_cancelled = await _await_coroutine_to_completion(
+                notify_memory_server_outbox_replay(new_name),
+            )
+            if finalize_cancelled or replay_cancelled:
                 raise asyncio.CancelledError
 
         except asyncio.CancelledError:

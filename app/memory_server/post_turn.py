@@ -233,43 +233,42 @@ async def _spawn_outbox_post_turn_signals(
             render_language,
             format='full',
         )
-    try:
-        op_id = await runtime.outbox.aappend_pending(lanlan_name, OP_POST_TURN_SIGNALS, payload)
-    except Exception as e:
-        # Outbox write failure must not block main flow; degrade to one-shot task, matching prerefactor behavior.
-        logger.warning(
-            f"[Outbox] {lanlan_name}: append_pending 失败，降级为内存任务: "
-            f"{type(e).__name__}: {e}"
-        )
-        if has_explicit_language and locale_order is None:
-            operation = _run_post_turn_signals_after_locale_reservation(
-                messages,
-                lanlan_name,
-                language=language,
-                admission_order=locale_admission_order,
-                locale_only=not messages,
-                directive_context=directive_context,
+    async with outbox_infra._outbox_enqueue(lanlan_name):
+        try:
+            op_id = await runtime.outbox.aappend_pending(lanlan_name, OP_POST_TURN_SIGNALS, payload)
+        except Exception as e:
+            # Preserve the one-shot fallback when the durable write fails.
+            logger.warning(
+                f"[Outbox] {lanlan_name}: append_pending 失败，降级为内存任务: "
+                f"{type(e).__name__}: {e}"
             )
         else:
-            operation = _run_post_turn_signals(
-                messages,
-                lanlan_name,
-                language=language,
-                render_language=payload.get('render_language'),
-                locale_order=locale_order,
-                locale_only=not messages,
-                directive_context=directive_context,
+            op = {'op_id': op_id, 'type': OP_POST_TURN_SIGNALS, 'payload': payload}
+            return outbox_infra._spawn_outbox_op(
+                lanlan_name, op_id, outbox_infra._run_outbox_op(lanlan_name, op),
             )
-        return _track_character_post_turn_task(
+    if has_explicit_language and locale_order is None:
+        operation = _run_post_turn_signals_after_locale_reservation(
+            messages,
             lanlan_name,
-            runtime._spawn_background_task(operation),
+            language=language,
+            admission_order=locale_admission_order,
+            locale_only=not messages,
+            directive_context=directive_context,
         )
-    op = {'op_id': op_id, 'type': OP_POST_TURN_SIGNALS, 'payload': payload}
+    else:
+        operation = _run_post_turn_signals(
+            messages,
+            lanlan_name,
+            language=language,
+            render_language=payload.get('render_language'),
+            locale_order=locale_order,
+            locale_only=not messages,
+            directive_context=directive_context,
+        )
     return _track_character_post_turn_task(
         lanlan_name,
-        runtime._spawn_background_task(
-            outbox_infra._run_outbox_op(lanlan_name, op),
-        ),
+        runtime._spawn_background_task(operation),
     )
 
 

@@ -2441,41 +2441,36 @@ async def _new_dialog(
                 'locale_admission_order': locale_admission_order,
                 'generation': generation,
             }
-            try:
-                op_id = await runtime.outbox.aappend_pending(
+            async with outbox_infra._outbox_enqueue(lanlan_name):
+                try:
+                    op_id = await runtime.outbox.aappend_pending(
+                        lanlan_name,
+                        OP_PERSIST_PROMPT_LOCALE,
+                        payload,
+                    )
+                except Exception as outbox_exc:
+                    logger.error(
+                        "[PromptLocale] %s: durable locale retry registration failed; "
+                        "rejecting new-dialog admission: %s",
+                        lanlan_name,
+                        outbox_exc,
+                    )
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Prompt locale persistence is unavailable",
+                    ) from outbox_exc
+                _promote_new_dialog_locale_generation(lanlan_name, generation)
+                # This retry outlives /new_dialog and must be tracked through release.
+                outbox_infra._spawn_outbox_op(
                     lanlan_name,
-                    OP_PERSIST_PROMPT_LOCALE,
-                    payload,
-                )
-            except Exception as outbox_exc:
-                logger.error(
-                    "[PromptLocale] %s: durable locale retry registration failed; "
-                    "rejecting new-dialog admission: %s",
-                    lanlan_name,
-                    outbox_exc,
-                )
-                raise HTTPException(
-                    status_code=503,
-                    detail="Prompt locale persistence is unavailable",
-                ) from outbox_exc
-            else:
-                _promote_new_dialog_locale_generation(
-                    lanlan_name,
-                    generation,
-                )
-                operation = _run_durable_new_dialog_locale_retry(
-                    lanlan_name,
-                    language,
-                    generation,
-                    locale_admission_order=locale_admission_order,
-                    op_id=op_id,
-                )
-                # This retry outlives /new_dialog: without registration, middleware release would count
-                # as drained, yet it could write prompt_locale.json after rename/delete,
-                # recreating the old identity's directory.
-                post_turn._track_character_post_turn_task(
-                    lanlan_name,
-                    runtime._spawn_background_task(operation),
+                    op_id,
+                    _run_durable_new_dialog_locale_retry(
+                        lanlan_name,
+                        language,
+                        generation,
+                        locale_admission_order=locale_admission_order,
+                        op_id=op_id,
+                    ),
                 )
         else:
             _promote_new_dialog_locale_generation(
