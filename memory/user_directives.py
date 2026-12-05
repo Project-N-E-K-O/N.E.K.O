@@ -269,7 +269,8 @@ _WRITE_MARK_STEP = 1e-5
 
 
 # Turns already counted per entry, newest last; enough to cover a replay of
-# the last few turns after a restart.
+# the last few turns after a restart. A replay of a turn older than the last
+# eight that hit the same term would count again (bounded, on the safe side).
 _TURN_IDS_KEPT = 8
 
 
@@ -439,9 +440,12 @@ def find_directive_term_hits(text: str, terms: Iterable[str]) -> List[str]:
     cased = _normalize_for_match(fold_script(text))
     hits: List[str] = []
     for term in term_list:
-        if is_semantically_empty_term(term):
+        # Normalize before the referent and case checks: a full-width "ＵＳ"
+        # or "ｔｈｉｓ" must be judged as the "US" / "this" it folds to.
+        normalized_term = _normalize_for_match(term)
+        if is_semantically_empty_term(normalized_term):
             continue
-        folded_term = fold_script(term)
+        folded_term = fold_script(normalized_term)
         case_sensitive = term_needs_case_sensitive_match(folded_term)
         if _term_in_text(
             folded_term,

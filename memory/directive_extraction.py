@@ -346,7 +346,7 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
             too_long += 1
             continue
         term = _normalize_term(joined)
-        if term is None or is_semantically_empty_term(term):
+        if term is None or is_semantically_empty_term(unicodedata.normalize("NFKC", term)):
             continue
         squeezed = _squeeze(term)
         if not squeezed or squeezed in seen or not any(squeezed in h for h in haystacks):

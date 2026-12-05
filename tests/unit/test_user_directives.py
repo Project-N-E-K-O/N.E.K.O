@@ -994,6 +994,12 @@ def test_manual_add_of_an_extracted_term_relabels_it(tmp_path):
     (["ＰＳ５"], "Want to play PS5 tonight?", ["ＰＳ５"]),
     (["PS5"], "今晚玩ＰＳ５吗", ["PS5"]),
     (["ｶﾀｶﾅ"], "カタカナの練習", ["ｶﾀｶﾅ"]),
+    # Full-width referents and pronoun-shaped names keep their special rules.
+    (["ｔｈｉｓ"], "this is it", []),
+    (["ｍｅ"], "call me later", []),
+    (["ＵＳ"], "tell us about it", []),
+    (["ＵＳ"], "The US economy", ["ＵＳ"]),
+    (["Ｈｅｒ"], "her book", []),
     # Whitespace between Han characters is ignored on both sides (ASR).
     (["工 作"], "今天工作累吗", ["工 作"]),
     (["工作"], "今天 工 作 累吗", ["工作"]),

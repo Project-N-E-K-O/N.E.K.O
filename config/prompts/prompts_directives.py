@@ -572,24 +572,39 @@ def _build_cue_matchers() -> tuple:
 _CUE_SPACELESS, _CUE_JA_SHARED, _CUE_SPACED_RE = _build_cue_matchers()
 
 
-# Chinese words whose second character is 别 / 別 ("特别", "分别", "区别",
-# "个别"...). Inside them 别 is not "don't", so "特别说明一下" or "个别谈话"
+# Chinese words whose second character is 别 / 別 (特别, 分别, 区别, 个别,
+# 性别, 级别, 类别, 识别). Inside them 别 is not "don't", so "特别说明一下" or "个别谈话"
 # must not hit the 别说 / 别谈 rows. The 别 is masked before matching, except
 # where it more likely starts the request:
 #   · the verb after it ends the clause ("这种可能性别提了", "等级别提了",
 #     "这部分别说了"): a word like 特别 is followed by more text, a request
 #     by 了 / 吧 / punctuation / the end;
-#   · the first character closes a different word ("这个别提", "模特别提").
-_BIE_WORD_HEADS = "特分区區识識类類级級性个個告差派辨鉴鑑判离離送道惜"
+#   · the head character closes a different word (这个 / 三个别聊, 十分别提,
+#     地区别说, 知识别提, 模特别提): see ``_BIE_HEAD_CLOSES_WORD``.
+_BIE_WORD_HEADS = "特分区區个個性级級类類识識"
 _BIE_WORD_RE = re.compile(rf"(?<=[{_BIE_WORD_HEADS}])[别別]")
 _BIE_REQUEST_TAIL_RE = re.compile(
     r"(?:再)?(?:提|说|說|讲|講|谈|談|聊|问|問|推|讨论|討論)"
     r"(?:[了啦吧呗唄嘛啊呀喔哦]|[，。！？、,.!?~…]|$)"
 )
+# Characters before the head that make the head end another word, so the 别
+# that follows starts the request: 这个 / 三个 + 别聊, 十分 / 部分 + 别提,
+# 地区 + 别说, 等级 + 别说, 同类 + 别提, 知识 + 别提, 可能性 + 别提, 模特 + 别提.
+_NUMERALS_AND_DEMONSTRATIVES = "这那哪一二两三四五六七八九十百千几每某整各些单這兩幾單"
 _BIE_HEAD_CLOSES_WORD = {
-    "个": "这那哪一几每某两整各些這幾兩",
-    "個": "这那哪一几每某两整各些這幾兩",
-    "特": "模",
+    "个": _NUMERALS_AND_DEMONSTRATIVES,
+    "個": _NUMERALS_AND_DEMONSTRATIVES,
+    "分": "十部充过過百万萬几幾每",
+    "区": "地社小园景城市郊山灾牧街",
+    "區": "地社小園景城市郊山災牧街",
+    "级": "等年班超高初中低升降",
+    "級": "等年班超高初中低升降",
+    "类": "同人种分门大小品物鸟鱼",
+    "類": "同人種分門大小品物鳥魚",
+    "识": "知意认常胆见",
+    "識": "知意認常膽見",
+    "性": "能个人天理感本习惯个可",
+    "特": "模独",
 }
 
 

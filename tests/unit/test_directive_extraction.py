@@ -247,10 +247,18 @@ def test_other_kinds_are_skipped_missing_kind_is_accepted():
 @pytest.mark.parametrize("text", [
     "工作这个别提了", "关于模特别提了", "这种可能性别提了", "等级别提了",
     "这部分别说了", "那个别再问了", "我特别不想聊工作", "特别讨厌，别提了",
+    # Bordering words that are not 别-compounds (adversarial review).
+    "我们这三个别聊工作", "你们三个别提这个", "知道别提她名字", "你知道别说这件事",
+    "可惜别提这个了吧", "十分别提这事", "同类别提学习", "等级别说这个",
 ])
 def test_bie_word_masking_keeps_real_requests(text):
     """特别 / 个别 masking must not swallow a request that only borders them."""
     assert D.has_explicit_ban_cue(text)
+
+
+def test_full_width_referents_are_dropped_at_extraction():
+    raw = json.dumps({"bans": [{"term": "ｔｈｉｓ"}, {"term": "加班"}]}, ensure_ascii=False)
+    assert dx.parse_extracted_terms(raw, "stop talking about ｔｈｉｓ and 加班") == ["加班"]
 
 
 def test_an_answer_with_only_overlong_terms_is_a_failed_answer():
