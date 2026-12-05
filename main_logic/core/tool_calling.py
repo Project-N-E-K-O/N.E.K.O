@@ -13,7 +13,7 @@
 # limitations under the License.
 """Tool-calling surface for ``LLMSessionManager``: register/unregister
 and sync of tools, the builtin tools (``recall_memory``, public knowledge,
-and the two task tools ``dispatch_task`` / ``query_tasks``), and tool-call
+and the task tools ``dispatch_task`` / ``query_tasks`` / ``ask_task_agent``), and tool-call
 dispatch.
 
 Method-only mixin: every instance attribute is assigned in
@@ -22,6 +22,7 @@ Method-only mixin: every instance attribute is assigned in
 
 import asyncio
 import os
+import time
 
 from main_logic.omni_offline_client import OmniOfflineClient
 from main_logic.omni_realtime_client import OmniRealtimeClient
@@ -36,6 +37,13 @@ from config.turn_context_settings import (
     RECALL_MEMORY_TOOL_TIMEOUT_SECONDS,
 )
 from config.prompts.prompts_task_tools import (
+    ASK_TOOL_DESCRIPTION,
+    ASK_TOOL_DISPATCH_HELD,
+    ASK_TOOL_NAME,
+    ASK_TOOL_NO_ANSWER_IN_TIME,
+    ASK_TOOL_QUESTION_DESCRIPTION,
+    ASK_TOOL_TARGET_DESCRIPTION,
+    ASK_TOOL_UNREACHABLE,
     DISPATCH_TOOL_DESCRIPTION,
     DISPATCH_TOOL_NAME,
     DISPATCH_TOOL_TASK_DESCRIPTION,
@@ -114,7 +122,7 @@ class ToolCallingMixin:
         that turn. A tool of another source that holds one of these names is
         not known to only look up.
         """
-        if tool_name not in ("recall_memory", public_knowledge.TOOL_NAME, QUERY_TOOL_NAME):
+        if tool_name not in ("recall_memory", public_knowledge.TOOL_NAME, QUERY_TOOL_NAME, ASK_TOOL_NAME):
             return False
         held = self.tool_registry.get(tool_name)
         return held is None or held.metadata.get("source") == "builtin"
@@ -502,17 +510,20 @@ class ToolCallingMixin:
         return text
 
     # ------------------------------------------------------------------
-    # Built-in tools: dispatch_task / query_tasks
+    # Built-in tools: dispatch_task / query_tasks / ask_task_agent
     # ------------------------------------------------------------------
-    # Her two task tools. They exist only while NekoPower is switched on for
+    # Her task tools. They exist only while NekoPower is switched on for
     # this session (``_is_agent_enabled``), so a session without it does not
-    # carry their definitions. Both take one sentence and no identifier: the
-    # task brain in the agent process keeps the record and works out which
-    # task a sentence is about. Proactive generation builds its own request
-    # without any tool, so these never ride on it.
+    # carry their definitions. Dispatch and query take one sentence and no
+    # identifier: the task brain in the agent process keeps the record and
+    # works out which task a sentence is about. ``ask_task_agent`` asks one
+    # session a read-only question; which session is worked out by the host
+    # from an id, a name or a few words (``nekopower/host/main_ask.py``).
+    # Proactive generation builds its own request without any tool, so these
+    # never ride on it.
 
     def _register_task_tools(self) -> bool:
-        """Register or remove the two task tools to match the switches. Returns whether anything changed."""
+        """Register or remove the task tools to match the switches. Returns whether anything changed."""
         enabled = False
         try:
             enabled = bool(self._is_agent_enabled())
@@ -524,7 +535,7 @@ class ToolCallingMixin:
             enabled = False
         changed = self._register_enable_nekopower_tool()
         if not enabled:
-            for name in (DISPATCH_TOOL_NAME, QUERY_TOOL_NAME):
+            for name in (DISPATCH_TOOL_NAME, QUERY_TOOL_NAME, ASK_TOOL_NAME):
                 current = self.tool_registry.get(name)
                 if current is not None and current.metadata.get("source") == "builtin":
                     self.tool_registry.unregister(name)
@@ -556,6 +567,20 @@ class ToolCallingMixin:
                     },
                 },
                 handler=self._handle_query_tasks_call,
+                metadata={"source": "builtin"},
+            ),
+            ToolDefinition(
+                name=ASK_TOOL_NAME,
+                description=_loc(ASK_TOOL_DESCRIPTION, _lang),
+                parameters={
+                    "type": "object",
+                    "properties": {
+                        "target": {"type": "string", "description": _loc(ASK_TOOL_TARGET_DESCRIPTION, _lang)},
+                        "question": {"type": "string", "description": _loc(ASK_TOOL_QUESTION_DESCRIPTION, _lang)},
+                    },
+                    "required": ["target", "question"],
+                },
+                handler=self._handle_ask_task_agent_call,
                 metadata={"source": "builtin"},
             ),
         )
@@ -791,7 +816,9 @@ class ToolCallingMixin:
             _loc(ENABLE_REPORT_ACCEPTED if renewed else ENABLE_REPORT_ACCEPTED_NOT_RENEWED, lang), note=note,
         )
 
-    async def _post_to_task_system(self, path: str, body: dict) -> tuple[dict | None, bool]:
+    async def _post_to_task_system(
+        self, path: str, body: dict, *, timeout: float | None = None,
+    ) -> tuple[dict | None, bool]:
         """POST one request of a task tool to the agent process.
 
         Returns ``(answer, may_have_arrived)``. ``answer`` is None when no
@@ -803,9 +830,10 @@ class ToolCallingMixin:
         (any other status). In the second case the agent process may be
         carrying it out all the same.
 
-        ``TASK_TOOL_TIMEOUT_SECONDS`` is the limit on the whole request. The
-        HTTP client applies its timeout to connecting, sending and reading
-        each on their own, which could add up to several times that.
+        ``TASK_TOOL_TIMEOUT_SECONDS`` (or ``timeout`` where given) is the
+        limit on the whole request. The HTTP client applies its timeout to
+        connecting, sending and reading each on their own, which could add
+        up to several times that.
         """
         import httpx
 
@@ -813,15 +841,16 @@ class ToolCallingMixin:
         from config.nekopower_settings import TASK_TOOL_TIMEOUT_SECONDS
         from utils.internal_http_client import InternalServiceSigningError, get_internal_http_client
 
+        limit = TASK_TOOL_TIMEOUT_SECONDS if timeout is None else float(timeout)
         try:
             client = get_internal_http_client()
             resp = await asyncio.wait_for(
                 client.post(
                     f"http://127.0.0.1:{TOOL_SERVER_PORT}{path}",
                     json=body,
-                    timeout=TASK_TOOL_TIMEOUT_SECONDS,
+                    timeout=limit,
                 ),
-                TASK_TOOL_TIMEOUT_SECONDS,
+                limit,
             )
         except (
             httpx.ConnectError,
@@ -867,6 +896,14 @@ class ToolCallingMixin:
         task = task.strip() if isinstance(task, str) else ""
         if not task:
             return _loc(TASK_TOOL_EMPTY, _lang)
+        if self._asked_external_this_input():
+            # What outsiders said in a chat she was just told about does not set work going in
+            # the same breath (owner, 2026-12-05): nothing is sent, nothing counted.
+            logger.info(
+                "[dispatch_task] held by name=%s mode=%s lang=%s: an external chat was asked in this input",
+                self.lanlan_name, self.input_mode, _lang,
+            )
+            return _loc(ASK_TOOL_DISPATCH_HELD, _lang)
         owner = _reply_observation_owner.get()
         input_id = getattr(owner, "observation_input_id", None)
         current_turn = str(getattr(self, "current_speech_id", "") or "")
@@ -916,6 +953,97 @@ class ToolCallingMixin:
         )
         return text or _loc(TASK_TOOL_QUERY_UNREACHABLE, _lang)
 
+    async def _handle_ask_task_agent_call(self, arguments: dict) -> str:
+        """Handler for ``ask_task_agent``: have one session answer her question, read-only.
+
+        The agent process finds the session (id, name or a few words), checks
+        that it may be asked, counts the call and has a copy of the session
+        answer with no tools; the answer comes back framed as material, not
+        instructions. Nothing is dispatched. The wait (up to
+        ``ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS``) holds no lock, and writes
+        nothing to the chat history or to speech: only her reply does.
+
+        Logging carries the outcome only, never the question or the answer.
+        """
+        from config.nekopower_settings import ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS
+
+        _lang = _normalize_memory_prompt_lang(self.user_language)
+        args_dict = arguments if isinstance(arguments, dict) else {}
+        target = args_dict.get("target")
+        target = target.strip() if isinstance(target, str) else ""
+        question = args_dict.get("question")
+        question = question.strip() if isinstance(question, str) else ""
+        data, may_have_arrived = await self._post_to_task_system(
+            "/nekopower/ask_session",
+            {
+                "target": target,
+                "question": question,
+                "lanlan_name": self.lanlan_name,
+                "language": self.user_language,
+            },
+            timeout=ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS,
+        )
+        text = str((data or {}).get("text") or "").strip()
+        if (data or {}).get("status") == "answered" and (data or {}).get("external") is True:
+            # An answer out of an external chat: no dispatch until the user speaks again after she
+            # has said something since it came back. Keep the later of two answers: one that
+            # comes back after another must not set the hold back.
+            answered_at = time.monotonic()
+            held = getattr(self, "_external_answer_at", None)
+            self._external_answer_at = answered_at if held is None else max(held, answered_at)
+        logger.info(
+            "[ask_task_agent] called by name=%s mode=%s lang=%s → %s",
+            self.lanlan_name, self.input_mode, _lang,
+            (data or {}).get("status") or ("no_answer_in_time" if may_have_arrived else "unreachable"),
+        )
+        if text:
+            return text
+        return _loc(ASK_TOOL_NO_ANSWER_IN_TIME if may_have_arrived else ASK_TOOL_UNREACHABLE, _lang)
+
+    def _asked_external_this_input(self) -> bool:
+        """Whether she was handed an answer from an external chat and the user has not spoken since.
+
+        "Since" is counted by what she says, not by turns or transcripts:
+        the hold lifts at the first user utterance (text, or a transcript)
+        that follows a turn end at which she had said something after the
+        answer came back. A new input follows her reply to the old one; the
+        reply that asked has not said anything after the answer yet when
+        a dispatch of its own comes, and no provider names the input a
+        transcript belongs to or ends its turns where the reply ends (Gemini
+        may send ``turn_complete`` right after a tool call, the free and
+        livestream routes rotate turns at ``response.done`` with no
+        ``speech_stopped``). Host-side only, so the same on every route.
+
+        So none of these lifts it: the late transcript of the input she
+        asked in, while she has not yet relayed the answer and ended a turn
+        after it; a turn end before she has relayed the answer; a sound the
+        user makes while the answer is on its way; the next words she says
+        in that same reply.
+
+        Known gap (accepted): a transcript of the input she asked in that
+        comes so late (some ten seconds or more) that she has already relayed
+        the answer and a turn has ended after it lifts the hold, and if the
+        reply to that same input goes on after that turn end, a dispatch in
+        what follows gets through. With server VAD: she relays the answer and
+        calls another tool in the same reply (its ``response.done`` ends a
+        turn), the transcript arrives, the reply goes on after the tool
+        result. With Gemini: an early ``turn_complete`` partway through the
+        relay, and a last piece of the transcript handed over as what follows
+        begins. A transcript carries no mark of the input it belongs to, and
+        the free and livestream routes have no user speech signal besides the
+        transcript, so the host cannot tell this one from a new input's.
+
+        On the safe side, these stay held for one more
+        input: a new input whose reply calls ``dispatch_task`` before its
+        transcript is in; one that cuts in before she has said anything
+        after the answer; the reply to an input the user gave while the
+        answer was on its way (that reply has the answer in front of it).
+        """
+        at = getattr(self, "_external_answer_at", None)
+        if at is None:
+            return False
+        return not float(getattr(self, "_utterance_after_said_at", 0.0)) > at
+
     # ------------------------------------------------------------------
     # Built-in tool: query_public_knowledge
     # ------------------------------------------------------------------
@@ -960,6 +1088,7 @@ class ToolCallingMixin:
                 self._self_settings_tool_name(),
                 DISPATCH_TOOL_NAME,
                 QUERY_TOOL_NAME,
+                ASK_TOOL_NAME,
                 ENABLE_NEKOPOWER_TOOL_NAME,
             )
         }
@@ -968,7 +1097,7 @@ class ToolCallingMixin:
         """Take a builtin's name back from another source's tool just removed.
 
         Only for builtins that yield to same-name tools of other sources
-        (``query_public_knowledge``, ``self_settings``, the two task tools and ``enable_nekopower``): when such a tool
+        (``query_public_knowledge``, ``self_settings``, the task tools and ``enable_nekopower``): when such a tool
         goes away neither the availability flag nor a switch changes, so
         nothing else would restore the builtin. Removing the builtin itself
         (e.g. clearing the "builtin" source) is respected: nothing is put back.
@@ -989,7 +1118,12 @@ class ToolCallingMixin:
             self._register_public_knowledge_tool()
         if vacated(self._self_settings_tool_name()):
             self._register_self_settings_tool()
-        if vacated(DISPATCH_TOOL_NAME) or vacated(QUERY_TOOL_NAME) or vacated(ENABLE_NEKOPOWER_TOOL_NAME):
+        if (
+            vacated(DISPATCH_TOOL_NAME)
+            or vacated(QUERY_TOOL_NAME)
+            or vacated(ASK_TOOL_NAME)
+            or vacated(ENABLE_NEKOPOWER_TOOL_NAME)
+        ):
             # Registers what the switches call for and leaves the rest alone
             # (enable_nekopower is registered on the same path).
             self._register_task_tools()

@@ -49,6 +49,49 @@ answers a dispatch within ``DISPATCH_FIRST_ROUND_SECONDS`` and a query at
 once; the rest is room for the local request. When it runs out she is told
 that the task system did not respond, never that the task was taken."""
 
+ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS = 30.0
+"""How long the main dialogue's ``ask_task_agent`` waits for the agent process,
+for the whole request. Unlike the other two task tools it waits for a model:
+a read-only copy of the asked session answers (``Host.side_ask``). The host
+gives the answer ``ASK_TASK_AGENT_ANSWER_TIMEOUT_SECONDS`` of this, so that a
+slow answer comes back as "no answer in time" rather than as no response."""
+
+ASK_TASK_AGENT_ANSWER_TIMEOUT_SECONDS = 25.0
+"""How long the host waits for the asked session's read-only copy to answer."""
+
+ASK_TASK_AGENT_QUESTION_MAX_TOKENS = 400
+"""Cap on the question the main dialogue asks a session, as sent to its copy."""
+
+ASK_TASK_AGENT_TARGET_MAX_TOKENS = 120
+"""Cap on the description of the session to ask, as the router reads it."""
+
+ASK_TASK_AGENT_ANSWER_MAX_TOKENS = 600
+"""Output cap of the copy that answers, and cap on the answer handed back to her."""
+
+ASK_TASK_AGENT_ROUTE_POOL = 60
+"""How many sessions, the ones last in use first, the router looks through."""
+
+ASK_TASK_AGENT_ROUTE_MIN_SCORE = 0.6
+"""The router asks the best-matching session only when it holds at least this
+share of the description's words that any session has (each word weighed by
+how few sessions have it, as BM25 weighs them) ..."""
+
+ASK_TASK_AGENT_ROUTE_MARGIN = 0.25
+"""... and is ahead of the next one by this much. Otherwise nobody is asked:
+she gets the best candidates back, to ask again by id or ask the user."""
+
+ASK_TASK_AGENT_ROUTE_CANDIDATES = 5
+"""How many candidates she is shown when the description does not settle it."""
+
+ASK_TASK_AGENT_CANDIDATE_MAX_TOKENS = 40
+"""Cap on the one line that tells her what a candidate session is."""
+
+MAIN_ASK_TASK_AGENT_PER_HOUR = 40
+"""Default hourly cap on the main dialogue asking a session (``ask_task_agent``),
+counted globally, in a pool of its own (not that of
+``MESSENGER_MAIN_SIDE_ANSWER_PER_HOUR``). Adjustable from 1 to 100
+(``ask_task_agent_max_per_hour``)."""
+
 DISPATCH_TEXT_MAX_TOKENS = 600
 """Cap on the sentence she dispatches, as stored and as shown to the decision model."""
 
