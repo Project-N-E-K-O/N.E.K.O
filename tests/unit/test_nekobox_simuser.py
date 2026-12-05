@@ -397,7 +397,7 @@ def test_system_prompt_states_who_she_is_and_how_she_acts():
     assert "奈奈" in prompt and "[p-job]" in prompt and "调用工具" in prompt
     assert "只是一张清单" in prompt and "say_nothing" in prompt and "leave" in prompt and "R8" in prompt
     # NEKO speaking while she is away from the screen is no fault of its (owner, 12-05); she closes the window only for work.
-    assert "人不在屏幕前时它照样发消息，这本身没问题，不算不合适" in prompt
+    assert "不管发了几条，都没问题，不算不合适，不为这个记 R6" in prompt
     assert "只有出门去上班才关掉聊天窗口" in prompt
     assert "JSON" not in prompt, "she does not write JSON any more; the tools carry what she reports"
     # The digest of what she is shown before anything happens changes with the prompt and with the tools.
