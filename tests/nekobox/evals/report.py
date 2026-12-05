@@ -37,7 +37,8 @@ REPORT_MD = "report.md"
 #: a comparison reads what each says of itself (how many things each part is a share of, what
 #: task the run was set, what unasked entries could decide), and a report that does not say it
 #: is not guessed at. To be raised whenever a report comes to say such a thing otherwise.
-REPORT_FORMAT = 1
+#: 2: a report says who played the user (model, writing version, floor settings), which the task now includes.
+REPORT_FORMAT = 2
 #: Under this key a freshly built report carries the full results; they go into files of their own.
 DETAILS_KEY = "_details"
 #: Points each part of the score carries. A part that cannot be worked out drops out of the mean.
