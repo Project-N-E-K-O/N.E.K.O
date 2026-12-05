@@ -139,6 +139,37 @@ test('host removes an empty placeholder that finishes without content', () => {
   assert.equal(warnings[0][1].id, 'pending');
 });
 
+test('history restore reports an empty saved message and keeps a live placeholder', () => {
+  const warnings = [];
+  const { I, window, events } = fixture({ logger: { ...console, warn: (...args) => warnings.push(args) } });
+  I.appendMessage(message('live', { role: 'assistant', turnId: 'live-turn', status: 'streaming', blocks: [] }));
+  window.currentTurnGeminiBubbles = [{ dataset: { reactChatMessageId: 'live' } }];
+
+  I.restoreChatHistory({ updatedAt: 50, messages: [
+    { id: 'legacy-empty', role: 'assistant', status: 'sent' },
+    message('saved-reply', { role: 'assistant' }),
+  ] });
+
+  assert.equal(I.state.messages.some(row => row.id === 'legacy-empty'), false);
+  assert.equal(I.state.messages.find(row => row.id === 'live').status, 'streaming');
+  assert.equal(I.state.messages.find(row => row.id === 'saved-reply').blocks.length, 1);
+  assert.equal(events.at(-1).detail.restoredReplyKeys.includes('message:legacy-empty'), false);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][1].id, 'legacy-empty');
+});
+
+test('a saved message without blocks can be matched with its live reply', () => {
+  const { I, window } = fixture();
+  I.appendMessage(message('live', { role: 'assistant', turnId: 'live-turn', status: 'streaming' }));
+  window.currentTurnGeminiBubbles = [{ dataset: { reactChatMessageId: 'live' } }];
+
+  I.restoreChatHistory({ updatedAt: 50, messages: [{ id: 'live', role: 'assistant', sortKey: 1 }] });
+
+  assert.equal(I.state.messages.length, 1);
+  assert.equal(I.state.messages[0].blocks.length, 1);
+  assert.equal(I.state.messages[0].status, 'streaming');
+});
+
 test('host replacement distinguishes an empty reset from an ordinary snapshot', () => {
   const { I, events } = fixture();
   I.setMessages([message()]);

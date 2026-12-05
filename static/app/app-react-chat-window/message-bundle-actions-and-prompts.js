@@ -1952,6 +1952,14 @@
         return hadVisibleState;
     }
 
+    function retainIncomingMessage(message) {
+        if (!message) return false;
+        if (message.status === 'sending' || message.status === 'streaming'
+                || message.blocks.length > 0 || message.actions?.length) return true;
+        console.warn('[ReactChatWindow] Dropped empty message', { id: message.id, role: message.role });
+        return false;
+    }
+
     function replaceMessages(messages, restoredMessageCount, keepClearedScreen) {
         cancelMessageReactions();
         var historyRestore = restoredMessageCount !== null;
@@ -1968,7 +1976,8 @@
         var normalized = Array.isArray(messages)
             ? messages.map(function (message, index) {
                 var row = I.normalizeMessage(message, nextSortKey++);
-                if (historyRestore && index < restoredMessageCount && row?.role === 'assistant') {
+                if (!retainIncomingMessage(row)) return null;
+                if (historyRestore && index < restoredMessageCount && row.role === 'assistant') {
                     restoredReplyKeys.push(row.turnId ? 'turn:' + row.turnId : 'message:' + row.id);
                 }
                 return row;
@@ -2006,6 +2015,7 @@
     };
 
     function mergeChatHistoryReplyBlocks(savedBlocks, liveBlocks, pendingMusicCommand) {
+        savedBlocks = Array.isArray(savedBlocks) ? savedBlocks : [];
         var savedText = savedBlocks[0];
         var liveText = liveBlocks[0];
         if (liveText?.type !== 'text' || typeof liveText.text !== 'string') return liveBlocks.length ? liveBlocks : savedBlocks;
@@ -2047,7 +2057,7 @@
             if (saved.role !== 'assistant' || live.role !== 'assistant'
                     || saved.status !== 'streaming' || live.status !== 'streaming'
                     || !saved.turnId || saved.turnId !== live.turnId) return false;
-            var savedText = saved.blocks.length === 1 && saved.blocks[0].text;
+            var savedText = saved.blocks?.length === 1 && saved.blocks[0].text;
             var liveText = live.blocks.length === 1 && live.blocks[0].text;
             return typeof savedText === 'string' && savedText.length > 0
                 && typeof liveText === 'string' && liveText.length > 0
@@ -2457,22 +2467,9 @@
         return nextSortKey;
     }
 
-    function isEmptyCompletedMessage(message) {
-        return message.status !== 'sending' && message.status !== 'streaming'
-            && message.blocks.length === 0 && !message.actions?.length;
-    }
-
-    function warnEmptyMessage(message) {
-        console.warn('[ReactChatWindow] Dropped empty message', { id: message.id, role: message.role });
-    }
-
     I.appendMessage = function appendMessage(message) {
         var normalized = I.normalizeMessage(message, getNextAppendSortKey());
-        if (!normalized) return null;
-        if (isEmptyCompletedMessage(normalized)) {
-            warnEmptyMessage(normalized);
-            return null;
-        }
+        if (!retainIncomingMessage(normalized)) return null;
 
         I.state.messages = I.sortMessages(I.state.messages.concat([normalized]));
         if (I.state.messages.length > MAX_MESSAGES) {
@@ -2518,8 +2515,7 @@
             return updatedMessage || message;
         });
 
-        if (updatedMessage && isEmptyCompletedMessage(updatedMessage)) {
-            warnEmptyMessage(updatedMessage);
+        if (updatedMessage && !retainIncomingMessage(updatedMessage)) {
             I.removeMessage(messageId);
             return null;
         }
