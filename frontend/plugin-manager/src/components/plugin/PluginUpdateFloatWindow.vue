@@ -219,11 +219,32 @@ const hiddenPreviewTaskId = computed(() => !updates.popupOpen && installTask.own
   && installTask.upgradePreview && installTask.upgradeConfirmation === 'idle'
   && !installTask.task?.cancel_requested ? installTask.taskId : null)
 
-watch(hiddenPreviewTaskId, async (taskId) => {
-  if (!taskId || installTask.cancelling) return
-  const result = await installTask.cancel('float')
-  if (result === 'failed' && hiddenPreviewTaskId.value === taskId) {
-    await installTask.cancel('float')
+let cancellationRequest: { taskId: string | null; result: ReturnType<typeof installTask.cancel> } | null = null
+
+// Let the close watcher share a cancel that the user has already started.
+async function cancelUpdate() {
+  const taskId = installTask.taskId
+  if (cancellationRequest?.taskId === taskId) return cancellationRequest.result
+  const cancellation = { taskId, result: installTask.cancel('float') }
+  cancellationRequest = cancellation
+  let accepted = false
+  try {
+    const result = await cancellation.result
+    accepted = result === 'ok'
+    return result
+  } finally {
+    // A poll started before the request can still show the preview after it succeeds.
+    if (!accepted && cancellationRequest === cancellation) cancellationRequest = null
+  }
+}
+
+watch(hiddenPreviewTaskId, async (taskId, _previousTaskId, onCleanup) => {
+  if (!taskId) return
+  let active = true
+  onCleanup(() => { active = false })
+  const result = await cancelUpdate()
+  if (result === 'failed' && active && hiddenPreviewTaskId.value === taskId) {
+    await cancelUpdate()
   }
 })
 
@@ -434,7 +455,8 @@ async function handleConfirmUpgrade(): Promise<void> {
 }
 
 async function handleCancelUpdate(): Promise<void> {
-  const result = await installTask.cancel('float')
+  const result = await cancelUpdate()
+  if (!updates.popupOpen) return
   if (result === 'unpaired') ElMessage.warning(t('market.pairRequired'))
   else if (result !== 'ok') ElMessage.warning(t('market.cancelInstallUnavailable'))
 }

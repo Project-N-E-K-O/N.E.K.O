@@ -31,6 +31,7 @@ const installTask = reactive({
   context: null as { pluginId: string } | null,
   running: false,
   done: false,
+  cancelling: false,
   dismiss: vi.fn(),
   percent: 0,
   warnings: [] as string[],
@@ -341,6 +342,67 @@ describe('plugin update float window', () => {
       expect(installTask.cancel).toHaveBeenLastCalledWith('float')
       expect(mocks.messages.warning).not.toHaveBeenCalled()
     } finally {
+      installTask.taskId = null
+      installTask.owner = null
+      installTask.upgradePreview = null
+    }
+  })
+
+  it.each([
+    { result: 'failed', reopen: false, attempts: 2 },
+    { result: 'ok', reopen: false, attempts: 1 },
+    { result: 'failed', reopen: true, attempts: 1 },
+  ])('finishes cancellation after closing (result: $result, reopen: $reopen)', async ({ result, reopen, attempts }) => {
+    const store = makeStore({ candidates: [candidate()] })
+    installTask.task = { status: 'awaiting_confirmation', cancel_requested: false }
+    installTask.taskId = 'preview'
+    installTask.owner = 'float'
+    installTask.upgradePreview = {
+      current_version: '1.0.0', target_version: '1.1.0', permission_changes: [],
+      lock_changed: false, python_version: '3.11.11', excluding_python_requirement: null,
+    }
+    let settle!: (status: string) => void
+    const request = new Promise<string>((resolve) => { settle = resolve })
+    installTask.cancel.mockImplementation(async () => 'failed').mockImplementationOnce(async () => {
+      installTask.cancelling = true
+      try {
+        return await request
+      } finally {
+        installTask.cancelling = false
+      }
+    })
+    try {
+      const root = mount()
+      const cancelButton = [...root.querySelectorAll('.upgrade-preview button')]
+        .find((button) => button.textContent === 'common.cancel') as HTMLButtonElement
+      cancelButton.click()
+      expect(installTask.cancel).toHaveBeenCalledTimes(1)
+      store.popupOpen = false
+      await nextTick()
+      expect(installTask.cancel).toHaveBeenCalledTimes(1)
+
+      if (reopen) {
+        store.popupOpen = true
+        await nextTick()
+      }
+      settle(result)
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+      if (result === 'ok') {
+        installTask.task = { status: 'awaiting_confirmation', cancel_requested: true }
+        await nextTick()
+        // A poll taken before the cancel was accepted can arrive afterward.
+        installTask.task = { status: 'awaiting_confirmation', cancel_requested: false }
+        await nextTick()
+      }
+
+      expect(installTask.cancel).toHaveBeenCalledTimes(attempts)
+      expect(mocks.messages.warning).toHaveBeenCalledTimes(reopen ? 1 : 0)
+    } finally {
+      settle('ok')
+      installTask.cancel.mockImplementation(async () => 'ok')
+      installTask.cancelling = false
+      installTask.task = null
       installTask.taskId = null
       installTask.owner = null
       installTask.upgradePreview = null
