@@ -1548,3 +1548,77 @@ test('mirror windows see buffering and the song id of the owner', async t => {
     await follower.advance(20);
     assert.ok(follower.bar().classList.contains('is-playing'));
 });
+
+// --- Read-only playback snapshot for other front-end readers ---
+
+test('local snapshot is audible only while actually sounding, and change events skip progress ticks', async t => {
+    const r = receiptSurface(t);
+    let changes = 0;
+    r.s.w.addEventListener('neko-music-playback-change', () => changes++);
+    assert.equal(r.s.w.isMusicAudible(), false);
+    assert.equal(r.s.w.getMusicPlaybackSnapshot().source, 'none');
+    const player = await r.play({ url: '/api/music/play/netease/77' });
+    const playing = r.s.w.getMusicPlaybackSnapshot();
+    assert.equal(playing.source, 'local');
+    assert.equal(playing.audible, true);
+    assert.deepEqual({ ...playing.track }, { name: 'Song', artist: 'Band', neteaseId: 77 });
+    const afterPlay = changes;
+    assert.ok(afterPlay >= 1);
+    for (let i = 0; i < 5; i++) { player.audio.currentTime += 1; player.emit('timeupdate'); await r.s.advance(600); }
+    assert.equal(changes, afterPlay, 'progress alone is not a playback change');
+    r.starve(player);
+    assert.equal(r.s.w.isMusicAudible(), false);
+    assert.equal(r.s.w.getMusicPlaybackSnapshot().buffering, true);
+    assert.equal(changes, afterPlay + 1);
+    player.audio.readyState = 4;
+    player.emit('playing');
+    assert.equal(r.s.w.isMusicAudible(), true);
+    player.pause();
+    assert.equal(r.s.w.isMusicAudible(), false);
+    assert.equal(r.s.w.window.isMusicOccupied(), true, 'a paused owner still occupies the player');
+    r.s.clickClose(); await flush();
+    assert.equal(r.s.w.getMusicPlaybackSnapshot().track, null);
+    assert.equal(changes, afterPlay + 4);
+});
+
+test('mirror snapshot follows the owner and stops being audible when the owner goes quiet', async t => {
+    const { owner, follower } = pair(t);
+    owner.w.appState = { socket: null };
+    let changes = 0;
+    follower.w.addEventListener('neko-music-playback-change', () => changes++);
+    await owner.w.sendMusicMessageDetailed({ name: 'Song', artist: 'Band', url: '/api/music/play/netease/42' }, false);
+    const player = owner.players[0];
+    player.play();
+    await follower.advance(20);
+    const mirrored = follower.w.getMusicPlaybackSnapshot();
+    assert.equal(mirrored.source, 'mirror');
+    assert.equal(mirrored.track.neteaseId, 42);
+    assert.equal(mirrored.audible, true);
+    assert.ok(changes >= 1);
+    player.audio.readyState = 2;
+    player.emit('waiting');
+    await follower.advance(20);
+    assert.equal(follower.w.isMusicAudible(), false);
+    assert.equal(follower.w.getMusicPlaybackSnapshot().buffering, true);
+    player.audio.readyState = 4;
+    player.emit('playing');
+    await follower.advance(20);
+    assert.equal(follower.w.isMusicAudible(), true);
+    // An owner that stops heartbeating (crashed window) is not audible any more.
+    owner.timers.clear();
+    await follower.advance(31000);
+    assert.equal(follower.w.isMusicAudible(), false);
+});
+
+test('listening-context mirror messages reach their own event, not the chat host', async t => {
+    const { owner, follower } = pair(t);
+    const seen = [];
+    follower.w.addEventListener('neko:listening-context', event => seen.push(event.detail.type));
+    let appended = 0;
+    follower.w.reactChatWindowHost = { appendMessage() { appended++; }, updateMessage() {} };
+    owner.w.__nekoBroadcastChatMirror({ type: 'listening_context_request', requestId: 'r1' });
+    owner.w.__nekoBroadcastChatMirror({ type: 'listening_context_response', requestId: 'r1' });
+    await follower.advance(20);
+    assert.deepEqual(seen, ['listening_context_request', 'listening_context_response']);
+    assert.equal(appended, 0);
+});

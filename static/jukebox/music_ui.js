@@ -636,6 +636,7 @@
                 } else if (data.type === 'music_ended') {
                     if (sid === mirrorBarLeaderSender && !isCurrentMirrorPlayback(data)) return;
                     remoteMusicSenders.delete(sid);
+                    notifyMusicPlaybackChange();
                 }
             };
             // 窗口关闭时通告一声 music_ended 并关闭 channel，避免对端等 30s TTL 才意识到我退出
@@ -725,6 +726,10 @@
     function applyChatMirror(data) {
         if (!data || typeof data !== 'object') return;
         if (data.target && data.target !== MUSIC_COORD_SENDER_ID) return;
+        if (data.type === 'listening_context_request' || data.type === 'listening_context_response') {
+            window.dispatchEvent(new CustomEvent('neko:listening-context', { detail: data }));
+            return;
+        }
         if (data.type === 'recommendation_request' || data.type === 'recommendation_snapshot' || data.type === 'recommendation_reset') {
             window.dispatchEvent(new CustomEvent('neko:chat-mirror', { detail: data }));
             return;
@@ -992,7 +997,45 @@
         const state = computeCurrentBarState();
         if (!state) return;
         broadcastBarState(state);
+        notifyMusicPlaybackChange();
     };
+
+    // --- 对外的播放快照（听歌上下文等读者用）---
+    // 本窗口持有播放器就读本地状态，否则读镜像条收到的 owner 状态。「能听见」
+    // 要求真在出声：没暂停、没结束、没出错、不在缓冲；镜像还要求 owner 心跳没过期。
+    function getMusicPlaybackSnapshot() {
+        const local = !!localPlayer;
+        const state = local ? computeCurrentBarState() : mirrorBarLastState;
+        if (!state) {
+            return { track: null, playbackId: '', paused: true, ended: false,
+                buffering: false, audible: false, source: 'none' };
+        }
+        const track = state.track ? {
+            name: String(state.track.name || ''),
+            artist: String(state.track.artist || ''),
+            neteaseId: toNeteaseSongId(state.track.neteaseId)
+        } : null;
+        const paused = state.paused !== false;
+        const ended = !!state.ended;
+        const buffering = !!state.buffering && !paused && !ended;
+        const ownerAlive = local || (!!mirrorBarLeaderSender
+            && (remoteMusicSenders.get(mirrorBarLeaderSender) || 0) > Date.now());
+        const audible = !!track && ownerAlive && !state.initial && !paused && !ended
+            && !state.loadError && !buffering;
+        return { track, playbackId: String(state.playbackId || ''), paused, ended,
+            buffering, audible, source: local ? 'local' : 'mirror' };
+    }
+
+    // Fires only when something a reader cares about changes, not on every progress tick.
+    let lastMusicPlaybackSignature = '';
+    function notifyMusicPlaybackChange() {
+        const snapshot = getMusicPlaybackSnapshot();
+        const signature = JSON.stringify([snapshot.source, snapshot.playbackId, snapshot.track,
+            snapshot.paused, snapshot.ended, snapshot.buffering, snapshot.audible]);
+        if (signature === lastMusicPlaybackSignature) return;
+        lastMusicPlaybackSignature = signature;
+        window.dispatchEvent(new CustomEvent('neko-music-playback-change'));
+    }
 
     // timeupdate 会以 ~4Hz 触发，限速到 500ms 一条，避免 IPC 噪声
     let lastBarTickTs = 0;
@@ -1672,6 +1715,7 @@
         if (!state) return false;
         if (mirrorBarDestroyTimer) { clearTimeout(mirrorBarDestroyTimer); mirrorBarDestroyTimer = null; }
         mirrorBarLastState = state;
+        notifyMusicPlaybackChange();
 
         const track = state.track || {};
 
@@ -1809,6 +1853,7 @@
         mirrorBarElement = null;
         mirrorBarTrackSig = null;
         mirrorBarLastState = null;
+        notifyMusicPlaybackChange();
         clearMusicMountRelocationRetry();
         if (!musicBar || musicBar.dataset.mirror !== 'true') return;
         musicBar.dataset.skipMountRelocation = 'true';
@@ -1918,6 +1963,7 @@
         } else if (coordType === 'music_ended') {
             if (sender === mirrorBarLeaderSender && !isCurrentMirrorPlayback(payload)) return;
             remoteMusicSenders.delete(sender);
+            notifyMusicPlaybackChange();
         }
     }
 
@@ -2693,6 +2739,7 @@
         if (!fullTeardown) clearManagedListeners();
         releaseMusicPlayerInstance(localPlayer);
         localPlayer = null;
+        notifyMusicPlaybackChange();
 
         if (removeDOM) {
             disconnectTitleMarqueeObserver();
@@ -3941,6 +3988,9 @@
     window.getMusicPlayerInstance = getMusicPlayerInstance;
     window.isMusicPlaying = isMusicPlaying;
     window.isMusicOccupied = isMusicOccupied;
+    // 「占用」包括暂停中和加载中的 owner；「能听见」只算真在出声。
+    window.isMusicAudible = () => getMusicPlaybackSnapshot().audible;
+    window.getMusicPlaybackSnapshot = getMusicPlaybackSnapshot;
     window.isMusicCooldown = isInMusicCooldown;
     window.getMusicCurrentTrack = getMusicCurrentTrack;
     window.MusicPluginAPI = MusicPluginAPI;
