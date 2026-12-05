@@ -23,7 +23,7 @@ executed as standalone scripts.
 
 Importing the package also installs runtime bindings (see
 ``app.runtime_bindings``): helpers from layers above the registry owner
-(utils.language_utils, utils.tokenize, memory.user_directives, and the
+(utils.language_utils, utils.tokenize, and the
 music-refusal and quota hooks under main_logic) are wired into the registry
 hooks exposed by ``config._runtime`` and ``main_logic.agent_event_bus``.
 ``plugin.core.state`` and ``main_routers.system_router`` register their own

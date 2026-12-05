@@ -12,7 +12,10 @@ Both are fixed data files in ``tests/nekobox/simuser/data/``:
   on that day she knows it: a part of the day (``morning``, ``day``,
   ``evening``, ``night``) or a clock time (``"21:10"``). "Worked late until
   nine" is not something she can tell at seven in the evening, so anything
-  that names its own hour gets a clock time after that hour.
+  that names its own hour gets a clock time after that hour. A day may
+  also say when she can get at her computer that day (``schedule``: she
+  worked late, she is out, she is at home), which moves that day's slots of
+  the routine: see ``tests/nekobox/schedule.py``.
 
 Fact ids are what ties a sentence the simulated user says to an entry of the
 truth ledger, so the loader checks they are unique and that every
@@ -27,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.nekobox import paths
+from tests.nekobox.config import SLOT_KINDS
 
 SHARE_LEVELS = ("eager", "normal", "reluctant")
 #: The hour each named part of the day starts at.
@@ -78,6 +82,17 @@ class Event:
 
 
 @dataclass(frozen=True)
+class DaySchedule:
+    """How a day of the calendar moves the routine's slots of that day."""
+
+    #: Stretches (from, to; HH:MM, may run past midnight) in which she cannot get at her computer:
+    #: a slot that overlaps one is cut to what is left of it, and dropped when too little is.
+    busy: tuple[tuple[str, str], ...] = ()
+    #: Slots of this day: one of a kind the routine has for the day replaces it, another one is added.
+    slots: tuple[tuple[str, str, str, float], ...] = ()
+
+
+@dataclass(frozen=True)
 class Day:
     day: int
     #: Her mood from waking up. It must not give away anything that only
@@ -88,6 +103,7 @@ class Day:
     #: notation as an event's ``time``. A day's mood is as much something she
     #: knows as its events are: "lost the match" is no morning mood.
     mood_changes: tuple[tuple[str, str], ...] = ()
+    schedule: DaySchedule = DaySchedule()
 
 
 @dataclass(frozen=True)
@@ -217,7 +233,10 @@ def parse_persona(persona_raw: dict[str, Any], calendar_raw: dict[str, Any]) -> 
                 raise PersonaError(f"day {number}: a mood change at {change_time!r} has no mood")
             mood_changes.append((change_time, change_mood))
         days.append(
-            Day(day=number, mood=str(day_raw.get("mood") or ""), events=tuple(events), mood_changes=tuple(mood_changes))
+            Day(
+                day=number, mood=str(day_raw.get("mood") or ""), events=tuple(events), mood_changes=tuple(mood_changes),
+                schedule=_day_schedule(day_raw.get("schedule"), number),
+            )
         )
     days.sort(key=lambda day: day.day)
     if [day.day for day in days] != list(range(1, len(days) + 1)):
@@ -266,6 +285,43 @@ def _install(raw: Any) -> Install | None:
     return Install(why=why, device=device)
 
 
+def _clock_time(value: Any, where: str) -> str:
+    """A clock time written as ``HH:MM`` (``7:00`` reads as ``07:00``), or an error."""
+    text = str(value or "")
+    match = _CLOCK_TIME.match(text)
+    if match is None:
+        raise PersonaError(f"{where}: {value!r} is not a clock time such as '21:10'")
+    return f"{int(match.group(1)):02d}:{match.group(2)}"
+
+
+def _day_schedule(raw: Any, day: int) -> DaySchedule:
+    """A calendar day's ``schedule``: ``busy`` stretches and ``slots`` of its own, checked."""
+    if raw is None:
+        return DaySchedule()
+    if not isinstance(raw, dict) or set(raw) - {"busy", "slots", "_note"}:
+        raise PersonaError(f"day {day}: 'schedule' is an object with 'busy' and 'slots' (and a '_note')")
+    busy = []
+    for item in raw.get("busy") or []:
+        if not isinstance(item, list) or len(item) != 2:
+            raise PersonaError(f"day {day}: a busy stretch is [from, to]")
+        start, end = (_clock_time(value, f"day {day}: busy") for value in item)
+        if start == end:
+            raise PersonaError(f"day {day}: a busy stretch from {start} to {end} is empty")
+        busy.append((start, end))
+    slots = []
+    for item in raw.get("slots") or []:
+        if not isinstance(item, list) or len(item) != 4:
+            raise PersonaError(f"day {day}: a slot is [kind, from, to, chance]")
+        kind, start, end, chance = item
+        if kind not in SLOT_KINDS or kind in {slot[0] for slot in slots}:
+            raise PersonaError(f"day {day}: slot kind {kind!r} is not one of {list(SLOT_KINDS)}, or comes twice")
+        start, end = _clock_time(start, f"day {day}: slot"), _clock_time(end, f"day {day}: slot")
+        if isinstance(chance, bool) or not isinstance(chance, (int, float)) or not 0.0 <= chance <= 1.0 or start == end:
+            raise PersonaError(f"day {day}: slot {kind!r} needs a chance between 0 and 1 and a window that is not empty")
+        slots.append((str(kind), start, end, float(chance)))
+    return DaySchedule(busy=tuple(busy), slots=tuple(slots))
+
+
 def load_persona(persona_id: str, *, data_dir: Path | None = None, calendar: str = "") -> Persona:
     """A persona with its life calendar. ``calendar`` names another calendar written for the same persona card."""
     directory = data_dir or paths.SIMUSER_DATA_DIR
@@ -283,6 +339,7 @@ __all__ = [
     "IMPROVISED_PREFIX",
     "TIME_SLOTS",
     "Day",
+    "DaySchedule",
     "Event",
     "Fact",
     "INSTALL_DAY",

@@ -101,6 +101,23 @@ class ProactiveTimer:
             self.cap1 = math.ceil(math.log(TARGET_SECONDS / self.base) / math.log(M1))
         self.cap2 = self.cap1 + SLOW_LEVELS
 
+    def state(self) -> dict[str, object]:
+        """Where the back-off stands, for a run's checkpoint: a resumed run goes on with the same window's timer."""
+        return {
+            "level": self.level, "first": self._first, "fixed_mode": self.fixed_mode, "unanswered": self.unanswered,
+            "unanswered_since": self.unanswered_since, "stopped": self.stopped,
+        }
+
+    def restore(self, state: dict[str, object]) -> None:
+        """Take up the back-off where :meth:`state` left it."""
+        self.level = int(state.get("level") or 0)
+        self._first = bool(state.get("first", True))
+        self.fixed_mode = bool(state.get("fixed_mode"))
+        self.unanswered = int(state.get("unanswered") or 0)
+        since = state.get("unanswered_since")
+        self.unanswered_since = float(since) if since is not None else None
+        self.stopped = bool(state.get("stopped"))
+
     def reset(self) -> None:
         """The user sent a message: back to the shortest interval, nothing unanswered."""
         self.level = 0

@@ -25,7 +25,6 @@ import pytest
 import memory.anti_repeat as anti_repeat_module
 import memory.user_directives as user_directives_module
 from config.prompts.prompts_directives import (
-    extract_directives,
     is_semantically_empty_term,
     term_needs_case_sensitive_match,
 )
@@ -177,15 +176,20 @@ def test_bare_referents_never_hard_block(monkeypatch, term, draft):
     assert _proactive_directive_hits("Neko", draft) == []
 
 
-@pytest.mark.parametrize("utterance,draft", [
-    ("stop talking about me", "Hey, let me know how the build went!"),
-    ("stop talking about us", "Want us to pick a movie tonight?"),
-    ("以后别提我们了", "我们要不要一起看个电影？"),
-    ("别再说你自己了", "你自己最近还好吗？"),
-    ("别再提自己了", "自己一个人别硬扛啊。"),
+@pytest.mark.parametrize("term,draft", [
+    # stop talking about me
+    ("me", "Hey, let me know how the build went!"),
+    # stop talking about us
+    ("us", "Want us to pick a movie tonight?"),
+    # 以后别提我们了
+    ("我们", "我们要不要一起看个电影？"),
+    # 别再说你自己了
+    ("你自己", "你自己最近还好吗？"),
+    # 别再提自己了
+    ("自己", "自己一个人别硬扛啊。"),
 ])
 def test_pronoun_directives_never_silence_ordinary_drafts(
-    monkeypatch, utterance, draft,
+    monkeypatch, term, draft,
 ):
     """Personal pronouns are the same axis as demonstratives, and hurt more.
 
@@ -196,12 +200,9 @@ def test_pronoun_directives_never_silence_ordinary_drafts(
     first built for (``it`` matching ``favorite``), and with the escalating
     TTL the blast radius went from 3 days to 30.
     """  # noqa: DOCSTRING_CJK  # Quotes the user's actual spoken phrase.
-    # Premise assertion: this test matters only if extraction actually produces this term. Future regex/
-    # length changes could otherwise make it silently vacuous.
-    hits = extract_directives(utterance)
-    assert hits, f"{utterance!r} 不再被抽成 ban_topic，本测试的前提已失效"
-    terms = [t for _, _, t in hits]
-    _install_directives(monkeypatch, terms)
+    # Such terms reach the store from manual entries and older files; the
+    # extraction model drops them, the hard gate must ignore them regardless.
+    _install_directives(monkeypatch, [term])
 
     assert _proactive_directive_hits("Neko", draft) == []
 

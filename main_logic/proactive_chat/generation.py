@@ -18,7 +18,6 @@
 import asyncio
 from contextlib import aclosing, suppress
 import logging
-import unicodedata
 import re
 from dataclasses import dataclass
 from functools import lru_cache, partial
@@ -39,8 +38,6 @@ from config import (
     leaks_thinking_in_content,
 )
 from config.prompts.prompts_directives import (
-    is_semantically_empty_term,
-    term_needs_case_sensitive_match,
     render_format_fix_instruction,
     render_regen_avoid_instruction,
 )
@@ -140,85 +137,15 @@ def _append_directives_section(
     return (memory_context or "") + block
 
 
-# Scripts with/without word boundaries: CJK/kana/Hangul concatenate without spaces, requiring substrings; Latin,
-# Cyrillic/Greek use spaces, so substrings collide inside longer words. Banning ``it``
-# matches ``favorite`` / ``waiting``, silencing all proactive speech (adversarial review
-# dropped 3/3 drafts). If term contains any unspaced-script character, fall back to substrings.
-_BOUNDARYLESS_SCRIPT_RE = re.compile(
-    r"[⺀-鿿぀-ヿ가-힯豈-﫿ｦ-ﾟ]"
-)
-
-# Word-delimited alphabet: ASCII + extended Latin (Spanish/Portuguese accents) + Greek + Cyrillic.
-# ⚠️ Never use ``\b``: Python ``\w`` includes Han, so ``\b`` never fires between
-# letters and Han; ``今天work很累`` has ``\w`` on both sides of ``work``,
-# and ``\bwork\b`` misses entirely. Mixed-language speech (user says "stop talking about
-# work", character says "今天work怎么样") is explicitly supported repeatedly by
-# prompts_directives. Blanket \b misses the main scenario (CodeRabbit caught;
-# 3/3 missed). Check neighboring word characters from same script family, not generic \w.
-_LATIN_WORD_CHAR = r"0-9A-Za-zÀ-ɏͰ-ϿЀ-ӿ"
-_LATIN_EDGE_RE = re.compile(rf"[{_LATIN_WORD_CHAR}]")
-
-
-def _normalize_for_match(text: str) -> str:
-    """Unicode-normalize so composed and decomposed accents compare equal.
-
-    A term captured from decomposed input (``e`` + combining acute) and a draft
-    written in composed form (``é``) are different strings byte-for-byte, so an
-    accented Spanish/Portuguese ban would silently never match.
-    """
-    return unicodedata.normalize("NFC", text)
-
-
-def _directive_term_in_draft(
-    term: str, draft_folded: str, *, fold_case: bool = True,
-) -> bool:
-    """Whether ``term`` occurs in a draft the caller already normalized.
-
-    Latin/Cyrillic/Greek terms match only when not glued to another letter of
-    the same family; CJK/kana/hangul are written without spaces and can only
-    be matched as substrings.
-
-    ⚠️ ``fold_case`` must agree with how the caller prepared ``draft_folded``:
-    True expects a casefolded draft, False expects one that kept its case. A
-    capitalized term (``US``, ``Us``, ``Her``) is a proper name, and matching it
-    case-insensitively would fire on every ordinary ``us`` / ``her`` in the
-    draft — the pronoun-silencing P1 all over again. See
-    ``term_needs_case_sensitive_match``.
-    """
-    normalized_term = _normalize_for_match(term)
-    folded_term = normalized_term.casefold() if fold_case else normalized_term
-    if not folded_term:
-        return False
-    if _BOUNDARYLESS_SCRIPT_RE.search(folded_term):
-        return folded_term in draft_folded
-    # ⚠️ Boundaries matter only when both term ends are word-delimited characters. ``my ex`` ends
-    # with letters, fine; punctuation-ended terms from permissive extraction place lookarounds
-    # outside punctuation, nearly always missing. Fall back to substrings, favoring extra blocking.
-    if not (_LATIN_EDGE_RE.match(folded_term[0])
-            and _LATIN_EDGE_RE.match(folded_term[-1])):
-        return folded_term in draft_folded
-    # re already caches compiled patterns; no extra lru_cache.
-    return re.search(
-        rf"(?<![{_LATIN_WORD_CHAR}]){re.escape(folded_term)}"
-        rf"(?![{_LATIN_WORD_CHAR}])",
-        draft_folded,
-    ) is not None
-
-
 def _proactive_directive_hits(lanlan_name: str, draft: str) -> list[str]:
-    """Active ban-topic terms that literally appear in a proactive draft.
+    """Active ban-topic terms that a proactive draft mentions.
 
-    Matching is case-insensitive and script-folded on both sides, on word
-    boundaries for Latin-script terms and as substrings for the boundaryless
-    scripts (see ``_directive_term_in_draft``). Extraction upstream deliberately
-    over-kills, on the grounds that a false positive costs one skipped proactive
-    message while a miss costs the user being annoyed again by the exact thing
-    they just asked about — and this stays consistent with that.
-
-    Bare referents (the demonstratives, "this", "it") are skipped: matching on
-    the most common word in the language would silence proactive chat wholesale
-    for the directive's whole lifetime. They stay in the soft prompt block,
-    where the model has the context needed to interpret them.
+    The matching rule (script folding, NFC, word boundaries for spaced
+    scripts, bare referents skipped, case kept for pronoun-shaped names) is
+    ``memory.user_directives.find_directive_term_hits``, shared with recall's
+    shared-experience filter so both hard consumers agree on what counts as a
+    mention. Bare referents stay in the soft prompt block, where the model has
+    the context needed to interpret them.
 
     Never raises: recall failures degrade to "no hit" so the anti-repeat gates
     downstream keep their existing behaviour.
@@ -226,65 +153,19 @@ def _proactive_directive_hits(lanlan_name: str, draft: str) -> list[str]:
     if not draft or not draft.strip():
         return []
     try:
-        from memory.user_directives import get_user_directives_manager
+        from memory.user_directives import (
+            find_directive_term_hits,
+            get_user_directives_manager,
+        )
         terms = get_user_directives_manager().get_active_terms(
             lanlan_name or "default",
         )
+        if not terms:
+            return []
+        return find_directive_term_hits(draft, terms)
     except Exception as exc:  # pragma: no cover - defensive
         logger.debug("[UserDirectives] proactive gate skipped: %s", exc)
         return []
-    if not terms:
-        return []
-    # Lazy import: narrow entrypoints may not load memory layer, matching this function's
-    # other memory access patterns.
-    # ⚠️ Both import and invocation belong in try. Docstring promises never raises, while
-    # lazy import specifically accounts for missing memory layers, exactly the raising case.
-    # Outside try breaks contract in its sole relevant scenario (get_active_terms above
-    # is guarded, only this site missed it).
-    def _no_fold(text: str) -> str:
-        return text
-
-    # ⚠️ Fold Traditional/Simplified on both sides. Input-method switch gives "别再提遊戲", storing Traditional term,
-    # while locale outputs Simplified "游戏"; literal mismatch misses, pushing explicitly banned
-    # topics at users. memory.script_fold already serves this purpose
-    # (#2584 same recall-side issue); reuse, avoiding anti_repeat's duplicate
-    # tokenization implementations diverging independently.
-    # ⚠️ Normalize Unicode too: Spanish/Portuguese accents may persist decomposed (e + combining accent),
-    # byte-distinct from composed é, silently never matching accented terms (Codex).
-    try:
-        from memory.script_fold import fold_script
-        folded = _normalize_for_match(fold_script(draft)).casefold()
-    except Exception as exc:  # pragma: no cover - defensive
-        # ⚠️ Fallback continues matching without folding, never abandons entire gate. Folding handles cross-script
-        # variants (遊戲/游戏); losing it still blocks most same-script matches. Immediate
-        # return [] instead pushes explicitly banned topics at users; degraded matching is
-        # never worse than abandonment on any input.
-        logger.debug("[UserDirectives] script fold unavailable: %s", exc)
-        fold_script = _no_fold
-        folded = _normalize_for_match(draft).casefold()
-    # ⚠️ Pure demonstratives (``这个`` / ``this`` / ``それ``) use soft constraints only, never hard blocks.
-    # Extraction stores them ("别再讲这个了"), already pinned by existing tests and
-    # outside this change. But substring matching ubiquitous Chinese words silences all proactive
-    # speech throughout directive lifetime (escalating TTL up to 30 days), with no current
-    # UI to inspect/delete it. Criteria/harm are consumer-side, so resolve there.
-    # ⚠️ Retain original-case draft for proper-name terms (``US`` / ``Us`` / ``Her``).
-    # Lowercase forms are table pronouns; casefold would match every ordinary draft
-    # ``us`` / ``her``. Treating them as exempt pronouns instead permits explicitly banned
-    # topics. Both are P1; decide from term's own case, consistently on both sides.
-    cased = _normalize_for_match(fold_script(draft))
-    hits: list[str] = []
-    for t in terms:
-        if not t or is_semantically_empty_term(t):
-            continue
-        folded_t = fold_script(t)
-        case_sensitive = term_needs_case_sensitive_match(folded_t)
-        if _directive_term_in_draft(
-            folded_t,
-            cased if case_sensitive else folded,
-            fold_case=not case_sensitive,
-        ):
-            hits.append(t)
-    return hits
 
 
 def _merge_regen_avoid_terms(*term_groups: Any) -> list[str]:

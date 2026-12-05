@@ -1525,6 +1525,10 @@ async def startup_event_handler():
     # Same floor as the main server: Python's default (cpu + 4) leaves low-end machines
     # with a handful of workers shared by every to_thread read and lock wait.
     configure_default_executor(asyncio.get_running_loop(), logger=logger)
+    # This process is the directive store's writer; only the writer rewrites
+    # old directive files on disk (memory.user_directives schema-2 migration).
+    from memory.user_directives import enable_on_disk_migration
+    enable_on_disk_migration()
     # Logged before the storage gate so limited-mode boots carry it too.
     _log_startup_identity()
     blocking_reason = get_storage_startup_blocking_reason(_config_manager)

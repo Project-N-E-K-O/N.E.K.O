@@ -3644,6 +3644,13 @@ class LifecycleMixin:
                 self.is_hot_swap_imminent = False
                 return True
 
+            # Ban-topic directives are confirmed in the background after a turn
+            # (memory server). One confirmed after the last user-turn entry would
+            # otherwise miss the session this swap starts; pick it up before the
+            # next-session cache is read below. Serialized with the turn-entry
+            # pickup (see _inject_pending_user_directives), so a pickup already
+            # rendering finishes its write first.
+            await self._inject_pending_user_directives()
             next_session_context_messages = getattr(self, "next_session_context_messages", []) or []
             incremental_next_session_context = next_session_context_messages[
                 self.initial_next_session_context_snapshot_len:
