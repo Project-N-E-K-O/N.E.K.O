@@ -671,9 +671,9 @@ def test_answers_that_cannot_be_kept_are_costed_and_stop_the_check(run_dir, monk
 
     monkeypatch.setattr(ledger_check, "_append", full_disk)
     done = asyncio.run(ledger_check.spot_check(
-        run_dir, ledger_check.SpotSettings(concurrency=1), model=MODEL, chat=StandIn(), log=lambda _line: None,
+        run_dir, ledger_check.SpotSettings(concurrency=2), model=MODEL, chat=StandIn(), log=lambda _line: None,
     ))
-    # The first answer was paid for and could not be kept: counted, and nothing more is asked.
+    # The first answer was paid for and could not be kept: counted, and nothing more is asked, by either worker.
     assert done["answered"] == 0 and done["failed"] == 1 and done["left"] == 3
     assert done["cost_usd"] == pytest.approx(0.003) and done["stopped"].startswith("records could not be written")
 
