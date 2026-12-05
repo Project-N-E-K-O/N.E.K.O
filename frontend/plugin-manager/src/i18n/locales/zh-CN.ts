@@ -845,6 +845,7 @@ export default {
       controlError: '插件界面控件错误',
       hostedRuntimePending: '前端容器已经识别到该 Surface。TSX/Markdown/Auto 渲染器会在后续阶段接入。',
       parseDocumentConfirm: '是否允许插件“{plugin}”解析文档“{file}”？',
+      parseDocumentConfirmBatch: '是否允许插件“{plugin}”解析以下 {count} 个文档？',
       actionConfirmTitle: '确认插件“{plugin}”的操作',
       actionConfirmDefault: '要执行这个操作吗？',
       actionConfirmTimeout: '确认已超时，操作未执行。',

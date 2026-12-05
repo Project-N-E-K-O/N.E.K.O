@@ -845,6 +845,7 @@ export default {
       controlError: '外掛介面控制項錯誤',
       hostedRuntimePending: '前端容器已識別到該 Surface。TSX/Markdown/Auto 渲染器會在後續階段接入。',
       parseDocumentConfirm: '是否允許外掛「{plugin}」解析文件「{file}」？',
+      parseDocumentConfirmBatch: '是否允許外掛「{plugin}」解析以下 {count} 份文件？',
       actionConfirmTitle: '確認外掛「{plugin}」的操作',
       actionConfirmDefault: '要執行這個操作嗎？',
       actionConfirmTimeout: '確認已逾時，操作未執行。',

@@ -845,6 +845,7 @@ export default {
       controlError: 'プラグイン UI コントロールエラー',
       hostedRuntimePending: 'Vue コンテナはこの Surface を認識しています。TSX/Markdown/Auto レンダラーは後続フェーズで接続されます。',
       parseDocumentConfirm: 'プラグイン「{plugin}」にドキュメント「{file}」の解析を許可しますか？',
+      parseDocumentConfirmBatch: 'プラグイン「{plugin}」に次の {count} 件のドキュメントの解析を許可しますか？',
       actionConfirmTitle: 'プラグイン「{plugin}」の操作を確認',
       actionConfirmDefault: 'この操作を実行しますか？',
       actionConfirmTimeout: '確認がタイムアウトしたため、操作は実行されませんでした。',
