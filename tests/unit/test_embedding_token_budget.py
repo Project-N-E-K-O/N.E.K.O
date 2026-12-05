@@ -409,12 +409,13 @@ def test_old_cache_id_invalidated_after_max_length_change():
     assert embeddings.is_cached_embedding_valid(entry_match, "hello", new_id)
 
 
-class _CausalMaskedSession:
-    """Fake session whose hidden state at position p depends only on ids[0..p].
+class _MaskedSession:
+    """Fake session that reads attention_mask the way a real encoder must.
 
-    That is what a causal encoder with an attention mask guarantees, so a
-    row's last real token gives the same vector whatever padding follows it
-    or whichever rows share its run. Records the (batch, seq) shape of runs.
+    Every position sees all unmasked tokens of its row, plus its own token,
+    so a row's last real token gives the same vector whatever padding follows
+    it, but only while the mask is passed: without it, padding changes the
+    result. Records the (batch, seq) shape of runs.
     """
     HIDDEN = 8
 
@@ -427,12 +428,14 @@ class _CausalMaskedSession:
 
     def run(self, output_names, feeds):
         ids = feeds["input_ids"]
+        mask = feeds.get("attention_mask", np.ones_like(ids)).astype(np.float32)
         batch, seq = ids.shape
         self.calls.append((batch, seq))
         onehot = np.zeros((batch, seq, self.HIDDEN), dtype=np.float32)
         onehot[np.arange(batch)[:, None], np.arange(seq)[None, :], ids % self.HIDDEN] = 1.0
         weights = np.arange(1, seq + 1, dtype=np.float32)[None, :, None]
-        return [np.cumsum(onehot * weights, axis=1)]
+        seen = (onehot * weights * mask[:, :, None]).sum(axis=1, keepdims=True)
+        return [seen + 0.5 * onehot]
 
 
 def test_load_turns_off_shipped_padding_so_length_buckets_form(tmp_path, monkeypatch):
@@ -450,7 +453,7 @@ def test_load_turns_off_shipped_padding_so_length_buckets_form(tmp_path, monkeyp
     tokenizer.enable_padding(pad_id=4, pad_token="[PAD]")  # BatchLongest, like the shipped file
     tokenizer.save(str(profile_dir / "tokenizer.json"))
 
-    session = _CausalMaskedSession()
+    session = _MaskedSession()
 
     class _SessOpts:
         def add_session_config_entry(self, _key, _value):
