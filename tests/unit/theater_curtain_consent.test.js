@@ -683,6 +683,9 @@ test("the curtain keeps the running show's begin and latest scene for a staging 
     assert.equal(h.curtain.stageReplay()[0].onStage, undefined, 'narration does not bring her in');
     h.stage({ kind: 'line', sessionId: 'a', type: 'dialogue', text: '你来了。' });
     assert.equal(h.curtain.stageReplay()[0].onStage, true, 'a dialogue line did');
+    // Still known after more narration than the curtain keeps lines for.
+    for (let i = 0; i < 45; i += 1) h.stage({ kind: 'line', sessionId: 'a', type: 'narration', text: '雨还在下，第' + i + '段。' });
+    assert.equal(h.curtain.stageReplay()[0].onStage, true, 'after 45 narration lines');
     h.stage({ kind: 'end', reason: 't', sessionId: 'a' });
     assert.equal(h.curtain.stageReplay().length, 0, 'cleared with the show');
 });

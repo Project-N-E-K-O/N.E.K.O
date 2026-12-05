@@ -894,7 +894,7 @@
     var begin = { live2d: avatarKind() === 'live2d' };
     if (resumed) begin.resumed = true;
     if (userLaunch) begin.userLaunch = true;
-    S.stageBegin = begin; S.stageScene = null;
+    S.stageBegin = begin; S.stageScene = null; S.onStage = false;
     stageEv('begin', begin);
     try { if (global.nekoGalMirror && global.nekoGalMirror.beat) global.nekoGalMirror.beat(); } catch (e) { }
     sourcesP = null;   // every show reads the current settings / service state
@@ -922,7 +922,7 @@
     if (root) root.classList.remove('on');
     document.body.classList.remove('neko-gal-curtain-on');
     if (audio) fade(audio, 0, 900, function () { try { audio.pause(); audio.removeAttribute('src'); audio.load(); } catch (e) { } });
-    S.bgm = ''; S.sceneKey = ''; S.chapter = ''; S.sessionId = ''; S.stageBegin = null; S.stageScene = null;
+    S.bgm = ''; S.sceneKey = ''; S.chapter = ''; S.sessionId = ''; S.stageBegin = null; S.stageScene = null; S.onStage = false;
     stageEv('end');
     log('stop', reason || '');
   }
@@ -1056,6 +1056,8 @@
       } else if (d.kind === 'line') {
         if (!S.active) return;
         S.lines.push({ type: d.type, text: d.text });
+        // Kept for the whole show (S.lines keeps only the latest 40): has a line brought her in?
+        if (d.type !== 'narration') S.onStage = true;
         if (S.lines.length > 40) S.lines.shift();
         stageEv('line', { type: d.type, text: d.text });
         maybeCg({ type: d.type, text: d.text });
@@ -1088,7 +1090,7 @@
       var out = [Object.assign({ kind: 'begin' }, S.stageBegin)];
       // A dialogue or action line has already brought her in: enter right after begin, as for
       // a resumed show (the lines themselves are not replayed). Narration alone does not.
-      if (S.lines.some(function (l) { return l.type !== 'narration'; })) out[0].onStage = true;
+      if (S.onStage) out[0].onStage = true;
       if (S.stageScene) out.push({ kind: 'scene', scene: S.stageScene });
       if (document.body.classList.contains('neko-gal-cg-full')) out.push({ kind: 'cg', full: true });
       return out;
