@@ -2000,7 +2000,9 @@ class Engine:
         parts: list[str] = []
         if message.unknown_fact_ids:
             parts.append(f"（about 里的 {'、'.join(message.unknown_fact_ids)} 不是你知道的事的 id，没记。）")
-        made_up = [f"[{fact_id}] {text}" for fact_id, text in outcome.ledger if fact_id.startswith(IMPROVISED_PREFIX)]
+        made_up = [
+            f"[{fact_id}] {text.rstrip('。.')}" for fact_id, text in outcome.ledger if fact_id.startswith(IMPROVISED_PREFIX)
+        ]
         if made_up:
             parts.append(f"（你临场说的记下了：{'；'.join(made_up)}。以后再提到时把 id 写进 about。）")
         return "".join("\n" + part for part in parts)
