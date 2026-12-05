@@ -30,10 +30,12 @@ import os
 from typing import Awaitable, Callable
 from weakref import WeakValueDictionary
 
+from fastapi import HTTPException
+
 from memory.outbox import OP_PERSIST_PROMPT_LOCALE
 
 from . import runtime
-from ._shared import logger
+from ._shared import logger, validate_lanlan_name
 
 
 # ── Outbox handler registry + replay (P1.c) ────────────────────────
@@ -311,9 +313,15 @@ async def _replay_pending_outbox_for(
 
 
 def _schedule_resumed_outbox_replay(name: str) -> None:
-    if runtime.outbox is not None:
-        from . import post_turn
+    if runtime.outbox is None:
+        return
+    try:
+        name = validate_lanlan_name(name)
+    except HTTPException:
+        return
 
-        post_turn._track_character_post_turn_task(
-            name, runtime._spawn_background_task(_replay_pending_outbox_for(name, active_only=True)),
-        )
+    from . import post_turn
+
+    post_turn._track_character_post_turn_task(
+        name, runtime._spawn_background_task(_replay_pending_outbox_for(name, active_only=True)),
+    )

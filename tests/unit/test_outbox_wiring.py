@@ -965,19 +965,92 @@ async def test_explicit_replay_reads_the_published_rename(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("rollback", "failed_restore"),
+    [(False, False), (True, False), (True, True)],
+    ids=["abort", "rollback", "incomplete-rollback"],
+)
+async def test_lifecycle_recovery_replays_outbox_when_reload_fails(tmp_path, monkeypatch, rollback, failed_restore):
+    import httpx
+    from fastapi import FastAPI
+
+    from app.memory_server import outbox_infra, review, runtime
+    from main_routers.characters_router import crud
+    from memory.outbox import OP_POST_TURN_SIGNALS
+
+    outbox, config = _install_fresh_memory_state(str(tmp_path))
+    name, token = "小天", f"outbox-recovery-claim-{rollback}-{failed_restore}"
+    await outbox.aappend_pending(name, OP_POST_TURN_SIGNALS, {"work": "cancelled by release"})
+    await review.cancel_character_derived_tasks(
+        name, hold_until_publication=True, claim_token=token, claim_generation=0,
+    )
+    assert review.is_character_publication_held(name)
+
+    # Use the real notification payload and memory-server handler without a listening port.
+    app = FastAPI()
+    app.add_api_route("/reload", runtime.reload_config, methods=["POST"])
+    client_factory = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient",
+        lambda **kwargs: client_factory(transport=httpx.ASGITransport(app=app), **kwargs),
+    )
+    monkeypatch.setattr(runtime, "CompressedRecentHistoryManager", MagicMock(side_effect=RuntimeError))
+    monkeypatch.setattr(runtime, "_reload_lock", asyncio.Lock())
+    handler = AsyncMock()
+    monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, OP_POST_TURN_SIGNALS, handler)
+    before = set(runtime._BACKGROUND_TASKS)
+
+    if rollback:
+        if failed_restore:
+            monkeypatch.setattr(
+                crud, "_restore_snapshot_paths", MagicMock(side_effect=OSError("disk unavailable")),
+            )
+        monkeypatch.setattr(
+            crud, "get_initialize_character_data",
+            lambda: AsyncMock(side_effect=RuntimeError("initialization failed")),
+        )
+        diagnostic = await crud._rollback_character_operation(
+            config, memory_snapshot_records=[], release_derived_task_claims={name: (token,)},
+            reason="test rollback",
+        )
+        assert "initialize_character_data failed" in diagnostic
+        assert ("memory restore failed" in diagnostic) is failed_restore
+    else:
+        diagnostic = await crud._resume_released_character_admission(name, token, reason="test abort")
+
+    assert "notify_memory_server_reload failed: returned False" in diagnostic
+    assert not review.is_character_publication_held(name)
+    await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
+    await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
+
+    if failed_restore:
+        handler.assert_not_awaited()
+        assert len(await outbox.apending_ops(name)) == 1
+    else:
+        handler.assert_awaited_once_with(name, {"work": "cancelled by release"})
+        assert await outbox.apending_ops(name) == []
+
+
+@pytest.mark.asyncio
 async def test_admission_resume_does_not_replay_the_local_ledger_by_default(tmp_path, monkeypatch):
-    from app.memory_server import outbox_infra, runtime
+    from app.memory_server import outbox_infra, review, runtime
     from memory.outbox import OP_POST_TURN_SIGNALS
 
     outbox, _ = _install_fresh_memory_state(str(tmp_path))
-    name = "小天"
+    name, token = "小天", "cloud-local-outbox-claim"
     await outbox.aappend_pending(name, OP_POST_TURN_SIGNALS, {"work": "predates restore"})
+    await review.cancel_character_derived_tasks(
+        name, hold_until_publication=True, claim_token=token, claim_generation=0,
+    )
     handler = AsyncMock()
     monkeypatch.setitem(outbox_infra._OUTBOX_HANDLERS, OP_POST_TURN_SIGNALS, handler)
     monkeypatch.setattr(runtime, "CompressedRecentHistoryManager", MagicMock(side_effect=RuntimeError))
     before = set(runtime._BACKGROUND_TASKS)
 
-    assert await runtime.reload_memory_components(resume_derived_task_names={name}) is False
+    assert await runtime.reload_memory_components(
+        resume_derived_task_names={name}, release_derived_task_claims={name: {token}},
+    ) is False
+    assert not review.is_character_publication_held(name)
     await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
     await asyncio.gather(*(runtime._BACKGROUND_TASKS - before))
 

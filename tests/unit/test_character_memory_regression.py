@@ -3473,6 +3473,7 @@ async def test_rename_catgirl_returns_503_and_keeps_disk_unchanged_when_memory_r
                 release_derived_task_claims={
                     "旧角色": (claim_token,),
                 },
+                replay_released_outbox=True,
             )
 
             current_characters = cm.load_characters()

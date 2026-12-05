@@ -534,6 +534,7 @@ async def reload_memory_components(
     resume_derived_task_names: set[str] | None = None,
     resume_derived_task_generations: dict[str, int] | None = None,
     release_derived_task_claims: dict[str, set[str]] | None = None,
+    replay_released_outbox: bool = False,
 ):
     """Reload memory component config (used after a new character is created)
 
@@ -695,7 +696,7 @@ async def reload_memory_components(
                 # Claim release and explicit new-identity resume finalize release transactions and cannot
                 # depend on manager reload success. Release by token, preserving same-name concurrent
                 # transactions' publication holds.
-                from . import review
+                from . import outbox_infra, review
 
                 try:
                     for name in sorted(requested_claim_releases):
@@ -704,6 +705,11 @@ async def reload_memory_components(
                                 name,
                                 token,
                             )
+                        # An abort/rollback may have cancelled durable work.
+                        # Queue its replay when admission reopens, even if the
+                        # requester timed out or the component rebuild failed.
+                        if replay_released_outbox:
+                            outbox_infra._schedule_resumed_outbox_replay(name)
                     for name in sorted(requested_resume_names):
                         await review.resume_character_derived_task_admission(
                             name,
@@ -1767,10 +1773,12 @@ async def reload_config(request: Request):
                 and isinstance(tokens, list)
             )
         } if isinstance(raw_claim_releases, dict) else {}
+        replay_released_outbox = isinstance(payload, dict) and payload.get("replay_released_outbox") is True
         success = await reload_memory_components(
             resume_derived_task_names=resume_names,
             resume_derived_task_generations=resume_generations,
             release_derived_task_claims=claim_releases,
+            replay_released_outbox=replay_released_outbox,
         )
         if success:
             return {"status": "success", "message": "配置已重新加载"}

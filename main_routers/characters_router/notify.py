@@ -103,6 +103,7 @@ async def notify_memory_server_reload(
     reason: str = "",
     resume_derived_task_names: list[str] | tuple[str, ...] = (),
     release_derived_task_claims: dict[str, list[str] | tuple[str, ...]] | None = None,
+    replay_released_outbox: bool = False,
 ) -> bool:
     try:
         from utils.internal_http_client import internal_service_event_hooks
@@ -126,6 +127,7 @@ async def notify_memory_server_reload(
                         for name, tokens in (release_derived_task_claims or {}).items()
                         if name and tokens
                     },
+                    "replay_released_outbox": replay_released_outbox,
                 },
                 timeout=5.0,
             )

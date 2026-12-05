@@ -979,12 +979,12 @@ async def _resume_released_character_admission(
         resumed = await notify_memory_server_reload(
             reason=reason,
             release_derived_task_claims={name: (claim_token,)},
+            replay_released_outbox=True,
         )
     except Exception as exc:
         return f"notify_memory_server_reload failed: {exc}"
     if not resumed:
         return "notify_memory_server_reload failed: returned False"
-    await notify_memory_server_outbox_replay(name)
     return ""
 
 
@@ -1168,6 +1168,9 @@ async def _rollback_character_operation(
         except Exception as exc:
             rollback_errors.append(f"recent delete rollback failed: {exc}")
     release_character_recent_transaction(recent_transaction)
+    # Replay only once the character's files and roster have been restored.
+    # Tombstone and runtime initialization errors still belong in the diagnostic.
+    memory_restored = not rollback_errors
 
     if tombstone_snapshot is not None:
         try:
@@ -1188,12 +1191,10 @@ async def _rollback_character_operation(
             reason=reason,
             resume_derived_task_names=resume_derived_task_names,
             release_derived_task_claims=release_derived_task_claims,
+            replay_released_outbox=memory_restored and bool(release_derived_task_claims),
         )
         if not reload_notified:
             rollback_errors.append("notify_memory_server_reload failed: returned False")
-        elif not rollback_errors:
-            for name in release_derived_task_claims or {}:
-                await notify_memory_server_outbox_replay(name)
     except Exception as exc:
         rollback_errors.append(f"notify_memory_server_reload failed: {exc}")
 
