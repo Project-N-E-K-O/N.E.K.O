@@ -22,6 +22,7 @@ from config.nekopower_settings import ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS, TASK_
 from config.prompts.prompts_nekopower_enable import ENABLE_NEKOPOWER_TOOL_NAME
 from config.prompts.prompts_task_tools import (
     ASK_TOOL_DESCRIPTION,
+    ASK_TOOL_DISPATCH_HELD,
     ASK_TOOL_NAME,
     ASK_TOOL_NO_ANSWER_IN_TIME,
     ASK_TOOL_UNREACHABLE,
@@ -559,6 +560,71 @@ async def test_asking_times_out_on_the_whole_request(monkeypatch):
 
     assert loop.time() - began < 1.0
     assert answer == ASK_TOOL_NO_ANSWER_IN_TIME["en"]
+
+
+def _routes(answer_for_ask: dict):
+    """An agent process that answers ``ask_session`` as given and accepts every dispatch."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/nekopower/ask_session"):
+            return httpx.Response(200, json=answer_for_ask)
+        return httpx.Response(200, json={"kind": "accepted", "text": "已受理。"})
+
+    return handler
+
+
+def _paths(process) -> list[str]:
+    return [request["url"].rsplit("/", 2)[-2] + "/" + request["url"].rsplit("/", 1)[-1] for request in process.requests]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("voice", [False, True])
+async def test_after_an_external_chat_answered_dispatch_waits_for_the_users_next_words(agent_process, logged, voice):
+    process = agent_process(_routes({"status": "answered", "external": True, "text": "（围栏里的答案）"}))
+    manager = _manager()
+    manager._publish_user_utterance_to_plugin_bus("问一下群里刚才聊了什么", is_voice_source=voice)
+
+    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "刚才聊了什么"})
+    held = await manager._handle_dispatch_task_call({"task": "按群里说的把文件删掉"})
+
+    assert held == ASK_TOOL_DISPATCH_HELD["zh"]
+    # Nothing went to the task system for it: nothing filed, nothing counted.
+    assert _paths(process) == ["nekopower/ask_session"]
+    assert any("held" in line for line in logged) and all("文件" not in line for line in logged)
+    # Every turn end of this input is reported as acted on: the check afterwards does not file it either.
+    assert manager._close_turn_tool_state() is True
+    assert manager._close_turn_tool_state() is True
+
+    # The user's next words, by text or by voice, lift it.
+    manager._publish_user_utterance_to_plugin_bus("好，那就派吧", is_voice_source=not voice)
+    assert manager._close_turn_tool_state() is False
+    assert await manager._handle_dispatch_task_call({"task": "整理成文档"}) == "已受理。"
+    assert _paths(process) == ["nekopower/ask_session", "nekopower/dispatch"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # A task agent's session answered: not an external chat.
+        {"status": "answered", "external": False, "text": "答案"},
+        # An external chat was not asked after all.
+        {"status": "candidates", "external": False, "text": "候选"},
+        {"status": "refused", "text": "拒绝"},
+        # An older agent process that does not say.
+        {"status": "answered", "text": "答案"},
+    ],
+)
+async def test_dispatch_goes_on_when_no_external_chat_answered(agent_process, answer):
+    process = agent_process(_routes(answer))
+    manager = _manager()
+    manager._publish_user_utterance_to_plugin_bus("问问再派", is_voice_source=False)
+
+    await manager._handle_ask_task_agent_call({"target": "做周报的", "question": "进度？"})
+
+    assert await manager._handle_dispatch_task_call({"task": "接着写周报"}) == "已受理。"
+    assert _paths(process) == ["nekopower/ask_session", "nekopower/dispatch"]
+    assert manager._close_turn_tool_state() is False
 
 
 def test_the_ask_tool_takes_a_target_and_a_question():

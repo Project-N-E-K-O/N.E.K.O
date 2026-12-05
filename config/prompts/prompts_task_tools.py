@@ -204,6 +204,21 @@ ASK_TOOL_NO_ANSWER_IN_TIME = {
     'pt': 'Desta vez nenhuma resposta voltou, nada foi descoberto; não diga que respondeu.',
 }
 
+# ``dispatch_task`` in the rest of a user input in which she was handed an
+# answer from an external chat (group or private): what outsiders said there
+# must not set work going in the same breath (owner, 2026-12-05). Nothing is
+# dispatched; the user's next words lift it.
+ASK_TOOL_DISPATCH_HELD = {
+    'zh': '刚问过外部群聊或私聊会话，这一轮不派任务，这件事没有交出去。需要的话，等用户下一句再说。',
+    'zh-TW': '剛問過外部群聊或私聊會話，這一輪不派任務，這件事沒有交出去。需要的話，等使用者下一句再說。',
+    'en': 'An external group or private chat was just asked, so nothing is dispatched in this turn; this was not handed over. If it is needed, wait for the user\'s next words.',
+    'ja': '外部のグループチャットか個別チャットに尋ねたばかりなので、このターンでは用件を任せません。この用件は渡していません。必要ならユーザーの次の発言を待ってください。',
+    'ko': '방금 외부 단톡이나 개인 대화 세션에 물었으므로 이번 차례에는 일을 맡기지 않습니다. 이 일은 넘기지 않았습니다. 필요하면 사용자의 다음 말을 기다리세요.',
+    'ru': 'Только что спросили внешний групповой или личный чат, поэтому в этом ходе ничего не поручается; это не передано. Если нужно, дождитесь следующих слов пользователя.',
+    'es': 'Se acaba de preguntar a un chat externo de grupo o privado, así que en este turno no se encarga nada; esto no se entregó. Si hace falta, espera a lo siguiente que diga el usuario.',
+    'pt': 'Acabou-se de perguntar a um chat externo de grupo ou privado, então neste turno nada é encarregado; isto não foi entregue. Se for preciso, espere a próxima fala do usuário.',
+}
+
 # What the host answers her with. Rendered with str.format; ``{name}`` is the
 # session's name as the host keeps it.
 ASK_TOOL_RESULTS = {

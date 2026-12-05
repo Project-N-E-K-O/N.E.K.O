@@ -1133,6 +1133,7 @@ async def nekopower_ask_session(payload: Dict[str, Any]):
         "text": answer.text,
         "session_id": answer.session_id,
         "model_calls": answer.model_calls,
+        "external": answer.external,
     }
 
 

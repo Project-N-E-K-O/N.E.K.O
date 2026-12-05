@@ -326,6 +326,10 @@ class LLMSessionManager(
         self._tool_wait_bubble = False
         # The user's own words of the current turn (text input or transcript).
         self._latest_user_utterance = ''
+        # How many user inputs (text or voice) came so far, and at which one she was last
+        # handed an answer from an external chat (ask_task_agent): dispatch waits for the next.
+        self._user_input_seq = 0
+        self._asked_external_at_input = None
         
         # Mode flag: 'audio' or 'text'.
         self.input_mode = 'audio'

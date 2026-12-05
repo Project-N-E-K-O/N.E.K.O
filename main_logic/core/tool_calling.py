@@ -37,6 +37,7 @@ from config.turn_context_settings import (
 )
 from config.prompts.prompts_task_tools import (
     ASK_TOOL_DESCRIPTION,
+    ASK_TOOL_DISPATCH_HELD,
     ASK_TOOL_NAME,
     ASK_TOOL_NO_ANSWER_IN_TIME,
     ASK_TOOL_QUESTION_DESCRIPTION,
@@ -894,6 +895,14 @@ class ToolCallingMixin:
         task = task.strip() if isinstance(task, str) else ""
         if not task:
             return _loc(TASK_TOOL_EMPTY, _lang)
+        if self._asked_external_this_input():
+            # What outsiders said in a chat she was just told about does not set work going in
+            # the same breath (owner, 2026-12-05): nothing is sent, nothing counted.
+            logger.info(
+                "[dispatch_task] held by name=%s mode=%s lang=%s: an external chat was asked in this input",
+                self.lanlan_name, self.input_mode, _lang,
+            )
+            return _loc(ASK_TOOL_DISPATCH_HELD, _lang)
         owner = _reply_observation_owner.get()
         input_id = getattr(owner, "observation_input_id", None)
         current_turn = str(getattr(self, "current_speech_id", "") or "")
@@ -974,6 +983,9 @@ class ToolCallingMixin:
             timeout=ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS,
         )
         text = str((data or {}).get("text") or "").strip()
+        if (data or {}).get("status") == "answered" and (data or {}).get("external") is True:
+            # An answer out of an external chat: no dispatch for the rest of this user input.
+            self._asked_external_at_input = int(getattr(self, "_user_input_seq", 0))
         logger.info(
             "[ask_task_agent] called by name=%s mode=%s lang=%s → %s",
             self.lanlan_name, self.input_mode, _lang,
@@ -982,6 +994,16 @@ class ToolCallingMixin:
         if text:
             return text
         return _loc(ASK_TOOL_NO_ANSWER_IN_TIME if may_have_arrived else ASK_TOOL_UNREACHABLE, _lang)
+
+    def _asked_external_this_input(self) -> bool:
+        """Whether she was handed an answer from an external chat since the user last spoke.
+
+        Counted by user input (``_user_input_seq``, moved on by every text or
+        voice utterance), not by turn: a realtime reply that goes on after a
+        tool result is a turn of its own, and must stay held.
+        """
+        at = getattr(self, "_asked_external_at_input", None)
+        return at is not None and at == int(getattr(self, "_user_input_seq", 0))
 
     # ------------------------------------------------------------------
     # Built-in tool: query_public_knowledge

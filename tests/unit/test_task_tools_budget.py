@@ -22,6 +22,7 @@ from config.prompts.prompts_self_settings import (
 from config.prompts.prompts_sys import SESSION_INIT_NO_NEKOPOWER, SESSION_INIT_PROMPT, SESSION_INIT_PROMPT_AGENT
 from config.prompts.prompts_task_tools import (
     ASK_TOOL_DESCRIPTION,
+    ASK_TOOL_DISPATCH_HELD,
     ASK_TOOL_NAME,
     ASK_TOOL_NO_ANSWER_IN_TIME,
     ASK_TOOL_QUESTION_DESCRIPTION,
@@ -198,6 +199,7 @@ def test_both_opening_sentences_end_with_the_same_sentence_about_speaking_first(
         ASK_TOOL_QUESTION_DESCRIPTION,
         ASK_TOOL_UNREACHABLE,
         ASK_TOOL_NO_ANSWER_IN_TIME,
+        ASK_TOOL_DISPATCH_HELD,
     ],
 )
 def test_every_text_exists_in_all_eight_languages(table):

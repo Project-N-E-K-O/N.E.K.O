@@ -1367,6 +1367,10 @@ class TurnMixin:
         ``__init__`` (bare test managers).
         """
         acted = bool(getattr(self, "_turn_acted_through_tools", False))
+        # A turn in which (or since the user last spoke) she was handed an answer from an
+        # external chat is not checked afterwards either: the check could file what
+        # outsiders said there as work she agreed to, which dispatch itself refuses then.
+        acted = acted or bool(getattr(self, "_asked_external_this_input", lambda: False)())
         self._turn_acted_through_tools = False
         self._turn_has_spoken = False
         # The user's words belong to the turn they started. A later turn she
@@ -2304,6 +2308,9 @@ class TurnMixin:
         # downstream Markdown/code-block grounding sees the exact lines while
         # the plugin bus event still publishes ``cleaned``.
         self._latest_user_utterance = text
+        # A new user input, by text or by voice: what an external chat said in answer before
+        # it no longer holds dispatch back (``ToolCallingMixin._asked_external_this_input``).
+        self._user_input_seq = int(getattr(self, "_user_input_seq", 0)) + 1
         published_at = time.time() if ts is None else ts
         event_id = uuid4().hex
         # Plugin conversations bus: original user wording, paired with _publish_ai_message_to_plugin_bus;

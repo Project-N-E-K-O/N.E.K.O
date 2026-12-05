@@ -848,3 +848,15 @@ async def test_any_other_failure_of_the_copy_stays_counted(host, monkeypatch):
 
     assert (answer.status, answer.reason) == (main_ask.FAILED, "side_ask_error")
     assert await _counted(host) == [(session.id, "delivered")]
+
+
+async def test_only_an_answer_from_an_external_chat_is_marked_external(host, monkeypatch):
+    _stand_in(host, monkeypatch)
+    task, group, dm = await _three(host)
+
+    assert (await host.ask_task_agent(task.id, "?", lang="zh")).external is False
+    assert (await host.ask_task_agent(group.id, "?", lang="zh")).external is True
+    assert (await host.ask_task_agent(dm.id, "?", lang="zh")).external is True
+    # Not asked: nothing came back from the chat.
+    await _chat(host, platform="qq", chat_type="group", chat_id="g-other", shown_as="另一个群")
+    assert (await host.ask_task_agent("QQ群里那个", "?", lang="zh")).external is False

@@ -96,6 +96,9 @@ class MainAskAnswer:
     session_id: str | None = None
     # How many model calls this made: 1 once the question was handed to a copy.
     model_calls: int = 0
+    # Whether what is handed back came from an external chat (a group or a private chat):
+    # the main server takes dispatch away for the rest of that user input.
+    external: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -512,7 +515,7 @@ class MainAsk:
         answer = await atruncate_to_tokens(answer, settings.ASK_TASK_AGENT_ANSWER_MAX_TOKENS)
         nonce = secrets.token_hex(8)
         text = frame(words["answer"].format(name=name, nonce=nonce), answer, nonce)
-        return MainAskAnswer(ANSWERED, text, "", session.id, 1)
+        return MainAskAnswer(ANSWERED, text, "", session.id, 1, external=chosen.kind in ("group", "dm"))
 
     async def _still_bound(self, chosen: Candidate) -> bool:
         """Whether a chat's dialogue session is still the one bound to its chat; always True for a task session."""
