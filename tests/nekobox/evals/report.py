@@ -1348,6 +1348,16 @@ def _agreement_lines(row: dict[str, Any]) -> list[str]:
     return lines
 
 
+def _estimate_line(estimate: dict[str, Any] | None) -> str:
+    if not estimate:
+        return "  - 整次运行的估计：算不出（字面标出的消息还没都问过，或者没抽到没标出的消息）"
+    return (
+        f"  - 整次运行的估计（字面标出的照实算，没标出的 {estimate['unmarked']} 条按随机抽的 {estimate['drawn']} 条放大 {estimate['scale']} 倍）："
+        f"她报了约 {estimate['reported']} 件，多报约 {estimate['over']} 件（多报率约 {_pct(estimate['over_rate'])}），"
+        f"漏报约 {estimate['under']} 件（漏报率约 {_pct(estimate['under_rate'])}）。随机抽的条数少，这个估计粗"
+    )
+
+
 def _ledger_lines(check: dict[str, Any]) -> list[str]:
     if not check:
         return []
@@ -1373,6 +1383,7 @@ def _ledger_lines(check: dict[str, Any]) -> list[str]:
         f"- 模型抽查（新增的模型调用）：该抽 {spot['sampled']} 条消息（字面标出的和随机抽的一成），有回答的 {spot['answered']} 条",
         f"  - 随机抽的 {random_part['messages']} 条（代表整次运行）：她报了 {random_part['reported']} 件，模型认为说出了 {random_part['told']} 件；"
         f"多报 {random_part['over']}（多报率 {_pct(random_part['over_rate'])}），漏报 {random_part['under']}（漏报率 {_pct(random_part['under_rate'])}）",
+        _estimate_line(spot.get("estimate")),
         f"  - 字面标出的 {marked['messages']} 条：多报率 {_pct(marked['over_rate'])}，漏报率 {_pct(marked['under_rate'])}；"
         f"字面标的多报里模型也认为没说出的 {spot['over_marks_confirmed']}/{spot['over_marks_checked']}，"
         f"字面标的漏报里模型也认为说出了的 {spot['under_marks_confirmed']}/{spot['under_marks_checked']}",

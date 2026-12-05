@@ -407,17 +407,46 @@ def _rates(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+def _estimate(answered: list[dict[str, Any]], said: list[Said], checked: dict[str, Any]) -> dict[str, Any] | None:
+    """Over- and under-reporting for the whole run, marked messages as asked and the random part scaled up.
+
+    None while not every marked message has an answer, or no unmarked message
+    was drawn: the two parts are then not the whole run.
+    """
+    marked_seqs = {row["message_seq"] for row in checked["over"]} | {row["message_seq"] for row in checked["under"]}
+    marked = [row for row in answered if row.get("why_sampled") == "marked"]
+    drawn = [row for row in answered if row.get("why_sampled") == "random"]
+    if len(marked) < len(marked_seqs) or not drawn:
+        return None
+    unmarked = [item for item in said if item.seq not in marked_seqs]
+    scale = len(unmarked) / len(drawn)
+    part_marked, part_drawn = _rates(marked), _rates(drawn)
+    reported = part_marked["reported"] + part_drawn["reported"] * scale
+    told = part_marked["told"] + part_drawn["told"] * scale
+    over = part_marked["over"] + part_drawn["over"] * scale
+    under = part_marked["under"] + part_drawn["under"] * scale
+    return {
+        "messages": len(said), "unmarked": len(unmarked), "drawn": len(drawn), "scale": round(scale, 2),
+        "reported": round(reported, 1), "told": round(told, 1), "over": round(over, 1), "under": round(under, 1),
+        "over_rate": round(over / reported, 4) if reported else None, "under_rate": round(under / told, 4) if told else None,
+    }
+
+
 def summary(run_dir: Path, messages: list[blackbox.Message], checked: dict[str, Any]) -> dict[str, Any]:
     """The literal check with what the model said of the sampled messages, and what asking it cost.
 
     Only answers to the questions as the run asks them now count (a run taken
-    up again since can have other candidates for a message). The random
-    part of the sample alone gives the rates for the run as a whole; the
-    marked part says how often the model agrees with a literal mark.
+    up again since can have other candidates for a message). The marked part
+    says how often the model agrees with a literal mark; the random part,
+    small as it is, stands for the messages without a mark. ``estimate``
+    puts the two together for the run as a whole: every marked message is
+    asked about, so its counts are taken as they are, and the random part's
+    counts are scaled up to all unmarked messages.
     """
     stored = _stored(run_dir)
     plan = _plan(run_dir, messages, RANDOM_SHARE) if stored else []
     answered = [stored[(row["item"].seq, row["digest"])] for row in plan if (row["item"].seq, row["digest"]) in stored]
+    said = her_messages(run_dir, messages, _ledger_rows(run_dir)) if plan else []
     over_marks = [(row, fact) for row in answered for fact in row.get("over_marked") or []]
     under_marks = [(row, fact) for row in answered for fact in row.get("under_marked") or []]
     calls = [row for row in records.iter_jsonl(tasks_module.eval_dir(run_dir) / CALLS_FILE) if isinstance(row, dict)]
@@ -434,6 +463,7 @@ def summary(run_dir: Path, messages: list[blackbox.Message], checked: dict[str, 
             "all": _rates(answered),
             "random": _rates([row for row in answered if row.get("why_sampled") == "random"]),
             "marked": _rates([row for row in answered if row.get("why_sampled") == "marked"]),
+            "estimate": _estimate(answered, said, checked),
             "over_marks_confirmed": sum(1 for row, fact in over_marks if fact not in row["said"]),
             "over_marks_checked": len(over_marks),
             "under_marks_confirmed": sum(1 for row, fact in under_marks if fact in row["said"]),

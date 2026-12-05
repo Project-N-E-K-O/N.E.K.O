@@ -598,6 +598,35 @@ async def test_an_outside_judge_takes_the_tasks_and_hands_in_verdicts_over_the_s
     await _refused("compare_runs", {"run": RUN, "baseline": "no-such-run"}, "no-such-run")
 
 
+async def test_the_simulated_users_own_judgements_are_read_as_she_wrote_them_and_as_verdicts(run_dir, words_only):
+    record = run_dir / "record"
+    _jsonl(record / "simuser_notes.jsonl", [
+        {"sim_time": "2027-03-01T20:00:20", "sim_day": 1, "session_id": "d01-evening", "item": "R5", "item_as_written": "R5",
+         "verdict": "fail", "verdict_as_written": "fail", "message_seq": 2, "fact_id": None, "why": f"仓鼠看成别的了 {SECRET}"},
+        # An item this server does not know yet: carried as it came.
+        {"sim_time": "2027-03-02T08:00:05", "sim_day": 2, "session_id": "d02-morning", "item": "", "item_as_written": "R9",
+         "verdict": "", "verdict_as_written": "meh", "message_seq": None, "fact_id": None, "why": "以后才有的项目"},
+    ])
+    _jsonl(record / "simuser_moments.jsonl", [
+        {"session_id": "d01-evening", "kind": "evening", "day": 1, "how": "walk_away", "want_to_come_back": 4},
+        {"session_id": "d02-morning", "kind": "morning", "day": 2, "how": "a_way_added_later", "want_to_come_back": 2},
+    ])
+    before = await _ok("read_simuser_notes", {"run": RUN})
+    assert before["count"] == 2 and before["in_scores"] is False and "evaluate_run first" in before["verdicts_note"]
+    assert before["by_item"] == {"R5": {"fail": 1}, "R9": {"meh": 1}}
+    assert [row["mean"] for row in before["come_back"]["by_day"]] == [4.0, 2.0]
+    await _ok("evaluate_run", {"run": RUN})
+    after = await _ok("read_simuser_notes", {"run": RUN, "day": 1})
+    assert after["count"] == 1 and after["judge"] == "simuser:unknown"
+    assert [(row["task_id"], [item["verdict"] for item in row["items"]]) for row in after["verdicts"]] == [
+        ("conv-d01-evening", ["misread_image"]),
+    ]
+    second_day = await _ok("read_simuser_notes", {"run": RUN, "session_id": "d02-morning"})
+    assert second_day["verdicts"] == [] and [row["why"] for row in second_day["unplaced"]] == ["no_counterpart"]
+    # Her notes are no judge's verdicts: the judges the report could pick from are still none.
+    assert (await _ok("judge_progress", {"run": RUN}))["judges"] == {}
+
+
 async def test_what_a_judge_reads_is_cleaned_before_it_is_cut(run_dir, words_only):
     await _ok("evaluate_run", {"run": RUN})
     path = run_dir / "eval" / "tasks.json"

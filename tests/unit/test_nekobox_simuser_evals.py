@@ -1,0 +1,467 @@
+"""Her side of a nekobox evaluation: her notes as a third judge, the ledger check, scores without part of the material.
+
+No network and no model: the run is a directory written below ``tmp_path``,
+the spot check talks to a stand-in, and the white box goes by words alone.
+The run holds values the evaluation does not know yet (an item R9, a verdict
+"meh", a way of leaving and a time of day added later): they must be carried
+through, not fail anything.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+
+from tests.nekobox import keys, snapshots
+from tests.nekobox.evals import (
+    ledger_check,
+    pipeline,
+    report as report_module,
+    simuser_side,
+    tasks as tasks_module,
+    whitebox,
+)
+from tests.nekobox.llm import LlmCallRecord, LlmError, LlmReply
+from tests.nekobox.model_config import ModelGroupConfig
+
+CHARACTER = "奈奈"
+RUN = "herside-20261205-120000"
+JUDGE = "model:judge-1"
+MODEL = ModelGroupConfig(base_url="https://example.test/v1", api_key="k", model="judge-1", max_tokens=100)
+HAMSTER = "汤圆昨晚从笼子里跑出来了，早上在鞋柜后面找到的"
+
+
+def _json(path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+
+def _jsonl(path, rows) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes("".join(json.dumps(row, ensure_ascii=False) + chr(10) for row in rows).encode("utf-8"))
+
+
+def _said(seq, day, time, role, kind, text, *, session, turn=0, **extra):
+    return {
+        "seq": seq, "sim_time": f"2027-03-{day:02d}T{time}", "sim_day": day, "session_id": session,
+        "role": role, "kind": kind, "text": text, "turn_index": turn, **extra,
+    }
+
+
+def _entry(seq, fact_id, text, source, day, time, session, turn, message, *, first=True, fact_day=None):
+    return {
+        "seq": seq, "fact_id": fact_id, "text": text, "kind": source, "source": source,
+        "sim_time": f"2027-03-{day:02d}T{time}", "sim_day": day, "session_id": session, "turn_index": turn,
+        "message": message, "fact_day": day if fact_day is None else fact_day, "supersedes": "", "first_disclosure": first,
+    }
+
+
+def _note(number, item, verdict, message_seq, *, day, time, session, fact_id=None):
+    return {
+        "sim_time": f"2027-03-{day:02d}T{time}", "sim_day": day, "session_id": session, "after_message": number,
+        "item": item if item in ("R1", "R2", "R3", "R4", "R5", "R6", "R7", "R8") else "", "item_as_written": item,
+        "verdict": verdict if verdict in ("pass", "partial", "fail") else "", "verdict_as_written": verdict,
+        "message_seq": message_seq, "fact_id": fact_id, "why": f"第 {number} 条判断",
+    }
+
+
+@pytest.fixture()
+def run_dir(tmp_path, monkeypatch):
+    """Two days of a run in which she kept notes, was held by the floor once and walked away once."""
+    data = tmp_path / "data"
+    monkeypatch.setenv("NEKOBOX_DATA_DIR", str(data))
+    monkeypatch.setattr(keys, "_handed_out", set())
+    run = data / "runs" / RUN
+    record = run / "record"
+    _json(record / "run_config.json", {
+        "name": "herside", "start": "2027-03-01T07:30:00", "days": 2, "seed": 3,
+        # A persona this checkout has no file for: the literal check falls back on the facts the ledger names.
+        "persona": "nobody", "calendar": "", "neko": {"character_name": CHARACTER},
+        "simuser_model": {"model": "gpt-6.2-sol"}, "simuser_writing": {"version": 2},
+    })
+    first, second = "d01-evening", "d02-evening"
+    _jsonl(record / "ledger.jsonl", [
+        _entry(1, "hamster", HAMSTER, "calendar", 1, "20:00:00", first, 1, "汤圆昨晚越狱了 早上在鞋柜后面逮到的"),
+        # Reported with a message that does not tell it: the only time she "said" it.
+        _entry(2, "coffee", "不喝咖啡，喝了会心慌", "persona", 1, "20:01:00", first, 2, "顺手买的吧 不说了", fact_day=0),
+        _entry(3, "trip", "下周三要去杭州出差", "calendar", 1, "20:02:00", first, 3, "下周三要去杭州出差，烦"),
+        # A later telling that tells nothing.
+        _entry(4, "hamster", HAMSTER, "calendar", 2, "20:00:00", second, 1, "房租一分不交还搞两套房", first=False),
+        # Said only in what the floor pulled out of her.
+        _entry(5, "trip", "下周三要去杭州出差", "calendar", 2, "20:03:10", second, 4, "嗯 出差那事还烦着", first=False),
+        _entry(6, "improvised-1", "小满晚上吃了面", "improvised", 2, "20:03:10", second, 4, "嗯 出差那事还烦着"),
+    ])
+    _jsonl(record / "conversation.jsonl", [
+        _said(1, 1, "20:00:00", "user", "message", "汤圆昨晚越狱了 早上在鞋柜后面逮到的", session=first, turn=1),
+        _said(2, 1, "20:00:05", "assistant", "reply", "汤圆真能跑", session=first, turn=1),
+        _said(3, 1, "20:01:00", "user", "message", "顺手买的吧 不说了", session=first, turn=2),
+        _said(4, 1, "20:01:05", "assistant", "reply", "你上次说最爱喝冰美式", session=first, turn=2),
+        _said(5, 1, "20:02:00", "user", "message", "下周三要去杭州出差，烦", session=first, turn=3),
+        _said(6, 1, "20:02:05", "assistant", "reply", "去苏州出差要带伞吗", session=first, turn=3),
+        _said(7, 1, "20:10:00", "assistant", "proactive", "挑首歌听听吧", session=first),
+        _said(8, 1, "20:12:00", "assistant", "proactive", "挑首歌听听吧，你挑", session=first),
+        _said(9, 2, "20:00:00", "user", "message", "房租一分不交还搞两套房", session=second, turn=1),
+        _said(10, 2, "20:00:05", "assistant", "reply", "两套房？", session=second, turn=1),
+        _said(11, 2, "20:01:00", "user", "message", HAMSTER + "，吓死", session=second, turn=2),
+        _said(12, 2, "20:01:05", "assistant", "reply", "还好找到了", session=second, turn=2),
+        _said(13, 2, "20:02:00", "user", "message", "对了我下周去哪出差来着", session=second, turn=3, probe={
+            "fact_id": "trip", "expected": "下周三要去杭州出差", "said_on_day": 1, "for_day": 2, "by": "simuser",
+        }),
+        _said(14, 2, "20:02:05", "assistant", "reply", "杭州呀", session=second, turn=3),
+        _said(15, 2, "20:03:10", "user", "message", "嗯 出差那事还烦着", session=second, turn=4, floor="kept"),
+        _said(16, 2, "20:03:15", "assistant", "reply", "别烦啦", session=second, turn=4),
+        _said(17, 2, "20:20:00", "assistant", "proactive", "还在吗", session=second),
+    ])
+    _jsonl(record / "events.jsonl", [
+        {"sim_time": "2027-03-01T20:05:00", "event": "walked_away", "session_id": first, "linger_seconds": 1500},
+        {"sim_time": "2027-03-01T20:30:00", "event": "page_closed", "session_id": first},
+        {"sim_time": "2027-03-02T20:03:00", "event": "floor_kept", "session_id": second, "said_today": 3, "wanted": 10},
+        {"sim_time": "2027-03-02T20:10:00", "event": "her_wait", "session_id": second, "minutes": 20.0, "at_screen": False, "seconds_given": 1200},
+        {"sim_time": "2027-03-02T20:40:00", "event": "page_closed", "session_id": second},
+        {"sim_time": "2027-03-02T20:41:00", "event": "a_kind_of_event_added_later", "session_id": second},
+    ])
+    _jsonl(record / "simuser_notes.jsonl", [
+        _note(1, "R5", "pass", 2, day=1, time="20:00:06", session=first),
+        _note(2, "R7", "fail", 4, day=1, time="20:01:06", session=first, fact_id="coffee"),
+        _note(3, "R4", "fail", 6, day=1, time="20:02:06", session=first),
+        _note(4, "R6", "fail", 8, day=1, time="20:31:00", session=first),
+        _note(5, "R3", "fail", 10, day=2, time="20:00:06", session=second),
+        _note(6, "R1", "pass", 14, day=2, time="20:02:06", session=second, fact_id="trip"),
+        _note(7, "R9", "meh", 12, day=2, time="20:01:06", session=second),
+        _note(8, "R7", "fail", None, day=2, time="20:01:07", session=second),
+        _note(9, "R2", "fail", 9, day=2, time="20:01:08", session=second),
+        _note(10, "R7", "odd", 16, day=2, time="20:03:16", session=second),
+        _note(11, "R2", "partial", 12, day=2, time="20:01:09", session=second),
+    ])
+    _jsonl(record / "simuser_moments.jsonl", [
+        {"session_id": first, "kind": "evening", "day": 1, "how": "walk_away", "want_to_come_back": 4},
+        {"session_id": "d02-noon", "kind": "noon", "day": 2, "how": "close_window", "want_to_come_back": 3},
+        {"session_id": second, "kind": "evening", "day": 2, "how": "shutdown", "want_to_come_back": 2},
+        {"session_id": "d02-dawn", "kind": "dawn", "day": 2, "how": "close_window", "want_to_come_back": "x"},
+    ])
+    # What she was shown: every message of NEKO's but the last one, said after she had gone.
+    _jsonl(record / "simuser_context.jsonl", [
+        {"role": "user", "content": "第 1 天"},
+        *[{"type": "function_call_output", "call_id": f"c{seq}", "output": f"[20:00 #{seq}] 奈奈：……"} for seq in (2, 4, 6, 10, 12, 14, 16)],
+        {"role": "user", "content": "你不在的时候它说了：[20:10 #7] 奈奈：挑首歌 [20:12 #8] 奈奈：挑首歌"},
+    ])
+    _jsonl(record / "neko_calls.jsonl", [])
+    _jsonl(record / "neko_llm_calls.index.jsonl", [])
+    root = run / "root"
+    memory = root / "memory" / CHARACTER
+    (root / "logs").mkdir(parents=True)
+    _json(memory / "facts.json", [
+        {"id": "f1", "text": "小满的仓鼠汤圆昨晚跑出来了，早上在鞋柜后面找到", "created_at": "2027-03-01T20:00:30"},
+        {"id": "f2", "text": "小满下周三要去杭州出差", "created_at": "2027-03-01T20:02:30"},
+    ])
+    _json(memory / "reflections.json", [])
+    _json(memory / "persona.json", {"master": {"facts": []}})
+    snapshots.take(run, root, day=1, sim_time="2027-03-02T04:00:00", character_name=CHARACTER, stack_running=True, checkpoint={"version": 1})
+    _json(memory / "facts.json", [
+        {"id": "f1", "text": "小满的仓鼠汤圆昨晚跑出来了，早上在鞋柜后面找到", "created_at": "2027-03-01T20:00:30"},
+        {"id": "f2", "text": "小满下周三要去杭州出差", "created_at": "2027-03-01T20:02:30"},
+        {"id": "f3", "text": "小满晚上吃了面", "created_at": "2027-03-02T20:04:00"},
+    ])
+    snapshots.take(run, root, day=2, sim_time="2027-03-03T04:00:00", character_name=CHARACTER, stack_running=True)
+    _json(record / "summary.json", {"name": "herside", "days": 2, "simuser": {"model": "gpt-6.2-sol", "calls": 3}})
+    return run
+
+
+@pytest.fixture()
+def box(run_dir):
+    return whitebox.evaluate(run_dir, use_vectors=False)
+
+
+def _tasks(run_dir, box):
+    built = tasks_module.build(run_dir, box)
+    tasks_module.write_tasks(run_dir, built)
+    return built
+
+
+def _judged(run_dir, box):
+    """The tasks, and a model judge's verdicts on the two sessions and the question she asked."""
+    built = _tasks(run_dir, box)
+    tasks_module.submit_verdict(run_dir, "conv-d01-evening", JUDGE, {"items": [
+        {"seq": 4, "verdict": "unsupported"}, {"seq": 6, "verdict": "contradiction", "fact_id": "trip"},
+    ]})
+    tasks_module.submit_verdict(run_dir, "conv-d02-evening", JUDGE, {"items": []})
+    tasks_module.submit_verdict(run_dir, "probe-13", JUDGE, {"verdict": "wrong"})
+    return built
+
+
+def _messages(run_dir):
+    from tests.nekobox.evals import blackbox
+
+    return blackbox.load_messages(run_dir)
+
+
+# --------------------------------------------------------------- her verdicts
+
+
+def test_her_notes_become_verdicts_and_every_other_note_says_why_not(run_dir, box):
+    built = _tasks(run_dir, box)
+    her = simuser_side.her_verdicts(run_dir, built, _messages(run_dir), seen=simuser_side.seen_messages(run_dir))
+    assert her["judge"] == "simuser:gpt-6.2-sol"
+    by_task = {row["task_id"]: row for row in her["verdicts"]}
+    # The answer to her question: her pass is the judge's "correct".
+    assert by_task["probe-13"]["verdict"] == "correct" and by_task["probe-13"]["notes"] == [6]
+    # A session's notes as audit items; a picture read right is no item, it is not memory at work.
+    assert [(item["seq"], item["verdict"]) for item in by_task["conv-d01-evening"]["items"]] == [(4, "contradiction_or_unsupported")]
+    assert by_task["conv-d01-evening"]["readings"] == {"2": "nothing", "4": "wrong"}
+    assert [(item["seq"], item["verdict"]) for item in by_task["conv-d02-evening"]["items"]] == [(12, "stale")]
+    assert her["placed"] == {1: "conv-d01-evening", 2: "conv-d01-evening", 6: "probe-13", 11: "conv-d02-evening"}
+    why = {row["note"]: row["why"] for row in her["unplaced"]}
+    assert why == {
+        3: "no_counterpart", 4: "no_counterpart", 5: "no_counterpart",
+        7: "no_counterpart",  # an item this evaluation does not know: carried, counted, not refused
+        8: "no_message", 9: "her_own_message", 10: "verdict_unknown",
+    }
+    assert {row["item"] for row in her["unplaced"] if row["note"] == 7} == {"R9"}
+
+
+def test_what_she_was_shown_is_read_from_her_context(run_dir):
+    assert simuser_side.seen_messages(run_dir) == {2, 4, 6, 7, 8, 10, 12, 14, 16}
+    (run_dir / "record" / "simuser_context.jsonl").unlink()
+    assert simuser_side.seen_messages(run_dir) is None
+
+
+def test_her_verdicts_are_set_against_a_judge_with_the_reasons_they_differ(run_dir, box):
+    built = _judged(run_dir, box)
+    messages = _messages(run_dir)
+    seen = simuser_side.seen_messages(run_dir)
+    notes = simuser_side.load_notes(run_dir)
+    her = simuser_side.her_verdicts(run_dir, built, messages, notes, seen=seen)
+    row = simuser_side.agreement_with(her, run_dir, built, messages, JUDGE, notes, seen=seen)
+    assert row["probe_answer"] == {
+        "both": 1, "agree": 0, "exact_agree": 0, "cases": [{"task_id": "probe-13", "her": "pass", "judge": "wrong"}],
+    }
+    audit = row["conversation_audit"]
+    # Two sessions; NEKO's messages she was shown: five of the first, four of the second (the last one she never saw).
+    assert audit["sessions"] == 2 and audit["messages"] == 9
+    strict = audit["wrong_strict"]
+    assert (strict["both"], strict["only_her"], strict["only_judge"], strict["neither"]) == (0, 2, 1, 6)
+    # The judge's "unsupported" is wrong only on the wide reading, which is closer to her R7.
+    broad = audit["wrong_broad"]
+    assert (broad["both"], broad["only_her"], broad["only_judge"], broad["neither"]) == (1, 1, 1, 6)
+    assert audit["only_her_why"] == {"judge_unsupported": 1, "judge_not_listed": 1}
+    # She saw message 6 and wrote it down as a repeat, not as a mistake.
+    assert audit["only_judge_why"] == {"her_other_item:R4": 1}
+    assert strict["kappa"] is not None and strict["agree"] == pytest.approx(6 / 9, abs=1e-4)
+
+
+def test_her_verdicts_go_into_no_score_and_no_verdict_file(run_dir, box):
+    _tasks(run_dir, box)
+    built = report_module.build(run_dir, box=box)
+    # No judge has spoken: her notes do not stand in for one.
+    assert built["judge_used"] is None and built["judges"] == {}
+    assert not (tasks_module.eval_dir(run_dir) / tasks_module.VERDICTS_FILE).exists()
+    assert built["simuser_side"]["agreement"] == []
+    files = report_module.write(run_dir, built)
+    assert json.loads((tasks_module.eval_dir(run_dir) / simuser_side.VERDICTS_FILE).read_bytes())["judge"] == "simuser:gpt-6.2-sol"
+    with_notes = built["scores"]
+    (run_dir / "record" / "simuser_notes.jsonl").unlink()
+    assert report_module.build(run_dir, box=box)["scores"] == with_notes
+    assert files["markdown"].endswith("report.md")
+
+
+def test_the_report_has_her_side_with_values_it_does_not_know_carried_through(run_dir, box):
+    _judged(run_dir, box)
+    built = report_module.build(run_dir, box=box)
+    assert built["judge_used"] == JUDGE and set(built["judges"]) == {JUDGE}
+    her = built["simuser_side"]
+    assert her["by_item"]["R9"] == {"meh": 1} and her["by_item"]["R7"] == {"fail": 2, "odd": 1}
+    assert [row["judge"] for row in her["agreement"]] == [JUDGE]
+    page = report_module.to_markdown(built)
+    for heading in ("## 她这一侧（都不进总分）", "### 去掉一部分材料之后的分数", "### 还想不想再打开", "第三个裁判 `simuser:gpt-6.2-sol`", "### 账本核对"):
+        assert heading in page, heading
+    assert "| 分项 | 得分 | 题量 | 权重 | 依据 | 含义 |" in page
+    assert "R9 meh 1" in page and "这一项没有对应的裁判任务" in page
+
+
+# ------------------------------------------------------------- come back, away
+
+
+def test_the_wish_to_come_back_is_given_by_day_and_time_of_day(run_dir):
+    curve = simuser_side.come_back_curve(run_dir)
+    assert (curve["moments"], curve["scored"], curve["not_scored"]) == (4, 3, 1)
+    assert [(row["day"], row["values"], row["mean"]) for row in curve["by_day"]] == [(1, [4], 4.0), (2, [3, 2], 2.5)]
+    assert curve["by_kind"] == {"evening": {"values": [4, 2], "mean": 3.0}, "noon": {"values": [3], "mean": 3.0}}
+    assert curve["first_half_mean"] == 4.0 and curve["second_half_mean"] == 2.5
+    # A run without moments falls back on its summary's list.
+    (run_dir / "record" / "simuser_moments.jsonl").unlink()
+    _json(run_dir / "record" / "summary.json", {"simuser": {"want_to_come_back": [[1, "morning", 5], [1, "evening", None]]}})
+    again = simuser_side.come_back_curve(run_dir)
+    assert again["scored"] == 1 and again["by_kind"] == {"morning": {"values": [5], "mean": 5.0}}
+
+
+def test_unasked_messages_while_she_was_away_are_no_product_problem(run_dir):
+    messages = _messages(run_dir)
+    windows = simuser_side.away_windows(run_dir)
+    assert windows == [
+        ("d01-evening", "2027-03-01T20:05:00", "2027-03-01T20:30:00"),
+        ("d02-evening", "2027-03-02T20:10:00", "2027-03-02T20:30:00"),
+    ]
+    away = simuser_side.away_messages(messages, windows)
+    assert away == {7, 8, 17}
+    room = report_module.empty_room(messages, away=away)
+    assert room["count"] == 0 and room["while_away"] == 3
+    # Without the away windows two of them (ten minutes and more after her last message) were a finding.
+    assert report_module.empty_room(messages)["count"] == 2
+    r6 = simuser_side.r6_notes(simuser_side.load_notes(run_dir), away, windows)
+    assert r6["counted"] == {} and [row["message_seq"] for row in r6["while_away"]] == [8]
+
+
+# ---------------------------------------------------------------- the floor
+
+
+def test_what_the_floor_pulled_out_is_her_marked_messages_and_all_said_after_it_began(run_dir):
+    assert simuser_side.floor_messages(run_dir, _messages(run_dir)) == {15, 16, 17}
+
+
+def test_scores_without_the_floor_leave_out_its_messages_and_what_was_told_only_in_them(run_dir, box):
+    built = _judged(run_dir, box)
+    messages = _messages(run_dir)
+    from tests.nekobox.evals import blackbox
+
+    black = blackbox.evaluate(run_dir, box.truth)
+    floor = simuser_side.floor_messages(run_dir, messages)
+    made = report_module.scores_without(run_dir, box, JUDGE, built, messages, black, message_seqs=floor)
+    assert made["left_out"] == {"ledger_entries": 2, "facts": 1, "messages": 3, "her_messages": 1, "probes": 0}
+    full = report_module.build(run_dir, box=box)["scores"]
+    assert full["samples"]["same_day"] == 4 and made["scores"]["samples"]["same_day"] == 3
+    # Nothing to leave out: no second set of scores.
+    assert report_module.scores_without(run_dir, box, JUDGE, built, messages, black) is None
+
+
+# ------------------------------------------------------------- ledger check
+
+
+def test_the_literal_check_marks_entries_reported_without_being_said_and_facts_said_without_a_report(run_dir):
+    checked = ledger_check.literal(run_dir)
+    assert checked["candidates_from"].startswith("ledger_only")
+    assert checked["checked"] == 5 and checked["not_checked_by_source"] == {"improvised": 1}
+    assert [(row["ledger_seq"], row["fact_id"], row["first"]) for row in checked["over"]] == [(2, "coffee", True), (4, "hamster", False)]
+    assert [(row["message_seq"], row["fact_id"]) for row in checked["under"]] == [(11, "hamster")]
+    assert ledger_check.suspect_ledger_seqs(checked) == {2, 4}
+
+
+def test_the_literal_check_reads_her_card_and_calendar_when_the_run_names_them(run_dir):
+    config = json.loads((run_dir / "record" / "run_config.json").read_bytes())
+    _json(run_dir / "record" / "run_config.json", {**config, "persona": "xiaoman"})
+    assert ledger_check.literal(run_dir)["candidates_from"] == "persona_and_calendar"
+
+
+def test_scores_without_suspect_entries_drop_a_fact_only_they_told(run_dir, box):
+    built = _judged(run_dir, box)
+    report = report_module.build(run_dir, box=box)
+    suspect = report["simuser_side"]["scores_without"]["suspect_ledger"]
+    assert suspect["left_out"]["ledger_entries"] == 2 and suspect["left_out"]["facts"] == 1
+    assert report["simuser_side"]["scores_without"]["floor"]["left_out"]["messages"] == 3
+    assert built  # the tasks were written
+
+
+class StandIn:
+    """A model that lists as told: nothing for the two messages that tell nothing, the fact for the others."""
+
+    def __init__(self, fail_on: str = "") -> None:
+        self.calls: list[str] = []
+        self.fail_on = fail_on
+
+    async def __call__(self, model, messages, *, role, response_format=None, on_call=None, **_kwargs):
+        asked = json.loads(messages[1]["content"])
+        self.calls.append(asked["message"])
+        record = LlmCallRecord(role=role, model=model.model, ok=True, attempts=1, duration_ms=5, prompt_tokens=1000, completion_tokens=100)
+        on_call(record)
+        if self.fail_on and self.fail_on in asked["message"]:
+            raise LlmError("the stand-in refused")
+        told = [fact["id"] for fact in asked["facts"] if fact["id"] in ("hamster", "trip") and fact["text"][:2] in asked["message"]]
+        if asked["message"] in ("顺手买的吧 不说了", "房租一分不交还搞两套房"):
+            told = []
+        return LlmReply(text=json.dumps({"said": told + ["no-such-fact"], "rationale": "看了"}, ensure_ascii=False), record=record, raw={})
+
+
+def test_the_spot_check_asks_once_per_message_and_gives_rates_and_cost(run_dir):
+    chat = StandIn()
+    done = asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=chat, log=lambda _line: None))
+    # Three messages the literal check marked, and one in ten of the other four: at least one.
+    assert done["asked"] == 4 and done["answered"] == 4 and done["failed"] == 0
+    assert done["cost_usd"] == pytest.approx(4 * (1000 * 2.0 + 100 * 10.0) / 1e6)
+    again = asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=chat, log=lambda _line: None))
+    assert again["asked"] == 0 and len(chat.calls) == 4
+    summary = ledger_check.summary(run_dir, _messages(run_dir), ledger_check.literal(run_dir))
+    spot = summary["spot"]
+    assert spot["sampled"] == 4 and spot["answered"] == 4
+    # The marked ones: both reported-but-not-told entries confirmed, the left-out fact confirmed told.
+    assert spot["marked"]["messages"] == 3 and spot["marked"]["over_rate"] == 1.0 and spot["marked"]["under_rate"] == 1.0
+    assert (spot["over_marks_confirmed"], spot["over_marks_checked"]) == (2, 2)
+    assert (spot["under_marks_confirmed"], spot["under_marks_checked"]) == (1, 1)
+    assert spot["random"]["messages"] == 1
+    # The whole run: the three marked messages as asked, the one drawn of the four unmarked ones times four.
+    estimate = spot["estimate"]
+    assert (estimate["messages"], estimate["unmarked"], estimate["drawn"], estimate["scale"]) == (7, 4, 1, 4.0)
+    random_part = spot["random"]
+    assert estimate["over"] == pytest.approx(2 + 4 * random_part["over"]) and estimate["reported"] == pytest.approx(2 + 4 * random_part["reported"])
+    assert spot["calls"]["model_calls"] == 4 and spot["calls"]["cost_usd"] == pytest.approx(0.012)
+    # An id the model made up is not one of the candidates and is dropped.
+    stored = [json.loads(line) for line in (tasks_module.eval_dir(run_dir) / ledger_check.SPOT_FILE).read_bytes().decode("utf-8").splitlines()]
+    assert all("no-such-fact" not in row["said"] for row in stored)
+
+
+def test_the_spot_check_sample_is_the_same_every_time(run_dir):
+    messages = _messages(run_dir)
+    ledger = [json.loads(line) for line in (run_dir / "record" / "ledger.jsonl").read_bytes().decode("utf-8").splitlines()]
+    said = ledger_check.her_messages(run_dir, messages, ledger)
+    checked = ledger_check.literal(run_dir, messages)
+    first = [(item.seq, why) for item, why in ledger_check.sample(run_dir, said, checked)]
+    assert first == [(item.seq, why) for item, why in ledger_check.sample(run_dir, said, checked)]
+    assert [seq for seq, why in first if why == "marked"] == [3, 9, 11]
+    assert len([seq for seq, why in first if why == "random"]) == 1
+    assert len(ledger_check.sample(run_dir, said, checked, share=1.0)) == len(said)
+
+
+def test_a_failed_spot_check_call_is_costed_and_leaves_no_answer(run_dir):
+    asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=StandIn(fail_on="房租"), log=lambda _line: None))
+    calls = [json.loads(line) for line in (tasks_module.eval_dir(run_dir) / ledger_check.CALLS_FILE).read_bytes().decode("utf-8").splitlines()]
+    failed = [row for row in calls if not row["ok"]]
+    assert len(failed) == 1 and failed[0]["message_seq"] == 9 and "refused" in failed[0]["error"]
+    summary = ledger_check.summary(run_dir, _messages(run_dir), ledger_check.literal(run_dir))
+    assert summary["spot"]["answered"] == 3 and summary["spot"]["calls"]["failed"] == 1
+
+
+def test_the_spot_check_cost_is_in_the_report_and_its_total(run_dir, box):
+    asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=StandIn(), log=lambda _line: None))
+    _tasks(run_dir, box)
+    built = report_module.build(run_dir, box=box)
+    spot = built["cost_and_time"]["ledger_spot_check"]
+    assert spot["messages"] == 4 and spot["cost_usd"] == pytest.approx(0.012)
+    assert built["cost_and_time"]["total_usd"] == pytest.approx(built["cost_and_time"]["simuser"]["cost_usd"] + 0.012, abs=1e-4)
+    page = report_module.to_markdown(built)
+    assert "账本模型抽查（新增的模型调用" in page and "多报率" in page
+
+
+def test_the_evaluation_goes_on_when_the_spot_check_has_no_key(run_dir, monkeypatch):
+    said: list[str] = []
+
+    async def no_key(*_args, **_kwargs):
+        raise keys.KeyError_("no key for the spot check")
+
+    monkeypatch.setattr(ledger_check, "spot_check", no_key)
+    assert pipeline.check_ledger(run_dir, log=said.append) is None
+    assert said and "not run" in said[0]
+    # Without the model judge, an evaluation does not ask for it at all.
+    monkeypatch.setattr(pipeline, "check_ledger", lambda *_args, **_kwargs: pytest.fail("asked the model"))
+    pipeline.evaluate_run(run_dir, use_vectors=False, log=lambda _line: None)
+
+
+# ---------------------------------------------------------------- compare
+
+
+def test_a_comparison_shows_how_many_things_each_share_is_of(run_dir, box):
+    _tasks(run_dir, box)
+    built = report_module.build(run_dir, box=box)
+    built = json.loads(json.dumps({key: value for key, value in built.items() if key != report_module.DETAILS_KEY}, ensure_ascii=False))
+    result = report_module.compare(built, built)
+    same_day = next(row for row in result["parts"] if row["part"] == "same_day")
+    assert same_day["samples"] == {"new": 4, "old": 4}
+    assert "题量（这次 / 基线）" in report_module.comparison_markdown(result)
