@@ -13,7 +13,6 @@ no model or network is used.
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from queue import Queue
 from types import SimpleNamespace
@@ -88,7 +87,7 @@ async def _setup(monkeypatch):
     import main_logic.omni_realtime_client._gemini_support as gemini_support
 
     monkeypatch.setattr(
-        gemini_support, "types", SimpleNamespace(FunctionResponse=lambda **kwargs: SimpleNamespace(**kwargs))
+        gemini_support, "types", SimpleNamespace(FunctionResponse=SimpleNamespace)
     )
     manager = _manager()
     sent: list[str] = []

@@ -54,6 +54,26 @@ class _Manager(ToolCallingMixin, TurnMixin, NotifyMixin):
 
 @pytest.fixture(autouse=True)
 def _isolated(monkeypatch):
+    # The dispatch hold compares when speech was heard with when she asked, strictly: on a
+    # coarse clock two readings in a row can be equal. The two modules that read it get a
+    # clock that never gives the same reading twice (the real time, nudged forward).
+    import time as real_time
+
+    import main_logic.core.tool_calling as tool_calling_module
+    import main_logic.core.turn as turn_module
+
+    class _Clock:
+        last = 0.0
+
+        def __getattr__(self, name):
+            return getattr(real_time, name)
+
+        def time(self) -> float:
+            _Clock.last = max(real_time.time(), _Clock.last + 1e-6)
+            return _Clock.last
+
+    monkeypatch.setattr(tool_calling_module, "time", _Clock())
+    monkeypatch.setattr(turn_module, "time", _Clock())
     public_knowledge.reset_for_tests()
     monkeypatch.setattr(public_knowledge, "_next_check_at", float("inf"))
     monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
@@ -700,11 +720,9 @@ async def test_gemini_sending_the_tool_call_before_any_words_does_not_lift_the_h
 async def test_a_boundary_for_speech_heard_before_she_asked_does_not_lift_the_hold(agent_process):
     # Gemini: the speech that the turn is opened for was heard before the ask, even after an early
     # turn_complete ended a turn in between.
-    import time as _time
-
     agent_process(_routes({"status": "answered", "external": True, "text": "答案"}))
     manager = _manager()
-    spoke_at = _time.time()
+    spoke_at = 1.0  # long before she asked
     await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
     manager._publish_user_utterance_to_plugin_bus("问问群里", is_voice_source=True)
     manager._close_turn_tool_state()
@@ -713,7 +731,8 @@ async def test_a_boundary_for_speech_heard_before_she_asked_does_not_lift_the_ho
     assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
     # Speech heard after she asked, behind a boundary after a turn ended: a new input.
     manager._close_turn_tool_state()
-    manager._note_user_input_boundary(spoke_at=_time.time())
+    asked_at = manager._asked_external_at_input[3]
+    manager._note_user_input_boundary(spoke_at=asked_at + 1.0)
     manager._publish_user_utterance_to_plugin_bus("好，派吧", is_voice_source=True)
     assert await manager._handle_dispatch_task_call({"task": "整理成文档"}) == "已受理。"
 
