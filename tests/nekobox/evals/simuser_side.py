@@ -142,7 +142,8 @@ def seen_messages(run_dir: Path) -> set[int] | None:
         return None
     seen: set[int] = set()
     for row in records.iter_jsonl(path):
-        if not isinstance(row, dict):
+        # Her instructions show what a numbered line looks like; that number is no message of NEKO's.
+        if not isinstance(row, dict) or row.get("role") in ("system", "developer"):
             continue
         for name in ("output", "content"):
             value = row.get(name)

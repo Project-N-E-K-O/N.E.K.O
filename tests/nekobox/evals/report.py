@@ -849,11 +849,22 @@ def scores_without(
     labels = tasks_module.presence_labels(run_dir, judge, tasks) if judge else None
     white = smaller.results(labels or None, with_prompts=False)
     gone = set(box.truth.facts) - set(truth.facts)
-    kept_probes = [
-        row for row in black.get("probes") or []
-        if row["question_seq"] not in message_seqs and row.get("reply_seq") not in message_seqs
-        and (row.get("fact_id") is None or str(row["fact_id"]) in truth.facts)
-    ]
+    asked_at = {message.seq: message.sim_time for message in messages}
+
+    def still_asked(row: dict[str, Any]) -> bool:
+        """A question that still has the telling it was asked about: none left out that came no later than the day it was checked against."""
+        if row["question_seq"] in message_seqs or row.get("reply_seq") in message_seqs:
+            return False
+        if row.get("fact_id") is None:
+            return True
+        fact = truth.facts.get(str(row["fact_id"]))
+        if fact is None:
+            return False
+        if isinstance(row.get("asked_about_day"), int):
+            return fact.first_day <= row["asked_about_day"]
+        return fact.first_time < asked_at.get(row["question_seq"], "")
+
+    kept_probes = [row for row in black.get("probes") or [] if still_asked(row)]
     trimmed = {**black, "probes": kept_probes}
     if message_seqs:
         # Unasked messages left out are left out of the repeat count too, and so is the earlier one a kept message repeats.

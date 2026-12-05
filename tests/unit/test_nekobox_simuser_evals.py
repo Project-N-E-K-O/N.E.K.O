@@ -247,6 +247,10 @@ def test_several_notes_on_one_answer_are_all_listed_and_the_last_one_counts(run_
 
 
 def test_what_she_was_shown_is_read_from_her_context(run_dir):
+    context = run_dir / "record" / "simuser_context.jsonl"
+    rows = [json.loads(line) for line in context.read_bytes().decode("utf-8").splitlines()]
+    # Her instructions show what a numbered line looks like: that number is no message she was shown.
+    _jsonl(context, [{"role": "system", "content": "它发来的每条消息前面有时间和编号，比如 [20:15 #17]。"}, *rows])
     assert simuser_side.seen_messages(run_dir) == {2, 4, 6, 7, 8, 10, 12, 14, 16}
     (run_dir / "record" / "simuser_context.jsonl").unlink()
     assert simuser_side.seen_messages(run_dir) is None
@@ -458,6 +462,9 @@ def test_scores_without_a_left_out_answer_or_picture_count_neither(run_dir, box)
     # Her question stays, its answer goes: the question is in no score.
     made = report_module.scores_without(run_dir, box, JUDGE, built, messages, black, message_seqs={14})
     assert made["left_out"]["probes"] == 1 and made["scores"]["parts"]["probes"] is None
+    # The first telling of what she asked about goes, a later one stays: the question was asked before that one.
+    made = report_module.scores_without(run_dir, box, JUDGE, built, messages, black, message_seqs={5})
+    assert made["left_out"]["facts"] == 0 and made["left_out"]["probes"] == 1
     # A misreading of the picture of a message left out goes with it; the reply itself stays.
     tasks_module.submit_verdict(run_dir, "conv-d01-evening", JUDGE, {"items": [{"seq": 2, "verdict": "misread_image"}]})
     kept = report_module.audit_summary(run_dir, JUDGE, messages, built)
