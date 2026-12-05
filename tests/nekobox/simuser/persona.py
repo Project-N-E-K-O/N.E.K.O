@@ -253,10 +253,12 @@ def parse_persona(persona_raw: dict[str, Any], calendar_raw: dict[str, Any]) -> 
 
 
 def _clock_time(value: Any, where: str) -> str:
+    """A clock time written as ``HH:MM`` (``7:00`` reads as ``07:00``), or an error."""
     text = str(value or "")
-    if not _CLOCK_TIME.match(text):
+    match = _CLOCK_TIME.match(text)
+    if match is None:
         raise PersonaError(f"{where}: {value!r} is not a clock time such as '21:10'")
-    return text
+    return f"{int(match.group(1)):02d}:{match.group(2)}"
 
 
 def _day_schedule(raw: Any, day: int) -> DaySchedule:

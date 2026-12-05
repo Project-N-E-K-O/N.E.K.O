@@ -118,6 +118,9 @@ MAX_CHECKS_PER_DAY = 5
 #: Closures after which the computer is off: it is turned on when she next sits down at it, and the
 #: application starts with it. After the others (quit, a crash she was not there for) it runs again when she opens it.
 BOOTS_WHEN_SHE_SITS_DOWN = frozenset({"overnight", "work", "shutdown", "away"})
+#: What the summary counts restarts and crashes that did not happen by.
+NOT_REACHED_COUNT = {"crash": "crashes_not_reached", "restart": "restarts_not_reached"}
+NL_CHAR = chr(10)
 #: The simulated user's spending stops the run at this much per simulated day, unless the configuration says otherwise.
 SIMUSER_BUDGET_USD_PER_DAY = 20.0 / 18.0
 SIMUSER_BUDGET_USD_MIN = 1.0
@@ -1309,7 +1312,7 @@ class Engine:
             "lid_closed": self._lid_virtual is not None,
             # The window she left open, if one is: a resumed run opens it again (its stack is a new one).
             "window_session": self._page_session.session_id if self._page_session is not None and self.front is not None
-            and self.front.connected else "",
+            and self.front.window_open else "",
             # Its proactive timer and the stay it is in: the window goes on as it was, a stopped one stays stopped.
             "window_timer": self._window_timer_state(),
             "simuser": self._her_checkpoint(),
@@ -1571,6 +1574,9 @@ class Engine:
             moment, _order, what = min(due)
             await self._control_point(what)
             if what == "reopen":
+                # Restarts and crashes whose time came while it was off do not happen.
+                self._frozen_sim = max(self.sim_epoch(), moment.timestamp())
+                self._drop_missed_timed()
                 await self._start_stack(max(moment, self.sim_now()), why=f"reopened after {self._down_kind}")
                 continue
             await self._move_to(moment, why="until_day_end" if what == "day_end" else why)
@@ -1610,13 +1616,17 @@ class Engine:
 
     # ------------------------------------------------------------- restarts and crashes
 
-    def _plan_timed(self, session: PlannedSession) -> None:
-        """The restart or crash planned inside this moment: from now on it is waiting for its time."""
+    def _plan_timed(self, session: PlannedSession, started: float) -> None:
+        """The restart or crash planned inside this moment: from now on it is waiting for its time.
+
+        Counted from when the moment really began (``started``, simulated epoch), which is its planned start
+        unless something before it ran late.
+        """
         for item in self.downtimes:
             if item.timed and item.session_id == session.session_id:
                 self._timed.append({
                     "downtime_id": item.downtime_id, "kind": item.kind, "session_id": session.session_id,
-                    "at": session.start.timestamp() + item.at_seconds, "downtime_seconds": item.downtime_seconds,
+                    "at": started + item.at_seconds, "downtime_seconds": item.downtime_seconds,
                 })
 
     def _next_timed(self, until: float) -> dict[str, Any] | None:
@@ -1634,7 +1644,7 @@ class Engine:
         for item in [item for item in self._timed if float(item["at"]) <= now]:
             self._timed.remove(item)
             self._event(f"{item['kind']}_not_reached", downtime_id=item["downtime_id"], session_id=item["session_id"])
-            self._counts[f"{item['kind']}s_not_reached"] += 1
+            self._counts[NOT_REACHED_COUNT.get(str(item["kind"]), f"{item['kind']}_not_reached")] += 1
 
     async def _timed_now(self, moment: "_Moment") -> str:
         """Before she does the next thing: a restart or crash whose time has come happens, with her there."""
@@ -1666,8 +1676,10 @@ class Engine:
         stamp = clock(self.sim_now())
         if kind == "restart":
             self._event("app_restart", downtime_id=item["downtime_id"], in_moment=in_moment, present=present)
-            await self._stop_stack(kind="restart", killed=False, until=None, tell_later=not in_moment, session=session)
-            await self._start_stack(self.sim_now() + dt.timedelta(seconds=down), why="the computer restarted")
+            back = self.sim_now() + dt.timedelta(seconds=down)
+            await self._stop_stack(kind="restart", killed=False, until=back, tell_later=not in_moment, session=session)
+            # The computer comes back by itself; a day that ends meanwhile ends first.
+            await self._reach(back, why="restart")
             if moment is not None and in_moment:
                 moment.restarted = True
                 return (
@@ -1682,7 +1694,8 @@ class Engine:
         moment.crashed = True
         if not present:
             return f"\n[{stamp}] 你不在屏幕前的时候，软件闪退了，现在没在运行。"
-        await self._start_stack(self.sim_now() + dt.timedelta(seconds=down), why="reopened after crash")
+        self._down_until = self.sim_now() + dt.timedelta(seconds=down)
+        await self._reach(self._down_until, why="crash")
         if not window_was_open:
             return f"\n[{stamp}] 软件突然自己关掉了，你过了 {minutes} 分钟重新打开了它，聊天窗口是关着的。"
         self._page_session = moment.session
@@ -1863,10 +1876,6 @@ class Engine:
         """Send one message of hers and wait for NEKO's answer; everything is put on record on the way."""
         assert self.front is not None and self.simuser is not None and self.stack is not None and self.ledger is not None
         speed = self.config.speed
-        # Reading, thinking and typing take simulated time, drawn for this message; the real seconds
-        # she took to decide on it are part of it. The page sends no proactive request while she types.
-        taken = self.turn_seconds(session, moment.messages + 1, message.text)
-        await self._advance(by=taken - (time.monotonic() - self._her_last_action), why="typing")
         sent_at = self.sim_now()
         sim_day = logical_day(sent_at, self.config.start)
         if message.checking is not None:
@@ -2109,13 +2118,22 @@ class Engine:
             floor.leave_gave_up = True
         return ""
 
-    def _hard_end(self, session: PlannedSession, start: dt.datetime) -> float:
-        """The latest a window of this session may stay open: before the next session and the end of the day."""
-        ends = [self.day_end(logical_day(start, self.config.start)).timestamp() - MOMENT_END_MARGIN_SECONDS]
+    def _next_planned(self, session: PlannedSession) -> PlannedSession | None:
         index = next((number for number, item in enumerate(self.plan) if item.session_id == session.session_id), None)
-        if index is not None and index + 1 < len(self.plan):
-            ends.append(self.plan[index + 1].start.timestamp() - MOMENT_END_MARGIN_SECONDS)
-        return max(start.timestamp() + 60.0, min(ends))
+        return self.plan[index + 1] if index is not None and index + 1 < len(self.plan) else None
+
+    def _hard_end(self, session: PlannedSession, start: dt.datetime) -> float:
+        """The latest a moment of this session may last: before the next session, the end of the day, and the
+        time the calendar takes her away from the computer that day."""
+        ends = [self.day_end(logical_day(start, self.config.start)).timestamp() - MOMENT_END_MARGIN_SECONDS]
+        following = self._next_planned(session)
+        if following is not None:
+            ends.append(following.start.timestamp() - MOMENT_END_MARGIN_SECONDS)
+        end = max(start.timestamp() + 60.0, min(ends))
+        if session.busy_from is not None:
+            # She has to be gone by then, a minute or not.
+            end = min(end, max(start.timestamp(), session.busy_from.timestamp()))
+        return end
 
     def _moment_deadline(self, session: PlannedSession, start: dt.datetime) -> float:
         """Until when this moment may last: her time for this kind of moment, within :meth:`_hard_end`."""
@@ -2192,7 +2210,7 @@ class Engine:
         assert self.simuser is not None and self.ledger is not None and self.front is not None
         start = self.sim_now()
         moment = _Moment(session=session, started=start.timestamp(), deadline=self._moment_deadline(session, start))
-        self._plan_timed(session)
+        self._plan_timed(session, moment.started)
         if self.front.window_open:
             # The window she left open is hers in this moment from now on: what it receives is filed here.
             self._page_session = session
@@ -2250,6 +2268,9 @@ class Engine:
                     self._time_is_up(moment, why="time", tell=False)
                 # A restart or crash whose time came while she was busy happens before what she does next.
                 happened = "" if moment.over else await self._timed_now(moment)
+                if not moment.over and self.sim_epoch() >= moment.deadline:
+                    # The restart took the rest of her time.
+                    self._time_is_up(moment, why="time", tell=False)
                 if moment.over:
                     # Every call gets a result, or the next request would be refused.
                     self.simuser.answer(
@@ -2320,6 +2341,9 @@ class Engine:
             self._counts["started_by_her"] += 1
             started = "软件启动了，"
         if self.front.connected:
+            # Switching to the window that was open all along is looking at it, as far as the floor goes.
+            moment.opened += 1
+            self._her_day(session)["opened"] += 1
             return self._seen(f"[{clock(self.sim_now())}] 聊天窗口本来就开着。", empty="")
         if self.front.window_open:
             # The server dropped it: what it held is filed and its tasks ended before a new one opens.
@@ -2363,6 +2387,9 @@ class Engine:
             return f"（没发出去：这条有 {len(message.text)} 个字，超过 {MAX_MESSAGE_CHARS} 字了。重新写一条短一点的。）"
         if not self.front.connected:
             return f"[{clock(self.sim_now())}] 聊天窗口没开着，消息没发出去。要说话先 open_app。"
+        interrupted = await self._type(message, moment)
+        if interrupted:
+            return interrupted
         outcome = await self._send(session, message, moment)
         told = self._ledger_note(message, outcome)
         if not outcome.replied:
@@ -2426,6 +2453,32 @@ class Engine:
         if outcome.sent:
             moment.trigger = "no_reply"
         return True
+
+    async def _type(self, message: SimUserMessage, moment: "_Moment") -> str:
+        """The simulated time it takes her to read, think and type this message; what stopped her, if anything.
+
+        Drawn for the message (:meth:`turn_seconds`); the real seconds she took
+        to decide on it are part of it. It costs no real time, and the page
+        sends no proactive request while she types. A restart or crash whose
+        time comes first happens then, and the message is not sent; so it is
+        not when her time is up first. Empty when she sends it.
+        """
+        taken = self.turn_seconds(moment.session, moment.messages + 1, message.text)
+        typed_at = self.sim_epoch() + max(0.0, taken - (time.monotonic() - self._her_last_action))
+        timed = self._next_timed(typed_at)
+        if timed is not None and float(timed["at"]) <= min(typed_at, moment.deadline):
+            if float(timed["at"]) > self.sim_epoch():
+                await self._advance(to=dt.datetime.fromtimestamp(float(timed["at"])), why="typing")
+            happened = await self._fire_timed(timed, present=True, moment=moment)
+            return happened.lstrip(NL_CHAR) + NL_CHAR + "（你正打着字，这条没发出去。）"
+        if typed_at > moment.deadline:
+            if moment.deadline > self.sim_epoch():
+                await self._advance(to=dt.datetime.fromtimestamp(moment.deadline), why="typing")
+            self._time_is_up(moment, why="time", tell=False)
+            return "（没发出去：还没打完你就得走了。）"
+        if typed_at > self.sim_epoch():
+            await self._advance(to=dt.datetime.fromtimestamp(typed_at), why="typing")
+        return ""
 
     async def _tool_say_nothing(self, call: ToolCall, moment: "_Moment") -> str:
         assert self.front is not None
@@ -2583,7 +2636,10 @@ class Engine:
             if self._timer_due is None:
                 self._timer_due = self.sim_epoch() + timer.next_delay()
             fire_at = max(self._timer_due, earliest)
-            # Before the stretch's end and the sandbox cap: a stop that already happened is recorded.
+            if fire_at >= end_epoch:
+                # The next firing is not in this stretch: whether it would be held back is decided when it comes.
+                break
+            # Before the sandbox cap: a stop that happens now is recorded.
             if stopped_at(fire_at):
                 break
             if proactive.enabled and cap and self._stay_requests >= cap and fire_at < end_epoch:
@@ -2748,6 +2804,11 @@ class Engine:
             await self._stop_stack(kind="quit", killed=False, until=None, tell_later=False, session=session)
         elif how == "shutdown" and self.stack_up:
             await self._stop_stack(kind="shutdown", killed=False, until=None, tell_later=False, session=session)
+        elif how == "shutdown":
+            # The application was off already (quit, or crashed with nobody there): the computer goes off
+            # all the same, and when she next sits down it is turned on and the application starts with it.
+            self._down_kind, self._down_until = "shutdown", None
+            self._event("computer_shut_down", session_id=session.session_id, application_was="off")
         elif how == "close_lid" and self.awake:
             await self._close_lid(kind="her", tell_later=False)
 
@@ -2792,6 +2853,11 @@ class Engine:
             stop_at = self.sim_now() + dt.timedelta(seconds=downtime.stop_delay_seconds)
             if downtime.until is not None and stop_at >= downtime.until:
                 self._event("app_closed_skipped", downtime=downtime.to_dict(), why="the session ran past the reopening")
+                continue
+            following = self._next_planned(session)
+            if downtime.until is None and following is not None and stop_at >= following.start:
+                # Her next moment comes first: the plan's closure is not carried out, and the moment is not pushed back.
+                self._event("app_closed_skipped", downtime=downtime.to_dict(), why="her next moment comes first")
                 continue
             # The way to the stop can cross the end of a day, and that day's
             # checkpoint already has this session behind it. It has to say
@@ -2866,7 +2932,7 @@ class Engine:
 
     # ----------------------------------------------------------------------- run
 
-    async def _wind_down(self) -> tuple[int | None, dict[str, Any]]:
+    async def _wind_down(self, *, ended: bool = False) -> tuple[int | None, dict[str, Any]]:
         """The end of a run: close a window still open, last figures from the child, stop the stack.
 
         The window comes first: closing it can make the product end the
@@ -2887,7 +2953,10 @@ class Engine:
                 # The window may hold messages nobody has taken. They are filed
                 # under that session like at any other close.
                 try:
-                    await self._close_page(stopped_in, ok=False, ending="run_stopped", unsolicited_kind=stopped_kind)
+                    # A run that went to its end closes the window she left open as the end of the run, not as a stop.
+                    await self._close_page(
+                        stopped_in, ok=ended, ending="run_end" if ended else "run_stopped", unsolicited_kind=stopped_kind,
+                    )
                 except Exception as exc:  # noqa: BLE001 - a window that will not close must not cost the summary
                     self._wind_down_problem("closing the window", exc)
                 if self.stack.alive():
@@ -3069,7 +3138,7 @@ class Engine:
             self._note_interruption(exc, during="run")
         finally:
             try:
-                exit_code, token_usage = await self._wind_down()
+                exit_code, token_usage = await self._wind_down(ended=not failure and self._interrupted is None)
             finally:
                 reservation.release()
         if not self._stack_not_stopped and self.stack_up:

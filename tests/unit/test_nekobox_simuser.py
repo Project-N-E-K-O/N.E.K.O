@@ -395,7 +395,9 @@ def test_the_block_of_a_moment_says_where_things_stand_and_nothing_of_the_future
     lid = su.MomentView(session_kind="noon", sim_now=dt.datetime(2027, 3, 1, 12, 30), sim_day=1, character_name="Neko",
                         last_left=dt.datetime(2027, 3, 1, 8, 20), last_left_day=1, last_how="close_window", closed=["work:lid", "restart"])
     text = su.build_moment_block(persona, ledger, lid, shown=set())[0]
-    assert "出门上班时你合上电脑带走了，现在才打开，软件没有重开过" in text and "电脑自己重启过一次（装更新）" in text
+    # The lid says what closing it does, and does not say that nothing restarted since.
+    assert "出门上班时你合上电脑带走了，现在才打开（合盖不会关软件）" in text and "电脑自己重启过一次（装更新）" in text
+    assert "没有重开过" not in text
     assert "中午，在公司午休的时候" in text
     at_home = su.MomentView(session_kind="noon", sim_now=dt.datetime(2027, 3, 6, 12, 30), sim_day=6, character_name="Neko", home_day=True)
     assert "中午，在家" in su.build_moment_block(persona, ledger, at_home, shown=set())[0]

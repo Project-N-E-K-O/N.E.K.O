@@ -312,8 +312,8 @@ def blocks(engine: Engine) -> list[str]:
     return [item["content"] for item in engine.simuser.context.items if item.get("role") == "user"]
 
 
-def _events(engine: Engine, name: str) -> list[dict]:
-    return [event for event in engine.recorder.read_stream("events") if event["event"] == name]
+def _events(engine: Engine, *names: str) -> list[dict]:
+    return [event for event in engine.recorder.read_stream("events") if event["event"] in names]
 
 
 # --------------------------------------------------------------------- a moment of hers
@@ -1719,3 +1719,70 @@ async def test_a_window_put_back_after_a_resume_goes_on_with_its_timer_a_stopped
     assert second._timer.stopped and second._timer.unanswered == 8
     await second._reach(session.start + dt.timedelta(hours=4), why="test")
     assert second.front.log.count("proactive") == 0
+
+
+async def test_whether_nekos_next_message_is_held_back_is_decided_when_its_time_comes_not_before(tmp_path):
+    page = _SpeakingPage()
+    engine = _engine(tmp_path, page=page, max_requests=0, steps=talk("m1", how="walk_away"))
+    engine.config.proactive.base_interval_seconds = 300.0
+    session = _walked_away()
+    # She is back after 18 minutes: the thirty minutes are not up, the next request is not due yet.
+    await _away(engine, session, hours=0.3)
+    assert not engine._timer.stopped and _stops(engine) == []
+    # Left longer, the stop comes when it comes.
+    await engine._reach(session.start + dt.timedelta(hours=3), why="test")
+    assert engine._timer.stopped and len(_stops(engine)) == 1
+
+
+async def test_a_message_she_cannot_finish_typing_before_her_time_is_up_is_not_sent(tmp_path):
+    page = FakePage()
+    engine = _engine(tmp_path, page=page, max_requests=None, steps=[OPEN, say("m1"), leave()])
+    session = _session()
+    engine.plan = [session, _session(session_id="d01-noon", hours=0.5 + 15 / 60.0 + 10 / 60.0, kind="noon")]
+    # Her time ends ten minutes before the next moment: fifteen minutes after she sat down; the message takes longer.
+    engine.turn_seconds = lambda *_args: 1200.0
+    assert await engine._run_session(session) is True
+    assert page.sent == [] and results(engine)[1] == "（没发出去：还没打完你就得走了。）"
+    assert _events(engine, "moment_capped")[0]["why"] == "time"
+
+
+
+async def test_a_moment_the_calendar_cuts_short_ends_when_she_has_to_go(tmp_path):
+    engine = _engine(tmp_path, page=FakePage(), max_requests=None)
+    session = PlannedSession(session_id="d01-afternoon", day=1, kind="afternoon", start=START + dt.timedelta(hours=7),
+                             busy_from=START + dt.timedelta(hours=7, minutes=20))
+    engine.plan = [session]
+    assert engine._moment_deadline(session, session.start) == session.busy_from.timestamp()
+
+
+async def test_a_run_that_went_to_its_end_closes_the_window_she_left_open_as_its_end(tmp_path):
+    engine = _engine(tmp_path, page=FakePage(), max_requests=None, steps=talk("m1", how="walk_away"))
+    session = _session()
+    assert await engine._run_session(session) is True
+    await engine._wind_down(ended=True)
+    closed = _events(engine, "page_closed")[-1]
+    assert (closed["ending"], closed["ok"]) == ("run_end", True)
+
+
+async def test_a_window_the_server_had_dropped_is_put_back_after_a_resume(tmp_path):
+    page = FakePage()
+    engine = _engine(tmp_path, page=page, max_requests=None, steps=talk("m1", how="walk_away"))
+    session = _session()
+    assert await engine._run_session(session) is True
+
+    class Dropped(FakePage):
+        @property
+        def window_open(self) -> bool:
+            return True
+
+    dropped = Dropped()
+    engine.front = dropped
+    engine.layout = SimpleNamespace(record=engine.recorder.dir, root=tmp_path / "root")
+    (tmp_path / "root" / "logs").mkdir(parents=True)
+    checkpoint = engine._checkpoint(1)
+    # Open but cut off: still the window she left, kept; it comes back connected, as the page reconnects after a restart.
+    assert checkpoint["window_session"] == session.session_id and checkpoint["window_timer"] is None
+    second = _engine(tmp_path / "second", page=FakePage(), max_requests=None)
+    second.plan, second._resume_window = [session], checkpoint["window_session"]
+    await second._put_back_what_was_open()
+    assert second.front.connected and second._page_session == session

@@ -195,8 +195,13 @@ def cmd_plan(args: argparse.Namespace) -> int:
         for item in plan.downtimes:
             if item.session_id != session.session_id:
                 continue
-            if item.timed:
-                notes += f"  [{item.kind} {item.at_seconds / 60:.0f} min in, back in {item.downtime_seconds / 60:.0f} min]"
+            if item.kind == "restart":
+                notes += f"  [restart {item.at_seconds / 60:.0f} min in, back by itself in {item.downtime_seconds / 60:.0f} min]"
+            elif item.timed:
+                notes += (
+                    f"  [crash {item.at_seconds / 60:.0f} min in; she opens it again {item.downtime_seconds / 60:.0f} min "
+                    "later if she is at the screen, else when she next opens it]"
+                )
             else:
                 notes += f"  [then {item.kind}" + (f" ({item.how})" if item.how else "") + (
                     f" until {item.until:%m-%d %H:%M}]" if item.until else "]"
@@ -498,7 +503,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         return args.handler(args)
-    except (RunConfigError, ScheduleError, runctl.RunControlError, ScenarioError, TaskError, keys.KeyError_) as exc:
+    except (RunConfigError, ScheduleError, PersonaError, runctl.RunControlError, ScenarioError, TaskError, keys.KeyError_) as exc:
         print(f"nekobox: {exc}", file=sys.stderr)
         return 2
 

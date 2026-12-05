@@ -445,6 +445,21 @@ class RunConfig:
         return self
 
 
+#: Keys of sections written in the format before the week of routines, and what took their place.
+_ROUTINE_NOW = "a day is now a list of slots per day of the week (routine.monday ... routine.sunday), see tests/nekobox/README.md"
+_RETIRED_KEYS: dict[str, dict[str, str]] = {
+    "routine": {
+        key: _ROUTINE_NOW for key in (
+            "wake_time", "morning_chat_window", "morning_turns", "morning_probability", "noon_chat_window", "noon_turns",
+            "noon_probability", "evening_chat_window", "evening_turns", "evening_probability", "late_night_window",
+            "late_night_turns", "late_night_probability", "walk_away_probability", "walk_away_linger_seconds",
+        )
+    },
+    "app_closed": {
+        "overnight_probability": "nights are now app_closed.overnight, a [shutdown, lid] pair for each day of the week",
+        "morning_start": "the computer is now turned on when she next sits down at it",
+    },
+}
 #: Pairs of numbers that are not a range from low to high: two chances.
 _NOT_RANGES = frozenset({"leaving_for_work"})
 #: Characters a run name may not contain: path separators, what Windows refuses in a file name, spaces.
@@ -537,6 +552,11 @@ def _tupled(section_cls: type, values: dict[str, Any], name: str) -> dict[str, A
         if key.startswith("_"):
             continue  # a note to the reader, as at the top level of the file
         if key not in hints:
+            if key in _RETIRED_KEYS.get(name, ()):
+                raise RunConfigError(
+                    f"'{name}.{key}' belongs to the format before the week of routines (2026-12-05): "
+                    f"{_RETIRED_KEYS[name][key]}"
+                )
             raise RunConfigError(f"unknown key {key!r} in section {section_cls.__name__}")
         out[key] = _checked(hints[key], value, f"{name}.{key}")
     return out

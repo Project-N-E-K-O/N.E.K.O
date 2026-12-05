@@ -363,7 +363,7 @@ async def test_a_night_with_the_lid_closed_sleeps_in_one_jump_and_she_finds_her_
     # The application was never restarted: no new boot, no new window, no new greeting.
     assert engine._counts["boots"] == 0 and engine.front.log.count("open") == 1
     block = blocks(engine)[1]
-    assert "夜里电脑合上了，你刚打开，软件没有重开过" in block and "聊天窗口一直开着，还是你走开时那个" in block
+    assert "夜里电脑合上了，你刚打开（合盖不会关软件）" in block and "聊天窗口一直开着，还是你走开时那个" in block
     assert engine.recorder.read_stream("simuser_moments")[1]["found"] == "open"
 
 
@@ -382,14 +382,18 @@ async def test_a_closure_the_session_ran_past_is_skipped(tmp_path):
 async def test_a_crash_at_its_time_kills_the_stack_and_with_her_there_she_opens_it_again(tmp_path):
     engine = _engine(tmp_path, turns=4)
     session = _session()
-    engine.plan, engine.downtimes = [session], [_inside(session, "crash", at=60.0)]
+    # Five simulated seconds after her first message went: while she is typing the second.
+    at = engine.turn_seconds(session, 1, "m1") + 5.0
+    engine.plan, engine.downtimes = [session], [_inside(session, "crash", at=at)]
     assert await engine._run_session(session) is True
     # Killed, not stopped: no shutdown request went to the stack; she opened it again five minutes later.
     assert engine.stack.lifecycle[0] == "kill" and engine.stack.lifecycle[1].startswith("start:")
     stopped, started = _events(engine, "app_stopped")[0], _events(engine, "app_started")[0]
     assert stopped["killed"] is True and stopped["kind"] == "crash"
-    # At its simulated time, not after so many messages.
-    assert dt.datetime.fromisoformat(stopped["sim_time"]) >= session.start + dt.timedelta(seconds=60)
+    # At its simulated time, not after so many messages, and not at the end of the typing it fell into.
+    assert dt.datetime.fromisoformat(stopped["sim_time"]) == pytest.approx(session.start + dt.timedelta(seconds=at), abs=dt.timedelta(seconds=2))
+    # The message she was typing never reached the application that died; the first one after is in the new window.
+    assert engine.front.sent[:2] == ["m1", "m3"] and "（你正打着字，这条没发出去。）" in results(engine)[2]
     gap = dt.datetime.fromisoformat(started["sim_time"]) - dt.datetime.fromisoformat(stopped["sim_time"])
     assert gap == pytest.approx(dt.timedelta(seconds=300), abs=dt.timedelta(seconds=2))
     # Before it she had said something; the message after it is the first in the window she opened again.
@@ -440,21 +444,25 @@ async def test_a_crash_whose_time_comes_with_the_application_off_does_not_happen
     assert await engine._run_session(session) is True
     await engine._reach(session.start + dt.timedelta(hours=2), why="test")
     assert engine.stack.lifecycle == ["stop:nekobox:quit"] and _events(engine, "crash_not_reached")
-    assert engine._timed == []
+    assert engine._timed == [] and engine._counts["crashes_not_reached"] == 1
 
 
 async def test_a_restart_stops_the_application_in_order_and_it_comes_back_by_itself_with_the_window_closed(tmp_path):
     engine = _engine(tmp_path, steps=[OPEN, say("m1"), say("m2"), OPEN, say("m3"), leave()])
     session = _session()
-    engine.plan, engine.downtimes = [session], [_inside(session, "restart", at=1.0, down=180.0)]
+    # Five simulated seconds after her first message went: while she is typing the second.
+    at = engine.turn_seconds(session, 1, "m1") + 5.0
+    engine.plan, engine.downtimes = [session], [_inside(session, "restart", at=at, down=180.0)]
     assert await engine._run_session(session) is True
     assert engine.stack.lifecycle[0] == "stop:nekobox:restart" and engine.stack.lifecycle[1].startswith("start:")
     stopped, started = _events(engine, "app_stopped")[0], _events(engine, "app_started")[0]
     gap = dt.datetime.fromisoformat(started["sim_time"]) - dt.datetime.fromisoformat(stopped["sim_time"])
     assert gap == pytest.approx(dt.timedelta(seconds=180), abs=dt.timedelta(seconds=2))
+    # It came at its time, in the middle of her typing: that message never went.
+    assert dt.datetime.fromisoformat(stopped["sim_time"]) == pytest.approx(session.start + dt.timedelta(seconds=at), abs=dt.timedelta(seconds=2))
     told = results(engine)[2]
     assert "电脑要装更新，自己重启了一次。过了 3 分钟软件跟着开机又启动了，聊天窗口是关着的" in told
-    assert told.endswith("聊天窗口没开着，消息没发出去。要说话先 open_app。")
+    assert told.endswith("（你正打着字，这条没发出去。）")
     assert engine.front.sent == ["m1", "m3"] and engine.recorder.read_stream("simuser_moments")[0]["restarted"] is True
 
 
@@ -780,6 +788,60 @@ async def test_back_at_the_window_she_left_open_her_screen_is_what_she_does_now(
     assert sent_evening["window_title"] == expected.screen.window_title and sent_evening["attended"] is True
 
 
+async def test_back_at_the_window_left_open_switching_to_it_is_looking_at_it_for_the_floor(tmp_path):
+    engine = _engine(tmp_path, steps=[OPEN, say("m1"), leave("walk_away"), OPEN, say("m2"), leave()])
+    engine.config.simuser.floor_opens_per_day, engine.config.simuser.floor_refusals = 1, 3
+    first, second = _session(), _session("d02-evening", day=2)
+    engine.plan = [first, second]
+    assert await engine._run_session(first) is True
+    # The window stayed open into the next day; the floor asks her to look at it, and switching to it is looking.
+    assert await engine._run_session(second) is True
+    assert "你今天还没看过它" in blocks(engine)[1] and engine.front.sent == ["m1", "m2"]
+    assert engine._her_days["2"]["opened"] == 1 and not _events(engine, "floor_refused", "floor_short")
+
+
+async def test_shutting_down_with_the_application_already_off_turns_it_on_when_she_next_sits_down(tmp_path):
+    steps = [OPEN, say("m1"), wait(30, at_screen=False, doing="洗澡"), leave("shutdown"), leave()]
+    engine = _engine(tmp_path, steps=steps)
+    first, second = _session(), _session("d01-late_night", hour=23, kind="late_night")
+    engine.plan, engine.downtimes = [first, second], [_inside(first, "crash", at=600.0)]
+    assert await engine._run_session(first) is True
+    assert engine.stack.lifecycle == ["kill"] and engine._down_kind == "shutdown"
+    assert await engine._run_session(second) is True
+    assert engine.stack.lifecycle[1] == f"start:{second.start.isoformat(timespec='seconds')}"
+    assert "turned the computer on" in _events(engine, "app_started")[0]["why"]
+
+
+async def test_a_closure_that_would_come_after_her_next_moment_has_begun_is_not_carried_out(tmp_path):
+    engine = _engine(tmp_path)
+    first, second = _session(hour=19), _session("d01-late_night", hour=20, kind="late_night")
+    second = PlannedSession(session_id=second.session_id, day=1, kind="late_night", start=first.start + dt.timedelta(minutes=40))
+    quit_ = PlannedDowntime(downtime_id="d01-quit", kind="quit", session_id=first.session_id, stop_delay_seconds=2400.0)
+    engine.plan, engine.downtimes = [first, second], [quit_, _inside(second, "restart", at=300.0)]
+    assert await engine._run_session(first) is True
+    await engine._after_session(first)
+    # Her next moment starts as planned, with the application running; the plan's quit is skipped, said aloud.
+    assert engine.stack_up and engine.stack.lifecycle == []
+    assert _events(engine, "app_closed_skipped")[0]["why"] == "her next moment comes first"
+    assert engine.sim_now() < second.start
+    # What happens inside a moment is timed from when it really began.
+    engine._plan_timed(second, second.start.timestamp() + 120.0)
+    assert engine._timed[-1]["at"] == pytest.approx(second.start.timestamp() + 420.0)
+
+
+async def test_a_restart_that_runs_across_the_end_of_the_day_lets_the_day_end_first(tmp_path):
+    engine = _engine(tmp_path, steps=[OPEN, leave()], days=2)
+    late = PlannedSession(session_id="d01-late_night", day=1, kind="late_night", start=dt.datetime(2027, 3, 2, 3, 40))
+    engine.plan, engine.downtimes = [late], [_inside(late, "restart", at=18 * 60.0, down=300.0)]
+    assert await engine._run_session(late) is True
+    await engine._reach(dt.datetime(2027, 3, 2, 5, 0), why="test")
+    day_end = _events(engine, "day_end")[0]
+    # The day ended at four with the computer still restarting; it came back at 04:03.
+    assert day_end["sim_time"] == "2027-03-02T04:00:00" and day_end["application_running"] is False
+    assert _events(engine, "app_started")[0]["sim_time"] == "2027-03-02T04:03:00"
+    assert engine._counts.get("crashes_not_reached", 0) == 0
+
+
 async def test_without_a_library_nothing_is_shown_and_nothing_is_sent(tmp_path):
     engine = _engine(tmp_path, steps=tells("p-hamster"))
     assert await engine._run_session(_session()) is True
@@ -834,7 +896,7 @@ async def test_a_run_resumes_from_the_end_of_its_last_whole_day(tmp_path, monkey
     counts_then = {key: value for key, value in first._counts.items() if not key.endswith("_real_ms")}
 
     # Day 2 gets half way: more is said, memory moves on, then the orchestrator dies.
-    assert await first._run_session(first.plan[1]) is True
+    assert await first._run_session(_session("d02-evening", day=2)) is True
     facts.write_bytes(json.dumps([{"id": "fact_1", "text": "第一天记下的"}, {"id": "fact_2", "text": "第二天的半截"}], ensure_ascii=False).encode("utf-8"))
     first.ledger.record_improvised("第二天才说的事", sim_time=first.sim_now(), sim_day=2,
                                    session_id="d02", turn_index=1, message="m")

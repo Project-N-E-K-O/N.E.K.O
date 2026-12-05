@@ -695,3 +695,16 @@ def test_a_baseline_built_again_keeps_its_judge_and_falls_back_when_that_judge_h
     old_report(None)
     patrol._baseline_report(run_dir, {}, said.append)
     assert asked[-1] is None
+
+
+@pytest.mark.parametrize("name", ["weekly", "release"])
+def test_with_their_own_seed_the_days_kept_from_skipping_each_have_a_moment(name):
+    # Not drawing "a day without the app" does not by itself put a moment on a day: every slot of it could miss.
+    # With the scenario's own seed, every day it keeps has one, so the corrections of those days can be told.
+    config = scenarios.load(name).run_config()
+    plan = build_plan(config, load_persona(config.persona, calendar=config.calendar))
+    kept = set(config.routine.never_skip_days)
+    if all(value == 0 for value in config.routine.skip_day_probability):
+        kept |= set(range(1, config.days + 1))
+    days = {session.day for session in plan.sessions}
+    assert kept - set(config.app_closed.away_days) <= days

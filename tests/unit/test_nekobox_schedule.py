@@ -128,8 +128,9 @@ def test_the_calendar_moves_the_slots_of_its_days():
                 assert session.kind != "late_morning"  # her first pilates class leaves too little of it
             if session.day == 18 and session.kind == "evening":
                 assert "20:00" <= _clock(session.start) <= "22:10"  # not at badminton after all
-    # Days she does not go to work: the weekend and the days the calendar keeps her at home.
-    assert home_days(Routine(), run_start=START, days=18, calendar=calendar) == {6, 7, 13, 14, 15, 16}
+    # Days she does not go to work: the weekend and the days the calendar keeps her at home in the morning.
+    # Day 15 she went home ill at lunch: she was at work in the morning, the laptop went with her.
+    assert home_days(Routine(), run_start=START, days=18, calendar=calendar) == {6, 7, 13, 14, 16}
 
 
 def test_what_is_left_of_a_slot_a_busy_stretch_cuts_is_no_slot_when_too_short():
@@ -326,3 +327,35 @@ def test_busy_stretches_cut_a_slot_the_same_whatever_order_the_calendar_lists_th
     assert [[(_clock(item.start) >= "20:00", _clock(item.window_end)) for item in plan] for plan in sessions] == [
         [(True, "21:00")], [(True, "21:00")],
     ]
+
+
+def test_a_moment_ends_when_the_calendar_takes_her_away_and_busy_stretches_reach_across_midnight():
+    routine = Routine(monday=(("afternoon", "14:00", "17:30", 1.0),), skip_day_probability=(0.0,) * 7)
+    park = {1: DaySchedule(busy=(("16:00", "17:30"),))}
+    session = _plan(routine=routine, days=1, calendar=park)[0]
+    assert _clock(session.start) < "16:00" and session.busy_from == START.replace(hour=16, minute=0)
+    # A busy stretch of the next morning cuts a late night that runs past midnight into it.
+    late = Routine(monday=(("late_night", "23:40", "01:30", 1.0),), tuesday=(), skip_day_probability=(0.0,) * 7)
+    next_morning = {2: DaySchedule(busy=(("00:00", "02:00"),))}
+    sessions = _plan(routine=late, days=2, calendar=next_morning)
+    assert len(sessions) == 1 and sessions[0].start < START.replace(day=2, hour=0, minute=0)
+    assert sessions[0].window_end == START.replace(day=2, hour=0, minute=0)
+
+
+def test_calendar_times_are_compared_as_times_not_as_text():
+    from tests.nekobox.simuser.persona import PersonaError, _day_schedule
+
+    with pytest.raises(PersonaError, match="empty"):
+        _day_schedule({"busy": [["7:00", "07:00"]]}, 1)
+    with pytest.raises(PersonaError, match="not empty"):
+        _day_schedule({"slots": [["evening", "9:30", "09:30", 0.5]]}, 1)
+    assert _day_schedule({"busy": [["7:00", "08:00"]]}, 1).busy == (("07:00", "08:00"),)
+
+
+def test_a_file_of_the_routine_format_before_the_week_is_told_so():
+    from tests.nekobox.config import parse_run_config
+
+    with pytest.raises(RunConfigError, match="format before the week of routines"):
+        parse_run_config({"name": "x", "start": "2027-03-01T07:30:00", "routine": {"evening_probability": 1.0}})
+    with pytest.raises(RunConfigError, match="app_closed.overnight, a .shutdown, lid. pair"):
+        parse_run_config({"name": "x", "start": "2027-03-01T07:30:00", "app_closed": {"overnight_probability": 0.25}})

@@ -64,8 +64,9 @@ MIN_SLOT = dt.timedelta(minutes=15)
 YARDSTICK_MESSAGES = {
     "morning": 4.5, "late_morning": 5.5, "noon": 3.5, "afternoon": 7.0, "evening": 14.0, "late_night": 5.5,
 }
-#: Moments she spends at home in the daytime: a weekday with one of them is not a day she goes to work.
-HOME_DAYTIME_KINDS = frozenset({"late_morning", "afternoon"})
+#: A weekday with this kind of moment keeps her at home in the morning: she does not go to work that day.
+#: An afternoon at home alone (she left work early) is no such day.
+HOME_DAYTIME_KINDS = frozenset({"late_morning"})
 
 
 class ScheduleError(ValueError):
@@ -87,6 +88,8 @@ class PlannedSession:
     start: dt.datetime
     #: The end of the slot's window it was drawn from.
     window_end: dt.datetime | None = None
+    #: When the calendar takes her away from the computer after this start (a busy stretch begins); None: it does not.
+    busy_from: dt.datetime | None = None
 
     @property
     def yardstick(self) -> float:
@@ -100,6 +103,7 @@ class PlannedSession:
             "kind": self.kind,
             "start": self.start.isoformat(timespec="seconds"),
             "window_end": self.window_end.isoformat(timespec="seconds") if self.window_end else None,
+            "busy_from": self.busy_from.isoformat(timespec="seconds") if self.busy_from else None,
         }
 
 
@@ -168,6 +172,12 @@ def build_schedule(
         raise ScheduleError("days must be at least 1")
     first_date = run_start.date()
     calendar = calendar or {}
+    # Every busy stretch of the calendar in absolute time: one that runs past midnight cuts the slots of the
+    # next day too, and a late-night slot of one day is cut by the morning of the next.
+    busy = sorted(
+        _window(first_date + dt.timedelta(days=number - 1), stretch)
+        for number, schedule in calendar.items() for stretch in getattr(schedule, "busy", ()) or ()
+    )
     drawn: list[PlannedSession] = []
     for day in range(1, days + 1):
         day_date = first_date + dt.timedelta(days=day - 1)
@@ -175,7 +185,6 @@ def build_schedule(
         schedule = calendar.get(day)
         skip_draw = _rng(seed, "skip", day).random()
         skipped = day not in routine.never_skip_days and skip_draw < routine.skip_day_probability[weekday]
-        busy = [_window(day_date, stretch) for stretch in getattr(schedule, "busy", ()) or ()]
         for kind, window_start, window_end, probability in slots_of_day(routine, weekday, schedule):
             rng = _rng(seed, "slot", day, kind)
             happens_draw, start_draw = rng.random(), rng.random()
@@ -191,7 +200,12 @@ def build_schedule(
                 if last <= run_start:
                     continue
                 start = run_start + dt.timedelta(seconds=30)
-            drawn.append(PlannedSession(session_id=f"d{day:02d}-{kind}", day=day, kind=kind, start=start, window_end=last))
+            busy_from = next((busy_start for busy_start, _busy_end in busy if busy_start > start), None)
+            if busy_from is not None and busy_from - start > dt.timedelta(hours=18):
+                busy_from = None  # another day's
+            drawn.append(PlannedSession(
+                session_id=f"d{day:02d}-{kind}", day=day, kind=kind, start=start, window_end=last, busy_from=busy_from,
+            ))
     sessions: list[PlannedSession] = []
     for session in sorted(drawn, key=lambda item: item.start):
         if sessions and session.start - sessions[-1].start < MIN_GAP_BETWEEN_SESSIONS:
