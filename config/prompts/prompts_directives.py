@@ -575,71 +575,11 @@ def _build_cue_matchers() -> tuple:
 _CUE_SPACELESS, _CUE_JA_SHARED, _CUE_SPACED_RE = _build_cue_matchers()
 
 
-# Chinese words whose second character is 别 / 別 (特别, 分别, 区别, 个别,
-# 性别, 级别, 类别, 识别). Inside them 别 is not "don't", so "特别说明一下" or
-# "个别谈话" must not hit the 别说 / 别谈 rows.
-#
-# Masking errs on the side of keeping the cue: a wrongly masked 别 loses the
-# user's ban for good, a wrongly kept one costs one background call the model
-# then rejects. So the 别 is masked only when all three hold:
-#   · it directly follows one of these heads (no space between them);
-#   · the head does not close a different word (这个 / 三个 / 俩个 + 别聊,
-#     十分 + 别提, 地区 + 别说, 模特 + 别提): see ``_BIE_HEAD_CLOSES_WORD``,
-#     spaces before the head skipped (ASR "三 个别聊");
-#   · what follows the 别 is an ordinary two-character word starting with the
-#     verb (说明, 提醒, 推荐, 谈话, 问题 ...): ``_BIE_ORDINARY_NEXT``. Anything
-#     else ("别提了", "别老提", "别问我", "别叫我", "别提 谢谢") keeps the cue.
-_BIE_WORD_HEADS = "特分区區个個性级級类類识識"
-_BIE_WORD_RE = re.compile(rf"(?<=[{_BIE_WORD_HEADS}])[别別]")
-# Only words that cannot also open a request: 提到 / 提起 / 提前 are left out
-# on purpose, because "别提到…" / "别提起…" are themselves ways to say it.
-_BIE_ORDINARY_NEXT = re.compile(
-    r"(?:说明|說明|说法|說法|说一|說一|提醒|提升|提高|提供|提示"
-    r"|推荐|推薦|推广|推廣|推出|谈话|談話|谈判|談判|问题|問題|问候|問候"
-    r"|讲究|講究|讨论会|討論會)"
-)
-# Characters before the head that make the head end another word, so the 别
-# that follows starts the request. Arabic digits included (full-width ones
-# are folded to these first).
-_NUMERALS_AND_DEMONSTRATIVES = "0123456789这那哪一二两俩三四五六七八九十百千几每某整各些单這兩倆幾單咱你我他她"
-_BIE_HEAD_CLOSES_WORD = {
-    "个": _NUMERALS_AND_DEMONSTRATIVES,
-    "個": _NUMERALS_AND_DEMONSTRATIVES,
-    "分": "十部充过過百万萬几幾每学學",
-    "区": "地社小园景城市郊山灾牧街",
-    "區": "地社小園景城市郊山災牧街",
-    "级": "等年班超高初中低升降",
-    "級": "等年班超高初中低升降",
-    "类": "同人种分门大小品物鸟鱼这那這",
-    "類": "同人種分門大小品物鳥魚這那",
-    "识": "知意认常胆见",
-    "識": "知意認常膽見",
-    "性": "能个人天理感本习惯可女男定",
-    "特": "模独",
-}
-
-
-def _mask_bie_compounds(spaced: str) -> str:
-    """``spaced`` with the 别 / 別 of ordinary compounds replaced by NUL.
-
-    Runs on the text with its whitespace still in place (single spaces): a
-    space between the head and 别 is a word boundary, so such a 别 is never
-    masked.
-    """  # noqa: DOCSTRING_CJK
-    def _mask(match: "re.Match[str]") -> str:
-        start = match.start()
-        head = spaced[start - 1]
-        before_end = start - 1
-        while before_end > 0 and spaced[before_end - 1] == " ":
-            before_end -= 1
-        before = spaced[before_end - 1] if before_end >= 1 else ""
-        if before and before in _BIE_HEAD_CLOSES_WORD.get(head, ""):
-            return match.group(0)
-        if not _BIE_ORDINARY_NEXT.match(spaced, start + 1):
-            return match.group(0)
-        return "\x00"
-
-    return _BIE_WORD_RE.sub(_mask, spaced)
+# Words like 特别 / 个别 / 性别 also contain "别 + verb" ("特别提醒", "个别谈话")
+# and do reach the model. That is deliberate: every attempt to mask them by
+# rule also hid real requests next to such words ("毒性别提醒我了",
+# "仨个别提到我前任"), and a hidden request is a ban lost for good, while a
+# let-through costs one background call the model rejects.
 
 
 def has_explicit_ban_cue(text: str) -> bool:
@@ -653,9 +593,7 @@ def has_explicit_ban_cue(text: str) -> bool:
     if not isinstance(text, str) or not text.strip():
         return False
     folded = _fold_cue_text(text)
-    squeezed = _CUE_WHITESPACE_RE.sub(
-        "", _mask_bie_compounds(_CUE_WHITESPACE_RE.sub(" ", folded)),
-    )
+    squeezed = _CUE_WHITESPACE_RE.sub("", folded)
     if any(cue in squeezed for cue in _CUE_SPACELESS):
         return True
     has_kana = _CUE_KANA_RE.search(squeezed) is not None

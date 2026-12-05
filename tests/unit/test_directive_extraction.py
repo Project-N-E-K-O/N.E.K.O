@@ -258,9 +258,11 @@ def test_other_kinds_are_skipped_missing_kind_is_accepted():
     "你个别叫我小胖", "这类别叫我胖子了", "以后工作的稳定性别老提了",
     "以后工作的稳定性别问我了", "我们这三 个别聊工作",
     "以后药物毒性别提到家人面前", "这个级别提起来就烦，别提了",
+    "以后药物毒性别提醒我了", "以后工作的危险性别提醒我了",
+    "以前的处分别提起来了", "你们仨个别提到我前任了",
 ])
-def test_bie_word_masking_keeps_real_requests(text):
-    """特别 / 个别 masking must not swallow a request that only borders them."""  # noqa: DOCSTRING_CJK
+def test_requests_next_to_bie_words_always_reach_the_model(text):
+    """A request bordering 特别 / 个别 / 性别 is never swallowed by the prefilter."""  # noqa: DOCSTRING_CJK
     assert D.has_explicit_ban_cue(text)
 
 
