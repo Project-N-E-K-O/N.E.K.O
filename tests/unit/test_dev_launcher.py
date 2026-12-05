@@ -1655,14 +1655,25 @@ def test_an_already_ignored_signal_is_left_alone() -> None:
 # --------------------------------------------------------------------------- #
 
 
+def _ipv6_loopback_available() -> bool:
+    try:
+        with socket.socket(socket.AF_INET6, socket.SOCK_STREAM):
+            return True
+    except OSError:
+        return False
+
+
 def test_port_probe_sees_an_ipv6_only_listener() -> None:
     """vite runs under `localhost`, which on macOS often binds ::1 only."""
-    listener = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    listener = None
     try:
+        listener = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
         listener.bind(("::1", 0))
         listener.listen(1)
     except OSError:
-        listener.close()
+        # No IPv6 stack, or no ::1: nothing to assert on this machine.
+        if listener is not None:
+            listener.close()
         pytest.skip("IPv6 loopback unavailable")
     port = int(listener.getsockname()[1])
     try:
@@ -1688,7 +1699,16 @@ def test_port_probe_is_false_for_a_closed_port() -> None:
     port = int(probe.getsockname()[1])
     probe.close()
 
+    if _ipv6_loopback_available():
+        # The probe checks both stacks: only skip when nobody claims ::1 either.
+        try:
+            with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as probe6:
+                probe6.bind(("::1", port))
+        except OSError:
+            pytest.skip("port also in use on ::1")
+
     assert frontend_mod._port_open(port) is False
+
 
 
 # --------------------------------------------------------------------------- #
