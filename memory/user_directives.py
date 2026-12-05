@@ -254,6 +254,11 @@ def _written_at_field(raw: Any) -> Dict[str, float]:
     return {"written_at": value} if value > 0 else {}
 
 
+# Smallest step between two ``written_at`` values of one file. Comfortably
+# above float resolution for current epoch seconds (~2.4e-7).
+_WRITE_MARK_STEP = 1e-5
+
+
 def _write_mark(entry: Dict[str, Any]) -> float:
     """When ``entry`` was last written; older files only have ``last_seen_at``."""
     try:
@@ -685,8 +690,14 @@ class UserDirectivesManager:
             # cross-process pending check compares it, so it must follow the
             # order writes land in, whatever the turns' own times are.
             ts = float(now if now is not None else _now())
-            written_at = _now()
             entries = self._load_unlocked(name)
+            # Strictly after every write already in the file: Windows clocks
+            # tick about every 15.6 ms, and two writes in one tick must still
+            # read as two separate events to the pending check.
+            written_at = max(
+                _now(),
+                max((_write_mark(e) for e in entries), default=0.0) + _WRITE_MARK_STEP,
+            )
             prev = [dict(e) for e in entries]
             target: Optional[Dict[str, Any]] = None
             for e in entries:
@@ -864,8 +875,15 @@ class UserDirectivesManager:
             ),
             default=0.0,
         )
-        mark = self._injection_watermark.get(name, self._injection_origin)
-        if newest <= mark:
+        mark = self._injection_watermark.get(name)
+        if mark is None:
+            # First look for this character: anything written at or after this
+            # process started counts. ``>=``, because a coarse clock (Windows,
+            # ~15.6 ms) can give a write the very same stamp as the start; a
+            # duplicate block is harmless, a missed directive is not.
+            if newest < self._injection_origin:
+                return False
+        elif newest <= mark:
             return False
         self._injection_watermark[name] = newest
         return True

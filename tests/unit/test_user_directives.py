@@ -433,16 +433,35 @@ def test_cross_process_repeat_is_pending_again(tmp_path):
     assert reader.take_pending_injection(name) is False
 
 
-def test_entries_older_than_the_reader_are_not_pending(tmp_path):
+def test_entries_older_than_the_reader_are_not_pending(tmp_path, monkeypatch):
     """What was on disk before this process started is already in its session prompts."""
     import time
 
+    clock = {"now": time.time() - 60}
+    monkeypatch.setattr("memory.user_directives._now", lambda: clock["now"])
     writer = _build_manager(tmp_path)
     name = "Neko"
-    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="manual",
-                  now=time.time() - 60)
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="manual")
+    clock["now"] += 60
     reader = _build_manager(tmp_path)
     assert reader.take_pending_injection(name) is False
+
+
+def test_a_coarse_clock_never_hides_a_write(tmp_path, monkeypatch):
+    """Windows' clock ticks about every 15.6 ms: a write can share the reader's
+    start stamp, and two writes can share one tick. Neither may be missed."""
+    frozen = 1_800_000_000.0
+    monkeypatch.setattr("memory.user_directives._now", lambda: frozen)
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm")
+    assert reader.take_pending_injection(name, now=frozen) is True
+    writer.record(name, locale="zh", kind="ban_topic", term="加班", source="llm")
+    assert reader.take_pending_injection(name, now=frozen) is True
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm")
+    assert reader.take_pending_injection(name, now=frozen) is True
+    assert reader.take_pending_injection(name, now=frozen) is False
 
 
 def test_removal_by_another_process_is_not_pending(tmp_path):
