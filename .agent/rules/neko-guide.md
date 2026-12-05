@@ -7,7 +7,9 @@ trigger: always_on
 ## 基本规则
 
 - 使用 i18n 支持国际化，目前支持 en.json、ja.json、ko.json、zh-CN.json、zh-TW.json、ru.json、es.json、pt.json 八种。每次改 i18n 字符串时必须同步更新全部 8 个 locale 文件，只改部分会被打回。
-- **后端 Python 多语言字符串一律落在 `config/prompts/prompts_*.py`**：无论是平铺 `dict[str, str]` 还是嵌套 `dict[str, dict[K, str]]`，凡键里出现 `'zh' / 'en' / 'ja' / 'ko' / 'ru'` 的语言映射，都必须放在 `config/prompts/prompts_*` 下。`scripts/check_prompt_hygiene.py` 只抓平铺结构，但规范是"加新语言时一次扫 `config/` 即可补全"——嵌套 dict 即使 lint 没抓也算技术债，需自觉搬迁。新增后端模块若有翻译需求，直接在 `config/prompts/prompts_<topic>.py` 加新模块或复用已有模块（如 `prompts_activity.py`、`prompts_proactive.py`、`prompts_memory.py`）。
+- **前后端多语言归属边界（不要把前端 UI 文案塞进后端）**：
+  - **前端界面展示文案一律放前端 locale 包**（主前端 `static/locales/*.json`，插件管理页 `frontend/plugin-manager/src/i18n/locales/*.ts` 及按模块拆分的 `frontend/plugin-manager/src/i18n/<module>/*.ts`）：按钮标签、表单参数名/分组名、卡片标题与提示、HUD / Toast 通知、API 面向用户的错误与校验文案等，后端只返回稳定结构化标识（如 `error_code` / `key` / `choice` / `reason`）+ 插值参数（以及必要时的单语英文 fallback），禁止在后端维护多语言 UI 字典或靠请求头做服务端 UI 翻译。落地范式与反例见 `.agent/skills/i18n-pitfalls/references/frontend-backend-i18n-boundary.md`。
+  - **后端 Python 多语言字符串仅用于 LLM prompt / 角色口吻台词 / 后端持久化文本 / 无前端 SPA 承载的独立回调页，且一律落在 `config/prompts/prompts_*.py`**：无论是平铺 `dict[str, str]` 还是嵌套 `dict[str, dict[K, str]]` / `dict[str, tuple/list[...]]`，凡键里出现 `'zh' / 'en' / 'ja' / 'ko' / 'ru'` 等语言码的映射，都不得散落在普通业务代码里（`scripts/check_prompt_hygiene.py` 的 `I18N_NOT_IN_CONFIG` 会同时拦截新增的平铺与嵌套多语言字典，`PROMPT_UI_COPY` 会拦截往 `config/prompts/` 塞前端 UI 文案或在路由里直接把 `config.prompts` 塞进 `HTTPException` / UI 提示载荷）。新增后端模块若有上述后端侧翻译需求，直接在 `config/prompts/prompts_<topic>.py` 加新模块或复用已有模块（如 `prompts_activity.py`、`prompts_proactive.py`、`prompts_memory.py`）。
 - 使用 `uv run` 来运行本项目的任何 Python 程序（pytest、脚本等），不要直接用系统 Python。原因：pyproject.toml 限制了 Python 版本（3.11），uv 会自动选择合适版本并管理虚拟环境。
 - 任何涉及用户隐私（原始对话）的 log 只能用 `print` 输出，不得使用 `logger`。
 - 翻译 system prompt 时，即使出于其他原因也应当保留 `======以上为`，这是一个水印。
@@ -163,7 +165,7 @@ NekoPower（喵能力，`nekopower/`）里同一样东西，界面和代码用�
 | `testing-pitfalls` | 跑 pytest、写测试、写源码守卫、做变异验证、说「测试通过」之前 |
 | `local-env-pitfalls` | 在 worktree 里干活、借用别的检出的环境、在 Windows 上写 shell 命令、用脚本批量改文件 |
 | `packaging-pitfalls` | 改 Nuitka 参数、打包和校验脚本、构建工作流、内置资源、依赖、`docs/` 站点 |
-| `package-split-contracts` | 改已经拆成包的后端大文件（`main_logic/core`、`app/memory_server`、`utils/config_manager` 等），或要再拆别的大文件 |
+| `package-split-contracts` | 改已经拆成包的后端大文件（`main_logic/core`、`app/memory_server`、`utils/config_manager`、`nekopower/host/task_agents` 等），或要再拆别的大文件 |
 | `frontend-architecture` | 改 `static/`、`templates/`、`frontend/react-neko-chat/`，或排查「网页正常、桌面端不对」 |
 | `avatar-rendering` | 改 Live2D / VRM / MMD 渲染、帧率、形象周边的弹窗和点击穿透、内置模型和动作文件 |
 | `voice-realtime-tts` | 改语音会话启停、热切换、realtime 客户端、外部 TTS、独立 ASR |

@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import inspect
 import logging
 import threading
 from collections.abc import Callable, Iterable, Iterator
@@ -39,6 +40,7 @@ from typing import Any
 from nekopower.builtin.devices import BrowserDeviceProvider, DesktopDeviceProvider, registered_tools
 from nekopower.host.capabilities import (
     BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER,
     BUILTIN_GROUP_KEYBOARD_MOUSE,
     BuiltinImage,
     BuiltinOutcome,
@@ -70,25 +72,40 @@ def _drop_outcome(future: "asyncio.Future[Any]") -> None:
 class BuiltinToolProvider:
     """Lists the keyboard-and-mouse and browser tools and carries their calls out."""
 
+    supports_owner = True
+
     def __init__(
         self,
         *,
         state: StateReader,
         desktop: Any = None,
         browser: Any = None,
+        headless_browser: Any = None,
         desktop_provider: DesktopDeviceProvider | None = None,
         browser_provider: BrowserDeviceProvider | None = None,
+        headless_browser_provider: BrowserDeviceProvider | None = None,
         on_browser_window: WindowListener | None = None,
         own_ports: Callable[[], Iterable[int]] | None = None,
     ) -> None:
         self._state = state
-        if (desktop is not None and desktop_provider is not None) or (browser is not None and browser_provider is not None):
+        if (
+            (desktop is not None and desktop_provider is not None)
+            or (browser is not None and browser_provider is not None)
+            or (headless_browser is not None and headless_browser_provider is not None)
+        ):
             raise ValueError("choose either a provider or a prebuilt driver for each device")
         self._desktop_provider = desktop_provider if desktop_provider is not None else DesktopDeviceProvider()
         self._browser_provider = browser_provider if browser_provider is not None else BrowserDeviceProvider()
+        self._headless_browser_provider = (
+            headless_browser_provider
+            if headless_browser_provider is not None
+            else BrowserDeviceProvider(headless_only=True)
+        )
         # Registration is fixed for the process. A live lease, held key or
         # permission to reopen a window must stay with the same driver.
-        self._tools = registered_tools(self._desktop_provider, self._browser_provider)
+        self._tools = registered_tools(
+            self._desktop_provider, self._browser_provider, self._headless_browser_provider
+        )
         # Returns the ports of this application's own services; the browser
         # is kept from reaching them (see ``BrowserSession``).
         self._own_ports = own_ports
@@ -102,21 +119,24 @@ class BuiltinToolProvider:
         # The blocking readiness probe and the gateway can both be the first
         # caller. Held keys must belong to the driver that release() will see.
         self._desktop_init_lock = threading.Lock()
-        # ``nekopower.builtin.browser.tools.BrowserTools``; made on first use.
+        # ``nekopower.builtin.browser.tools.BrowserTools``; made on first use,
+        # one per track (everyday visible/attach vs isolated silent headless).
         self._browser = browser
+        self._headless_browser = headless_browser
         self._desktop_lock: asyncio.Lock | None = None
         # group -> how many of its calls are under way right now, those that
         # wait their turn included. Counted, not marked: the calls of one
         # group overlap (the browser tools queue them), and one that ends or
         # is stopped must not hide the ones still at it.
         self._running: dict[str, int] = {}
-        # The kills of the browser that nobody waits for (``kill_browser_unwaited``)
-        # and that are not over yet; browser calls wait for all of them.
+        # The kills of each browser track that nobody waits for (``kill_browser_unwaited``)
+        # and that are not over yet; calls on that track wait for all of its kills.
         self._killing: set[asyncio.Future[None]] = set()
-        # How many callers are closing the browser right now and will have it
-        # killed should that fail (``stopping_browser``). A browser call
-        # whose turn comes meanwhile is refused.
+        self._headless_killing: set[asyncio.Future[None]] = set()
+        # How many callers are closing each browser track right now and will
+        # have it killed should that fail (``stopping_browser``).
         self._stopping_browser = 0
+        self._stopping_headless_browser = 0
         # Set once the process shuts down (``shut_down``): no call of any
         # tool is carried out from then on.
         self._shut_down = False
@@ -177,10 +197,46 @@ class BuiltinToolProvider:
         """Probe the registered installation. A prebuilt driver can still be disconnected."""
         return self._browser_provider.installed()
 
+    def headless_browser_installed(self) -> bool:
+        """Probe whether a real Chromium binary is available for the headless browser track."""
+        return self._headless_browser_provider.installed()
+
     def browser(self) -> Any:
         if self._browser is None:
             self._browser = self._browser_provider.open_driver(own_ports=self._own_ports)
         return self._browser
+
+    def headless_browser(self) -> Any:
+        if self._headless_browser is None:
+            self._headless_browser = self._headless_browser_provider.open_driver(own_ports=self._own_ports)
+        return self._headless_browser
+
+    def _browser_for(self, group: str) -> Any:
+        return self.headless_browser() if group == BUILTIN_GROUP_HEADLESS_BROWSER else self.browser()
+
+    def _peek_browser(self, group: str) -> Any:
+        return self._headless_browser if group == BUILTIN_GROUP_HEADLESS_BROWSER else self._browser
+
+    def _tracks(self, track: str | None) -> tuple[str, ...]:
+        if track in (None, "all"):
+            return (BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER)
+        if track in (BUILTIN_GROUP_HEADLESS_BROWSER, "headless"):
+            return (BUILTIN_GROUP_HEADLESS_BROWSER,)
+        return (BUILTIN_GROUP_BROWSER,)
+
+    def _killing_set(self, group: str) -> set[asyncio.Future[None]]:
+        return self._headless_killing if group == BUILTIN_GROUP_HEADLESS_BROWSER else self._killing
+
+    def _is_stopping_track(self, group: str) -> bool:
+        if group == BUILTIN_GROUP_HEADLESS_BROWSER:
+            return self._stopping_headless_browser > 0
+        return self._stopping_browser > 0
+
+    def _adjust_stopping_track(self, group: str, delta: int) -> None:
+        if group == BUILTIN_GROUP_HEADLESS_BROWSER:
+            self._stopping_headless_browser += delta
+        else:
+            self._stopping_browser += delta
 
     # -- calls --------------------------------------------------------------
 
@@ -192,11 +248,15 @@ class BuiltinToolProvider:
         arguments: dict[str, Any],
         reopen_agreement: int | None = None,
         still_allowed: Callable[[], bool] | None = None,
+        require_open: bool = False,
+        owner: str | None = None,
     ) -> BuiltinOutcome:
         """Carry out one call, rechecking authorization inside the device queue. Cancelling it stops work.
 
         ``reopen_agreement``: the user's agreement to this call opening a
         browser they closed (``browser_reopen_agreed``).
+        ``require_open``: refuse instead of starting or attaching a browser
+        if no visible window is still open when the call's turn comes.
         """
         group = capability.group
         ready, reason = self._ready(group or "")
@@ -206,7 +266,15 @@ class BuiltinToolProvider:
             return BuiltinOutcome(False, f"unknown tool {capability.tool_name}")
         if group == BUILTIN_GROUP_KEYBOARD_MOUSE:
             return await self._run_desktop(dict(arguments or {}), still_allowed)
-        return await self._run_browser(capability.tool_name, dict(arguments or {}), reopen_agreement, still_allowed)
+        return await self._run_browser(
+            capability.tool_name,
+            dict(arguments or {}),
+            reopen_agreement,
+            still_allowed,
+            require_open=require_open,
+            owner=owner or commission_id,
+            group=group or BUILTIN_GROUP_BROWSER,
+        )
 
     async def _run_desktop(self, arguments: dict[str, Any], still_allowed: Callable[[], bool] | None = None) -> BuiltinOutcome:
         from nekopower.builtin.desktop import DesktopActionError, DesktopStopped
@@ -220,7 +288,7 @@ class BuiltinToolProvider:
             if not ready:
                 return BuiltinOutcome(False, f"keyboard and mouse control is {reason or 'switched off'}")
             if still_allowed is not None and not still_allowed():
-                return BuiltinOutcome(False, "permission denied")
+                return BuiltinOutcome(False, "permission denied", denied_reason="settings")
             loop = asyncio.get_running_loop()
             stop = threading.Event()
             # Sending input and grabbing the screen block; they run in a worker thread.
@@ -259,45 +327,54 @@ class BuiltinToolProvider:
         return BuiltinOutcome(True, result.text, images)
 
     async def _run_browser(
-        self, tool_name: str, arguments: dict[str, Any], reopen_agreement: int | None = None,
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        reopen_agreement: int | None = None,
         still_allowed: Callable[[], bool] | None = None,
+        *,
+        require_open: bool = False,
+        owner: str | None = None,
+        group: str = BUILTIN_GROUP_BROWSER,
     ) -> BuiltinOutcome:
+        is_headless_track = group == BUILTIN_GROUP_HEADLESS_BROWSER
+        label = "headless browser control" if is_headless_track else "browser control"
+
         def still_on() -> str | None:
-            # Asked when the call's turn has come: the browser may have been
+            # Asked when the call's turn has come: the track may have been
             # switched off while it waited (or the process begun to shut
             # down), and must not be started again.
             if still_allowed is not None and not still_allowed():
                 return "permission denied"
-            ready, reason = self._ready(BUILTIN_GROUP_BROWSER)
+            ready, reason = self._ready(group)
             if not ready:
-                return f"browser control is {reason or 'switched off'}"
-            # Nor while a kill is under way that was asked for after this
-            # call began to wait its turn: it cannot be waited for here, and
-            # the browser this call started would be what the kill finds.
-            # Nor while the browser is being closed by someone who will have
-            # it killed if it does not close: this call's turn may come the
-            # moment that closing lets go, before the kill is on record.
-            if self._stopping_browser or self._kills_under_way():
+                return f"{label} is {reason or 'switched off'}"
+            # Nor while a kill or closing is under way for this track.
+            if self._is_stopping_track(group) or self._kills_under_way(group):
                 return "the browser is being closed; call the tool again in a moment"
             return None
 
-        self._begin(BUILTIN_GROUP_BROWSER)
+        self._begin(group)
         try:
             # A kill that was asked for earlier and is not over yet takes what
-            # it finds when its turn on the worker threads comes: started
-            # before that, the browser of this call would be what it finds.
-            while under_way := self._kills_under_way():
+            # it finds when its turn on the worker threads comes.
+            while under_way := self._kills_under_way(group):
                 # Not stopped along with this call, should it be stopped.
                 await asyncio.wait(under_way)
-            if reopen_agreement is None:
-                outcome = await self.browser().call(tool_name, arguments, refused=still_on)
-            else:
-                outcome = await self.browser().call(
-                    tool_name, arguments, refused=still_on, reopen_agreement=reopen_agreement
-                )
+            browser = self._browser_for(group)
+            call_kwargs: dict[str, Any] = {"refused": still_on}
+            if not is_headless_track:
+                if reopen_agreement is not None:
+                    call_kwargs["reopen_agreement"] = reopen_agreement
+                if require_open:
+                    call_kwargs["require_open"] = True
+            if owner is not None and getattr(browser, "supports_owner", False):
+                call_kwargs["owner"] = owner
+            outcome = await browser.call(tool_name, arguments, **call_kwargs)
         finally:
-            self._end(BUILTIN_GROUP_BROWSER)
-        self._tell_window()
+            self._end(group)
+        if not is_headless_track:
+            self._tell_window()
         return outcome
 
     def _tell_window(self) -> None:
@@ -317,54 +394,58 @@ class BuiltinToolProvider:
 
     async def released(self, group: str, commission_id: str) -> None:
         """A team no longer occupies a group: drop what was kept for it."""
-        del commission_id
         if group == BUILTIN_GROUP_KEYBOARD_MOUSE:
             if self._desktop is not None:
                 # Keys or buttons a stopped call left held must not stay down.
                 await asyncio.to_thread(self._desktop.release_held)
-        elif group == BUILTIN_GROUP_BROWSER:
-            # The next commission is told about the window afresh.
-            self._last_window = None
-            if self._browser is not None:
-                await self._browser.released()
+        elif group in (BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER):
+            if group == BUILTIN_GROUP_BROWSER:
+                # The next commission is told about the visible window afresh.
+                self._last_window = None
+            driver = self._peek_browser(group)
+            if driver is not None:
+                if getattr(driver, "supports_owner", False):
+                    await driver.released(owner=commission_id or None)
+                else:
+                    await driver.released()
 
     def browser_window(self) -> dict[str, Any] | None:
-        """Return what is known about the browser window being driven, for the banner."""
+        """Return what is known about the visible browser window being driven, for the banner."""
         if self._browser is None:
             return None
         return self._browser.window()
 
-    async def close_browser(self, *, keep_window: bool = False) -> None:
-        """Close the browser this process started and drop the connection.
+    async def _close_browser_track(self, group: str, *, keep_window: bool = False) -> None:
+        driver = self._peek_browser(group)
+        if driver is None:
+            return
+        if keep_window and group == BUILTIN_GROUP_BROWSER:
+            await driver.aclose(keep_window=True)
+        else:
+            await driver.aclose()
 
-        With ``keep_window``, a browser of ours that shows a window is left
+    async def close_browser(self, *, keep_window: bool = False, track: str = BUILTIN_GROUP_BROWSER) -> None:
+        """Close the browser track(s) this process started and drop their connections.
+
+        With ``keep_window``, an everyday browser of ours that shows a window is left
         as it is, connection and all (``browser_window_stays``), once the
         call under way is over: for when the tools are switched off or stop
         being usable, which says nothing against the window the user may
         still be reading.
         """
-        if self._browser is None:
-            return
-        if keep_window:
-            await self._browser.aclose(keep_window=True)
-        else:
-            await self._browser.aclose()
+        for group in self._tracks(track):
+            await self._close_browser_track(group, keep_window=keep_window)
+
+    async def close_headless_browser(self) -> None:
+        """Close the headless browser track this process started and drop its connection."""
+        await self._close_browser_track(BUILTIN_GROUP_HEADLESS_BROWSER)
 
     def browser_closed_by_user(self) -> bool:
-        """Whether the user closed the browser this process started, and it has no window since.
-
-        Asked by the host before a call of the browser tools: it puts the
-        question to the user then (``browser_reopen_agreed``).
-        """
+        """Whether the user closed the everyday browser this process started, and it has no window since."""
         return self._browser is not None and self._browser.closed_by_user()
 
     def browser_reopen_agreed(self) -> int | None:
-        """The user agreed to one call opening the browser they closed.
-
-        Returns the number of that agreement: handed to ``run`` with the
-        call it was given for, and handed back when that call is over
-        (``browser_reopen_agreement_over``). No other call opens the browser.
-        """
+        """The user agreed to one call opening the browser they closed."""
         if self._browser is None:
             return None
         return self._browser.reopen_agreed()
@@ -374,89 +455,138 @@ class BuiltinToolProvider:
         if self._browser is not None:
             self._browser.reopen_agreement_over(agreement)
 
-    def browser_no_longer_wanted(self) -> None:
-        """The user has said the browser is not to be used any more; ``close_browser`` follows. Does not block.
-
-        For whoever closes it from a task in the background (the browser
-        settings were changed, and the browser that is open was started
-        with the ones before): such a task may be stopped before it has
-        begun, by the user stopping every task, and that must then still
-        close the browser (``browser_window_stays``).
-        """
-        if self._browser is not None:
-            self._browser.no_longer_wanted()
+    def browser_no_longer_wanted(self, *, track: str = BUILTIN_GROUP_BROWSER) -> None:
+        """Mark the given browser track(s) unwanted before closing them. Does not block."""
+        for group in self._tracks(track):
+            driver = self._peek_browser(group)
+            if driver is not None:
+                driver.no_longer_wanted()
 
     def browser_window_stays(self) -> bool:
-        """Whether there is a browser window that is left open when the tasks are stopped or the tools switched off.
-
-        Neither is saying that the browser is not wanted: the user may want
-        to go on reading what is on its pages. A browser this
-        process started stays as a task that ended leaves it, with its window
-        and the connection to it, unless it was said not to be wanted
-        (``browser_no_longer_wanted``, ``close_browser``). False for
-        everything that is closed or let go of as before: a browser without a
-        window, the user's own, one whose connection is lost, none at all.
-        """
+        """Whether there is a visible browser window left open when tasks are stopped or tools switched off."""
         return self._browser is not None and self._browser.shows_a_window()
 
-    def kill_browser(self) -> None:
-        """Kill the browser this process started without waiting for anything. Blocking.
+    def browser_open_for_reuse(self) -> bool:
+        """Whether a visible browser window is already open or attached and ready to reuse without asking again."""
+        return self._browser is not None and self._browser.has_open_window()
 
-        For when ``close_browser`` did not finish within the time a
-        shutdown has, or finished without the browser being closed.
+    def browser_status(self) -> dict[str, Any]:
+        """Return non-blocking visibility and ownership status of the everyday browser track."""
+        if self._browser is None or not callable(getattr(self._browser, "status", None)):
+            return {
+                "open": False,
+                "connected": False,
+                "owned": False,
+                "attached": False,
+                "mode": None,
+                "pages": 0,
+                "pending_close": False,
+            }
+        return dict(self._browser.status())
+
+    async def close_visible_browser(self) -> dict[str, Any]:
+        """Manually close a N.E.K.O.-owned visible browser window, or detach cleanly from an attached user browser.
+
+        Never kills a browser in attach mode (user's own Chrome/Edge); for attach mode,
+        drops only the CDP debugging connection.
         """
-        if self._browser is not None:
-            self._browser.kill()
+        if self._browser is None:
+            return {"closed": False, "detached": False, "was_open": False, "status": self.browser_status()}
+        before = self.browser_status()
+        was_open = bool(before.get("open") or before.get("connected"))
+        attached = bool(before.get("attached"))
+        if (was_open or before.get("pending_close")) and not attached:
+            marker = getattr(self._browser, "mark_closed_by_user", None)
+            if callable(marker):
+                marker()
+        self.browser_no_longer_wanted(track=BUILTIN_GROUP_BROWSER)
+        await self.close_browser(keep_window=False, track=BUILTIN_GROUP_BROWSER)
+        still_unclosed = self.browser_unclosed(track=BUILTIN_GROUP_BROWSER)
+        return {
+            "closed": bool(was_open and not attached and not still_unclosed),
+            "detached": bool(was_open and attached and not still_unclosed),
+            "pending_close": still_unclosed,
+            "was_open": was_open,
+            "status": self.browser_status(),
+        }
 
-    def kill_browser_unwaited(self) -> None:
-        """Have the browser this process started killed on a worker thread, and return at once.
+    def _kill_browser_track(self, group: str) -> None:
+        driver = self._peek_browser(group)
+        if driver is not None:
+            driver.kill()
 
-        For a caller that cannot wait for it (the request that stops every
-        task is given up on by the page after a few seconds, and killing
-        waits for the processes to be gone). Browser calls made from now on
-        wait until the kill is over, so that it never takes a browser that
-        was started after it was asked for.
-        """
+    def kill_browser(self, *, track: str = "all") -> None:
+        """Kill the browser(s) this process started without waiting for anything. Blocking."""
+        for group in self._tracks(track):
+            self._kill_browser_track(group)
 
-        def kill() -> None:
+    def kill_browser_unwaited(self, *, track: str = "all") -> None:
+        """Have the browser track(s) this process started killed on a worker thread, and return at once."""
+        kill_overridden = (
+            type(self).kill_browser is not BuiltinToolProvider.kill_browser
+            or "kill_browser" in self.__dict__
+        )
+        if kill_overridden:
+            groups: tuple[str, ...] = tuple(
+                g for g in self._tracks(track) if self._peek_browser(g) is not None
+            ) or self._tracks(track)[:1]
             try:
-                self.kill_browser()
-            except Exception:  # noqa: BLE001 - nobody waits for it: said in the log
-                logger.warning("killing the browser failed", exc_info=True)
+                sig = inspect.signature(self.kill_browser)
+                accepts_track = "track" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                )
+            except (TypeError, ValueError):
+                accepts_track = False
+            if not accepts_track:
+                groups = groups[:1]
+        else:
+            groups = tuple(g for g in self._tracks(track) if self._peek_browser(g) is not None)
+            accepts_track = False
+        for group in groups:
+            killing_set = self._killing_set(group)
 
-        # One more, not the one: asked for twice (the page gave up on the
-        # first request and the user pressed again), both are under way, and
-        # the one that ends first must not hide the other.
-        killing = asyncio.get_running_loop().run_in_executor(None, kill)
-        self._killing.add(killing)
-        killing.add_done_callback(self._killing.discard)
+            def kill(
+                target_group: str = group,
+                overridden: bool = kill_overridden,
+                with_track: bool = accepts_track,
+            ) -> None:
+                try:
+                    if overridden:
+                        if with_track:
+                            self.kill_browser(track=target_group)
+                        else:
+                            self.kill_browser()
+                    else:
+                        self._kill_browser_track(target_group)
+                except Exception:  # noqa: BLE001 - nobody waits for it: said in the log
+                    logger.warning("killing the browser (%s) failed", target_group, exc_info=True)
+
+            killing = asyncio.get_running_loop().run_in_executor(None, kill)
+            killing_set.add(killing)
+            killing.add_done_callback(killing_set.discard)
 
     @contextlib.contextmanager
-    def stopping_browser(self) -> Iterator[None]:
-        """For as long as a caller closes the browser and, should that fail, has it killed.
-
-        The kill is only asked for once the closing has failed or run out of
-        time. A browser call that waited its turn behind the closing gets it
-        the moment the closing lets go, which is before its caller has got
-        round to asking for the kill: it would start a browser, and the kill
-        would take that one. Such a call is refused for as long as this
-        lasts. Left once the browser is closed or the kill is on record
-        (``kill_browser_unwaited``), with nothing awaited in between.
-        """
-        self._stopping_browser += 1
+    def stopping_browser(self, track: str = "all") -> Iterator[None]:
+        """For as long as a caller closes browser track(s) and, should that fail, has them killed."""
+        groups = self._tracks(track)
+        for group in groups:
+            self._adjust_stopping_track(group, 1)
         try:
             yield
         finally:
-            self._stopping_browser -= 1
+            for group in groups:
+                self._adjust_stopping_track(group, -1)
 
-    def _kills_under_way(self) -> list["asyncio.Future[None]"]:
-        # (One that is over may not have been taken out yet: that is done in
-        # a turn of the event loop of its own.)
-        return [killing for killing in self._killing if not killing.done()]
+    def _kills_under_way(self, group: str = BUILTIN_GROUP_BROWSER) -> list["asyncio.Future[None]"]:
+        return [killing for killing in self._killing_set(group) if not killing.done()]
 
-    def browser_unclosed(self) -> bool:
-        """Whether a browser is still held after ``close_browser``: closing it failed, and it is kept to be closed later."""
-        return self._browser is not None and self._browser.holds_a_browser()
+    def browser_unclosed(self, *, track: str = "all") -> bool:
+        """Whether browser track(s) still hold a browser after ``close_browser``."""
+        for group in self._tracks(track):
+            driver = self._peek_browser(group)
+            if driver is not None and driver.holds_a_browser():
+                return True
+        return False
 
     async def release_keys(self) -> bool:
         """Let go of keys and buttons a stopped call left held; never raises.
@@ -495,4 +625,4 @@ class BuiltinToolProvider:
     async def aclose(self) -> None:
         """Let go of everything; for shutting down."""
         await self.release_keys()
-        await self.close_browser()
+        await self.close_browser(track="all")

@@ -30,10 +30,12 @@ enforced by ``scripts/check_api_trailing_slash.py``.
 
 import json
 import os
+import re
 import time
 import uuid
+from collections.abc import Mapping
 from pathlib import Path
-from urllib.parse import urlencode, urlparse
+from urllib.parse import quote, urlencode, urlparse
 
 from utils.logger_config import get_module_logger
 from fastapi import APIRouter, Body, Request
@@ -43,6 +45,7 @@ import httpx
 from .shared_state import get_session_manager, get_config_manager
 from .system_router._shared import _validate_local_mutation_request
 from config import TOOL_SERVER_PORT, USER_PLUGIN_BASE
+from main_logic import nekopower_enable
 from main_logic.activity.system_signals import is_remote_backend_deployment
 from utils.desktop_capture import native_wayland_capture_available
 
@@ -55,12 +58,19 @@ class _AgentMutationRoute(APIRoute):
 
         async def guarded(request: Request):
             if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-                blocked = _remote_backend_block()
-                if blocked is not None:
-                    return blocked
+                commission_id = request.path_params.get("commission_id")
+                is_self_settings_answer = (
+                    self.path.endswith("/commissions/{commission_id}/answer")
+                    and isinstance(commission_id, str)
+                    and _is_self_settings_task_id(commission_id)
+                )
+                if not is_self_settings_answer:
+                    blocked = _remote_backend_block()
+                    if blocked is not None:
+                        return blocked
 
                 path = request.url.path
-                requires_json = any(
+                requires_json = is_self_settings_answer or any(
                     path.endswith(suffix)
                     for suffix in (
                         "/flags",
@@ -133,6 +143,7 @@ class _AgentMutationRoute(APIRoute):
 
 
 router = APIRouter(prefix="/api/agent", tags=["agent"], route_class=_AgentMutationRoute)
+internal_router = APIRouter(tags=["agent-internal"])
 logger = get_module_logger(__name__, "Main")
 TOOL_SERVER_BASE = f"http://127.0.0.1:{TOOL_SERVER_PORT}"
 _HTTP_CLIENT: httpx.AsyncClient | None = None
@@ -143,6 +154,7 @@ _AGENT_OFF_FLAGS = {
     "agent_enabled": False,
     "computer_use_enabled": False,
     "browser_use_enabled": False,
+    "headless_browser_enabled": False,
     "user_plugin_enabled": False,
 }
 
@@ -395,6 +407,8 @@ async def update_agent_flags(request: Request):
                 forward_payload['computer_use_enabled'] = bool(flags['computer_use_enabled'])
             if 'browser_use_enabled' in flags:
                 forward_payload['browser_use_enabled'] = bool(flags['browser_use_enabled'])
+            if 'headless_browser_enabled' in flags:
+                forward_payload['headless_browser_enabled'] = bool(flags['headless_browser_enabled'])
             # Forward user_plugin_enabled as well so agent_server receives UI toggles
             if 'user_plugin_enabled' in flags:
                 forward_payload['user_plugin_enabled'] = bool(flags['user_plugin_enabled'])
@@ -409,6 +423,7 @@ async def update_agent_flags(request: Request):
                 'agent_enabled': False,
                 'computer_use_enabled': False,
                 'browser_use_enabled': False,
+                'headless_browser_enabled': False,
                 'user_plugin_enabled': False,
             }
             mgr.update_agent_flags(off)
@@ -499,11 +514,12 @@ async def post_agent_command(request: Request):
                     "agent_enabled": False,
                     "computer_use_enabled": False,
                     "browser_use_enabled": False,
+                    "headless_browser_enabled": False,
                     "user_plugin_enabled": False,
                 })
         elif mgr and command == "set_flag":
             key = data.get("key")
-            if key in {"computer_use_enabled", "browser_use_enabled", "user_plugin_enabled"}:
+            if key in {"computer_use_enabled", "browser_use_enabled", "headless_browser_enabled", "user_plugin_enabled"}:
                 write({key: bool(data.get("value"))})
 
         from utils.internal_http_client import InternalServiceSigningError
@@ -579,6 +595,23 @@ async def proxy_cu_availability():
 
 
 
+_DASHBOARD_ID_RE = re.compile(r"^(?!\.+$)[A-Za-z0-9._-]{1,128}$")
+_DASHBOARD_COMMISSION_TABS = frozenset({"overview", "trace", "diff", "plan", "artifacts"})
+_DASHBOARD_FAMILIAR_TABS = frozenset({"familiars", "activity", "rules", "notes", "reviews", "preferences"})
+
+
+def _valid_dashboard_project(raw: str) -> str:
+    """Validate optional dashboard ``project`` query value (<=128 chars, no traversal or control chars)."""
+    value = raw.strip()
+    if not value or len(value) > 128:
+        return ""
+    if ".." in value or "/" in value or "\\" in value:
+        return ""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return ""
+    return value
+
+
 @router.get('/user_plugin/dashboard')
 async def redirect_plugin_dashboard(request: Request):
     # Docker deployment behind an Nginx reverse proxy: use relative path /ui,
@@ -589,9 +622,29 @@ async def redirect_plugin_dashboard(request: Request):
     else:
         user_plugin_base = await _resolve_user_plugin_base()
         target_url = f"{user_plugin_base}/ui"
-    if request.query_params.get("page") == "model-api":
-        target_url += "/model-api"
     query_params: dict[str, str] = {}
+    # Only named built-in manager pages may influence this redirect. Reuse the
+    # same runtime endpoint for desktop knowledge and commission/familiar deep links
+    # without a fixed port.
+    raw_page = (request.query_params.get("page") or "").strip()
+    if raw_page in ("model-api", "knowledge"):
+        target_url += f"/{raw_page}"
+    elif raw_page == "commission":
+        commission_id = (request.query_params.get("commission") or "").strip()
+        if _DASHBOARD_ID_RE.match(commission_id):
+            target_url += f"/familiars/commissions/{quote(commission_id, safe='')}"
+            raw_tab = (request.query_params.get("tab") or "").strip()
+            query_params["tab"] = raw_tab if raw_tab in _DASHBOARD_COMMISSION_TABS else "overview"
+    elif raw_page == "familiar":
+        target_url += "/familiars/space"
+        project = _valid_dashboard_project(request.query_params.get("project") or "")
+        if project:
+            query_params["project"] = project
+        familiar = (request.query_params.get("familiar") or "").strip()
+        if _DASHBOARD_ID_RE.match(familiar):
+            query_params["familiar"] = familiar
+        raw_tab = (request.query_params.get("tab") or "").strip()
+        query_params["tab"] = raw_tab if raw_tab in _DASHBOARD_FAMILIAR_TABS else "familiars"
     if "v" in request.query_params:
         v = request.query_params["v"].strip()
         if v:
@@ -619,16 +672,25 @@ async def proxy_up_availability():
         return JSONResponse({"ready": False, "reasons": [f"proxy error: {e}"]}, status_code=502)
 
 
-@router.get('/browser_use/availability')
-async def proxy_browser_availability():
+async def _proxy_browser_availability(upstream_path: str):
     try:
         client = _get_http_client()
-        r = await client.get(f"{TOOL_SERVER_BASE}/browser_use/availability", timeout=1.5)
+        r = await client.get(f"{TOOL_SERVER_BASE}{upstream_path}", timeout=1.5)
         if not r.is_success:
             return JSONResponse({"ready": False, "reasons": [f"tool_server responded {r.status_code}"]}, status_code=502)
         return r.json()
     except Exception as e:
         return JSONResponse({"ready": False, "reasons": [f"proxy error: {e}"]}, status_code=502)
+
+
+@router.get('/browser_use/availability')
+async def proxy_browser_availability():
+    return await _proxy_browser_availability('/browser_use/availability')
+
+
+@router.get('/headless_browser/availability')
+async def proxy_headless_browser_availability():
+    return await _proxy_browser_availability('/headless_browser/availability')
 
 
 
@@ -684,6 +746,366 @@ async def proxy_task_cancel(task_id: str):
         return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
     except Exception as e:
         return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
+
+
+_SELF_SETTINGS_TASK_ID_PREFIX = "self-settings:"
+
+
+def _is_self_settings_task_id(task_id: object) -> bool:
+    """Return whether ``task_id`` belongs to an in-process self_settings card."""
+    try:
+        from main_logic.self_settings import cards as self_settings_cards
+        return bool(self_settings_cards.is_task_id(task_id))
+    except ImportError:
+        return isinstance(task_id, str) and task_id.startswith(_SELF_SETTINGS_TASK_ID_PREFIX)
+
+
+def _waiting_self_settings_rows() -> list[dict]:
+    """Return waiting self_settings card rows, or an empty list when unavailable."""
+    try:
+        from main_logic.self_settings import cards as self_settings_cards
+    except ImportError:
+        return []
+    try:
+        rows = self_settings_cards.waiting_rows()
+        return list(rows) if rows else []
+    except Exception as exc:
+        logger.warning("[self_settings] failed to list waiting cards: %s", type(exc).__name__)
+        return []
+
+
+def _is_any_agent_enabled() -> bool:
+    """Return True if any live session manager has NekoPower (agent_enabled) enabled.
+
+    Fails closed (returns True) when session state is empty or unreadable so
+    ``/api/agent/questions`` preserves HTTP 502 on agent_server failure instead
+    of returning a partial snapshot that could dismiss pending task questions.
+    """
+    try:
+        sm = get_session_manager()
+    except Exception:
+        return True
+    if not isinstance(sm, Mapping):
+        return True
+    try:
+        managers = list(sm.values())
+    except Exception:
+        return True
+    if not managers:
+        return True
+    for mgr in managers:
+        flags = getattr(mgr, "agent_flags", None)
+        if isinstance(flags, Mapping) and bool(flags.get("agent_enabled")):
+            return True
+        checker = getattr(mgr, "_is_agent_enabled", None)
+        if callable(checker):
+            try:
+                if bool(checker()):
+                    return True
+            except Exception:
+                return True
+    return False
+
+
+@router.get('/questions')
+async def proxy_questions(local_only: bool = False):
+    """Return what NekoPower commissions ask the user right now, for the chat window to show.
+
+    A page that opens, or comes back after its connection was away, missed
+    the questions put meanwhile; and a task agent's own task agent is not
+    among the tasks of the HUD. Read from the agent process's
+    ``/console/questions``; the in-process cards of ``enable_nekopower`` and
+    ``self_settings`` that wait are added, or a page that comes back would
+    take them down. When ``local_only`` is true, return only those in-process
+    cards without querying the agent process.
+    """
+    local_rows = nekopower_enable.waiting_rows() + _waiting_self_settings_rows()
+    if local_only:
+        return {"questions": local_rows}
+
+    agent_active = _is_any_agent_enabled()
+    from config import AUTOSTART_CSRF_TOKEN
+
+    try:
+        client = _get_http_client()
+        r = await client.get(
+            f"{TOOL_SERVER_BASE}/console/questions",
+            headers={"X-CSRF-Token": AUTOSTART_CSRF_TOKEN},
+            timeout=httpx.Timeout(5.0, connect=1.0),
+        )
+        if not r.is_success:
+            if local_rows and not agent_active:
+                return {"questions": local_rows, "agent_unreadable": True}
+            return JSONResponse({"questions": [], "error": f"tool_server responded {r.status_code}"}, status_code=502)
+        payload = r.json()
+        resp: dict[str, Any] = {"questions": (payload.get("questions") or []) + local_rows}
+        if payload.get("governance_unavailable"):
+            resp["governance_unavailable"] = True
+        return resp
+    except Exception as e:
+        if local_rows and not agent_active:
+            return {"questions": local_rows, "agent_unreadable": True}
+        return JSONResponse({"questions": [], "error": f"proxy error: {e}"}, status_code=502)
+
+
+async def _switch_nekopower_on(mgr, lanlan: str) -> str:
+    """Switch NekoPower on as the panel switch does (``post_agent_command``, ``set_agent_enabled``).
+
+    The session's switches are written first and taken back if the command never
+    reached the agent process; after a timeout of its answer they are left, as the
+    panel switch leaves them. Returns "" once the agent process took it, else why
+    not: "unreachable", "refused" or "unknown" (``ENABLE_FAILURE_REASONS``).
+    """
+    from utils.internal_http_client import InternalServiceSigningError
+
+    mine = object()
+    taken = True
+    _unconfirmed.write(mgr, mine, {"agent_enabled": True, "user_plugin_enabled": True})
+    try:
+        r = await _get_http_client().post(
+            f"{TOOL_SERVER_BASE}/agent/command",
+            json={
+                "request_id": f"enable-card-{uuid.uuid4().hex[:12]}",
+                "command": "set_agent_enabled",
+                "enabled": True,
+                "lanlan_name": lanlan,
+            },
+            timeout=8.0,
+        )
+        taken = r.is_success
+        return "" if taken else "refused"
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, InternalServiceSigningError):
+        taken = False
+        return "unreachable"
+    except Exception as e:
+        logger.warning("[%s] enable_nekopower: switching on not known to be taken: %s", lanlan, type(e).__name__)
+        return "unknown"
+    finally:
+        _unconfirmed.settle(mgr, mine, taken=taken)
+
+
+async def _answer_enable_nekopower_card(task_id: str, payload: dict):
+    """The user answered the card of ``enable_nekopower``; on "yes", NekoPower is switched on here."""
+    lanlan = nekopower_enable.lanlan_of(task_id)
+    mgr = get_session_manager().get(lanlan) if lanlan else None
+    not_taken = JSONResponse({"success": False, "detail": {"code": "not_taken"}}, status_code=409)
+    if mgr is None or not isinstance(payload, dict):
+        return not_taken
+    text = str(payload.get("text") or payload.get("note") or "")
+    outcome = await mgr.answer_enable_nekopower_card(
+        str(payload.get("question_id") or ""),
+        choice=str(payload.get("choice") or ""),
+        text=text,
+    )
+    if outcome == nekopower_enable.STALE:
+        return not_taken
+    if outcome == nekopower_enable.ACCEPTED:
+        failure = await _switch_nekopower_on(mgr, lanlan)
+        mgr._fire_task(mgr.after_nekopower_enabled(failure, note=text))
+    return {"success": True, "outcome": outcome}
+
+
+async def _answer_self_settings_card(task_id: str, payload: dict):
+    """Handle an answer to an in-process self_settings confirmation card."""
+    not_taken = JSONResponse({"success": False, "detail": {"code": "not_taken"}}, status_code=409)
+    if not isinstance(payload, dict):
+        return not_taken
+    try:
+        from main_logic.self_settings import cards as self_settings_cards
+    except ImportError:
+        return JSONResponse({"success": False, "detail": {"code": "not_found"}}, status_code=404)
+    text = str(payload.get("text") or payload.get("note") or "")
+    result = await self_settings_cards.answer_card(
+        task_id,
+        question_id=str(payload.get("question_id") or ""),
+        choice=str(payload.get("choice") or ""),
+        text=text,
+        session_manager=get_session_manager(),
+    )
+    if not isinstance(result, dict):
+        return not_taken
+    status_code = result.get("status_code")
+    if isinstance(status_code, int) and status_code >= 400:
+        body = {k: v for k, v in result.items() if k != "status_code"}
+        return JSONResponse(body, status_code=status_code)
+    outcome = str(result.get("outcome") or "").strip().lower()
+    detail = result.get("detail")
+    code = str(
+        result.get("code")
+        or (detail.get("code") if isinstance(detail, dict) else "")
+        or ""
+    ).strip().lower()
+    if result.get("success") is False:
+        if code in {"not_found", "unknown_card"}:
+            body = dict(result)
+            body.setdefault("detail", {"code": code})
+            return JSONResponse(body, status_code=404)
+        body = dict(result)
+        body.setdefault("detail", {"code": code or "not_taken"})
+        return JSONResponse(body, status_code=409)
+    if outcome == "stale":
+        return not_taken
+    body = {k: v for k, v in result.items() if k != "status_code"}
+    body.setdefault("success", True)
+    return body
+
+
+@router.post('/commissions/{commission_id}/answer')
+async def proxy_commission_answer(commission_id: str, payload: dict = Body(...)):
+    """Give the user's answer to a NekoPower commission that waits for one, as the console pages do.
+
+    The chat window and the task HUD are pages of this server; the route
+    that takes the answer is the agent process's
+    ``/console/commissions/{id}/answer``, which asks for the token of this
+    launch. What that route answers is passed back as it is: 409 with
+    ``detail.code`` ``not_taken`` says the question was answered, withdrawn
+    or replaced by another meanwhile. 502 says the answer never got there;
+    504 that it was sent and nothing is known of what came of it.
+
+    In-process cards (``enable_nekopower`` and ``self_settings``) are no
+    commissions: they are answered here, in this process.
+    """
+    if nekopower_enable.is_task_id(commission_id):
+        return await _answer_enable_nekopower_card(commission_id, payload)
+    if _is_self_settings_task_id(commission_id):
+        return await _answer_self_settings_card(commission_id, payload)
+
+    from urllib.parse import quote
+
+    from config import AUTOSTART_CSRF_TOKEN
+    from utils.internal_http_client import InternalServiceSigningError
+
+    try:
+        client = _get_http_client()
+        r = await client.post(
+            f"{TOOL_SERVER_BASE}/console/commissions/{quote(commission_id, safe='')}/answer",
+            json=payload,
+            headers={"X-CSRF-Token": AUTOSTART_CSRF_TOKEN},
+            # Taking an answer writes the ledger and may hand the task agent a sentence.
+            timeout=httpx.Timeout(10.0, connect=1.0),
+        )
+        try:
+            content = r.json()
+        except ValueError:
+            # Something else than the route answered. A refusal of the request (4xx) took
+            # nothing; anything else leaves it open whether the answer was taken.
+            unknown = not 400 <= r.status_code < 500
+            return JSONResponse(
+                {"success": False, "error": f"tool_server responded {r.status_code}"},
+                status_code=504 if unknown else 502,
+            )
+        return JSONResponse(content, status_code=r.status_code)
+    except (
+        httpx.ConnectError,
+        httpx.ConnectTimeout,
+        httpx.PoolTimeout,
+        httpx.WriteError,
+        httpx.WriteTimeout,
+        httpx.LocalProtocolError,
+        InternalServiceSigningError,
+    ) as e:
+        # It never reached the agent process, or not all of it: plainly not taken, and can be given again.
+        return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
+    except Exception as e:
+        # It was sent, and what came of it is not known (no answer in time, the connection
+        # broke): it may have been taken all the same. 504 has the page read how things
+        # stand before it says anything of it, and not offer to send it again meanwhile.
+        return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=504)
+
+
+async def _proxy_console_commission_post(
+    commission_id: str, action: str, payload: dict, *, timeout_seconds: float
+) -> JSONResponse:
+    from urllib.parse import quote
+
+    from config import AUTOSTART_CSRF_TOKEN
+    from utils.internal_http_client import InternalServiceSigningError
+
+    try:
+        client = _get_http_client()
+        r = await client.post(
+            f"{TOOL_SERVER_BASE}/console/commissions/{quote(commission_id, safe='')}/{action}",
+            json=payload,
+            headers={"X-CSRF-Token": AUTOSTART_CSRF_TOKEN},
+            timeout=httpx.Timeout(timeout_seconds, connect=1.0),
+        )
+        try:
+            content = r.json()
+        except ValueError:
+            unknown = not 400 <= r.status_code < 500
+            return JSONResponse(
+                {"success": False, "error": f"tool_server responded {r.status_code}"},
+                status_code=504 if unknown else 502,
+            )
+        return JSONResponse(content, status_code=r.status_code)
+    except (
+        httpx.ConnectError,
+        httpx.ConnectTimeout,
+        httpx.PoolTimeout,
+        httpx.WriteError,
+        httpx.WriteTimeout,
+        httpx.LocalProtocolError,
+        InternalServiceSigningError,
+    ) as e:
+        return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
+    except Exception as e:
+        return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=504)
+
+
+@router.post('/commissions/{commission_id}/redirect')
+async def proxy_commission_redirect(commission_id: str, payload: dict = Body(...)):
+    """Soft-interrupt a working task agent and redirect it in the same hot session."""
+    return await _proxy_console_commission_post(commission_id, "redirect", payload, timeout_seconds=10.0)
+
+
+@router.post('/commissions/{commission_id}/ask_ephemeral')
+async def proxy_commission_ask_ephemeral(commission_id: str, payload: dict = Body(...)):
+    """Ask a zero-tool, non-persisted one-shot side question on an active commission."""
+    return await _proxy_console_commission_post(commission_id, "ask_ephemeral", payload, timeout_seconds=65.0)
+
+
+@router.post('/sessions/{session_id}/side_ask')
+async def proxy_session_side_ask(session_id: str, payload: dict = Body(...)):
+    """Ask a read-only side question against any active, idle, or archived session."""
+    from urllib.parse import quote
+
+    from config import AUTOSTART_CSRF_TOKEN
+    from utils.internal_http_client import InternalServiceSigningError
+
+    blocked = _remote_backend_block()
+    if blocked is not None:
+        return blocked
+    try:
+        client = _get_http_client()
+        r = await client.post(
+            f"{TOOL_SERVER_BASE}/console/sessions/{quote(session_id, safe='')}/side_ask",
+            json=payload or {},
+            headers={"X-CSRF-Token": AUTOSTART_CSRF_TOKEN},
+            timeout=httpx.Timeout(95.0, connect=1.0),
+        )
+        try:
+            body = r.json()
+        except ValueError:
+            unknown = not 400 <= r.status_code < 500
+            return JSONResponse(
+                {"success": False, "error": f"tool_server responded {r.status_code}"},
+                status_code=504 if unknown else 502,
+            )
+        return JSONResponse(body, status_code=r.status_code)
+    except (
+        httpx.ConnectError,
+        httpx.ConnectTimeout,
+        httpx.PoolTimeout,
+        httpx.WriteError,
+        httpx.WriteTimeout,
+        httpx.LocalProtocolError,
+        InternalServiceSigningError,
+    ) as e:
+        return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
+    except httpx.ReadTimeout as e:
+        return JSONResponse({"success": False, "error": f"proxy timeout: {e}"}, status_code=504)
+    except Exception as e:
+        return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=504)
 
 
 @router.get('/builtin/activity')
@@ -753,6 +1175,44 @@ async def proxy_set_browser_settings(payload: dict = Body(...)):
         return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
 
 
+@router.post('/builtin/browser/close')
+async def proxy_close_browser():
+    """Close the task agent's visible browser window (or detach when attached to the user's browser)."""
+    blocked = _remote_backend_block()
+    if blocked is not None:
+        return blocked
+    try:
+        client = _get_http_client()
+        r = await client.post(f"{TOOL_SERVER_BASE}/builtin/browser/close", timeout=10.0)
+        if not r.is_success:
+            return JSONResponse({"success": False, "error": f"tool_server responded {r.status_code}"}, status_code=r.status_code)
+        return r.json()
+    except Exception as e:
+        return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
+
+
+@router.post('/system_resume')
+async def proxy_system_resume(payload: dict = Body(default={})):
+    """Forward OS sleep/resume signal to the agent server and reset stale external HTTP pools."""
+    from utils.http.external_client import areset_external_http_client
+
+    blocked = _remote_backend_block()
+    if blocked is not None:
+        return blocked
+    agent_info: dict = {}
+    try:
+        client = _get_http_client()
+        r = await client.post(f"{TOOL_SERVER_BASE}/nekopower/system_resume", json=payload or {}, timeout=3.0)
+        if r.is_success:
+            agent_info = r.json()
+        else:
+            agent_info = {"success": False, "status_code": r.status_code}
+    except Exception as e:
+        agent_info = {"success": False, "error": f"proxy error: {type(e).__name__}"}
+    await areset_external_http_client()
+    return {"success": True, "agent": agent_info}
+
+
 @router.post('/admin/control')
 async def proxy_admin_control(payload: dict = Body(...)):
     """Proxy admin control commands to tool server."""
@@ -789,3 +1249,50 @@ async def proxy_admin_control(payload: dict = Body(...)):
             "success": False,
             "error": f"Failed to execute admin control: {str(e)}"
         }, status_code=500)
+
+
+@internal_router.post("/internal/agent/side_answer")
+async def internal_agent_side_answer(request: Request):
+    """Run a silent, read-only body-side side-answer for cross-session ``ask_session('main')``.
+
+    Strictly internal loopback service-to-service only (refuses browser headers and
+    non-loopback peers). Produces zero TTS, zero chat-history writes, and zero memory writes.
+    """
+    if any(header in request.headers for header in ("origin", "referer", "sec-fetch-site")):
+        return JSONResponse({"ok": False, "reason": "untrusted_origin"}, status_code=403)
+    client_host = getattr(getattr(request, "client", None), "host", "") or ""
+    if client_host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        return JSONResponse({"ok": False, "reason": "loopback_only"}, status_code=403)
+    media_type = (
+        request.headers.get("content-type", "")
+        .split(";", 1)[0]
+        .strip()
+        .lower()
+    )
+    if media_type != "application/json":
+        return JSONResponse({"ok": False, "reason": "json_required"}, status_code=415)
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "reason": "invalid_json"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"ok": False, "reason": "invalid_payload"}, status_code=422)
+
+    lanlan_name = str(payload.get("lanlan_name") or "").strip()
+    question = str(payload.get("question") or "").strip()
+    caller_label = str(payload.get("caller_label") or "").strip()
+    language = payload.get("language")
+    if not lanlan_name or not question:
+        return JSONResponse({"ok": False, "reason": "missing_required_fields"}, status_code=422)
+
+    from main_logic.proactive_chat.side_answer import run_main_side_answer
+
+    result = await run_main_side_answer(
+        lanlan_name=lanlan_name,
+        question=question,
+        caller_label=caller_label,
+        language=str(language) if isinstance(language, str) and language.strip() else None,
+        session_manager=get_session_manager(),
+        config_manager=get_config_manager(),
+    )
+    return JSONResponse(result, status_code=200)

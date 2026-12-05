@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 /**
- * The authoring, model API, model binding, Market feedback and binding-error
- * words are split into one module per language. These tests pin that a
+ * The authoring, model API, model binding, Market feedback, binding-error and
+ * dependency (Python package) words are split into one module per language. These tests pin that a
  * language pack imports its own language only, that every language keeps the
  * same keys, and that switching language loads the right words.
  */
@@ -17,13 +17,14 @@ const SPLIT_MODULES = {
   modelApi: 'model-api',
   modelBindings: 'model-bindings',
   marketFeedback: 'market-feedback',
+  pythonPackages: 'python-packages',
 } as const
 type Section = keyof typeof SPLIT_MODULES
 type Messages = Record<string, unknown>
 
 const packs = import.meta.glob<{ default: Messages }>('./locales/*.ts', { eager: true })
 const pieces = import.meta.glob<{ default: Messages }>(
-  ['./{authoring,model-api,model-bindings,market-feedback,model-binding-errors}/*.ts', '!./**/index.ts'],
+  ['./{authoring,model-api,model-bindings,market-feedback,model-binding-errors,python-packages}/*.ts', '!./**/index.ts'],
   { eager: true },
 )
 
@@ -46,8 +47,10 @@ describe('per-language message modules', () => {
   it.each(SUPPORTED_LOCALES)('%s pack imports only its own language', (locale) => {
     const source = readFileSync(resolve(here, `locales/${locale}.ts`), 'utf8')
     const imports = [...source.matchAll(/from '\.\.\/([^']+)'/g)].map((match) => match[1]!)
-    for (const dir of [...Object.values(SPLIT_MODULES), 'plugin-consent', 'power'])
+    for (const dir of [...Object.values(SPLIT_MODULES), 'power'])
       expect(imports).toContain(`${dir}/${locale}`)
+    // The consent words load on demand (pluginConsentBundles.ts), not with the pack.
+    expect(imports.filter((path) => path.startsWith('plugin-consent/'))).toEqual([])
     // Every relative import must end in this language; a whole-module import
     // (e.g. '../authoring') would ship all eight languages with this pack.
     expect(imports.filter((path) => !path.endsWith(`/${locale}`))).toEqual([])
@@ -78,6 +81,7 @@ describe('switching language', () => {
     modelApi: 'subtitle',
     modelBindings: 'title',
     marketFeedback: 'issuesTab',
+    pythonPackages: 'tab',
   }
 
   it('keeps the current words until the new language has loaded', async () => {

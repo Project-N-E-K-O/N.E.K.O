@@ -16,6 +16,42 @@
 window.PIXI = PIXI;
 const { Live2DModel } = PIXI.live2d;
 
+// Desktop default/reset position: the renderer is screen-sized even when the
+// window is smaller, so clamp the anchor-based model bounds to the visible
+// viewport instead of using a fixed fraction of the renderer size.
+window.nekoDesktopLive2dDefaultPosition = function nekoDesktopLive2dDefaultPosition(model, renderer) {
+    const screen = renderer && renderer.screen;
+    const rendererW = Number(screen && screen.width);
+    const rendererH = Number(screen && screen.height);
+    // Niri physically crops the Pet window, but the model still lives in the
+    // full virtual-desktop coordinate space (see doResize).
+    const niriVirtualViewport = typeof getLive2DNiriPetVirtualViewportSize === 'function'
+        ? getLive2DNiriPetVirtualViewportSize()
+        : null;
+    // The return-ball window is a tiny physical window while the renderer
+    // stays full-screen; do not shrink the viewport to the ball size.
+    const windowIsReturnBall = typeof isLive2DReturnBallViewportSize === 'function'
+        && isLive2DReturnBallViewportSize(window.innerWidth, window.innerHeight);
+    const viewportW = Math.max(1, niriVirtualViewport
+        ? niriVirtualViewport.width
+        : (Number.isFinite(rendererW) && rendererW > 0
+            ? (windowIsReturnBall ? rendererW : Math.min(rendererW, Number(window.innerWidth) || rendererW))
+            : Number(window.innerWidth) || Number(window.screen.width) || 1));
+    const viewportH = Math.max(1, niriVirtualViewport
+        ? niriVirtualViewport.height
+        : (Number.isFinite(rendererH) && rendererH > 0
+            ? (windowIsReturnBall ? rendererH : Math.min(rendererH, Number(window.innerHeight) || rendererH))
+            : Number(window.innerHeight) || Number(window.screen.height) || 1));
+    const anchorX = 0.65;
+    const anchorY = 0.75;
+    const modelW = Math.max(Number(model && model.width) || 0, 0);
+    const modelH = Math.max(Number(model && model.height) || 0, 0);
+    return {
+        x: Math.max(anchorX * modelW, viewportW - (1 - anchorX) * modelW),
+        y: Math.max(anchorY * modelH, viewportH - (1 - anchorY) * modelH)
+    };
+};
+
 // 全局变量
 let currentModel = null;
 let emotionMapping = null;
@@ -5492,8 +5528,9 @@ class Live2DManager {
                     (window.innerWidth * 0.6) / 7000
                 );
                 this.currentModel.scale.set(scale);
-                this.currentModel.x = this.pixi_app.renderer.screen.width;
-                this.currentModel.y = this.pixi_app.renderer.screen.height;
+                const defaultPosition = window.nekoDesktopLive2dDefaultPosition(this.currentModel, this.pixi_app.renderer);
+                this.currentModel.x = defaultPosition.x;
+                this.currentModel.y = defaultPosition.y;
             }
 
             console.log('模型位置已复位到初始状态');

@@ -6,6 +6,7 @@
       <span class="muted">{{ t('power.home.emptyHint') }}</span>
     </div>
 
+    <p v-if="said" class="notice notice--warn" role="status" data-testid="colony-ask-notice">{{ said }}</p>
     <!-- Whoever waits for the user is said first, and answered from here. -->
     <ul v-if="position === null && (waiting.length || besides.length)" class="waiting" data-testid="colony-waiting">
       <li v-for="card in waiting" :key="card.id" :data-waiting="card.id">
@@ -15,7 +16,7 @@
       </li>
       <!-- Whether another is to do what waits for a busy one: at no familiar yet, said by the busy one. -->
       <li v-for="item in besides" :key="item.id" :data-beside="item.id">
-        <span class="who">{{ t('power.colony.besideWho', { name: nameOf(item.beside) }) }}</span>
+        <span class="who">{{ item.leader ? item.project : t('power.colony.besideWho', { name: nameOf(item.beside) }) }}</span>
         <span class="what">{{ askSummary(item.ask, t, te) }}</span>
         <el-button type="primary" size="small" @click="asking = BESIDE_KEY + item.id">{{ t('power.colony.answer') }}</el-button>
       </li>
@@ -39,9 +40,15 @@
           :links="links"
           :can-dismiss="!land.loose && position === null"
           :tidy="tidy"
+          :answering="answering"
+          :failed="failed"
+          :host-positions="hostLayoutLoaded ? hostPositions : undefined"
           @open="open(land, $event)"
+          @answer="answerAbove"
+          @ask="asking = $event"
           @dismiss="parting = land.name"
           @holding="onHolding"
+          @layout-changed="onLayoutChanged"
         />
         <div class="gate" :class="{ on: holding && position === null }" data-colony-gate data-testid="colony-gate">{{ t('power.colony.gate') }}</div>
       </div>
@@ -88,14 +95,19 @@
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
-import { answerCommission, archiveProject, getWaits } from '@/api/console'
-import type { BoardAsk, BoardCard } from '@/api/console'
+import { archiveProject, getColonyLayout, getWaits, saveColonyLayout } from '@/api/console'
+import type { BoardAsk, BoardCard, ColonyLayoutPosition } from '@/api/console'
+import { answeringAs, describeAnswerError, rememberAsks, saysSomething } from '../ask'
 import { askSummary } from '../ask'
+import type { GivenAnswer } from '../ask'
+import { sendAnswer, useAskAnswers } from '../useAskAnswers'
 import { describeConsoleError, familiarLook, familiarName } from '../powerFormat'
 import ActivityFeed from './ActivityFeed.vue'
 import { SAID_SECONDS, clockTime, firstSeen, ghostsOf, sceneAt } from './activity'
 import ColonyTerritory from './ColonyTerritory.vue'
 import type { ColonyMember, Territory } from './ColonyTerritory.vue'
+import { createPendingEditToken, enqueueHostLayoutSave, readPendingHostEdits, writePendingHostEdits } from './layout'
+import type { PendingHostEdit, Spot } from './layout'
 import { BESIDE_KEY, useBesideAsks } from './useBesideAsks'
 import { useBoard } from './useBoard'
 import { KEPT_ENTRIES, useTimeline } from './useTimeline'
@@ -112,6 +124,9 @@ const router = useRouter()
 const describe = (failure: unknown) => describeConsoleError(failure, t, te)
 const { board, loaded, error, load } = useBoard(() => t('power.home.unavailable'), describe)
 const { asks: besides, load: loadBesides } = useBesideAsks(board)
+// What is answered above a familiar's head: each apart, another can be answered meanwhile.
+// The card is gone once its question is answered: that the sentence added to it was not taken is said above the colony.
+const { answering, failed, answer: answerOne } = useAskAnswers(() => Promise.all([load(), loadBesides()]), lost => { said.value = lost })
 const {
   entries, loading: timelineLoading, error: timelineError, whole, dropped, base, wholeFits, fromBeginning,
 } = useTimeline(() => null, describe)
@@ -122,11 +137,16 @@ const playing = ref(false)
 const tidy = ref(0)
 const holding = ref(false)
 const links = ref<Record<string, string[]>>({})
+const hostPositions = ref<Record<string, Spot>>({})
+let layoutSaveTimer: ReturnType<typeof setTimeout> | null = null
 let waitsTurn = 0
 const asking = ref('')
 const parting = ref('')
 const busy = ref('')
 const actionError = ref('')
+rememberAsks()
+// What is said of an answer that was taken while the sentence added to it was not.
+const said = ref('')
 // Moves on every few seconds, so that what a familiar said a while ago leaves its head.
 const clock = ref(Date.now() / 1000)
 let ticking: ReturnType<typeof setInterval> | null = null
@@ -136,6 +156,7 @@ const STEP_MS = 700
 const cards = computed<BoardCard[]>(() => [
   ...(board.value?.projects ?? []).filter(project => !project.archived).flatMap(project => project.members),
   ...(board.value?.loose ?? []),
+  ...(board.value?.channels ?? []).map(item => item.card).filter((c): c is BoardCard => Boolean(c?.id)),
 ])
 const byId = computed(() => new Map(cards.value.map(card => [card.id, card])))
 const ghosts = computed(() => ghostsOf(entries.value, new Set(byId.value.keys())))
@@ -158,7 +179,8 @@ function member(card: BoardCard): ColonyMember {
   if (position.value === null) {
     // As it stands now; what it said lately stays above it for a while.
     const fresh = at && clock.value - at.saidAt <= SAID_SECONDS ? at.said : ''
-    return { ...base, look: familiarLook(card), said: fresh, hidden: false }
+    const waits = card.commission?.status === 'waiting_user' ? card.commission : null
+    return { ...base, look: familiarLook(card), said: fresh, hidden: false, ask: waits?.ask ?? null, commission: waits?.id ?? null }
   }
   // Replayed: as the entries up to the moment leave it. One that comes in later was not
   // there yet; one the entries never name stood by all along, and so does one from the
@@ -174,13 +196,20 @@ const lands = computed<Territory[]>(() => {
     .filter(project => !project.archived && project.members.length)
     .map(project => ({ key: `project:${project.name}`, name: project.name, loose: false, members: project.members.map(member) }))
   if (now.loose?.length) made.push({ key: 'loose', name: t('power.home.loose'), loose: true, members: now.loose.map(member) })
+  const channelCards = (now.channels ?? []).map(item => item.card).filter((c): c is BoardCard => Boolean(c?.id))
+  if (channelCards.length) {
+    made.push({ key: 'channels', name: t('power.home.presets.messenger'), loose: true, members: channelCards.map(member) })
+  }
   if (position.value === null) {
     // The one that would be opened for what waits for a busy one: drawn beside that one, not there yet.
     for (const item of besides.value) {
       const land = made.find(each => each.key === `project:${item.project}`)
       if (!land) continue
       land.members.push({
-        id: BESIDE_KEY + item.id, name: item.member || t('power.home.states.unborn'), avatar: 'general', leader: false,
+        id: BESIDE_KEY + item.id,
+        // The leader the project would get, or the one that would be opened beside a busy one.
+        name: item.leader ? t('power.home.presets.boss') : item.member || t('power.home.states.unborn'),
+        avatar: item.leader ? 'boss' : 'general', leader: item.leader,
         parent: land.members.some(each => each.id === item.beside) ? item.beside : null, look: 'unborn', said: '', hidden: false,
       })
     }
@@ -214,7 +243,7 @@ const asked = computed<{ name: string; title: string; ask: BoardAsk | null; comm
   if (card?.commission) return { name: nameOfCard(card), title: card.commission.title, ask: card.commission.ask ?? null, commission: card.commission.id }
   const item = besides.value.find(each => BESIDE_KEY + each.id === asking.value)
   // What came is among what the question says: not said above it once more.
-  return item ? { name: t('power.colony.besideTitle'), title: '', ask: item.ask, commission: item.id } : null
+  return item ? { name: item.leader ? item.project : t('power.colony.besideTitle'), title: '', ask: item.ask, commission: item.id } : null
 })
 // The moment shown is an entry, kept by where it is among those held: when the oldest are let go to
 // make room for new ones, it is that many places further to the front.
@@ -249,7 +278,8 @@ function open(land: Territory, id: string) {
     asking.value = id
     return
   }
-  void router.push({ path: '/familiars/space', query: { project: land.loose ? undefined : land.name, familiar: id } })
+  // To what was said in it: its session, as the user asks for a familiar that is pressed.
+  void router.push({ path: '/familiars/space', query: { project: land.loose ? undefined : land.name, familiar: id, view: 'talk' } })
 }
 
 /** Whom each familiar waits for is read when one is picked up: the lines are drawn only then. */
@@ -300,19 +330,29 @@ function togglePlay() {
   }, STEP_MS)
 }
 
-async function answer(given: { text?: string; choice?: string }) {
+async function answer(given: GivenAnswer) {
   const now = asked.value
-  if (!now || (!given.choice && !given.text?.trim())) return
-  busy.value = given.choice ? `choice:${given.choice}` : 'answer'
+  // One answer to a question: nothing more is sent while one is on its way.
+  if (!now || !saysSomething(given) || busy.value) return
+  busy.value = answeringAs(given)
   actionError.value = ''
+  said.value = ''
   try {
-    await answerCommission(now.commission, { ...given, text: given.text?.trim(), question_id: now.ask?.id })
+    said.value = await sendAnswer(now.commission, given, now.ask, t)
     asking.value = ''
   } catch (failure) {
-    actionError.value = describe(failure)
+    actionError.value = describeAnswerError(failure, t, te)
   }
   busy.value = ''
   await Promise.all([load(), loadBesides()])
+}
+
+/** Answer what a familiar asks from the card above its head. */
+function answerAbove(id: string, given: GivenAnswer) {
+  const commission = byId.value.get(id)?.commission
+  // What was said of the last answer is not about this one.
+  said.value = ''
+  if (commission?.status === 'waiting_user') void answerOne({ id: commission.id, ask: commission.ask }, given)
 }
 
 /** Put the project away into the archive: its familiars leave the colony with it. */
@@ -330,9 +370,245 @@ async function part() {
   await load()
 }
 
-onMounted(() => { ticking = setInterval(() => { clock.value = Date.now() / 1000 }, 5000) })
+interface TrackedHostEdit extends PendingHostEdit {
+  local: boolean
+  persisted: boolean
+  confirmed?: boolean
+}
+
+let mounted = true
+let hostLayoutLoading = false
+const hostLayoutLoaded = ref(false)
+const hostLayoutDirty = ref(false)
+// Tracks uncommitted user edits (spot = moved, null = cleared by tidy) with per-edit tokens,
+// persisted across page leaves until a host PUT carrying that exact edit token succeeds.
+const pendingHostEdits = new Map<string, TrackedHostEdit>(
+  Object.entries(readPendingHostEdits()).map(([id, edit]) => [id, { ...edit, local: false, persisted: true }]),
+)
+
+function mergePendingHostEditsToStorage(entries: Array<[string, TrackedHostEdit]>) {
+  if (!entries.length) return
+  const stored = readPendingHostEdits()
+  for (const [id, edit] of entries) stored[id] = { spot: edit.spot, token: edit.token }
+  if (writePendingHostEdits(stored)) {
+    for (const [, edit] of entries) edit.persisted = true
+  }
+}
+
+function reconcileRecoveredPendingEdits(): boolean {
+  const stored = readPendingHostEdits()
+  let dropped = false
+  for (const [id, edit] of Array.from(pendingHostEdits.entries())) {
+    if (edit.local) continue
+    if (stored[id]?.token !== edit.token) {
+      pendingHostEdits.delete(id)
+      dropped = true
+    }
+  }
+  return dropped
+}
+
+function parseHostPositions(raw: Record<string, ColonyLayoutPosition> | undefined | null): Record<string, Spot> {
+  const parsed: Record<string, Spot> = {}
+  for (const [id, pos] of Object.entries(raw ?? {})) {
+    if (pos && typeof pos.x === 'number' && typeof pos.y === 'number' && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+      parsed[id] = { x: Math.min(1, Math.max(0, pos.x / 100)), y: Math.min(1, Math.max(0, pos.y / 100)) }
+    }
+  }
+  return parsed
+}
+
+function flushHostLayoutSave(options: { silent?: boolean } = {}) {
+  if (layoutSaveTimer) {
+    clearTimeout(layoutSaveTimer)
+    layoutSaveTimer = null
+  }
+  if (!hostLayoutLoaded.value) return
+  try {
+    if (typeof saveColonyLayout !== 'function') return
+    reconcileRecoveredPendingEdits()
+    const savedEdits = new Map(pendingHostEdits)
+    if (!savedEdits.size) {
+      hostLayoutDirty.value = false
+      return
+    }
+    hostLayoutDirty.value = false
+    // Serialize PUT calls through a tab-wide queue so earlier or unmounted deltas never overtake
+    // newer drags from another mount, and revalidate tokens right before sending.
+    void enqueueHostLayoutSave(async () => {
+      const storedBefore = readPendingHostEdits()
+      const activeEdits = new Map<string, TrackedHostEdit>()
+      for (const [id, edit] of savedEdits.entries()) {
+        if (edit.confirmed || (mounted && pendingHostEdits.get(id)?.token !== edit.token)) {
+          continue
+        }
+        if (edit.persisted && storedBefore[id]?.token !== edit.token) {
+          if (mounted && pendingHostEdits.get(id)?.token === edit.token) {
+            pendingHostEdits.delete(id)
+          }
+          continue
+        }
+        activeEdits.set(id, edit)
+      }
+      if (!activeEdits.size) return
+      // Send only changed IDs (with null deletion markers) using server-side merge so concurrent tabs
+      // never overwrite each other's already-confirmed coordinates.
+      const payload: Record<string, ColonyLayoutPosition | null> = {}
+      for (const [id, edit] of activeEdits.entries()) {
+        payload[id] = edit.spot === null
+          ? null
+          : { x: Math.round(edit.spot.x * 10000) / 100, y: Math.round(edit.spot.y * 10000) / 100 }
+      }
+      const res = await saveColonyLayout(payload, { merge: true })
+      // Remove only entries whose exact edit token was confirmed by this PUT,
+      // preventing ABA races (P -> Q -> P) and preserving other tabs' uncommitted edits.
+      const storedAfter = readPendingHostEdits()
+      let storedChanged = false
+      for (const [id, sent] of activeEdits.entries()) {
+        sent.confirmed = true
+        if (mounted && pendingHostEdits.get(id)?.token === sent.token) {
+          pendingHostEdits.delete(id)
+        }
+        if (storedAfter[id]?.token === sent.token) {
+          delete storedAfter[id]
+          storedChanged = true
+        }
+      }
+      if (storedChanged) writePendingHostEdits(storedAfter)
+      if (mounted && res?.positions && typeof res.positions === 'object') {
+        const merged = parseHostPositions(res.positions)
+        for (const [id, edit] of pendingHostEdits.entries()) {
+          if (edit.spot === null) delete merged[id]
+          else merged[id] = edit.spot
+        }
+        hostPositions.value = merged
+      }
+    }).catch((failure) => {
+      if (!mounted) return
+      hostLayoutDirty.value = true
+      if (!options.silent) actionError.value = describe(failure)
+    })
+  } catch {
+    // Ignore when layout API is unavailable.
+  }
+}
+
+function scheduleHostLayoutSave() {
+  if (!hostLayoutLoaded.value) return
+  try {
+    if (typeof saveColonyLayout !== 'function') return
+  } catch {
+    return
+  }
+  hostLayoutDirty.value = true
+  if (layoutSaveTimer) clearTimeout(layoutSaveTimer)
+  layoutSaveTimer = setTimeout(() => {
+    flushHostLayoutSave()
+  }, 400)
+}
+
+function onOnline() {
+  if (!hostLayoutLoaded.value) {
+    void loadHostLayout()
+  } else if (hostLayoutDirty.value) {
+    scheduleHostLayoutSave()
+  }
+}
+
+async function loadHostLayout() {
+  if (hostLayoutLoading || hostLayoutLoaded.value) return
+  hostLayoutLoading = true
+  try {
+    if (typeof getColonyLayout !== 'function') return
+    let res = await getColonyLayout()
+    if (!mounted) return
+    if (reconcileRecoveredPendingEdits()) {
+      // Another tab confirmed or replaced a recovered edit while our GET was in flight;
+      // refresh once so the UI reflects the post-confirmation server layout.
+      try {
+        const fresh = await getColonyLayout()
+        if (!mounted) return
+        if (fresh?.positions) res = fresh
+      } catch {
+        // Keep the initial response if the follow-up refresh fails.
+      }
+      reconcileRecoveredPendingEdits()
+    }
+    const parsed = parseHostPositions(res?.positions)
+    const hadPending = pendingHostEdits.size > 0
+    for (const [id, edit] of pendingHostEdits.entries()) {
+      if (edit.spot === null) delete parsed[id]
+      else parsed[id] = edit.spot
+    }
+    hostPositions.value = parsed
+    hostLayoutLoaded.value = true
+    if (hadPending) scheduleHostLayoutSave()
+  } catch {
+    // localStorage remains the fast local fallback when the host layout route is unavailable;
+    // hostLayoutLoaded stays false so later drags will not overwrite persisted entries of other sessions.
+  } finally {
+    hostLayoutLoading = false
+  }
+}
+
+function onLayoutChanged(
+  _territory: string,
+  spots: Record<string, Spot>,
+  present: string[],
+  cleared = false,
+  changedIds?: string[],
+) {
+  const next: Record<string, Spot> = { ...hostPositions.value }
+  const targetIds = changedIds ?? (cleared ? present : Object.keys(spots))
+  const editedEntries: Array<[string, TrackedHostEdit]> = []
+  if (cleared) {
+    for (const id of present) {
+      delete next[id]
+      const edit: TrackedHostEdit = { spot: null, token: createPendingEditToken(), local: true, persisted: false }
+      pendingHostEdits.set(id, edit)
+      editedEntries.push([id, edit])
+    }
+  }
+  for (const id of targetIds) {
+    if (!present.includes(id)) continue
+    const spot = spots[id]
+    if (spot) {
+      const copy = { x: spot.x, y: spot.y }
+      next[id] = copy
+      const edit: TrackedHostEdit = { spot: copy, token: createPendingEditToken(), local: true, persisted: false }
+      pendingHostEdits.set(id, edit)
+      editedEntries.push([id, edit])
+    } else if (cleared) {
+      delete next[id]
+      const edit: TrackedHostEdit = { spot: null, token: createPendingEditToken(), local: true, persisted: false }
+      pendingHostEdits.set(id, edit)
+      editedEntries.push([id, edit])
+    }
+  }
+  if (!editedEntries.length) return
+  mergePendingHostEditsToStorage(editedEntries)
+  hostPositions.value = next
+  scheduleHostLayoutSave()
+}
+
+onMounted(() => {
+  mounted = true
+  ticking = setInterval(() => {
+    clock.value = Date.now() / 1000
+    if (!hostLayoutLoaded.value) {
+      void loadHostLayout()
+    } else if (hostLayoutDirty.value && !layoutSaveTimer) {
+      flushHostLayoutSave({ silent: true })
+    }
+  }, 5000)
+  window.addEventListener('online', onOnline)
+  void loadHostLayout()
+})
 onBeforeUnmount(() => {
+  mounted = false
+  window.removeEventListener('online', onOnline)
   if (ticking) clearInterval(ticking)
+  if (layoutSaveTimer || hostLayoutDirty.value) flushHostLayoutSave({ silent: true })
   stopPlaying()
 })
 defineExpose({ load })

@@ -23,7 +23,7 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache, partial
 from itertools import zip_longest
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from config import (
     ANTI_REPEAT_DROP_THRESHOLD,
@@ -73,9 +73,15 @@ from .contracts import (
     PROACTIVE_REASON_PASS_DUPLICATE,
     PROACTIVE_REASON_PASS_GENERATION_EMPTY,
     PROACTIVE_REASON_PASS_MODEL_PASS,
+    PROACTIVE_REASON_PASS_PRIVACY,
     PROACTIVE_REASON_PASS_USER_DIRECTIVE,
     ProactiveChatResult,
     _proactive_pass_body,
+)
+from .messenger import (
+    build_messenger_turn_payload,
+    request_messenger_proactive_turn,
+    should_use_messenger_proactive,
 )
 from .music_recommendation import (
     _fetch_music_with_fallback,
@@ -633,6 +639,7 @@ class Phase2GuardedOutput:
     selected_music_link: dict[str, Any] | None = None
     music_content: dict[str, Any] | None = None
     is_music_used: bool = False
+    used_vision_image: bool = False
 
 
 async def _run_unified_phase1(
@@ -814,6 +821,129 @@ async def _fetch_phase1_followups(
     return music_content, meme_content
 
 
+async def _default_privacy_mode_check() -> bool:
+    """Fail-closed check whether privacy mode is active."""
+    from utils.preferences import ais_privacy_mode_enabled
+
+    try:
+        return bool(await ais_privacy_mode_enabled())
+    except Exception:
+        return True
+
+
+async def _finalize_messenger_phase2_output(
+    *,
+    mgr: Any,
+    proactive_sid: Any,
+    lanlan_name: str,
+    raw_text: str,
+    log: logging.Logger | None = None,
+) -> Phase2Generation | None:
+    """Apply Phase 2 prefix parsing, [PASS], fence, and token-cap guards to Messenger output."""
+    active_logger = log or logger
+    cleaned, source_tag = _parse_proactive_phase2_prefix(raw_text, final=True)
+    if (
+        source_tag == "PASS"
+        or "[PASS]" in cleaned.upper()
+        or _text_is_pass_sentinel(cleaned)
+    ):
+        if _proactive_turn_still_owned(mgr, proactive_sid):
+            await mgr.handle_new_message()
+        return Phase2Generation(
+            result=ProactiveChatResult(
+                body=_proactive_pass_body(
+                    PROACTIVE_REASON_PASS_MODEL_PASS,
+                    message="Messenger cat returned PASS",
+                )
+            )
+        )
+
+    cleaned, leak_tag = _strip_proactive_screen_tag_leak(cleaned)
+    if leak_tag and not source_tag:
+        source_tag = leak_tag
+    if (
+        source_tag == "PASS"
+        or "[PASS]" in cleaned.upper()
+        or _text_is_pass_sentinel(cleaned)
+    ):
+        if _proactive_turn_still_owned(mgr, proactive_sid):
+            await mgr.handle_new_message()
+        return Phase2Generation(
+            result=ProactiveChatResult(
+                body=_proactive_pass_body(
+                    PROACTIVE_REASON_PASS_MODEL_PASS,
+                    message="Messenger cat returned PASS",
+                )
+            )
+        )
+
+    response_text = _strip_proactive_intent_label_leak(cleaned.strip())
+    if "[PASS]" in response_text.upper() or _text_is_pass_sentinel(response_text):
+        if _proactive_turn_still_owned(mgr, proactive_sid):
+            await mgr.handle_new_message()
+        return Phase2Generation(
+            result=ProactiveChatResult(
+                body=_proactive_pass_body(
+                    PROACTIVE_REASON_PASS_MODEL_PASS,
+                    message="Messenger cat returned PASS",
+                )
+            )
+        )
+    if not response_text:
+        active_logger.info(
+            "[%s] proactive messenger output empty after tag cleanup; falling back to legacy Phase 2",
+            lanlan_name,
+        )
+        return None
+
+    pipe_count = sum(response_text.count(mark) for mark in ("|", "｜"))
+    if pipe_count >= 2:
+        active_logger.info(
+            "[%s] proactive messenger output rejected by pipe fence (count=%d)",
+            lanlan_name,
+            pipe_count,
+        )
+        if _proactive_turn_still_owned(mgr, proactive_sid):
+            await mgr.handle_new_message()
+        return Phase2Generation(
+            result=ProactiveChatResult(
+                body=_proactive_pass_body(
+                    PROACTIVE_REASON_PASS_GENERATION_EMPTY,
+                    message="Messenger cat output rejected by fence guard",
+                )
+            )
+        )
+
+    token_count = count_tokens(response_text)
+    if token_count > PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS:
+        active_logger.info(
+            "[%s] proactive messenger output rejected by length guard (%d > %d tokens)",
+            lanlan_name,
+            token_count,
+            PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS,
+        )
+        if _proactive_turn_still_owned(mgr, proactive_sid):
+            await mgr.handle_new_message()
+        return Phase2Generation(
+            result=ProactiveChatResult(
+                body=_proactive_pass_body(
+                    PROACTIVE_REASON_PASS_GENERATION_EMPTY,
+                    message="Messenger cat output exceeded token limit",
+                )
+            )
+        )
+
+    if not source_tag:
+        source_tag = "CHAT"
+
+    return Phase2Generation(
+        result=None,
+        full_text=response_text,
+        response_text=response_text,
+        source_tag=source_tag,
+    )
+
+
 async def _run_phase2_generation(
     *,
     mgr: Any,
@@ -839,6 +969,16 @@ async def _run_phase2_generation(
     round_is_current: Callable[[], bool] | None = None,
     vision_consent_required: bool = False,
     on_model_reply: Callable[[], None] | None = None,
+    degraded_system_prompt: str | None = None,
+    privacy_mode_check: Callable[[], Awaitable[bool]] | None = None,
+    on_privacy_degraded: Callable[[], None] | None = None,
+    prompt_context: Phase2PromptContext | None = None,
+    full_locale: str | None = None,
+    is_restricted_screen_only: bool = False,
+    window_source_active: bool = False,
+    messenger_privacy_mode_check: Callable[[], Awaitable[bool]] | None = None,
+    messenger_supports_images: bool | None = None,
+    for_owner_block: str = "",
 ) -> Phase2GuardedOutput:
     """Own Phase 2 messages, model stream, and output guards.
 
@@ -852,7 +992,11 @@ async def _run_phase2_generation(
     use_vision = bool(screenshot_b64 and model_config.has_vision_model)
     disable_thinking = use_vision or not focus_thinking
     begin_text = _loc(BEGIN_GENERATE, proactive_lang)
-    human_text = f"{dynamic_context}\n\n{begin_text}" if dynamic_context else begin_text
+    base_human_text = f"{dynamic_context}\n\n{begin_text}" if dynamic_context else begin_text
+    clean_for_owner = str(for_owner_block or "").strip()
+    human_text = (
+        f"{clean_for_owner}\n\n{base_human_text}" if clean_for_owner else base_human_text
+    )
     if use_vision:
         human_content: Any = [
             {
@@ -889,30 +1033,275 @@ async def _run_phase2_generation(
         vision_consent_epoch = getattr(mgr, "_proactive_vision_revocation_epoch", 0)
     live_consent_check = _proactive_vision_consent_checker(mgr, vision_consent_epoch)
 
-    make_llm = partial(
-        _make_proactive_llm, model_config, live_consent_check=live_consent_check,
+    base_make_llm = partial(
+        _make_proactive_llm,
+        model_config,
+        live_consent_check=live_consent_check,
         round_is_current=round_is_current,
         vision_consent_required=vision_consent_required,
     )
+    pending_degraded_system_prompt = degraded_system_prompt
+
+    async def make_llm(*args, **kwargs):
+        nonlocal pending_degraded_system_prompt
+        llm = await base_make_llm(*args, **kwargs)
+        if (
+            privacy_mode_check is not None
+            and pending_degraded_system_prompt is not None
+        ):
+            try:
+                if await privacy_mode_check():
+                    messages[0] = SystemMessage(content=pending_degraded_system_prompt)
+                    pending_degraded_system_prompt = None
+                    if on_privacy_degraded is not None:
+                        on_privacy_degraded()
+                # privacy_mode_check awaits the event loop; re-verify live consent before sending.
+                if (kwargs.get("use_vision") or vision_consent_required) and not live_consent_check():
+                    raise PermissionError("Proactive screenshot use declined by live consent")
+                if round_is_current is not None and not round_is_current():
+                    raise PermissionError("Proactive round retired")
+            except BaseException:
+                with suppress(Exception):
+                    await llm.aclose()
+                raise
+        return llm
     silence_since_before_generation = _proactive_silence_since(mgr)
-    generated = await _generate_phase2_stream(
-        mgr=mgr,
-        proactive_sid=proactive_sid,
-        lanlan_name=lanlan_name,
-        messages=messages,
-        make_llm=make_llm,
-        phase2_use_vision=use_vision,
-        phase2_disable_thinking=disable_thinking,
-        conversation_model=model_config.conversation_model,
-        expects_source_tag=expects_source_tag,
-        proactive_lang=proactive_lang,
-        master_name=master_name,
-        human_text=human_text,
-        screenshot_b64=screenshot_b64,
-        log=active_logger,
-        on_model_reply=on_model_reply,
-        on_image_refused=_chat_image_refusal_hook(model_config),
-    )
+    generated: Phase2Generation | None = None
+    messenger_used_output = False
+    messenger_used_image = False
+    if should_use_messenger_proactive(
+        mgr,
+        is_restricted_screen_only=is_restricted_screen_only,
+    ):
+        def _messenger_preempted() -> bool:
+            return (
+                (round_is_current is not None and not round_is_current())
+                or bool(mgr.state.is_proactive_preempted(proactive_sid))
+            )
+
+        if _messenger_preempted():
+            if _proactive_turn_still_owned(mgr, proactive_sid):
+                await mgr.handle_new_message()
+            return Phase2GuardedOutput(
+                result=ProactiveChatResult(
+                    body=_proactive_pass_body(
+                        PROACTIVE_REASON_DELIVERY_PREEMPTED,
+                        message="proactive messenger skipped: user took over before request",
+                    )
+                )
+            )
+
+        effective_privacy_checker = (
+            messenger_privacy_mode_check
+            or privacy_mode_check
+            or _default_privacy_mode_check
+        )
+        try:
+            privacy_active = bool(await effective_privacy_checker())
+        except Exception:
+            privacy_active = True
+
+        def _apply_privacy_degradation() -> None:
+            nonlocal pending_degraded_system_prompt, use_vision, screenshot_b64
+            if prompt_context is not None and (
+                prompt_context.state_section
+                or prompt_context.screen_section
+                or (window_source_active and prompt_context.external_section)
+            ):
+                from dataclasses import replace as _dc_replace
+                from config.prompts.prompts_proactive import (
+                    get_proactive_format_sections,
+                )
+
+                safe_ext = (
+                    "" if window_source_active else prompt_context.external_section
+                )
+                safe_src_instr, safe_fmt = get_proactive_format_sections(
+                    has_screen=False,
+                    has_web=bool(safe_ext),
+                    has_music=bool(prompt_context.music_section),
+                    has_meme=bool(prompt_context.meme_section),
+                    lang=proactive_lang,
+                )
+                safe_legacy_prompt = _dc_replace(
+                    prompt_context,
+                    state_section="",
+                    screen_section="",
+                    external_section=safe_ext,
+                    source_instruction=safe_src_instr,
+                    output_format_section=safe_fmt,
+                ).render(
+                    proactive_lang=proactive_lang,
+                    master_name=master_name,
+                )
+                messages[0] = SystemMessage(content=safe_legacy_prompt)
+                pending_degraded_system_prompt = None
+            elif pending_degraded_system_prompt is not None:
+                messages[0] = SystemMessage(content=pending_degraded_system_prompt)
+                pending_degraded_system_prompt = None
+            if on_privacy_degraded is not None:
+                on_privacy_degraded()
+            if use_vision or screenshot_b64:
+                use_vision = False
+                screenshot_b64 = None
+                messages[1] = HumanMessage(content=human_text)
+
+        if privacy_active:
+            _apply_privacy_degradation()
+
+        vision_declined = False
+        if (not privacy_active) or vision_consent_required or screenshot_b64:
+            try:
+                await _check_proactive_vision_consent(live_consent_check)
+            except Exception:
+                vision_declined = True
+            # Re-read privacy status after awaiting vision consent so privacy toggled
+            # concurrently never leaves privacy_active stale (e.g. context_tier='activity').
+            if not privacy_active:
+                try:
+                    privacy_active = bool(await effective_privacy_checker())
+                except Exception:
+                    privacy_active = True
+                if privacy_active:
+                    _apply_privacy_degradation()
+
+        if vision_consent_required and not live_consent_check():
+            vision_declined = True
+
+        if vision_consent_required and vision_declined:
+            active_logger.info(
+                "[%s] vision consent revoked before proactive messenger turn",
+                lanlan_name,
+            )
+            if _proactive_turn_still_owned(mgr, proactive_sid):
+                await mgr.handle_new_message()
+            return Phase2GuardedOutput(
+                result=ProactiveChatResult(
+                    body=_proactive_pass_body(
+                        PROACTIVE_REASON_PASS_PRIVACY,
+                        message="vision consent revoked before messenger generation",
+                    )
+                )
+            )
+
+        if _messenger_preempted():
+            if _proactive_turn_still_owned(mgr, proactive_sid):
+                await mgr.handle_new_message()
+            return Phase2GuardedOutput(
+                result=ProactiveChatResult(
+                    body=_proactive_pass_body(
+                        PROACTIVE_REASON_DELIVERY_PREEMPTED,
+                        message="proactive messenger skipped: user took over before request",
+                    )
+                )
+            )
+
+        vision_allowed = (
+            (not privacy_active)
+            and (not vision_declined)
+            and live_consent_check()
+        )
+        messenger_payload = build_messenger_turn_payload(
+            lanlan_name=lanlan_name,
+            master_name=master_name,
+            proactive_lang=proactive_lang,
+            full_locale=full_locale,
+            prompt_context=prompt_context,
+            fallback_system_prompt=str(messages[0].content),
+            human_text=base_human_text,
+            screenshot_b64=screenshot_b64,
+            privacy_mode=privacy_active,
+            vision_allowed=vision_allowed,
+            images_supported=(messenger_supports_images is not False),
+            window_source_active=window_source_active,
+            for_owner_block=clean_for_owner,
+            log=active_logger,
+        )
+        messenger_outcome = await request_messenger_proactive_turn(
+            messenger_payload,
+            lanlan_name=lanlan_name,
+            log=active_logger,
+        )
+        if messenger_outcome.succeeded and on_model_reply is not None:
+            on_model_reply()
+            on_model_reply = None
+        silence_since_after_messenger = _proactive_silence_since(mgr)
+        messenger_user_interacted = (
+            silence_since_after_messenger is not None
+            and (
+                silence_since_before_generation is None
+                or silence_since_after_messenger > silence_since_before_generation
+            )
+        )
+        if _messenger_preempted() or messenger_user_interacted:
+            active_logger.info(
+                "[%s] proactive messenger abandoned after user takeover during turn",
+                lanlan_name,
+            )
+            if _proactive_turn_still_owned(mgr, proactive_sid):
+                await mgr.handle_new_message()
+            return Phase2GuardedOutput(
+                result=ProactiveChatResult(
+                    body=_proactive_pass_body(
+                        PROACTIVE_REASON_DELIVERY_PREEMPTED,
+                        message="proactive messenger preempted by user takeover",
+                    )
+                )
+            )
+        if messenger_outcome.succeeded:
+            if not privacy_active:
+                try:
+                    privacy_enabled_after_messenger = bool(
+                        await effective_privacy_checker()
+                    )
+                except Exception:
+                    privacy_enabled_after_messenger = True
+                if privacy_enabled_after_messenger:
+                    active_logger.info(
+                        "[%s] privacy mode enabled during proactive messenger turn; suppressing reply",
+                        lanlan_name,
+                    )
+                    if _proactive_turn_still_owned(mgr, proactive_sid):
+                        await mgr.handle_new_message()
+                    return Phase2GuardedOutput(
+                        result=ProactiveChatResult(
+                            body=_proactive_pass_body(
+                                PROACTIVE_REASON_PASS_PRIVACY,
+                                message="privacy mode enabled during messenger generation",
+                            )
+                        )
+                    )
+            messenger_used_output = True
+            messenger_used_image = bool(messenger_payload.get("images"))
+            generated = await _finalize_messenger_phase2_output(
+                mgr=mgr,
+                proactive_sid=proactive_sid,
+                lanlan_name=lanlan_name,
+                raw_text=messenger_outcome.text,
+                log=active_logger,
+            )
+
+    if generated is None:
+        messenger_used_output = False
+        messenger_used_image = False
+        generated = await _generate_phase2_stream(
+            mgr=mgr,
+            proactive_sid=proactive_sid,
+            lanlan_name=lanlan_name,
+            messages=messages,
+            make_llm=make_llm,
+            phase2_use_vision=use_vision,
+            phase2_disable_thinking=disable_thinking,
+            conversation_model=model_config.conversation_model,
+            expects_source_tag=expects_source_tag,
+            proactive_lang=proactive_lang,
+            master_name=master_name,
+            human_text=human_text,
+            screenshot_b64=screenshot_b64,
+            log=active_logger,
+            on_model_reply=on_model_reply,
+            on_image_refused=_chat_image_refusal_hook(model_config),
+        )
     if generated.result is not None:
         return Phase2GuardedOutput(result=generated.result)
 
@@ -956,6 +1345,11 @@ async def _run_phase2_generation(
         human_text=human_text,
         screenshot_b64=screenshot_b64,
         phase2_use_vision=use_vision,
+        initial_used_vision_image=(
+            messenger_used_image
+            if messenger_used_output
+            else bool(use_vision and screenshot_b64)
+        ),
         phase2_disable_thinking=disable_thinking,
         proactive_lang=proactive_lang,
         master_name=master_name,
@@ -1386,10 +1780,16 @@ async def _guard_phase2_output(
     phase2_disable_thinking: bool,
     proactive_lang: str,
     master_name: str,
+    initial_used_vision_image: bool | None = None,
     log: logging.Logger | None = None,
 ) -> Phase2GuardedOutput:
     """Apply Phase 2 dedup and data guards in their established order."""
     active_logger = log or logger
+    used_vision_image = (
+        bool(phase2_use_vision and screenshot_b64)
+        if initial_used_vision_image is None
+        else bool(initial_used_vision_image)
+    )
 
     def _output(
         *,
@@ -1404,6 +1804,7 @@ async def _guard_phase2_output(
             selected_music_link=selected_music_link,
             music_content=music_content,
             is_music_used=is_music_used,
+            used_vision_image=used_vision_image,
         )
 
     music_only_pending = (
@@ -1733,10 +2134,6 @@ async def _guard_phase2_output(
             ]
         else:
             regen_human_content = regen_human_text
-        regen_messages = [
-            messages[0],
-            HumanMessage(content=regen_human_content),
-        ]
         regen_text = ""
         if mgr.state.is_proactive_preempted(proactive_sid):
             record_regen_effect("abandoned_user_interaction")
@@ -1760,6 +2157,10 @@ async def _guard_phase2_output(
                     use_vision=phase2_use_vision,
                     disable_thinking=phase2_disable_thinking,
                 ) as regen_llm:
+                    regen_messages = [
+                        messages[0],
+                        HumanMessage(content=regen_human_content),
+                    ]
                     regen_response = await regen_llm.ainvoke(regen_messages)
                     regen_text = (
                         regen_response.content
@@ -2032,6 +2433,7 @@ async def _guard_phase2_output(
             music_content = None
         response_text = cleaned
         full_text = cleaned
+        used_vision_image = bool(phase2_use_vision and screenshot_b64)
 
     has_music_topic = "music" in active_channels
     is_music_used = has_music_topic and source_tag == "MUSIC"

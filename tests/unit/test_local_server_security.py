@@ -19,6 +19,20 @@ SURVEY_DIR = ROOT / "local_server" / "survey_server"
 TELEMETRY_DIR = ROOT / "local_server" / "telemetry_server"
 
 
+@pytest.fixture(autouse=True)
+def _restore_uvicorn_access_logger():
+    access_logger = logging.getLogger("uvicorn.access")
+    orig_handlers = list(access_logger.handlers)
+    orig_propagate = access_logger.propagate
+    orig_disabled = access_logger.disabled
+    try:
+        yield
+    finally:
+        access_logger.handlers = list(orig_handlers)
+        access_logger.propagate = orig_propagate
+        access_logger.disabled = orig_disabled
+
+
 def _load_local_server(
     server_dir: Path,
     *,
@@ -248,7 +262,8 @@ def test_telemetry_compose_and_systemd_service_have_no_active_placeholder_token(
     compose_raw = (TELEMETRY_DIR / "docker-compose.yml").read_text(encoding="utf-8")
     compose_data = yaml.safe_load(compose_raw)
     service = compose_data["services"]["telemetry"]
-    assert "./data:/app/data" in service["volumes"]
+    assert "telemetry-data:/app/data" in service["volumes"]
+    assert "telemetry-data" in (compose_data.get("volumes") or {})
     env_entries = [str(e) for e in service["environment"]]
     assert "${TELEMETRY_ADMIN_TOKEN:-}" in "".join(env_entries)
     assert "please-change-me" not in compose_raw

@@ -30,9 +30,14 @@ export type HostedApi = {
   call: (actionId: string, args?: Record<string, any>, options?: { timeoutMs?: number; signal?: AbortSignal; userInitiated?: boolean }) => Promise<any>
   /**
    * Parse a user-selected PDF/DOCX. The host asks the user first; calls made
-   * while that confirmation is open join it (one dialog per batch, up to 20
-   * files). The confirmation wait counts toward `timeoutMs` (default 30000).
-   * Rejections carry `code` (see `HostedDocumentErrorCode`).
+   * within about 100 ms of the first share one dialog listing every file, and
+   * a call made after that dialog is shown is rejected with
+   * `document_parse_busy`. Accepted files are parsed at most 2 at a time
+   * app-wide; a panel can have at most 20 files waiting, queued, or parsing.
+   * Confirmation and queue time count toward `timeoutMs` (default 30000).
+   * Rejects with a `HostedDocumentError`; a call aborted through its own
+   * `signal` rejects with an `Error` whose `name` is `"AbortError"` and that
+   * has no `code`, like `fetch()`.
    */
   parseDocument: (file: File, options?: { timeoutMs?: number; signal?: AbortSignal }) => Promise<ParsedHostedDocument>
   refresh: () => Promise<any>
@@ -60,7 +65,11 @@ export type PluginDisplayApi = {
  * its own codes.
  * - `document_parse_permission_denied`: missing `document:parse`, not started
  *   by a user action, or the user cancelled the confirmation.
- * - `document_parse_busy`: 20 files are already waiting for one confirmation.
+ * - `document_parse_busy`: a confirmation dialog is already shown, or the
+ *   panel already has 20 files waiting, queued, or parsing. Retry only from a
+ *   new user event; a retry from other async code (other than right after a
+ *   `useConfirm()` the user accepted) is not user initiated and is rejected
+ *   with `document_parse_permission_denied`.
  */
 export type HostedDocumentErrorCode =
   | "document_parse_permission_denied"
@@ -69,6 +78,19 @@ export type HostedDocumentErrorCode =
   | "document_too_large"
   | "unsupported_document"
   | (string & {})
+
+/**
+ * Error rejected by `api.parseDocument()`, except an abort through the
+ * caller's own `signal` (see `parseDocument`).
+ *
+ * @example
+ * try { await api.parseDocument(file) } catch (error) {
+ *   const code = (error as HostedDocumentError).code
+ * }
+ */
+export interface HostedDocumentError extends Error {
+  code?: HostedDocumentErrorCode
+}
 
 export type ParsedHostedDocument = {
   name: string
@@ -304,6 +326,7 @@ export function ImagePreview(props: CommonProps & { artifact?: ArtifactLike; src
 export function AudioPlayer(props: CommonProps & { artifact?: ArtifactLike; src?: string; value?: string | ArtifactLike; label?: any; caption?: any; controls?: boolean; preload?: string; emptyText?: any }): any
 export function VideoPlayer(props: CommonProps & { artifact?: ArtifactLike; src?: string; value?: string | ArtifactLike; label?: any; caption?: any; poster?: string; controls?: boolean; preload?: string; emptyText?: any }): any
 export function Gallery<T = any>(props: CommonProps & { items?: T[]; columns?: number; cols?: number; emptyText?: any; onSelect?: (item: T, index: number) => void }): any
+/** `path` asks the desktop host to open a local file or folder; only paths inside this plugin's own plugin directory or data directory are opened. */
 export function FileDownload(props: CommonProps & { href?: string; url?: string; dataUrl?: string; path?: string; filename?: string; label?: any; copiedLabel?: any; tone?: Tone; target?: string; openExternal?: boolean }): any
 export function TextBlock(props: CommonProps & { text?: any; value?: any }): any
 export function LogViewer(props: CommonProps & { text?: any; value?: any; autoScroll?: boolean; deps?: any[]; scrollBehavior?: ScrollBehavior }): any

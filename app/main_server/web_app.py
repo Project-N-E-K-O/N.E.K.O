@@ -23,7 +23,7 @@ import re
 import secrets
 import stat
 from pathlib import Path
-from urllib.parse import parse_qsl, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 import httpx
 from fastapi import Depends, HTTPException, Request
@@ -168,6 +168,14 @@ class CustomStaticFiles(StaticFiles):
         return response
 
 
+# User-model reads share one transport guard with Monitor; Main alone performs recovery.
+from app.model_workshop_static import WorkshopStaticMixin
+
+
+class UserModelStaticFiles(WorkshopStaticMixin, CustomStaticFiles):
+    pass
+
+
 class StaticRootFiles(LegacyStaticAssetAliasMixin, CustomStaticFiles):
     """The repository ``static/`` mount; also answers retired asset URLs."""
 
@@ -280,7 +288,7 @@ if _IS_MAIN_PROCESS:
     if os.path.exists(_serve_live2d_path):
         app.mount(
             "/user_live2d",
-            CustomStaticFiles(directory=_serve_live2d_path),
+            UserModelStaticFiles(directory=_serve_live2d_path, config_manager=_config_manager, maintain_main=True),
             name="user_live2d",
         )
         logger.info(f"已挂载用户Live2D目录: {_serve_live2d_path}")
@@ -291,7 +299,7 @@ if _IS_MAIN_PROCESS:
         if os.path.exists(_writable_live2d_path):
             app.mount(
                 "/user_live2d_local",
-                CustomStaticFiles(directory=_writable_live2d_path),
+                UserModelStaticFiles(directory=_writable_live2d_path, config_manager=_config_manager, maintain_main=True),
                 name="user_live2d_local",
             )
             logger.info(f"已挂载本地Live2D目录(CFA回退): {_writable_live2d_path}")
@@ -316,7 +324,7 @@ if _IS_MAIN_PROCESS:
     user_vrm_path = str(_config_manager.vrm_dir)
     if os.path.exists(user_vrm_path):
         app.mount(
-            "/user_vrm", CustomStaticFiles(directory=user_vrm_path), name="user_vrm"
+            "/user_vrm", UserModelStaticFiles(directory=user_vrm_path, config_manager=_config_manager, maintain_main=True), name="user_vrm"
         )
         logger.info(f"已挂载VRM目录: {user_vrm_path}")
 
@@ -339,7 +347,7 @@ if _IS_MAIN_PROCESS:
     user_mmd_path = str(_config_manager.mmd_dir)
     if os.path.exists(user_mmd_path):
         app.mount(
-            "/user_mmd", CustomStaticFiles(directory=user_mmd_path), name="user_mmd"
+            "/user_mmd", UserModelStaticFiles(directory=user_mmd_path, config_manager=_config_manager, maintain_main=True), name="user_mmd"
         )
         logger.info(f"已挂载MMD目录: {user_mmd_path}")
 
@@ -375,7 +383,10 @@ if _IS_MAIN_PROCESS:
 
 # --- Initialize shared state and mount routes ---
 # Import routers explicitly from submodules, avoiding same-name shadowing by package-level exports.
-from main_routers.agent_router import router as agent_router  # noqa
+from main_routers.agent_router import (  # noqa
+    internal_router as agent_internal_router,
+    router as agent_router,
+)
 from main_routers.avatar_drop_router import router as avatar_drop_router  # noqa
 from main_routers.avatar_tool_router import router as avatar_tool_router  # noqa
 from main_routers.card_assist_router import router as card_assist_router  # noqa
@@ -386,6 +397,7 @@ from main_routers.config_router import router as config_router  # noqa
 from main_routers.emote_template_router import router as emote_template_router  # noqa
 from main_routers.proactive_router import router as proactive_router  # noqa
 from main_routers.proactive_feedback_router import router as proactive_feedback_router  # noqa
+from main_routers.self_settings_router import router as self_settings_router  # noqa
 from main_routers.galgame_router import router as galgame_router  # noqa
 from main_routers.widget_mode_router import router as widget_mode_router  # noqa
 from main_routers.icebreaker_router import router as icebreaker_router  # noqa
@@ -394,15 +406,19 @@ from main_routers.live2d_router import router as live2d_router  # noqa
 from main_routers.memory_router import router as memory_router  # noqa
 from main_routers.chat_sync_router import router as chat_sync_router, close_runtime as close_chat_sync_runtime  # noqa
 from main_routers.mmd_router import router as mmd_router  # noqa
+from main_routers.model_market_router import router as model_market_router  # noqa
 from main_routers.music_router import router as music_router  # noqa
 from main_routers.pages_router import router as pages_router  # noqa
 from main_routers.pngtuber_router import router as pngtuber_router  # noqa
+from main_routers.screenshot_router import router as screenshot_router  # noqa
 from main_routers.public_knowledge_router import router as public_knowledge_router  # noqa
 from main_routers.numeric_theater_router import router as numeric_theater_router  # noqa
 from main_routers.storage_location_router import router as storage_location_router  # noqa
 from main_routers.plugin_card_router import router as plugin_card_router  # noqa
 from main_routers.plugin_media_router import router as plugin_media_router  # noqa
+from main_routers.agent_media_router import router as agent_media_router  # noqa
 from main_routers.system_router import router as system_router  # noqa
+from main_routers.theme_packages_router import router as theme_packages_router  # noqa
 from main_routers.tool_router import router as tool_router  # noqa
 from main_routers.vrm_router import router as vrm_router  # noqa
 from main_routers.vmc_router import router as vmc_router  # noqa
@@ -877,6 +893,23 @@ async def proxy_user_plugin_market_bridge(request: Request, path: str = ""):
     served by the main server, so it needs the same same-origin bridge here.
     """
 
+    # Model bytes go directly between backend services. Only exact command
+    # paths may use this buffering proxy: checking a package prefix alone would
+    # miss dot segments normalized by the outgoing HTTP client.
+    try:
+        decoded = unquote(path, errors="strict")
+    except (ValueError, UnicodeError):
+        return JSONResponse(status_code=403, content={"detail": "local service endpoint"})
+    if path and ("\\" in decoded or any(part in {"", ".", ".."} for part in decoded.split("/"))):
+        return JSONResponse(status_code=403, content={"detail": "local service endpoint"})
+    if decoded == "models" or decoded.startswith("models/"):
+        from services.model_workshop.market import REQUEST as model_request
+        parts = path.split("/")
+        if not (path == decoded and len(parts) in {3, 4} and parts[1] == "launch"
+                and model_request.fullmatch(parts[2])
+                and (len(parts) == 3 or parts[3] in {"select", "cancel"})):
+            return JSONResponse(status_code=403, content={"detail": "local service endpoint"})
+
     target = f"{_resolve_user_plugin_base()}/market"
     if path:
         target = f"{target}/{path}"
@@ -936,7 +969,10 @@ async def proxy_user_plugin_market_bridge(request: Request, path: str = ""):
     # streamed through under their size cap instead; see below.
     knowledge_path = path == "knowledge" or path.startswith("knowledge/")
     theater_path = path.startswith("theater/")
-    body = b"" if knowledge_path or theater_path else await request.body()
+    # Connected model commands are streamed under their own small cap. The
+    # local-only package reader refuses remote Market origins independently.
+    model_path = path.startswith("models/")
+    body = b"" if knowledge_path or theater_path or model_path else await request.body()
     scope_identity = request.scope.get("neko.instance_identity")
     if scope_identity:
         # This is a new authenticated service-to-service hop. The plugin's
@@ -972,9 +1008,9 @@ async def proxy_user_plugin_market_bridge(request: Request, path: str = ""):
         refused, body = _knowledge_body(request, path[len("knowledge"):].lstrip("/"))
         if refused is not None:
             return refused
-    elif theater_path and request.method == "POST":
+    elif (theater_path or model_path) and request.method == "POST":
         from utils.http.knowledge_proxy import capped_body, declared_size_problem
-        limit = 8 * 1024 * 1024 if path.endswith("/import") else 4096
+        limit = 8 * 1024 * 1024 if theater_path and path.endswith("/import") else 4096
         problem = declared_size_problem(request.headers.get("content-length"), limit)
         if problem is not None:
             return _payload_too_large()
@@ -982,8 +1018,12 @@ async def proxy_user_plugin_market_bridge(request: Request, path: str = ""):
     from utils.http.knowledge_proxy import BodyTooLarge, is_body_too_large
 
     try:
+        # Publication owns a 240-second download/validation/upload deadline.
+        # This exact hop must wait for that result; other Market calls retain
+        # their existing short request budget.
+        market_timeout = 245.0 if request.method == "POST" and path == "knowledge/publish" else 30.0
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(30.0, connect=3.0), proxy=None, trust_env=False
+            timeout=httpx.Timeout(market_timeout, connect=3.0), proxy=None, trust_env=False
         ) as client:
             upstream = await client.request(
                 request.method,
@@ -1026,10 +1066,14 @@ app.include_router(config_router)
 app.include_router(emote_template_router)
 app.include_router(proactive_router)
 app.include_router(proactive_feedback_router)
+app.include_router(self_settings_router)
 app.include_router(characters_router)
 app.include_router(live2d_router)
 app.include_router(vrm_router)
 app.include_router(mmd_router)
+# The independent package importer uses its own pre-body guard in the facade;
+# it must precede the page fallback and never register through the Steam router.
+app.include_router(model_market_router)
 app.include_router(pngtuber_router)
 app.include_router(jukebox_router)
 app.include_router(workshop_router)
@@ -1042,12 +1086,15 @@ app.include_router(cloudsave_router)
 app.include_router(storage_location_router)
 app.include_router(plugin_card_router)
 app.include_router(plugin_media_router)
+app.include_router(agent_media_router)
 # Note: pages_router includes the /{lanlan_name} fallback and must mount last.
 app.include_router(websocket_router)
 app.include_router(agent_router)
+app.include_router(agent_internal_router)
 app.include_router(avatar_drop_router)
 app.include_router(avatar_tool_router)
 app.include_router(system_router)
+app.include_router(theme_packages_router)
 app.include_router(tool_router)
 app.include_router(music_router)
 app.include_router(galgame_router)
@@ -1058,6 +1105,7 @@ app.include_router(watch_together_router)
 app.include_router(drawing_guess_router)
 app.include_router(card_assist_router)
 app.include_router(capture_router)
+app.include_router(screenshot_router)
 app.include_router(numeric_theater_router)
 from main_routers.theater_market_router import router as theater_market_router
 app.include_router(theater_market_router)

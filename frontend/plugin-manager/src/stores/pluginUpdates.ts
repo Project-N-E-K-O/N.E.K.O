@@ -25,6 +25,7 @@ import { useMarketVersionsStore } from '@/stores/marketVersions'
 import { usePluginStore } from '@/stores/plugin'
 import { narrowMarketChannel } from '@/utils/narrowChannel'
 import { resolvePluginInstallErrorKey } from '@/utils/pluginInstallError'
+import { messageKeyReady } from '@/i18n'
 import { hasNewerVersion } from '@/utils/version'
 import type { PluginInstallSourceDetailMarket, PluginMeta } from '@/types/api'
 
@@ -531,7 +532,8 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
         }
         return failCandidate(
           candidate,
-          resolvePluginInstallErrorKey(code),
+          // Shown once by the update window (ElMessage): its words must be there.
+          await messageKeyReady(resolvePluginInstallErrorKey(code)),
           `install rejected status=${res.status} code=${code || 'unknown'}`,
         )
       }

@@ -172,14 +172,19 @@ async def test_every_request_is_made_with_the_one_tls_configuration_of_the_proce
     monkeypatch.setattr(httpx, "create_ssl_context", context)
     monkeypatch.setattr(gateway_module, "_TLS", None)
 
-    # Two sessions: a handshake each, and a call.
-    await GatewayClient(gateway.url, TOKEN).connect()
+    # Two sessions: a handshake each, and a call; each session reuses one persistent AsyncClient.
+    first = GatewayClient(gateway.url, TOKEN)
     second = GatewayClient(gateway.url, TOKEN)
-    await second.connect()
-    await second.call("plugin__weather__today", {"city": "Lyon"})
+    try:
+        await first.connect()
+        await second.connect()
+        await second.call("plugin__weather__today", {"city": "Lyon"})
+    finally:
+        await first.aclose()
+        await second.aclose()
 
-    # A client that is given none loads the certificate bundle anew, for every request.
-    assert len(given) == 7 and isinstance(given[0], ssl.SSLContext)
+    # Each session creates one pooled AsyncClient, both sharing the single process SSL context.
+    assert len(given) == 2 and isinstance(given[0], ssl.SSLContext)
     assert all(item is given[0] for item in given)
     # Put together once, and without what the environment says of certificates and proxies.
     assert made == [{"trust_env": False}]

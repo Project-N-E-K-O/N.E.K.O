@@ -106,6 +106,10 @@ Mode is inferred from the entry extension:
 | `.md`, `.mdx` | `markdown` |
 | `.html`, `.htm` | `static` |
 
+A hosted static panel may declare `file:download` to enable browser downloads in
+its iframe. The browser or Electron host determines where the file is saved.
+This permission applies to static panels in the hosted frame.
+
 ## 2. Provide context and actions in Python
 
 ```python
@@ -379,11 +383,13 @@ type HostedApi = {
 
   Call it directly from a real user event handler, such as a file input's `onChange`, a click, or a drop. The Hosted UI runtime marks synchronous calls from those handlers as user initiated; a call made after unrelated asynchronous work is rejected.
 
-  Before uploading, the host asks the user to allow the plugin to parse the file. To handle several files, call `parseDocument()` once per file in the same handler: calls that arrive while the confirmation is open join it, so the user sees one dialog listing every file. Accepting starts all of them; cancelling rejects all of them with `document_parse_permission_denied`. Aborting one call through its `signal` removes only that file. At most 20 files can wait for one confirmation; any further call is rejected with `document_parse_busy`, so retry it after the current batch is answered.
+  Before uploading, the host asks the user to allow the plugin to parse the file. To handle several files, call `parseDocument()` once per file in the same handler: the host collects the calls that arrive within about 100 ms of the first one and then shows one dialog listing every one of those files. Once the dialog is shown its list does not grow: a call that arrives while it is open is rejected with `document_parse_busy` and is not covered by the user's answer. Accepting starts every listed file; cancelling rejects all of them with `document_parse_permission_denied`. Aborting one call through its `signal` removes only that file.
 
-  The time the user spends on the confirmation counts toward the timeout (30 seconds by default, measured from the call). Pass a larger `timeoutMs` if users may need longer to decide or the documents are large.
+  Accepted files are parsed a few at a time (at most 2 across the whole app); the others wait in a queue. Each panel can have at most 20 files waiting for confirmation, queued, or being parsed; further calls are rejected with `document_parse_busy`. Do not retry a `document_parse_busy` rejection from a timer or another callback: a retry must come from a new user event, such as another click or drop, after the current files are answered. A retry from other asynchronous code (other than right after a `useConfirm()` the user accepted) is not user initiated and is rejected with `document_parse_permission_denied`.
 
-  Rejections carry `error.code`: `document_parse_permission_denied` (permission missing, not user initiated, or cancelled by the user), `document_parse_busy`, `document_parse_timeout`, `document_too_large` (over 16 MiB), `unsupported_document` (not a PDF or DOCX), or an error code from the parser.
+  The time the user spends on the confirmation and the time a file waits in the queue count toward the timeout (30 seconds by default, measured from the call). Pass a larger `timeoutMs` if users may need longer to decide, if they parse several files at once, or if the documents are large.
+
+  Rejections carry `error.code`: `document_parse_permission_denied` (permission missing, not user initiated, or cancelled by the user), `document_parse_busy`, `document_parse_timeout`, `document_too_large` (over 16 MiB), `unsupported_document` (not a PDF or DOCX), or an error code from the parser. A call aborted through its own `signal` rejects with an error whose `name` is `"AbortError"` and that has no `code`, the same as `fetch()`; check `error.name` for that case.
 - `api.refresh()` fetches the latest context and re-renders the surface.
 - If an action has `refresh_context=false`, it will not refresh automatically.
 

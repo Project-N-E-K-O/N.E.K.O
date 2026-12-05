@@ -774,7 +774,7 @@ def test_related_shards_run_exactly_like_the_full_job(workflow):
     shard = _step_runs(shard_job)
     assert shard_job["runs-on"] == workflow["jobs"]["unit-pytest"]["runs-on"]
     marker_expr = '-m "not unit_fast and not runtime and not integration_serial and not frontend_contract"'
-    for snippet in (marker_expr, "-n auto --dist loadfile", "--basetemp \"${{ runner.temp }}/", "-o junit_family=xunit1"):
+    for snippet in (marker_expr, "-n auto --dist loadfile", "--max-worker-restart 0", "--basetemp \"${{ runner.temp }}/", "-o junit_family=xunit1"):
         assert snippet in full and snippet in shard
     for package in ("pyclipper", "kaldi-native-fbank"):
         pins = {re.search(rf"{package}==([\w.]+)", text).group(1) for text in (full, shard)}

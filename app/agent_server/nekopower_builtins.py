@@ -34,8 +34,20 @@ Nothing else calls the tools: they are not channels the task brain routes to.
 
 from typing import Any, Dict, Optional
 
+from nekopower.builtin.browser.fallback import (
+    close_fallback_browser,
+    ensure_fallback_endpoint,
+    fallback_configured,
+    fallback_control_port,
+    kill_fallback_browser_sync,
+)
+from nekopower.builtin.devices import BrowserDeviceProvider
 from nekopower.builtin.provider import BuiltinToolProvider
-from nekopower.host.capabilities import BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_KEYBOARD_MOUSE
+from nekopower.host.capabilities import (
+    BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER,
+    BUILTIN_GROUP_KEYBOARD_MOUSE,
+)
 
 from . import _shared
 from ._shared import logger
@@ -44,8 +56,14 @@ from ._shared import logger
 _FLAG_OF = {
     BUILTIN_GROUP_KEYBOARD_MOUSE: ("computer_use_enabled", "computer_use"),
     BUILTIN_GROUP_BROWSER: ("browser_use_enabled", "browser_use"),
+    BUILTIN_GROUP_HEADLESS_BROWSER: ("headless_browser_enabled", "headless_browser"),
 }
-_COUNTED_AS = {BUILTIN_GROUP_KEYBOARD_MOUSE: "cua", BUILTIN_GROUP_BROWSER: "browser"}
+_COUNTED_AS = {
+    BUILTIN_GROUP_KEYBOARD_MOUSE: "cua",
+    BUILTIN_GROUP_BROWSER: "browser",
+    BUILTIN_GROUP_HEADLESS_BROWSER: "headless_browser",
+}
+_SHARED_GROUPS = frozenset({BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER})
 
 ACTIVITY_EVENT = "builtin_activity"
 
@@ -65,8 +83,17 @@ def _state(group: str) -> tuple[bool, str]:
     return True, ""
 
 
-# group -> the commission (the team's) that occupies it right now.
-_in_use: Dict[str, str] = {}
+# group -> active team commission id(s) occupying it right now.
+# Exclusive groups hold one id; shared groups (browser) may hold several concurrently.
+_in_use: Dict[str, Any] = {}
+
+
+def _as_list(raw: Any) -> list[str]:
+    if isinstance(raw, str):
+        return [raw] if raw else []
+    if isinstance(raw, list):
+        return [item for item in raw if isinstance(item, str) and item]
+    return []
 
 
 def _on_browser_window(window: Optional[Dict[str, Any]]) -> None:
@@ -76,8 +103,7 @@ def _on_browser_window(window: Optional[Dict[str, Any]]) -> None:
     ``started`` event went out, so that event cannot say where the window is.
     """
     del window
-    commission_id = _in_use.get(BUILTIN_GROUP_BROWSER)
-    if commission_id:
+    for commission_id in occupants(BUILTIN_GROUP_BROWSER):
         _send_activity(BUILTIN_GROUP_BROWSER, "started", commission_id)
 
 
@@ -114,16 +140,35 @@ def _own_ports() -> set[int]:
             ports.add(port)
     except Exception as exc:
         logger.debug("[Builtin] the gateway's port is not known: %s", exc)
+    fallback_port = fallback_control_port()
+    if isinstance(fallback_port, int):
+        ports.add(fallback_port)
     return ports
 
 
 # One per process; the browser it starts and the keys it holds are this process's.
-provider = BuiltinToolProvider(state=_state, on_browser_window=_on_browser_window, own_ports=_own_ports)
+provider = BuiltinToolProvider(
+    state=_state,
+    browser_provider=BrowserDeviceProvider(
+        fallback_endpoint=ensure_fallback_endpoint,
+        fallback_available=fallback_configured,
+        fallback_closer=close_fallback_browser,
+        fallback_killer=kill_fallback_browser_sync,
+    ),
+    on_browser_window=_on_browser_window,
+    own_ports=_own_ports,
+)
+
+
+def occupants(group: str) -> list[str]:
+    """Return every commission occupying a group right now."""
+    return _as_list(_in_use.get(group))
 
 
 def occupant(group: str) -> Optional[str]:
-    """Return the commission that occupies a group right now, or None."""
-    return _in_use.get(group)
+    """Return the first commission that occupies a group right now, or None."""
+    active = occupants(group)
+    return active[0] if active else None
 
 
 def _count(group: str) -> None:
@@ -156,13 +201,34 @@ def on_builtin_activity(group: str, state: str, commission_id: str) -> None:
     """Told by the host when a commission begins (``started``) or stops (``ended``) occupying a group.
 
     Runs on the event loop and must not block: the event is sent from a task.
+    The headless browser runs silently without showing a desktop banner, while
+    still tracking active occupants so stopping/cancelling can target it cleanly.
     """
+    active = _as_list(_in_use.get(group))
+    has_banner = group != BUILTIN_GROUP_HEADLESS_BROWSER
     if state == "started":
-        _in_use[group] = commission_id
+        if group in _SHARED_GROUPS:
+            if commission_id not in active:
+                active.append(commission_id)
+            _in_use[group] = active
+        else:
+            _in_use[group] = [commission_id]
         _count(group)
-    elif _in_use.get(group) == commission_id:
-        del _in_use[group]
-    _send_activity(group, state, commission_id)
+        if has_banner:
+            _send_activity(group, state, commission_id)
+        return
+    was_latest = bool(active and active[-1] == commission_id)
+    active = [item for item in active if item != commission_id]
+    if active:
+        _in_use[group] = active
+    else:
+        _in_use.pop(group, None)
+    if has_banner:
+        _send_activity(group, state, commission_id)
+        if group == BUILTIN_GROUP_BROWSER and was_latest and active:
+            # Re-announce a remaining active occupant so single-slot consumers
+            # (such as the desktop overlay banner) keep tracking the browser.
+            _send_activity(group, "started", active[-1])
 
 
 def _send_activity(group: str, state: str, commission_id: str) -> None:

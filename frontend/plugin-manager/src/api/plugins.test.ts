@@ -205,4 +205,27 @@ describe('plugin hosted UI API', () => {
       },
     })
   })
+
+  it('preserves mode=service when normalizing plugin UI surface info', async () => {
+    getMock.mockResolvedValue({
+      surfaces: [
+        {
+          id: 'main',
+          kind: 'panel',
+          mode: 'service',
+          entry: '/dashboard',
+          url: '/plugin/demo/service/dashboard',
+          available: true,
+        },
+      ],
+      warnings: [],
+    })
+    const { getPluginUiSurfaceInfo } = await import('./plugins')
+
+    const info = await getPluginUiSurfaceInfo('demo', 'en-US')
+
+    expect(info.surfaces).toHaveLength(1)
+    expect(info.surfaces[0]?.mode).toBe('service')
+    expect(info.surfaces[0]?.url).toBe('/plugin/demo/service/dashboard')
+  })
 })

@@ -43,16 +43,27 @@ thread.
 
 from __future__ import annotations
 
+import hashlib
 import re
+import time
+import unicodedata
 from collections.abc import Callable
+from datetime import datetime, timezone
 from pathlib import Path
 
 DEFAULT_PROJECT = "_daily"
+DEFAULT_STRAY_TOPIC = "_general"
+STRAY_SCOPE_PREFIX = "stray:"
+# Virtual consolidation layer sentinel; uses characters rejected by ``safe_segment``
+# so it can never collide with a valid named project directory (such as ``_strays``).
+STRAY_LAYER_SENTINEL = "<strays>"
 
 # What was said in a session, in its directory. The runtime writes it and
 # names it (``nekopower.runtime.session.TRANSCRIPT_FILE``); the host only
 # looks whether it is there, and a test keeps the two names the same.
 TRANSCRIPT_NAME = "transcript.jsonl"
+TRANSCRIPT_ARCHIVE_NAME = "transcript.jsonl.gz"
+TRANSCRIPT_NAMES: tuple[str, str] = (TRANSCRIPT_NAME, TRANSCRIPT_ARCHIVE_NAME)
 
 # The system prompt and tool definitions a session was opened with, in its
 # directory. The runtime writes it and names it
@@ -106,6 +117,67 @@ def _segment(value: str, what: str) -> str:
 def safe_segment(value: str, what: str = "name") -> str:
     """Return ``value`` if it is safe as one directory name, else raise ValueError."""
     return _segment(value, what)
+
+
+_TOPIC_UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f\s()\[\]{}#%!,;@$&^~=+`\']+')
+_TOPIC_MAX_CHARS = 48
+_AD_HOC_SLUG_MAX_CHARS = 36
+
+
+def normalize_topic_slug(name: str | None) -> str:
+    """Return a deterministic filesystem-safe slug for a stray topic, or ``DEFAULT_STRAY_TOPIC``."""
+    if not isinstance(name, str) or not name.strip():
+        return DEFAULT_STRAY_TOPIC
+    normalized = unicodedata.normalize("NFKC", name).strip()
+    if normalized in (DEFAULT_PROJECT, DEFAULT_STRAY_TOPIC):
+        return DEFAULT_STRAY_TOPIC
+    cleaned = _TOPIC_UNSAFE.sub("-", normalized).strip(".-_ ").lower()
+    cleaned = re.sub(r"-{2,}", "-", cleaned)[:_TOPIC_MAX_CHARS].strip(".-_ ")
+    if not cleaned or _reserved(cleaned):
+        return DEFAULT_STRAY_TOPIC
+    try:
+        return _segment(cleaned, "topic")
+    except ValueError:
+        return DEFAULT_STRAY_TOPIC
+
+
+def normalize_topic_match_text(text: str) -> str:
+    """Normalize topic-unsafe separators and hyphens to spaces while keeping word letters intact."""
+    normalized = unicodedata.normalize("NFKC", str(text or ""))
+    return _TOPIC_UNSAFE.sub(" ", normalized).replace("-", " ")
+
+
+def stray_scope(topic: str | None = None) -> str:
+    """Return the canonical space scope string for a stray topic."""
+    return f"{STRAY_SCOPE_PREFIX}{normalize_topic_slug(topic)}"
+
+
+def parse_stray_topic(scope: str | None) -> str | None:
+    """Return the stray topic slug if ``scope`` names a stray space scope, else None."""
+    if scope == DEFAULT_PROJECT:
+        return DEFAULT_STRAY_TOPIC
+    if isinstance(scope, str) and scope.startswith(STRAY_SCOPE_PREFIX):
+        raw = scope[len(STRAY_SCOPE_PREFIX) :]
+        return _segment(raw, "topic")
+    return None
+
+
+def is_stray_scope(scope: str | None) -> bool:
+    """Return True when ``scope`` addresses a stray topic (including ``DEFAULT_PROJECT``)."""
+    return parse_stray_topic(scope) is not None
+
+
+def _ad_hoc_title_slug(title: str | None) -> str:
+    """Return a deterministic short slug derived from a commission title (0 LLM)."""
+    raw = unicodedata.normalize("NFKC", str(title or "")).strip()
+    cleaned = _TOPIC_UNSAFE.sub("-", raw).strip(".-_ ").lower()
+    cleaned = re.sub(r"-{2,}", "-", cleaned)[:_AD_HOC_SLUG_MAX_CHARS].strip(".-_ ")
+    if not cleaned or _reserved(cleaned):
+        return "task"
+    try:
+        return _segment(cleaned, "task slug")
+    except ValueError:
+        return "task"
 
 
 _WORKTREE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,63}")
@@ -176,8 +248,14 @@ class SpacePaths:
     def state_file(self) -> Path:
         return self.root / "state.json"
 
+    def usage_file(self) -> Path:
+        return self.root / "usage.json"
+
     def projects_dir(self) -> Path:
         return self.root / "projects"
+
+    def strays_dir(self) -> Path:
+        return self.root / "strays"
 
     def archive_dir(self) -> Path:
         return self.root / "archive"
@@ -185,12 +263,20 @@ class SpacePaths:
     def project_dir(self, project: str) -> Path:
         return self.projects_dir() / _segment(project, "project")
 
+    def stray_dir(self, topic: str = DEFAULT_STRAY_TOPIC) -> Path:
+        return self.strays_dir() / _segment(topic, "topic")
+
     def archived_dir(self, year: int | str, project: str) -> Path:
         return self.archive_dir() / _segment(str(year), "year") / _segment(project, "project")
 
     def scope_dir(self, project: str | None = None) -> Path:
         """Return the directory an index and its entries are kept in."""
-        return self.root if project is None else self.project_dir(project)
+        if project is None:
+            return self.root
+        topic = parse_stray_topic(project)
+        if topic is not None:
+            return self.stray_dir(topic)
+        return self.project_dir(project)
 
     def rules(self, project: str | None = None) -> Path:
         return self.scope_dir(project) / self.RULES_NAME
@@ -210,7 +296,7 @@ class SpacePaths:
         return self.scope_dir(project) / self.NOTES_FILE
 
     def reviews_dir(self, project: str) -> Path:
-        return self.project_dir(project) / self.REVIEWS_DIR
+        return self.scope_dir(project) / self.REVIEWS_DIR
 
     def review(self, project: str, commission_id: str) -> Path:
         return self.reviews_dir(project) / f"{_segment(commission_id, 'commission id')}.md"
@@ -255,6 +341,14 @@ class HostPaths:
         """Return where what the user set about landing is kept (``landing_settings.py``)."""
         return self.root() / "landing.json"
 
+    def storage_json(self) -> Path:
+        """Return where the user's disk cleanup settings are kept (``storage.py``)."""
+        return self.root() / "storage.json"
+
+    def colony_layout_json(self) -> Path:
+        """Return where the console's familiar colony map positions are kept (``colony_layout.py``)."""
+        return self.root() / "colony_layout.json"
+
     def dsh(self) -> Path:
         """Return where dsh is installed, for a user who downloaded it (``nekopower.dsh.install``).
 
@@ -286,6 +380,53 @@ class HostPaths:
         project_name = _segment(project or DEFAULT_PROJECT, "project")
         session_name = _segment(commission_id, "commission id")
         return self.root() / "task_agents" / "projects" / project_name / "sessions" / session_name
+
+    @staticmethod
+    def dialogue_channel_slug(
+        lanlan_name: str, channel_kind: str = "main", session_key: str = "main"
+    ) -> str:
+        """Return a deterministic, filesystem-safe slug for a dialogue channel directory."""
+        norm_kind = str(channel_kind or "main").strip().lower()
+        norm_key = str(session_key or "main").strip().lower()
+        if norm_kind == "main" and norm_key in ("", "main", "default"):
+            return "main"
+        raw = f"{norm_kind}-{norm_key}-{lanlan_name}"
+        cleaned = _TOPIC_UNSAFE.sub("-", unicodedata.normalize("NFKC", raw)).strip(".-_ ").lower()
+        cleaned = re.sub(r"-{2,}", "-", cleaned)[:40].strip(".-_ ")
+        digest = hashlib.sha256(f"{lanlan_name}\0{norm_kind}\0{norm_key}".encode("utf-8")).hexdigest()[:8]
+        candidate = f"{cleaned}-{digest}" if cleaned and not _reserved(cleaned) else f"ch-{digest}"
+        return _segment(candidate, "channel")
+
+    def dialogue_session_dir(self, session_id: str, channel_slug: str = "main") -> Path:
+        """Return a dialogue task agent session directory under ``sessions/``; raises ValueError for an unsafe name."""
+        channel_name = _segment(channel_slug, "channel")
+        session_name = _segment(session_id, "session id")
+        return self.root() / "task_agents" / "dialogue" / channel_name / "sessions" / session_name
+
+    def ad_hoc_tasks_root(self) -> Path:
+        """Return the root directory holding isolated working directories for stray commissions."""
+        return self.root() / "workspaces" / "_default" / "tasks"
+
+    def shared_artifacts_dir(self) -> Path:
+        """Return the content-addressed directory holding zero-copy shared artifacts (``F<hash16>``)."""
+        return self.root() / "shared_artifacts"
+
+    def ad_hoc_work_dir(
+        self, commission_id: str, title: str = "", *, created_at: float | None = None
+    ) -> Path:
+        """Return an isolated working directory ``workspaces/_default/tasks/<YYYYMMDD>-<slug>-<id>/``."""
+        ts = time.time() if created_at is None else float(created_at)
+        day = datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y%m%d")
+        slug_part = _ad_hoc_title_slug(title)
+        raw_id = str(commission_id or "").strip()
+        try:
+            id_part = _segment(raw_id, "commission id") if raw_id and len(raw_id) <= 40 else ""
+        except ValueError:
+            id_part = ""
+        if not id_part:
+            id_part = f"h-{hashlib.sha256(str(commission_id).encode('utf-8')).hexdigest()[:24]}"
+        segment = _segment(f"{day}-{slug_part}--{id_part}", "task workdir")
+        return self.ad_hoc_tasks_root() / segment
 
     def work_dir(self, commission_id: str, project: str | None = None) -> Path:
         return self.session_dir(commission_id, project) / "work"

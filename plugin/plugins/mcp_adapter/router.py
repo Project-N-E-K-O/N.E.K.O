@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import copy
 from typing import TYPE_CHECKING, Callable, Awaitable, Optional
 
 from plugin.sdk.adapter import Ok, Result, TransportError
@@ -19,6 +21,39 @@ if TYPE_CHECKING:
 # Tool registration callback type: (tool_id, display_name, description, schema, server_name, tool_name)
 ToolRegisterCallback = Callable[[str, str, str, Optional[dict], str, str], Awaitable[bool]]
 ToolUnregisterCallback = Callable[[str], Awaitable[bool]]
+
+
+def _json_equal(
+    left: object,
+    right: object,
+    _seen: set[tuple[int, int]] | None = None,
+) -> bool:
+    """JSON-aware structural equality distinguishing booleans from numbers (``False != 0``)."""
+    if left is right:
+        return True
+    if isinstance(left, bool) != isinstance(right, bool):
+        return False
+    if isinstance(left, dict) and isinstance(right, dict):
+        if left.keys() != right.keys():
+            return False
+        if _seen is None:
+            _seen = set()
+        pair = (id(left), id(right))
+        if pair in _seen:
+            return True
+        _seen.add(pair)
+        return all(_json_equal(left[k], right[k], _seen) for k in left)
+    if isinstance(left, list) and isinstance(right, list):
+        if len(left) != len(right):
+            return False
+        if _seen is None:
+            _seen = set()
+        pair = (id(left), id(right))
+        if pair in _seen:
+            return True
+        _seen.add(pair)
+        return all(_json_equal(a, b, _seen) for a, b in zip(left, right))
+    return left == right
 
 
 class MCPRouteEngine:
@@ -55,6 +90,17 @@ class MCPRouteEngine:
         self._tool_index: dict[str, str] = {}
         # Cache tool details {tool_id: {name, description, schema}}
         self._tool_details: dict[str, dict] = {}
+        # Per-server locks serialize register / sync / unregister operations so
+        # overlapping list_changed refreshes can never interleave or overwrite
+        # newer tool lists with stale snapshots.
+        self._server_locks: dict[str, asyncio.Lock] = {}
+
+    def _server_lock(self, server_name: str) -> asyncio.Lock:
+        lock = self._server_locks.get(server_name)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._server_locks[server_name] = lock
+        return lock
 
     def rebuild_tool_index(self) -> None:
         """Rebuild the tool index (synchronous version; does not trigger callbacks)."""
@@ -95,6 +141,10 @@ class MCPRouteEngine:
         Returns:
             Number of registered tools
         """
+        async with self._server_lock(server_name):
+            return await self._register_server_tools_locked(server_name, client)
+
+    async def _register_server_tools_locked(self, server_name: str, client: "MCPClient") -> int:
         count = 0
         for tool in client.tools:
             tool_id = f"mcp_{server_name}_{tool.name}"
@@ -109,7 +159,7 @@ class MCPRouteEngine:
             tool_details = {
                 "name": tool.name,
                 "description": tool.description,
-                "schema": tool.input_schema,
+                "schema": copy.deepcopy(tool.input_schema),
                 "server": server_name,
             }
 
@@ -150,6 +200,111 @@ class MCPRouteEngine:
             server_name,
         )
         return count
+
+    async def sync_server_tools(self, server_name: str, client: "MCPClient") -> int:
+        """Reconcile a server's registered tools against ``client.tools``.
+
+        Serialized per server so overlapping ``list_changed`` notifications
+        always observe the latest ``client.tools`` in order. Unregisters
+        removed tools, updates changed descriptions/schemas (by unregistering
+        and re-registering their dynamic/chat entries), and registers newly
+        added tools.
+        """
+        async with self._server_lock(server_name):
+            return await self._sync_server_tools_locked(server_name, client)
+
+    async def _sync_server_tools_locked(self, server_name: str, client: "MCPClient") -> int:
+        new_by_id = {f"mcp_{server_name}_{tool.name}": tool for tool in client.tools}
+        existing_ids = [
+            tool_id for tool_id, srv in self._tool_index.items()
+            if srv == server_name
+        ]
+        # 1. Remove tools no longer exposed by the server.
+        for tool_id in existing_ids:
+            if tool_id not in new_by_id:
+                callback_ok = True
+                if self._on_tool_unregister:
+                    try:
+                        callback_result = await self._on_tool_unregister(tool_id)
+                        callback_ok = callback_result is not False
+                    except Exception:
+                        callback_ok = False
+                        self._logger.exception(
+                            "Tool unregister callback failed during sync: tool_id={}, server='{}'",
+                            tool_id,
+                            server_name,
+                        )
+                if callback_ok:
+                    self._tool_index.pop(tool_id, None)
+                    self._tool_details.pop(tool_id, None)
+
+        # 2. Add new tools and refresh tools whose description or schema changed.
+        registered_or_updated = 0
+        for tool_id, tool in new_by_id.items():
+            tool_details = {
+                "name": tool.name,
+                "description": tool.description,
+                "schema": copy.deepcopy(tool.input_schema),
+                "server": server_name,
+            }
+            if tool_id in self._tool_index:
+                if self._tool_index[tool_id] != server_name:
+                    self._logger.error(
+                        "Duplicate MCP tool_id detected across servers: {} (server='{}', tool='{}'), skip",
+                        tool_id,
+                        server_name,
+                        tool.name,
+                    )
+                    continue
+                if _json_equal(self._tool_details.get(tool_id), tool_details):
+                    continue
+                unregister_ok = True
+                if self._on_tool_unregister:
+                    try:
+                        unregister_result = await self._on_tool_unregister(tool_id)
+                        unregister_ok = unregister_result is not False
+                    except Exception:
+                        unregister_ok = False
+                        self._logger.exception(
+                            "Tool unregister callback failed before update: tool_id={}, server='{}'",
+                            tool_id,
+                            server_name,
+                        )
+                if not unregister_ok:
+                    self._logger.warning(
+                        "Tool unregister callback rejected update cleanup for MCP tool '{}' from server '{}'; will retry on next sync",
+                        tool_id,
+                        server_name,
+                    )
+                    continue
+                self._tool_index.pop(tool_id, None)
+                self._tool_details.pop(tool_id, None)
+
+            callback_ok = True
+            if self._on_tool_register:
+                try:
+                    callback_result = await self._on_tool_register(
+                        tool_id,
+                        f"[{server_name}] {tool.name}",
+                        tool.description or f"MCP tool from {server_name}",
+                        tool.input_schema,
+                        server_name,
+                        tool.name,
+                    )
+                    callback_ok = callback_result is not False
+                except Exception:
+                    callback_ok = False
+                    self._logger.exception(
+                        "Tool register callback failed during sync: tool_id={}, server='{}'",
+                        tool_id,
+                        server_name,
+                    )
+            if not callback_ok:
+                continue
+            self._tool_index[tool_id] = server_name
+            self._tool_details[tool_id] = tool_details
+            registered_or_updated += 1
+        return registered_or_updated
     
     async def unregister_server_tools(self, server_name: str) -> int:
         """
@@ -161,6 +316,10 @@ class MCPRouteEngine:
         Returns:
             Number of unregistered tools
         """
+        async with self._server_lock(server_name):
+            return await self._unregister_server_tools_locked(server_name)
+
+    async def _unregister_server_tools_locked(self, server_name: str) -> int:
         tools_to_remove = [
             tool_id for tool_id, srv in self._tool_index.items()
             if srv == server_name

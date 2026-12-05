@@ -70,15 +70,15 @@ jobs:
     # cutting a slow runner off in the middle of the re-run.
     timeout-minutes: 75
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -111,6 +111,11 @@ jobs:
         # product dependencies; the unit gate installs a fixed version so the
         # CAM++ frontend parity test cannot silently importorskip in CI.
         run: uv pip install kaldi-native-fbank==1.22.3
+
+      - name: Warm tiktoken cache (o200k_base)
+        timeout-minutes: 5
+        shell: pwsh
+        run: uv run python scripts/ci/warm_tiktoken_cache.py --cache-dir "${{ runner.temp }}\tiktoken-cache" --github-env "$env:GITHUB_ENV"
 
       - name: Run unit test suite
         id: full-suite
@@ -146,12 +151,30 @@ jobs:
         #
         # The JUnit report (xunit1, so every case names its file) is what the
         # PR selector balances its shards by; see the upload step below.
-        run: uv run pytest tests/unit -q -n auto --dist loadfile --basetemp "${{ runner.temp }}/neko-unit-suite" -m "not unit_fast and not runtime and not integration_serial and not frontend_contract" --junitxml "${{ runner.temp }}/unit-junit/full.xml" -o junit_family=xunit1
+        #
+        # --max-worker-restart 0, as in plugin-tests.yml: Windows has no
+        # signal-based timeout, so a test that hits the limit in pytest.ini ends
+        # its worker process. --dist loadfile then puts that test back in the
+        # queue along with the rest of its file, and with xdist's default
+        # restart budget the same hung test would run again on each replacement
+        # worker, 5 min each, until the job ceiling. With 0 the first crash
+        # ends the run: the job is red, the crashed test is recorded for the
+        # flaky check below, and tests not yet run at that point are not run
+        # (the durations report then covers fewer files; the selector estimates
+        # the missing ones from test counts). The JUnit report is how the flaky
+        # check tells that the run was cut short (-q hides xdist's own
+        # "restarting disabled" line): a worker that crashed while running a
+        # test leaves a `crashed while running` failure. A worker that crashes
+        # before reporting its collection leaves no such entry and no test runs
+        # at all (`tests="0"`); pytest would exit 0 or 5 there (5 is mapped to
+        # success in the related shards), and tests/xdist_crash_guard.py (loaded
+        # by tests/conftest.py) turns that into exit 1.
+        run: uv run pytest tests/unit -q -n auto --dist loadfile --max-worker-restart 0 --basetemp "${{ runner.temp }}/neko-unit-suite" -m "not unit_fast and not runtime and not integration_serial and not frontend_contract" --junitxml "${{ runner.temp }}/unit-junit/full.xml" -o junit_family=xunit1
 
       - name: Upload test durations for PR shard planning
         # Kept on failure too: a red run still measured every file it ran.
         if: always() && github.event_name == 'push'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unit-durations
           path: ${{ runner.temp }}/unit-junit/full.xml
@@ -165,19 +188,33 @@ jobs:
         # job stays red either way: the verdict is for main-red-reporter.yml,
         # which reads the NEKO_LF_RERUN_RESULT line from this job's log and
         # labels the issue `flaky` when the re-run passed.
+        # When the full run stopped at a crashed worker (--max-worker-restart 0
+        # above), the tests still queued never ran and are not in the `--lf`
+        # record, so a passing re-run says nothing about them. That is the case
+        # when the JUnit report is missing, records `crashed while running`, or
+        # ran no test (`tests="0"`, a crash during collection; that last case only
+        # matters with a stale `--lf` record, since on a fresh runner the re-run
+        # finds no record and exits 5, which is reported as `failed`). The step then
+        # prints no verdict (the reporter does not call the run flaky) and says
+        # why in the summary; same check as the Windows job in plugin-tests.yml.
+        # A failing re-run is still reported as `failed`.
         if: failure() && steps.full-suite.outcome == 'failure'
         timeout-minutes: 15
         shell: pwsh
         run: |
           uv run pytest tests/unit -q -n 0 --lf --lfnf none --basetemp "${{ runner.temp }}/neko-unit-rerun" -m "not unit_fast and not runtime and not integration_serial and not frontend_contract"
           $rc = $LASTEXITCODE
-          $verdict = if ($rc -eq 0) { 'passed' } else { 'failed' }
-          Write-Host "NEKO_LF_RERUN_RESULT=$verdict (pytest exit $rc)"
+          $junit = "${{ runner.temp }}/unit-junit/full.xml"
+          $cutShort = -not (Test-Path -LiteralPath $junit) -or (Select-String -LiteralPath $junit -Pattern 'crashed while running' -SimpleMatch -Quiet) -or (Select-String -LiteralPath $junit -Pattern '<testsuite [^>]*\btests="0"' -Quiet)
+          $verdict = if ($rc -ne 0) { 'failed' } elseif ($cutShort) { 'none' } else { 'passed' }
+          if ($verdict -ne 'none') {
+            Write-Host "NEKO_LF_RERUN_RESULT=$verdict (pytest exit $rc)"
+          }
           $lines = @(
             '### Flaky check (`--lf` re-run)',
             '',
             "Re-running only the failed tests exited with ${rc}: **$verdict**.",
-            $(if ($verdict -eq 'passed') { 'The failures did not reproduce; treat them as flaky until proven otherwise.' } else { 'The failures reproduced.' })
+            $(if ($verdict -eq 'passed') { 'The failures did not reproduce; treat them as flaky until proven otherwise.' } elseif ($verdict -eq 'none') { 'The full run stopped at a crashed worker, so the tests queued after it never ran; a passing re-run cannot tell whether this run is flaky.' } else { 'The failures reproduced.' })
           )
           $lines | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
           exit 0
@@ -195,7 +232,7 @@ jobs:
       count: ${{ steps.select.outputs.count }}
       matrix: ${{ steps.select.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # The merge-base needs history; blob:none keeps that to commits and
           # trees, since the diff only reads names.
@@ -204,7 +241,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
@@ -240,7 +277,7 @@ jobs:
 
       - name: Upload selection
         if: steps.select.outputs.count != '0'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: related-tests
           path: related-tests/
@@ -259,15 +296,15 @@ jobs:
       matrix:
         shard: ${{ fromJSON(needs.select-related.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.11'
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -281,8 +318,13 @@ jobs:
         # leave the rapidocr tests to skip.
         run: uv pip install pyclipper==1.4.0 kaldi-native-fbank==1.22.3
 
+      - name: Warm tiktoken cache (o200k_base)
+        timeout-minutes: 5
+        shell: pwsh
+        run: uv run python scripts/ci/warm_tiktoken_cache.py --cache-dir "${{ runner.temp }}\tiktoken-cache" --github-env "$env:GITHUB_ENV"
+
       - name: Download selection
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: related-tests
           path: related-tests
@@ -293,15 +335,18 @@ jobs:
         # options and -m expression as the full job. Exit code 5 ("no tests
         # collected") means every selected test carried a shard marker on the
         # function level, which unit-test-shards.yml already runs.
+        # --max-worker-restart 0 for the same reason as the full job: a test
+        # that times out ends the shard instead of being retried on each
+        # replacement worker until the job ceiling.
         shell: pwsh
         run: |
-          uv run pytest "@related-tests/shard-${{ matrix.shard }}.args" -q -n auto --dist loadfile --basetemp "${{ runner.temp }}/neko-unit-related" -m "not unit_fast and not runtime and not integration_serial and not frontend_contract" --junitxml "${{ runner.temp }}/unit-junit/shard-${{ matrix.shard }}.xml" -o junit_family=xunit1
+          uv run pytest "@related-tests/shard-${{ matrix.shard }}.args" -q -n auto --dist loadfile --max-worker-restart 0 --basetemp "${{ runner.temp }}/neko-unit-related" -m "not unit_fast and not runtime and not integration_serial and not frontend_contract" --junitxml "${{ runner.temp }}/unit-junit/shard-${{ matrix.shard }}.xml" -o junit_family=xunit1
           if ($LASTEXITCODE -eq 5) { exit 0 }
           exit $LASTEXITCODE
 
       - name: Upload shard report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unit-junit-related-${{ matrix.shard }}
           path: ${{ runner.temp }}/unit-junit/shard-${{ matrix.shard }}.xml
@@ -316,6 +361,9 @@ jobs:
     if: always() && github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      # Read the PR's current head, to tell a superseded run from one that timed out.
+      pull-requests: read
     steps:
       - name: Check related test results
         env:
@@ -323,8 +371,32 @@ jobs:
           SHARD_RESULT: ${{ needs.unit-pytest-related-shard.result }}
           MODE: ${{ needs.select-related.outputs.mode }}
           COUNT: ${{ needs.select-related.outputs.count }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RUN_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           echo "selection: $SELECT_RESULT (mode=$MODE, files=$COUNT); shards: $SHARD_RESULT"
+          # A job result of ``cancelled`` covers three cases: a newer push superseded this run
+          # (``cancel-in-progress`` above), someone cancelled it by hand, or a job ran past its
+          # ``timeout-minutes`` (GitHub reports a job timeout as cancelled, not failed). All of them
+          # stay red, since this is a required check and a skipped one would count as passed. Only
+          # the first is "look at the newer run", so the PR's current head tells them apart.
+          if [ "$SELECT_RESULT" = "cancelled" ] || [ "$SHARD_RESULT" = "cancelled" ]; then
+            # On an HTTP error gh still prints the error body to stdout: keep only a SHA.
+            current_head="$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq .head.sha 2>/dev/null || true)"
+            if ! printf '%s' "$current_head" | grep -Eqx '[0-9a-f]{40}'; then
+              current_head=""
+            fi
+            if [ -n "$current_head" ] && [ "$current_head" != "$RUN_HEAD_SHA" ]; then
+              echo "::error::This run was cancelled before the related tests finished: the PR has moved on to ${current_head:0:12} since (a newer push supersedes this run). The run for that commit is the one that counts."
+            elif [ -n "$current_head" ]; then
+              echo "::error::This run, for the PR's latest commit, was cancelled before the related tests finished: a job ran past its timeout-minutes or the run was cancelled by hand. The cancelled job's log shows where it stopped."
+            else
+              echo "::error::This run was cancelled before the related tests finished: superseded by a newer push, cancelled by hand, or a job ran past its timeout-minutes (the PR's current head could not be read to tell which)."
+            fi
+            exit 1
+          fi
           if [ "$SELECT_RESULT" != "success" ]; then
             echo "::error::Selecting related tests failed."
             exit 1
@@ -348,15 +420,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/plugin-manager/package-lock.json
 
       - name: Install dependencies
+        id: install
         working-directory: frontend/plugin-manager
         run: npm ci
 
@@ -366,6 +439,23 @@ jobs:
         # 格式，由 test:hosted-script 单独跑，被 vitest 收进来只会报 no test suite。
         working-directory: frontend/plugin-manager
         run: npm run test:unit
+
+      - name: Typecheck
+        # 这个包的类型检查此前没有任何 workflow 会跑：build-desktop.yml 用的是
+        # `npm run build-only`，跳过了 `npm run build` 里的 type-check。结果是
+        # src/views/ModelApi.vue 的 4 条 vue-tsc 报错一直留在 main 上（#4138 修掉），
+        # 本机 `npm run build` 是坏的却没人知道。
+        #
+        # 用 `npm run type-check`（vue-tsc --build）。和 react-neko-chat 一样，
+        # tsconfig.json 是 solution-style（"files": [] + references），裸的
+        # `vue-tsc --noEmit` 一个文件都不检查，永远绿。
+        #
+        # 放在单测后面并且单测失败也照跑：两类问题各报各的，不互相遮住。
+        # 依赖没装上就不跑：那时只会多一个「vue-tsc: not found」的红步骤。
+        # job 名不改 —— 「Plugin manager vitest」是 main 的必过检查名。
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        working-directory: frontend/plugin-manager
+        run: npm run type-check
 
   plugin-manager-e2e:
     name: Plugin manager boot e2e
@@ -382,9 +472,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm
@@ -396,8 +486,14 @@ jobs:
 
       - name: Install Chromium for Playwright
         # 版本跟着 package-lock 里的 @playwright/test 走，不写死。
-        working-directory: frontend/plugin-manager
-        run: npx playwright install --with-deps chromium
+        uses: ./.github/actions/install-playwright-chromium
+        # Hard cap for the whole action: cache key, cache restore (its own
+        # 2-minute segment limit), the install script (360 s deadline) and
+        # cache save.
+        timeout-minutes: 9
+        with:
+          playwright: npx --no-install playwright
+          working-directory: frontend/plugin-manager
 
       - name: Run plugin-manager boot e2e suite
         # 25 条：布局几何 14 + 适配器 surface 2 + 启动壳/主题/Element Plus 等 9。
@@ -418,9 +514,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '22'
           cache: npm

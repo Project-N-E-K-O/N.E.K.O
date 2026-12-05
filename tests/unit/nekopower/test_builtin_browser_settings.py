@@ -135,6 +135,7 @@ def test_the_file_and_the_profile_directory_are_below_the_root(tmp_path: Path) -
     assert store.root() == tmp_path
     assert store.path() == tmp_path / "browser.json"
     assert store.profile_dir() == tmp_path / "browser_profile"
+    assert store.profile_dir(headless_only=True) == tmp_path / "browser_headless_profile"
 
 
 def test_the_root_may_be_a_callable_asked_every_time(tmp_path: Path) -> None:

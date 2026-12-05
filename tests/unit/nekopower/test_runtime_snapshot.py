@@ -32,11 +32,13 @@ import pytest
 from config.prompts import prompts_nekopower as texts
 from nekopower.runtime.model import is_context_overflow, window_from_overflow
 from nekopower.runtime.protocol import ModelConfig
+from nekopower.runtime.prompt import strip_system_prompt_boundary
 from nekopower.runtime import snapshot as snapshots
 from nekopower.runtime.snapshot import (
     REASON_COMPACTED,
     REASON_MOVED,
     REASON_OPENED,
+    REASON_PRESET,
     SYSTEM_FILE,
     _VERSION,
     SystemSnapshot,
@@ -44,7 +46,7 @@ from nekopower.runtime.snapshot import (
     read_snapshot,
     write_snapshot,
 )
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, make_spec, open_session, say, usage
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, make_spec, more, open_session, say, usage
 from utils.tokenize import count_tokens
 
 
@@ -171,7 +173,8 @@ async def test_a_session_keeps_what_it_was_opened_with_and_begins_its_requests_t
     spec = make_spec(tmp_path, instructions="Space index: three entries by now.")
     saved = _saved(spec)
     assert saved["version"] == snapshots._VERSION and saved["reason"] == REASON_OPENED
-    assert saved["system"] == _system_of(first_llm.requests[0])
+    assert texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY in saved["system"]
+    assert strip_system_prompt_boundary(saved["system"]) == _system_of(first_llm.requests[0])
     assert "Space index: nothing yet." in saved["system"]
     assert [tool["name"] for tool in saved["tools"]] == _tool_names(first_llm.overrides[0])
 
@@ -192,7 +195,7 @@ async def test_a_session_keeps_what_it_was_opened_with_and_begins_its_requests_t
     assert _saved(spec) == saved
 
 
-async def test_a_snapshot_written_before_the_session_tools_is_put_together_anew_when_its_session_is_opened(
+async def test_a_snapshot_of_an_earlier_version_is_put_together_anew_when_its_session_is_opened(
     tmp_path: Path,
 ) -> None:
     from nekopower.runtime.host import HostCallbacks
@@ -208,12 +211,21 @@ async def test_a_snapshot_written_before_the_session_tools_is_put_together_anew_
     finally:
         await session.close()
     spec = make_spec(tmp_path)
-    # As a host of the version before left it: version 1, by its number and not by one counted
-    # from this version, and none of the tools that came with the next.
-    new = {"list_sessions", "read_session", "message_session", "schedule_wake"}
+    # As a host of the version before left it: version 4, by its number and not by one counted
+    # from this version, with the tools that reach other sessions offered by their own names
+    # and without the one they are reached through since.
+    old = {"list_sessions", "read_session", "message_session", "schedule_wake"}
     saved = _saved(spec)
-    assert new <= {tool["name"] for tool in saved["tools"]}
-    left = {**saved, "version": 1, "tools": [tool for tool in saved["tools"] if tool["name"] not in new]}
+    assert "more_tools" in {tool["name"] for tool in saved["tools"]}
+    assert not old & {tool["name"] for tool in saved["tools"]}
+    left = {
+        **saved,
+        "version": 4,
+        "tools": [
+            *(tool for tool in saved["tools"] if tool["name"] != "more_tools"),
+            *({"name": name, "description": "", "parameters": {"type": "object"}} for name in sorted(old)),
+        ],
+    }
     (Path(spec.session_dir) / SYSTEM_FILE).write_text(json.dumps(left), encoding="utf-8")
     assert read_snapshot(Path(spec.session_dir)) is None
 
@@ -221,10 +233,13 @@ async def test_a_snapshot_written_before_the_session_tools_is_put_together_anew_
     session, events = await open_session(spec, second_llm, host)
     try:
         await _ask(session, events, "Second commission.")
-        assert new <= set(_tool_names(second_llm.overrides[0]))
+        told = set(_tool_names(second_llm.overrides[0]))
+        # Told of its tools as they are now, from its first request: not of names that would
+        # be answered by a stand-in until its conversation is next summed up.
+        assert "more_tools" in told and not old & told
     finally:
         await session.close()
-    assert _saved(spec)["version"] > 1 and new <= {tool["name"] for tool in _saved(spec)["tools"]}
+    assert _saved(spec)["version"] > 4 and "more_tools" in {tool["name"] for tool in _saved(spec)["tools"]}
 
 
 async def test_the_goal_a_session_is_started_with_is_the_goal_of_the_commission_that_is_opened(tmp_path: Path) -> None:
@@ -237,7 +252,7 @@ async def test_the_goal_a_session_is_started_with_is_the_goal_of_the_commission_
 
     first_llm = ScriptedLLM(
         [
-            [call("create_goal", {"objective": "finish the export"}, "c1"), finish("tool_calls")],
+            [more("create_goal", {"objective": "finish the export"}, "c1"), finish("tool_calls")],
             [until_stopped, say("never said"), finish()],
         ]
     )
@@ -302,7 +317,7 @@ async def test_what_a_commission_left_unfinished_is_not_handed_to_the_next_one_o
     first_llm = ScriptedLLM(
         [
             [call("todo_write", {"todos": todos}, "c1"), finish("tool_calls")],
-            [call("create_goal", {"objective": "finish the export"}, "c2"), finish("tool_calls")],
+            [call("more_tools", {"tool": "create_goal", "arguments": {"objective": "finish the export"}}, "c2"), finish("tool_calls")],
             [until_stopped, say("never said"), finish()],
         ]
     )
@@ -321,7 +336,7 @@ async def test_what_a_commission_left_unfinished_is_not_handed_to_the_next_one_o
 
     llm = ScriptedLLM(
         [
-            [call("create_goal", {"objective": "draw the chart"}, "c3"), finish("tool_calls")],
+            [more("create_goal", {"objective": "draw the chart"}, "c3"), finish("tool_calls")],
             [say("Done."), finish()],
         ]
     )
@@ -585,7 +600,7 @@ async def test_after_a_summary_the_system_prompt_and_the_tools_are_put_together_
         # Told before the request that follows it is answered.
         assert events.events.index(compacted[0]) < events.events.index(ended)
         saved = _saved(spec)
-        assert saved["reason"] == REASON_COMPACTED and saved["system"] == _system_of(retry)
+        assert saved["reason"] == REASON_COMPACTED and strip_system_prompt_boundary(saved["system"]) == _system_of(retry)
         # What every request begins with was measured anew with it.
         assert session.context.fixed_tokens == count_tokens(
             saved["system"]
@@ -1282,5 +1297,56 @@ async def test_what_a_refusal_teaches_about_the_window(tmp_path: Path, said: str
         assert session.context.policy.window == window
         told = [event["context_window"] for event in events.of("model_capability")]
         assert told == ([] if window == 32_000 else [window])
+    finally:
+        await session.close()
+
+
+@pytest.mark.parametrize("opened_as", ["another", "the_same", "another_for_a_summary", "nothing_said", "after_a_build_without"])
+async def test_a_session_opened_as_another_preset_has_the_head_of_its_requests_put_together_anew(
+    tmp_path: Path, opened_as: str
+) -> None:
+    # What the head is for is kept with it, unless the host names nothing (as a build before this one did).
+    first_as = "" if opened_as == "after_a_build_without" else "worker"
+    first_llm = ScriptedLLM([[say("ok"), finish()]])
+    first = make_spec(tmp_path, instructions="Your role: worker.").model_copy(update={"head_of": first_as})
+    session, events = await open_session(first, first_llm)
+    await _ask(session, events, "First commission.")
+    await session.close()
+    before = _saved(make_spec(tmp_path))
+    assert "write" in [tool["name"] for tool in before["tools"]] and before.get("head_of", "") == first_as
+
+    # Opened again without the tools that write, and told another role.
+    spec = make_spec(tmp_path, instructions="Your role: scout.").model_copy(
+        update={
+            "disabled_tools": ["write", "edit"],
+            "head_of": {"the_same": "worker", "nothing_said": ""}.get(opened_as, "scout"),
+            "idle_compaction": opened_as == "another_for_a_summary",
+        }
+    )
+    llm = ScriptedLLM([[say("ok"), finish()]])
+    session, events = await open_session(spec, llm)
+    try:
+        if opened_as == "another_for_a_summary":
+            # The host's own summary of an idle session reads the head the provider kept:
+            # it is put together anew when the session is next given work.
+            assert "Your role: worker." in session._system and _saved(spec) == before
+            return
+        await _ask(session, events, "Second commission.")
+        system = _system_of(llm.requests[0])
+        offered = {tool["function"]["name"] for tool in llm.overrides[0]["tools"]}
+        if opened_as in ("another", "after_a_build_without"):
+            # (One that does not say what it was for is not taken to be for this.)
+            assert "Your role: scout." in system and "Your role: worker." not in system
+            assert not {"write", "edit"} & offered
+            saved = _saved(spec)
+            assert (saved["reason"], saved["head_of"]) == (REASON_PRESET, "scout")
+            assert "write" not in [tool["name"] for tool in saved["tools"]]
+            # What was said before is all there.
+            assert "First commission." in json.dumps(llm.requests[0])
+        else:
+            # For the preset it is opened as, or nothing is said of that: it begins as it did, and a
+            # tool it is still told of and no longer has is answered for when it is called.
+            assert system == _system_of(first_llm.requests[0]) and {"write", "edit"} <= offered
+            assert _saved(spec) == before
     finally:
         await session.close()

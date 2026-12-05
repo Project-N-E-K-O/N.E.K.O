@@ -1,20 +1,19 @@
 /**
- * What NekoPower asks while work waits for a familiar busy with something else, in a project
- * without a leader: whether another familiar is to do it in a worktree of its own.
+ * What NekoPower asks of a commission before it starts anywhere, in a project without a leader:
+ * whether another familiar is to do, in a worktree of its own, what waits for one busy with
+ * something else; and whether the project gets a leader, a rule having found one due.
  *
  * No card has such a question: the commission it is about is at no familiar while it is asked
  * (`session_id` is empty), so it is read from the commissions that wait for the user. Read every
- * few seconds, and only while some project without a leader has a familiar at work or waiting
- * for the user: the question is taken back as soon as the busy one comes free, and none is put
- * otherwise. Not while nobody looks at the page.
+ * few seconds, and only while some project has no leader: none is put otherwise. Not while
+ * nobody looks at the page.
  */
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Ref } from 'vue'
-import { useI18n } from 'vue-i18n'
-import { answerCommission, listCommissions } from '@/api/console'
+import { listCommissions } from '@/api/console'
 import type { Board, BoardAsk, CommissionRow } from '@/api/console'
-import { besideOf, isBeside } from '../ask'
-import { describeConsoleError } from '../powerFormat'
+import { besideOf, isBeside, isLeaderAsk } from '../ask'
+import { useAskAnswers } from '../useAskAnswers'
 
 export const BESIDE_POLL_MS = 3000
 const BESIDE_POLL_FAILED_MS = 15000
@@ -28,33 +27,59 @@ export interface BesideAsk {
   title: string
   project: string
   ask: BoardAsk
-  /** The session of the busy familiar it waits for. */
+  /** The session of the busy familiar it waits for; empty where it asks about a leader. */
   beside: string
-  /** The name the one to be opened would have. */
+  /** The name the one to be opened would have; empty for a leader, which the pages name. */
   member: string
+  /** Whether it asks about a leader for the project, and not about another familiar beside a busy one. */
+  leader: boolean
 }
 
 /** The questions of whether to open another familiar, among these commissions. */
 export function besideAsksOf(rows: CommissionRow[]): BesideAsk[] {
   const asks: BesideAsk[] = []
   for (const row of rows) {
-    if (row.status !== 'waiting_user' || row.session_id || !row.ask || !isBeside(row.ask)) continue
+    if (row.status !== 'waiting_user' || row.session_id || !row.ask) continue
+    if (isLeaderAsk(row.ask)) {
+      const project = typeof row.ask.detail?.project === 'string' ? row.ask.detail.project : ''
+      asks.push({ id: row.id, title: row.title, project: row.project || project, ask: row.ask, beside: '', member: '', leader: true })
+      continue
+    }
+    if (!isBeside(row.ask)) continue
     const said = besideOf(row.ask)
-    asks.push({ id: row.id, title: row.title || said.title, project: row.project || said.project, ask: row.ask, beside: said.besideSession, member: said.member })
+    asks.push({
+      id: row.id, title: row.title || said.title, project: row.project || said.project, ask: row.ask, beside: said.besideSession,
+      member: said.member, leader: false,
+    })
   }
   return asks
 }
 
-/** Whether such a question can be put now: a project without a leader has a familiar at something. */
-export function mayBeAsked(board: Board | null): boolean {
+/**
+ * Whether another beside a busy one can be asked of now: a project without a leader has a
+ * familiar at something. The question is taken back as soon as the busy one comes free.
+ */
+export function besideMayBeAsked(board: Board | null): boolean {
   return (board?.projects ?? []).some(project =>
     !project.archived
     && !project.members.some(card => card.leader)
     && project.members.some(card => card.commission?.status === 'working' || card.commission?.status === 'waiting_user'))
 }
 
+/**
+ * Whether any such question can be put now: some project has no leader. (A leader is asked
+ * about with a project's third member or a member that has much waiting, neither of which the
+ * board tells before the question is put.)
+ */
+export function mayBeAsked(board: Board | null): boolean {
+  return (board?.projects ?? []).some(project => !project.archived && !project.members.some(card => card.leader))
+}
+
 export function useBesideAsks(board: Ref<Board | null>) {
-  const asks = ref<BesideAsk[]>([])
+  const read = ref<BesideAsk[]>([])
+  // Of another beside a busy one, none is shown once nobody is at anything: it was taken back, also
+  // before the commissions are read again.
+  const asks = computed(() => (besideMayBeAsked(board.value) ? read.value : read.value.filter(item => item.leader)))
   let timer: ReturnType<typeof setTimeout> | null = null
   let alive = true
   let turn = 0
@@ -66,14 +91,14 @@ export function useBesideAsks(board: Ref<Board | null>) {
     if (!alive) return
     if (!mayBeAsked(board.value)) {
       // None can be there: whatever was asked was taken back, and nothing is read until one can.
-      asks.value = []
+      read.value = []
       return
     }
     let wait = BESIDE_POLL_MS
     try {
       const answer = await listCommissions({ status: ['waiting_user'] })
       if (mine !== turn) return
-      asks.value = besideAsksOf(answer.commissions)
+      read.value = besideAsksOf(answer.commissions)
     } catch {
       // What was shown stays until it can be read again: NekoPower tells of it as well.
       wait = BESIDE_POLL_FAILED_MS
@@ -106,29 +131,7 @@ export function useBesideAsks(board: Ref<Board | null>) {
  * each apart: another can be answered while the answer to one is on its way. `after` is done once
  * an answer was taken or not: whoever shows them reads anew then.
  */
-export function useBesideAnswers(after: () => Promise<unknown>) {
-  const { t, te } = useI18n()
-  // By its commission: with which button a question is being answered, and why an answer was not taken.
-  const answering = ref<Record<string, string>>({})
-  const failed = ref<Record<string, string>>({})
-  const without = (kept: Record<string, string>, id: string) => Object.fromEntries(Object.entries(kept).filter(([key]) => key !== id))
-
-  async function answer(item: BesideAsk, given: { text?: string; choice?: string }) {
-    if (!given.choice && !given.text?.trim()) return
-    answering.value = { ...answering.value, [item.id]: given.choice ? `choice:${given.choice}` : 'answer' }
-    failed.value = without(failed.value, item.id)
-    try {
-      await answerCommission(item.id, { ...given, text: given.text?.trim(), question_id: item.ask.id })
-    } catch (failure) {
-      failed.value = { ...failed.value, [item.id]: describeConsoleError(failure, t, te) }
-    }
-    answering.value = without(answering.value, item.id)
-    await after()
-  }
-
-  return {
-    busyOf: (item: BesideAsk) => answering.value[item.id] ?? '',
-    failedOf: (item: BesideAsk) => failed.value[item.id] ?? '',
-    answer,
-  }
+export function useBesideAnswers(after: () => Promise<unknown>, noteLost?: (said: string, commissionId: string) => void) {
+  // The same as for what a familiar asks on its card: by the commission that asks.
+  return useAskAnswers(after, noteLost)
 }

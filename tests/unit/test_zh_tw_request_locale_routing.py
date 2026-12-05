@@ -21,9 +21,10 @@ import pathlib
 
 import pytest
 
+from config.prompts import prompts_card_assist
 from config.prompts.prompts_card_assist import (
     CARD_ASSIST_CLARIFY_PROMPT,
-    get_card_assist_chat_empty_reply_fallback,
+    get_card_assist_chat_advice_only_directive,
     get_card_assist_clarify_prompt,
 )
 from config.prompts.prompts_galgame import (
@@ -85,45 +86,29 @@ def test_card_assist_payload_locale_keeps_the_script(payload_locale, expected):
         assert card_assist_router._resolve_language(payload_locale) == expected
 
 
-def test_card_assist_empty_reply_fallback_has_a_traditional_line():
-    """`lang` can now be 'zh-TW', and the fallback line must not fall to English.
-
-    This guards the shape that leaves ``lang == "zh"`` in place: a Traditional
-    user would take the else branch and get English rather than any Chinese.
-    """
-    traditional = get_card_assist_chat_empty_reply_fallback("zh-TW")
-    simplified = get_card_assist_chat_empty_reply_fallback("zh")
-    english = get_card_assist_chat_empty_reply_fallback("en")
+def test_card_assist_advice_only_directive_has_a_traditional_line():
+    """`lang` can be 'zh-TW', and LLM directives must not fall back to English."""
+    traditional = get_card_assist_chat_advice_only_directive("zh-TW")
+    simplified = get_card_assist_chat_advice_only_directive("zh")
+    english = get_card_assist_chat_advice_only_directive("en")
     assert traditional != simplified
     assert traditional != english
-    assert "喵" in traditional
 
-    # Accessor tests alone are insufficient: the preceding three pass even if the router still uses `lang == "zh"`,
-    # because they never reach it. First pin resolver->accessor linkage:
     with language_context("zh-TW"):
         lang = card_assist_router._resolve_language(None)
-    assert get_card_assist_chat_empty_reply_fallback(lang) == traditional
+    assert get_card_assist_chat_advice_only_directive(lang) == traditional
     with language_context("zh-CN"):
         lang = card_assist_router._resolve_language(None)
-    assert get_card_assist_chat_empty_reply_fallback(lang) == simplified
+    assert get_card_assist_chat_advice_only_directive(lang) == simplified
 
 
-def test_chat_endpoint_picks_the_fallback_through_the_locale_table():
-    """The last link: ``chat()`` must select that line via the table, not a ternary.
-
-    STRUCTURAL on purpose, and the limit is worth stating. Driving ``chat()`` end
-    to end needs the CSRF guard, a Request, and an LLM stub, and the branch under
-    test is one assignment deep inside it. The behavioural half above pins
-    resolver -> accessor; this half pins that the router actually reaches for the
-    accessor. Verified by mutation: restoring the ``lang == "zh"`` ternary passed
-    every behavioural assertion in this file and is caught only here.
-    """
-    src = (
-        pathlib.Path(card_assist_router.__file__).read_text(encoding="utf-8")
-    )
-    assert "get_card_assist_chat_empty_reply_fallback(lang)" in src, (
-        "chat() no longer takes the empty-reply line from the locale table"
-    )
+def test_chat_endpoint_delegates_empty_reply_copy_to_frontend_without_zh_only_check():
+    """Empty-reply UI placeholder copy belongs to frontend locales, not backend prompts."""
+    assert not hasattr(prompts_card_assist, "CARD_ASSIST_CHAT_EMPTY_REPLY_FALLBACK")
+    assert not hasattr(prompts_card_assist, "get_card_assist_chat_empty_reply_fallback")
+    src = pathlib.Path(card_assist_router.__file__).read_text(encoding="utf-8")
+    assert "get_card_assist_chat_empty_reply_fallback" not in src
+    assert '"llm_empty_reply"' in src
     assert 'if lang == "zh"' not in src, (
         "a `lang == \"zh\"` equality test drops 'zh-TW' into the non-Chinese branch; "
         "compare the script family or go through the locale table"

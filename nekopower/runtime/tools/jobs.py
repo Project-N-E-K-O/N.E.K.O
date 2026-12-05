@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 import time
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
@@ -91,6 +92,9 @@ class Job:
     foreground: bool = False
     # Whoever stopped the job already knows: no completion notice follows.
     notice_suppressed: bool = False
+    workdir: str = ""
+    started_mono: float = field(default_factory=time.monotonic)
+    consecutive_empty_polls: int = 0
     stop_reason: str | None = None
     origin: str | None = None
     command_finished: asyncio.Event | None = None
@@ -152,6 +156,142 @@ class PendingNotice:
     admitted: bool = False
 
 
+# Read-only search/diff commands where exit code 1 means "no match / diff found",
+# not a crash. Only applies to single non-compound commands on POSIX shells where
+# the native exit code is preserved (PowerShell collapses non-zero native codes like 2 to 1).
+_SAFE_EXIT_ONE_CMD_RE = re.compile(
+    r"^\s*(?:grep|egrep|fgrep|rg|findstr|diff|cmp|git\s+diff\b[^\n]*(?:--exit-code|--no-index))\b",
+    re.IGNORECASE,
+)
+
+
+def _is_safe_exit_one(label: str, *, kind: str = "bash") -> bool:
+    if kind != "bash":
+        return False
+    if any(sep in label for sep in (";", "&", "|", "\n")):
+        return False
+    return bool(_SAFE_EXIT_ONE_CMD_RE.match(label))
+
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_INTERACTIVE_PROMPT_RE = re.compile(
+    r"(?:"
+    r"\[(?:y/n|n/y|yes/no|no/yes)\]"
+    r"|\((?:y/n|n/y|yes/no|no/yes)\)"
+    r"|\b(?:password|passphrase|pin|passcode)\s*(?:for\b[^:\n]*)?:\s*$"
+    r"|\bpress\s+any\s+key\b"
+    r"|\bcontinue\?\s*$"
+    r"|\bare\s+you\s+sure\b[^?\n]*\?\s*$"
+    r"|\bproceed\?\s*$"
+    r"|\boverwrite\b[^?\n]*\?\s*$"
+    r"|\benter\s+(?:password|passphrase|value|choice|your\s+\w+)[^:\n]*:\s*$"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def detect_interactive_stall(
+    job: Job,
+    *,
+    now: float | None = None,
+    stall_seconds: float | None = None,
+) -> str | None:
+    """Return a stall warning when an active job appears blocked on an interactive stdin prompt."""
+    if not job.active:
+        return None
+    if stall_seconds is None:
+        from config.nekopower_settings import JOB_INTERACTIVE_STALL_SECONDS
+
+        stall_seconds = JOB_INTERACTIVE_STALL_SECONDS
+    current = time.monotonic() if now is None else float(now)
+    last_out = max(
+        getattr(job.process.stdout, "last_fed_at", 0.0),
+        getattr(job.process.stderr, "last_fed_at", 0.0),
+        job.started_mono,
+    )
+    idle = current - last_out
+    if idle < stall_seconds:
+        return None
+    for stream in (job.process.stdout, job.process.stderr):
+        preview_fn = getattr(stream, "tail_preview", None)
+        if not callable(preview_fn):
+            continue
+        raw_tail = preview_fn(256)
+        if not raw_tail:
+            continue
+        cleaned = _ANSI_ESCAPE_RE.sub("", raw_tail).rstrip()
+        if not cleaned:
+            continue
+        last_line = cleaned.splitlines()[-1].strip()
+        if last_line and _INTERACTIVE_PROMPT_RE.search(last_line):
+            return (
+                f"[Warning: {job.id} has produced no output for {int(idle)}s and ends with an "
+                "interactive prompt; background commands have no stdin — use job_kill and rerun "
+                "with non-interactive flags such as -y / --yes / --non-interactive.]"
+            )
+    return None
+
+
+def _normalize_command_key(command: str) -> str:
+    """Normalize unquoted horizontal whitespace while preserving quotes, escapes, and newlines."""
+    raw = str(command or "").replace("\r\n", "\n").replace("\r", "\n")
+    if "<<" in raw or "`" in raw or "$(" in raw:
+        return raw.strip()
+    out: list[str] = []
+    in_single = False
+    in_double = False
+    pending_space = False
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if in_single:
+            out.append(ch)
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n:
+                out.append(ch)
+                out.append(raw[i + 1])
+                i += 2
+                continue
+            out.append(ch)
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        # Outside quotes.
+        if ch == "\\" and i + 1 < n:
+            if pending_space and out and out[-1] != "\n":
+                out.append(" ")
+            pending_space = False
+            out.append(ch)
+            out.append(raw[i + 1])
+            i += 2
+            continue
+        if ch in (" ", "\t"):
+            pending_space = True
+            i += 1
+            continue
+        if ch == "\n":
+            pending_space = False
+            out.append("\n")
+            i += 1
+            continue
+        if pending_space and out and out[-1] != "\n":
+            out.append(" ")
+        pending_space = False
+        if ch == "'":
+            in_single = True
+        elif ch == '"':
+            in_double = True
+        out.append(ch)
+        i += 1
+    return "".join(out).strip("\n")
+
+
 class JobRegistry:
     """The jobs of one session."""
 
@@ -173,7 +313,31 @@ class JobRegistry:
                 "with job_kill"
             )
 
-    def start(self, kind: str, label: str, process: ShellProcess, *, foreground: bool) -> Job:
+    def find_duplicate_background(self, kind: str, command: str, workdir: str = "") -> Job | None:
+        """Return an already-running visible background job with the same command and workdir."""
+        normalized = _normalize_command_key(command)
+        if not normalized:
+            return None
+        for job in self._jobs.values():
+            if (
+                job.active
+                and not job.foreground
+                and job.kind == kind
+                and job.workdir == workdir
+                and _normalize_command_key(job.label) == normalized
+            ):
+                return job
+        return None
+
+    def start(
+        self,
+        kind: str,
+        label: str,
+        process: ShellProcess,
+        *,
+        foreground: bool,
+        workdir: str = "",
+    ) -> Job:
         from nekopower.runtime.execution import COMMAND_OUTPUT
 
         output = COMMAND_OUTPUT.get()
@@ -187,6 +351,7 @@ class JobRegistry:
             process=process,
             started_at=time.time(),
             foreground=foreground,
+            workdir=workdir,
         )
         self._jobs[job.id] = job
         watcher = asyncio.ensure_future(self._watch(job))
@@ -202,8 +367,16 @@ class JobRegistry:
             name = process.signal_name
             job.detail = f"signal: {name}" if name is not None else "killed before exit"
         else:
-            job.status = "completed"
-            job.detail = f"exit code: {process.returncode or 0}"
+            code = process.returncode or 0
+            if code == 0:
+                job.status = "completed"
+                job.detail = "exit code: 0"
+            elif code == 1 and _is_safe_exit_one(job.label, kind=job.kind):
+                job.status = "completed"
+                job.detail = "exit code: 1 (no matches)"
+            else:
+                job.status = "failed"
+                job.detail = f"exit code: {code}"
         job.finished_at = time.time()
         job.settled.set()
         suppressed = (
@@ -411,10 +584,30 @@ def build_job_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> lis
             collect_notice = notice is not None and ctx.inbox.notice_queued(notice.handle)
         if collect_notice and notice is not None:
             body = f"{notice.held or ''}{body}"
-        if not body:
+        had_output = bool(body)
+        if not had_output:
             body = "(no new output)"
+        if had_output or not job.active:
+            job.consecutive_empty_polls = 0
+        else:
+            job.consecutive_empty_polls += 1
+        notes: list[str] = []
+        if job.active:
+            stall_warning = detect_interactive_stall(job)
+            if stall_warning:
+                notes.append(stall_warning)
+            if not had_output and args.get("wait") is not True:
+                from config.nekopower_settings import JOB_EMPTY_POLL_REMIND_THRESHOLD
+
+                if job.consecutive_empty_polls >= JOB_EMPTY_POLL_REMIND_THRESHOLD:
+                    notes.append(
+                        f"[Note: {job.consecutive_empty_polls} consecutive empty polls on {job.id}; "
+                        "pass wait=true with a longer timeout_ms, use monitor, or stop polling and "
+                        "let the automatic completion notice wake you.]"
+                    )
         gap = "" if body.endswith("\n") else "\n"
-        return f"{body}{gap}{status_line(job, released if job.active else None)}"
+        tail = "\n".join([status_line(job, released if job.active else None), *notes])
+        return f"{body}{gap}{tail}"
 
     async def job_list(args: dict[str, Any], call: ToolCallInfo) -> str:
         del args, call
@@ -422,16 +615,34 @@ def build_job_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> lis
         handoff = JOB_HANDOFF.get()
         if handoff is not None:
             jobs = [job for job in jobs if job.origin in handoff.visible_origins]
-        if not jobs:
-            return "(no background jobs)"
-        return "\n".join(
+        rows = [
             f"{job.id} [{job.kind}] {job.status} — {bounded_label(job.label)}" for job in jobs
-        )
+        ]
+        if ctx.monitors is not None:
+            mon_items = ctx.monitors.all_monitors()
+            if handoff is not None:
+                mon_items = [mon for mon in mon_items if mon.origin in handoff.visible_origins]
+            for mon in mon_items:
+                rows.append(
+                    f"{mon.id} [monitor:{mon.kind}] {mon.status} — {bounded_label(mon.description)}"
+                )
+        if not rows:
+            return "(no background jobs)"
+        return "\n".join(rows)
 
     async def job_kill(args: dict[str, Any], call: ToolCallInfo) -> str:
         del call
-        job = registry.get(job_id_of(args))
+        target_id = job_id_of(args)
         reason = args.get("reason")
+        if ctx.monitors is not None:
+            mon = ctx.monitors.get(target_id)
+            if mon is not None:
+                if mon.active:
+                    ctx.monitors.kill(mon, str(reason) if reason else None, suppress_notice=True)
+                    return f"requested cancellation of monitor {mon.id}"
+                detail = f", {mon.detail}" if mon.detail else ""
+                return f"monitor {mon.id} had already finished [status: {mon.status}{detail}]"
+        job = registry.get(target_id)
         if job.active:
             # The model's own kill is its delivery of the outcome.
             job.notice_suppressed = True

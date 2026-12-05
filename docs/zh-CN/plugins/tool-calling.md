@@ -58,29 +58,31 @@ helper **不**做的事：`main_server` 重启后或首启竞态后的自动重�
 插件 reload 或重新注册工具才能恢复，安全的做法见本页末尾的
 「main_server 重启会发生什么」一节。
 
-下文讲底层 HTTP 协议本身，以及什么时候你需要直接走它。
+下文讲插件服务替你使用的底层 HTTP 协议。
 
 ## 架构
 
 分两层叠在一起：
 
-### 第一层 —— 原始 HTTP（通用）
+### 第一层 —— 插件服务通过 HTTP 调 main_server（内部）
 
 ```text
 ┌──────────────────┐  HTTP /api/tools/register   ┌──────────────────────┐
-│  Plugin (process)│ ───────────────────────────▶│  Main Server         │
-│                  │                             │  - ToolRegistry      │
+│  Plugin server   │ ───────────────────────────▶│  Main Server         │
+│                  │  + registration credential  │  - ToolRegistry      │
 │  callback_url    │ ◀──── HTTP POST tool ──────│  - Realtime / Offline│
-│  /tool_invoke    │       call invocation      │    LLM clients       │
+│  /api/llm-tools/ │       call invocation      │    LLM clients       │
 └──────────────────┘                             └──────────────────────┘
 ```
 
-- 插件**通过 HTTP 注册**工具到 main_server 的 `LLMSessionManager.tool_registry`
-- LLM 触发工具调用时，main_server **POST 到插件的 `callback_url`**
-- 插件返回 JSON 结果，main_server 把结果喂回 LLM 继续生成
+- 插件服务**通过 HTTP 注册**工具到 main_server 的 `LLMSessionManager.tool_registry`，
+  请求里带上本次启动的工具注册凭据
+- LLM 触发工具调用时，main_server **POST 到 `callback_url`**，这是插件服务上的路由
+- 插件服务经 IPC 把调用交给插件，再把插件返回的 JSON 结果交回 main_server，
+  由它喂回 LLM 继续生成
 
-这一层是宿主内部的契约，插件代码不应使用。只有宿主侧代码或运行在插件进程之外的
-集成（例如从非 NekoPluginBase 上下文注册工具的外部服务）才直接走这一层。
+这一层是宿主内部的契约：只有插件服务调用这些接口，其他调用方收到 HTTP `403`。
+要给模型提供工具，请做成插件并使用第二层。
 
 ### 第二层 —— `@llm_tool` SDK helper（插件首选）
 
@@ -108,11 +110,18 @@ HTTP 调用；main_server 的 dispatch 也走同一套 IPC trigger 管线（与
 
 ## 注册接口
 
+::: warning 仅限插件服务
+`POST /api/tools/register`、`/unregister`、`/clear`、`/release-host`
+只接受插件服务发来的请求：插件服务在 `X-Neko-Tool-Registration-Token`
+请求头里带上本次启动的凭据。其他调用方收到 HTTP `403`。插件用 `@llm_tool` 或 `self.register_llm_tool(...)`
+注册工具。`GET /api/tools` 不需要工具注册凭据。
+:::
+
 ::: warning 不供插件代码使用
 插件进程不能直接调用 `main_server`（或 localhost 上任何 N.E.K.O 服务），也不能
 自己起 HTTP server 接收回调：端口和地址随安装和开发实例而不同，这些端点是内部
 接口、可能随时变化，而且会绕过 SDK 的权限检查。插件里请用 `@llm_tool` 或
-`self.register_llm_tool(...)`。下面的端点说明供宿主侧和外部集成参考。
+`self.register_llm_tool(...)`。下面的端点说明是插件服务使用的内部契约。
 :::
 
 所有端点都挂在 `MAIN_SERVER_PORT`（默认 `48911`），并强制 `verify_local_access`
@@ -142,7 +151,7 @@ HTTPS 连接——仅当同时启用 `NEKO_BEHIND_PROXY`、外层网关终止 TL
     },
     "required": ["city"]
   },
-  "callback_url": "http://127.0.0.1:<plugin_port>/tool_invoke",
+  "callback_url": "http://127.0.0.1:<plugin_server_port>/api/llm-tools/callback/<plugin_id>/<tool_name>",
   "role": null,
   "source": "my_plugin",
   "timeout_seconds": 30
@@ -232,87 +241,7 @@ main_server 在 LLM 触发工具调用时会向 `callback_url` 发 `POST`：
 `is_error: true` 时 LLM 会感知到工具调用失败，会选择跳过或换工具。
 
 `callback_url` 可以是回环地址上的任意 path。使用 `@llm_tool` 时，这个路由由
-插件服务器提供（`/api/llm-tools/callback/{plugin_id}/{tool_name}`）；只有通过原始
-HTTP 注册的外部集成才需要自己起 server 接收。
-
-## 完整生命周期 pattern（原始 HTTP，外部集成）
-
-这个 pattern 适用于运行在插件进程之外的集成。重试循环是这个示例自己实现的：`@llm_tool`
-为插件提供注册、回调路由和清理，但只注册一次，不会重试。
-
-```python
-import asyncio
-import logging
-import os
-import httpx
-
-# 须本机回环直连且不得携带 X-Forwarded-*/X-Real-IP/Forwarded 头；启用 NEKO_REQUIRE_HTTPS 时
-# 请改用 HTTPS 入口（明文 http:// 仅在启用 NEKO_BEHIND_PROXY、外层终止 TLS、私有上游不对外暴露且 Host 匹配 https:// NEKO_INSTANCE_PUBLIC_ORIGIN 时被接受）
-MAIN_SERVER = "http://127.0.0.1:48911"
-MY_PORT = 9876
-TOOL_NAME = "get_weather"
-# 仅当启用 NEKO_BEHIND_PROXY 或 NEKO_ACTIVITY_TRACKER_REMOTE 时需要
-INSTANCE_KEY = os.environ.get("NEKO_INSTANCE_ACCESS_KEY", "")
-
-async def register_with_retry():
-    """启动时调用：等 main_server 起来后注册工具，遇到凭据拒绝则记日志并停止。"""
-    payload = {
-        "name": TOOL_NAME,
-        "description": "查询指定城市的天气",
-        "parameters": {
-            "type": "object",
-            "properties": {"city": {"type": "string"}},
-            "required": ["city"],
-        },
-        "callback_url": f"http://127.0.0.1:{MY_PORT}/tool_invoke",
-        "role": None,
-        "source": "my_plugin",
-        "timeout_seconds": 30,
-    }
-    headers = {"Authorization": f"Bearer {INSTANCE_KEY}"} if INSTANCE_KEY else {}
-    async with httpx.AsyncClient(trust_env=False) as client:
-        while True:
-            try:
-                r = await client.post(f"{MAIN_SERVER}/api/tools/register",
-                                       json=payload, headers=headers, timeout=5)
-                if r.status_code in (401, 403):
-                    logging.error("Tool registration rejected with HTTP %s: %s", r.status_code, r.text)
-                    return
-                if r.is_success and r.json().get("ok"):
-                    return
-            except (httpx.ConnectError, httpx.TimeoutException):
-                pass  # main_server 还没起，等等再来
-            await asyncio.sleep(2)
-
-async def unregister_on_shutdown() -> bool:
-    """退出前调用：撤销工具，避免 LLM 撞到死掉的 callback_url。"""
-    headers = {"Authorization": f"Bearer {INSTANCE_KEY}"} if INSTANCE_KEY else {}
-    try:
-        async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
-            r = await client.post(f"{MAIN_SERVER}/api/tools/unregister",
-                                  json={"name": TOOL_NAME, "role": None},
-                                  headers=headers)
-            if r.status_code in (401, 403):
-                logging.error("Tool unregistration rejected with HTTP %s: %s", r.status_code, r.text)
-                return False
-            if not r.is_success:
-                logging.error("Tool unregistration failed with HTTP %s: %s", r.status_code, r.text)
-                return False
-            data = r.json()
-            failed_roles = data.get("failed_roles") or []
-            if failed_roles:
-                logging.error("Tool unregistration failed for roles: %s", failed_roles)
-                return False
-            return True
-    except Exception:
-        return False  # main_server 也死了就算了
-```
-
-不要把它接到 `NekoPluginBase` 插件里。生命周期方法只有加了 `@lifecycle(id=...)`
-才会运行（普通的 `on_start` / `on_shutdown` 方法永远不会被调用）；`startup` 在独立的
-`asyncio.run` 里运行，在里面用 `asyncio.create_task` 创建的任务会在 `startup` 返回时
-被取消；插件进程也不能调用 `main_server` 或自己起 HTTP server（见「注册接口」开头的
-警告）。插件里用 `@llm_tool` 就能完成注册、回调路由和清理。
+插件服务器提供（`/api/llm-tools/callback/{plugin_id}/{tool_name}`）。
 
 ## main_server 重启会发生什么
 
@@ -334,14 +263,11 @@ async def unregister_on_shutdown() -> bool:
 加载任何角色，或 `role` 指定的角色不可用），这次注册不会被记录，之后也不会自动
 出现：等角色可用后再恢复。
 
-运行在插件进程之外的原始 HTTP 集成需要自己应对：
-
-- **集成比 main_server 长寿**（更常见）：外部进程需要监听 main_server
-  心跳/连接断开事件，重连后**重新调 register**。最简单的做法是在这个外部
-  进程里起一个后台任务，定期 `GET /api/tools?role=...` 检查自己的工具是否
-  还在，不在就重新 register
-- **集成跟 main_server 同生死**：只要外部进程启动时调了
-  `register_with_retry`，并且会随 main_server 一起重启，自然会重新注册
+main_server 和插件服务必须持有同一份工具注册凭据。`uv run python launcher.py`、
+合并模式和 Docker 都会一起启动这两个服务，main_server 只会和插件服务一起重启。
+如果分开用命令启动，请用一对新的凭据文件把两个服务都重启（见 CONTRIBUTING）：
+单独重启的 main_server 拿到的是另一份凭据，仍在运行的插件服务发来的注册会收到
+HTTP `403`，直到插件服务也重启；重载插件不能解决这个问题。
 
 ## 切换猫娘
 
@@ -430,7 +356,9 @@ async def search(self, *, query: str, limit: int = 10):
 ```
 
 `name` 必须匹配 `[A-Za-z0-9_.\-]{1,64}`，这样能直接拼进 callback URL 路径段
-不需要转义。
+不需要转义；而且不能全由点组成（`.`、`..`）：URL 路径会把这种名字规范化掉，
+工具永远调不到。装饰器、同步和 async 调用以及 host 都拒收这种名字（插件里抛
+`ValueError`，host 丢弃这样的注册或注销）。
 
 ### `NekoPluginBase` 实例方法
 
@@ -482,9 +410,11 @@ host 走和通知相同的 `main_server` 调用，把 `main_server` 的答复带
 | `cleanup` | `None`，或注册失败后清理用的那次注销的结果（见下） | — |
 
 `error` 错误码：`rejected`（注册：没有 role 接受，例如名字已被其他 source 占用）、
+`in_development`（注册：插件属于开发中的工作台项目，它的工具不提供给主对话；什么都没发，`cleanup` 为 `None`）、
+`plugin_stopped`（注册：请求还在途中时插件被停止了；`main_server` 可能已存下的那条注册会按注册 id 尽力撤回，撤回失败时可能残留到该插件下一次清理）、
 `partial_failure`（注销：部分 role 失败）、`main_server_unavailable`（请求没能送到 `main_server`，什么都没生效）、
 `main_server_error`（HTTP 状态码 >= 400，例如 role 不存在）、`timeout`（没拿到能用的回复：`request_timeout` 内 host 没回复、请求已发出后
-`main_server` 没回复，或回复不是 JSON 对象；结果未知）、`host_unavailable`（请求没送到 host）、`busy`（同名前面的调用用掉了预算，这次来不及发出；什么都没发，`cleanup` 为 `None`）、`not_registered`（注销：插件本地没有这个名字的记录，
+`main_server` 没回复，或回复不是 JSON 对象；结果未知）、`host_unavailable`（请求没送到 host）、`busy`（同名前面的调用用掉了预算，或者入口的剩余时间在发出前就用完了，这次来不及发出；什么都没发，`cleanup` 为 `None`。补发的注销因为入口时间用完而没发出时，`cleanup` 里也是 `busy`。注销或 `cleanup` 已经发出的请求用掉了预算、剩下的不够再删它们报告的过期注册（见下文）时也是 `busy`：那次删除没有发出，这个注册仍列在 `refused_roles` 里）、`not_registered`（注销：插件本地没有这个名字的记录，
 `main_server` 上也没删到本插件的这个名字；本地有记录时同样的答复是 `ok=True, removed=False`，并删掉本地 handler）、`invalid_request`。
 
 本地状态跟着 `ok` 走，插件和 host 两边一致：
@@ -492,17 +422,19 @@ host 走和通知相同的 `main_server` 调用，把 `main_server` 的答复带
 - `register_llm_tool_async` 先装好 handler 再问 host（`main_server` 一登记模型就可能调用），
   `ok` 为假或调用被取消时回滚，之后同名可以再注册。
 - 注册失败不一定代表 `main_server` 上什么都没发生：它先存下工具再逐个 role 同步，所有 role 同步都
-  失败时工具仍然留着；`timeout` 也说明不了到底生效没有。所以注册以 `rejected`、`timeout` 或
-  `host_unavailable` 失败后，SDK 会对这个名字补发一次注销，和这个名字的其他 async 调用按顺序排队，
+  失败时工具仍然留着；`timeout` 也说明不了到底生效没有。所以注册以 `rejected`、`timeout`、
+  `host_unavailable` 或 `plugin_stopped`（host 自己的撤回可能失败）失败后，SDK 会对这个名字补发一次注销，和这个名字的其他 async 调用按顺序排队，
   结果放在 `cleanup` 里（最多让这次调用多花 15 秒）。其他错误说明什么都没存下，`cleanup` 为 `None`。
   `cleanup["ok"]` 为假时，之后再调 `unregister_llm_tool_async(name)`。`timeout` 之后的清理只能尽力：
+  host 发出了注册却没拿到 `main_server` 的回复时，会先按注册 ID 尝试撤回，所以清理常常报 `removed=False`；而且
   `main_server` 可能还在处理那次注册、在清理之后才存下工具，所以 `removed=False` 不能证明什么都没留下；
   在意的话过一会儿再调一次 `unregister_llm_tool_async(name)`。被取消的注册只回滚本地，不补发注销。
 - 每次 `register_llm_tool_async` 都带一个自己的注册 ID，它的补发清理和之后的 `unregister_llm_tool_async`
   只删这一次注册。所以超时了、但还在 `main_server` 上执行的清理或注销，删不掉同名的新注册；那个 role 会出现在
   `refused_roles` 里，带 `"reason": "different registration"`。这样的注册已经过期（比如超时的注册后来才落地），
   所以补发清理和 `unregister_llm_tool_async` 都会按 `main_server` 报告的 ID 把它也删掉（不会发不带 ID 的宽泛注销），
-  报告的注册全部删掉后才返回 `ok`。通过同步接口或 `@llm_tool` 注册的工具，以及本地已经
+  报告的注册全部删掉后才返回 `ok`。补发清理到这一步时如果插件本地又有了这个名字的 handler（例如别的线程用同步接口注册了它），
+  报告的注册可能正是那个在用的，补发清理就不删它，它仍留在 `refused_roles` 里。通过同步接口或 `@llm_tool` 注册的工具，以及本地已经
   没有的名字，注销时不带 ID（删本插件的任何一次注册），和以前一样。
 - `unregister_llm_tool_async` 只在 `ok` 为真时删掉 handler；否则工具在插件里照旧登记，
   和 host 一致，还挂着它的 role 照常能用，再调一次就是重试。
@@ -516,11 +448,11 @@ host 走和通知相同的 `main_server` 调用，把 `main_server` 的答复带
   这里只保证顺序：每个调用的结果要各自检查（注销返回 `ok=False` 时本地 handler 会保留）。
   不同名字之间互不等待。`request_timeout` 管整次调用，包括排在同名前面调用后面等待的时间；剩下的不够发请求时（少于 5 秒，预算很小时少于一半），返回 `busy`，这时什么都没发给 host。
   从有截止时间的入口里调用时，每个请求（包括补发的注销）实际可用的时间取它自己的预算和入口剩余时间中较小的那个；
-  入口时间用完时补发的注销发不出去（`cleanup` 里是 `timeout`）。
+  入口时间用完、请求根本没发出去时返回 `busy`（什么都没送到 host；补发的注销没发出时 `cleanup` 里是 `busy`）；已经发出、但没在时限内拿到回复的仍是 `timeout`。请求已送到 host、但在 host 的队列里排队时就过了期限的，也报 `timeout`：host 对它的回复和其他超时一样。
 
-参数错误和同步版本一样抛异常（`ValueError`、`TypeError`、`EntryConflictError`）。async 版本
-另外在 `request_timeout` 不在 (0, 60] 内（host 的上限）、名字全是点、或注册时 `timeout` 不在 (0, 300]
-内（`main_server` 的上限）时抛 `ValueError`；同步版本保持原有行为。host 和 `main_server` 的失败不抛异常。
+参数错误和同步版本一样抛异常（`ValueError`、`TypeError`、`EntryConflictError`；名字不合法，包括全是点，
+两边都抛 `ValueError`）。async 版本另外在 `request_timeout` 不在 (0, 60] 内（host 的上限）、或注册时
+`timeout` 不在 (0, 300] 内（`main_server` 的上限）时抛 `ValueError`。host 和 `main_server` 的失败不抛异常。
 同一个工具名只用一种写法：同步调用不参与按名字的排队，且走不同的 IPC 通道，混用没有顺序保证。
 `@llm_tool` 装饰的方法在启动时走的就是这条通知通道；如果插件可能在启动后马上用
 `unregister_llm_tool_async` 注销它，就改用 `register_llm_tool_async` 注册，不要用装饰器。

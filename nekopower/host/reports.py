@@ -36,6 +36,7 @@ is not written at all when the change is refused.
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from nekopower.host.ledger import Commission, Ledger, Transition
@@ -45,6 +46,7 @@ KIND_TASK_RESULT = "task_result"
 KIND_QUESTION = "question"
 KIND_CORRECTION = "correction"
 KIND_RECEIPT = "receipt"
+KIND_SELF_SETTINGS_TURN_CHECK = "self_settings_turn_check"
 
 CHANNEL_PLUGIN = "user_plugin"
 CHANNEL_TASK_AGENT = "task_agent"
@@ -75,7 +77,9 @@ def _question_lines(questions: Any, words: dict[str, str]) -> str:
     return lines[0] if lines else ""
 
 
-def describe_permission(question: dict[str, Any], lang: str, *, max_tokens: int | None = None) -> str:
+def describe_permission(
+    question: dict[str, Any], lang: str, *, max_tokens: int | None = None, spoken: bool = False
+) -> str:
     """Return what a permission question asks to allow, with the answers on offer, in one line.
 
     With ``max_tokens`` the line is made to fit: the command or path gives
@@ -91,6 +95,17 @@ def describe_permission(question: dict[str, Any], lang: str, *, max_tokens: int 
     names = _loc(PERMISSION_OPTION_NAMES, lang)
     offered = [names[option] for option in question.get("options") or [] if option in names]
     answers = f" ({' / '.join(offered)})" if offered else ""
+    if spoken and offered:
+        # Read out to the user (what waits): the answers words can give, and
+        # the buttons for always and this session, as ``render_question`` says.
+        from config.prompts.prompts_nekopower_brain import PERMISSION_BUTTONS_ONLY_TEXT
+
+        options = [option for option in question.get("options") or [] if option in names]
+        said = [names[option] for option in options if option in ("once", "deny")]
+        rest = [names[option] for option in options if option in ("always", "session")]
+        answers = f" ({' / '.join(said)})" if said else ""
+        if rest:
+            answers += _loc(PERMISSION_BUTTONS_ONLY_TEXT, lang).format(options=" / ".join(rest))
     room = PERMISSION_SUBJECT_MAX_TOKENS
     if max_tokens is not None:
         if question.get("category") == "managed_delivery" or (question.get("detail") or {}).get("content_to"):
@@ -133,14 +148,46 @@ def _wording(question: dict[str, Any]) -> str:
         # question says what a plugin may do, around the whole command.
         if adds_plugin(str(detail.get("command") or "")):
             return "dsh_plugin_add"
-    if category == "open_session":
-        # A team of several, or one that changes files in a git worktree of its own:
-        # said as that, with what becomes of what they change.
-        if detail.get("members"):
-            return "open_session_team"
-        if detail.get("tree"):
-            return "open_session_tree"
+    if category == "staffing":
+        # A change to who works on a project, by what is to be changed (``permissions.STAFFING``).
+        return f"staffing_{detail.get('action')}"
+    if category == "open_session" and detail.get("members"):
+        # A team of several: said as that.
+        return "open_session_team"
     return category
+
+
+def permission_kind(question: dict[str, Any]) -> str:
+    """Return what a request for approval asks to allow in the host's own English words, for a model to read.
+
+    The words of its category, without what a task agent wrote (the
+    command, the path, the name): nothing in them can say what to choose.
+    (Marked as left out, the words made the small model unsure whether a
+    plain "wait" answered at all.) The amounts a question about usage or a
+    team states are the host's own count.
+    """
+    import re
+
+    from config.prompts.prompts_nekopower_brain import PERMISSION_CATEGORY_TEXTS
+
+    categories = PERMISSION_CATEGORY_TEXTS["en"]
+    wording = _wording(question)
+    if wording not in categories or wording in ("plugin_entry", "other"):
+        # Words that are all what it names ("call {detail}").
+        return "call a plugin" if wording == "plugin_entry" else "use a tool"
+    detail = question.get("detail") if isinstance(question.get("detail"), dict) else {}
+    amounts = {name: str(detail.get(name) or "") for name in ("used", "more", "count")}
+    # (Whom it names is what a task agent wrote, or goes by a name it chose: left out as well.
+    # Which preset is the host's own word.)
+    from config.prompts.prompts_nekopower_brain import ROLE_NAMES
+
+    preset = str(detail.get("preset") or "")
+    names = {"by": "a task agent", "member": "a member", "into": "another", "role": ROLE_NAMES["en"].get(preset, "task agent")}
+    words = categories[wording].format(detail="", **amounts, **names)
+    # No gap, empty brackets or bare colon where it stood.
+    words = re.sub(r"\s*\(\s*\)", "", words)
+    words = re.sub(r"\s+([,;:])", r"\1", words)
+    return re.sub(r"\s{2,}", " ", words).strip().rstrip(":").strip()
 
 
 def _permission_subject_cut(question: dict[str, Any], lang: str, max_tokens: int) -> tuple[str, bool]:
@@ -174,7 +221,14 @@ def _permission_subject_cut(question: dict[str, Any], lang: str, max_tokens: int
     # What a question about usage states: how much was used, and how much more is asked for.
     # (And how many a team has that is asked about.)
     amounts = {name: str(detail.get(name) or "") for name in ("used", "more", "count")}
-    action = categories.get(category, categories["other"]).format(detail=specific, **amounts).strip()
+    # Whom a question about task agents names: the one that asks, the ones it is about, and
+    # what the user calls the preset one is to have (its key, for a template of the user's).
+    from config.prompts.prompts_nekopower_brain import ROLE_NAMES
+
+    preset = str(detail.get("preset") or "")
+    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into")}
+    names["role"] = _loc(ROLE_NAMES, lang).get(preset, preset)
+    action = categories.get(category, categories["other"]).format(detail=specific, **amounts, **names).strip()
     if detail.get("content_to"):
         recipient = str(detail["content_to"])
         if count_tokens(recipient) > max_tokens // 2:
@@ -184,6 +238,95 @@ def _permission_subject_cut(question: dict[str, Any], lang: str, max_tokens: int
         destination = categories["managed_delivery_content"].format(detail=recipient)
         return f"{action} · {destination}", cut
     return action, cut
+
+
+def _cut_permission_piece(raw: str, max_tokens: int, mark: str) -> tuple[str, bool, tuple[str, str] | None]:
+    """Truncate one permission subject piece around its middle, returning ``(rendered, cut, parts)``."""
+    from utils.tokenize import count_tokens, truncate_tail_tokens, truncate_to_tokens
+
+    if not raw:
+        return "", False, None
+    mark_tokens = count_tokens(mark)
+    kept = max(max_tokens - mark_tokens, 0)
+    total = kept + mark_tokens
+    if count_tokens(raw) <= total:
+        return raw, False, None
+    head_alloc = kept - kept // 2
+    tail_alloc = kept // 2
+    head = truncate_to_tokens(raw, head_alloc) if head_alloc > 0 else ""
+    tail = truncate_tail_tokens(raw, tail_alloc) if tail_alloc > 0 else ""
+    return f"{head}{mark}{tail}", True, (head, tail)
+
+
+def page_question(question: dict[str, Any] | None, lang: str = "en") -> dict[str, Any] | None:
+    """Return a pending question as a page shows it on a card with the ways to answer; None for none.
+
+    For a request for approval (``kind == "permission"``), adds structured
+    fields (``wording``, ``subject``, ``subject_cut``, and ``subject_parts``
+    when truncated; plus ``content_to`` / ``content_to_cut`` / ``content_to_parts``
+    when present) together with a single-language English fallback (``line`` /
+    ``line_cut``) so frontends render the prompt in the active UI language from
+    their own locale packs without backend 8-locale pre-translation.
+    """
+    del lang
+    if not isinstance(question, dict):
+        return None
+    if question.get("kind") != "permission":
+        return dict(question)
+    from config.nekopower_settings import PERMISSION_SUBJECT_MAX_TOKENS
+    from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_CATEGORY_TEXTS,
+        PERMISSION_DETAIL_CUT_MARK,
+        ROLE_NAMES,
+    )
+
+    categories = PERMISSION_CATEGORY_TEXTS["en"]
+    mark_en = PERMISSION_DETAIL_CUT_MARK["en"]
+    detail = question.get("detail") if isinstance(question.get("detail"), dict) else {}
+    wording = _wording(question)
+    specific = str(
+        detail.get("command")
+        or detail.get("path")
+        or question.get("key")
+        or detail.get("title")
+        or detail.get("tool")
+        or ""
+    )
+    subject_en, subject_cut, subject_parts = _cut_permission_piece(
+        specific, PERMISSION_SUBJECT_MAX_TOKENS, mark_en
+    )
+    amounts = {name: str(detail.get(name) or "") for name in ("used", "more", "count")}
+    preset = str(detail.get("preset") or "")
+    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into")}
+    names["role"] = ROLE_NAMES["en"].get(preset, preset)
+    line_en = categories.get(wording, categories["other"]).format(detail=subject_en, **amounts, **names).strip()
+    content_to_raw = str(detail.get("content_to") or "")
+    content_to_en = ""
+    content_to_cut = False
+    content_to_parts: tuple[str, str] | None = None
+    if content_to_raw:
+        content_to_en, content_to_cut, content_to_parts = _cut_permission_piece(
+            content_to_raw, PERMISSION_SUBJECT_MAX_TOKENS // 2, mark_en
+        )
+        destination = categories["managed_delivery_content"].format(detail=content_to_en)
+        line_en = f"{line_en} · {destination}"
+    line_cut = subject_cut or content_to_cut
+    card: dict[str, Any] = {
+        **question,
+        "wording": wording,
+        "line": line_en,
+        "line_cut": line_cut,
+        "subject": subject_en,
+        "subject_cut": subject_cut,
+    }
+    if subject_parts is not None:
+        card["subject_parts"] = list(subject_parts)
+    if content_to_raw:
+        card["content_to"] = content_to_en
+        card["content_to_cut"] = content_to_cut
+        if content_to_parts is not None:
+            card["content_to_parts"] = list(content_to_parts)
+    return card
 
 
 def tokens_text(tokens: int) -> str:
@@ -208,14 +351,34 @@ def render_question(title: str, question: dict[str, Any], lang: str) -> str:
     lang = normalize_prompt_locale(lang)
     words = _loc(QUESTION_TEXTS, lang)
     kind = question.get("kind")
-    if kind == "permission":
+    if question.get("plan_approval"):
+        plan_title = str(question.get("plan_title") or title or question.get("plan_path") or "").strip()
+        raw_steps = question.get("plan_steps")
+        steps = (
+            int(raw_steps)
+            if isinstance(raw_steps, int) and not isinstance(raw_steps, bool) and raw_steps > 0
+            else 0
+        )
+        if steps > 0:
+            text = words["plan_approval_steps"].format(title=plan_title, steps=steps)
+        else:
+            text = words["plan_approval"].format(title=plan_title)
+    elif kind == "permission":
         names = _loc(PERMISSION_OPTION_NAMES, lang)
         # Bounded here, on its own: the cut at the end of this function would
         # otherwise take the answers on offer and the instruction to hand the
         # answer back, which come after it in the sentence.
         from utils.tokenize import count_tokens
 
-        offered = " / ".join(names[option] for option in question.get("options") or [] if option in names)
+        from config.prompts.prompts_nekopower_brain import PERMISSION_BUTTONS_ONLY_TEXT
+
+        options = [option for option in question.get("options") or [] if option in names]
+        # Typed or said, an answer allows the one request at most: always and
+        # this session are named as the buttons' (``decision`` narrows them).
+        offered = " / ".join(names[option] for option in options if option in ("once", "deny"))
+        by_buttons = [names[option] for option in options if option in ("always", "session")]
+        if by_buttons:
+            offered += _loc(PERMISSION_BUTTONS_ONLY_TEXT, lang).format(options=" / ".join(by_buttons))
         room = PERMISSION_SUBJECT_MAX_TOKENS
         shown_title = title
         what, cut = _permission_subject_cut(question, lang, room)
@@ -254,6 +417,106 @@ def render_question(title: str, question: dict[str, Any], lang: str) -> str:
     return truncate_to_tokens(text, QUESTION_TEXT_MAX_TOKENS)
 
 
+def level_up_line(reached: dict[str, Any], lang: str) -> str:
+    """Return the sentence that tells her a task agent reached a level: who, as the user calls it, and which."""
+    from config.prompts._locale import normalize_prompt_locale
+    from config.prompts.prompts_nekopower_brain import LEVEL_UP_TEXT, ROLE_NAMES
+    from config.prompts.prompts_sys import _loc
+    from nekopower.host.decision import quote_data
+
+    lang = normalize_prompt_locale(lang)
+    preset = str(reached.get("preset") or "")
+    who = _loc(ROLE_NAMES, lang).get(preset, preset or "familiar")
+    if reached.get("title"):
+        # Quoted as the rest of what the host did not write: nothing in a title ends the sentence.
+        who = f"{who} {quote_data(str(reached['title']))}"
+    return _loc(LEVEL_UP_TEXT, lang).format(who=who, level=int(reached["level"]))
+
+
+def with_level_up(kind: str, payload: dict[str, Any], reached: dict[str, Any]) -> dict[str, Any]:
+    """Return the report of a commission that was done with one more sentence: its task agent reached a level.
+
+    Of a ``task_result`` only, and from level ``growth.TOLD_FROM`` on
+    (the level every task agent reaches with its first commission is
+    put on record and shown, and not said). At the end of what she is
+    handed (``summary``, and ``detail`` where it has one), which stay
+    within the limit they had: the result gives way, not the sentence.
+    What a page shows of the result (``text``) is left as it is; pages
+    show the level with the task. Runs on the ledger's thread
+    (``Ledger.transition``).
+    """
+    from nekopower.host.growth import TOLD_FROM
+
+    if kind != KIND_TASK_RESULT or int(reached["level"]) < TOLD_FROM:
+        return payload
+    from config import TASK_LARGE_DETAIL_MAX_TOKENS, TASK_SUMMARY_MAX_TOKENS
+    from config.nekopower_settings import TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS
+    from utils.tokenize import count_tokens, truncate_to_tokens
+
+    line = level_up_line(reached, str(reached.get("lang") or "en"))
+    room = count_tokens(line) + 1
+    told = dict(payload)
+    for name, limit in (
+        ("summary", TASK_SUMMARY_MAX_TOKENS),
+        ("detail", TASK_LARGE_DETAIL_MAX_TOKENS),
+        ("spoken_brief", TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS),
+    ):
+        if name not in told:
+            continue
+        said = str(told.get(name) or "")
+        if said:
+            told[name] = truncate_to_tokens(said, max(limit - room, 0)) + "\n" + line
+    return told
+
+
+def _truncate_ui_notice(
+    notice: dict[str, Any],
+    *,
+    summary_budget: int,
+    detail_budget: int,
+) -> dict[str, Any]:
+    """Bound every free-text field in a structured HUD ``ui_notice`` payload.
+
+    Mirrors ``text`` / ``error_message`` truncation in ``task_result_report`` so
+    a long task reply (``prefix_text``) or runtime traceback (``params.detail``)
+    cannot bypass HUD token budgets once the frontend renders ``ui_notice``.
+    """
+    from utils.tokenize import truncate_to_tokens
+
+    def _bound_param(name: str, value: Any) -> Any:
+        if isinstance(value, str):
+            limit = detail_budget if name == "detail" else summary_budget
+            return truncate_to_tokens(value, limit)
+        if isinstance(value, dict) and isinstance(value.get("parts"), list):
+            return _bound_part(value)
+        return value
+
+    def _bound_part(part: Any) -> Any:
+        if isinstance(part, str):
+            return truncate_to_tokens(part, summary_budget)
+        if not isinstance(part, dict):
+            return part
+        out = dict(part)
+        if isinstance(out.get("parts"), list):
+            out["parts"] = [_bound_part(item) for item in out["parts"]]
+        if isinstance(out.get("params"), dict):
+            out["params"] = {k: _bound_param(k, v) for k, v in out["params"].items()}
+        if isinstance(out.get("fallback"), str):
+            out["fallback"] = truncate_to_tokens(out["fallback"], summary_budget)
+        return out
+
+    bounded = dict(notice)
+    if isinstance(bounded.get("prefix_text"), str) and bounded["prefix_text"]:
+        bounded["prefix_text"] = truncate_to_tokens(bounded["prefix_text"], summary_budget)
+    if isinstance(bounded.get("parts"), list):
+        bounded["parts"] = [_bound_part(item) for item in bounded["parts"]]
+    if isinstance(bounded.get("params"), dict):
+        bounded["params"] = {k: _bound_param(k, v) for k, v in bounded["params"].items()}
+    if isinstance(bounded.get("fallback"), str):
+        bounded["fallback"] = truncate_to_tokens(bounded["fallback"], summary_budget)
+    return bounded
+
+
 class Reporter:
     """Stores reports in the outbox and nudges the sender."""
 
@@ -276,6 +539,7 @@ class Reporter:
         summary: str,
         status: str,
         shown: str | None = None,
+        ui_notice: dict[str, Any] | None = None,
         detail: str = "",
         error_message: str = "",
         source_kind: str = "",
@@ -284,22 +548,78 @@ class Reporter:
         result_kind: str = "task_result",
         expires_in_s: float | None = None,
         visibility: list[str] | None = None,
+        media_artifacts: list[dict[str, Any]] | None = None,
+        output_hint: str = "",
+        spoken_brief: str | None = None,
+        outcome_brief: str | None = None,
+        commission_ref: dict[str, Any] | None = None,
+        highlights: list[str] | None = None,
+        has_diff: bool = False,
+        has_plan: bool = False,
+        landed_files_count: int = 0,
     ) -> tuple[str, dict[str, Any]] | None:
         """Build the ``(kind, payload)`` row that reports how a commission ended.
 
         Stores nothing. Returns None for a silent commission and for one
         started by another task agent, which are not reported to her.
         ``shown`` is what the HUD shows, when that is not ``summary``.
+        ``ui_notice``, when given, carries structured frontend i18n keys so the
+        HUD renders the notice in the active UI language while keeping ``text``
+        as fallback.
         ``visibility``, when given, says where it is shown as it is written
         (``[]``: nowhere); without it the main server shows it on the HUD.
+        ``spoken_brief``, ``outcome_brief``, and ``commission_ref`` populate the
+        quad-surface presentation contract (250-token spoken brief, 48-char
+        HUD summary, and deep-link reference) alongside legacy fields.
         """
         if commission.parent_id is not None or delivery_mode == "silent":
             return None
         from config import TASK_ERROR_MAX_TOKENS, TASK_LARGE_DETAIL_MAX_TOKENS, TASK_SUMMARY_MAX_TOKENS
+        from config.nekopower_settings import (
+            TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS,
+            TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
+        )
+        from nekopower.host.commission_archive import (
+            build_commission_ref,
+            build_spoken_brief,
+            extract_outcome_brief,
+        )
         from utils.tokenize import truncate_to_tokens
 
-        summary = truncate_to_tokens(summary, TASK_SUMMARY_MAX_TOKENS)
-        payload = {
+        raw_summary = str(summary or "")
+        raw_shown = str(shown) if shown is not None else ""
+        raw_error = str(error_message or "")
+        # Auto-generate the 250-token spoken_brief only for task_agent commissions
+        # (which persist full_result and render companion cards). Direct plugin
+        # completions keep their full summary/detail budget unless explicitly given.
+        resolved_spoken_brief: str | None = None
+        if spoken_brief is not None:
+            resolved_spoken_brief = build_spoken_brief(
+                spoken_brief,
+                max_tokens=TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
+            )
+        elif channel == "task_agent":
+            resolved_spoken_brief = build_spoken_brief(
+                raw_summary,
+                max_tokens=TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS,
+            )
+        resolved_outcome_brief = extract_outcome_brief(
+            outcome_brief if outcome_brief is not None else (raw_shown or raw_summary or raw_error),
+            max_chars=TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS,
+        )
+        resolved_ref = (
+            dict(commission_ref)
+            if isinstance(commission_ref, dict) and commission_ref
+            else build_commission_ref(
+                commission.id,
+                familiar=getattr(commission, "session_id", None),
+                project=getattr(commission, "project", None),
+                tab="overview",
+            )
+        )
+
+        summary = truncate_to_tokens(raw_summary, TASK_SUMMARY_MAX_TOKENS)
+        payload: dict[str, Any] = {
             "lanlan_name": commission.lanlan_name,
             "task_id": commission.id,
             "channel": channel,
@@ -307,10 +627,12 @@ class Reporter:
             "success": success,
             # Never empty where the summary is not: the main server hands her
             # nothing of a report without text.
-            "text": truncate_to_tokens(shown, TASK_SUMMARY_MAX_TOKENS) if shown else summary,
+            "text": truncate_to_tokens(raw_shown, TASK_SUMMARY_MAX_TOKENS) if raw_shown else summary,
             "summary": summary,
             "detail": truncate_to_tokens(detail, TASK_LARGE_DETAIL_MAX_TOKENS) if detail else "",
-            "error_message": truncate_to_tokens(error_message, TASK_ERROR_MAX_TOKENS) if error_message else "",
+            "outcome_brief": resolved_outcome_brief,
+            "commission_ref": resolved_ref,
+            "error_message": truncate_to_tokens(raw_error, TASK_ERROR_MAX_TOKENS) if raw_error else "",
             "direct_reply": False,
             "source_kind": source_kind,
             "source_name": source_name,
@@ -319,8 +641,31 @@ class Reporter:
             "expires_in_s": expires_in_s,
             "title": commission.title,
         }
+        if resolved_spoken_brief is not None:
+            payload["spoken_brief"] = resolved_spoken_brief
+        if isinstance(ui_notice, dict) and ui_notice:
+            payload["ui_notice"] = _truncate_ui_notice(
+                ui_notice,
+                summary_budget=TASK_SUMMARY_MAX_TOKENS,
+                detail_budget=TASK_ERROR_MAX_TOKENS,
+            )
         if visibility is not None:
             payload["visibility"] = list(visibility)
+        if highlights:
+            clean_highlights = [str(item).strip() for item in highlights if str(item).strip()][:3]
+            if clean_highlights:
+                payload["highlights"] = clean_highlights
+        if has_diff:
+            payload["has_diff"] = True
+        if has_plan:
+            payload["has_plan"] = True
+        if landed_files_count > 0:
+            payload["landed_files_count"] = int(landed_files_count)
+        if media_artifacts:
+            payload["media_artifacts"] = list(media_artifacts)
+            payload["report_id"] = uuid.uuid4().hex
+        if output_hint:
+            payload["output_hint"] = str(output_hint)
         return KIND_TASK_RESULT, payload
 
     async def task_result(
@@ -332,6 +677,7 @@ class Reporter:
         summary: str,
         status: str,
         shown: str | None = None,
+        ui_notice: dict[str, Any] | None = None,
         detail: str = "",
         error_message: str = "",
         source_kind: str = "",
@@ -340,6 +686,15 @@ class Reporter:
         result_kind: str = "task_result",
         expires_in_s: float | None = None,
         visibility: list[str] | None = None,
+        media_artifacts: list[dict[str, Any]] | None = None,
+        output_hint: str = "",
+        spoken_brief: str | None = None,
+        outcome_brief: str | None = None,
+        commission_ref: dict[str, Any] | None = None,
+        highlights: list[str] | None = None,
+        has_diff: bool = False,
+        has_plan: bool = False,
+        landed_files_count: int = 0,
     ) -> int | None:
         """Report how a commission ended. Nothing is stored for a silent one.
 
@@ -353,6 +708,7 @@ class Reporter:
             summary=summary,
             status=status,
             shown=shown,
+            ui_notice=ui_notice,
             detail=detail,
             error_message=error_message,
             source_kind=source_kind,
@@ -361,6 +717,15 @@ class Reporter:
             result_kind=result_kind,
             expires_in_s=expires_in_s,
             visibility=visibility,
+            media_artifacts=media_artifacts,
+            output_hint=output_hint,
+            spoken_brief=spoken_brief,
+            outcome_brief=outcome_brief,
+            commission_ref=commission_ref,
+            highlights=highlights,
+            has_diff=has_diff,
+            has_plan=has_plan,
+            landed_files_count=landed_files_count,
         )
         if report is None:
             return None
@@ -374,6 +739,9 @@ class Reporter:
         *,
         reason: str = "",
         report: tuple[str, dict[str, Any]] | None = None,
+        archive_full_result: str | None = None,
+        archive_artifacts: list[dict[str, Any]] | None = None,
+        preserve_archive_full_result: bool = False,
         **values: Any,
     ) -> Transition:
         """Change a commission's status and store ``report`` in the same transaction.
@@ -381,10 +749,21 @@ class Reporter:
         Same as ``Ledger.transition`` otherwise. ``report`` is what
         ``task_result_report`` built, or None to report nothing. When the
         change is refused nothing is stored, and the sender is nudged only
-        when a row was stored.
+        when a row was stored. Where the change brought the commission's
+        task agent to a level, the report says so (``with_level_up``).
+        ``archive_full_result`` and ``archive_artifacts`` are written into
+        ``commission_archives`` inside the same transaction.
         """
         moved = await self._ledger.transition(
-            commission_id, status, reason=reason, outbox=[report] if report is not None else (), **values
+            commission_id,
+            status,
+            reason=reason,
+            outbox=[report] if report is not None else (),
+            leveled=with_level_up,
+            archive_full_result=archive_full_result,
+            archive_artifacts=archive_artifacts,
+            preserve_archive_full_result=preserve_archive_full_result,
+            **values,
         )
         if moved.outbox_ids and self._sender is not None:
             self._sender.kick()
@@ -394,16 +773,27 @@ class Reporter:
         """Report that a commission waits for the user to answer or approve.
 
         ``text`` is the question as one sentence for her to pass on, in the
-        commission's language; ``question`` keeps its parts for an interface
-        that shows buttons.
+        commission's language; ``question`` keeps its parts, and ``card``
+        is those as an interface shows them with buttons.
         """
+        from nekopower.host.commission_archive import build_commission_ref
+
         root = commission
         payload = {
             "lanlan_name": root.lanlan_name,
             "task_id": commission.id,
             "title": commission.title,
             "question": question,
+            # The same as a card of a page shows it (``page_question``).
+            "card": page_question(question, commission.lang or "en"),
+            "route": commission.route,
             "text": render_question(commission.title, question, commission.lang or "en"),
+            "commission_ref": build_commission_ref(
+                commission.id,
+                familiar=getattr(commission, "session_id", None),
+                project=getattr(commission, "project", None),
+                tab="plan" if question.get("plan_approval") else "overview",
+            ),
             "delivery_mode": "proactive",
         }
         return await self._add(commission, KIND_QUESTION, payload)
@@ -427,31 +817,44 @@ class Reporter:
         }
         return await self._add(commission, KIND_CORRECTION, payload)
 
-    async def receipt(self, lanlan_name: str, *, kind: str, text: str, commission: Commission | None = None) -> int:
+    async def receipt(
+        self, lanlan_name: str, *, kind: str, text: str, commission: Commission | None = None, urgent: bool = False
+    ) -> int:
         """Report the conclusion of a first round that outlasted its budget.
 
         She answered "received" meanwhile. A conclusion that agrees with that
         (accepted, passed on, stopped) comes along with her next turn; one
         she has to act on (nothing can do it, it repeats something, it is
-        unclear which task is meant) wakes her.
+        unclear which task is meant) wakes her, and so does one that is
+        ``urgent`` (what the sentence did with the work could not be told:
+        taken for new work, a question it may have answered still waits).
         """
         payload = {
             "lanlan_name": lanlan_name,
             "task_id": commission.id if commission else None,
             "receipt": kind,
             "text": text,
-            "delivery_mode": "passive" if kind in QUIET_RECEIPTS else "proactive",
+            "delivery_mode": "passive" if kind in QUIET_RECEIPTS and not urgent else "proactive",
         }
         return await self._add(commission, KIND_RECEIPT, payload)
 
-    async def note(self, lanlan_name: str, *, about: str, text: str, commission: Commission | None = None) -> int:
+    async def note(
+        self,
+        lanlan_name: str,
+        *,
+        about: str,
+        text: str,
+        commission: Commission | None = None,
+        ui_notice: dict[str, Any] | None = None,
+    ) -> int:
         """Show the user something of the host itself, as it is written: on the HUD, and to no model.
 
         For what is about how NekoPower is set (the context length a model
         is counted with, say), which the user is to know and no model has
         any use for: she is not told, so it is in nobody's context, costs
         no model call and no token, and is not worded anew. ``text`` is
-        written for the user to read as it stands.
+        the fallback string; ``ui_notice`` carries frontend i18n keys so the
+        HUD renders in the active UI language.
 
         Not tied to a commission in what is sent: it is about the host.
         Shown once, where a front end is connected then; what it says is
@@ -467,6 +870,14 @@ class Reporter:
             "delivery_mode": "silent",
             "visibility": ["hud"],
         }
+        if isinstance(ui_notice, dict) and ui_notice:
+            from config import TASK_ERROR_MAX_TOKENS, TASK_SUMMARY_MAX_TOKENS
+
+            payload["ui_notice"] = _truncate_ui_notice(
+                ui_notice,
+                summary_budget=TASK_SUMMARY_MAX_TOKENS,
+                detail_budget=TASK_ERROR_MAX_TOKENS,
+            )
         return await self._add(commission, KIND_RECEIPT, payload)
 
     async def turn_notice(
@@ -496,3 +907,47 @@ class Reporter:
             "delivery_mode": delivery_mode,
         }
         return await self._add(commission, KIND_CORRECTION, payload)
+
+    async def self_settings_turn_check(
+        self,
+        lanlan_name: str,
+        *,
+        event_id: str,
+        verdict: str,
+        task: str,
+        user_text: str,
+        reply_text: str,
+        conversation_id: str | None = None,
+        source_message_ref: str | None = None,
+        lang: str = "en",
+        dispatch_generation: int = 0,
+        looked_up_status: bool = False,
+        allow_external_fallback: bool = True,
+        raw_scope: str = "",
+        effective_scope: str = "settings",
+        promoted_by_guard: bool = False,
+        created_at: float | None = None,
+        settings_write_generation: int | None = None,
+    ) -> int:
+        """Queue a self-settings turn-check handoff for ``main_server`` via the durable outbox."""
+        payload = {
+            "event_id": event_id,
+            "lanlan_name": lanlan_name,
+            "verdict": verdict,
+            "task": task,
+            "user_text": user_text,
+            "reply_text": reply_text,
+            "conversation_id": conversation_id,
+            "source_message_ref": source_message_ref,
+            "lang": lang,
+            "dispatch_generation": int(dispatch_generation),
+            "looked_up_status": bool(looked_up_status),
+            "allow_external_fallback": bool(allow_external_fallback),
+            "raw_scope": raw_scope,
+            "effective_scope": effective_scope,
+            "promoted_by_guard": bool(promoted_by_guard),
+            "created_at": float(created_at if created_at is not None else self._ledger._clock()),
+        }
+        if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool):
+            payload["settings_write_generation"] = settings_write_generation
+        return await self._add(None, KIND_SELF_SETTINGS_TURN_CHECK, payload)

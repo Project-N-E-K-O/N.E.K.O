@@ -34,6 +34,7 @@ from tests.unit.nekopower.host_fakes import (
     wait_status,
     wait_until,
 )
+from tests.unit.nekopower.test_host_task_agents import Parent
 
 SPACE_NOTE = "From the task agent space."
 
@@ -106,20 +107,17 @@ async def test_an_empty_space_adds_nothing_to_a_task_agents_instructions(hosts, 
 
     system = _system(llm)
     assert SPACE_NOTE not in system and "task_agent_space" not in system
-    # What the host adds is how the gateway is used and whom the task agent works for, word
-    # for word, and says nothing of the commission, which is the message that opens it. What
-    # is the session's own (where it works) comes after it, and ends it: the language it
-    # answers in is named in the message that opens the commission.
-    # After that, for a session that may start task agents, the presets it may start them
-    # with (``test_host_presets.py`` has what the list says); a session of one commission is
-    # told nothing of a role of its own.
+    # What the host adds places cross-companion static guidance (gateway note, preset
+    # roster) ahead of the per-companion frame and working directory so static prompt
+    # prefixes share across companions and directories; nothing of the commission is
+    # included here, as the language is named when the commission opens.
     from config.prompts.prompts_nekopower_presets import PRESET_ROSTER_INTRO
 
-    own = TASK_AGENT_BRIEF_GATEWAY_NOTE + "\n\n" + TASK_AGENT_SESSION_FRAME.format(lanlan_name="Lan")
-    assert own + "\n\n" + PRESET_ROSTER_INTRO + "\n- worker: " in system
+    session_frame = TASK_AGENT_SESSION_FRAME.format(lanlan_name="Lan")
+    assert TASK_AGENT_BRIEF_GATEWAY_NOTE + "\n\n" + PRESET_ROSTER_INTRO + "\n- worker: " in system
     presets = system.split(PRESET_ROSTER_INTRO + "\n", 1)[1].split("\n\n", 1)
     assert [line.split(":", 1)[0] for line in presets[0].splitlines()] == ["- worker", "- scout", "- inspector", "- planner"]
-    assert presets[1].startswith("Working directory: ")
+    assert presets[1].startswith(session_frame + "\n\nWorking directory: ")
     assert system.rsplit("\n\n", 1)[-1].startswith("Working directory: ")
     assert "sort the photos" not in system and "in English" not in system
     opening = llm.requests[0][-1]["content"]
@@ -149,9 +147,9 @@ async def test_what_was_kept_is_handed_to_the_next_task_agent(hosts, tmp_path):
     await wait_status(host, receipt.commission_id, "done")
 
     root = _space_root(tmp_path)
-    assert (root / "projects" / DEFAULT_PROJECT / "memory" / "photo-dates.md").is_file()
+    assert (root / "strays" / "_general" / "memory" / "photo-dates.md").is_file()
     # The task agent was told where it went.
-    assert "lesson submitted. kept in project _daily as photo-dates.md" in first.requests[1][-1]["content"]
+    assert "lesson submitted. kept in topic _general as photo-dates.md" in first.requests[1][-1]["content"]
     (lesson,) = [event for event in await host.ledger.events(receipt.commission_id) if event.type == "lesson"]
     assert (lesson.payload["entry"], lesson.payload["project"]) == ("photo-dates", DEFAULT_PROJECT)
     # The first one started before anything but the rules was there.
@@ -163,7 +161,7 @@ async def test_what_was_kept_is_handed_to_the_next_task_agent(hosts, tmp_path):
 
     system = _system(second)
     assert SPACE_NOTE in system and str(root) in system
-    assert "Index of project _daily:\n- [Photo dates](memory/photo-dates.md) — Use the EXIF date, not the file date." in system
+    assert "Index of topic _general:\n- [Photo dates](memory/photo-dates.md) — Use the EXIF date, not the file date." in system
     # After what the host says of whom the task agent works for, which is still whole.
     assert system.index("You work for Lan") < system.index(SPACE_NOTE)
     assert "rename the videos by date" not in system
@@ -223,7 +221,7 @@ async def test_a_lesson_rests_on_the_files_of_the_folder_the_task_agent_works_in
     assert (entry.id, entry.confidence, entry.seen_by) == ("photo-dates", "observed", (done.id,))
     assert entry.evidence == ((Path(done.workdir) / "notes.txt").as_posix(),)
     assert (
-        "lesson submitted. kept in project _daily as photo-dates.md. Not counted as evidence: missing.txt (not found)."
+        "lesson submitted. kept in topic _general as photo-dates.md. Not counted as evidence: missing.txt (not found)."
     ) in llm.requests[2][-1]["content"]
     # A guess is kept as a pending entry, in no index, and the task agent is told so.
     assert (
@@ -259,7 +257,7 @@ async def test_the_space_and_the_commission_each_keep_within_a_cap_of_their_own(
     said, language = opening.rsplit("\n\n", 1)
     assert said.startswith(f"Commission {receipt.commission_id}\nsort the photos")
     assert count_tokens(said) <= TASK_AGENT_BRIEF_MAX_TOKENS + 2 and language == REPLY_LANGUAGE_SENTENCE.replace("<<LANGUAGE>>", "English")
-    assert "Index of project _daily:\n- [Daily 149 d149]" in kept
+    assert "Index of topic _general:\n- [Daily 149 d149]" in kept
 
 
 async def test_a_space_that_cannot_be_read_does_not_keep_a_task_agent_from_starting(hosts, tmp_path, monkeypatch):
@@ -409,10 +407,9 @@ async def test_taking_up_a_commission_of_a_project_keeps_the_project_from_being_
 
 
 async def test_a_child_task_agent_is_of_its_parents_project_and_gets_its_notes(hosts, tmp_path):
-    parent = ScriptedLLM(
+    parent = Parent(
         [
             _tool("subagent", {"description": "count the rows", "prompt": "Count the rows."}),
-            _tool("wait_agent", {}, "w1"),
             _report(),
         ]
     )
@@ -430,10 +427,9 @@ async def test_a_child_task_agent_is_of_its_parents_project_and_gets_its_notes(h
 
 
 async def test_a_child_of_a_daily_commission_stays_daily_whatever_its_words_name(hosts, tmp_path):
-    parent = ScriptedLLM(
+    parent = Parent(
         [
             _tool("subagent", {"description": "look at the budget app", "prompt": "Look at the budget app."}),
-            _tool("wait_agent", {}, "w1"),
             _report(),
         ]
     )
@@ -682,7 +678,7 @@ async def test_a_finished_commission_is_reviewed_in_the_background(hosts, tmp_pa
     await host.space_keeper.settle()
 
     root = _space_root(tmp_path)
-    review = (root / "projects" / DEFAULT_PROJECT / "reviews" / f"{done.id}.md").read_text(encoding="utf-8")
+    review = (root / "strays" / "_general" / "reviews" / f"{done.id}.md").read_text(encoding="utf-8")
     assert "It looked at the folder three times and sorted the photos." in review
     # What the review made of it names no file of the folder the task agent worked in: it is not in
     # effect yet, and waits as a pending entry to be found by another commission.

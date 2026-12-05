@@ -127,6 +127,13 @@ class GatewayClient:
         self.commission_tools: set[str] = set()
         self.device_groups: dict[str, str] = {}
         self.device_list_dirty = False
+        self._client: Any = None
+        self._client_lock = asyncio.Lock()
+        # Per-client in-flight request count and retired clients waiting to close
+        # once their last in-flight request finishes, so one failing call never
+        # closes connections actively used by concurrent gateway calls.
+        self._inflight: dict[int, int] = {}
+        self._retired_clients: dict[int, Any] = {}
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -138,16 +145,86 @@ class GatewayClient:
             headers["MCP-Protocol-Version"] = self._protocol_version
         return headers
 
-    async def _post(self, message: dict[str, Any], *, read_timeout: float | None) -> Any:
+    async def _get_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        async with self._client_lock:
+            if self._client is None:
+                import httpx
+
+                # The gateway is on the loopback address: no proxy, no environment.
+                self._client = httpx.AsyncClient(
+                    timeout=httpx.Timeout(None, connect=CONNECT_TIMEOUT_SECONDS),
+                    proxy=None,
+                    trust_env=False,
+                    verify=await _tls(),
+                )
+        return self._client
+
+    async def _retire_client(self, target: Any | None = None) -> None:
+        """Detach ``target`` (or the current shared client) and close it once idle."""
+        to_close: Any = None
+        async with self._client_lock:
+            client = target if target is not None else self._client
+            if client is None:
+                return
+            if self._client is client:
+                self._client = None
+            cid = id(client)
+            if self._inflight.get(cid, 0) > 0:
+                self._retired_clients[cid] = client
+            else:
+                self._retired_clients.pop(cid, None)
+                to_close = client
+        if to_close is not None:
+            try:
+                await to_close.aclose()
+            except Exception:  # noqa: BLE001 - best-effort cleanup
+                pass
+
+    async def _post(
+        self,
+        message: dict[str, Any],
+        *,
+        read_timeout: float | None,
+        retry_on_transport: bool = False,
+    ) -> Any:
         import httpx
 
         timeout = httpx.Timeout(read_timeout, connect=CONNECT_TIMEOUT_SECONDS)
-        try:
-            # The gateway is on the loopback address: no proxy, no environment.
-            async with httpx.AsyncClient(timeout=timeout, proxy=None, trust_env=False, verify=await _tls()) as client:
-                response = await client.post(self._url, headers=self._headers(), content=json.dumps(message))
-        except httpx.HTTPError as exc:
-            raise GatewayError(f"{type(exc).__name__}: {exc}") from exc
+        payload = json.dumps(message)
+        attempts = 2 if retry_on_transport else 1
+        response = None
+        for attempt in range(attempts):
+            client = await self._get_client()
+            cid = id(client)
+            self._inflight[cid] = self._inflight.get(cid, 0) + 1
+            try:
+                response = await client.post(
+                    self._url, headers=self._headers(), content=payload, timeout=timeout
+                )
+                break
+            except (httpx.RemoteProtocolError, httpx.ConnectError, httpx.ReadError) as exc:
+                await self._retire_client(client)
+                if attempt + 1 < attempts:
+                    continue
+                raise GatewayError(f"{type(exc).__name__}: {exc}") from exc
+            except httpx.HTTPError as exc:
+                raise GatewayError(f"{type(exc).__name__}: {exc}") from exc
+            finally:
+                remaining = self._inflight.get(cid, 1) - 1
+                to_close: Any = None
+                if remaining <= 0:
+                    self._inflight.pop(cid, None)
+                    to_close = self._retired_clients.pop(cid, None)
+                else:
+                    self._inflight[cid] = remaining
+                if to_close is not None:
+                    try:
+                        await to_close.aclose()
+                    except Exception:  # noqa: BLE001 - best-effort cleanup
+                        pass
+        assert response is not None
         if response.status_code == 202 or not response.content:
             return None
         if response.status_code != 200:
@@ -160,13 +237,22 @@ class GatewayClient:
         except ValueError as exc:
             raise GatewayError(f"the gateway's answer is not JSON: {exc}") from exc
 
-    async def request(self, method: str, params: dict[str, Any] | None = None, *, read_timeout: float | None) -> Any:
+    async def request(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        read_timeout: float | None,
+        retry_on_transport: bool = False,
+    ) -> Any:
         """Send one request and return its ``result``."""
         self._next_id += 1
         message: dict[str, Any] = {"jsonrpc": "2.0", "id": self._next_id, "method": method}
         if params is not None:
             message["params"] = params
-        answer = await self._post(message, read_timeout=read_timeout)
+        answer = await self._post(
+            message, read_timeout=read_timeout, retry_on_transport=retry_on_transport
+        )
         if not isinstance(answer, dict):
             raise GatewayError(f"no answer to {method}")
         error = answer.get("error")
@@ -188,6 +274,7 @@ class GatewayClient:
                 "clientInfo": {"name": CLIENT_NAME, "version": "1"},
             },
             read_timeout=HANDSHAKE_TIMEOUT_SECONDS,
+            retry_on_transport=True,
         )
         if isinstance(result, dict) and isinstance(result.get("protocolVersion"), str):
             self._protocol_version = result["protocolVersion"]
@@ -210,7 +297,12 @@ class GatewayClient:
             meta[GATEWAY_DEVICE_INTENT_META_KEY] = list(wanted)
         if idle_device_cycle:
             meta[GATEWAY_IDLE_DEVICE_CYCLE_META_KEY] = True
-        listed = await self.request("tools/list", {"_meta": meta} if meta else {}, read_timeout=HANDSHAKE_TIMEOUT_SECONDS)
+        listed = await self.request(
+            "tools/list",
+            {"_meta": meta} if meta else {},
+            read_timeout=HANDSHAKE_TIMEOUT_SECONDS,
+            retry_on_transport=True,
+        )
         tools = listed.get("tools") if isinstance(listed, dict) else None
         if not isinstance(tools, list):
             raise GatewayError("tools/list did not return a list of tools")
@@ -235,12 +327,15 @@ class GatewayClient:
         self._reply += 1
 
     async def call(self, name: str, arguments: dict[str, Any]) -> GatewayResult:
-        """Call one tool and return its text and pictures; waits as long as the tool takes."""
+        """Call one tool and return its text and pictures; waits for completion or cancellation."""
         params = {
             "name": name,
             "arguments": arguments,
             "_meta": {GATEWAY_REPLY_META_KEY: self._reply, GATEWAY_COMPACTIONS_META_KEY: self.compactions},
         }
+        # Keep read_timeout=None so long-running plugins and unbounded host-side
+        # approval prompts never diverge between runtime and host (cancellation
+        # terminates in-flight requests cleanly).
         result = await self.request("tools/call", params, read_timeout=None)
         if not isinstance(result, dict):
             return GatewayResult("", (), False)
@@ -278,7 +373,18 @@ class GatewayClient:
         )
 
     async def aclose(self) -> None:
-        """Nothing to release: every request uses a connection of its own."""
+        """Close the shared loopback HTTP client and any retired clients."""
+        async with self._client_lock:
+            clients = list(self._retired_clients.values())
+            self._retired_clients.clear()
+            if self._client is not None:
+                clients.append(self._client)
+                self._client = None
+        for client in clients:
+            try:
+                await client.aclose()
+            except Exception:  # noqa: BLE001 - best-effort cleanup
+                pass
 
 
 def _last_event_data(stream: str) -> Any:
@@ -368,5 +474,9 @@ async def connect_gateway(
 ) -> tuple[GatewayClient, list[AgentTool]]:
     """Connect to the gateway and return the client with its tools."""
     client = GatewayClient(url, token)
-    definitions = await client.connect()
-    return client, build_gateway_tools(client, definitions, reserved=reserved, disabled=disabled)
+    try:
+        definitions = await client.connect()
+        return client, build_gateway_tools(client, definitions, reserved=reserved, disabled=disabled)
+    except BaseException:
+        await client.aclose()
+        raise

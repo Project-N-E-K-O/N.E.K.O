@@ -146,12 +146,12 @@ TTS_PROVIDER_REGISTRY: dict[str, TTSProviderMeta] = {
     "openai": TTSProviderMeta(
         name="openai",
         category="http_sentence",
-        protocol="HTTP POST + streaming response (PCM 流)",
+        protocol="WebSocket (wss://api.openai.com/v1/realtime)",
         input_streaming=False,
         output_streaming=True,
         client_sentence_split=True,
         audio_format="PCM 24kHz → resample 48kHz",
-        notes="gpt-4o-mini-tts；按句切分后流式接收音频",
+        notes="gpt-realtime-2.1-mini；按句切分后经 Realtime API out-of-band 朗读并流式接收 PCM 音频",
     ),
     "custom": TTSProviderMeta(
         name="custom",

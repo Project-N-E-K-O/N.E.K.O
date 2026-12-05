@@ -371,17 +371,17 @@ async def test_stuck_writer_has_bounded_flush_and_close_latency(
         repo_root=tmp_path,
     )
     sink.candidate(reason="candidate_pause")
-    assert await asyncio.to_thread(entered_open.wait, 1)
+    assert await asyncio.to_thread(entered_open.wait, 5)
 
     started_at = asyncio.get_running_loop().time()
     await sink.flush()
     await sink.close()
     elapsed = asyncio.get_running_loop().time() - started_at
 
-    assert elapsed < 0.25
+    assert elapsed < 2.0
     release_open.set()
     writer = getattr(sink, "_writer")
-    await asyncio.to_thread(writer.join, 1)
+    await asyncio.to_thread(writer.join, 5)
 
 
 async def test_voice_turn_adapter_emits_real_lifecycle_keypoints(

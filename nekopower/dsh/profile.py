@@ -94,10 +94,12 @@ UNASKED_TOOLS: tuple[str, ...] = (
 )
 
 # The host's own tools that may have to wait for the user: a web search
-# when the user set plugin entries to be asked about. dsh gives a call less
-# than a minute, so the host is asked before the call, as for the gateway's
-# tools, though the rest of the host's tools pass unasked.
-ASKED_HOST_TOOLS: tuple[str, ...] = ("web_search",)
+# when the user set plugin entries to be asked about, and what a leader hands
+# work out by, when it opens a task agent that changes files (the user is
+# asked first by default). dsh gives a call less than a minute, so the host
+# is asked before the call, as for the gateway's tools, though the rest of
+# the host's tools pass unasked.
+ASKED_HOST_TOOLS: tuple[str, ...] = ("web_search", "hand_over", "start_team", "more_tools")
 
 # What the guard goes by is a tool's name, nothing else: one of the names
 # above, or one that starts with the prefix dsh gives the tools of the host's
@@ -442,11 +444,6 @@ function installDeviceView(ctx, url) {
     if (view?.hidden && !result.isError && exec.name === prefix + 'capability_search' && exec.arguments?.group) {
       view.dirty = true
     }
-    if (view && exec.name === 'mcp__host__wait_agent') {
-      // New user input may have just been delivered, after the preceding reply.
-      view.shown = null
-      view.checkIntent = true
-    }
   })
   ctx.on('agent/request', async ({ agent, turn, signal }, next) => {
     const view = views.get(agent.session)
@@ -455,7 +452,7 @@ function installDeviceView(ctx, url) {
     // step. A later attempt with intervening work must not claim that proof.
     const idleCycle = view.idleCycle === true && view.endSinceRequest === true
     view.endSinceRequest = false
-    if (view.dirty || (view.hidden && (view.turn !== turn || view.checkIntent))) {
+    if (view.dirty || (view.hidden && view.turn !== turn)) {
       try {
         const status = { session: agent.session.id, epoch: view.epoch, refresh: view.dirty }
         if (view.turn === undefined) status.registered = groupsOf(view.unfiltered)
@@ -477,7 +474,6 @@ function installDeviceView(ctx, url) {
           if (names === null) view.disabled = true
           if (Array.isArray(names)) view.allowed = new Set(names.map(name => prefix + name))
           view.dirty = false
-          view.checkIntent = false
           view.turn = turn
         }
       } catch {
@@ -743,19 +739,19 @@ def child_environment(
     """Return the environment of a dsh process.
 
     The host's environment, as the built-in runtime's commands get it
-    (so without the BLAS thread default the backend gave itself: dsh hands
-    this environment on to the commands it runs for the user), without what
-    would configure dsh or its vendor's services behind the host's back, and
-    with dsh's directories set to ours. ``path`` goes in front of the PATH
+    (without injected BLAS defaults or internal N.E.K.O. control secrets: dsh
+    hands this environment on to the commands it runs for the user), without
+    what would configure dsh or its vendor's services behind the host's back,
+    and with dsh's directories set to ours. ``path`` goes in front of the PATH
     (``DshLaunch.path``).
     """
-    # Imported here, as this package does with ``config`` everywhere: reading
-    # the profile should not load the whole configuration.
-    from config.native_runtime import env_for_user_programs
+    # Imported here, as this package does with ``config`` and runtime helpers
+    # everywhere: reading the profile should not load the whole configuration.
+    from nekopower.runtime.tools.procs import env_for_task_agent_subprocess
 
     environment = {
         name: value
-        for name, value in env_for_user_programs(base).items()
+        for name, value in env_for_task_agent_subprocess(base).items()
         if not name.upper().startswith(("DSH_", "DEEPSEEK_"))
     }
     environment.update(dsh_directories(home))

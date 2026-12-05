@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
@@ -540,6 +541,149 @@ def test_concurrent_first_lists_seed_exactly_once(config_env):
     for result in results:
         assert {slot["id"] for slot in result["slots"]} == expected
     assert set(ModelConfigStore(cm).read().slots) == expected
+
+
+def test_concurrent_first_lists_and_ensure_default_slots_persist_only_once(config_env, monkeypatch):
+    """Concurrent first-open seeders must write the seeded config file only once."""
+    import threading
+
+    cm, _, _ = config_env
+    saves = 0
+    saves_lock = threading.Lock()
+    real_save = cm.save_json_config
+    barrier = threading.Barrier(6)
+    real_read = ModelConfigStore.read
+
+    def counting_save(filename, data):
+        nonlocal saves
+        with saves_lock:
+            saves += 1
+        return real_save(filename, data)
+
+    def synced_initial_read(self):
+        cfg = real_read(self)
+        if cfg.seed_version == 0:
+            barrier.wait(timeout=5)
+        return cfg
+
+    monkeypatch.setattr(cm, "save_json_config", counting_save)
+    monkeypatch.setattr(ModelConfigStore, "read", synced_initial_read)
+
+    def list_slots(_index):
+        return ModelConfigService(ModelConfigStore(cm)).list_slots()
+
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        results = list(executor.map(list_slots, range(6)))
+
+    expected = {host_slot_seed_id("agent")}
+    for result in results:
+        assert {slot["id"] for slot in result["slots"]} == expected
+    assert saves == 1
+
+    # Fresh config root: concurrent ensure_default_slots() writes once and reports seeded=True once.
+    cm2 = TempConfigManager(cm.config_dir.parent / "ensure_once")
+    saves2 = 0
+    real_save2 = cm2.save_json_config
+    barrier2 = threading.Barrier(6)
+
+    def counting_save2(filename, data):
+        nonlocal saves2
+        with saves_lock:
+            saves2 += 1
+        return real_save2(filename, data)
+
+    def synced_initial_read2(self):
+        cfg = real_read(self)
+        if cfg.seed_version == 0:
+            barrier2.wait(timeout=5)
+        return cfg
+
+    import utils.cloudsave_runtime as cloudsave
+
+    @contextmanager
+    def writable_any(manager, **kwargs):
+        yield
+
+    monkeypatch.setattr(cloudsave, "cloudsave_writable_transaction", writable_any)
+    monkeypatch.setattr(cm2, "save_json_config", counting_save2)
+    monkeypatch.setattr(ModelConfigStore, "read", synced_initial_read2)
+
+    def ensure(_index):
+        return ModelConfigService(ModelConfigStore(cm2)).ensure_default_slots()
+
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        ensure_results = list(executor.map(ensure, range(6)))
+
+    assert saves2 == 1
+    assert [item["seeded"] for item in ensure_results].count(True) == 1
+    assert set(ModelConfigStore(cm2).read().slots) == expected
+
+
+@pytest.mark.skipif(
+    os.name != "nt",
+    reason="Requires Windows CRT open() sharing-violation semantics",
+)
+def test_list_slots_recovers_from_real_windows_sharing_conflict(config_env, monkeypatch):
+    """ModelConfigService.list_slots() must ride out Windows CRT EACCES (winerror=None)."""
+    import ctypes
+    from ctypes import wintypes
+    import time as time_mod
+    from utils import file_utils
+
+    cm, service, _ = config_env
+    service.list_slots()
+    path = cm.get_runtime_config_path(CONFIG_FILENAME)
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    handle = kernel32.CreateFileW(str(path), 0xC0000000, 0, None, 3, 0x80, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    closed = False
+    delays: list[float] = []
+
+    class _ReleaseOnBackoff:
+        def __getattr__(self, name):
+            return getattr(time_mod, name)
+
+        def sleep(self, delay: float) -> None:
+            nonlocal closed
+            delays.append(delay)
+            if not closed:
+                kernel32.CloseHandle(handle)
+                closed = True
+
+    monkeypatch.setattr(file_utils, "time", _ReleaseOnBackoff())
+    try:
+        listed = ModelConfigService(ModelConfigStore(cm)).list_slots()
+    finally:
+        if not closed:
+            kernel32.CloseHandle(handle)
+
+    assert {slot["id"] for slot in listed["slots"]} == {host_slot_seed_id("agent")}
+    assert delays == [file_utils._REPLACE_RETRY_BACKOFF_S[0]]
+
+
+def test_server_domain_error_survives_contextmanager_unwinding():
+    """Generator-based @contextmanager unwinding must preserve ServerDomainError, not raise TypeError."""
+    @contextmanager
+    def passthrough():
+        yield
+
+    original = ServerDomainError("MODEL_CONFIG_READ_FAILED", "Plugin model configuration could not be read", 500)
+    with pytest.raises(ServerDomainError) as excinfo:
+        with passthrough():
+            raise original
+    assert excinfo.value is original
+    assert excinfo.value.code == "MODEL_CONFIG_READ_FAILED"
+    assert excinfo.value.__traceback__ is not None
 
 
 def test_deleted_familiar_default_is_not_recreated_by_later_install(config_env):

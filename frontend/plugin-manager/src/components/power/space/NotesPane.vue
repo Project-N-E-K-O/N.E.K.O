@@ -2,13 +2,18 @@
   <section v-loading="loading" class="panel">
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" />
     <div class="heading">
-      <p class="muted">{{ t('power.space.notes.hint') }}</p>
+      <div>
+        <p class="muted">{{ t('power.space.notes.hint') }}</p>
+        <p v-if="spaceStatusLine" class="muted small status-line" data-testid="notes-space-status">{{ spaceStatusLine }}</p>
+      </div>
       <div class="tools">
+        <el-button v-if="!readonly" size="small" :loading="tidying" data-testid="notes-tidy" @click="runTidy">{{ t('power.space.notes.tidy') }}</el-button>
         <el-button size="small" data-testid="notes-index" @click="showIndex">{{ t('power.space.notes.index') }}</el-button>
         <el-button size="small" data-testid="notes-removed" @click="showRemoved">{{ t('power.space.notes.removed') }}</el-button>
         <el-button v-if="!readonly" size="small" type="primary" data-testid="notes-add" @click="create">{{ t('power.space.notes.add') }}</el-button>
       </div>
     </div>
+    <p v-if="statusNote" class="muted small tidy-note" role="status" data-testid="notes-tidy-note">{{ statusNote }}</p>
 
     <el-empty v-if="!loading && !entries.length" :description="t('power.space.notes.empty')" />
     <table v-else class="rows">
@@ -34,6 +39,15 @@
           <td class="muted">{{ label('confidences', entry.confidence || 'none') }}</td>
           <td class="muted">{{ t('power.space.notes.seenTimes', { count: entry.seen }) }}</td>
           <td class="act">
+            <el-button
+              v-if="!readonly && (entry.status === 'pending' || entry.status === 'expired')"
+              size="small"
+              type="success"
+              plain
+              :loading="confirmingId === entry.id"
+              :data-confirm-entry="entry.id"
+              @click="confirmEntry(entry)"
+            >{{ t('power.space.notes.confirm') }}</el-button>
             <el-button size="small" @click="open(entry)">{{ t('power.space.notes.open') }}</el-button>
             <el-button v-if="!readonly" size="small" type="danger" plain @click="askRemove(entry)">{{ t('power.space.notes.remove') }}</el-button>
           </td>
@@ -80,28 +94,53 @@
 
     <el-dialog v-model="reading" :title="readingTitle" width="640px">
       <p class="muted">{{ readingHint }}</p>
-      <pre class="plain" data-testid="notes-read">{{ readingText }}</pre>
+      <template v-if="readingMode === 'removed'">
+        <p v-if="!removedTitles.length" class="muted" data-testid="notes-read">{{ t('power.space.notes.removedEmpty') }}</p>
+        <ul v-else class="removed-list" data-testid="notes-read">
+          <li v-for="title in removedTitles" :key="title" class="removed-row">
+            <span class="removed-title">{{ title }}</span>
+            <el-button
+              v-if="!readonly"
+              size="small"
+              :loading="unremovingTitle === title"
+              :data-unremove="title"
+              @click="restoreRemoved(title)"
+            >{{ t('power.space.notes.restoreRemoved') }}</el-button>
+          </li>
+        </ul>
+      </template>
+      <pre v-else class="plain" data-testid="notes-read">{{ readingText }}</pre>
     </el-dialog>
   </section>
 </template>
 
 <script setup lang="ts">
-import { reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { deleteEntry, editEntry, fileEntry, listEntries, listRemoved, readEntry, readIndex } from '@/api/console'
-import type { SpaceEntry, SpaceScope } from '@/api/console'
+import {
+  confirmSpaceEntry, deleteEntry, editEntry, fileEntry, getSpaceStatus, listEntries, listRemoved, readEntry, readIndex,
+  tidySpace, unremoveSpaceNote,
+} from '@/api/console'
+import type { SpaceEntry, SpaceScope, SpaceStatus } from '@/api/console'
 import { describeConsoleError } from '../powerFormat'
 
 const props = defineProps<{ scope: SpaceScope; readonly?: boolean }>()
 const KINDS = ['lesson', 'reflection', 'reference', 'progress']
-const { t, te } = useI18n()
+const { t, te, locale } = useI18n()
 const entries = ref<SpaceEntry[]>([])
 const loading = ref(false)
 const saving = ref(false)
+const tidying = ref(false)
+const confirmingId = ref('')
+const unremovingTitle = ref('')
+const spaceStatus = ref<SpaceStatus | null>(null)
+const statusNote = ref('')
 const error = ref('')
 const editing = ref(false)
 const removing = ref(false)
 const reading = ref(false)
+const readingMode = ref<'text' | 'removed'>('text')
+const removedTitles = ref<string[]>([])
 const readingTitle = ref('')
 const readingHint = ref('')
 const readingText = ref('')
@@ -115,12 +154,36 @@ let scopeTurn = 0
 let formScope: SpaceScope = {}
 let targetScope: SpaceScope = {}
 
+const spaceStatusLine = computed(() => {
+  const status = spaceStatus.value
+  if (!status) return ''
+  if (status.tidying) return t('power.space.notes.tidyingNow')
+  const key = props.scope.project || '_global'
+  const layer = status.layers?.[key] ?? (key.startsWith('stray:') ? status.layers?.['<strays>'] : undefined)
+  const at = layer?.at ?? status.upkeep_at
+  if (!at) return t('power.space.notes.tidyNever')
+  const when = new Date(at * 1000).toLocaleString(locale.value)
+  return t('power.space.notes.lastTidy', { time: when })
+})
+
 /** The words for a value of the server, or the value itself when the pages have none for it. */
 function label(group: 'statuses' | 'confidences' | 'kinds', value: string): string {
   const key = `power.space.notes.${group}.${value}`
   return te(key) ? t(key) : value
 }
 const statusType = (status: string) => (status === 'active' ? 'success' : status === 'pending' ? 'warning' : 'info')
+
+async function loadStatus() {
+  if (props.readonly) return
+  const mine = scopeTurn
+  try {
+    if (typeof getSpaceStatus !== 'function') return
+    const res = await getSpaceStatus(props.scope.project || null)
+    if (mine === scopeTurn) spaceStatus.value = res?.status ?? null
+  } catch {
+    // Non-critical diagnostic status; keep table usable even if status probe fails.
+  }
+}
 
 /** Read the list; `keep` leaves the message of what just failed where it is. */
 async function load(keep = false) {
@@ -136,6 +199,7 @@ async function load(keep = false) {
   } finally {
     if (mine === turn) loading.value = false
   }
+  void loadStatus()
 }
 
 function create() {
@@ -212,12 +276,60 @@ async function remove() {
   }
 }
 
+async function confirmEntry(entry: SpaceEntry) {
+  if (props.readonly) return
+  const mine = scopeTurn
+  const scope = { ...props.scope }
+  confirmingId.value = entry.id
+  statusNote.value = ''
+  try {
+    await confirmSpaceEntry(entry.id, scope)
+    if (mine !== scopeTurn) return
+    statusNote.value = t('power.space.notes.confirmed', { title: entry.title })
+    await load()
+  } catch (failure) {
+    if (mine === scopeTurn) error.value = describeConsoleError(failure, t, te)
+  } finally {
+    if (confirmingId.value === entry.id) confirmingId.value = ''
+  }
+}
+
+async function runTidy() {
+  if (props.readonly || tidying.value) return
+  const mine = scopeTurn
+  const proj = props.scope.project || null
+  tidying.value = true
+  statusNote.value = ''
+  try {
+    const res = await tidySpace(proj)
+    if (mine !== scopeTurn) return
+    if (res.status) spaceStatus.value = res.status
+    const failedLayers = res.failed_layers ?? res.failed ?? []
+    const succeededLayers = res.layers ?? []
+    if (!res.ran) {
+      statusNote.value = t('power.space.notes.tidySkipped', { reason: res.reason || '' })
+    } else if (failedLayers.length && !succeededLayers.length) {
+      statusNote.value = t('power.space.notes.tidyFailed', { layers: failedLayers.join(', ') })
+    } else if (failedLayers.length) {
+      statusNote.value = t('power.space.notes.tidyPartial', { layers: failedLayers.join(', ') })
+    } else {
+      statusNote.value = t('power.space.notes.tidyDone')
+    }
+    await load()
+  } catch (failure) {
+    if (mine === scopeTurn) error.value = describeConsoleError(failure, t, te)
+  } finally {
+    tidying.value = false
+  }
+}
+
 async function showIndex() {
   const mine = scopeTurn
   try {
     const text = (await readIndex(props.scope)).text
     // Asked for in a scope the user has left.
     if (mine !== scopeTurn) return
+    readingMode.value = 'text'
     readingText.value = text
     readingTitle.value = t('power.space.notes.index')
     readingHint.value = t('power.space.notes.indexHint')
@@ -234,6 +346,8 @@ async function showRemoved() {
     const removed = (await listRemoved(props.scope)).removed
     if (mine !== scopeTurn) return
     const titles = removed.map(item => String((item as { title?: unknown })?.title ?? '')).filter(Boolean)
+    readingMode.value = 'removed'
+    removedTitles.value = titles
     readingText.value = titles.length ? titles.join('\n') : t('power.space.notes.removedEmpty')
     readingTitle.value = t('power.space.notes.removed')
     readingHint.value = t('power.space.notes.removedHint')
@@ -244,10 +358,29 @@ async function showRemoved() {
   }
 }
 
+async function restoreRemoved(title: string) {
+  if (props.readonly || unremovingTitle.value) return
+  const mine = scopeTurn
+  const scope = { ...props.scope }
+  unremovingTitle.value = title
+  try {
+    await unremoveSpaceNote(title, scope)
+    if (mine !== scopeTurn) return
+    removedTitles.value = removedTitles.value.filter(item => item !== title)
+    statusNote.value = t('power.space.notes.restoredRemoved', { title })
+  } catch (failure) {
+    if (mine === scopeTurn) error.value = describeConsoleError(failure, t, te)
+  } finally {
+    if (unremovingTitle.value === title) unremovingTitle.value = ''
+  }
+}
+
 watch(() => [props.scope.project, props.scope.archive_year], () => {
   scopeTurn++
   // What was open, and what was listed, belongs to the scope the user left.
   entries.value = []
+  spaceStatus.value = null
+  statusNote.value = ''
   reading.value = false
   editing.value = false
   removing.value = false
@@ -259,10 +392,12 @@ watch(() => [props.scope.project, props.scope.archive_year], () => {
 <style scoped>
 .panel { background: var(--el-bg-color); border: 1px solid var(--surface-border, var(--el-border-color-lighter)); border-radius: var(--radius-card, 10px); padding: 18px 20px; }
 .heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.tools { display: flex; gap: 8px; flex: none; }
+.tools { display: flex; flex-wrap: wrap; gap: 8px; flex: none; }
 .tools .el-button + .el-button { margin-left: 0; }
 .muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; margin: 0; }
 .small { font-size: 12px; }
+.status-line { margin-top: 4px; }
+.tidy-note { margin-top: 8px; color: var(--el-color-primary); }
 .rows { width: 100%; border-collapse: collapse; margin-top: 12px; }
 .rows th, .rows td { text-align: left; padding: 10px 8px; border-top: 1px solid var(--el-border-color-lighter); vertical-align: top; }
 .rows th { border-top: 0; font-weight: 500; font-size: 13px; color: var(--el-text-color-secondary); }
@@ -271,5 +406,8 @@ watch(() => [props.scope.project, props.scope.archive_year], () => {
 .act .el-button + .el-button { margin-left: 6px; }
 .evidence { margin: 0; padding-left: 18px; font-size: 12px; overflow-wrap: anywhere; }
 .plain { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; line-height: 1.6; max-height: 60vh; overflow: auto; }
+.removed-list { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; max-height: 55vh; overflow: auto; }
+.removed-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 10px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; }
+.removed-title { font-size: 13px; overflow-wrap: anywhere; }
 .block { margin-bottom: 12px; }
 </style>

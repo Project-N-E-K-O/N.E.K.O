@@ -28,6 +28,7 @@ from plugin.sdk.shared.permissions.state import PermissionState
 from plugin.server.infrastructure.plugin_permissions import (
     CONDITION_IN_USE,
     CORRUPT,
+    STATE_GRANTED,
     UNSUPPORTED_VERSION,
     add_change_listener,
     PluginPermissionStore,
@@ -363,10 +364,12 @@ def consent_decision(record: dict | None) -> dict:
     (see :func:`permission_record`). Returns ``decision`` (``"approved"``,
     ``"denied"`` or no key), ``approved_capabilities`` (the earlier names of
     the granted permissions) and ``decided_at``, the fields the consent
-    dialog shows; an empty dict when nothing was decided.
+    dialog shows; an empty dict when nothing was decided. A whole-plugin
+    denial superseded by a per-permission decision is no denial here.
     """
     from plugin.server.infrastructure.plugin_permissions import (
         LEGACY_APPROVED,
+        LEGACY_DENIAL_SUPERSEDED,
         LEGACY_DENIED,
         STATE_GRANTED,
     )
@@ -384,7 +387,7 @@ def consent_decision(record: dict | None) -> dict:
             and spec.legacy_name is not None
         }
     )
-    if record.get(LEGACY_DENIED):
+    if record.get(LEGACY_DENIED) and not record.get(LEGACY_DENIAL_SUPERSEDED):
         decision, approved = "denied", []
     elif granted or record.get(LEGACY_APPROVED):
         decision, approved = "approved", granted
@@ -419,6 +422,28 @@ def consent_record(plugin_id: str) -> dict:
     return consent_decision(permission_record(plugin_id))
 
 
+def _forget_legacy_denial(plugin_id: str) -> None:
+    """Remove a whole-plugin denial left in ``plugin_consents.json``.
+
+    A per-permission grant replaces that denial in the permission store,
+    which imports the legacy file again whenever its own file is missing; the
+    entry must not bring the denial back then. Only a ``denied`` entry is
+    removed. Best effort: a failure is logged and the decision stands.
+    """
+    from plugin.server.infrastructure.plugin_consent import consent_store
+
+    try:
+        if consent_store.read(plugin_id).get("decision") == "denied":
+            consent_store.delete(plugin_id)
+    except Exception as exc:
+        # Any cleanup failure, not only I/O: the decision is already saved.
+        logger.warning(
+            "legacy plugin denial not removed: plugin_id={} error={}",
+            plugin_id,
+            type(exc).__name__,
+        )
+
+
 def decide_permission(
     plugin_id: str,
     permission_id: str,
@@ -426,13 +451,22 @@ def decide_permission(
     *,
     condition: str = CONDITION_IN_USE,
 ) -> dict:
-    return permission_store.decide(
+    record = permission_store.decide(
         plugin_id,
         permission_id,
         state_value,
         condition=condition,
         source=current_source(plugin_id),
     )
+    if state_value == STATE_GRANTED:
+        _forget_legacy_denial(plugin_id)
+    return record
+
+
+def clear_permission(plugin_id: str, permission_id: str, *, answer: bool = False) -> dict:
+    """Return one permission of the plugin to undecided (``answer``: see
+    ``PluginPermissionStore.clear``)."""
+    return permission_store.clear(plugin_id, permission_id, source=current_source(plugin_id), answer=answer)
 
 
 def bind_permission_source(plugin_id: str, source: PluginSource) -> None:
@@ -906,20 +940,10 @@ def _resolve_state(permission: str, record: dict | None, *, checks_off: bool) ->
     return PermissionState(status, background=background, enforced=enforced)
 
 
-def resolved_states(
+def _resolved_states_with_switch(
     plugin_id: str, *, read: bool = True
-) -> tuple[int, dict[str, PermissionState], bool]:
-    """The plugin's resolved permission states: ``(revision, states,
-    read_failed)``. Never raises.
-
-    The one place permission states are worked out, for the plugin process
-    (:func:`permission_snapshot`) and for the host's own checks alike, so
-    both see the same state. When the grants cannot be read (or ``read`` is
-    False, for a caller backing off after a failure) the last record read
-    for this plugin is used; when none was ever read, enforced permissions
-    are denied and disclosure-only ones undecided. While the master switch
-    is on every permission is ``enforced=False``; the status is unchanged.
-    """
+) -> tuple[int, dict[str, PermissionState], bool, bool]:
+    """Internal helper returning ``(revision, states, read_failed, checks_off)``."""
     from plugin.core.capability_policy import checks_disabled
 
     # Numbered before reading: a snapshot that starts after a write always
@@ -956,7 +980,7 @@ def resolved_states(
             if recovered:
                 logger.info("plugin permissions can be read again: plugin_id={}", plugin_id)
     try:
-        checks_off = checks_disabled()
+        checks_off = bool(checks_disabled())
     except Exception as exc:
         # The switch only ever turns checks off; if it cannot be read, keep them on.
         logger.error("permission master switch could not be read: error={}", type(exc).__name__)
@@ -965,6 +989,24 @@ def resolved_states(
         permission: _resolve_state(permission, record, checks_off=checks_off)
         for permission in PERMISSIONS
     }
+    return revision, states, read_failed, checks_off
+
+
+def resolved_states(
+    plugin_id: str, *, read: bool = True
+) -> tuple[int, dict[str, PermissionState], bool]:
+    """The plugin's resolved permission states: ``(revision, states,
+    read_failed)``. Never raises.
+
+    The one place permission states are worked out, for the plugin process
+    (:func:`permission_snapshot`) and for the host's own checks alike, so
+    both see the same state. When the grants cannot be read (or ``read`` is
+    False, for a caller backing off after a failure) the last record read
+    for this plugin is used; when none was ever read, enforced permissions
+    are denied and disclosure-only ones undecided. While the master switch
+    is on every permission is ``enforced=False``; the status is unchanged.
+    """
+    revision, states, read_failed, _ = _resolved_states_with_switch(plugin_id, read=read)
     return revision, states, read_failed
 
 
@@ -975,12 +1017,23 @@ def permission_snapshot(plugin_id: str) -> dict:
     """
     from plugin.sdk.shared.permissions.runtime import state_to_wire
 
-    revision, states, read_failed = resolved_states(plugin_id)
+    revision, states, read_failed, checks_off = _resolved_states_with_switch(plugin_id)
     snapshot: dict = {
         "revision": revision,
         "states": {permission: state_to_wire(state) for permission, state in states.items()},
+        "checks_disabled": checks_off,
     }
     if read_failed:
         # Host-side marker (not sent): the push service retries until a read works.
         snapshot["read_failed"] = True
     return snapshot
+
+
+def record_states(record: dict | None, *, checks_off: bool) -> dict[str, PermissionState]:
+    """Every permission's state for ``record`` (as returned by
+    :func:`permission_record`), with the same rules the plugin process and the
+    host's checks use (see :func:`resolved_states`)."""
+    return {
+        permission: _resolve_state(permission, record, checks_off=checks_off)
+        for permission in PERMISSIONS
+    }

@@ -10,7 +10,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Callable, Type, Optional, Iterable, cast
+from typing import Any, Dict, List, Callable, Mapping, Type, Optional, Iterable, cast
 
 from plugin.logging_config import logger
 
@@ -130,6 +130,19 @@ def _extract_plugin_ui_config(conf: Dict[str, Any], *, plugin_id: str, logger: A
     return normalize_plugin_ui_manifest(conf, plugin_id=plugin_id)
 
 
+def _extract_plugin_service_config(conf: Dict[str, Any], pdata: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
+    raw = pdata.get("service")
+    if not isinstance(raw, Mapping):
+        plugin_sec = conf.get("plugin")
+        raw = plugin_sec.get("service") if isinstance(plugin_sec, Mapping) else None
+    if not isinstance(raw, Mapping):
+        return None
+    return {
+        "enabled": parse_bool_config(raw.get("enabled"), default=False),
+        "websocket": parse_bool_config(raw.get("websocket"), default=False),
+    }
+
+
 # Mapping from (plugin_id, entry_id) -> actual python method name on the instance.
 plugin_entry_method_map: Dict[tuple, str] = {}
 
@@ -191,6 +204,54 @@ def _collect_plugin_python_requirements(
             )
 
     return collected
+
+
+PYTHON_DEPENDENCIES_PENDING = "PythonDependenciesPending"
+
+
+def missing_dependencies_error_type(plugin_dir: Path) -> str:
+    """Error type for a plugin whose declared Python dependencies are missing.
+
+    ``PythonDependenciesPending`` when they install from the plugin's uv.lock
+    (no vendor/ shipped, or one the host installed from the lock), so the
+    plugin manager can offer that; ``MissingPythonDependencies`` otherwise.
+    """
+    from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies
+
+    try:
+        # Built-in plugins keep the old path: the install endpoint refuses them.
+        applies = lock_install_applies(plugin_dir) and not is_builtin_plugin_dir(plugin_dir)
+    except OSError:
+        applies = False
+    return PYTHON_DEPENDENCIES_PENDING if applies else "MissingPythonDependencies"
+
+
+def is_builtin_plugin_dir(plugin_dir: Path) -> bool:
+    """Under the built-in plugin root: its dependencies are never installed from a lock here."""
+    from plugin.settings import BUILTIN_PLUGIN_CONFIG_ROOT
+
+    try:
+        return Path(plugin_dir).resolve().is_relative_to(Path(BUILTIN_PLUGIN_CONFIG_ROOT).resolve())
+    except OSError:
+        return False
+
+
+def lock_dependencies_stale(plugin_dir: Path) -> bool:
+    """A lock-installed vendor/ made for another uv.lock, Python or platform.
+
+    Its versions may still satisfy the declared requirements, so the missing
+    check alone would list the plugin as stopped; the start gate refuses it
+    and the plugin manager offers to install again, so the list says so too.
+    """
+    from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies, lock_vendor_stale
+
+    try:
+        return (
+            lock_install_applies(plugin_dir) and not is_builtin_plugin_dir(plugin_dir)
+            and lock_vendor_stale(plugin_dir)
+        )
+    except OSError:
+        return False
 
 
 def _plugin_vendor_path(toml_path: Path) -> Path:
@@ -903,6 +964,7 @@ def _build_plugin_meta(
     dependencies: Optional[List[PluginDependency]] = None,
     input_schema: Optional[Dict[str, Any]] = None,
     plugin_ui: Optional[Dict[str, Any]] = None,
+    service_config: Optional[Dict[str, Any]] = None,
 ) -> PluginMeta:
     """Build PluginMeta centrally, removing disabled/normal duplication."""
     author_data = pdata.get("author")
@@ -954,6 +1016,8 @@ def _build_plugin_meta(
     )
     if plugin_ui is not None:
         setattr(meta, "plugin_ui", plugin_ui)
+    if service_config is not None:
+        setattr(meta, "service", service_config)
     i18n_config = pdata.get("i18n")
     if not isinstance(i18n_config, dict):
         i18n_config = {}
@@ -1767,6 +1831,7 @@ def _load_disabled_plugin(
         sdk_conflicts_list=ctx.sdk_conflicts_list,
         dependencies=ctx.dependencies,
         plugin_ui=_extract_plugin_ui_config(ctx.conf, plugin_id=ctx.pid, logger=logger),
+        service_config=_extract_plugin_service_config(ctx.conf, ctx.pdata),
     )
     
     resolved_id = register_plugin(
@@ -1851,6 +1916,7 @@ def _register_failed_plugin(
         sdk_conflicts_list=ctx.sdk_conflicts_list,
         dependencies=ctx.dependencies,
         plugin_ui=_extract_plugin_ui_config(ctx.conf, plugin_id=pid, logger=logger),
+        service_config=_extract_plugin_service_config(ctx.conf, ctx.pdata),
     )
 
     resolved_id = register_plugin(
@@ -1963,6 +2029,7 @@ def _load_adapter_plugin(
         sdk_conflicts_list=ctx.sdk_conflicts_list,
         dependencies=ctx.dependencies,
         plugin_ui=_extract_plugin_ui_config(ctx.conf, plugin_id=pid, logger=logger),
+        service_config=_extract_plugin_service_config(ctx.conf, ctx.pdata),
     )
     
     # Create process hosts.
@@ -1970,6 +2037,13 @@ def _load_adapter_plugin(
     try:
         logger.debug("Adapter {}: creating process host...", pid)
         host = process_host_factory(pid, entry, toml_path)
+        set_service_config = getattr(host, "set_service_config", None)
+        if callable(set_service_config):
+            svc_cfg = _extract_plugin_service_config(ctx.conf, ctx.pdata)
+            set_service_config(
+                enabled=bool(svc_cfg and svc_cfg.get("enabled")),
+                websocket=bool(svc_cfg and svc_cfg.get("websocket")),
+            )
         logger.info(
             "Adapter {}: process host created successfully (pid: {}, alive: {})",
             pid,
@@ -2252,6 +2326,27 @@ def load_plugins_from_roots(
             ctx.python_requirements,
             search_paths=ctx.python_requirement_paths,
         )
+        if (unsatisfied_python_requirements and missing_dependencies_error_type(toml_path.parent) == (
+            PYTHON_DEPENDENCIES_PENDING
+        )) or (not unsatisfied_python_requirements and lock_dependencies_stale(toml_path.parent)):
+            logger.info(
+                "Plugin {}: Python dependencies not installed yet; they install from its uv.lock on first start: {}",
+                pid,
+                unsatisfied_python_requirements,
+            )
+            _register_failed_plugin(
+                ctx,
+                logger,
+                plugin_id=pid,
+                error_type=PYTHON_DEPENDENCIES_PENDING,
+                error_message=(
+                    f"Python dependencies not installed yet: {unsatisfied_python_requirements}"
+                    if unsatisfied_python_requirements
+                    else "Python dependencies need installing again: vendor/ was made for another uv.lock or Python"
+                ),
+                error_phase="python_requirements",
+            )
+            continue
         if unsatisfied_python_requirements:
             logger.error(
                 "Plugin {}: unsatisfied Python dependencies: {}. "
@@ -2354,6 +2449,13 @@ def load_plugins_from_roots(
             try:
                 logger.debug("Plugin {}: creating process host...", pid)
                 host = process_host_factory(pid, entry, toml_path)
+                set_service_config = getattr(host, "set_service_config", None)
+                if callable(set_service_config):
+                    svc_cfg = _extract_plugin_service_config(ctx.conf, ctx.pdata)
+                    set_service_config(
+                        enabled=bool(svc_cfg and svc_cfg.get("enabled")),
+                        websocket=bool(svc_cfg and svc_cfg.get("websocket")),
+                    )
                 logger.info(
                     "Plugin {}: process host created successfully (pid: {}, alive: {})",
                     pid,
@@ -2441,6 +2543,7 @@ def load_plugins_from_roots(
             dependencies=dependencies,
             input_schema=getattr(cls, "input_schema", {}) or {"type": "object", "properties": {}},
             plugin_ui=_extract_plugin_ui_config(conf, plugin_id=pid, logger=logger),
+            service_config=_extract_plugin_service_config(conf, pdata),
         )
         
         # Verify plugin_hosts still contains the host before register_plugin.

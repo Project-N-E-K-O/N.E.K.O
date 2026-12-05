@@ -1,0 +1,46 @@
+{
+  "name": "crash_resume",
+  "tier": "special",
+  "title": "专项：中途闪退后续跑",
+  "purpose": "应用闪退和整个运行被强杀之后记忆接不接得上：3 个模拟日，会话中途闪退 2 次；第 1 天存完快照后编排器被直接杀掉，再从快照续跑到底。看闪退前后说的事有没有丢、续跑前后的记录对不对得上。",
+  "expects": "3 个模拟日加一次强杀续跑，实测运行 38 分钟、整个巡检 40 分钟；模拟用户约 0.2 美元，模型裁判约 0.25 美元。",
+  "run": {
+    "start": "2027-03-01T07:30:00",
+    "seed": 7,
+    "persona": "xiaoman",
+    "greeting": true,
+    "simuser": {
+      "provider": "openai",
+      "key_source": {
+        "file_section": "openai"
+      },
+      "timeout": 90
+    },
+    "neko": {
+      "core_api": "free",
+      "assist_api": "free",
+      "character_name": "奈奈",
+      "language": "zh-CN",
+      "free_route": "mainland",
+      "content_region": "china"
+    },
+    "days": 3,
+    "app_closed": {
+      "overnight_probability": 0.0,
+      "crashes": 2
+    },
+    "proactive": {
+      "max_requests_per_linger": 12
+    },
+    "routine": {
+      "skip_day_probability": 0.0
+    }
+  },
+  "judge": {
+    "enabled": true,
+    "budget_usd": 1.0
+  },
+  "interrupt": {
+    "kill_after_day": 1
+  }
+}

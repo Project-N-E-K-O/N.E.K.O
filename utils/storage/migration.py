@@ -70,6 +70,7 @@ ACTIVE_STORAGE_MIGRATION_STATUSES = frozenset(
 )
 
 _PLUGIN_INSTALLATION_ENTRIES = (".neko-plugin-installations/plugins", "plugins.lock.json")
+_MODEL_WORKSHOP_ENTRIES = ("model_workshop", "live2d", "vrm", "mmd")
 _PLUGIN_SCOPED_LOCK_NAME = re.compile(r"plugins\.[0-9a-f]{16}\.lock\.json")
 _PLUGIN_AUTOSTART_ENTRIES = (
     "config/plugin_runtime_overrides.json",
@@ -85,14 +86,13 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     # The external writer witness stays at anchor_root/state; moving it with
     # this directory would wrongly give a retained/copied root new authority.
     "chat_sync",
-    # Public knowledge: user-imported packs and registry, plus knowledge.db.
-    # The database is derived but moves with the rest: migration runs with
-    # every server stopped, exactly like memory's SQLite files.
+    # Unified knowledge: packs, retained originals, versions and durable jobs.
+    # Its derived database moves while every server is stopped, as memory does.
     "knowledge",
     # NekoPower: what it keeps as plain files, each on its own (the ledger of
     # commissions with its write-ahead log, the permission settings, what
     # was learned about plugins and models, the model each role is sent to,
-    # the browser settings). Not the directory as a whole: below it are the
+    # disk cleanup settings, the browser settings). Not the directory as a whole: below it are the
     # task agents' working directories (virtual environments,
     # ``node_modules``: full of links)
     # and the profile of the browser the browser tools start (lock links on
@@ -110,12 +110,21 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     "nekopower/role_models.json",
     "nekopower/usage_limit.json",
     "nekopower/landing.json",
+    "nekopower/storage.json",
     "nekopower/browser.json",
+    "nekopower/colony_layout.json",
     # What task agents keep for later commissions: rules, indexes, entries,
     # reviews, archived projects. Plain text the host alone writes, kept in
     # a directory of its own, apart from the session directories, so that it
     # can move as a whole (``nekopower.host.paths.SpacePaths``).
     "nekopower/task_agent_space",
+    # Not ``plugin_dev`` (``utils.config_manager.get_plugin_dev_directory``), where
+    # familiars write plugins: like the task agents' directories its sources
+    # may hold links (virtual environments, ``node_modules``), and the
+    # workbench records them by absolute path, so a moved copy would not be
+    # the one registered. It stays in the old root; see
+    # ``DELIBERATELY_UNMIGRATED`` in
+    # ``tests/unit/test_storage_runtime_entry_contract.py``.
     "plugins",
     # What plugins publish for other plugins to read, one directory per
     # publishing plugin (``PluginBase.shared_path``). User data like the
@@ -123,9 +132,17 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     "plugin_shared",
     # Installed code and its source records live outside the plugin state tree.
     *_PLUGIN_INSTALLATION_ENTRIES,
+    # Screenshots saved by the web UI (utils/screenshot_store.py). They live
+    # beside the Live2D tree, so a storage move carries them into the new root
+    # where the seven-day cleanup watches them; any retained copy in the old
+    # root is deleted wholesale by the storage page cleanup flow.
+    "Pictures",
     "live2d",
     "vrm",
     "mmd",
+    # Logical installation records must move with the model resources, while
+    # all servers are stopped. The writer lock cannot be copied while owned.
+    "model_workshop",
     "workshop",
     "theater",
     "character_cards",
@@ -136,10 +153,18 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     "pngtuber",
     "emote_templates",
     "watch_together",
+    # Theme Studio: the palette, the user's theme library, uploaded chat
+    # backgrounds and the time-of-day schedule. User data, moved as a whole.
+    "theme_studio",
     # Downloaded models (RapidOCR runtimes, memory embedding models): moved
     # so they keep working at the new root without downloading them again.
     "runtimes",
     "embedding_models",
+    # Self-settings audit and rollback ledger (WAL-mode SQLite). Its write-ahead
+    # log is paired via ``_COMPANION_ENTRIES`` so a log is never copied onto a
+    # target's own ledger or left behind while its database moves.
+    "self_settings_ledger.db",
+    "self_settings_ledger.db-wal",
     # Mini-game scores. ``state`` itself never moves: at the anchor root it
     # holds the storage policy and this checkpoint. An entry below a top-level
     # directory is written with forward slashes and handled as one unit; the
@@ -171,7 +196,10 @@ V1_MIGRATED_RUNTIME_ENTRY_NAMES = (
 # beside a database from the other root it would corrupt that database. So
 # the log is copied only together with its database; where the target keeps
 # its own database, its own log (or none) stays with it.
-_COMPANION_ENTRIES = {"nekopower/ledger.db-wal": "nekopower/ledger.db"}
+_COMPANION_ENTRIES = {
+    "nekopower/ledger.db-wal": "nekopower/ledger.db",
+    "self_settings_ledger.db-wal": "self_settings_ledger.db",
+}
 
 # Completed migrations may already have different plugin approvals and code
 # at the target. Only move installed code as part of a full storage migration.
@@ -185,6 +213,9 @@ _V1_CATCH_UP_ENTRIES = tuple(
     name for name in MIGRATED_RUNTIME_ENTRY_NAMES
     if name not in V1_MIGRATED_RUNTIME_ENTRY_NAMES
     and name not in _PLUGIN_INSTALLATION_ENTRIES
+    # v1 already moved model directories; an independent catch-up could attach
+    # the retained root's records to another root's models.
+    and name != "model_workshop"
     and name not in _COMPANION_ENTRIES
     and name not in _COMPANION_ENTRIES.values()
 )
@@ -203,7 +234,7 @@ def migrated_runtime_entry_names(root: Path) -> tuple[str, ...]:
         scoped_locks = []
     return (*MIGRATED_RUNTIME_ENTRY_NAMES, *scoped_locks)
 
-# Top-level runtime directories the app recreates by itself. They are not
+# Top-level runtime entries the app recreates by itself. They are not
 # migrated (logs follow the new root from the first start), and cleaning a
 # non-anchor retained root removes them so the old root can go entirely.
 REGENERABLE_RUNTIME_ENTRY_NAMES = (
@@ -213,6 +244,8 @@ REGENERABLE_RUNTIME_ENTRY_NAMES = (
     # migration; its ledger names paths under this root's memory only.
     ".rollback_tmp",
     ".mig-staging",
+    # SQLite WAL shared-memory index for self_settings_ledger.db; recreated on open.
+    "self_settings_ledger.db-shm",
 )
 
 _WINDOWS_IO_REPARSE_TAG_NAME_SURROGATE = 0x20000000
@@ -330,6 +363,45 @@ def _has_private_cleanup_leftover(root: Path) -> bool:
         # Not listable right now: a leftover may still hide there, and the
         # cleanup is what reports that and stays pending.
         return True
+
+
+def is_companion_runtime_entry(entry_name: str) -> bool:
+    """Whether ``entry_name`` is a companion file (such as a WAL) paired with an owner entry."""
+    return entry_name in _COMPANION_ENTRIES
+
+
+def owner_has_nonempty_companion(root: Path, entry_name: str) -> bool:
+    """Whether ``entry_name`` owns a companion entry that is present and non-empty under ``root``.
+
+    Fails closed (returns ``True``) if a companion's parent is a link/junction,
+    an unrecovered private-cleanup leftover for the companion sits in ``root``,
+    or the companion's state cannot be read, so retained-root cleanup never
+    deletes an owner while its companion may still hold uncheckpointed data.
+    """
+    companions = [
+        companion_entry
+        for companion_entry, owner_entry in _COMPANION_ENTRIES.items()
+        if owner_entry == entry_name
+    ]
+    if not companions:
+        return False
+    companion_set = set(companions)
+    try:
+        for child in root.iterdir():
+            if private_cleanup_entry_name(child.name) in companion_set and not _is_empty_file(child):
+                return True
+    except OSError:
+        return True
+    for companion_entry in companions:
+        try:
+            if _has_linked_parent(root, companion_entry):
+                return True
+            companion_path = root / companion_entry
+            if _entry_exists(companion_path) and not _is_empty_file(companion_path):
+                return True
+        except (StorageMigrationError, OSError):
+            return True
+    return False
 
 
 def is_retained_root_cleanup_available(
@@ -1358,22 +1430,28 @@ def _rollback_interrupted_publish(
         expected_manifest = (
             published_manifests.get(entry_name) if was_published else staged_target_manifests.get(entry_name)
         )
+        if was_published and not isinstance(expected_manifest, dict):
+            expected_manifest = staged_target_manifests.get(entry_name)
         if (
             (was_published or moved_unrecorded)
             # Once marked as restoring, the target is the restored original or
             # something put there since; both are handled below.
             and entry_name not in restoring_entries
-            and isinstance(expected_manifest, dict)
             and os.path.lexists(target_entry)
-            and _snapshot_path(target_entry) != expected_manifest
         ):
-            # Written since it was published (a sync client while the app
-            # was down): rolling back would delete those writes. Keep the
-            # target, the backup and the transaction for a person to decide.
-            raise StorageMigrationError(
-                "migration_publish_conflict",
-                f"迁移目标在发布后又被改动，已保留目标、备份与事务目录，等待人工处理: {entry_name}",
-            )
+            if not isinstance(expected_manifest, dict):
+                raise StorageMigrationError(
+                    "migration_rollback_required",
+                    f"迁移事务缺少已发布目标清单，拒绝回滚: {entry_name}",
+                )
+            if _snapshot_path(target_entry) != expected_manifest:
+                # Written since it was published (a sync client while the app
+                # was down): rolling back would delete those writes. Keep the
+                # target, the backup and the transaction for a person to decide.
+                raise StorageMigrationError(
+                    "migration_publish_conflict",
+                    f"迁移目标在发布后又被改动，已保留目标、备份与事务目录，等待人工处理: {entry_name}",
+                )
 
         if target_existed and os.path.lexists(backup_entry):
             if foreign_at_target():
@@ -1799,6 +1877,12 @@ def root_has_migrated_entry_content(root: Path, names: Any = MIGRATED_RUNTIME_EN
                 return True
         except OSError:
             return True
+        if entry_name == "model_workshop":
+            from utils.model_workshop_storage import model_workshop_has_user_content
+
+            if model_workshop_has_user_content(entry):
+                return True
+            continue
         # As in the cloud-save probe, a dot-named transaction entry directly
         # under the entry (an interrupted update's backup) may be the only
         # copy of something, so it counts.
@@ -2129,6 +2213,48 @@ def remove_remembered_transaction_leftovers(config_manager, *, anchor_root: Path
             logger.warning("Failed to remove a merged leftover migration transaction: %s", exc)
 
 
+def _require_stopped_model_workshops(*roots: Path) -> None:
+    """Keep lifecycle probing below the service layer and errors path-free."""
+    from utils.model_workshop_storage import (
+        ModelWorkshopStorageError,
+        assert_model_workshop_stopped,
+    )
+
+    for root in roots:
+        try:
+            assert_model_workshop_stopped(root)
+        except ModelWorkshopStorageError as exc:
+            raise StorageMigrationError(str(exc), str(exc)) from exc
+
+
+def require_paired_model_workshop_roots(source: Path, target: Path, *, reuse_target: bool) -> None:
+    # Full overwrite selects source entries; legacy/recovery reuse keeps
+    # existing target entries. A target-only entry is kept in either mode.
+    from_source = {
+        name for name in _MODEL_WORKSHOP_ENTRIES
+        if os.path.lexists(source / name) and not (reuse_target and os.path.lexists(target / name))
+    }
+    _require_paired_model_workshop_entries(source, target, from_source)
+
+
+def _require_paired_model_workshop_entries(source: Path, target: Path, from_source: Collection[str]) -> None:
+    """Keep the selected registry and model directories from the same root."""
+    from utils.model_workshop_storage import model_workshop_has_user_content
+
+    def owner(name):
+        if name in from_source:
+            return source
+        return target if os.path.lexists(target / name) else None
+
+    registry_root = owner("model_workshop")
+    if registry_root is None or not any(
+        model_workshop_has_user_content(root / "model_workshop") for root in (source, target)
+    ):
+        return
+    if any(owner(name) not in (None, registry_root) for name in _MODEL_WORKSHOP_ENTRIES[1:]):
+        raise StorageMigrationError("model_workshop_root_conflict", "model_workshop_root_conflict")
+
+
 def create_pending_storage_migration(
     config_manager,
     *,
@@ -2139,15 +2265,22 @@ def create_pending_storage_migration(
     backup_root: Path | str | None = None,
     confirmed_existing_target_content: bool = False,
 ) -> dict[str, Any]:
-    _remember_transaction_leftover(config_manager, anchor_root=anchor_root)
-    payload = build_pending_storage_migration_payload(
-        source_root=source_root,
-        target_root=target_root,
-        selection_source=selection_source,
-        backup_root=backup_root,
-        confirmed_existing_target_content=confirmed_existing_target_content,
-    )
-    return save_storage_migration(config_manager, payload, anchor_root=anchor_root)
+    from utils.root_state_lock import root_state_transaction
+
+    # Recheck before even recording leftovers: a rejected scheduling attempt
+    # must not leave a checkpoint or enter maintenance. Main quiescence is a
+    # separate higher-layer responsibility, never a service import from utils.
+    with root_state_transaction():
+        _require_stopped_model_workshops(Path(source_root), Path(target_root))
+        _remember_transaction_leftover(config_manager, anchor_root=anchor_root)
+        payload = build_pending_storage_migration_payload(
+            source_root=source_root,
+            target_root=target_root,
+            selection_source=selection_source,
+            backup_root=backup_root,
+            confirmed_existing_target_content=confirmed_existing_target_content,
+        )
+        return save_storage_migration(config_manager, payload, anchor_root=anchor_root)
 
 
 def record_retained_root_removal_started(config_manager, *, anchor_root: Path) -> None:
@@ -3031,6 +3164,10 @@ def run_pending_storage_migration(
                 "目标路径已经包含现有数据，需要先确认覆盖目标中的同名运行时数据目录。",
             )
 
+        # Scheduling and copying are separate processes. Check ownership and
+        # unfinished transactions again after shutdown, just before any copy.
+        _require_stopped_model_workshops(source_root, target_root)
+        require_paired_model_workshop_roots(source_root, target_root, reuse_target=use_existing_target)
         _ensure_target_root_writable(target_root)
 
         source_snapshots: dict[str, dict[str, int | str]] = {}
@@ -3051,7 +3188,7 @@ def run_pending_storage_migration(
         def _companion_conflict(companion_entry: str) -> StorageMigrationError:
             return StorageMigrationError(
                 "companion_entry_conflict",
-                "目标路径里留有任务账本上次没写完的日志，和要搬过去的账本不是一套，放在一起会损坏账本。"
+                "目标路径里留有账本上次没写完的日志，和要搬过去的账本不是一套，放在一起会损坏账本。"
                 f"请选择空目录后重试: {companion_entry}",
             )
 
@@ -3247,14 +3384,27 @@ def run_pending_storage_migration(
 
         def _require_no_companion_left_by_the_target() -> None:
             # The look before staging was at what the target held then. While
-            # the entries were copied a companion may have come to be there
-            # (a sync client putting a log back), or one of no bytes may have
-            # been written into: the owner that is published would stand next
-            # to it all the same.
+            # the entries were copied:
+            # 1) a reused target may have gained its own owner so the owner
+            #    stayed reused while the source companion was still staged;
+            # 2) a reused target may have lost its owner so the source owner
+            #    was staged even though the source companion had been excluded;
+            # 3) a companion may have come to be in the target (or one of no
+            #    bytes been written into) next to an owner being published.
             for companion_entry, owner_entry in _COMPANION_ENTRIES.items():
+                if companion_entry in entries_to_publish and owner_entry not in entries_to_publish:
+                    raise _companion_conflict(companion_entry)
                 if owner_entry not in entries_to_publish or companion_entry in entries_to_publish:
                     # The target keeps its own pair, or gets the whole of the source's.
                     continue
+                if _has_linked_parent(source_root, companion_entry) or (
+                    _entry_exists(source_root / companion_entry)
+                    and not _is_empty_file(source_root / companion_entry)
+                ):
+                    raise StorageMigrationError(
+                        "verification_failed",
+                        f"迁移期间源端配对日志未能随账本一起暂存，已停止迁移，原始数据未受影响：{companion_entry}。",
+                    )
                 if not _entry_exists(target_root / companion_entry):
                     continue
                 if companion_entry not in source_entries_before_staging and _is_empty_file(target_root / companion_entry):
@@ -3266,6 +3416,9 @@ def run_pending_storage_migration(
                 _require_backup_unchanged(entry_name, expected)
             _require_no_unpaired_target_installation()
             _require_no_companion_left_by_the_target()
+            # A sync client may have populated the target while earlier entries
+            # were copied. Use the entries selected for publication now.
+            _require_paired_model_workshop_entries(source_root, target_root, entries_to_publish)
             if use_existing_target:
                 kept_install_entries = reused_target_entries.difference(identical_entries).intersection(
                     _PLUGIN_INSTALLATION_ENTRIES
@@ -3404,8 +3557,10 @@ def run_pending_storage_migration(
             owner_entry
             for companion_entry, owner_entry in _COMPANION_ENTRIES.items()
             if companion_entry in excluded_source_entries
-            and companion_entry in source_entries_before_staging
-            and not _is_empty_file(source_root / companion_entry)
+            and (
+                _has_linked_parent(source_root, companion_entry)
+                or (_entry_exists(source_root / companion_entry) and not _is_empty_file(source_root / companion_entry))
+            )
         }
         for entry_name, proof in identical_entries.items():
             if entry_name not in referenced_by_kept_config and entry_name not in owners_of_companions_left_behind:

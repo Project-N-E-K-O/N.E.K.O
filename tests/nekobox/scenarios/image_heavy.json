@@ -1,0 +1,44 @@
+{
+  "name": "image_heavy",
+  "tier": "special",
+  "title": "专项：带图多",
+  "purpose": "看图看得对不对：前 6 个模拟日，每天中午都开一次会话，日历里这 6 天有 8 张她会发出去的图（仓鼠、饭菜、游戏结算、计分板等），主动搭话每次都带屏幕截图。看回复有没有把图里的东西说错、图里的事有没有进记忆。",
+  "expects": "6 个模拟日，约 1.6 小时（外推，未实测）；模拟用户约 0.8 美元，模型裁判约 0.6 美元。",
+  "run": {
+    "start": "2027-03-01T07:30:00",
+    "seed": 7,
+    "persona": "xiaoman",
+    "greeting": true,
+    "simuser": {
+      "provider": "openai",
+      "key_source": {
+        "file_section": "openai"
+      },
+      "timeout": 90
+    },
+    "neko": {
+      "core_api": "free",
+      "assist_api": "free",
+      "character_name": "奈奈",
+      "language": "zh-CN",
+      "free_route": "mainland",
+      "content_region": "china"
+    },
+    "days": 6,
+    "routine": {
+      "noon_probability": 1.0,
+      "skip_day_probability": 0.0
+    },
+    "proactive": {
+      "max_requests_per_linger": 12
+    },
+    "visuals": {
+      "enabled": true,
+      "send_images": true
+    }
+  },
+  "judge": {
+    "enabled": true,
+    "budget_usd": 1.5
+  }
+}

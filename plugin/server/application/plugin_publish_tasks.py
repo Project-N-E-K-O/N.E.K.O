@@ -12,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import re
 import subprocess
-import sys
 import threading
 import time
 from collections import deque
@@ -30,16 +29,26 @@ from plugin.server.application.plugin_project_commands import (
     start_cli,
     terminate_process_tree,
 )
-from plugin.server.application.plugin_projects import source_repo_root
+from plugin.server.application.plugin_tool_environment import (
+    ToolEnvironment,
+    ToolEnvironmentError,
+    tool_environment,
+)
 from plugin.server.application.plugin_publish_status import (
     LocalStatus,
     RemoteGithubState,
+    literal_argument,
+    plugin_dir_status,
+    push_command,
     read_local_status,
     read_remote_github,
 )
 from plugin.server.application.plugins._env_budgets import env_seconds
+from plugin.server.application.plugins.operation_lock import serialized_plugin_operation
+from plugin.server.application.plugins.project_sources import same_source_directory
 from plugin.server.domain.plugin_project_errors import ProjectErrorCode as Code
 from plugin.server.domain.plugin_project_errors import project_error
+from plugin.server.infrastructure import authoring_project_store as store
 
 logger = get_logger("server.application.plugin_publish_tasks")
 
@@ -112,7 +121,7 @@ def _snapshot(task: _Task) -> dict[str, object]:
 class _Gate(NamedTuple):
     """Everything ``start_publish`` needs after the local preconditions pass."""
 
-    root: Path
+    environment: ToolEnvironment
     source_dir: Path
     plugin_id: str
     repository: str
@@ -121,34 +130,38 @@ class _Gate(NamedTuple):
 
 
 def _push_blockers(state: RepoState) -> list[str]:
-    from plugin.neko_plugin_cli.commands.release_cmd import (
-        _BRANCH_PLACEHOLDER,
-        _push_refspec,
-        _shell_argument,
-    )
-
     branch = state.branch
     if state.head is None:
         return ["the repository has no commits yet"]
     if state.detached:
         return ["HEAD is detached; check out the branch to publish from"]
-    # The messages name the branch; the command quotes it like the CLI's, and
-    # behind a placeholder a branch starting with + is named as its refspec.
-    refspec = _push_refspec(branch or "")
-    argument = _shell_argument(refspec, _BRANCH_PLACEHOLDER)
-    set_upstream = f"git push -u origin {argument}"
-    if argument == _BRANCH_PLACEHOLDER and refspec != branch:
-        set_upstream += f" (branch: {refspec})"
+    if state.head_pushed is True:
+        return []
+    command = push_command(state)
+    # As the publish page shows it: no raw name next to a command.
+    run = (
+        f"run {command}"
+        if command
+        else "push to an origin branch whose name a terminal can take literally"
+    )
+    # Names beside the command are quoted too; one no quoting keeps literal is
+    # left out of the sentence, as the publish page does.
+    branch_arg = literal_argument(branch) if branch else None
+    upstream_arg = literal_argument(state.upstream) if state.upstream else None
     if state.upstream is None:
-        return [f"branch {branch} has no upstream; run {set_upstream}"]
+        if branch_arg is None:
+            return [f"the current branch has no upstream; {run}"]
+        return [f"branch {branch_arg} has no upstream; {run}"]
     if not state.upstream.startswith("origin/"):
-        return [
-            f"branch {branch} tracks {state.upstream}, which is not on origin; "
-            f"run {set_upstream}"
-        ]
-    if state.head_pushed is not True:
-        return [f"HEAD is not pushed to {state.upstream}; run git push"]
-    return []
+        if branch_arg is None or upstream_arg is None:
+            return [f"the current branch does not track a branch on origin; {run}"]
+        return [f"branch {branch_arg} tracks {upstream_arg}, which is not on origin; {run}"]
+    if command is None:
+        # Other reasons (a setup-repo command) may join this one in a message.
+        return [f"HEAD is not pushed to its origin branch; {run}"]
+    if upstream_arg is None:
+        return [f"HEAD is not pushed yet; {run}"]
+    return [f"HEAD is not pushed to {upstream_arg}; {run}"]
 
 
 def _release_blockers(local: LocalStatus) -> list[str]:
@@ -162,16 +175,19 @@ def _release_blockers(local: LocalStatus) -> list[str]:
             "the git working tree has uncommitted changes: " + ", ".join(state.dirty_paths)
         )
     reasons.extend(_push_blockers(state))
-    from plugin.neko_plugin_cli.commands.release_cmd import _placeholder_note, _plugin_dir_argument
     from plugin.neko_plugin_cli.repo_action_migration import ActionFileStatus
 
     workflow = local.actions.get(_RELEASE_WORKFLOW)
     if workflow != ActionFileStatus.CURRENT:
-        reasons.append(
-            f"the standard release workflow {_RELEASE_WORKFLOW} is {workflow or 'missing'}; "
-            f"run neko-plugin setup-repo {_plugin_dir_argument(local.source_dir, '')} "
-            f"--upgrade-github-actions{_placeholder_note(local.source_dir)}"
+        # As the publish page's guide shows it: no raw path next to a command.
+        directory = plugin_dir_status(local.source_dir)["plugin_dir_argument"]
+        fix = "apply the workflow update in the plugin workbench, or " + (
+            f"run neko-plugin setup-repo {directory} --upgrade-github-actions"
+            if directory
+            else "(the plugin folder path cannot be typed literally into a terminal) "
+            "rename or move the folder, then run neko-plugin setup-repo on it with --upgrade-github-actions"
         )
+        reasons.append(f"the standard release workflow {_RELEASE_WORKFLOW} is {workflow or 'missing'}; {fix}")
     if state.tag_exists and state.tag_at_head is False:
         reasons.append(
             f"tag {state.tag} already points at another commit; bump the version in plugin.toml"
@@ -181,13 +197,10 @@ def _release_blockers(local: LocalStatus) -> list[str]:
 
 def _local_gate(project_id: str, mode: PublishMode) -> _Gate:
     """Refuse to start unless the CLI's own local preconditions already hold."""
-    root = source_repo_root()
-    if root is None:
-        raise project_error(
-            Code.PUBLISH_UNAVAILABLE,
-            "Publishing needs a source checkout; it is unavailable in a packaged build.",
-            503,
-        )
+    try:
+        environment = tool_environment()
+    except ToolEnvironmentError as exc:
+        raise project_error(Code.PUBLISH_UNAVAILABLE, str(exc), 503) from exc
     local = read_local_status(project_id)
     state = local.repository
     reasons: list[str] = []
@@ -204,7 +217,7 @@ def _local_gate(project_id: str, mode: PublishMode) -> _Gate:
         raise project_error(Code.PUBLISH_NOT_READY, "; ".join(reasons), 409)
     assert state.github_repository is not None  # the check above raised without it
     return _Gate(
-        root=root,
+        environment=environment,
         source_dir=local.source_dir,
         plugin_id=local.plugin_id,
         repository=state.github_repository,
@@ -278,7 +291,7 @@ def _verified_release_url(gate: _Gate, remote: RemoteGithubState) -> str:
 async def start_publish(project_id: str, mode: PublishMode) -> dict[str, object]:
     gate = await asyncio.to_thread(_local_gate, project_id, mode)
     budget = env_seconds("NEKO_PLUGIN_PUBLISH_BUDGET", 1200.0)
-    argv = [sys.executable, "-m", "plugin.neko_plugin_cli.cli", "publish"]
+    argv = gate.environment.command("publish")
     release_url = ""
     if mode == "market_notify":
         remote = await read_remote_github(
@@ -306,6 +319,14 @@ async def start_publish(project_id: str, mode: PublishMode) -> dict[str, object]
     task = _Task(
         task_id=uuid4().hex, project_id=project_id, mode=mode, release_url=release_url
     )
+    return await _queue_publish(task, argv, gate, budget)
+
+
+@serialized_plugin_operation
+async def _queue_publish(task: _Task, argv: list[str], gate: _Gate, budget: float) -> dict[str, object]:
+    # Reserve and register under the lifecycle lock; all GitHub I/O above and
+    # the publication worker below run outside this short critical section.
+    project_id = task.project_id
     with _lock:
         active_id = _active.get(project_id)
         active = _tasks.get(active_id) if active_id else None
@@ -315,8 +336,15 @@ async def start_publish(project_id: str, mode: PublishMode) -> dict[str, object]
                 f"a publish task is already running for project {project_id}",
                 409,
             )
-        # Shared with precheck and create-repo: they touch the same tree.
-        claim_project(project_id, "publish")
+    # The remote gate was read before waiting for this lock. Recheck the
+    # registration after reserving it, before any publication worker can run.
+    await asyncio.to_thread(claim_project, project_id, "publish")
+    try:
+        await asyncio.to_thread(_require_publish_registration, project_id, gate.source_dir)
+    except BaseException:
+        release_project(project_id)
+        raise
+    with _lock:
         _prune()
         _tasks[task.task_id] = task
         _active[project_id] = task.task_id
@@ -328,6 +356,16 @@ async def start_publish(project_id: str, mode: PublishMode) -> dict[str, object]
     _workers[task.task_id] = worker
     worker.add_done_callback(lambda _done, task_id=task.task_id: _workers.pop(task_id, None))
     return snapshot
+
+
+def _require_publish_registration(project_id: str, source_dir: Path) -> None:
+    record = next((item for item in store.list_records() if item.project_id == project_id), None)
+    if record is None:
+        raise project_error(Code.PROJECT_NOT_FOUND, f"unknown project: {project_id}", 404)
+    if not record.source_dir.is_dir() or not same_source_directory(record.source_dir, source_dir):
+        raise project_error(
+            Code.PUBLISH_NOT_READY, "The project source changed; refresh publishing status", 409,
+        )
 
 
 def latest_publish_task(project_id: str) -> dict[str, object]:
@@ -368,13 +406,15 @@ def _prune() -> None:
             _active.pop(task.project_id, None)
 
 
-def _stream(task: _Task, argv: list[str], cwd: Path) -> tuple[int | None, str]:
+def _stream(task: _Task, argv: list[str], environment: ToolEnvironment) -> tuple[int | None, str]:
     """Run the CLI to completion, collecting its output. Called in a thread."""
     with _lock:
         if task.cancel_requested or task.stop_requested:
             return None, ""
     try:
-        process = start_cli(argv, cwd=cwd, merge_stderr=True)
+        process = start_cli(
+            argv, cwd=environment.cwd, merge_stderr=True, env=environment.env, replace_env=True
+        )
     except OSError as exc:
         return None, f"publish command could not start: {exc}"
     with _lock:
@@ -476,7 +516,7 @@ async def _timeout_message(task: _Task, gate: _Gate, budget: float) -> str:
 
 
 async def _run_task(task: _Task, argv: list[str], gate: _Gate, budget: float) -> None:
-    stream = asyncio.create_task(asyncio.to_thread(_stream, task, argv, gate.root))
+    stream = asyncio.create_task(asyncio.to_thread(_stream, task, argv, gate.environment))
     returncode: int | None = None
     spawn_error = ""
     timeout_message = ""

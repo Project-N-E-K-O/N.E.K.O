@@ -15,6 +15,7 @@ from memory import cold_store
 from memory.evidence import count_fact_sources
 from memory.introspection import PERMANENT_SUPPRESSION_KEY, is_permanently_suppressed
 from memory.long_term_merge import COLD_MAX, coldened, empty_evidence, merge_retirement
+from memory.scopes import is_legacy_private_entry
 from utils.long_term_memory_protocol import MAX_ENTRIES, SCHEMA_VERSION, document, head
 from utils.recent_memory_protocol import canonical
 
@@ -101,8 +102,18 @@ def consistent_view_read(path):
         validate()
 
 
+_FACT_ARCHIVE_SHARD_RELATIVE_RE = re.compile(
+    r"^fact_archive/[0-9]{4}-[0-9]{2}-[0-9]{2}_[0-9a-f]{8}\.json$"
+)
+
+
 def managed_path(relative):
-    return relative in FILES.values() or relative == 'reflections_archive.json' or cold_store.is_managed_relative(relative)
+    return (
+        relative in FILES.values()
+        or relative == 'reflections_archive.json'
+        or cold_store.is_managed_relative(relative)
+        or bool(_FACT_ARCHIVE_SHARD_RELATIVE_RE.match(relative))
+    )
 
 
 def view_files(views):
@@ -179,7 +190,7 @@ def merge_fact_source_evidence(previous, incoming):
 
 
 def private(entry):
-    return not isinstance(entry, dict) or not (entry.get('scope') or entry.get('subject_kind'))
+    return not isinstance(entry, dict) or is_legacy_private_entry(entry)
 
 
 def _entry_id(subject, native):
@@ -189,8 +200,22 @@ def _entry_id(subject, native):
 def read_views(directory, *, recovering=False, repair_archive=None):
     if not recovering:
         require_consistent_views(directory)
+    from memory.archive_shards import read_fact_archive_sync
+    from memory.facts._shared import _fact_scoped_identity
+
     result = {}
     for key, filename in FILES.items():
+        if key == 'archive':
+            try:
+                value = read_fact_archive_sync(
+                    str(directory),
+                    strict=True,
+                    identity_fn=_fact_scoped_identity,
+                )
+            except RuntimeError as error:
+                raise ValueError('invalid_long_term_memory') from error
+            result[key] = value
+            continue
         path = Path(directory) / filename
         try:
             value = json.loads(path.read_text(encoding='utf-8'))
@@ -388,7 +413,11 @@ def export_document(views, completed_at, *, source_evidence=None):
                 times = [source_time(key) for key in selected]
                 if all(value is not None for value in times): metadata['sourceCreatedAt'] = max(times)
                 else: metadata.pop('sourceCreatedAt', None)
-            if native.get('source') in ('user_observation', 'ai_disclosure', 'chat'): metadata['source'] = native['source']
+            metadata['source'] = (
+                native['source']
+                if native.get('source') in ('user_observation', 'ai_disclosure', 'chat')
+                else 'user_observation'
+            )
             # Rows written before the marker existed were never queued for judging.
             metadata.update(importance=native.get('importance', 5), absorbed=bool(native.get('absorbed')), archived=archived,
                             signalJudged=bool(native.get('signal_processed', True)))
@@ -400,6 +429,13 @@ def export_document(views, completed_at, *, source_evidence=None):
             elif native.get('arbitration_restored_at'):
                 for field in ('status', 'archivedAt', 'supersededById', 'arbitrationAction'):
                     metadata.pop(field, None)
+            if archived and native.get('weak_archived_at'):
+                # Carry weak-clue archival using existing v2/v3 protocol fields so
+                # synced devices restore weak_archived_at and allow restatements.
+                metadata['archivedAt'] = timestamp(native['weak_archived_at'])
+                metadata['archiveReason'] = 'age'
+            elif not archived:
+                metadata.pop('archiveReason', None)
             if native.get('event_start_at') and ('eventAt' in metadata or not native.get('_sync_metadata')):
                 metadata['eventAt'] = timestamp(native['event_start_at'])
         if kind == 'reflection':
@@ -587,7 +623,11 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
              or (incoming['schemaVersion'] == 1 and row.get('status') not in ('confirmed', 'promoted')
                  and (not isinstance(row.get('id'), str)
                       or (row.get('entity'), row.get('id')) not in incoming_reflections)))]
-    incoming_fact_sources = {row['id']: _incoming_fact_source(row) for row in incoming['entries'] if row['kind'] == 'fact'}
+    incoming_fact_sources = {
+        row['id']: _incoming_fact_source(row, local_facts)
+        for row in incoming['entries']
+        if row['kind'] == 'fact'
+    }
     withdrawn_facts = ({row['id'] for row in incoming['entries']
                         if row['kind'] == 'fact' and row['metadata'].get('status') == 'retracted'}
                        | {item['id'] for item in cold if item['kind'] == 'fact' and item['status'] == 'retracted'})
@@ -608,7 +648,7 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
     for row in incoming['entries']:
         if row['kind'] == 'fact':
             fact_subjects.setdefault(row['id'], set()).add(row['subject'])
-            fact_copy_sources.setdefault(row['id'], set()).add(_incoming_fact_source(row))
+            fact_copy_sources.setdefault(row['id'], set()).add(_incoming_fact_source(row, local_facts))
     for item in cold:
         if item['kind'] == 'fact':
             fact_subjects.setdefault(item['id'], set()).add(item['subject'])
@@ -680,7 +720,7 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                         native[field] = deepcopy(previous[field])
             result['persona'][subject]['facts'].append(native)
         elif kind == 'fact':
-            native.update(entity=subject, source=_incoming_fact_source(row),
+            native.update(entity=subject, source=_incoming_fact_source(row, local_facts),
                           importance=meta.get('importance', 5), absorbed=bool(meta.get('absorbed')),
                           # Only a schema 3 writer can say a fact still waits for judging.
                           signal_processed=bool(meta.get('signalJudged', True)),
@@ -706,6 +746,13 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                 native.update(proof)
             if meta.get('eventAt') is not None:
                 native['event_start_at'] = iso(meta['eventAt'])
+            if meta.get('archived') and meta.get('archiveReason') == 'age' and not meta.get('absorbed'):
+                native['weak_archived_at'] = (
+                    iso(meta['archivedAt'])
+                    if meta.get('archivedAt') is not None
+                    else iso(incoming['completedAt'])
+                )
+                native.pop('archived_at', None)
             result['archive' if meta.get('archived') else 'facts'].append(native)
         else:
             previous = local_reflections.get((subject, row['id']), {})
@@ -792,8 +839,16 @@ def _carried_fact_accounting(native, meta, fact_sources, withdrawn, previous, sh
         native['fact_source_counts'] = dict(carried)
 
 
-def _incoming_fact_source(row):
-    return row['metadata'].get('source', 'ai_disclosure' if row['subject'] == 'neko' else 'user_observation')
+def _incoming_fact_source(row, local_facts=None):
+    source = row['metadata'].get('source')
+    if source in ('user_observation', 'ai_disclosure', 'chat'):
+        return source
+    if local_facts is not None:
+        previous = local_facts.get((row['subject'], row['id']), {})
+        prev_source = previous.get('source')
+        if prev_source in ('user_observation', 'ai_disclosure', 'chat'):
+            return prev_source
+    return 'user_observation'
 
 
 def _incoming_cold(incoming, previous_state, current_schema):
@@ -897,13 +952,58 @@ def retirement_evidence(directory):
             for row in state.get('evidence', {}).get('retirements', [])]
 
 
-def retirement_source_prompt(directory, messages, formatted, names):
+def retirement_source_prompt(
+    directory,
+    messages,
+    formatted,
+    names,
+    *,
+    lang=None,
+    per_message_max_tokens: int | None = None,
+    total_max_tokens: int | None = None,
+):
     if not messages:
         return formatted, ''
+    from config.prompts.prompts_memory import (
+        get_fact_source_context_tag,
+        get_playing_game_context_tag,
+    )
     from memory.facts import FactStore
-    # Exactly one source position per stored message, including multiline bodies.
-    numbered = '\n'.join(f'[SOURCE {index}] {message.type} ({names.get(message.type, message.type)}) | {FactStore._flatten_message_content(message.content)}'
-                         for index, message in enumerate(messages, 1))
+    from memory.message_sources import message_line_context, message_playing_game
+
+    def mark(message):
+        # A line said while the screen was shared, or a reply relaying a system
+        # push, carries its mark after the speaker (see FACT_SOURCE_CONTEXT_TAG).
+        # Messages read back from the stored rows hold it in additional_kwargs.
+        # Per-turn extraction (strong memory off) hands over the turn's own
+        # messages, which still hold it where Main stamped it.
+        kwargs = getattr(message, 'additional_kwargs', None)
+        msg_type = getattr(message, 'type', '')
+        context = kwargs.get('memory_line_context') if isinstance(kwargs, dict) else None
+        if not context:
+            context = message_line_context(message, msg_type)
+        context_tag = get_fact_source_context_tag(context, lang)
+        playing_game = message_playing_game(message, msg_type)
+        game_tag = (
+            get_playing_game_context_tag(playing_game[0], playing_game[1], lang)
+            if playing_game is not None
+            else ''
+        )
+        combined = f'{context_tag}{game_tag}'
+        return f' {combined}' if combined else ''
+
+    # Exactly one source position per stored message, including multiline bodies;
+    # long bodies or oversized windows use fair-share token capping (or stay uncapped
+    # when a caller such as aimport_external_daily passes 0/0 after its own lossless chunking).
+    # The mark sits in the line's prefix, so capping a body never cuts it.
+    numbered = FactStore._format_budgeted_conversation(
+        messages,
+        names,
+        numbered=True,
+        per_message_max_tokens=per_message_max_tokens,
+        total_max_tokens=total_max_tokens,
+        speaker_mark=mark,
+    )
     return numbered, ('\nFor each extracted fact include source_indices: a nonempty array of 1-based SOURCE message indices '
                       'that directly support this assertion. Return [] when there are no new facts. '
                       'Resolve first-person statements using the SOURCE speaker, not names mentioned in the text. '

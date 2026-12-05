@@ -77,7 +77,7 @@ import os
 import re
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any, Dict, Iterable, Mapping, Optional, Sequence
@@ -132,6 +132,7 @@ from memory.introspection import (
     is_permanently_suppressed,
     parse_actions,
 )
+from memory.text_matching import non_wide_echo_spans, script_echo_units
 from utils.config_manager import get_config_manager
 from utils.file_utils import atomic_write_json
 from utils.logger_config import get_module_logger
@@ -274,24 +275,34 @@ def _pick_sample_indices(
 ) -> set[int]:
     """Which messages enter the sample.
 
-    Round the sittings, newest first and each from its newest line back, so what
-    the model sees shows how she usually talks and one long evening cannot crowd
-    out the rest. A way of talking that truly recurs turns up in a fair sample
-    many times over; one that does not is not what this review is looking for.
+    Round the sittings newest first. Each round draws from both ends of a
+    sitting — newest tail lines first, then opening head lines — so a tight
+    budget still anchors on the newest sitting's newest lines while longer
+    sittings represent both openings and endings fairly.
     """
     costs = [count_tokens(text) + _LINE_OVERHEAD_TOKENS for text in texts]
     picked: set[int] = set()
     opened: set[int] = set()
     used = 0
-    by_session: dict[int, list[int]] = {}
+    by_session: dict[int, deque[int]] = {}
     for index, session in enumerate(sessions):
-        by_session.setdefault(session, []).append(index)
+        by_session.setdefault(session, deque()).append(index)
     queues = [by_session[session] for session in sorted(by_session, reverse=True)]
+    tail_quota = (_FILL_LINES_PER_ROUND + 1) // 2
     while any(queues):
         for queue in queues:
             taken = 0
-            while queue and taken < _FILL_LINES_PER_ROUND:
+            while queue and taken < tail_quota:
                 index = queue.pop()
+                cost = costs[index] + (0 if sessions[index] in opened else _SESSION_HEADER_TOKENS)
+                if used + cost > budget:
+                    continue
+                picked.add(index)
+                opened.add(sessions[index])
+                used += cost
+                taken += 1
+            while queue and taken < _FILL_LINES_PER_ROUND:
+                index = queue.popleft()
                 cost = costs[index] + (0 if sessions[index] in opened else _SESSION_HEADER_TOKENS)
                 if used + cost > budget:
                     continue
@@ -401,40 +412,59 @@ class _ScriptGuard:
 
     def __init__(self, replies: Iterable[str], phrases: Iterable[str], language: str) -> None:
         self._spaced = _short_language(language) in _SPACED_LANGUAGES
+        reply_list = list(replies)
         phrases = list(phrases)
-        sources = [*replies, *phrases]
-        self._phrases_compact = tuple(filter(None, (_compact(p) for p in phrases)))
+        sources = [*reply_list, *phrases]
+        self._phrases_units = tuple(filter(None, (script_echo_units(p) for p in phrases)))
         self._phrases_words = tuple(filter(None, (tuple(_words(p)) for p in phrases)))
-        # Letters and digits only inside each entry, so the newline can never be
-        # part of a run and a run cannot span two replies.
-        self._corpus = "\n".join(_compact(text) for text in sources)
         self._word_runs: set[tuple[str, ...]] = set()
-        if self._spaced:
-            for text in sources:
-                words = _words(text)
-                self._word_runs.update(
-                    tuple(words[i : i + _ECHO_WORDS])
-                    for i in range(len(words) - _ECHO_WORDS + 1)
+        self._unit_runs: set[tuple[str, ...]] = set()
+        self._non_wide_spans: set[tuple[str, ...]] = set()
+        for text in sources:
+            words = _words(text)
+            self._word_runs.update(
+                tuple(words[i : i + _ECHO_WORDS])
+                for i in range(len(words) - _ECHO_WORDS + 1)
+            )
+            if not self._spaced:
+                units = script_echo_units(text)
+                self._unit_runs.update(
+                    units[i : i + _ECHO_CHARACTERS]
+                    for i in range(len(units) - _ECHO_CHARACTERS + 1)
+                )
+        if not self._spaced:
+            # Within each reply independently, index contiguous >=2-word
+            # non-wide spans reaching _ECHO_CHARACTERS chars so short Latin
+            # catchphrases (e.g. "goodnight sweetie" or "I completely
+            # understand you") are still caught while single technical nouns
+            # like "markdown" are never flagged.
+            for text in reply_list:
+                self._non_wide_spans.update(
+                    non_wide_echo_spans(script_echo_units(text), _ECHO_CHARACTERS)
                 )
 
     def echoes(self, text: str) -> bool:
         if _QUOTE_RE.search(text):
             return True
-        if self._spaced:
-            words = _words(text)
-            if any(
-                tuple(words[i : i + _ECHO_WORDS]) in self._word_runs
-                for i in range(len(words) - _ECHO_WORDS + 1)
-            ):
-                return True
-            return any(_is_sublist(phrase, words) for phrase in self._phrases_words)
-        compact = _compact(text)
+        words = _words(text)
         if any(
-            compact[i : i + _ECHO_CHARACTERS] in self._corpus
-            for i in range(len(compact) - _ECHO_CHARACTERS + 1)
+            tuple(words[i : i + _ECHO_WORDS]) in self._word_runs
+            for i in range(len(words) - _ECHO_WORDS + 1)
         ):
             return True
-        return any(phrase in compact for phrase in self._phrases_compact)
+        if self._spaced:
+            return any(_is_sublist(phrase, words) for phrase in self._phrases_words)
+        units = script_echo_units(text)
+        if any(
+            units[i : i + _ECHO_CHARACTERS] in self._unit_runs
+            for i in range(len(units) - _ECHO_CHARACTERS + 1)
+        ):
+            return True
+        if self._non_wide_spans and not self._non_wide_spans.isdisjoint(
+            non_wide_echo_spans(units, _ECHO_CHARACTERS)
+        ):
+            return True
+        return any(_is_sublist(phrase, units) for phrase in self._phrases_units)
 
 
 @dataclass
@@ -895,29 +925,42 @@ class BehaviorNoteStore:
         return os.path.join(ensure_character_dir(memory_dir, name), BEHAVIOR_NOTES_FILENAME)
 
     def read(self, name: str) -> Optional[Dict[str, Any]]:
-        """The stored payload, normalized; None when absent or unreadable."""
+        """The stored payload, normalized; None when absent or damaged.
+
+        Raises OSError on filesystem read errors (other than FileNotFoundError)
+        and ValueError when an on-disk dict carries an unsupported schema_version.
+        """
         if not name:
             return None
         path = self._file_path(name)
         with _file_lock(f"{name}/{BEHAVIOR_NOTES_FILENAME}"):
-            if not os.path.exists(path):
-                return None
             try:
                 with open(path, encoding="utf-8") as f:
                     raw = json.load(f)
-            except Exception as exc:  # A damaged file reads as absent.
+            except FileNotFoundError:
+                return None
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
                 logger.warning(
-                    "[BehaviorNotes] load failed for %s, treating as absent: %s",
+                    "[BehaviorNotes] damaged file for %s, treating as absent: %s",
                     name, type(exc).__name__,
                 )
                 return None
+        if isinstance(raw, dict) and raw.get("schema_version") != SCHEMA_VERSION:
+            logger.warning(
+                "[BehaviorNotes] unsupported schema_version %r for %s",
+                raw.get("schema_version"),
+                name,
+            )
+            raise ValueError(
+                f"Unsupported behavior notes schema_version: {raw.get('schema_version')!r}"
+            )
         return _normalize_payload(raw)
 
     async def aread(self, name: str) -> Optional[Dict[str, Any]]:
         return await asyncio.to_thread(self.read, name)
 
     def write(self, name: str, payload: Mapping[str, Any]) -> bool:
-        """Replace the file; False when fenced or the write failed.
+        """Replace the file; False when fenced, foreign-schema, or the write failed.
 
         Raises MaintenanceModeError while a cloud apply is replacing the
         character's memory, like every other memory writer.
@@ -933,6 +976,25 @@ class BehaviorNoteStore:
                 target = self._write_file_path(name)
                 if target is None:
                     logger.info("[BehaviorNotes] %s: write fenced, update dropped", name)
+                    return False
+                try:
+                    with open(target, encoding="utf-8") as f:
+                        existing_raw = json.load(f)
+                except FileNotFoundError:
+                    existing_raw = None
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    existing_raw = None
+                except OSError as exc:
+                    logger.warning(
+                        "[BehaviorNotes] save refused for %s: cannot inspect existing file (%s)",
+                        name, type(exc).__name__,
+                    )
+                    return False
+                if isinstance(existing_raw, dict) and existing_raw.get("schema_version") != SCHEMA_VERSION:
+                    logger.warning(
+                        "[BehaviorNotes] save refused for %s: foreign schema_version %r",
+                        name, existing_raw.get("schema_version"),
+                    )
                     return False
                 try:
                     atomic_write_json(target, dict(payload), indent=2, ensure_ascii=False)
@@ -953,7 +1015,14 @@ class BehaviorNoteStore:
         session speaks yields nothing, and neither does a lapsed note. Whole notes
         drop, oldest renewal first, until the block fits the token budget.
         """
-        payload = self.read(name)
+        try:
+            payload = self.read(name)
+        except (OSError, ValueError) as exc:
+            logger.warning(
+                "[BehaviorNotes] prompt_block skipped for %s: %s",
+                name, type(exc).__name__,
+            )
+            return ""
         if payload is None or _short_language(payload["language"]) != _short_language(lang):
             return ""
         ts = float(now if now is not None else time.time())

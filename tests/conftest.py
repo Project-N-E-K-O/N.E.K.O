@@ -102,6 +102,17 @@ def _compat_asyncio_run(main, *, debug=None, loop_factory=None):
 asyncio.runners.Runner.run = _nested_runner_run
 asyncio.run = _compat_asyncio_run
 
+# Load anyio's asyncio backend now, before any test can patch asyncio. It binds
+# `from asyncio import sleep` once per process, so a test that patches the
+# global asyncio.sleep while the backend loads for the first time would leave
+# anyio.sleep_forever() returning at once and break later TestClient WebSockets.
+try:
+    import anyio._backends._asyncio  # noqa: E402,F401
+except ImportError:
+    # The module is private to anyio. If a release moves it, skip the preload
+    # rather than fail collection of every test.
+    pass
+
 import os
 import sys
 import threading
@@ -177,6 +188,14 @@ from tests.storage_root_env_guard import (  # noqa: E402
     pytest_sessionstart,  # noqa: F401
 )
 
+# xdist crash guard (tests/xdist_crash_guard.py): with --max-worker-restart 0 (Windows CI), a
+# worker that crashes before reporting its collection would otherwise end the run green with no
+# test run. Hooks are discovered by name; the import has no explicit call site but is not dead code.
+from tests.xdist_crash_guard import (  # noqa: E402
+    pytest_sessionfinish,  # noqa: F401
+    pytest_testnodedown,  # noqa: F401
+)
+
 
 @pytest.fixture
 def real_root_resolution():
@@ -213,6 +232,12 @@ def pytest_configure(config):
 
     if not config.pluginmanager.is_registered(teardown_watchdog):
         config.pluginmanager.register(teardown_watchdog, "neko-teardown-watchdog")
+    # Real-data write guard (tests/real_data_write_guard.py): a test that tries to write
+    # into this machine's real N.E.K.O directories fails with the path and the stack.
+    # A plugin of its own for the same reason as the watchdog above.
+    from tests import real_data_write_guard
+
+    real_data_write_guard.register(config)
     config.addinivalue_line("markers", "manual: requires human supervision and real API/screen/browser")
     config.addinivalue_line("markers", "unit: unit tests")
     config.addinivalue_line("markers", "frontend: frontend integration tests")

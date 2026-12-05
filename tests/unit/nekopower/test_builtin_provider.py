@@ -36,6 +36,9 @@ from config.prompts.prompts_nekopower_builtin import (
     BROWSER_TOOL_NAMES,
     BROWSER_TOOLS,
     COMPUTER_TOOL,
+    HEADLESS_BROWSER_SCREENSHOT_TOOL_NAME,
+    HEADLESS_BROWSER_TOOL_NAMES,
+    HEADLESS_BROWSER_TOOLS,
 )
 from nekopower.builtin import desktop as desktop_module
 from nekopower.builtin import provider as provider_module
@@ -45,6 +48,7 @@ from nekopower.builtin.devices import BrowserDeviceProvider, DesktopDeviceProvid
 from nekopower.builtin.provider import BuiltinToolProvider
 from nekopower.host.capabilities import (
     BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER,
     BUILTIN_GROUP_KEYBOARD_MOUSE,
     KIND_BUILTIN,
     BuiltinImage,
@@ -70,6 +74,8 @@ def no_real_desktop(monkeypatch: Any) -> None:
     clipboard.paste = _reached  # type: ignore[attr-defined]
     monkeypatch.setattr(desktop_module, "load_pyautogui", _reached)
     monkeypatch.setattr(desktop_module, "capture_frame", _reached)
+    monkeypatch.setattr(desktop_module, "default_ui_tree", lambda: None)
+    monkeypatch.setattr("nekopower.builtin.uia._ensure_com_for_thread", _reached)
     monkeypatch.setattr(desktop_module, "_pyautogui", None)
     monkeypatch.setattr(native, "capture_desktop_screenshot", _reached)
     monkeypatch.setitem(sys.modules, "pyautogui", None)
@@ -89,6 +95,7 @@ class Switches:
         self.states: dict[str, tuple[bool, str]] = {
             BUILTIN_GROUP_KEYBOARD_MOUSE: (True, ""),
             BUILTIN_GROUP_BROWSER: (True, ""),
+            BUILTIN_GROUP_HEADLESS_BROWSER: (True, ""),
         }
         self.asked: list[str] = []
 
@@ -178,7 +185,14 @@ class Rig:
         self.state = Switches()
         self.desktop = FakeDesktop()
         self.browser = FakeBrowserTools()
-        self.provider = BuiltinToolProvider(state=self.state, desktop=self.desktop, browser=self.browser, **options)
+        self.headless_browser = FakeBrowserTools()
+        self.provider = BuiltinToolProvider(
+            state=self.state,
+            desktop=self.desktop,
+            browser=self.browser,
+            headless_browser=self.headless_browser,
+            **options,
+        )
 
     def tool(self, name: str) -> Capability:
         (found,) = [item for item in self.provider.available() if item.tool_name == name]
@@ -209,10 +223,10 @@ async def until(predicate: Callable[[], Any], what: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_one_computer_tool_and_fifteen_browser_tools_are_listed(rig: Rig) -> None:
+def test_one_computer_tool_and_seventeen_browser_tools_are_listed(rig: Rig) -> None:
     listed = rig.provider.available()
-    assert [item.tool_name for item in listed] == ["computer", *BROWSER_TOOL_NAMES]
-    assert len(listed) == 16
+    assert [item.tool_name for item in listed] == ["computer", *BROWSER_TOOL_NAMES, *HEADLESS_BROWSER_TOOL_NAMES]
+    assert len(listed) == 35
     assert all(item.kind == KIND_BUILTIN and item.available and item.unavailable_reason == "" for item in listed)
     computer = listed[0]
     assert computer.group == computer.permission == BUILTIN_GROUP_KEYBOARD_MOUSE
@@ -220,20 +234,27 @@ def test_one_computer_tool_and_fifteen_browser_tools_are_listed(rig: Rig) -> Non
     assert computer.description == COMPUTER_TOOL["description"]
     assert computer.input_schema == COMPUTER_TOOL["parameters"]
     assert computer.one_step is False
-    browser = listed[1:]
+    browser = listed[1:18]
     assert {item.group for item in browser} == {BUILTIN_GROUP_BROWSER}
     assert {item.permission for item in browser} == {BUILTIN_GROUP_BROWSER}
     assert [item.id for item in browser] == [f"builtin:browser:{name}" for name in BROWSER_TOOL_NAMES]
     assert [item.input_schema for item in browser] == [definition["parameters"] for definition in BROWSER_TOOLS]
     assert [item.description for item in browser] == [definition["description"] for definition in BROWSER_TOOLS]
+    headless = listed[18:]
+    assert {item.group for item in headless} == {BUILTIN_GROUP_HEADLESS_BROWSER}
+    assert {item.permission for item in headless} == {BUILTIN_GROUP_HEADLESS_BROWSER}
+    assert [item.id for item in headless] == [f"builtin:headless_browser:{name}" for name in HEADLESS_BROWSER_TOOL_NAMES]
+    assert [item.input_schema for item in headless] == [definition["parameters"] for definition in HEADLESS_BROWSER_TOOLS]
+    assert [item.description for item in headless] == [definition["description"] for definition in HEADLESS_BROWSER_TOOLS]
 
 
 def test_the_computer_tool_and_the_browser_screenshot_are_the_tools_that_need_a_model_that_sees_pictures(rig: Rig) -> None:
     needing = [item.tool_name for item in rig.provider.available() if item.needs_images]
-    assert needing == ["computer", BROWSER_SCREENSHOT_TOOL_NAME]
+    assert needing == ["computer", BROWSER_SCREENSHOT_TOOL_NAME, HEADLESS_BROWSER_SCREENSHOT_TOOL_NAME]
     assert BROWSER_SCREENSHOT_TOOL_NAME == "browser_take_screenshot"
-    # The other fourteen work from text and are of use to any model.
-    assert len([item for item in rig.provider.available() if not item.needs_images]) == 14
+    assert HEADLESS_BROWSER_SCREENSHOT_TOOL_NAME == "headless_take_screenshot"
+    # The other sixteen tools per browser track work from text and are of use to any model.
+    assert len([item for item in rig.provider.available() if not item.needs_images]) == 32
 
 
 def test_every_tool_carries_the_state_of_its_group_as_of_now(rig: Rig) -> None:
@@ -245,18 +266,19 @@ def test_every_tool_carries_the_state_of_its_group_as_of_now(rig: Rig) -> None:
     rig.state.states[BUILTIN_GROUP_BROWSER] = (False, "not ready (AGENT_BROWSER_NOT_FOUND)")
     listed = rig.provider.available()
     assert (listed[0].available, listed[0].unavailable_reason) == (True, "")
-    assert all(not item.available and item.unavailable_reason == "not ready (AGENT_BROWSER_NOT_FOUND)" for item in listed[1:])
-    assert len(listed) == 16
+    assert all(not item.available and item.unavailable_reason == "not ready (AGENT_BROWSER_NOT_FOUND)" for item in listed[1:18])
+    assert all(item.available and item.unavailable_reason == "" for item in listed[18:])
+    assert len(listed) == 35
 
 
 def test_listing_asks_each_group_once_and_touches_neither_the_desktop_nor_the_browser(rig: Rig) -> None:
     rig.provider.available()
-    assert rig.state.asked == [BUILTIN_GROUP_KEYBOARD_MOUSE, BUILTIN_GROUP_BROWSER]
-    assert rig.desktop.calls == [] and rig.browser.calls == []
+    assert rig.state.asked == [BUILTIN_GROUP_KEYBOARD_MOUSE, BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER]
+    assert rig.desktop.calls == [] and rig.browser.calls == [] and rig.headless_browser.calls == []
     # Nothing is made for listing either.
     bare = BuiltinToolProvider(state=Switches())
-    assert len(bare.available()) == 16
-    assert bare._desktop is None and bare._browser is None
+    assert len(bare.available()) == 35
+    assert bare._desktop is None and bare._browser is None and bare._headless_browser is None
     assert bare.browser_window() is None
 
 
@@ -871,6 +893,34 @@ async def test_a_browser_window_stays_only_where_the_browser_tools_say_they_show
     assert bare.browser_window_stays() is False
 
 
+async def test_browser_open_for_reuse_and_require_open_forward_to_browser_tools() -> None:
+    bare = BuiltinToolProvider(state=Switches())
+    assert bare.browser_open_for_reuse() is False and bare._browser is None
+
+    class Driver:
+        open_window = True
+        calls: list[tuple[str, dict[str, Any], bool]] = []
+
+        def has_open_window(self) -> bool:
+            return self.open_window
+
+        def window(self) -> dict[str, Any] | None:
+            return None
+
+        async def call(self, tool_name: str, arguments: dict[str, Any], *, refused: Any = None, require_open: bool = False) -> BuiltinOutcome:
+            self.calls.append((tool_name, dict(arguments), require_open))
+            return BuiltinOutcome(True, "ok")
+
+    driver = Driver()
+    bare._browser = driver  # type: ignore[assignment]
+    assert bare.browser_open_for_reuse() is True
+    driver.open_window = False
+    assert bare.browser_open_for_reuse() is False
+    cap = next(item for item in bare.available() if item.tool_name == "browser_list_pages")
+    outcome = await bare.run(cap, commission_id="c1", arguments={}, require_open=True)
+    assert outcome.success and driver.calls == [("browser_list_pages", {}, True)]
+
+
 async def test_saying_the_browser_is_no_longer_wanted_is_passed_on_and_closes_nothing() -> None:
     bare = BuiltinToolProvider(state=Switches())
     # Said of a browser that was never started: nothing to say it to, and no browser tools are made for it.
@@ -1175,3 +1225,90 @@ async def test_a_keyboard_call_whose_turn_comes_after_the_shutdown_began_is_refu
     assert one.success
     assert two == BuiltinOutcome(False, "keyboard and mouse control is shutting down with the application")
     assert len(rig.desktop.calls) == 1
+
+
+async def test_headless_and_everyday_tracks_run_and_close_independently(monkeypatch: Any) -> None:
+    seen_windows: list[Any] = []
+    rig = Rig(on_browser_window=seen_windows.append)
+    rig.headless_browser.window_info = {"bounds": {"x": 0, "y": 0, "width": 800, "height": 600}}
+    rig.browser.window_info = {"bounds": {"x": 10, "y": 20, "width": 1000, "height": 700}}
+
+    h_res = await rig.browse("headless_click", "c-headless", uid="1_1")
+    assert h_res.success
+    assert rig.headless_browser.calls == [("headless_click", {"uid": "1_1"})]
+    assert rig.browser.calls == []
+    assert seen_windows == []
+
+    rig.state.states[BUILTIN_GROUP_BROWSER] = (False, "switched off")
+    assert (await rig.browse("browser_click", "c-day", uid="1_2")).success is False
+    assert (await rig.browse("headless_click", "c-headless", uid="1_2")).success is True
+
+    rig.state.states[BUILTIN_GROUP_BROWSER] = (True, "")
+    b_res = await rig.browse("browser_click", "c-day", uid="1_3")
+    assert b_res.success and len(seen_windows) == 1
+
+    await rig.provider.close_headless_browser()
+    assert rig.headless_browser.closed == 1 and rig.browser.closed == 0
+
+    await rig.provider.aclose()
+    assert rig.headless_browser.closed == 2 and rig.browser.closed == 1
+
+
+def test_real_headless_track_uses_headless_only_session_and_clean_profile() -> None:
+    from config.nekopower_settings import HEADLESS_BROWSER_IDLE_CLOSE_SECONDS
+
+    bare = BuiltinToolProvider(state=Switches())
+    headless_driver = bare.headless_browser()
+    everyday_driver = bare.browser()
+    assert headless_driver is not everyday_driver
+    assert headless_driver.session._headless_only is True
+    assert headless_driver.session._tool_prefix == "headless_"
+    assert headless_driver._idle_close_seconds == HEADLESS_BROWSER_IDLE_CLOSE_SECONDS
+    assert everyday_driver.session._headless_only is False
+    assert everyday_driver.session._tool_prefix == "browser_"
+
+
+async def test_everyday_kill_unwaited_never_kills_later_headless_driver(rig: Rig) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    class _SlowKillBrowser(FakeBrowserTools):
+        def kill(self) -> None:
+            started.set()
+            release.wait(10)
+
+    class _TrackedHeadless(FakeBrowserTools):
+        def __init__(self) -> None:
+            super().__init__()
+            self.kills = 0
+
+        def kill(self) -> None:
+            self.kills += 1
+
+    rig.provider._browser = _SlowKillBrowser()  # type: ignore[assignment]
+    rig.provider._headless_browser = None  # type: ignore[assignment]
+    try:
+        # end_all triggers kill_browser_unwaited() while no headless driver exists yet.
+        rig.provider.kill_browser_unwaited()
+        await until(started.is_set, "everyday kill worker running")
+
+        # A new headless driver attaches while the everyday kill worker is still running.
+        later_headless = _TrackedHeadless()
+        rig.provider._headless_browser = later_headless  # type: ignore[assignment]
+    finally:
+        release.set()
+
+    await until(lambda: rig.provider._killing == set(), "everyday kill finishing")
+    assert later_headless.kills == 0
+
+
+async def test_overridden_track_aware_kill_browser_with_no_drivers_passes_tuple_group(rig: Rig, monkeypatch: Any) -> None:
+    seen_tracks: list[str] = []
+    rig.provider._browser = None
+    rig.provider._headless_browser = None
+    monkeypatch.setattr(rig.provider, "kill_browser", lambda *, track="all": seen_tracks.append(track))
+
+    rig.provider.kill_browser_unwaited()
+    await until(lambda: rig.provider._killing == set(), "overridden kill finishing")
+
+    assert seen_tracks == [BUILTIN_GROUP_BROWSER]

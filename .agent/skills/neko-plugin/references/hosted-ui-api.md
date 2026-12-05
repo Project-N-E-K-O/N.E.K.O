@@ -63,13 +63,21 @@ type HostedApi = {
   handler (change, click, drop) or right after a `useConfirm()` the user
   accepted; `userInitiated` does not apply here, later calls are rejected.
   The host asks the user before uploading. For several files call it once
-  per file in the same handler: calls made while the confirmation is open
-  join one dialog; accept starts all, cancel rejects all with
+  per file in the same handler: calls within about 100 ms of the first share
+  one dialog that lists every file; a call made after the dialog is shown is
+  rejected with `document_parse_busy` and never rides on that answer. Accept
+  starts all listed files, cancel rejects all with
   `document_parse_permission_denied`; aborting one call's `signal` drops only
-  that file. More than 20 waiting files reject with `document_parse_busy`.
-  Confirmation time counts toward `timeoutMs` (default 30 s from the call);
-  pass a larger one if needed. Other codes: `document_parse_timeout`,
-  `document_too_large` (16 MiB), `unsupported_document`.
+  that file. Accepted files are parsed at most 2 at a time app-wide, the rest
+  queue. A panel can have at most 20 files waiting, queued, or parsing; more
+  reject with `document_parse_busy`. Retry a busy rejection only from a new
+  user event (or right after an accepted `useConfirm()`); a retry from a
+  timer or other async code is rejected with
+  `document_parse_permission_denied`. Confirmation and queue time count
+  toward `timeoutMs` (default 30 s from the call); pass a larger one if
+  needed. Other codes: `document_parse_timeout`, `document_too_large`
+  (16 MiB), `unsupported_document`. A call aborted through its own `signal`
+  rejects with `name === "AbortError"` and no `code`, like `fetch()`.
 - `refresh`: reloads `@ui.context` state and re-renders.
 - `display`: `getState()`, `requestMode("focus" | "fullscreen")`, `exit()`,
   `onStateChange(listener)` (returns an unsubscribe function). Requests

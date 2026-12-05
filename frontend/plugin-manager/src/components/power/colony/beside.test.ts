@@ -18,7 +18,7 @@ import FamiliarBoard from '../home/FamiliarBoard.vue'
 import LandingCard from '../LandingCard.vue'
 import FamiliarColony from './FamiliarColony.vue'
 import { inTerritory } from './layout'
-import { BESIDE_POLL_MS, besideAsksOf, mayBeAsked } from './useBesideAsks'
+import { BESIDE_POLL_MS, besideAsksOf, besideMayBeAsked, mayBeAsked } from './useBesideAsks'
 
 const api = vi.hoisted(() => ({
   getBoard: vi.fn(), getTimeline: vi.fn(), getTimelineStart: vi.fn(), getWaits: vi.fn(),
@@ -175,11 +175,33 @@ describe('where such a question is looked for', () => {
       row({ id: 'c5', ask: null }),
     ]
     expect(besideAsksOf(rows)).toEqual([
-      { id: 'c9', title: 'Write the newsletter', project: 'Shop', ask: rows[0].ask, beside: 'shop', member: 'Shop/general-2' },
+      { id: 'c9', title: 'Write the newsletter', project: 'Shop', ask: rows[0].ask, beside: 'shop', member: 'Shop/general-2', leader: false },
     ])
   })
 
-  it('is read only while a project without a leader has a familiar at something', () => {
+  it('is among them as well where NekoPower asks whether a project gets a leader, and not where a familiar proposes one', () => {
+    const leader = { id: 'q7', kind: 'permission', category: 'staffing', options: ['once', 'deny'], detail: {
+      tool: 'staff', action: 'leader', title: 'Shop', project: 'Shop', reason: 'third_member', by: 'host',
+    } }
+    const proposed = { ...leader, detail: { ...leader.detail, reason: 'asked', by: 'Shop/general' } }
+    const rows = [row({ id: 'c7', ask: leader }), row({ id: 'c8', ask: proposed })]
+    expect(besideAsksOf(rows)).toEqual([
+      { id: 'c7', title: 'Write the newsletter', project: 'Shop', ask: leader, beside: '', member: '', leader: true },
+    ])
+  })
+
+  it('is read while a project has no leader: one may be asked about before anybody of it is at anything', () => {
+    expect(mayBeAsked(board())).toBe(true)
+    expect(mayBeAsked(null)).toBe(false)
+    expect(mayBeAsked(board([card({ state: 'idle', commission: null })]))).toBe(true)
+    expect(mayBeAsked(board([card(), card({ id: 'boss', leader: true, commission: null })]))).toBe(false)
+    const gone = board()
+    gone.projects![0].archived = true
+    expect(mayBeAsked(gone)).toBe(false)
+  })
+
+  it('is shown of another beside a busy one only while a project without a leader has a familiar at something', () => {
+    const mayBeAsked = besideMayBeAsked
     expect(mayBeAsked(board())).toBe(true)
     expect(mayBeAsked(board([card({ commission: { id: 'c1', title: 'x', status: 'waiting_user', started_at: 0 } })]))).toBe(true)
     expect(mayBeAsked(null)).toBe(false)
@@ -305,7 +327,7 @@ describe('the question in the colony', () => {
     expect(byTest('colony-ask-title')).toBeNull()
     await click(choice('deny'))
     expect(api.answerCommission).toHaveBeenCalledWith('c9', { choice: 'deny', text: undefined, question_id: 'q9' })
-    expect(byTest('colony-ask-error')?.textContent).toContain(words.errors.not_taken)
+    expect(byTest('colony-ask-error')?.textContent).toContain(words.ask.stale)
   })
 
   it('goes once it is taken back', async () => {
@@ -321,7 +343,7 @@ describe('the question in the colony', () => {
     expect(document.querySelector('[data-fact]')).toBeNull()
   })
 
-  it('goes at once when nobody is at anything any more, and is not looked for then', async () => {
+  it('goes at once when nobody is at anything any more', async () => {
     vi.useFakeTimers()
     await mount(FamiliarColony)
     expect(cat('beside:c9')).toBeTruthy()
@@ -331,10 +353,6 @@ describe('the question in the colony', () => {
     await flush()
     expect(cat('beside:c9')).toBeNull()
     expect(document.querySelector('[data-beside]')).toBeNull()
-    const calls = api.listCommissions.mock.calls.length
-    await vi.advanceTimersByTimeAsync(BESIDE_POLL_MS * 3)
-    await flush()
-    expect(api.listCommissions.mock.calls.length).toBe(calls)
   })
 
   it('is not looked for in a project with a leader', async () => {
@@ -360,6 +378,109 @@ describe('the question on the board', () => {
     api.listCommissions.mockResolvedValue(asked([row({ project: words.home.loose, ask: beside({ detail: { ...beside().detail, beside_session: 'gone' } }) })]))
     await mount(FamiliarBoard)
     expect(document.querySelector('[data-hive="loose"] [data-testid="beside-ask"]')).toBeNull()
+  })
+
+  it('says on the card of the familiar that a sentence added to its answer was not taken, also once its commission is done', async () => {
+    const ask = { id: 'q1', kind: 'permission', category: 'run_command', detail: { command: 'npm test' }, options: ['once', 'deny'] }
+    const waiting = card({ state: 'waiting_user', commission: { id: 'c1', title: 'Run the tests', status: 'waiting_user', started_at: 0, ask } })
+    api.getBoard.mockResolvedValue(board([waiting]))
+    api.listCommissions.mockResolvedValue(asked([]))
+    await mount(FamiliarBoard)
+    const here = () => document.querySelector(`[data-familiar="${waiting.id}"]`)
+    // Answered, the sentence lost; and by the time the board is read again its commission is done.
+    api.answerCommission.mockResolvedValue({ success: true, note_taken: false })
+    api.getBoard.mockResolvedValue(board([card({ state: 'idle', commission: null })], 'r2'))
+    await click(here()?.querySelector('[data-choice="deny"]'))
+    await flush()
+    expect(here()?.querySelector('[data-testid="familiar-ask"]')).toBeNull()
+    expect(here()?.querySelector('[data-testid="familiar-card-error"]')?.textContent).toContain(words.ask.noteLost)
+  })
+
+  it('keeps the words of a later answer for their own while, though those of an earlier one read the same', async () => {
+    vi.useFakeTimers()
+    const ask = (id: string) => ({ id, kind: 'permission', category: 'run_command', detail: { command: 'npm test' }, options: ['once', 'deny'] })
+    const waiting = (id: string) => card({ state: 'waiting_user', commission: { id: 'c1', title: 'Run the tests', status: 'waiting_user', started_at: 0, ask: ask(id) } })
+    api.getBoard.mockResolvedValue(board([waiting('q1')]))
+    api.listCommissions.mockResolvedValue(asked([]))
+    await mount(FamiliarBoard)
+    api.answerCommission.mockResolvedValue({ success: true, note_taken: false })
+    // Answered, the sentence lost; it asks the next thing, which is answered just before those words would go.
+    api.getBoard.mockResolvedValue(board([waiting('q2')], 'r2'))
+    await click(document.querySelector('[data-familiar="shop"] [data-choice="deny"]'))
+    await flush()
+    expect(byTest('familiar-card-error')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(14900)
+    api.getBoard.mockResolvedValue(board([card({ state: 'idle', commission: null })], 'r3'))
+    let back: (value: unknown) => void = () => {}
+    api.answerCommission.mockReturnValue(new Promise(resolve => { back = resolve }))
+    await click(document.querySelector('[data-familiar="shop"] [data-choice="deny"]'))
+    await flush()
+    expect(api.answerCommission).toHaveBeenCalledTimes(2)
+    // What was said of the last answer is not about this one, which is on its way.
+    expect(byTest('familiar-card-error')).toBeNull()
+    back({ success: true, note_taken: false })
+    await flush()
+    // The time of the first ones is up: these are not theirs to take away.
+    await vi.advanceTimersByTimeAsync(500)
+    expect(byTest('familiar-card-error')?.textContent).toContain(words.ask.noteLost)
+    await vi.advanceTimersByTimeAsync(14000)
+    expect(byTest('familiar-card-error')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(byTest('familiar-card-error')).toBeNull()
+  })
+
+  it('says it above the board where the familiar has no card on it any more by the time the board is read again', async () => {
+    vi.useFakeTimers()
+    const ask = { id: 'q1', kind: 'permission', category: 'run_command', detail: { command: 'npm test' }, options: ['once', 'deny'] }
+    const waiting = card({ state: 'waiting_user', commission: { id: 'c1', title: 'Run the tests', status: 'waiting_user', started_at: 0, ask } })
+    const other = card({ id: 'desk', name: 'Shop/desk', commission: null, state: 'idle' })
+    api.getBoard.mockResolvedValue(board([waiting, other]))
+    api.listCommissions.mockResolvedValue(asked([]))
+    await mount(FamiliarBoard)
+    // While its card is there, the card says it and nothing is said above the board.
+    api.answerCommission.mockResolvedValue({ success: true, note_taken: false })
+    api.getBoard.mockResolvedValue(board([card({ state: 'idle', commission: null }), other], 'r2'))
+    await click(document.querySelector(`[data-familiar="${waiting.id}"] [data-choice="deny"]`))
+    await flush()
+    expect(byTest('familiar-card-error')?.textContent).toContain(words.ask.noteLost)
+    expect(byTest('board-answer-note')).toBeNull()
+    // Read again, the familiar that was answered is gone from the board.
+    api.getBoard.mockResolvedValue(board([other], 'r3'))
+    await vi.advanceTimersByTimeAsync(2100)
+    await flush()
+    expect(document.querySelector(`[data-familiar="${waiting.id}"]`)).toBeNull()
+    expect(byTest('board-answer-note')?.textContent).toBe(words.ask.noteLost)
+  })
+
+  it('takes those words away again after a while: nothing else would, once the familiar is back at its work', async () => {
+    vi.useFakeTimers()
+    const ask = { id: 'q1', kind: 'permission', category: 'run_command', detail: { command: 'npm test' }, options: ['once', 'deny'] }
+    const waiting = card({ state: 'waiting_user', commission: { id: 'c1', title: 'Run the tests', status: 'waiting_user', started_at: 0, ask } })
+    api.getBoard.mockResolvedValue(board([waiting]))
+    api.listCommissions.mockResolvedValue(asked([]))
+    await mount(FamiliarBoard)
+    api.answerCommission.mockResolvedValue({ success: true, note_taken: false })
+    api.getBoard.mockResolvedValue(board([card({ state: 'idle', commission: null })], 'r2'))
+    await click(document.querySelector(`[data-familiar="${waiting.id}"] [data-choice="deny"]`))
+    await flush()
+    expect(byTest('familiar-card-error')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(14000)
+    expect(byTest('familiar-card-error')).toBeTruthy()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(byTest('familiar-card-error')).toBeNull()
+  })
+
+  it('says above the board that a sentence added to that answer was not taken: it is of no familiar\'s card', async () => {
+    api.answerCommission.mockResolvedValue({ success: true, note_taken: false })
+    await mount(FamiliarBoard)
+    await click(choice('once', byTest('beside-ask')!))
+    await flush()
+    expect(byTest('board-answer-note')?.textContent).toBe(words.ask.noteLost)
+    // Not about the next answer.
+    api.answerCommission.mockResolvedValue({ success: true })
+    await click(choice('deny', byTest('beside-ask')!))
+    await flush()
+    expect(byTest('board-answer-note')).toBeNull()
   })
 
   it('stands under the busy one, answered with a button', async () => {
@@ -400,7 +521,7 @@ describe('the question on the board', () => {
     api.answerCommission.mockRejectedValue(refusal('not_taken'))
     await mount(FamiliarBoard)
     await click(choice('deny', byTest('beside-ask')!))
-    expect(byTest('beside-error')?.textContent).toContain(words.errors.not_taken)
+    expect(byTest('beside-error')?.textContent).toContain(words.ask.stale)
     // It can be answered again.
     expect(choice('once', byTest('beside-ask')!)?.hasAttribute('disabled')).toBe(false)
   })

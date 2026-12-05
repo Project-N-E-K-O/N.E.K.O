@@ -23,6 +23,8 @@
     </div>
 
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" data-testid="commissions-error" />
+    <!-- Of an answer that was taken while the sentence added to it was not. Above the list: the commission may not be in it any more. -->
+    <el-alert v-if="answered" :title="answered" type="warning" show-icon class="block" data-testid="commission-answer-note" @close="answered = ''" />
     <p v-if="loaded && !rows.length" class="muted pad" data-testid="commissions-empty">{{ t('power.commissions.empty') }}</p>
 
     <table v-if="rows.length" class="rows" data-testid="commissions-table">
@@ -42,10 +44,16 @@
           <tr class="row" :class="{ child: row.child, open: opened === row.item.id }" :data-commission="row.item.id" @click="toggle(row.item)">
             <td><span class="state" :class="`state--${row.item.status}`">{{ statusName(row.item.status) }}</span></td>
             <td class="what">
-              <button
-                type="button" class="title" :aria-expanded="opened === row.item.id" :aria-controls="`commission-detail-${row.item.id}`"
-                @click.stop="toggle(row.item)"
-              >{{ row.item.title }}</button>
+              <div class="what-cell">
+                <button
+                  type="button" class="title" :aria-expanded="opened === row.item.id" :aria-controls="`commission-detail-${row.item.id}`"
+                  @click.stop="toggle(row.item)"
+                >{{ row.item.title }}</button>
+                <button
+                  type="button" class="detail-link" :data-testid="`commission-row-detail-${row.item.id}`"
+                  @click.stop="openDetail(row.item)"
+                >{{ t('power.commissions.openDetail') }} ↗</button>
+              </div>
             </td>
             <td>{{ doer(row.item) }}</td>
             <td>{{ row.item.project || t('power.home.loose') }}</td>
@@ -64,16 +72,36 @@
                 }) }}
                 <template v-if="usage.limit"> · {{ t('power.usage.ofLimit', { used: formatTokens(usage.used), limit: formatTokens(usage.limit) }) }}</template>
               </p>
-              <AskBox v-if="row.item.ask" :ask="row.item.ask" :busy="busy" @answer="answer(row.item, $event)" />
+              <AskBox v-if="row.item.ask" :ask="row.item.ask" :busy="busy" :no-note="row.item.route === 'plugin'" :place="row.item.id" @answer="answer(row.item, $event)" />
               <div v-if="row.item.status === 'working' && row.item.route === 'task_agent'" class="say">
-                <el-input v-model="sentence" :placeholder="t('power.space.familiars.say')" data-testid="commission-say" @keyup.enter="tell(row.item)" />
+                <el-input v-model="sentence" :placeholder="t('power.space.familiars.say')" data-testid="commission-say" @keydown="enterKey.down" @keyup.enter="enterKey.up(() => tell(row.item))" />
                 <el-button type="primary" :loading="busy === 'tell'" :disabled="!sentence.trim() || busy !== ''" data-testid="commission-send" @click="tell(row.item)">
                   {{ t('power.space.familiars.send') }}
                 </el-button>
+                <el-tooltip :content="t('power.space.familiars.redirectHint')" placement="top">
+                  <el-button type="warning" plain :loading="busy === 'redirect'" :disabled="!sentence.trim() || busy !== ''" data-testid="commission-redirect" @click="redirect(row.item)">
+                    {{ t('power.space.familiars.redirect') }}
+                  </el-button>
+                </el-tooltip>
+                <el-tooltip :content="t('power.space.familiars.sideAskHint')" placement="top">
+                  <el-button plain :loading="busy === 'ephemeral'" :disabled="!sentence.trim() || busy !== ''" data-testid="commission-side-ask" @click="askSide(row.item)">
+                    {{ t('power.space.familiars.sideAsk') }}
+                  </el-button>
+                </el-tooltip>
+              </div>
+              <div v-if="sideAnswer && sideAnswer.commissionId === row.item.id" class="side-answer" data-testid="commission-side-answer">
+                <div class="side-answer-head">
+                  <span class="muted">{{ t('power.space.familiars.sideAnswerLabel') }}</span>
+                  <button type="button" class="side-close" @click="sideAnswer = null">×</button>
+                </div>
+                <p class="text">{{ sideAnswer.text }}</p>
               </div>
               <div class="say">
                 <span v-if="note" class="muted" role="status">{{ note }}</span>
                 <span class="grow" />
+                <el-button size="small" type="primary" plain data-testid="commission-open-detail" @click.stop="openDetail(row.item)">
+                  {{ t('power.commissions.openDetail') }} ↗
+                </el-button>
                 <el-button v-if="row.item.session_id" size="small" data-testid="commission-familiar" @click.stop="openFamiliar(row.item)">
                   {{ t('power.commissions.openFamiliar') }}
                 </el-button>
@@ -96,12 +124,17 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import {
-  answerCommission, getCommissionUsage, listCommissions, listProjects, stopCommission, tellCommission,
+  askEphemeralCommission, getCommissionUsage, listCommissions, listProjects, redirectCommission, stopCommission,
+  tellCommission,
 } from '@/api/console'
 import type { CommissionRow, CommissionUsage } from '@/api/console'
 import AskBox from '@/components/power/AskBox.vue'
+import { answeringAs, describeAnswerError, rememberAsks, saysSomething } from '@/components/power/ask'
+import type { GivenAnswer } from '@/components/power/ask'
+import { sendAnswer } from '@/components/power/useAskAnswers'
 import { clockTime } from '@/components/power/colony/activity'
 import { describeConsoleError, formatDuration, formatTokens } from '@/components/power/powerFormat'
+import { useEnterKey } from '@/utils/enterKey'
 
 /** Everything she commissioned: what is under way, and what ended lately. */
 const STATUSES = ['working', 'waiting_user', 'queued', 'resting', 'done', 'failed', 'cancelled', 'blocked']
@@ -121,11 +154,16 @@ const projects = ref<string[]>([])
 const opened = ref('')
 const usage = ref<CommissionUsage | null>(null)
 const sentence = ref('')
+// Enter that picks a word of an input method is not Enter that sends.
+const enterKey = useEnterKey()
 // Which draft it is: another one with every change, also when the same words are typed again.
 let draft = 0
 watch(sentence, () => { draft += 1 }, { flush: 'sync' })
 const busy = ref('')
 const note = ref('')
+const answered = ref('')
+const sideAnswer = ref<{ commissionId: string; text: string } | null>(null)
+rememberAsks()
 let timer: ReturnType<typeof setTimeout> | null = null
 let alive = true
 let turn = 0
@@ -248,7 +286,7 @@ watch(() => {
   if (key) void readUsage()
 })
 
-async function act(name: string, work: () => Promise<unknown>, done = '') {
+async function act(name: string, work: () => Promise<unknown>, done = '', words = describeConsoleError) {
   busy.value = name
   note.value = ''
   let failed = ''
@@ -256,7 +294,7 @@ async function act(name: string, work: () => Promise<unknown>, done = '') {
     await work()
     note.value = done
   } catch (failure) {
-    failed = describeConsoleError(failure, t, te)
+    failed = words(failure, t, te)
   }
   await load()
   error.value = failed
@@ -271,10 +309,56 @@ async function tell(item: CommissionRow) {
   // Only what was sent is taken away: what was typed since, for this one or another, stays.
   if (sent && draft === mine) sentence.value = ''
 }
-const answer = (item: CommissionRow, given: { text?: string; choice?: string }) =>
-  act(given.choice ? `choice:${given.choice}` : 'answer', () =>
-    answerCommission(item.id, { ...given, text: given.text?.trim(), question_id: item.ask?.id }))
+async function redirect(item: CommissionRow) {
+  const text = sentence.value.trim()
+  if (!text || busy.value) return
+  const mine = draft
+  const sent = await act('redirect', () => redirectCommission(item.id, text), t('power.space.familiars.redirected'))
+  if (sent && draft === mine) sentence.value = ''
+}
+const describeSideAskError: typeof describeConsoleError = (failure, translate, exists) => {
+  const marked = failure as { __ephemeralFailed?: boolean; detail?: string } | null
+  if (marked && marked.__ephemeralFailed) {
+    return marked.detail
+      ? translate('power.space.familiars.sideAskFailedDetail', { detail: marked.detail })
+      : translate('power.space.familiars.sideAskFailed')
+  }
+  return describeConsoleError(failure, translate, exists)
+}
+
+async function askSide(item: CommissionRow) {
+  const text = sentence.value.trim()
+  if (!text || busy.value) return
+  const mine = draft
+  let replyText = ''
+  const ok = await act('ephemeral', async () => {
+    const res = await askEphemeralCommission(item.id, text)
+    const errDetail = typeof res.error === 'string' ? res.error.trim() : ''
+    const trimmed = String(res.answer ?? res.text ?? '').trim()
+    if (errDetail || res.cancelled || !trimmed) {
+      throw { __ephemeralFailed: true, detail: errDetail }
+    }
+    replyText = trimmed
+  }, '', describeSideAskError)
+  if (ok && replyText) {
+    sideAnswer.value = { commissionId: item.id, text: replyText }
+    if (draft === mine) sentence.value = ''
+  }
+}
+async function answer(item: CommissionRow, given: GivenAnswer) {
+  // One answer to a question: nothing more is sent while one is on its way.
+  if (!saysSomething(given) || busy.value) return
+  let lost = ''
+  answered.value = ''
+  const took = await act(answeringAs(given), async () => { lost = await sendAnswer(item.id, given, item.ask, t) }, '', describeAnswerError)
+  // The answer is in; the sentence that was to go with it was not taken.
+  if (took && lost) answered.value = `${item.title}: ${lost}`
+}
 const stop = (item: CommissionRow) => act('stop', () => stopCommission(item.id), t('power.space.familiars.stopped'))
+
+function openDetail(item: CommissionRow) {
+  void router.push({ path: `/familiars/commissions/${encodeURIComponent(item.id)}` })
+}
 
 function openFamiliar(item: CommissionRow) {
   void router.push({ path: '/familiars/space', query: { project: item.project || undefined, familiar: item.session_id || undefined } })
@@ -317,7 +401,10 @@ h1 { margin: 0 0 8px; font-size: 26px; }
 .row:hover, .row.open { background: var(--el-fill-color-lighter); }
 .row.child .what { padding-left: 28px; }
 .what { overflow-wrap: anywhere; }
+.what-cell { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .title { font: inherit; color: inherit; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; overflow-wrap: anywhere; }
+.detail-link { flex: none; font: inherit; font-size: 12px; color: var(--el-color-primary); background: none; border: 0; padding: 0; cursor: pointer; white-space: nowrap; }
+.detail-link:hover { text-decoration: underline; }
 .num { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .state { display: inline-block; padding: 0 8px; font-size: 12px; white-space: nowrap; border-radius: 10px; color: var(--el-text-color-secondary); background: var(--el-fill-color); }
 .state--working { color: var(--el-color-success); background: var(--el-color-success-light-9); }
@@ -325,6 +412,11 @@ h1 { margin: 0 0 8px; font-size: 26px; }
 .state--failed, .state--blocked { color: var(--el-color-danger); background: var(--el-color-danger-light-9); }
 .detail td { background: var(--el-fill-color-lighter); }
 .text { margin: 0 0 6px; line-height: 1.6; overflow-wrap: anywhere; }
-.say { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.say { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+.say .el-input { flex: 1; min-width: 180px; }
+.say .el-button + .el-button { margin-left: 0; }
+.side-answer { margin-top: 8px; padding: 8px 12px; border: 1px solid var(--el-color-primary-light-5); border-radius: 8px; background: var(--el-color-primary-light-9); }
+.side-answer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.side-close { border: 0; background: none; font-size: 16px; line-height: 1; cursor: pointer; color: var(--el-text-color-secondary); }
 .grow { flex: 1; }
 </style>

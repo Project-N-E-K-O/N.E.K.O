@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import datetime, timedelta
 from typing import Awaitable, Callable
 
@@ -72,6 +73,7 @@ except ImportError:
     )
     _warn_once(__name__)
 from memory._embeddings.ranking import cosine_clusters, run_clusters_off_loop
+from utils.file_utils import robust_json_loads
 from utils.logger_config import get_module_logger
 from utils.token_tracker import set_call_type
 
@@ -85,6 +87,307 @@ REFINE_ENTITY_KEY = '_refine_entity'  # 'master' | 'neko' | 'relationship'
 
 # Valid four-action set; apply rejects actions outside this set.
 VALID_REFINE_ACTIONS = frozenset({'split', 'merge', 'modify', 'discard'})
+
+_FENCE_OPEN_RE = re.compile(r"(`{3,}|~{3,})([A-Za-z0-9_-]*)[ \t]*\r?\n?")
+
+
+def _find_closing_fence(
+    text: str, start: int, fence_char: str, min_len: int,
+) -> tuple[int, int] | None:
+    """Find the earliest run of at least ``min_len`` consecutive ``fence_char`` from ``start``."""
+    n = len(text)
+    i = start
+    while i < n:
+        idx = text.find(fence_char, i)
+        if idx == -1:
+            return None
+        end = idx + 1
+        while end < n and text[end] == fence_char:
+            end += 1
+        if end - idx >= min_len:
+            return idx, end
+        i = end
+    return None
+
+
+def _iter_fenced_blocks(text: str) -> list[tuple[int, int, str]]:
+    """Return ``(start, end, body)`` for closed CommonMark-style fenced blocks.
+
+    Matches runs of 3+ identical fence characters (`` ` `` or ``~``) and closes
+    each block only at the earliest subsequent run of the same character with
+    length ``>= len(open_fence)``, consuming the full closing run.
+    """
+    blocks: list[tuple[int, int, str]] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        open_match = _FENCE_OPEN_RE.search(text, pos)
+        if open_match is None:
+            break
+        open_start = open_match.start()
+        fence = open_match.group(1)
+        fence_char = fence[0]
+        if open_start > 0 and text[open_start - 1] == fence_char:
+            pos = open_match.end()
+            continue
+        body_start = open_match.end()
+        closed = _find_closing_fence(text, body_start, fence_char, len(fence))
+        if closed is None:
+            pos = body_start
+            continue
+        close_start, close_end = closed
+        blocks.append((open_start, close_end, text[body_start:close_start]))
+        pos = close_end
+    return blocks
+
+
+def _mask_spans(text: str, spans: list[tuple[int, int]]) -> str:
+    """Replace half-open ``(start, end)`` spans in ``text`` with spaces."""
+    if not spans:
+        return text
+    parts: list[str] = []
+    cursor = 0
+    for start, end in sorted(spans):
+        if start > cursor:
+            parts.append(text[cursor:start])
+        parts.append(" ")
+        cursor = max(cursor, end)
+    if cursor < len(text):
+        parts.append(text[cursor:])
+    return "".join(parts)
+
+
+def _separate_adjacent_closing_braces(text: str) -> str:
+    """Insert a space between adjacent ``}`` outside quotes so ``robust_json_loads`` keeps nested objects intact."""
+    out: list[str] = []
+    quote: str | None = None
+    escape = False
+    for ch in text:
+        if escape:
+            out.append(ch)
+            escape = False
+            continue
+        if quote is not None:
+            out.append(ch)
+            if ch == "\\":
+                escape = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(ch)
+            continue
+        if ch == "}" and out and out[-1] == "}":
+            out.append(" ")
+        out.append(ch)
+    return "".join(out)
+
+
+def _loads_refine_json(fragment: str):
+    """Parse ``fragment`` via ``robust_json_loads``, retrying with separated nested ``}}`` if needed."""
+    try:
+        return robust_json_loads(fragment)
+    except json.JSONDecodeError as first_err:
+        spaced = _separate_adjacent_closing_braces(fragment)
+        if spaced != fragment:
+            try:
+                return robust_json_loads(spaced)
+            except json.JSONDecodeError:
+                # Retry failed; fall through to re-raise the original JSONDecodeError.
+                pass
+        raise first_err
+
+
+def _skip_non_action_ascii_bracket(fragment: str, start: int) -> int:
+    """Return index past a short ASCII non-action bracket like ``[0]``, or ``-1`` to scan it.
+
+    Skips short closed ASCII bracket spans containing at least one non-space,
+    non-comma character and no ``{``, ``[``, ``"``, ``'``, or non-ASCII
+    characters (such as prose index citations ``[0]``), so they do not burn
+    the unfenced scan budget. Returns ``-1`` for ``[]``, ``[,]``, ``[{...}]``,
+    unclosed/long brackets, and non-ASCII-prefixed arrays that
+    ``robust_json_loads`` can repair.
+    """
+    limit = min(len(fragment), start + 64)
+    has_content = False
+    for k in range(start + 1, limit):
+        ch = fragment[k]
+        if not ch.isascii() or ch in "{[\"'":
+            return -1
+        if ch == "]":
+            return (k + 1) if has_content else -1
+        if not ch.isspace() and ch != ",":
+            has_content = True
+    return -1
+
+
+def _find_next_action_array_start(fragment: str, pos: int) -> int:
+    """Return the index of the next ``[`` that may start a JSON action array, or ``-1``."""
+    n = len(fragment)
+    while pos < n:
+        start = fragment.find("[", pos)
+        if start == -1:
+            return -1
+        skip_to = _skip_non_action_ascii_bracket(fragment, start)
+        if skip_to != -1:
+            pos = skip_to
+            continue
+        return start
+    return -1
+
+
+def _scan_unfenced_action_arrays(fragment: str) -> tuple[list[list], bool]:
+    """Scan ``fragment`` for balanced JSON action arrays (non-empty list of dicts or ``[]``).
+
+    Skips short ASCII non-action brackets such as ``[0]`` without spending scan
+    budget, while still scanning ``[]``, ``[,]``, ``[{...}]``, unclosed/long
+    brackets, and non-ASCII-prefixed arrays repairable by ``robust_json_loads``.
+    Raises ``json.JSONDecodeError`` if the 64-attempt scan budget is exhausted
+    while another candidate bracket start remains in the tail.
+    """
+    dict_list_candidates: list[list] = []
+    empty_list_seen = False
+    n = len(fragment)
+    i = 0
+    attempts = 0
+    while i < n and attempts < 64:
+        start = _find_next_action_array_start(fragment, i)
+        if start == -1:
+            i = n
+            break
+        attempts += 1
+        depth = 0
+        in_string = False
+        escape = False
+        end = -1
+        for j in range(start, n):
+            ch = fragment[j]
+            if in_string:
+                if escape:
+                    escape = False
+                elif ch == "\\":
+                    escape = True
+                elif ch == '"':
+                    in_string = False
+                continue
+            if ch == '"':
+                in_string = True
+            elif ch == "[":
+                depth += 1
+            elif ch == "]":
+                depth -= 1
+                if depth == 0:
+                    end = j
+                    break
+        if end == -1:
+            i = start + 1
+            continue
+        candidate = fragment[start : end + 1]
+        try:
+            parsed = _loads_refine_json(candidate)
+        except json.JSONDecodeError:
+            i = start + 1
+            continue
+        i = end + 1
+        if isinstance(parsed, list):
+            if not parsed:
+                empty_list_seen = True
+            elif all(isinstance(item, dict) for item in parsed):
+                dict_list_candidates.append(parsed)
+    if i < n and _find_next_action_array_start(fragment, i) != -1:
+        raise json.JSONDecodeError(
+            "refine action array scan budget exhausted", fragment, i,
+        )
+    return dict_list_candidates, empty_list_seen
+
+
+def parse_refine_json(raw: str):
+    """Parse LLM refine output tolerating markdown fences, prose wrappers, and JSON quirks.
+
+    Tries ``robust_json_loads`` directly first so valid JSON strings containing
+    triple backticks are never corrupted, then falls back to CommonMark-style
+    markdown fence extraction (3+ backticks or tildes, case-insensitive tag)
+    and balanced JSON array extraction from prose. Raises ``json.JSONDecodeError``
+    when no valid payload can be extracted, when the scan budget is exhausted,
+    or when fenced and unfenced action arrays conflict ambiguously.
+    """
+    text = raw.strip()
+    try:
+        return _loads_refine_json(text)
+    except json.JSONDecodeError as first_err:
+        last_err = first_err
+
+    non_list_fallback = None
+    has_non_list_fallback = False
+
+    # 1. Strip a single outer markdown fence covering the whole stripped text
+    #    (3+ backticks or tildes, case-insensitive tag, matching close >= open).
+    outer_open = _FENCE_OPEN_RE.match(text)
+    if outer_open is not None:
+        fence = outer_open.group(1)
+        fence_char = fence[0]
+        body = text[outer_open.end():]
+        close_re = re.compile(
+            rf"\r?\n?[ \t]*{re.escape(fence_char)}{{{len(fence)},}}[ \t]*$"
+        )
+        inner = close_re.sub("", body, count=1).strip()
+        if inner:
+            try:
+                parsed = _loads_refine_json(inner)
+                if isinstance(parsed, list):
+                    return parsed
+                non_list_fallback = parsed
+                has_non_list_fallback = True
+            except json.JSONDecodeError:
+                # Fall through to inner fenced-block and balanced-array extraction.
+                pass
+
+    # 2. Extract fenced code blocks embedded inside surrounding prose.
+    #    Collect all fenced list blocks and take the LAST one so an illustrative
+    #    example block followed by a final fenced ``[]`` returns ``[]``. Mask
+    #    ONLY blocks that parsed as a list (never unparsed/failed blocks) and
+    #    fail closed if outside text still contains action arrays (``[]`` or
+    #    lists of dicts), while ignoring prose index citations like ``[0]``.
+    fenced_lists: list[list] = []
+    parsed_list_spans: list[tuple[int, int]] = []
+    for start, end, body in _iter_fenced_blocks(text):
+        inner = body.strip()
+        if not inner:
+            continue
+        try:
+            parsed = _loads_refine_json(inner)
+            if isinstance(parsed, list):
+                fenced_lists.append(parsed)
+                parsed_list_spans.append((start, end))
+            elif not has_non_list_fallback:
+                non_list_fallback = parsed
+                has_non_list_fallback = True
+        except json.JSONDecodeError:
+            continue
+    if fenced_lists:
+        outside_text = _mask_spans(text, parsed_list_spans)
+        outside_dict_lists, outside_empty_seen = _scan_unfenced_action_arrays(outside_text)
+        if outside_dict_lists or outside_empty_seen:
+            raise json.JSONDecodeError(
+                "ambiguous mixed fenced and unfenced refine action arrays", text, 0,
+            )
+        return fenced_lists[-1]
+
+    # 3. Extract balanced JSON action arrays embedded in prose without fences.
+    dict_list_candidates, empty_list_seen = _scan_unfenced_action_arrays(text)
+
+    if dict_list_candidates and empty_list_seen:
+        raise json.JSONDecodeError(
+            "ambiguous refine action arrays in prose", text, 0,
+        )
+    if dict_list_candidates:
+        return dict_list_candidates[-1]
+    if empty_list_seen:
+        return []
+    if has_non_list_fallback:
+        return non_list_fallback
+    raise last_err
 
 
 def _detect_refine_prompt_language(text: str) -> str:
@@ -127,10 +430,9 @@ def strip_refine_metadata(entry: dict) -> dict:
 
 # Manager-supplied apply callback signature.
 # Args: cluster (annotated entries), actions (parsed LLM JSON), cluster_hash.
-# Returns: set of entry ids that survived (kept or produced) so the engine
-# can confirm the action ran. Manager is responsible for lock / save /
-# stamp internally; engine doesn't touch storage.
-ApplyFn = Callable[[list[dict], list[dict], str], Awaitable[set[str]]]
+# Returns: number of successfully applied actions (int), or None in legacy stubs.
+# Manager is responsible for lock / save / stamp internally; engine doesn't touch storage.
+ApplyFn = Callable[[list[dict], list[dict], str], Awaitable[int | set[str] | None]]
 
 # Manager-supplied failure callback signature.
 # Args: cluster (annotated entries), cluster_hash.
@@ -396,9 +698,13 @@ class MemoryRefineEngine:
         cluster_hash: str,
         apply_fn: ApplyFn,
     ) -> bool:
-        """Render cluster → call LLM → parse JSON → hand off to apply_fn.
-        Returns True if the apply call ran (even if it produced 0
-        surviving changes); False on any prep / LLM / parse failure."""
+        """Render cluster, call LLM, parse JSON, and hand off to ``apply_fn``.
+
+        Returns ``True`` when the apply call succeeded (including explicit
+        ``[]`` no-ops stamped by ``apply_fn``); ``False`` on any prep / LLM /
+        parse failure or when non-empty actions all fail apply validation
+        (``applied == 0``), so ``failure_fn`` increments ``refine_attempts``.
+        """
         cluster_text = self._render_cluster(cluster)
         if not cluster_text:
             return False
@@ -406,13 +712,17 @@ class MemoryRefineEngine:
         from config.prompts.prompts_memory import get_memory_refine_prompt
         from memory.thinking_llm import ainvoke_thinking
 
+        from utils.prompt_fence import fence_safe, render_prompt_template
+
         template = get_memory_refine_prompt(
             _detect_refine_prompt_language(self._cluster_locale_text(cluster))
         )
-        prompt = (
-            template
-            .replace('{ENTITY}', entity)
-            .replace('{CLUSTER}', cluster_text)
+        prompt = render_prompt_template(
+            template,
+            {
+                'ENTITY': entity,
+                'CLUSTER': fence_safe(cluster_text),
+            },
         )
 
         # Refinement resembles persona correction: irreversible split/merge/modify/discard operations
@@ -428,18 +738,18 @@ class MemoryRefineEngine:
             call_label=f"memory_refine cluster_hash={cluster_hash}",
         )
 
-        raw = (resp.content or "").strip()
-        if raw.startswith("```"):
-            raw = raw.replace("```json", "").replace("```", "").strip()
+        content = resp.content
+        raw = (content if isinstance(content, str) else str(content or "")).strip()
         if not raw:
             logger.warning(f"[Refine] LLM 返回空 (cluster_hash={cluster_hash})")
             return False
         try:
-            actions = json.loads(raw)
+            actions = parse_refine_json(raw)
         except json.JSONDecodeError as e:
+            raw_digest = hashlib.sha1(raw.encode("utf-8", errors="replace")).hexdigest()[:12]
             logger.warning(
                 f"[Refine] LLM JSON 解析失败 (cluster_hash={cluster_hash}): "
-                f"{e}; raw[:200]={raw[:200]}"
+                f"{type(e).__name__}; len={len(raw)}; sha1={raw_digest}"
             )
             return False
         if not isinstance(actions, list):
@@ -449,7 +759,20 @@ class MemoryRefineEngine:
             return False
 
         # Manager owns lock / apply / stamp / save.
-        await apply_fn(cluster, actions, cluster_hash)
+        applied = await apply_fn(cluster, actions, cluster_hash)
+        if actions and applied == 0:
+            # Non-empty actions where apply rejected every single one mean
+            # semantic garbage (or stale/protected targets). apply_fn deliberately
+            # refrains from stamping so the cluster is not skipped for 30 days;
+            # returning False here bumps refine_attempts via failure_fn and stops
+            # an infinite 30-min thinking-LLM retry storm (mirrors scoped_refine).
+            # Explicit `applied == 0` stays backwards-compatible with legacy test
+            # stubs returning None, while `actions == []` (valid no-op) returns True.
+            logger.warning(
+                f"[Refine] LLM 输出 {len(actions)} 条 action 全部无效 "
+                f"(cluster_hash={cluster_hash})，按失败计入 refine_attempts"
+            )
+            return False
         return True
 
     @staticmethod

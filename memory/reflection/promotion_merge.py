@@ -21,6 +21,7 @@ import asyncio
 
 
 from datetime import datetime
+import inspect
 
 
 from config import (
@@ -444,7 +445,12 @@ class PromotionMergeMixin:
         failure — caller (`_apromote_with_merge`) catches and treats as
         skip_retry_pending per §3.9.4.
         """
-        from config.prompts.prompts_memory import get_promotion_merge_prompt
+        from config.prompts.prompts_memory import (
+            get_promotion_merge_prompt,
+            get_promotion_merge_subject_label,
+        )
+        from memory.scopes import subject_from_entry
+        from utils.prompt_fence import fence_safe
 
         now = datetime.now()
         pool_rows: list[tuple[str, dict]] = []
@@ -470,16 +476,23 @@ class PromotionMergeMixin:
         )
         pool_text = "\n".join(pool_lines) if pool_lines else "(印象池为空)"
 
-        prompt = get_promotion_merge_prompt(
-            _detect_promotion_prompt_language(
-                self._promotion_locale_text(R)
-            )
-        ).format(
+        prompt_lang = _detect_promotion_prompt_language(
+            self._promotion_locale_text(R)
+        )
+        r_subject = subject_from_entry(R)
+        subject_label = get_promotion_merge_subject_label(
+            R.get('entity'),
+            prompt_lang,
+            ai_name=lanlan_name,
+            master_name="" if r_subject is not None else master_name,
+            subject_key=(r_subject.key if r_subject is not None else None),
+        )
+        prompt = get_promotion_merge_prompt(prompt_lang).format(
             AI_NAME=lanlan_name,
-            MASTER_NAME=master_name,
-            R_TEXT=R.get('text', ''),
+            SUBJECT_LABEL=fence_safe(subject_label),
+            R_TEXT=fence_safe(R.get('text', '')),
             R_SCORE=f"{evidence_score(R, now):.2f}",
-            IMPRESSION_POOL=pool_text,
+            IMPRESSION_POOL=fence_safe(pool_text),
         )
 
         set_call_type("memory_promote_merge")
@@ -537,14 +550,9 @@ class PromotionMergeMixin:
         now = datetime.now()
         if self._within_backoff(R, now):
             return 'skip_retry_pending'
-        if self._exceeds_max_retries(R):
-            await self._amark_promote_blocked(
-                lanlan_name, R, self._promote_blocked_reason(R),
-            )
-            return 'blocked'
 
-        # Revalidate snapshot + throttle gate + record attempt — ALL
-        # inside the same lock section. CodeRabbit PR #936 round-5
+        # Revalidate snapshot + idempotency + throttle gate + record attempt —
+        # ALL inside the same lock section. CodeRabbit PR #936 round-5
         # Major #3: without this fusion, two concurrent invocations
         # can both pass the pre-lock backoff check, both take the lock
         # serially, and both record attempts — defeating the throttle
@@ -558,7 +566,10 @@ class PromotionMergeMixin:
         # `promote_attempt_count` for an already-merged reflection
         # both wastes a retry slot and emits a misleading evidence
         # event. Re-read the on-disk view, find the same id, and
-        # short-circuit if it's no longer eligible.
+        # short-circuit if it's no longer eligible or already applied.
+        from memory.scopes import subject_from_entry
+        break_for_already_applied = False
+        break_for_blocked = False
         async with self._get_alock(lanlan_name):
             current_list = await self._aload_reflections_full(lanlan_name)
             current = self._find_reflection_in_list(current_list, R['id'])
@@ -577,40 +588,86 @@ class PromotionMergeMixin:
                     f"introspection (itself or its persona line); skip"
                 )
                 return 'no_longer_eligible'
-            if evidence_score(current, now) < EVIDENCE_PROMOTED_THRESHOLD:
+            current_subject = subject_from_entry(current)
+            if (
+                current_subject is not None
+                and self._subject_forget_is_active(lanlan_name, current_subject)
+            ):
+                return 'no_longer_eligible'
+            current_rid = current.get('id')
+            if (
+                current_rid
+                and await self._ascoped_promotion_already_applied(
+                    lanlan_name, current_rid, current_subject,
+                )
+            ):
+                # Persona entry already persisted on an earlier attempt whose
+                # reflection status save failed (even if that was the final
+                # allowed attempt); recover status before checking retry caps.
+                R = current
+                break_for_already_applied = True
+            elif evidence_score(current, now) < EVIDENCE_PROMOTED_THRESHOLD:
                 logger.info(
                     f"[Promote] {lanlan_name}/{R['id']}: evidence_score "
                     f"dropped below threshold under lock; skip"
                 )
                 return 'no_longer_eligible'
-            # Re-check throttle against the freshly-read entry — this
-            # closes the race where another coroutine recorded an
-            # attempt between our pre-lock check and our lock
-            # acquisition.
-            if self._within_backoff(current, now):
-                logger.info(
-                    f"[Promote] {lanlan_name}/{R['id']}: another attempt "
-                    f"recorded during lock wait; skip_retry_pending"
-                )
-                return 'skip_retry_pending'
-            if self._exceeds_max_retries(current):
-                # Must release lock before calling _amark_promote_blocked
-                # (it re-acquires the same lock via _arecord_state_change).
-                R = current
-                break_for_blocked = True
             else:
-                break_for_blocked = False
-                # Use the freshly-read entry from here on so downstream
-                # merge math sees the latest evidence values.
-                R = current
-                # Record the attempt INSIDE the lock so the throttle
-                # stamp lands atomically with the eligibility decision.
-                # `_arecord_promote_attempt_locked` expects the caller
-                # to hold the lock — we do.
-                now_iso = datetime.now().isoformat()
-                await self._arecord_promote_attempt_locked(
-                    lanlan_name, R['id'], now_iso,
+                if self._within_backoff(current, now):
+                    # Re-check throttle against the freshly-read entry before
+                    # reading clarification files so reflections still inside
+                    # backoff skip without extra disk IO.
+                    logger.info(
+                        f"[Promote] {lanlan_name}/{R['id']}: another attempt "
+                        f"recorded during lock wait; skip_retry_pending"
+                    )
+                    return 'skip_retry_pending'
+                clarification_check = getattr(
+                    self._persona_manager,
+                    'ahas_pending_clarification_for_source',
+                    None,
                 )
+                awaiting_clarification = False
+                if current_rid and inspect.iscoroutinefunction(clarification_check):
+                    awaiting_clarification = (
+                        await clarification_check(
+                            lanlan_name,
+                            source='reflection',
+                            source_id=current_rid,
+                            initial_evidence=current,
+                            subject=current_subject,
+                        )
+                    ) is True
+                if awaiting_clarification:
+                    logger.debug(
+                        f"[Promote] {lanlan_name}/{R['id']}: awaiting user "
+                        f"clarification with no new positive evidence; "
+                        f"pausing retry without consuming attempt budget"
+                    )
+                    return 'skip_retry_pending'
+                if self._exceeds_max_retries(current):
+                    # Must release lock before calling _amark_promote_blocked
+                    # (it re-acquires the same lock via _arecord_state_change).
+                    R = current
+                    break_for_blocked = True
+                else:
+                    # Use the freshly-read entry from here on so downstream
+                    # merge math sees the latest evidence values.
+                    R = current
+                    # Record the attempt INSIDE the lock so the throttle
+                    # stamp lands atomically with the eligibility decision.
+                    # `_arecord_promote_attempt_locked` expects the caller
+                    # to hold the lock — we do.
+                    now_iso = datetime.now().isoformat()
+                    await self._arecord_promote_attempt_locked(
+                        lanlan_name, R['id'], now_iso,
+                    )
+
+        if break_for_already_applied:
+            await self._arecord_state_change(
+                lanlan_name, R['id'], 'confirmed', 'promoted',
+            )
+            return 'promote_fresh'
 
         if break_for_blocked:
             await self._amark_promote_blocked(
@@ -677,10 +734,13 @@ class PromotionMergeMixin:
         ]
 
         try:
-            _, _, _, _, name_mapping, _, _, _, _ = (
-                await self._config_manager.aget_character_data()
-            )
-            master_name = name_mapping.get('human', '主人')
+            if memory_subject is not None:
+                master_name = ""
+            else:
+                _, _, _, _, name_mapping, _, _, _, _ = (
+                    await self._config_manager.aget_character_data()
+                )
+                master_name = str((name_mapping or {}).get('human') or '').strip()
             decision = await self._allm_call_promotion_merge(
                 R, same_entity_persona, same_entity_reflections,
                 lanlan_name, master_name,
@@ -790,19 +850,59 @@ class PromotionMergeMixin:
                     )
                 ):
                     return 'no_longer_eligible'
-                counts_kwargs = (
-                    {'fact_source_counts': current3['fact_source_counts']}
-                    if isinstance(current3.get('fact_source_counts'), dict)
-                    else {}
+                rid = current3.get('id')
+                clarification_check = getattr(
+                    self._persona_manager,
+                    'ahas_pending_clarification_for_source',
+                    None,
                 )
-                result = await self._persona_manager.aadd_fact(
-                    lanlan_name, current3.get('text', ''),
-                    entity=target_entity or 'master',
-                    source='reflection', source_id=current3['id'],
-                    speaker_provenance=current3,
-                    **promote_kwargs,
-                    **counts_kwargs,
+                if rid and inspect.iscoroutinefunction(clarification_check):
+                    if (
+                        await clarification_check(
+                            lanlan_name,
+                            source='reflection',
+                            source_id=rid,
+                            initial_evidence=current3,
+                            subject=promote_subject,
+                        )
+                    ) is True:
+                        logger.debug(
+                            f"[Promote] {lanlan_name}/{R['id']}: clarification became "
+                            f"pending during LLM await; skipping promote_fresh write "
+                            f"(attempt already recorded)"
+                        )
+                        return 'skip_retry_pending'
+                already_applied = bool(
+                    rid
+                    and await self._ascoped_promotion_already_applied(
+                        lanlan_name, rid, promote_subject,
+                    )
                 )
+                if already_applied:
+                    result = self._persona_manager.FACT_ADDED
+                else:
+                    counts_kwargs = (
+                        {'fact_source_counts': current3['fact_source_counts']}
+                        if isinstance(current3.get('fact_source_counts'), dict)
+                        else {}
+                    )
+                    result = await self._persona_manager.aadd_fact(
+                        lanlan_name, current3.get('text', ''),
+                        entity=target_entity or 'master',
+                        source='reflection', source_id=current3['id'],
+                        speaker_provenance=current3,
+                        initial_evidence=current3,
+                        **promote_kwargs,
+                        **counts_kwargs,
+                    )
+                    if (
+                        result == self._persona_manager.FACT_QUEUED_CORRECTION
+                        and rid
+                        and await self._ascoped_promotion_already_applied(
+                            lanlan_name, rid, promote_subject,
+                        )
+                    ):
+                        result = self._persona_manager.FACT_ADDED
             if result == self._persona_manager.FACT_ADDED:
                 await self._arecord_state_change(
                     lanlan_name, R['id'], 'confirmed', 'promoted',
@@ -921,6 +1021,27 @@ class PromotionMergeMixin:
                     )
                 ):
                     return 'no_longer_eligible'
+                clarification_check = getattr(
+                    self._persona_manager,
+                    'ahas_pending_clarification_for_source',
+                    None,
+                )
+                if current3.get('id') and inspect.iscoroutinefunction(clarification_check):
+                    if (
+                        await clarification_check(
+                            lanlan_name,
+                            source='reflection',
+                            source_id=current3['id'],
+                            initial_evidence=current3,
+                            subject=memory_subject,
+                        )
+                    ) is True:
+                        logger.debug(
+                            f"[Promote] {lanlan_name}/{R['id']}: clarification became "
+                            f"pending during LLM await; skipping merge_into write "
+                            f"(attempt already recorded)"
+                        )
+                        return 'skip_retry_pending'
                 expected_marker = prompt_persona_markers.get(
                     str(target_entry.get('id') or target_entry_id)
                 )
@@ -933,6 +1054,8 @@ class PromotionMergeMixin:
                         'disputation': float(
                             current3.get('disputation', 0.0) or 0.0
                         ),
+                        'rein_last_signal_at': current3.get('rein_last_signal_at'),
+                        'disp_last_signal_at': current3.get('disp_last_signal_at'),
                     },
                     source_reflection_id=current3['id'],
                     merged_from_ids=[current3['id']],
@@ -979,9 +1102,10 @@ class PromotionMergeMixin:
                 absorbed_into=target_entry_id,
             )
             # Surface tracking: treat merge as a confirm-equivalent terminal
-            await self._abatch_mark_surfaced_handled(
-                lanlan_name, [R['id']], 'confirmed',
-            )
+            async with self._get_alock(lanlan_name):
+                await self._abatch_mark_surfaced_handled(
+                    lanlan_name, [R['id']], 'confirmed',
+                )
             return 'merge_into'
 
         if action == 'reject':

@@ -38,7 +38,8 @@ from plugin.core.permission_declarations import (
     narrowing_issues,
     parse_permission_declarations,
 )
-from plugin.core.ui_manifest import PERMISSIONS as UI_PERMISSIONS
+from plugin.core.ui_manifest import PERMISSIONS as UI_PERMISSIONS, normalize_service_entry_path
+from plugin.utils import parse_bool_config
 from plugin.sdk.shared.core.push_message_schema import (
     LEGACY_PUSH_MESSAGE_FIELD_MIGRATIONS,
     LEGACY_PUSH_MESSAGE_POSITIONAL_FIELDS,
@@ -51,10 +52,10 @@ from plugin.sdk.shared.storage.state import PluginStatePersistence
 
 from plugin.utils.source_paths import iter_plugin_python_files
 from ..core.build_rules import BuildRuleSet, load_build_rules, reraise_walk_error, should_skip_path
+from ..core.fs_links import is_link
 from ..core.plugin_source import load_plugin_source
 from ..core.toml_utils import load_toml
 from . import _permission_messages as permission_messages
-from .deps_cmd import _is_link
 
 _PLUGIN_RUNTIME_TIMEOUT_MAX = 300.0
 _PLUGIN_ENTRIES_MAX = 1024
@@ -298,6 +299,7 @@ def _check_plugin_toml_schema(
         "sdk",
         "ui",
         "store",
+        "service",
         "host",
         "install",
         "safety",
@@ -332,6 +334,7 @@ def _check_plugin_toml_schema(
     _check_author_table(plugin_table.get("author"), issues)
     _check_sdk_table(plugin_table.get("sdk"), issues)
     _check_store_table(plugin_table.get("store"), issues)
+    _check_service_table(plugin_table.get("service"), issues)
     _check_database_table(plugin_table.get("database"), issues)
     _check_models_table(plugin_table.get("models"), issues)
     _check_shared_table(plugin_table.get("shared"), issues)
@@ -341,7 +344,9 @@ def _check_plugin_toml_schema(
     _check_config_profiles_table(plugin_table.get("config_profiles"), issues)
     _check_dependency_tables(plugin_table.get("dependency"), issues)
     _check_entries(plugin_table.get("entries"), issues)
-    _check_ui_table(plugin_dir, plugin_table.get("ui"), issues)
+    service_table = plugin_table.get("service")
+    service_enabled = isinstance(service_table, dict) and parse_bool_config(service_table.get("enabled"), default=False)
+    _check_ui_table(plugin_dir, plugin_table.get("ui"), issues, service_enabled=service_enabled)
     _check_runtime_table(config.get("plugin_runtime"), issues)
     _check_plugin_state_table(config.get("plugin_state"), issues)
     _check_permissions_table(config, issues)
@@ -547,6 +552,17 @@ def _check_store_table(value: object, issues: list[tuple[str, str]]) -> None:
         # Still a known key so existing plugin.toml files keep passing, but the SDK
         # only reads [plugin.store].enabled (resolve_store_enabled); backend is never read.
         issues.append(("warning", _format_multilingual(_STORE_BACKEND_IGNORED)))
+
+
+def _check_service_table(value: object, issues: list[tuple[str, str]]) -> None:
+    if value is None:
+        return
+    if not isinstance(value, dict):
+        issues.append(("error", "[plugin.service] must be a table"))
+        return
+    _warn_unknown_keys(value, {"enabled", "websocket"}, "[plugin.service]", issues)
+    _check_optional_bool(value, "enabled", "[plugin.service].enabled", issues)
+    _check_optional_bool(value, "websocket", "[plugin.service].websocket", issues)
 
 
 def _check_database_table(value: object, issues: list[tuple[str, str]]) -> None:
@@ -1040,7 +1056,13 @@ def _check_entry_timeout(value: object, label: str, issues: list[tuple[str, str]
         issues.append(("warning", f"{label} is negative, which disables the entry timeout; use 0 for that"))
 
 
-def _check_ui_table(plugin_dir: Path, value: object, issues: list[tuple[str, str]]) -> None:
+def _check_ui_table(
+    plugin_dir: Path,
+    value: object,
+    issues: list[tuple[str, str]],
+    *,
+    service_enabled: bool = False,
+) -> None:
     if value is None:
         return
     if not isinstance(value, dict):
@@ -1068,10 +1090,25 @@ def _check_ui_table(plugin_dir: Path, value: object, issues: list[tuple[str, str
             issues.append(("error", f"[plugin.ui].{kind} must be a table or array of tables"))
             continue
         for index, surface in enumerate(items):
-            _check_ui_surface(plugin_dir, surface, f"[plugin.ui].{kind}[{index}]", issues)
+            _check_ui_surface(
+                plugin_dir,
+                surface,
+                f"[plugin.ui].{kind}[{index}]",
+                issues,
+                kind=kind,
+                service_enabled=service_enabled,
+            )
 
 
-def _check_ui_surface(plugin_dir: Path, value: object, label: str, issues: list[tuple[str, str]]) -> None:
+def _check_ui_surface(
+    plugin_dir: Path,
+    value: object,
+    label: str,
+    issues: list[tuple[str, str]],
+    *,
+    kind: str = "panel",
+    service_enabled: bool = False,
+) -> None:
     if not isinstance(value, dict):
         issues.append(("error", f"{label} must be a table"))
         return
@@ -1080,17 +1117,27 @@ def _check_ui_surface(plugin_dir: Path, value: object, label: str, issues: list[
     _check_optional_i18n_string(value, "title", f"{label}.title", issues)
     entry = value.get("entry")
     url = value.get("url")
+    mode = value.get("mode")
+    is_service_mode = isinstance(mode, str) and mode.strip().lower() == "service"
     if entry and url:
         issues.append(("error", f"{label} cannot declare both entry and url"))
-    if entry is not None:
+    if mode is not None:
+        _check_enum(mode, f"{label}.mode", {"static", "hosted-tsx", "markdown", "service", "auto"}, issues)
+    if is_service_mode:
+        if kind != "panel":
+            issues.append(("error", f"{label}.mode='service' is only supported under [plugin.ui.panel]"))
+        if url is not None:
+            issues.append(("error", f"{label} cannot declare url when mode is 'service'"))
+        if entry is not None and normalize_service_entry_path(entry) is None:
+            issues.append(("error", f"{label}.entry must be a relative route path when mode is 'service': {entry!r}"))
+        if not service_enabled:
+            issues.append(("error", f"{label} uses mode='service' without [plugin.service].enabled = true"))
+    elif entry is not None:
         if not isinstance(entry, str) or not entry.strip():
             issues.append(("error", f"{label}.entry must be a non-empty string"))
         elif not (plugin_dir / entry).exists():
             issues.append(("warning", f"{label}.entry path does not exist: {entry}"))
     _check_optional_string(value, "url", f"{label}.url", issues)
-    mode = value.get("mode")
-    if mode is not None:
-        _check_enum(mode, f"{label}.mode", {"static", "hosted-tsx", "markdown", "auto"}, issues)
     open_in = value.get("open_in")
     if open_in is not None:
         _check_enum(open_in, f"{label}.open_in", {"iframe", "new_tab", "same_tab"}, issues)
@@ -1958,10 +2005,10 @@ def _check_symlink_tree(
                     and should_skip_path((base / name).relative_to(plugin_dir), is_dir=True, rules=tree_rules)
                 )
             ]
-            # _is_link also catches a Windows junction, which is_symlink()
+            # is_link also catches a Windows junction, which is_symlink()
             # misses on Python 3.11 (and which os.walk would descend into).
             # Junctions are always directories, so files need only is_symlink().
-            linked = {name for name in directories if _is_link(base / name)}
+            linked = {name for name in directories if is_link(base / name)}
             linked.update(name for name in files if (base / name).is_symlink())
             for name in (*directories, *files):
                 if name in linked:
@@ -1973,11 +2020,18 @@ def _check_symlink_tree(
                             # Follows the link, as the build's walk does.
                             link_is_dir = path.is_dir()
                         except OSError:
-                            # e.g. a target in a directory we cannot enter:
-                            # count it as a file link, and keep scanning.
-                            link_is_dir = False
-                        # A directory link is judged as a subtree, like the
-                        # pruning above.
+                            # e.g. a target in a directory we cannot enter.
+                            # The build fails at the same call, so count the
+                            # link whatever the rules say, and keep scanning.
+                            ignored_links.append(path)
+                            continue
+                        if link_is_dir and path.is_symlink():
+                            # The build's walk does not follow a directory
+                            # symlink: it makes an empty directory and copies
+                            # nothing from the target.
+                            continue
+                        # The build walks into a junction, so it is judged as
+                        # a subtree like the pruning above.
                         link_rules = tree_rules if link_is_dir else rules
                         if not should_skip_path(path.relative_to(plugin_dir), is_dir=link_is_dir, rules=link_rules):
                             ignored_links.append(path)

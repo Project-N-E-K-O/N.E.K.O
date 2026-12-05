@@ -21,6 +21,14 @@ budgets bound text that reaches a model; they are applied with
 
 import os
 
+from config.native_runtime import (
+    INTERNAL_SENSITIVE_ENV_NAMES,
+    INTERNAL_SENSITIVE_ENV_PREFIXES,
+    INTERNAL_SENSITIVE_ENV_TOKENS,
+    PROTECTED_USER_ENV_NAMES,
+    PROTECTED_USER_ENV_PREFIXES,
+)
+
 # ---------------------------------------------------------------------------
 # Dispatch
 # ---------------------------------------------------------------------------
@@ -28,8 +36,11 @@ import os
 DISPATCH_FIRST_ROUND_SECONDS = 1.0
 """How long ``dispatch`` waits for the first round before answering "received".
 The first round is local (duplicates, keyword and BM25 candidates, whether a
-task agent can be started); only when nothing matches locally and no task agent
-can be started does it make one small-model call."""
+task agent can be started), with two small-model calls it may make: while
+there is work the sentence may be about, what it does with it
+(``UNDER_WAY_READ_SECONDS``); and when nothing matches locally and no task
+agent can be started, the coarse screen. A conclusion that comes too late
+for this is reported to her once it is in."""
 
 TASK_TOOL_TIMEOUT_SECONDS = 2.5
 """How long the main dialogue's task tools wait for the agent process, for
@@ -91,6 +102,14 @@ notice (if she meant those, nothing to do; if something else, put it right)
 instead of "no record". Only the next check of her turns may use it; the
 answer comes within the turn, and the check follows its end within seconds."""
 
+SELF_SETTINGS_TURN_CHECK_TTL_SECONDS = 60.0
+"""Maximum wall-clock age of a queued self-settings turn-check handoff or
+external fallback before it is dropped as stale."""
+
+SELF_SETTINGS_CLAIMED_DONE_RECENT_SECONDS = 120.0
+"""Maximum age of an applied self-settings ledger record that satisfies a
+``claimed_done`` turn check without flagging a missing change."""
+
 QUESTION_TEXT_MAX_TOKENS = 300
 """Cap on a commission's question as it is put to her to pass on."""
 
@@ -119,8 +138,10 @@ PREFERENCE_PROMPT_MAX_TOKENS = 300
 """Cap on the task preferences injected into the fine selection and into a
 task agent's instructions (design section 5.1)."""
 
-PREFERENCE_TEXT_MAX_TOKENS = 60
-"""Cap on a single stored preference."""
+PREFERENCE_TEXT_MAX_TOKENS = 100
+"""Cap on a single stored preference. Raised from 60 to 100 so feedback notes
+can keep both the rule and its reason/boundary without mid-sentence clipping;
+``PREFERENCE_PROMPT_MAX_TOKENS`` stays 300 so total prompt cost is unchanged."""
 
 PREFERENCE_INFERRED_THRESHOLD = 2
 """Observations an inferred preference needs before it takes effect."""
@@ -136,17 +157,36 @@ the same tendency."""
 QUERY_LEDGER_ROWS = 8
 """Most commissions one query answer lists."""
 
-QUERY_RESULT_MAX_TOKENS = 520
-"""Cap on the text of one query answer."""
+QUERY_RESULT_MAX_TOKENS = 860
+"""Cap on the text of one query answer. (Raised by 340 from 520 when a
+commission under way came to be told with where it is at,
+``QUERY_PROGRESS_MAX_TOKENS``: room for two such lines at their longest, or
+six to nine at what such a line measured, 36 to 50 tokens more, so the other
+commissions are not left out for them.)"""
 
 QUERY_ROW_MAX_TOKENS = 100
 """Cap on one commission line in a query answer: its title, where it stands,
 what it used so far (``QUERY_USAGE_MAX_TOKENS``) and what came of it."""
 
-QUERY_PERMISSION_ROW_MAX_TOKENS = 140
+QUERY_PROGRESS_MAX_TOKENS = 170
+"""Room in the line of a commission under way for where it is at, on top of
+``QUERY_ROW_MAX_TOKENS``: what its task agent is doing right now (as the
+HUD shows it, ``BOARD_DOING_MAX_TOKENS`` at most) and the latest milestone it
+reported (``MILESTONE_MAX_TOKENS``), each with its label (some 20 tokens
+for both in the longest language): 60 + 80 + 20, and a little to spare. Only
+a line that says either of them is given this room. Read from the ledger; no
+model is asked."""
+
+QUERY_DETAIL_MILESTONE_MAX_TOKENS = 200
+"""Cap on the latest milestone a task agent reported, inside a
+single-commission detail view."""
+
+QUERY_PERMISSION_ROW_MAX_TOKENS = 150
 """Cap on the line of a commission that waits for a permission. It names what
 is to be allowed and lists the answers on offer, which in some languages do
-not fit in ``QUERY_ROW_MAX_TOKENS`` next to a title of full length."""
+not fit in ``QUERY_ROW_MAX_TOKENS`` next to a title of full length. (Raised
+by 10 when the answers words can give came to be listed apart from those the
+buttons give: about that much longer in every language.)"""
 
 QUERY_USAGE_MAX_TOKENS = 16
 """Room in a commission line for what the commission used so far (a number
@@ -156,27 +196,31 @@ when it was added, so a line says as much of its commission as before."""
 QUERY_RECENT_SECONDS = 24 * 3600.0
 """How far back finished commissions are still listed by a query."""
 
+QUERY_DETAIL_MAX_TOKENS = 1500
+"""Cap on the text of a single-commission detail view looked up by id.
+(Raised by 300 from 1200 when the view came to tell what the task agent is
+doing (``BOARD_DOING_MAX_TOKENS``) and its latest milestone
+(``QUERY_DETAIL_MILESTONE_MAX_TOKENS``), each on a line with its label: the
+view is cut from its end, and the end of a question or of a result, which
+come after them, is not to be cut for them.)"""
+
+QUERY_DETAIL_RESULT_MAX_TOKENS = 900
+"""Cap on the result summary or status reason inside a single-commission detail view."""
+
+QUERY_DETAIL_REQUEST_MAX_TOKENS = 200
+"""Cap on the original dispatch text shown inside a single-commission detail view."""
+
 FOLLOW_UP_RECENT_SECONDS = 24 * 3600.0
 """How long after a commission a task agent worked on is over a sentence that
-adds to it still goes on with it, in its session. A sentence about something
-longer ago is a commission of its own (unless its project takes it).
-
-This is how far the guess by words reaches, not how long a session lives
-(``SESSION_SINGLE_LIFETIME_DAYS``): a sentence that only says it adds something
-is about "the one commission that ended lately", and with a longer time there
-is hardly ever just one. A longer time also takes more sentences for follow-ups
-that were not meant as such. A session that is over (above) is not gone on with
-by this either, whatever this is set to."""
-
-FOLLOW_UP_MIN_OVERLAP = 0.25
-"""Least share of a sentence's own words that must occur in a commission that
-is over, or in what came of it, for the sentence to go on with it. Higher
-than for an addition to a commission under way (``SUPPLEMENT_MIN_OVERLAP``):
-taken for a follow-up, a sentence is worked on with all that was said in the
-earlier commission's session in front of it."""
+adds to it still goes on with it, in its session: those that ended within
+this are shown to the reading of a sentence (``UNDER_WAY_READ_ENDED_ROWS``).
+A sentence about something longer ago is a commission of its own (unless its
+project takes it). A session that is over is not gone on with by this either,
+whatever this is set to (``SESSION_SINGLE_LIFETIME_DAYS``)."""
 
 FOLLOW_UP_ROWS = 8
-"""Most commissions that are over a dispatched sentence is compared with."""
+"""Most commissions that are over that are looked up for it, before those whose
+session is over are left out."""
 
 # ---------------------------------------------------------------------------
 # The orchestrator: which task agent a new commission goes to
@@ -258,53 +302,49 @@ characters makes four. Set where
 ten scenarios and four sentences of the measurements fall apart: those that
 go on with a member's work share four to eight, the others none or one."""
 
-BESIDE_ANSWER_WORDS_MAX = 2
-"""Most words of its own a sentence may say, beside a yes or a no, and be
-taken for the answer to whether another member is to do a queued commission
-(``decision._says_more_than_an_answer``): what says yes or no, what says it
-answers, what speaks of the choice itself (``BESIDE_ANSWER_WORD_PATTERNS``)
-and the question's own words are not counted. One that says more, or adds
-something ("also", "by the way"), is new work that says a yes or a no in passing,
-and is dispatched as such. Owner, 2026-11-25: "three and more" is new work.
-Measured with ``tests/unit/nekopower/fixtures/beside_answer_sentences.json``:
-of 40 requests written by a model that did not know the rule, none is taken
-for an answer (32 were before this was counted); of its 39 answers, 14 are
-taken for new work (3 of them say no yes or no at all, and were before). Of
-the 17 requests written beside the rule, 3 short ones are taken for answers
-(17 were before). With none allowed, 23 of the 39 answers would be new work;
-with three allowed, 7 of the 17 requests would be answers."""
+UNDER_WAY_READ_MODEL_SLOT = "recognition"
+"""The model that reads what a dispatched sentence does with the work there is
+(``LexicalDecisionModel.read_under_way``): answers what waits for the user,
+stops something, adds to something, or is new. One request, asked only while
+there is such work; and one more on the same model to read what an answer to a
+request for approval chose (``LexicalDecisionModel._read_choice``). The small model, like the other closed questions of the
+task brain; the decision model may take it over (its answer is a few labels
+and numbers)."""
 
-HAND_OVER_ANSWER_WORDS_MAX = 2
-"""The same as ``BESIDE_ANSWER_WORDS_MAX``, for the answer to whether a
-project's leader may start another member that changes files
-(``detail.tool == "hand_over"``), whose own words of the choice are
-``HAND_OVER_ANSWER_WORD_PATTERNS`` as well. Set as the owner set it for
-the other ("three and more" is new work). Measured with
-``tests/unit/nekopower/fixtures/hand_over_answer_sentences.json`` (four
-languages; 48 answers and 56 requests in each half): of the requests written
-by a model that did not know the rule, none is taken for an answer (46 were
-before, 22 of them for a yes or a no that decided the question); of its
-answers, 30 are taken for new work (10 were read wrongly before). Of the
-sentences written beside the rule, 1 request is taken for an answer (50
-were) and 2 answers for new work (1 was read wrongly). With four allowed, 2
-of the model's requests (said of the work itself, read as a yes and a no) and
-4 of the others would be answers, and 18 of the model's answers new work."""
+UNDER_WAY_READ_OUTPUT_MAX_TOKENS = 256
+"""What that model may write: one line of JSON (what the sentence does, the
+numbers of the items, a choice, and an optional short ``also_new`` unrelated
+task tacked onto an answer), with headroom for a code fence, a longer CJK
+``also_new`` phrase, or a stop of a dozen items."""
 
-START_TEAM_ANSWER_WORDS_MAX = 2
-"""The same as ``BESIDE_ANSWER_WORDS_MAX``, for the answer to whether a
-project's leader may start a team whose members change files
-(``detail.tool == "start_team"``), whose own words of the choice are
-``HAND_OVER_ANSWER_WORD_PATTERNS`` and ``START_TEAM_ANSWER_WORD_PATTERNS``
-as well. Set as the owner set the others ("three and more" is new work).
-Measured with ``tests/unit/nekopower/fixtures/start_team_answer_sentences.json``
-(four languages; 48 answers and 56 requests in each half): of the requests
-written by a model that did not know the rule, none is taken for an answer
-(35 were before, 19 of them for a yes or a no that decided the question); of
-its answers, 25 are taken for new work (4 were read wrongly before). Of the
-sentences written beside the rule, 2 requests are taken for answers (36
-were) and 5 answers for new work (3 were read wrongly). With three or four
-allowed, none of the model's requests and 4 of the others would be answers
-(one a yes to the team), and 20 or 14 of the model's answers new work."""
+UNDER_WAY_READ_SECONDS = 6.0
+"""How long it is read for. A reading that does not come by then, like one
+that cannot be read, is taken for "new": the sentence goes on as any other,
+what waits still waits, and her receipt says it was not told."""
+
+UNDER_WAY_READ_ROWS = 12
+"""How many of her commissions under way it is shown. Those that wait for the
+user come first; past this many, those whose words are closest to the
+sentence. A sentence is never read as stopping, adding to or answering one it
+was not shown."""
+
+UNDER_WAY_READ_ENDED_ROWS = 4
+"""How many of her commissions that ended lately (``FOLLOW_UP_RECENT_SECONDS``)
+it is shown, newest first: what a sentence may go on with."""
+
+RECEIPT_LEFT_RUNNING_TITLES = 3
+"""How many of what goes on, not stopped, a stop's receipt names: a stop of the
+items it names while more of their project's, familiar's or plugin's work was
+left out of the reading (past ``UNDER_WAY_READ_ROWS``). Past this many, the
+receipt says how many there are."""
+
+UNDER_WAY_READ_LINE_MAX_TOKENS = 120
+"""How much of each item it is shown, besides its question: the title, its
+project, the familiar on it, what its members are at, what came of it."""
+
+UNDER_WAY_READ_QUESTION_MAX_TOKENS = 200
+"""How much of what an item asks it is shown: the question, with the answers
+on offer (for a request for approval, the command or path gives way first)."""
 
 ORCHESTRATOR_APART_MIN_WORDS = 4
 """A sentence is told to be about something else than what a member works
@@ -323,10 +363,30 @@ that point back or add to something left out as well, 5 of them are, and 2
 of the eighteen above are missed: ``orchestrator.apart_from``.)"""
 
 LEADER_AT_MEMBERS = 3
-"""A project gets a leader when this many task agents would be its members,
-those that take no more work counted: the third is the leader's to start.
-The backstop; one whose member has too much waiting gets one sooner
-(``LEADER_WHEN_UNDER_WAY``)."""
+"""The user is asked whether a project gets a leader when this many task
+agents would be its members, those that take no more work counted: the third
+is the leader's to start. The backstop; one whose member has too much waiting
+is asked about sooner (``LEADER_WHEN_UNDER_WAY``). No rule makes a leader by
+itself: one is made once the user said so (``families.LeaderWanted``)."""
+
+AGENT_MERGED_MAX_TOKENS = 150
+"""How long what a task agent is told of one that was merged into it may be,
+in tokens, beside the host's note: what was on that one's card. The line that
+is cut where a card is long is the last, what it had done."""
+
+AGENT_MERGED_TOLD = 3
+"""Of how many task agents that were merged into one since it last started it
+is told, the earliest first; of the rest it finds what is on its record."""
+
+STAFFING_PER_PROJECT_DAILY = 6
+"""How many changes to who works on one project its task agents may propose to
+the user in a day (merging, retiring, another preset, a leader), allowed or
+declined: past it the next is refused without the user being asked."""
+
+STAFFING_DECLINED_COOLDOWN_SECONDS = 24 * 3600.0
+"""For how long the user is not asked again about a change to who works on a
+project that they declined: a leader for it (a rule of the host or a member
+asking), and what a task agent proposes of the same member."""
 
 LEADER_IN_GIT_REPOSITORIES = False
 """Whether a project whose directory is in a git repository gets a leader
@@ -338,9 +398,10 @@ work to hand out: a third member, a member with too much waiting, or the
 user asking."""
 
 LEADER_WHEN_UNDER_WAY = 3
-"""A project without a leader gets one when a new commission would be this
-many under way in the member it would go to, or more: the one it is at, and those that
-wait for it (``families.family_is_busy``)."""
+"""The user is asked whether a project without a leader gets one when the
+member a new commission would go to has this many under way already, or more
+(counted before the new one is placed, which is not among them):
+the one it is at, and those that wait for it (``families.family_is_busy``)."""
 
 LEADER_GIT_PROBE_SECONDS = 300.0
 """How long it is remembered whether a project's directory is in a git
@@ -458,6 +519,13 @@ there. As many as the leader is told of (``LEADER_ROSTER_MEMBERS``)."""
 
 TASK_AGENT_MAX_CONCURRENT = 10
 """Task agents at work at the same time; further commissions wait in the queue."""
+
+TASK_AGENT_MAX_TOOL_CALLS_PER_TURN = 100
+"""Maximum number of tool calls executed from a single assistant reply.
+
+Calls beyond this limit are skipped without executing and receive error tool
+results matching their ``tool_call_id`` so the conversation stays
+protocol-valid and the model can continue in smaller batches on the next turn."""
 
 TASK_AGENT_CONTEXT_WINDOW = 200_000
 """Preset context window a task agent's session is managed for, in tokens,
@@ -603,6 +671,12 @@ no further back."""
 BOARD_DOING_PART_MAX_TOKENS = 28
 """Cap on each of its parts (the title, the todo item, the tool and what it
 was used on)."""
+
+MILESTONE_MAX_TOKENS = 80
+"""Cap on the latest milestone a task agent reported (``report`` with status
+``progress``: one or two sentences of its own, while it goes on working), as
+the HUD card shows it under what the task agent is doing, and as a line of a
+query answer tells it to her."""
 
 BOARD_RECENT_SECONDS = 3 * 24 * 3600.0
 """A session of one commission that belongs to no project is on the board
@@ -847,8 +921,10 @@ TASK_AGENT_FORK_SECONDS = 60.0
 the most, and the time is mostly a runtime process coming up."""
 
 TASK_AGENT_FORK_WITHHELD_TOOLS = (
-    "write", "edit", "bash", "pwsh", "subagent", "capability_call", "note_lesson",
-    "message_session", "schedule_wake", "ask_session",
+    "write", "edit", "bash", "pwsh", "monitor", "enter_plan_mode", "exit_plan_mode",
+    "subagent", "capability_call", "note_lesson",
+    "message_session", "schedule_wake", "ask_session", "staff", "plugins",
+    "task_create", "task_update",
 )
 """The tools a session that is a copy of another is opened without. It has
 the working directory of the session it was copied from, which may be at
@@ -896,6 +972,13 @@ BESIDE_JUDGE_AT_HAND_MAX_TOKENS = 400
 (``LexicalDecisionModel.goes_on_with``): more than that, and it is not asked,
 the commission waiting for the member as it would have."""
 
+DECISION_QUESTION_TIMEOUT_SECONDS = 5.0
+"""How long a decision question (on a native decision model, or rehosted on a
+chat model that returns token probabilities) may take before the small model's
+chat prompt is asked instead (``ConfiguredDecisionLLM.decide``): the coarse
+screen, the side question, where a commission belongs and the turn check's
+second look. Decision calls answered in 0.1-2 s in the evaluation."""
+
 SIDE_QUESTION_OUTPUT_MAX_TOKENS = 64
 """What the small model may write when it is asked whether a commission is a
 side question (``LexicalDecisionModel.side_question``): one line of JSON, with
@@ -904,13 +987,18 @@ room to spare."""
 TASK_AGENT_FORK_CONTINUE_HOT_SECONDS = 300.0
 """A session whose last model request was made this recently has the head of
 its requests in a provider's cache, most likely (Anthropic keeps it five
-minutes, OpenAI five to ten): a copy reads it from there, whatever its length."""
+minutes, OpenAI five to ten): a copy reads it from there, whatever its length.
+Past that time it is not copied however short it is, and the commission waits
+for it (owner decision D19): every request of the copy would send all of it at
+full price, where waiting sends it from the cache of the commission at work
+before it."""
 
-TASK_AGENT_FORK_CONTINUE_COLD_MAX_TOKENS = 60000
-"""Past that time, a session whose conversation is longer than this is not
-copied, and the commission waits for it: every request of the copy would send
-all of it at full price, where waiting sends it from the cache of the
-commission at work before it."""
+TASK_AGENT_FORK_CONTINUE_COLD_MAX_TOKENS = 20_000
+"""Maximum parent context size (in tokens) allowed for ``subagent(fork=True)``
+when the parent's prompt cache is already cold (older than
+``TASK_AGENT_FORK_CONTINUE_HOT_SECONDS``). Small cold contexts can still be
+forked cheaply; larger cold prefixes are rejected so the caller starts a fresh
+subagent instead of paying full cold re-prefill."""
 
 TASK_AGENT_FORK_HAND_BACK_TOOLS = ("write", "edit", "bash", "pwsh", "subagent", "capability_call")
 """The tools whose call in a copy hands the commission back to the session
@@ -978,6 +1066,99 @@ TASK_AGENT_IDLE_COMPACT_SECONDS = 300.0
 included; cut short after that, and when a commission is to be worked on in
 the session."""
 
+TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE = True
+"""When True (default), automatic idle pre-compaction only runs for models
+where prompt caching has been observed (``cache_read > 0`` or
+``cache_write > 0``), unless the user explicitly configured
+``idle_compact_after`` for that model. Non-caching endpoints skip idle
+pre-compaction to avoid paying full-price input on sessions that may never
+resume."""
+
+MODEL_CACHE_TTL_MIN_SECONDS = 180.0
+"""Lower floor for learned prompt-cache TTL estimates (3 minutes)."""
+
+MODEL_CACHE_TTL_MAX_SECONDS = 24 * 3600.0
+"""Wide safety ceiling for learned prompt-cache TTL estimates (24 hours).
+The 24-minute cold-start default is not an upper bound: observed warm cache
+hits past 24 minutes extend ``ttl_low`` freely up to this ceiling."""
+
+MODEL_CACHE_TTL_REMEMBERED_SECONDS = 14 * 24 * 3600.0
+"""Sliding expiration window for learned prompt-cache TTL bounds so provider
+policy changes are re-discovered automatically."""
+
+MODEL_CACHE_TTL_PRECOMPACT_RATIO = 0.85
+"""Fraction of an estimated or prior prompt-cache TTL at which warm idle
+sidecar pre-compaction is scheduled so the summary call reads warm cache."""
+
+MODEL_CACHE_TTL_ANTHROPIC_5M_SECONDS = 300.0
+MODEL_CACHE_TTL_ANTHROPIC_1H_SECONDS = 3600.0
+"""Known native Anthropic ephemeral cache TTL priors (5m default, 1h when
+``ephemeral_1h_input_tokens`` writes have been observed)."""
+
+TASK_AGENT_PRECOMPUTE_COMPACT_RATIO = 0.80
+"""During an active run, once measured context reaches this fraction of the
+compaction threshold, a background sidecar summary (``precompact.json``) is
+precomputed without mutating ``transcript.jsonl`` so crossing the threshold
+applies in <0.2s."""
+
+COMPACTION_DISCOVERED_TOOLS_MAX_ITEMS = 8
+COMPACTION_DISCOVERED_TOOLS_MAX_TOKENS = 3_000
+"""Caps on previously discovered MCP/plugin capabilities and lazy tool groups
+re-injected after compaction so models do not forget active tools or waste a
+round on ``TOOL_GROUP_NOT_LOADED``."""
+
+PLAN_FILE_MAX_TOKENS = 4_000
+"""Maximum token budget for re-injecting `<session_dir>/plan.md` across
+compactions and plan approval."""
+
+PLAN_REMINDER_INTERVAL_TURNS = 5
+"""How often (in turns) the brief vs full plan-mode reminder rotates while
+plan mode is active."""
+
+MONITOR_MAX_PER_SESSION = 3
+"""Maximum concurrent streaming ``monitor`` processes allowed in one session."""
+
+MONITOR_BATCH_WINDOW_SECONDS = 0.2
+MONITOR_LINE_MAX_CHARS = 500
+MONITOR_BATCH_MAX_CHARS = 3_000
+MONITOR_TOKEN_BUCKET_BURST = 10
+MONITOR_TOKEN_BUCKET_REFILL_SECONDS = 2.0
+MONITOR_CONGESTION_STOP_SECONDS = 30.0
+MONITOR_DEFAULT_TIMEOUT_MS = 300_000
+MONITOR_MAX_TIMEOUT_MS = 3_600_000
+"""Rate-limiting, batching, and congestion auto-stop guardrails for the
+streaming ``monitor`` tool."""
+
+GOAL_EVALUATOR_MODEL_SLOT = "memory"
+GOAL_EVALUATOR_INPUT_MAX_TOKENS = 6_000
+GOAL_EVALUATOR_OUTPUT_MAX_TOKENS = 256
+GOAL_EVALUATOR_TIMEOUT_SECONDS = 20.0
+GOAL_EVALUATOR_MAX_REJECTIONS = 3
+"""Hard input/output/timeout/rejection bounds for the independent zero-tool
+Goal Stop LLM evaluator (uses the ``memory`` tier, fail-open on timeout or
+unavailability)."""
+
+GOAL_NO_PROGRESS_ROUNDS = 3
+"""Consecutive goal continuation rounds without tool progress before the
+runtime automatically marks the goal blocked."""
+
+GOAL_RETRY_BACKOFF_SECONDS: tuple[float, ...] = (60.0, 300.0, 900.0)
+"""Backoff intervals (with 0-20% jitter) for retrying transient API failures
+on an armed goal before disarming."""
+
+ASK_USER_UNLOAD_AFTER_SECONDS = 600.0
+"""How long a ``waiting_user`` commission with no active waking jobs or
+monitors may sit idle before its runtime session is unloaded to free slots
+and memory; answering later cold-resumes via ``_answer_closed``."""
+
+ASK_OPTION_PREVIEW_MAX_TOKENS = 400
+"""Per-option token cap for optional ``preview`` blocks in
+``ask_user_question``."""
+
+SUBAGENT_GRACEFUL_WIND_UP_REQUESTS = 2
+"""Model turns granted to a subagent when ``interrupt_agent`` is called with
+``graceful=true`` before falling back to hard cancellation."""
+
 # -- how long a session of one commission lives --------------------------------
 
 SESSION_SINGLE_LIFETIME_DAYS = 7
@@ -1033,6 +1214,40 @@ be gone after it and every process it started were killed. Its lock on the
 repository is held meanwhile, so this is short; past it the process is left
 behind and the host goes on."""
 
+WORKTREE_PR_TIMEOUT_SECONDS = 120.0
+"""How long remote git operations (fetching a remote default branch, pushing a
+delivery branch) and pull-request creation (``gh pr create``) may take before
+they are timed out."""
+
+WORKTREE_DEPENDENCY_LINK_ENABLED = True
+"""Whether a newly created worktree or non-git working copy links ignored
+dependency directories (``WORKTREE_DEPENDENCY_DIRS``) from the project
+directory so checks and inspectors can run without reinstalling dependencies."""
+
+WORKTREE_DEPENDENCY_DIRS: tuple[str, ...] = (
+    "node_modules",
+    ".venv",
+    "venv",
+    ".conda",
+    "vendor",
+)
+"""Directory names treated as installed dependencies eligible to be linked into
+a working copy (Windows junctions / POSIX symlinks). In git repositories only
+git-ignored directories of these names are linked; tracked directories are left
+alone. Mutable build/test caches and secret files are intentionally excluded."""
+
+WORKTREE_DEPENDENCY_LINK_MAX = 64
+"""Maximum number of dependency directories linked into a single working copy."""
+
+WORKTREE_COPY_MAX_FILES = 20_000
+"""Maximum number of copyable files in a non-git project directory before
+copy-based parallel working copies are refused."""
+
+WORKTREE_COPY_MAX_BYTES = 512 * 1024 * 1024
+"""Maximum total size of copyable files (excluding linked dependency
+directories and files over ``WORKTREE_UNTRACKED_MAX_BYTES``) in a non-git
+project directory before copy-based parallel working copies are refused."""
+
 # ---------------------------------------------------------------------------
 # Sessions writing to one another, and being woken
 # ---------------------------------------------------------------------------
@@ -1081,6 +1296,61 @@ waits for that word. After it, the sender is told it waited in vain."""
 SESSION_NOTICE_TEXT_MAX_TOKENS = 300
 """Cap on what the sender of a note is told of how the turn it began ended:
 the last words of that turn."""
+
+RELATED_SESSIONS_SHOWN = 2
+"""How many sessions a task agent is told of, at the most, with a commission
+that was taken as new work while other sessions did work that shares words
+with it (``TaskAgentManager._related_said``): the best matches the
+orchestrator found and did not attach it to. Each is one line: its name, its
+id, the title of the commission it finished last, and its workdir if set."""
+
+RELATED_SESSIONS_MAX_TOKENS = 280
+"""Cap on those lines together (the note in front of them not counted); a
+name and a title are each cut at ``AGENT_PAST_TITLE_MAX_TOKENS`` and each
+line may include a full ``workdir`` path."""
+
+AGENT_PAST_JOBS = 3
+"""How many of the commissions a task agent finished last it is told of where it
+starts in a conversation that holds nothing of what it did before
+(``TaskAgentManager._past_said``): recalled into a new session, or in one whose
+record was removed, being old. 0 tells it nothing."""
+
+AGENT_PAST_TITLE_MAX_TOKENS = 24
+"""Cap on the title of each of them there."""
+
+AGENT_PAST_RESULT_MAX_TOKENS = 60
+"""Cap on how each of them ended, there."""
+
+AGENT_PAST_JOBS_MAX_TOKENS = 160
+"""How much of the cap below those commissions may take, the latest first: the
+latest is told whole whatever it comes to, and the ones before it while all of
+them are within this. The rest of the cap is its card's."""
+
+AGENT_PAST_MAX_TOKENS = 285
+"""Cap on all it is told there of itself: its name, its card and those
+commissions. Where that is more, the commissions are kept (within what is
+theirs, above) and its card is cut, at the end of what it has done so far. The
+note they come with is the host's and is not counted in it; with that and the
+two marker lines it comes to about 400 tokens at most (measured: about 250 for a name, a
+card of ordinary length and three commissions)."""
+
+RESUME_PAGE_ROWS = 30
+"""Commissions in a page of what a task agent has done (``NekoPowerHost.resume``)
+when the caller does not say how many."""
+
+RESUME_PAGE_MAX_ROWS = 100
+"""Most commissions in such a page."""
+
+RESUME_RESULT_MAX_TOKENS = 120
+"""Cap on what such a page says of how one commission ended: the beginning of
+its result as it is on record."""
+
+LIBRARY_PAGE_ROWS = 50
+"""Shelved task agents in a page of the library (``NekoPowerHost.library``) when
+the caller does not say how many."""
+
+LIBRARY_PAGE_MAX_ROWS = 200
+"""Most shelved task agents in such a page."""
 
 TIMELINE_PAGE_ROWS = 200
 """Entries of the timeline of sessions (``NekoPowerHost.timeline``) in a page
@@ -1240,9 +1510,15 @@ this is then not searched, as it cannot be told that the record is not in it.
 What a version control system keeps of itself (``.git``) is not counted: a
 search does not read it."""
 
-WAKE_MIN_DELAY_SECONDS = 600.0
+WAKE_MIN_DELAY_SECONDS = 120.0
 """Shortest time a task agent may ask to be woken after. A shorter one is
-moved to this, and the task agent is told."""
+moved to this, and the task agent is told. Kept below the common 5-minute
+prompt-cache TTL so short polling checks (e.g. 180-240 s) can stay warm."""
+
+WAKE_LATE_NOTICE_SECONDS = 120.0
+"""When a timer wake fires this many seconds or more past its scheduled
+``due_at`` (e.g. after app sleep or restart), tell the task agent how late it
+arrived so it knows wall-clock time jumped."""
 
 WAKE_MAX_DELAY_SECONDS = 30 * 24 * 3600.0
 """Longest such time."""
@@ -1279,6 +1555,73 @@ WAKE_FAILED_RETRY_MAX_SECONDS = 3600.0
 """The longest pause between two tries to hand over something that failed
 for a reason of the host's own (it doubles from ``OUTBOX_RETRY_BASE_SECONDS``)."""
 
+WAKE_SLEEP_DETECT_SECONDS = 30.0
+"""Wall-clock vs monotonic-clock jump above which ``SessionWakes`` assumes the
+machine just resumed from sleep."""
+
+WAKE_SLEEP_RESUME_BUFFER_SECONDS = 60.0
+"""Grace period after OS sleep resume before due session wakes fire, giving
+network interfaces and proxies time to settle."""
+
+WAKE_CATCHUP_WINDOW_SECONDS = 7 * 24 * 3600.0
+"""Lookback horizon for missed self-scheduled timer wakes; older overdue timer
+wakes are voided instead of firing stale patrols."""
+
+JOB_INTERACTIVE_STALL_SECONDS = 45.0
+"""Silence threshold after which a running background command ending with an
+interactive prompt pattern emits a stall warning."""
+
+JOB_EMPTY_POLL_REMIND_THRESHOLD = 3
+"""Consecutive empty ``job_output`` polls on an active job before appending an
+anti-spin reminder."""
+
+# ---------------------------------------------------------------------------
+# Subprocess hardening (``nekopower/runtime/tools/procs.py``)
+# ---------------------------------------------------------------------------
+
+TASK_AGENT_ENV_SCRUB_EXACT_NAMES: frozenset[str] = INTERNAL_SENSITIVE_ENV_NAMES
+"""Exact environment variable names scrubbed before launching task-agent
+subprocesses (``pwsh``, ``bash``, ``monitor``, and ``dsh``). Covers internal
+N.E.K.O. control tokens, access keys, dev secrets, and host control tokens such
+as ``ANTIGRAVITY_CSRF_TOKEN``."""
+
+TASK_AGENT_ENV_SCRUB_PREFIXES: tuple[str, ...] = INTERNAL_SENSITIVE_ENV_PREFIXES
+"""Internal namespace prefixes (case-insensitive) whose variables are scrubbed
+when their remaining name contains a sensitive segment from
+``TASK_AGENT_ENV_SCRUB_SENSITIVE_TOKENS``. Ordinary user developer variables
+outside these prefixes (such as ``OPENAI_API_KEY``) are preserved by default."""
+
+TASK_AGENT_ENV_SCRUB_SENSITIVE_TOKENS: tuple[str, ...] = INTERNAL_SENSITIVE_ENV_TOKENS
+"""Underscore-delimited segments (and unambiguous compound suffixes) that mark
+an internal variable matching ``TASK_AGENT_ENV_SCRUB_PREFIXES`` as sensitive."""
+
+TASK_AGENT_ENV_PROTECTED_NAMES: frozenset[str] = PROTECTED_USER_ENV_NAMES
+"""User runtime and toolchain variables that are never stripped from task-agent
+subprocesses (paths, home/profile dirs, temp dirs, proxies, ``VIRTUAL_ENV``),
+even if listed in custom or extra scrub rules."""
+
+TASK_AGENT_ENV_PROTECTED_PREFIXES: tuple[str, ...] = PROTECTED_USER_ENV_PREFIXES
+"""User toolchain variable prefixes (such as ``CONDA_``) that are never
+stripped from task-agent subprocesses."""
+
+TASK_AGENT_ENV_SCRUB_EXTRA_NAMES: frozenset[str] = frozenset(
+    name.strip().upper()
+    for name in os.getenv("NEKO_TASK_AGENT_ENV_SCRUB_EXTRA", "").split(",")
+    if name.strip()
+)
+"""Optional extra environment variable names to scrub in addition to the
+built-in internal rules (configurable via comma-separated
+``NEKO_TASK_AGENT_ENV_SCRUB_EXTRA`` or direct override). Empty by default so
+ordinary user developer keys (such as ``OPENAI_API_KEY``) stay available unless
+explicitly opted in."""
+
+TASK_AGENT_JOB_MAX_ACTIVE_PROCESSES: int = 256
+"""Optional generous Win32 Job Object active-process limit applied per
+task-agent shell or monitor command tree via ``JOB_OBJECT_LIMIT_ACTIVE_PROCESS``
+to contain accidental fork bombs without OS sandboxing. Set to ``0`` to
+disable. The job object is never marked ``JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE``
+so programs intentionally launched by the command outlive the shell."""
+
 REST_LOOK_RETRY_DELAYS: tuple[float, ...] = (0.2, 1.0)
 """The pauses before the ledger is asked again, after it could not be read,
 for what the end of a run means: how its commission stands, whether task
@@ -1287,13 +1630,6 @@ once these are used up is the end given up on, or does the commission end
 as one that asked for nothing: ended on the first failure, a time it had
 set would be dropped with it. Short, since the events of every other
 session wait meanwhile."""
-
-DSH_ANSWER_SETTLE_SECONDS = 2.0
-"""How long the end of a turn of a dsh session waits to learn whether the
-answers of its ``wait_agent`` calls reached dsh, where one is still on its
-way as the turn ends. Whoever serves the call says so a moment after the
-answer is written; a text whose answer is not known to have got there by
-then is not told of as taken."""
 
 TURNS_OWED_CLOSE_WAIT_SECONDS = 1.0
 """How long shutting down gives what turns that are over still owe (word to
@@ -1319,11 +1655,27 @@ SPACE_BRIEF_GLOBAL_INDEX_MAX_TOKENS = 500
 """Cap on the index of the space (``MEMORY.md``) in a task agent's system
 prompt. New lines go to the top of an index, so what is cut is the oldest."""
 
+SPACE_BRIEF_GLOBAL_LESSONS_MAX_TOKENS = 300
+"""Reserved share of the global index budget for global lessons (lines not
+pointing at a project or archive) so project pointers cannot crowd them out."""
+
+SPACE_BRIEF_PROJECT_POINTERS_MAX_TOKENS = 200
+"""Reserved share of the global index budget for project and archive pointer
+lines in ``MEMORY.md``."""
+
 SPACE_BRIEF_PROJECT_RULES_MAX_TOKENS = 400
 """Cap on the rules of the commission's project in a task agent's system prompt."""
 
 SPACE_BRIEF_PROJECT_INDEX_MAX_TOKENS = 500
-"""Cap on the index of the commission's project in a task agent's system prompt."""
+"""Cap on the index of the commission's project (or matched stray topic) in a
+task agent's system prompt."""
+
+SPACE_BRIEF_STRAY_TOPIC_INDEX_MAX_TOKENS = 300
+"""Cap on the stray topics summary index shown to unprojected (stray)
+commissions inside ``SPACE_BRIEF_MAX_TOKENS`` (topics have no ``AGENTS.md``)."""
+
+SPACE_STRAY_TOPICS_SHOWN = 12
+"""Maximum number of recently used stray topics listed in a stray brief."""
 
 SPACE_BRIEF_MAX_TOKENS = 2100
 """Cap on everything the space adds to a task agent's system prompt: the four
@@ -1351,10 +1703,42 @@ task agents are shown: without a limit one commission that was led astray by
 a page it read could fill that window with its own lines. Three lines are
 about two thirds of it."""
 
-SPACE_SAME_TOPIC_SIMILARITY = 0.6
-"""Token-set similarity of two titles at or above which a new entry is taken
-to be about the topic of an existing one, and is added to it instead of
-becoming a file of its own."""
+SPACE_SAME_TOPIC_SIMILARITY = 0.8
+"""Token-set similarity of two titles of the same entry type at or above which
+a new entry is taken to be about the topic of an existing one, and is added to
+it instead of becoming a file of its own. Raised from 0.6 now that semantic
+consolidation merges related phrasings."""
+
+SPACE_SUPERSEDES_PER_COMMISSION = 2
+"""Most host-made entries one commission may explicitly supersede or expire via
+``note_lesson``."""
+
+SPACE_PREFETCH_MAX_ENTRIES = 3
+"""Most active entries outside the brief index window prefetched into an opening message."""
+
+SPACE_PREFETCH_ENTRY_MAX_TOKENS = 250
+"""Cap on the preview text of one prefetched overflow entry."""
+
+SPACE_PREFETCH_TOTAL_MAX_TOKENS = 600
+"""Cap on all prefetched overflow entries added to one commission opening."""
+
+SPACE_PREFETCH_MIN_SIMILARITY = 0.35
+"""Conservative lexical similarity threshold for zero-LLM overflow prefetch."""
+
+SPACE_UPDATES_NOTICE_MAX_TOKENS = 200
+"""Cap on the cache-preserving change notice appended to reused session openings.
+
+Counts only the notice text; the data paths it quotes are added whole on top.
+"""
+
+COMPACTION_REREAD_MAX_FILES = 5
+"""Most recently read files re-read from disk after in-turn compaction."""
+
+COMPACTION_REREAD_FILE_MAX_TOKENS = 1500
+"""Cap on one re-read file snippet injected after compaction."""
+
+COMPACTION_REREAD_TOTAL_MAX_TOKENS = 6000
+"""Hard ceiling on all re-read file snippets injected after compaction."""
 
 SPACE_EVIDENCE_MAX_PATHS = 5
 """Most files one note may name as its evidence; the rest are not looked at.
@@ -1384,9 +1768,27 @@ SPACE_HELD_KEPT_SECONDS = 90 * 24 * 3600.0
 """How long a pending entry waits to be filed again before a round of tidying
 removes it, counted by the day it was last filed."""
 
+SPACE_UNUSED_ENTRY_EXPIRE_SECONDS = 60 * 24 * 3600.0
+"""How long an active non-verified host entry with zero reads stays active in
+an actively read layer before background upkeep expires it (zero LLM calls).
+Strictly longer than ``SPACE_PROJECT_IDLE_SECONDS`` so idle projects archive
+with intact indexes first."""
+
+SPACE_UNUSED_MIN_LAYER_READS = 5
+"""Minimum total validated entry reads across a layer before zero-read cold
+entries in that layer are eligible for automatic expiry."""
+
 SPACE_REMOVED_MAX_RECORDS = 1000
 """Most entries the user removed that are remembered for one project, or for
 the space as a whole, so that the same note is not kept again."""
+
+SPACE_CALL_AUDIT_TTL_SECONDS = 60 * 24 * 3600.0
+"""How long a call-audit-backed entry (no file evidence, not verified) stays
+active without re-corroboration before upkeep expires it."""
+
+SPACE_RETIRED_TOMBSTONES_MAX = 1000
+"""Most explicitly forgotten or superseded entry fingerprints remembered per
+layer in ``notes.json`` so call-audit evidence alone cannot auto-revive them."""
 
 SPACE_EVIDENCE_ENTRIES_PER_UPKEEP = 500
 """Most entries one round of tidying looks at for whether the files they
@@ -1409,10 +1811,48 @@ names are too likely to occur by chance."""
 SPACE_PROJECT_IDLE_SECONDS = 30 * 24 * 3600.0
 """How long after its last commission a project is archived."""
 
+SPACE_TRANSCRIPT_ARCHIVE_AGE_SECONDS = 7 * 24 * 3600.0
+"""How long a session stays idle before its raw ``transcript.jsonl`` is
+gzip-compressed in place to ``transcript.jsonl.gz`` (between 7 days and the
+30-day removal window ``SPACE_TRANSCRIPT_KEPT_SECONDS``). Compressed records
+remain readable by ``records.py`` and ``fork.py`` and decompress transparently
+if the session is reopened."""
+
 SPACE_TRANSCRIPT_KEPT_SECONDS = 30 * 24 * 3600.0
 """How long after a commission ended what was said in its session
-(``transcript.jsonl`` and ``outputs/``) is kept. Its working directory is
-never removed, nor are its review and the entries made from it."""
+(``transcript.jsonl`` and ``outputs/``) is kept. Its review and the entries
+made from it are kept permanently; its working directory has its own
+retention setting (``SPACE_WORK_DIR_KEPT_DAYS``)."""
+
+SPACE_WORK_DIR_KEPT_DAYS = 30
+"""Default days after a session was last active (and its files last changed)
+before its host-owned ``work/`` directory is automatically removed during
+background upkeep. Configurable by the user in ``storage.json``."""
+
+SPACE_WORKTREE_KEPT_DAYS = 14
+"""Default days after a left-over git worktree (``held``, ``unlanded`` or
+``kept``) was last updated (and its files last changed) before it is
+automatically removed during background upkeep. Configurable in ``storage.json``."""
+
+STORAGE_RETENTION_MIN_DAYS = 1
+STORAGE_RETENTION_MAX_DAYS = 365
+"""Bounds for user-configured retention days in ``storage.json``."""
+
+STORAGE_SCAN_BUDGET_SECONDS = 3.0
+"""Total wall-clock budget for measuring directory sizes in ``GET /console/storage``."""
+
+STORAGE_ITEM_BUDGET_SECONDS = 0.25
+"""Per-directory measurement budget when scanning many work directories or worktrees,
+so a single huge folder does not starve the remaining items."""
+
+STORAGE_AUTO_CLEAN_SCAN_SECONDS = 30.0
+"""Per-directory freshness scan budget during background upkeep (``reap_work_dirs``
+and ``reap_worktrees``). Runs off the request path so large folders such as
+``node_modules`` or ``.venv`` can be scanned completely before automatic cleanup."""
+
+STORAGE_MAX_ITEMS = 200
+"""Most items returned per cleanable section (worktrees, working directories) in
+``GET /console/storage``; additional items are counted in ``more``."""
 
 SPACE_UPKEEP_INTERVAL_SECONDS = 6 * 3600.0
 """Least time between two rounds of tidying the space (archiving idle
@@ -1470,7 +1910,7 @@ what it takes, its summary and what its project is about, each within the
 cap it is kept with, the words around them, and after a line that is not
 the review's to write a few words that say so."""
 
-TASK_AGENT_REVIEW_PROCESS_MAX_TOKENS = 3100
+TASK_AGENT_REVIEW_PROCESS_MAX_TOKENS = 3050
 """Cap on the account of what the task agent did within that input. Of a
 longer one the beginning and the end are kept. With every other part at its
 own cap the whole still fits in ``TASK_AGENT_REVIEW_INPUT_MAX_TOKENS``, so
@@ -1602,17 +2042,65 @@ have to be looked over: with one there is nothing to compare."""
 
 SPACE_CONSOLIDATE_INPUT_MAX_TOKENS = 7000
 """Cap on everything sent to the model to look over one layer, the
-instructions included. The two parts below have caps of their own (5400
-together); a test keeps the whole within the cap with both at theirs."""
+instructions included. The parts below have caps of their own (5150
+together); a test keeps the whole within the cap with all at theirs."""
 
-SPACE_CONSOLIDATE_LIST_MAX_TOKENS = 2400
+SPACE_CONSOLIDATE_RULES_MAX_TOKENS = 450
+"""Cap on authoritative user rules (``AGENTS.md``) shown during consolidation
+for rule-conflict reconciliation."""
+
+SPACE_CONSOLIDATE_LIST_MAX_TOKENS = 2200
 """Cap on the list of the layer's entries, one line each (title, description,
 how it is known, its state): the entries in effect, the pending ones, and
 the ones the user wrote. A line is some 40 tokens, 90 at most."""
 
-SPACE_CONSOLIDATE_TEXTS_MAX_TOKENS = 3000
+SPACE_CONSOLIDATE_TEXTS_MAX_TOKENS = 2500
 """Cap on the full texts within that input: of the entries that are new or
 changed since the layer was last looked over, then of the pending ones."""
+
+SPACE_CONSOLIDATE_MAX_PARSE_FAILURES = 2
+"""Consecutive unreadable consolidation replies before advancing the layer's
+``said`` watermark so one transient formatting glitch retries once on the next
+round without looping forever."""
+
+SPACE_REVIEW_TRANSIENT_BACKOFF_SECONDS = 300.0
+"""Cooldown applied after a transient 429/5xx/timeout review failure."""
+
+SPACE_REVIEW_TRANSIENT_MAX_ATTEMPTS = 2
+"""Maximum attempts for transient review failures before marking a review failed."""
+
+# ---------------------------------------------------------------------------
+# Built-in periodic Cron scheduler (host-owned, SQLite persisted)
+# ---------------------------------------------------------------------------
+
+CRON_DEFAULT_EXPIRES_SECONDS = 7 * 24 * 3600.0
+"""Default lifetime of a recurring Cron job unless renewed or explicitly
+marked non-expiring, preventing forgotten jobs from running indefinitely."""
+
+CRON_MAX_JOBS = 50
+"""Maximum total number of Cron jobs persisted in the ledger at one time."""
+
+CRON_MAX_JITTER_SECONDS = 30.0
+"""Maximum deterministic per-job jitter applied to recurring Cron schedules."""
+
+CRON_SLEEP_DETECT_SECONDS = 30.0
+"""Wall-clock vs monotonic-clock jump above which the scheduler assumes the
+machine just resumed from sleep."""
+
+CRON_SLEEP_RESUME_BUFFER_SECONDS = 60.0
+"""Grace period after OS sleep resume before Cron jobs fire, giving network
+and local services time to settle (no hardware wake)."""
+
+CRON_CATCHUP_MAX_RUNS = 1
+"""At most one missed occurrence is caught up after offline/sleep downtime;
+additional missed ticks are collapsed and skipped to the next future run."""
+
+CRON_POLL_FALLBACK_SECONDS = 60.0
+"""Maximum sleep interval of the Cron scheduler loop when waiting for a future
+fire time so OS sleep-resume drift is detected promptly."""
+
+CRON_PROMPT_MAX_TOKENS = 500
+"""Cap on the instruction prompt stored with a Cron job."""
 
 SPACE_CONSOLIDATE_TEXT_MAX_TOKENS = 400
 """Cap on the text of one entry within those."""
@@ -1646,10 +2134,15 @@ beyond it stay reachable through the gateway's search tool."""
 
 # Explicit device tasks start with the matching tools; set 0 to keep discovery-only routing.
 FIRST_TURN_DEVICE_TOOLS = os.getenv("NEKOPOWER_FIRST_TURN_DEVICE_TOOLS", "1").strip().lower() in {"1", "true", "yes", "on"}
-# Each group name is also its permission category and exclusive device lease.
+# Each group name is also its permission category and group device lease.
 BUILTIN_GROUP_KEYBOARD_MOUSE = "keyboard_mouse"
 BUILTIN_GROUP_BROWSER = "browser"
-BUILTIN_GROUPS: tuple[str, ...] = (BUILTIN_GROUP_KEYBOARD_MOUSE, BUILTIN_GROUP_BROWSER)
+BUILTIN_GROUP_HEADLESS_BROWSER = "headless_browser"
+BUILTIN_GROUPS: tuple[str, ...] = (
+    BUILTIN_GROUP_KEYBOARD_MOUSE,
+    BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER,
+)
 
 GATEWAY_COMMISSION_TOOL_META_KEY = "nekopower/commissionTool"
 """MCP metadata marking tools declared for this commission only."""
@@ -1685,6 +2178,24 @@ in the same reply were written before the group could be read. A client that
 names no reply has a group in hand as soon as it is handed over."""
 
 GATEWAY_TOOL_GROUP_MAX_TOKENS = 2000
+"""Token budget for loading one built-in tool group through ``capability_search``."""
+
+GATEWAY_MCP_TOOL_SCHEMA_MAX_BYTES = 8 * 1024
+"""Maximum serialized JSON byte size for one external MCP tool inputSchema (8 KiB).
+Larger schemas are compacted in place before entering a task agent's context."""
+
+GATEWAY_MCP_TOTAL_SCHEMA_MAX_BYTES = 64 * 1024
+"""Maximum cumulative serialized JSON byte size for external MCP tool schemas
+returned in a single gateway search or namespace browse response (64 KiB)."""
+
+GATEWAY_MCP_NAMESPACE_SUMMARY_MAX_SERVERS = 12
+"""Maximum connected external MCP server namespaces summarized inline on
+``capability_search`` when external MCP servers are attached."""
+
+GATEWAY_MCP_NAMESPACE_SUMMARY_MAX_TOKENS = 240
+"""Token cap for the compact external MCP server namespace summary appended to
+``capability_search`` when external MCP servers are connected (zero tokens
+when none are connected)."""
 """Cap on what loading one group of built-in tools (keyboard and mouse,
 browser) hands a task agent: how the group is used, then the definitions of
 its tools. The groups are not listed up front; a task agent loads one when
@@ -1712,6 +2223,69 @@ screenshot tools are counted together); older ones are replaced with a
 placeholder. The old keyboard-and-mouse loop sent the current screenshot and
 the two before it."""
 
+TASK_AGENT_SCREENSHOTS_EVICT_AT = 7
+"""Hysteresis high-water mark for screenshot retention. Once an image pool
+reaches this many retained screenshots, the oldest ones are batch-evicted down
+to ``TASK_AGENT_SCREENSHOTS_KEPT`` in one step instead of mutating history on
+every single turn (which would invalidate prompt KV caches every turn)."""
+
+TEAM_START_STAGGER_SECONDS = 2.5
+"""Maximum wait for the first member of a same-preset ``start_team`` group to
+emit initial output before launching its remaining peers, avoiding N cold
+cache-creation bursts on identical prefixes."""
+
+TASK_AGENT_STREAM_MAX_RETRIES = 3
+"""Maximum transient transport/5xx/429 retry attempts for one streamed model
+request in the built-in runtime."""
+
+TASK_AGENT_STREAM_BACKOFF_BASE_SECONDS = 0.5
+"""Initial exponential backoff delay for transient stream retries."""
+
+TASK_AGENT_STREAM_BACKOFF_MAX_SECONDS = 32.0
+"""Maximum backoff delay for transient stream retries."""
+
+TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS = 90.0
+"""Idle watchdog between consecutive stream chunks before treating a stream as
+stalled and entering recovery."""
+
+TASK_AGENT_BATCH_TOOL_RESULT_MAX_TOKENS = 48_000
+"""Aggregate token budget for all fresh tool results returned in a single
+parallel batch (further bounded by one third of the session context window)."""
+
+TASK_AGENT_AUTO_COMPACT_BREAKER_TURNS = 3
+"""Turn span below which repeated automatic compactions count as rapid refill."""
+
+TASK_AGENT_AUTO_COMPACT_BREAKER_COUNT = 3
+"""Consecutive rapid auto-compactions before tripping the circuit breaker."""
+
+TASK_AGENT_AUTO_COMPACT_BREAKER_COOLDOWN_TURNS = 6
+"""Turns after tripping the auto-compaction breaker before autonomous sessions
+automatically reset it even without new human input."""
+
+TASK_AGENT_TODO_NUDGE_TURNS = 10
+"""Model turns without updating or being nudged about open todo items before a
+gentle reminder is injected."""
+
+TASK_DAG_MAX_TASKS = 200
+"""Maximum number of tasks kept on one persistent task DAG board."""
+
+TASK_DAG_CONTEXT_MAX_TOKENS = 600
+"""Maximum token budget for re-anchoring open DAG tasks in runtime context or
+after context compaction."""
+
+TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO = 0.80
+"""When resuming a session on a smaller-window model whose context exceeds this
+fraction of the new window, attempt one pre-compaction with the previous model
+first so the smaller window does not choke on the existing transcript."""
+
+TASK_AGENT_FALLBACK_MODEL_SLOT = ""
+"""Opt-in fallback model slot id or main-app model tier (for example
+``"slot_..."``, ``"agent_advanced"``, ``"agent_small"``, or ``"memory"``) used
+as a single-hop availability fallback after primary pre-output retries exhaust
+on non-billing/non-quota HTTP 429, 529, or 500/502/503/504. Empty (default)
+keeps automatic fallback disabled; can also be enabled via
+``NEKO_TASK_AGENT_FALLBACK_MODEL_SLOT``."""
+
 MODEL_IMAGE_REFUSAL_REMEMBERED_SECONDS = 7 * 24 * 3600
 """How long "this model takes no pictures", learned from a provider's refusal,
 is believed. After that the model is sent pictures again: if it still takes
@@ -1722,6 +2296,16 @@ gets its picture tools back by itself."""
 BROWSER_SNAPSHOT_MAX_TOKENS = 3000
 """Cap on one page snapshot handed to a task agent. A longer one is cut and
 ends with a line saying so and how to see the rest."""
+
+DESKTOP_UI_TREE_MAX_TOKENS = 1200
+"""Cap on one Windows UI Automation control tree returned by ``computer``
+action ``ui_tree``. A longer tree is cut by line and says which offset reads
+on."""
+
+DESKTOP_SCREENSHOT_UI_TREE_MAX_TOKENS = 600
+"""Cap on the compact Windows UI Automation control tree appended to desktop
+screenshots and uid-driven actions so the model can act by control uid without
+an extra round trip."""
 
 BROWSER_DIALOG_TEXT_MAX_TOKENS = 200
 BROWSER_PAGE_URL_MAX_TOKENS = 40
@@ -1757,6 +2341,13 @@ on with the rest of its own shutdown. The host's steps keep running after
 that until the process exits; nothing is lost by it, because every status is
 already in the ledger and unsent reports go out with the next start."""
 
+AGENT_CONNECTION_DRAIN_SECONDS = 1.0
+"""How long the agent server's uvicorn drains open HTTP connections before
+running lifespan shutdown hooks (including the browser shutdown timer).
+Matches ``MERGED_CONNECTION_DRAIN_TIMEOUT`` so standalone and multiprocess
+launches on macOS and Linux reach the browser kill timer well within the
+launcher's 8-second graceful shutdown budget."""
+
 BROWSER_KILL_AT_SHUTDOWN_SECONDS = 5.0
 """How long after the agent process began to shut down the browser the
 browser tools started is killed, whatever the shutdown has got to by then.
@@ -1790,6 +2381,10 @@ BROWSER_CLOSE_AT_END_ALL_SECONDS = 4.0
 stops every task (``end_all``); killed after that. Asking it to close has
 several steps that each have a time of their own and add up to more than the
 page waits for an answer to that request (5 seconds)."""
+
+HEADLESS_BROWSER_IDLE_CLOSE_SECONDS = 180.0
+"""Close the background headless browser after this many idle seconds so it does
+not linger in memory between tasks; the next headless call cold-starts anew."""
 
 SPACE_KEEPER_CLOSE_WAIT_SECONDS = 1.0
 """How long shutting down waits for what the task agent space does in the
@@ -2000,11 +2595,11 @@ DSH_CLOSE_SECONDS = 15.0
 """How long a dsh process gets to exit after it was told to before it is
 killed; closing a session waits this long too."""
 
-DSH_MODEL_RETRIES = 2
+DSH_MODEL_RETRIES = 1
 """How often dsh repeats a model request that failed in a way worth
 repeating; the built-in runtime's ``ModelConfig.max_retries``."""
 
-DSH_FORWARD_CONNECT_SECONDS = 30.0
+DSH_FORWARD_CONNECT_SECONDS = 15.0
 """How long the model endpoint gets to accept a forwarded request. How long
 it may take to send the next piece of its answer is the session's
 ``ModelConfig.request_timeout_seconds``."""
@@ -2028,3 +2623,268 @@ DSH_RETRY_SECONDS = 300.0
 or did not load the permission guard) new commissions go to the built-in
 runtime without trying dsh again. A commission that began in dsh is tried
 there all the same: only dsh has what was said in it."""
+
+# ---------------------------------------------------------------------------
+# Task-agent media artifacts (inline delivery & image-gen plugin contract)
+# ---------------------------------------------------------------------------
+
+TASK_AGENT_MEDIA_ARTIFACT_MAX_BYTES = 10 * 1024 * 1024
+"""Maximum size in bytes of a single local image artifact attached to a task
+agent report for inline chat delivery."""
+
+TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT = 4
+"""Maximum number of validated image artifacts attached to one task agent
+report."""
+
+TASK_AGENT_MEDIA_ARTIFACT_MAX_PIXELS = 16 * 1024 * 1024
+"""Maximum pixel area (width * height) accepted per validated image artifact,
+guarding against decompression bombs."""
+
+TASK_AGENT_MEDIA_ARTIFACT_MAX_ANIMATION_FRAMES = 300
+"""Maximum frame count accepted for animated GIF or WebP artifacts."""
+
+TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS = 5.0
+"""Maximum seconds ``_end`` waits for local media artifact collection before
+falling back to the text report without blocking event pumping."""
+
+TASK_AGENT_MEDIA_STORE_MAX_BYTES = 64 * 1024 * 1024
+"""Total in-memory byte ceiling of the main server's read-only task-agent
+media store (``/api/agent/media/{artifact_id}``)."""
+
+TASK_AGENT_MEDIA_STORE_TTL_SECONDS = 3600.0
+"""Retention TTL in seconds for each image registered in the task-agent
+media store."""
+
+IMAGE_GEN_MAX_REFERENCE_IMAGES = 5
+"""Maximum number of reference images allowed by the standard image
+generation/editing plugin contract."""
+
+# ---------------------------------------------------------------------------
+# Quad-surface presentation: spoken briefs, commission archives & diffs
+# ---------------------------------------------------------------------------
+
+TASK_AGENT_SPOKEN_BRIEF_MAX_TOKENS = 250
+"""Cap on the single spoken brief handed to the main dialogue model for a
+task-agent report across all modes (voice and text). Full output is stored in
+``commission_archives.full_result`` for the commission detail view."""
+
+TASK_AGENT_OUTCOME_BRIEF_MAX_CHARS = 48
+"""Maximum character length of the rule-extracted terminal first-sentence
+summary (``outcome_brief``) shown on HUD cards without an LLM call."""
+
+TASK_AGENT_HUD_DOING_THROTTLE_SECONDS = 1.0
+"""Minimum interval in seconds between event-driven HUD ``doing`` updates for
+one running commission (at most 1 Hz)."""
+
+COMMISSION_ARCHIVE_FULL_RESULT_MAX_BYTES = 256 * 1024
+"""Maximum UTF-8 byte size persisted in ``commission_archives.full_result``;
+larger reports are cut on a UTF-8 boundary with ``full_result_truncated=1``."""
+
+COMMISSION_ARCHIVE_PLAN_COPY_MAX_BYTES = 256 * 1024
+"""Maximum UTF-8 byte size persisted in ``commission_archives.plan_copy``;
+larger plans are cut on a UTF-8 boundary with ``plan_truncated=1``."""
+
+COMMISSION_DIFF_FILE_MAX_BYTES = 256 * 1024
+"""Maximum UTF-8 byte size kept per file patch inside one landed diff
+snapshot."""
+
+COMMISSION_DIFF_TOTAL_MAX_BYTES = 2 * 1024 * 1024
+"""Maximum total byte size of a landed diff snapshot written under
+``<session_dir>/outputs/`` for one commission."""
+
+COMMISSION_DIFF_MAX_FILES = 200
+"""Maximum number of changed files recorded inside one landed diff snapshot."""
+
+COMMISSION_EVENTS_DEFAULT_LIMIT = 200
+"""Default page size for ``GET /console/commissions/{commission_id}/events``."""
+
+COMMISSION_EVENTS_MAX_LIMIT = 500
+"""Upper bound on ``limit`` for ``GET /console/commissions/{commission_id}/events``."""
+
+# ---------------------------------------------------------------------------
+# Dialogue / Messenger task-agent sessions (1-per-session silent dialogue)
+# ---------------------------------------------------------------------------
+
+DIALOGUE_TURN_MAX_REQUESTS = 3
+"""Hard ceiling on model requests per silent dialogue turn (main desktop channel)."""
+
+DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS = 5
+"""Hard ceiling on model requests per external IM dialogue turn (covers note/search/governance tools)."""
+
+MESSENGER_DEBOUNCE_SECONDS = 4.0
+"""Default group-chat debounce window (seconds) to batch burst messages into one turn."""
+
+MESSENGER_INBOUND_MAX_CHARS = 4_000
+"""Maximum character length accepted for a single inbound external message."""
+
+MESSENGER_OUTBOUND_MAX_CHARS = 2_000
+"""Maximum character length allowed for a single outbound external message."""
+
+MESSENGER_RATE_LIMIT_PER_MIN = 60
+"""Maximum inbound messages accepted per minute per external channel before throttling."""
+
+MESSENGER_OUTBOX_TTL_SECONDS = 24 * 3600
+"""Time-to-live (seconds) for undelivered external outbox messages before expiring."""
+
+MESSENGER_OUTBOX_MAX_ATTEMPTS = 6
+"""Maximum delivery retries for an outbox message before marking it failed."""
+
+MESSENGER_PAIRING_TTL_SECONDS = 600
+"""Lifetime (seconds) of a one-time 6-digit owner pairing code."""
+
+MESSENGER_SEARCH_MAX_DAYS = 30
+"""Maximum lookback window (days) for ``search_channel_messages``."""
+
+MESSENGER_SEARCH_MAX_RESULTS = 20
+"""Maximum message rows returned by one ``search_channel_messages`` call."""
+
+MESSENGER_SEARCH_MAX_TOKENS = 1_200
+"""Hard token ceiling on formatted ``search_channel_messages`` output."""
+
+MESSENGER_PREFILTER_INPUT_MAX_TOKENS = 1_200
+"""Hard input token ceiling for non-@ group pre-filter prompts."""
+
+MESSENGER_PREFILTER_OUTPUT_MAX_TOKENS = 64
+"""Hard output token ceiling for non-@ group pre-filter replies."""
+
+MESSENGER_PREFILTER_TIMEOUT_SECONDS = 10.0
+"""Timeout (seconds) for the small-model non-@ group pre-filter call."""
+
+MESSENGER_RESERVED_TEAM_PLATFORM = "neko_team"
+MESSENGER_RESERVED_TEAM_GROUP = "shared"
+"""Reserved scoped subject for shared team conventions (writable only by T0/T1)."""
+
+DIALOGUE_TURN_MIN_OUTPUT_TOKENS = 256
+DIALOGUE_TURN_DEFAULT_OUTPUT_TOKENS = 300
+DIALOGUE_TURN_MAX_OUTPUT_TOKENS = 600
+"""Bounds on ``max_output_tokens`` for a single silent dialogue turn."""
+
+DIALOGUE_TURN_MIN_TIMEOUT_SECONDS = 5.0
+DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS = 25.0
+DIALOGUE_TURN_MAX_TIMEOUT_SECONDS = 35.0
+"""Bounds on total request/turn timeout for a single silent dialogue turn."""
+
+DIALOGUE_MEMORY_RECALL_MAX_TOKENS = 800
+"""Hard token ceiling on formatted memory recall results returned to a messenger task agent."""
+
+DIALOGUE_MEMORY_BUDGET_MS = 800
+"""Latency budget in milliseconds passed to memory_server recall endpoints."""
+
+DIALOGUE_RECENT_TASKS_MAX_ITEMS = 8
+DIALOGUE_RECENT_TASKS_MAX_TOKENS = 400
+"""Caps on read-only recent task summaries returned to a messenger task agent."""
+
+DIALOGUE_SPACE_NOTES_MAX_ITEMS = 6
+DIALOGUE_SPACE_NOTES_MAX_TOKENS = 400
+"""Caps on read-only task-agent space notes returned to a messenger task agent."""
+
+DIALOGUE_SYSTEM_CONTEXT_MAX_TOKENS = 2_000
+DIALOGUE_PROMPT_TEXT_MAX_TOKENS = 4_000
+"""Hard input token caps on caller-supplied system context and prompt text for dialogue turns."""
+
+# -- Messenger Phase 2/3 governance, unified limit registry, and shared artifacts --
+
+MESSENGER_EVIDENCE_TTL_SECONDS = 24 * 3600
+"""Maximum age (seconds) for an inbound owner ``M<id>`` message to serve as formal governance evidence."""
+
+MESSENGER_APPROVAL_TTL_SECONDS = 24 * 3600
+"""Time-to-live (seconds) for pending single-use ``Q<id>`` governance/limit-raise approval requests."""
+
+MESSENGER_APPROVAL_REQUESTS_PER_CHANNEL_HOUR = 6
+"""Per-channel hourly cap on newly created external ``Q<id>`` approval requests (anti-spam)."""
+
+MESSENGER_DIALOGUE_EXTERNAL_MAX_REQUESTS_BONUS = 15
+"""Hard maximum cumulative bonus above ``DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS`` allowed via ``limit_bonuses``."""
+
+MESSENGER_GOVERNANCE_REAP_INTERVAL_SECONDS = 900.0
+"""Host-managed periodic sweep interval (15 minutes) for expired governance rows and shared artifacts."""
+
+MESSENGER_EVIDENCE_EXCERPT_CHARS = 60
+"""Fixed prefix length persisted in ``governance_audit`` for evidence traceability (``ref: text[:60]``)."""
+
+MESSENGER_REMOTE_UNLOCK_DEFAULT_HOURS = 4.0
+"""Default temporary unlock duration (hours) for an ultra-high-risk category unlocked in Settings."""
+
+MESSENGER_REMOTE_UNLOCK_MAX_HOURS = 168.0
+"""Hard ceiling (hours, 7 days) on a single Settings-triggered remote unlock window."""
+
+MESSENGER_CONSOLIDATION_INTERVAL_HOURS = 8.0
+"""Default per-channel consolidation interval (hours)."""
+
+MESSENGER_CONSOLIDATION_QUIET_SECONDS = 600.0
+"""Quiet tail window (10 minutes) required after the latest message before consolidating a due channel."""
+
+MESSENGER_CONSOLIDATION_MAX_WAIT_SECONDS = 3_600.0
+"""Maximum deferral (1 hour) past due time before consolidating an active channel anyway."""
+
+MESSENGER_CONSOLIDATION_INPUT_MAX_TOKENS = 4_000
+"""Hard token ceiling on new messages ingested by one per-channel consolidation pass."""
+
+MESSENGER_CONSOLIDATION_OUTPUT_MAX_TOKENS = 500
+"""``max_completion_tokens`` ceiling for one per-channel consolidation LLM call."""
+
+MESSENGER_CONSOLIDATION_TIMEOUT_SECONDS = 60.0
+"""Timeout (seconds) for one per-channel consolidation LLM call on the ``memory`` tier."""
+
+MESSENGER_OWNER_DM_MEMO_MAX_TOKENS = 200
+"""Token cap for the idempotent ``owner-dm-memo:<id>`` entry written to ``recent.json``."""
+
+MESSENGER_OWNER_INBOX_TTL_SECONDS = 24 * 3_600.0
+"""Default TTL (24 hours) for ``for_owner`` notes queued in ``owner_inbox_messages``."""
+
+MESSENGER_OWNER_INBOX_MAX_VIEWS = 3
+"""Legacy default for the ``owner_inbox_messages.max_views`` column; peeking is read-only, so unacknowledged notes decay by TTL or the 20-item FIFO cap, not by peek count."""
+
+MESSENGER_CHANNEL_EXPERIENCE_MAX_ACTIVE = 40
+"""Independent active card cap for ``kind='channel'`` shared experience cards."""
+
+MESSENGER_MESSAGE_SESSION_PER_HOUR = 20
+"""Default hourly cap on cross-session ``message_session`` sends per session."""
+
+MESSENGER_MESSAGE_SESSION_COOLDOWN_SECONDS = 60
+"""Default per-target cooldown (seconds) for cross-session ``message_session`` sends."""
+
+MESSENGER_MESSAGE_SESSION_MAX_TOKENS = 1_500
+"""Hard token ceiling for a single cross-session ``message_session`` or ``ask_session`` payload."""
+
+MESSENGER_ASK_SESSION_PER_HOUR = 10
+"""Default hourly cap on cross-session ``ask_session`` requests per session."""
+
+MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS = 3
+"""Hard ceiling on model requests inside a forked dialogue session answering ``ask_session``."""
+
+MESSENGER_CROSS_SESSION_MAX_DEPTH = 2
+"""Default maximum relay depth for cross-session message chains."""
+
+MESSENGER_MAIN_SIDE_ANSWER_PER_HOUR = 10
+"""Default hourly cap on main-session body-side side-answer calls, counted globally across all requester sessions."""
+
+MESSENGER_OWNER_DM_EXTRACTION_MAX_BATCHES = 3
+"""Default maximum Stage-1 extraction batches per owner-DM consolidation pass."""
+
+SHARED_ARTIFACT_MAX_BYTES = 20 * 1024 * 1024
+"""Maximum byte size (20 MiB) accepted for a single zero-copy ``F<hash16>`` shared artifact."""
+
+SHARED_ARTIFACT_TEXT_THRESHOLD_BYTES = 20 * 1024
+"""Byte size threshold (20 KiB) above which long text payloads are stored as ``F<hash16>`` references."""
+
+SHARED_ARTIFACT_TTL_SECONDS = 7 * 24 * 3600
+"""Default retention window (7 days) for unpinned zero-copy shared artifacts."""
+
+SHARED_ARTIFACT_MAX_ARCHIVE_ENTRIES = 512
+"""Maximum member entries permitted inside an archive artifact (zip-bomb defense)."""
+
+SHARED_ARTIFACT_MAX_ARCHIVE_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+"""Maximum total uncompressed size (64 MiB) permitted inside an archive artifact (zip-bomb defense)."""
+
+SHARED_ARTIFACT_MAX_ARCHIVE_RATIO = 50.0
+"""Maximum uncompressed-to-compressed ratio permitted for archive artifacts (zip-bomb defense)."""
+
+SHARED_ARTIFACT_PROBE_MAX_BYTES = 8 * 1024
+"""Maximum bytes read per ``probe`` slice against a shared artifact."""
+
+SHARED_ARTIFACT_PROBE_MAX_TOKENS = 1_200
+"""Hard token ceiling on formatted ``probe`` output returned to a model."""
+
+
+

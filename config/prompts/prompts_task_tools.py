@@ -20,10 +20,10 @@ sentence of such a session (``SESSION_INIT_PROMPT_AGENT``) plus these two
 definitions stay within a fixed budget in Chinese; the test
 ``tests/unit/test_task_tools_budget.py`` holds them to it.
 
-Both tools take one sentence and no identifier. Which task a sentence is about
-is worked out by the task brain (``nekopower/host/task_brain.py``), which keeps
-the record; the main dialogue's session is replaced every few turns and would
-lose any number it was given.
+``dispatch_task`` takes one sentence and no identifier: which task a sentence
+is about is worked out by the task brain (``nekopower/host/task_brain.py``).
+``query_tasks`` accepts an optional short ``id`` (printed in multi-item or
+truncated lists) to inspect a single task's full details without listing others.
 """
 
 DISPATCH_TOOL_NAME = "dispatch_task"
@@ -71,6 +71,17 @@ QUERY_TOOL_QUESTION_DESCRIPTION = {
     'ru': 'Вопрос; пусто — список того, что выполняется.',
     'es': 'Qué preguntar; vacío lista lo que está en marcha.',
     'pt': 'O que perguntar; vazio lista o que está em andamento.',
+}
+
+QUERY_TOOL_ID_DESCRIPTION = {
+    'zh': '可选：短 ID，查详情。',
+    'zh-TW': '可選：短 ID，查詳情。',
+    'en': 'Optional short ID for details.',
+    'ja': '任意。詳細用の短い ID。',
+    'ko': '선택. 상세용 짧은 ID.',
+    'ru': 'Необяз.: короткий ID задачи.',
+    'es': 'Opcional: ID corto de tarea.',
+    'pt': 'Opcional: ID curto da tarefa.',
 }
 
 # Tool results the main server produces by itself, when the task system

@@ -298,6 +298,7 @@ import {
   type MarketPluginAction,
 } from '@/utils/marketPluginInstallState'
 import { resolvePluginInstallErrorKey } from '@/utils/pluginInstallError'
+import { messageKeyReady } from '@/i18n'
 import { notifyPluginInstallOutcome } from '@/utils/pluginInstallResult'
 import { createStaleResponseGuard } from '@/utils/staleResponseGuard'
 import {
@@ -518,9 +519,10 @@ watch(
   },
 )
 
-function resolveApiErrorMessage(payload: unknown, fallbackKey = 'market.installFailed'): string {
+// Async: a permission-store failure names consent words, which load on demand.
+async function resolveApiErrorMessage(payload: unknown, fallbackKey = 'market.installFailed'): Promise<string> {
   const code = readErrorCode(payload)
-  return code ? t(resolvePluginInstallErrorKey(code)) : t(fallbackKey)
+  return code ? t(await messageKeyReady(resolvePluginInstallErrorKey(code))) : t(fallbackKey)
 }
 
 const sortBy = ref<'created_at' | 'download_count' | 'rating_average' | 'name'>('created_at')
@@ -964,7 +966,7 @@ async function handleInstall(plugin: MarketWorkbenchItem) {
       ElMessage.warning(t('market.pairRequired'))
     } else {
       const err = await res.json().catch(() => ({}))
-      ElMessage.error(resolveApiErrorMessage(err))
+      ElMessage.error(await resolveApiErrorMessage(err))
     }
   } catch {
     if (packageUrl) openExternalUrl(packageUrl)
@@ -1050,7 +1052,7 @@ async function handleUpgrade(plugin: MarketWorkbenchItem) {
       }
       if (!confirmationResponse.ok) {
         const error = await confirmationResponse.json().catch(() => ({}))
-        ElMessage.error(resolveApiErrorMessage(error))
+        ElMessage.error(await resolveApiErrorMessage(error))
         return
       }
       const confirmation = await confirmationResponse.json() as {
@@ -1078,7 +1080,7 @@ async function handleUpgrade(plugin: MarketWorkbenchItem) {
       }
       if (!confirmationResponse.ok) {
         const error = await confirmationResponse.json().catch(() => ({}))
-        ElMessage.error(resolveApiErrorMessage(error))
+        ElMessage.error(await resolveApiErrorMessage(error))
         return
       }
       const confirmation = await confirmationResponse.json() as {
@@ -1116,12 +1118,12 @@ async function handleUpgrade(plugin: MarketWorkbenchItem) {
       }
     } else if (res.status === 400) {
       const err = await res.json().catch(() => ({}))
-      ElMessage.error(resolveApiErrorMessage(err))
+      ElMessage.error(await resolveApiErrorMessage(err))
     } else if (res.status === 403) {
       ElMessage.warning(t('market.pairRequired'))
     } else {
       const err = await res.json().catch(() => ({}))
-      ElMessage.error(resolveApiErrorMessage(err))
+      ElMessage.error(await resolveApiErrorMessage(err))
     }
   } catch {
     ElMessage.error(t('market.installFailed'))

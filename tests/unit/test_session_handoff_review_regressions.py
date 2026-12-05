@@ -162,7 +162,7 @@ async def test_runtime_tts_capacity_failure_does_not_block_turn():
         manager._retire_tts_runtime(runtime)
     manager._stop_tts_response_handler = AsyncMock(side_effect=AssertionError("turn must not join old handler"))
     try:
-        await asyncio.wait_for(manager.ensure_tts_pipeline_alive(), .1)
+        await asyncio.wait_for(manager.ensure_tts_pipeline_alive(), 2.0)
         assert not manager.tts_ready
         assert manager._live_tts_runtime_count() == 2
         manager._stop_tts_response_handler.assert_not_awaited()

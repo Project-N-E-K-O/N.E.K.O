@@ -48,17 +48,19 @@ the ``mcp_adapter`` plugin, exactly as the analyzer saw them.
 from __future__ import annotations
 
 import asyncio
+import time
 import hashlib
 import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from config.nekopower_settings import (
     BUILTIN_GROUP_BROWSER as BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER as BUILTIN_GROUP_HEADLESS_BROWSER,
     BUILTIN_GROUP_KEYBOARD_MOUSE as BUILTIN_GROUP_KEYBOARD_MOUSE,
     BUILTIN_GROUPS,
 )
@@ -80,6 +82,29 @@ TOOL_NAME_MAX_LENGTH = 64
 KIND_PLUGIN_ENTRY = "plugin_entry"
 KIND_MCP_TOOL = "mcp_tool"
 KIND_BUILTIN = "builtin"
+
+# Shared refusal messages returned by the browser tools and checked by the gateway.
+BROWSER_CLOSED_BY_USER = (
+    "The browser was closed by the user. Nothing was done. Call the tool again when you still need the browser: "
+    "the user is then asked whether it may be opened again."
+)
+BROWSER_CLOSED_DURING_CALL_BY_USER = (
+    "The browser was closed by the user while this action was running. Call the tool again when you still "
+    "need the browser: the user is then asked whether it may be opened again."
+)
+BROWSER_NO_LONGER_OPEN = (
+    "The browser is no longer open. Nothing was done. Call the tool again when you still need the browser: "
+    "the user is then asked before it is opened."
+)
+
+
+# How long whose each plugin in development is, once read, is taken as known: a call asks for the
+# listing several times, and a binding changed meanwhile counts within this.
+DEVELOPMENT_OWNERS_TTL_SECONDS = 2.0
+
+
+# ``Capability.development_project`` of a plugin in development no task agent project is bound to.
+NO_PROJECT = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,6 +137,13 @@ class Capability:
     # (it works from screenshots, or hands one back). Such a tool is offered
     # only to a task agent whose model can.
     needs_images: bool = False
+    # A plugin entry of a workbench project in development (``in_development`` of the plugin
+    # list), and the task agent project it is bound to (the workbench's ``familiar_project``):
+    # served through the gateway to that project's task agents alone. ``NO_PROJECT`` for one
+    # bound to none, served to every task agent as before; None when it is not known whose it
+    # is (its binding does not hold, or the workbench did not say), served to none.
+    in_development: bool = False
+    development_project: str | None = None
 
     def matches_entry(self, plugin: dict[str, Any], entry: dict[str, Any]) -> bool:
         """Verify the catalog identity visible to the host, including the MCP server and tool."""
@@ -180,6 +212,9 @@ class BuiltinOutcome:
     text: str
     # Pictures for the task agent's model, placed after the text.
     images: tuple[BuiltinImage, ...] = ()
+    # Structured pre-execution refusal marker ("settings", "browser_closed",
+    # "browser_reopen"); None for normal failures after execution started.
+    denied_reason: str | None = None
 
 
 class BuiltinCapabilities(Protocol):
@@ -229,9 +264,421 @@ def gateway_tool_name(prefix: str, first: str, second: str) -> str:
     return f"{name[: TOOL_NAME_MAX_LENGTH - 9]}_{digest}"
 
 
+def _json_equal(
+    left: Any,
+    right: Any,
+    _seen: set[tuple[int, int]] | None = None,
+) -> bool:
+    """JSON-aware structural equality that distinguishes booleans from numbers (``False != 0``)."""
+    if left is right:
+        return True
+    if isinstance(left, bool) != isinstance(right, bool):
+        return False
+    if isinstance(left, dict) and isinstance(right, dict):
+        if left.keys() != right.keys():
+            return False
+        if _seen is None:
+            _seen = set()
+        pair = (id(left), id(right))
+        if pair in _seen:
+            return True
+        _seen.add(pair)
+        return all(_json_equal(left[k], right[k], _seen) for k in left)
+    if isinstance(left, list) and isinstance(right, list):
+        if len(left) != len(right):
+            return False
+        if _seen is None:
+            _seen = set()
+        pair = (id(left), id(right))
+        if pair in _seen:
+            return True
+        _seen.add(pair)
+        return all(_json_equal(a, b, _seen) for a, b in zip(left, right))
+    return left == right
+
+
+def _value_matches_json_type(value: Any, json_type: Any) -> bool:
+    if json_type == "string":
+        return isinstance(value, str)
+    if json_type == "boolean":
+        return isinstance(value, bool)
+    if json_type == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if json_type == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if json_type == "null":
+        return value is None
+    if json_type == "array":
+        return isinstance(value, list)
+    if json_type == "object":
+        return isinstance(value, dict)
+    return False
+
+
+def _merge_union_property(existing: Any, incoming: Any) -> Any:
+    """Merge two alternative definitions for the same property across ``anyOf``/``oneOf`` branches."""
+    if _json_equal(existing, incoming):
+        return existing
+    if existing is True or incoming is True:
+        return True
+    if existing is False:
+        return incoming
+    if incoming is False:
+        return existing
+    if not isinstance(existing, dict) or not isinstance(incoming, dict):
+        return existing
+    # Collapse compatible same-type const/enum variants when BOTH alternatives
+    # restrict their values, or absorb a fixed-value subset into an unconstrained
+    # sibling of the exact same type.
+    if set(existing.keys()) <= {"const", "enum", "type", "description"} and set(incoming.keys()) <= {
+        "const",
+        "enum",
+        "type",
+        "description",
+    }:
+        existing_type = existing.get("type")
+        incoming_type = incoming.get("type")
+        existing_restricted = "const" in existing or isinstance(existing.get("enum"), list)
+        incoming_restricted = "const" in incoming or isinstance(incoming.get("enum"), list)
+        if existing_type and existing_type == incoming_type and (not existing_restricted or not incoming_restricted):
+            merged: dict[str, Any] = {"type": existing_type}
+            if existing.get("description") or incoming.get("description"):
+                merged["description"] = existing.get("description") or incoming.get("description")
+            return merged
+        if existing_restricted and incoming_restricted and (
+            existing_type == incoming_type or not (existing_type and incoming_type)
+        ):
+            vals: list[Any] = []
+            for item in (existing, incoming):
+                if "const" in item:
+                    if not any(_json_equal(item["const"], v) for v in vals):
+                        vals.append(item["const"])
+                elif isinstance(item.get("enum"), list):
+                    for v in item["enum"]:
+                        if not any(_json_equal(v, existing_v) for existing_v in vals):
+                            vals.append(v)
+            if vals:
+                merged = {}
+                candidate_type = existing_type or incoming_type
+                # Only retain "type" if every merged value satisfies it; otherwise
+                # omit "type" so untyped alternatives like {"const": null} or 0/false stay valid.
+                if candidate_type and all(_value_matches_json_type(v, candidate_type) for v in vals):
+                    merged["type"] = candidate_type
+                merged["enum"] = vals
+                if existing.get("description") or incoming.get("description"):
+                    merged["description"] = existing.get("description") or incoming.get("description")
+                return merged
+    variants: list[Any] = []
+    for item in (existing, incoming):
+        if isinstance(item, dict) and isinstance(item.get("anyOf"), list) and set(item.keys()) == {"anyOf"}:
+            for sub in item["anyOf"]:
+                if not any(_json_equal(sub, existing_v) for existing_v in variants):
+                    variants.append(sub)
+        elif not any(_json_equal(item, existing_v) for existing_v in variants):
+            variants.append(item)
+    return {"anyOf": variants}
+
+
+def _merge_intersection_property(existing: Any, incoming: Any) -> Any:
+    """Merge two intersecting definitions for the same property across ``allOf`` branches."""
+    if _json_equal(existing, incoming):
+        return existing
+    if not isinstance(existing, dict) or not isinstance(incoming, dict):
+        return {"allOf": [existing, incoming]}
+    # Preserve property-level allOf when scoped object keywords like additionalProperties
+    # or patternProperties are present so combining dicts cannot widen allowed keys.
+    scoped_keys = ("additionalProperties", "patternProperties")
+    if any(k in existing or k in incoming for k in scoped_keys):
+        return {"allOf": [existing, incoming]}
+    # Combine non-conflicting keywords directly; wrap conflicting constraints in allOf.
+    overlap = {k for k in existing.keys() & incoming.keys() if not _json_equal(existing[k], incoming[k])}
+    if not overlap:
+        return {**existing, **incoming}
+    return {"allOf": [existing, incoming]}
+
+
+def _resolve_local_ref(ref: str, root: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve an internal JSON Pointer ``$ref`` (e.g. ``#/$defs/Base``) within ``root``."""
+    if not ref.startswith("#/"):
+        return None
+    target: Any = root
+    for raw_part in ref[2:].split("/"):
+        part = raw_part.replace("~1", "/").replace("~0", "~")
+        if isinstance(target, dict) and part in target:
+            target = target[part]
+        else:
+            return None
+    return target if isinstance(target, dict) else None
+
+
+_SCHEMA_FLATTEN_MAX_STEPS = 256
+_SCHEMA_MAX_SERIALIZED_NODES = 16_384
+_SCHEMA_LITERAL_KEYS = frozenset({"enum", "const", "default", "examples"})
+_SCHEMA_MAP_KEYS = frozenset({"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"})
+_UNSAFE_FLATTENED_REF_EXACT = frozenset({"#/allOf", "#/anyOf", "#/oneOf", "#/properties"})
+_UNSAFE_FLATTENED_REF_PREFIXES = ("#/allOf/", "#/anyOf/", "#/oneOf/", "#/properties/")
+
+
+def _within_serialized_node_limit(value: Any, *, max_nodes: int = _SCHEMA_MAX_SERIALIZED_NODES) -> bool:
+    """Return True if the expanded JSON tree size (without DAG deduplication) stays bounded."""
+    stack: list[Any] = [value]
+    nodes = 0
+    while stack:
+        cur = stack.pop()
+        nodes += 1
+        if nodes > max_nodes:
+            return False
+        if isinstance(cur, dict):
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return True
+
+
+def _references_dropped_combinator(value: Any, *, max_nodes: int = 4096) -> bool:
+    """Return True if any confirmed ``$ref`` targets dropped root combinators or rewritten properties."""
+    stack: list[tuple[Any, bool]] = [(value, False)]
+    seen_ids: set[tuple[int, bool]] = set()
+    visited = 0
+    while stack:
+        cur, is_schema_map = stack.pop()
+        if not isinstance(cur, (dict, list)):
+            continue
+        state_key = (id(cur), is_schema_map)
+        if state_key in seen_ids:
+            continue
+        seen_ids.add(state_key)
+        visited += 1
+        if visited > max_nodes:
+            return False
+        if isinstance(cur, dict):
+            if is_schema_map:
+                # Keys here are user property or definition names (e.g. a property named "default"
+                # or "enum"), not JSON Schema keywords: inspect every nested dict/list subschema.
+                for child in cur.values():
+                    if isinstance(child, (dict, list)):
+                        stack.append((child, False))
+            else:
+                ref = cur.get("$ref")
+                if isinstance(ref, str) and (
+                    ref in _UNSAFE_FLATTENED_REF_EXACT
+                    or ref.startswith(_UNSAFE_FLATTENED_REF_PREFIXES)
+                ):
+                    return True
+                # Push $defs/definitions first so LIFO pops and scans active properties before large def tables.
+                deferred: list[tuple[Any, bool]] = []
+                priority: list[tuple[Any, bool]] = []
+                for key, child in cur.items():
+                    if key in _SCHEMA_LITERAL_KEYS or not isinstance(child, (dict, list)):
+                        continue
+                    item = (child, key in _SCHEMA_MAP_KEYS)
+                    if key in ("$defs", "definitions"):
+                        deferred.append(item)
+                    else:
+                        priority.append(item)
+                stack.extend(deferred)
+                stack.extend(priority)
+        else:
+            for item in cur:
+                if isinstance(item, (dict, list)):
+                    stack.append((item, False))
+    return False
+
+
+def _flatten_object_schema(
+    node: Any,
+    root: dict[str, Any],
+    seen_refs: frozenset[str] = frozenset(),
+    ref_cache: dict[str, tuple[dict[str, Any], list[str]]] | None = None,
+    budget: list[int] | None = None,
+) -> tuple[dict[str, Any], list[str]] | None:
+    """Recursively flatten an object schema branch, resolving local ``$ref`` and nested combinators.
+
+    Handles JSON Schema boolean subschemas (``True`` as permissive empty schema,
+    ``False`` as unsatisfiable), memoizes resolved ``$ref`` targets per conversion,
+    and bounds total traversal steps so DAG-shaped references cannot stall the event
+    loop. Returns ``None`` if a branch cannot be flattened safely so callers can
+    fall back to the original object schema intact.
+    """
+    if ref_cache is None:
+        ref_cache = {}
+    if budget is None:
+        budget = [_SCHEMA_FLATTEN_MAX_STEPS]
+    budget[0] -= 1
+    if budget[0] < 0:
+        return None
+    if isinstance(node, bool):
+        return ({}, []) if node else None
+    if not isinstance(node, dict):
+        return None
+    merged_props: dict[str, Any] = {}
+    required: list[str] = []
+
+    ref = node.get("$ref")
+    if isinstance(ref, str):
+        if ref in seen_refs:
+            return None
+        cached = ref_cache.get(ref)
+        if cached is not None:
+            ref_props, ref_req = cached
+        else:
+            resolved = _resolve_local_ref(ref, root)
+            if resolved is None:
+                return None
+            nested = _flatten_object_schema(resolved, root, seen_refs | {ref}, ref_cache, budget)
+            if nested is None:
+                return None
+            ref_cache[ref] = nested
+            ref_props, ref_req = nested
+        merged_props.update(ref_props)
+        required.extend(ref_req)
+
+    node_type = node.get("type")
+    combinators = ("allOf", "anyOf", "oneOf")
+    has_combinator = any(key in node for key in combinators)
+    if node_type is not None and node_type != "object" and not has_combinator and "properties" not in node:
+        return None
+
+    own_props = node.get("properties")
+    if isinstance(own_props, dict):
+        for pname, pdef in own_props.items():
+            if pname not in merged_props:
+                merged_props[pname] = pdef
+            else:
+                merged_props[pname] = _merge_intersection_property(merged_props[pname], pdef)
+    if isinstance(node.get("required"), list):
+        for req in node["required"]:
+            req_str = str(req)
+            if req_str not in required:
+                required.append(req_str)
+
+    all_of = node.get("allOf")
+    if isinstance(all_of, list):
+        for branch in all_of:
+            flattened_branch = _flatten_object_schema(branch, root, seen_refs, ref_cache, budget)
+            if flattened_branch is None:
+                return None
+            bprops, breq = flattened_branch
+            for pname, pdef in bprops.items():
+                if pname not in merged_props:
+                    merged_props[pname] = pdef
+                else:
+                    merged_props[pname] = _merge_intersection_property(merged_props[pname], pdef)
+            for req in breq:
+                if req not in required:
+                    required.append(req)
+
+    for key in ("anyOf", "oneOf"):
+        branches = node.get(key)
+        if not isinstance(branches, list):
+            continue
+        group_props: dict[str, Any] = {}
+        prop_branch_counts: dict[str, int] = {}
+        satisfiable_branches = 0
+        has_true_branch = False
+        has_catchall_branch = False
+        branch_required: list[list[str]] = []
+        for branch in branches:
+            if branch is False:
+                # An unsatisfiable alternative contributes no valid values to anyOf/oneOf.
+                continue
+            if branch is True:
+                has_true_branch = True
+            flattened_branch = _flatten_object_schema(branch, root, seen_refs, ref_cache, budget)
+            if flattened_branch is None:
+                return None
+            satisfiable_branches += 1
+            bprops, breq = flattened_branch
+            if branch is True or (
+                isinstance(branch, dict)
+                and not bprops
+                and not breq
+                and branch.get("additionalProperties") is not False
+                and "patternProperties" not in branch
+            ):
+                has_catchall_branch = True
+            branch_required.append(breq)
+            for pname, pdef in bprops.items():
+                prop_branch_counts[pname] = prop_branch_counts.get(pname, 0) + 1
+                if pname not in group_props:
+                    group_props[pname] = pdef
+                else:
+                    group_props[pname] = _merge_union_property(group_props[pname], pdef)
+        if satisfiable_branches == 0:
+            return None
+        if key == "oneOf" and has_true_branch and satisfiable_branches > 1:
+            # ``oneOf: [true, S]`` means "not S", which cannot be flattened into a union.
+            return None
+        for pname, pdef in group_props.items():
+            if pname not in merged_props:
+                if has_catchall_branch and prop_branch_counts.get(pname, 0) < satisfiable_branches:
+                    # A catch-all alternative (``{}`` or ``true``) accepts arbitrary values for this property.
+                    merged_props[pname] = (
+                        {k: v for k, v in pdef.items() if k in ("description", "title")}
+                        if isinstance(pdef, dict)
+                        else {}
+                    )
+                else:
+                    merged_props[pname] = pdef
+            elif prop_branch_counts.get(pname, 0) == satisfiable_branches:
+                # Only intersect with an existing root/allOf property constraint
+                # when EVERY satisfiable alternative constrains this property; if
+                # any alternative omits it, the root definition stays unrestricted.
+                merged_props[pname] = _merge_intersection_property(merged_props[pname], pdef)
+        if branch_required:
+            common_required = set(branch_required[0])
+            for reqs in branch_required[1:]:
+                common_required.intersection_update(reqs)
+            for req in branch_required[0]:
+                if req in common_required and req not in required:
+                    required.append(req)
+
+    return merged_props, required
+
+
 def _schema(entry: dict[str, Any]) -> dict[str, Any]:
+    """Return an object JSON schema safe for strict OpenAI/Gemini tool validators.
+
+    Top-level ``oneOf``/``anyOf``/``allOf`` combinators are rejected by several
+    LLM providers; flatten their object branches (resolving internal ``$ref``
+    and nested combinators) into merged ``properties`` while preserving
+    ``$defs``/``definitions`` and property-level union vs intersection semantics.
+    If any branch cannot be resolved safely, return an explicit ``type: object``
+    schema intact rather than dropping its parameters.
+    """
     schema = entry.get("input_schema")
-    if isinstance(schema, dict) and schema.get("type") == "object":
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}}
+    combinators = ("allOf", "anyOf", "oneOf")
+    if any(key in schema for key in combinators):
+        flattened_res = _flatten_object_schema(schema, schema)
+        if flattened_res is None:
+            if schema.get("type") == "object":
+                return schema
+            return {"type": "object", "properties": {}}
+        merged_props, required = flattened_res
+        flattened: dict[str, Any] = {"type": "object", "properties": merged_props}
+        if required:
+            flattened["required"] = required
+        # Preserve referenced sub-schema definitions and other non-combinator root metadata.
+        for extra_key in (
+            "$defs",
+            "definitions",
+            "additionalProperties",
+            "patternProperties",
+            "minProperties",
+            "maxProperties",
+            "description",
+            "title",
+        ):
+            if extra_key in schema:
+                flattened[extra_key] = schema[extra_key]
+        if not _within_serialized_node_limit(flattened) or _references_dropped_combinator(flattened):
+            if schema.get("type") == "object":
+                return schema
+            return {"type": "object", "properties": {}}
+        return flattened
+    if schema.get("type") == "object":
         return schema
     return {"type": "object", "properties": {}}
 
@@ -334,6 +781,7 @@ def capabilities_of_plugin(plugin: dict[str, Any]) -> list[Capability]:
                     plugin_id=plugin_id,
                     entry_id=entry_id,
                     tool_name=gateway_tool_name("mcp", server, tool),
+                    in_development=plugin.get("in_development") is True,
                 )
             )
             continue
@@ -364,6 +812,7 @@ def capabilities_of_plugin(plugin: dict[str, Any]) -> list[Capability]:
                 plugin_id=plugin_id,
                 entry_id=entry_id,
                 tool_name=gateway_tool_name("plugin", plugin_id, entry_id),
+                in_development=plugin.get("in_development") is True,
             )
         )
     return items
@@ -389,8 +838,16 @@ class CapabilityRegistry:
         plugins_enabled: Callable[[], bool] | None = None,
         builtins: BuiltinCapabilities | None = None,
         short_descriptions: Any = None,
+        development_owners: Callable[[], Awaitable[dict[str, str | None]]] | None = None,
     ) -> None:
         self._catalog = catalog
+        # Which task agent project each workbench plugin is bound to (``Workbench.familiar_projects``):
+        # read only while a plugin is in development, for whom its entries are served.
+        self._development_owners = development_owners
+        # (When they were read, and what was read: a listing is asked for several times in one call.)
+        self._owners_read: tuple[float, dict[str, str | None]] | None = None
+        # Counts what was forgotten: a read begun before that is not kept (it may say the old binding).
+        self._owners_generation = 0
         self._plugins_enabled = plugins_enabled
         self._builtins = builtins
         # ``nekopower.host.short_descriptions.ShortDescriptions``, or None.
@@ -399,6 +856,7 @@ class CapabilityRegistry:
     def invalidate(self) -> None:
         """Forget the cached plugin list. Call it when a plugin's lifecycle changes."""
         self._catalog.invalidate()
+        self.forget_owners()
 
     def plugins_enabled(self) -> bool:
         if self._plugins_enabled is None:
@@ -408,16 +866,22 @@ class CapabilityRegistry:
         except Exception:  # noqa: BLE001 - an unreadable switch counts as off
             return False
 
-    async def plugins(self) -> list[dict[str, Any]]:
+    async def plugins(self, *, include_in_development: bool = True) -> list[dict[str, Any]]:
         """Return the plugins the decision model selects from.
 
         Running, not passive, with at least one visible entry; none when the
         plugin switch is off. A plugin whose manifest has no short description
         gets the one written for it, once there is one.
+
+        ``include_in_development=False`` leaves out the workbench projects in
+        development (``in_development`` in the plugin list): the task brain
+        asks for that, while the gateway still serves them to familiars.
         """
         if not self.plugins_enabled():
             return []
         plugins = routable_plugins(await self._catalog.plugins())
+        if not include_in_development:
+            plugins = [plugin for plugin in plugins if plugin.get("in_development") is not True]
         if self._short_descriptions is not None:
             try:
                 plugins = await self._short_descriptions.apply(plugins)
@@ -442,8 +906,43 @@ class CapabilityRegistry:
         items: list[Capability] = []
         for plugin in await self.plugins():
             items.extend(capabilities_of_plugin(plugin))
+        if any(item.in_development for item in items):
+            owners = await self._owners()
+            items = [
+                replace(item, development_project=owners.get(str(item.plugin_id))) if item.in_development else item
+                for item in items
+            ]
         items.extend(self.builtins())
         return items
+
+    def forget_owners(self) -> None:
+        """Read whose each plugin in development is anew at the next listing (a binding may have changed)."""
+        self._owners_read = None
+        self._owners_generation += 1
+
+    async def _owners(self) -> dict[str, str | None]:
+        """Which task agent project each workbench plugin is bound to; none known, a plugin in development is served to nobody."""
+        if self._development_owners is None:
+            return {}
+        now = time.monotonic()
+        if self._owners_read is not None and now - self._owners_read[0] < DEVELOPMENT_OWNERS_TTL_SECONDS:
+            return self._owners_read[1]
+        generation = self._owners_generation
+        try:
+            owners = await self._development_owners()
+            if generation == self._owners_generation:
+                # Kept only when nothing was forgotten while it was read.
+                self._owners_read = (time.monotonic(), owners)
+            return owners
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - not known whose it is: served to nobody
+            logger.warning("reading whose the plugins in development are failed", exc_info=True)
+            if generation == self._owners_generation:
+                # Kept as long as a reading is: one plugin server that does not answer is not asked
+                # again at every listing of one call.
+                self._owners_read = (time.monotonic(), {})
+            return {}
 
     def builtins(self) -> list[Capability]:
         """Return the built-in tools with their availability as of now."""
@@ -460,15 +959,24 @@ class CapabilityRegistry:
             return []
 
     async def run_builtin(
-        self, capability: Capability, *, commission_id: str, arguments: dict[str, Any], reopen_agreement: Any = None,
+        self,
+        capability: Capability,
+        *,
+        commission_id: str,
+        arguments: dict[str, Any],
+        reopen_agreement: Any = None,
         still_allowed: Callable[[], bool] | None = None,
+        require_open: bool = False,
+        owner: str | None = None,
     ) -> BuiltinOutcome:
         """Carry out one call of a built-in tool through the provider.
 
         ``reopen_agreement`` is what the provider called the user's
         agreement to this call opening a browser they closed
         (``browser_reopen_agreed``); only a provider that gave one is handed
-        it back.
+        it back. ``require_open`` asks the provider not to start or attach a
+        new browser if an already-open visible window went away meanwhile.
+        ``owner`` names the team sharing a browser session.
         """
         if self._builtins is None:
             return BuiltinOutcome(False, "this capability is not offered by this process")
@@ -477,7 +985,22 @@ class CapabilityRegistry:
             options["still_allowed"] = still_allowed
         if reopen_agreement is not None:
             options["reopen_agreement"] = reopen_agreement
+        if require_open:
+            options["require_open"] = True
+        if owner is not None and getattr(self._builtins, "supports_owner", False):
+            options["owner"] = owner
         return await self._builtins.run(capability, commission_id=commission_id, arguments=arguments, **options)
+
+    def browser_open_for_reuse(self) -> bool:
+        """Whether a visible browser window is already open or attached and ready to reuse. Must not block."""
+        probe = getattr(self._builtins, "browser_open_for_reuse", None)
+        if probe is None:
+            return False
+        try:
+            return bool(probe())
+        except Exception:  # noqa: BLE001 - not known: fall back to asking
+            logger.warning("asking whether a browser window is already open failed", exc_info=True)
+            return False
 
     def browser_closed_by_user(self) -> bool:
         """Whether the user closed the browser the built-in tools started and it has no window since. Must not block."""

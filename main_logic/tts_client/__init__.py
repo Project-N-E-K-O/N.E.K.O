@@ -97,6 +97,7 @@ from .workers.openai import (
     _custom_openai_tts_is_selected,
     _custom_openai_tts_resolve,
 )
+from .workers.openai_realtime import openai_realtime_tts_worker
 from .workers.vllm_omni import (
     vllm_omni_tts_worker,
     VLLM_OMNI_DEFAULT_BASE_URL,
@@ -177,7 +178,7 @@ __all__ = [
     "step_realtime_tts_worker", "free_realtime_tts_worker",
     "grok_streaming_tts_worker", "qwen_realtime_tts_worker",
     "cosyvoice_vc_tts_worker", "cogtts_tts_worker", "gemini_tts_worker",
-    "openai_tts_worker", "vllm_omni_tts_worker", "mimo_tts_worker", "deepseek_tts_worker",
+    "openai_tts_worker", "openai_realtime_tts_worker", "vllm_omni_tts_worker", "mimo_tts_worker", "deepseek_tts_worker",
     "doubao_tts_worker", "qwen_token_plan_tts_worker",
     "gptsovits_tts_worker", "minimax_tts_worker", "elevenlabs_tts_worker",
     "local_cosyvoice_worker", "dummy_tts_worker",
@@ -471,7 +472,8 @@ def get_tts_worker(
     elif core_api_type == 'gemini':
         return gemini_tts_worker, None, 'gemini'
     elif core_api_type == 'openai':
-        return openai_tts_worker, None, 'openai'
+        openai_api_key = (cm.get_core_config() or {}).get('CORE_API_KEY', '') or None
+        return openai_realtime_tts_worker, openai_api_key, 'openai'
     elif core_api_type == 'grok':
         # Default-section fallthrough (also reached with has_custom=True + free preset voice)
         # must explicitly override with CORE_API_KEY too: with has_custom=True, _start_tts_thread

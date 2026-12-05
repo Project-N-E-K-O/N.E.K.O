@@ -82,7 +82,7 @@ let turn = 0
 
 /** The kinds that can be chosen. Until the list is read (or when it cannot be), the one every familiar can be. */
 const presets = computed<Array<Pick<FamiliarTemplate, 'name' | 'label'>>>(() => {
-  const valid = templates.value.filter(item => item.valid)
+  const valid = templates.value.filter(item => item.valid && item.name !== 'messenger')
   return valid.length ? valid : [{ name: 'general', label: '' }]
 })
 

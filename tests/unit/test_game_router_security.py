@@ -69,9 +69,12 @@ async def test_archive_and_pregame_quote_lanlan_name_in_memory_urls(monkeypatch)
     assert result["ok"] is True
     await gr_pregame._fetch_recent_history_for_pregame("../reflect/evil#frag")
 
-    assert len(captured_urls) == 2
+    # The archive write, the shared-experience card of the finished round, then the pregame read:
+    # each puts the name into its path quoted.
+    assert len(captured_urls) == 3
     assert "/cache/..%2Freflect%2Fevil%3Fx%3D1" in captured_urls[0]
-    assert "/get_recent_history/..%2Freflect%2Fevil%23frag" in captured_urls[1]
+    assert "/internal/memory/..%2Freflect%2Fevil%3Fx%3D1/experiences/upsert" in captured_urls[1]
+    assert "/get_recent_history/..%2Freflect%2Fevil%23frag" in captured_urls[2]
 
 
 @pytest.mark.parametrize("bad_name", ["../evil", "a/b", "a\\b", "name?x=1", "name#frag"])

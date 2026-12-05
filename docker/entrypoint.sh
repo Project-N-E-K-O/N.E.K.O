@@ -335,19 +335,19 @@ validate_ssl_certificate() {
     echo "   Checking private key format..."
     local key_type="unknown"
     
-    # 尝试确定密钥类型
-    if openssl rsa -in "$key_file" -noout 2>/dev/null; then
+    # 尝试确定密钥类型（非交互式：传入空口令，避免加密私钥在 TTY 下卡死等待输入）
+    if openssl rsa -in "$key_file" -passin pass: -noout </dev/null 2>/dev/null; then
         key_type="rsa"
         echo "   Key type: RSA"
-    elif openssl ec -in "$key_file" -noout 2>/dev/null; then
+    elif openssl ec -in "$key_file" -passin pass: -noout </dev/null 2>/dev/null; then
         key_type="ec"
         echo "   Key type: EC"
-    elif openssl pkey -in "$key_file" -noout 2>/dev/null; then
+    elif openssl pkey -in "$key_file" -passin pass: -noout </dev/null 2>/dev/null; then
         key_type="pkey"
         echo "   Key type: Generic"
     else
         echo "❌ Invalid private key format: $key_file"
-        echo "   The key must be in PEM format (RSA or EC)"
+        echo "   The key must be an unencrypted PEM private key (RSA, EC, or PKCS#8)"
         return 1
     fi
     
@@ -356,8 +356,8 @@ validate_ssl_certificate() {
     
     if [ "$key_type" = "rsa" ]; then
         # RSA密钥验证
-        cert_modulus=$(openssl x509 -in "$cert_file" -noout -modulus 2>/dev/null | openssl md5)
-        key_modulus=$(openssl rsa -in "$key_file" -noout -modulus 2>/dev/null | openssl md5 2>/dev/null)
+        cert_modulus=$(openssl x509 -in "$cert_file" -noout -modulus </dev/null 2>/dev/null | openssl md5)
+        key_modulus=$(openssl rsa -in "$key_file" -passin pass: -noout -modulus </dev/null 2>/dev/null | openssl md5 2>/dev/null)
         
         if [ -z "$cert_modulus" ] || [ -z "$key_modulus" ]; then
             echo "❌ Failed to extract modulus from certificate or key"
@@ -376,8 +376,8 @@ validate_ssl_certificate() {
         
     elif [ "$key_type" = "ec" ] || [ "$key_type" = "pkey" ]; then
         # EC或通用密钥验证
-        cert_pubkey=$(openssl x509 -in "$cert_file" -pubkey -noout 2>/dev/null)
-        key_pubkey=$(openssl pkey -in "$key_file" -pubout 2>/dev/null)
+        cert_pubkey=$(openssl x509 -in "$cert_file" -pubkey -noout </dev/null 2>/dev/null)
+        key_pubkey=$(openssl pkey -in "$key_file" -passin pass: -pubout </dev/null 2>/dev/null)
         
         if [ -z "$cert_pubkey" ] || [ -z "$key_pubkey" ]; then
             echo "❌ Failed to extract public key from certificate or key"
@@ -475,7 +475,7 @@ EOF
     
     # 验证生成的证书
     echo "   Verifying generated certificate..."
-    if ! openssl x509 -in "$cert_file" -noout -text 2>/dev/null | grep -q "CN=$domain"; then
+    if ! openssl x509 -in "$cert_file" -noout -subject -nameopt RFC2253 2>/dev/null | grep -qF "CN=$domain"; then
         echo "❌ Generated certificate does not contain expected domain"
         return 1
     fi
@@ -504,67 +504,135 @@ EOF
     return 0
 }
 
-# setup_nginx_proxy sets up and writes the Nginx main and site configuration for the container, creating proxy rules (including WebSocket support), static file serving, a health endpoint, removes the client request body size limit, and validates the resulting configuration.
-setup_nginx_proxy() {
-    echo "🌐 Setting up Nginx reverse proxy..."
-    
-    # 创建必要的日志目录
-    mkdir -p /var/log/nginx
-    
-    # 生成SSL证书和密钥（如果不存在）
-    echo "🔐 Setting up SSL certificates..."
-    mkdir -p /home/neko/ssl
-    
-    local cert_file="/home/neko/ssl/N.E.K.O.crt"
-    local key_file="/home/neko/ssl/N.E.K.O.key"
-    
-    # 如果证书或密钥不存在，直接生成新的
-    if [ ! -f "$cert_file" ] || [ ! -f "$key_file" ]; then
-        echo "🔐 SSL certificate or key not found. Generating new certificate..."
-        
-        # 如果存在不完整文件，先删除
-        rm -f "$cert_file" "$key_file"
-        
-        # 生成自签名SSL证书
+_archive_invalid_ssl_file() {
+    local target="$1"
+    _ARCHIVED_SSL_DEST=""
+    if [ ! -e "$target" ] && [ ! -L "$target" ]; then
+        return 0
+    fi
+    local ts
+    ts=$(date -u +%Y%m%dT%H%M%SZ 2>/dev/null || echo "unknown")
+    local dest="${target}.invalid-${ts}"
+    local n=1
+    while [ -e "$dest" ] || [ -L "$dest" ]; do
+        dest="${target}.invalid-${ts}-${n}"
+        n=$((n + 1))
+    done
+    if ! mv -f "$target" "$dest"; then
+        echo "❌ Failed to archive invalid/partial SSL file: $target -> $dest" >&2
+        return 1
+    fi
+    _ARCHIVED_SSL_DEST="$dest"
+    echo "📦 Archived invalid/partial SSL file: $target -> $dest"
+    return 0
+}
+
+_archive_invalid_ssl_pair() {
+    local cert_file="$1"
+    local key_file="$2"
+    local archived_cert=""
+    if ! _archive_invalid_ssl_file "$cert_file"; then
+        return 1
+    fi
+    archived_cert="$_ARCHIVED_SSL_DEST"
+    if ! _archive_invalid_ssl_file "$key_file"; then
+        if [ -n "$archived_cert" ] && [ ! -e "$cert_file" ] && [ ! -L "$cert_file" ]; then
+            if mv -f "$archived_cert" "$cert_file"; then
+                echo "↩️ Restored archived certificate after key archive failure: $cert_file" >&2
+            else
+                echo "⚠️ Failed to roll back archived certificate: $archived_cert -> $cert_file" >&2
+                echo "   Certificate remains at $archived_cert; restore it manually before restarting." >&2
+            fi
+        fi
+        return 1
+    fi
+    return 0
+}
+
+ensure_ssl_certificates() {
+    local cert_file="$1"
+    local key_file="$2"
+
+    # Fresh install: neither cert nor key exists -> generate self-signed pair.
+    if [ ! -e "$cert_file" ] && [ ! -L "$cert_file" ] && [ ! -e "$key_file" ] && [ ! -L "$key_file" ]; then
+        echo "🔐 SSL certificate and key not found. Generating new certificate..."
         if ! generate_ssl_certificate "$cert_file" "$key_file" "$SSL_DOMAIN" "$SSL_DAYS"; then
             echo "❌ Failed to generate SSL certificate"
             if [ "${DISABLE_SSL:-0}" != "1" ]; then
-                exit 1
+                return 1
             fi
         fi
-        
+    elif [ ! -f "$cert_file" ] || [ ! -f "$key_file" ]; then
+        echo "❌ Incomplete SSL certificate pair detected (only one of cert/key exists or is non-regular)."
+        echo "   Certificate: $cert_file"
+        echo "   Key: $key_file"
+        if [ "${AUTO_REGENERATE_CERT:-0}" = "1" ]; then
+            echo "🔄 AUTO_REGENERATE_CERT=1: archiving partial files and regenerating self-signed SSL certificate..."
+            if ! _archive_invalid_ssl_pair "$cert_file" "$key_file"; then
+                echo "❌ Refusing to regenerate SSL certificate because existing files could not be archived."
+                if [ "${DISABLE_SSL:-0}" != "1" ]; then
+                    return 1
+                fi
+                echo "⚠️ SSL disabled, continuing without HTTPS..."
+                return 0
+            fi
+            if generate_ssl_certificate "$cert_file" "$key_file" "$SSL_DOMAIN" "$SSL_DAYS"; then
+                echo "✅ Successfully regenerated SSL certificate"
+            else
+                echo "❌ Failed to regenerate valid SSL certificate"
+                if [ "${DISABLE_SSL:-0}" != "1" ]; then
+                    return 1
+                fi
+            fi
+        else
+            echo "   Existing SSL files have been preserved untouched."
+            echo "   Please supply both valid files, remove them to generate a fresh self-signed pair,"
+            echo "   set AUTO_REGENERATE_CERT=1 (archives invalid files to *.invalid-<ts> and regenerates),"
+            echo "   or set DISABLE_SSL=1 to skip SSL."
+            if [ "${DISABLE_SSL:-0}" != "1" ]; then
+                return 1
+            else
+                echo "⚠️ SSL disabled, continuing without HTTPS..."
+                return 0
+            fi
+        fi
     else
         echo "🔐 Using existing SSL certificate and key"
     fi
-    
-    # 验证SSL证书和密钥
+
+    # Validate SSL certificate and key pair.
     if [ -f "$cert_file" ] && [ -f "$key_file" ]; then
         if ! validate_ssl_certificate "$cert_file" "$key_file"; then
             echo "❌ SSL certificate validation failed."
-            
-            # 如果验证失败，询问是否重新生成证书
-            if [ "${AUTO_REGENERATE_CERT:-1}" = "1" ]; then
-                echo "🔄 Auto-regenerating SSL certificate..."
-                rm -f "$cert_file" "$key_file"
-                
+            if [ "${AUTO_REGENERATE_CERT:-0}" = "1" ]; then
+                echo "🔄 AUTO_REGENERATE_CERT=1: archiving invalid SSL files and regenerating..."
+                if ! _archive_invalid_ssl_pair "$cert_file" "$key_file"; then
+                    echo "❌ Refusing to regenerate SSL certificate because existing files could not be archived."
+                    if [ "${DISABLE_SSL:-0}" != "1" ]; then
+                        return 1
+                    fi
+                    echo "⚠️ SSL disabled, continuing without HTTPS..."
+                    return 0
+                fi
                 if generate_ssl_certificate "$cert_file" "$key_file" "$SSL_DOMAIN" "$SSL_DAYS"; then
                     echo "✅ Successfully regenerated SSL certificate"
                 else
                     echo "❌ Failed to regenerate valid SSL certificate"
                     if [ "${DISABLE_SSL:-0}" != "1" ]; then
-                        exit 1
+                        return 1
                     fi
                 fi
             else
-                echo "❌ SSL certificate validation failed. Please check your certificate and key files."
+                echo "❌ SSL certificate validation failed. Existing files have been preserved untouched."
                 echo "   Certificate: $cert_file"
                 echo "   Key: $key_file"
+                echo "   Note: passphrase-protected private keys are not supported in non-interactive container startup."
                 echo "   You can either:"
-                echo "   1. Fix the certificate/key files"
-                echo "   2. Remove them to let the script generate new ones"
+                echo "   1. Fix/decrypt the certificate and key files"
+                echo "   2. Set AUTO_REGENERATE_CERT=1 to archive invalid files (*.invalid-<ts>) and regenerate"
                 echo "   3. Set environment variable DISABLE_SSL=1 to skip SSL"
                 if [ "${DISABLE_SSL:-0}" != "1" ]; then
-                    exit 1
+                    return 1
                 else
                     echo "⚠️ SSL disabled, continuing without HTTPS..."
                 fi
@@ -573,8 +641,29 @@ setup_nginx_proxy() {
     else
         echo "❌ SSL certificate or key file missing"
         if [ "${DISABLE_SSL:-0}" != "1" ]; then
-            exit 1
+            return 1
         fi
+    fi
+    return 0
+}
+
+# setup_nginx_proxy sets up and writes the Nginx main and site configuration for the container, creating proxy rules (including WebSocket support), static file serving, a health endpoint, bounded request body limits with streaming proxy, and validates the resulting configuration.
+setup_nginx_proxy() {
+    echo "🌐 Setting up Nginx reverse proxy..."
+    
+    # 创建必要的日志目录
+    mkdir -p /var/log/nginx
+    
+    # 生成SSL证书和密钥（如果不存在）
+    echo "🔐 Setting up SSL certificates..."
+    local ssl_dir="${NEKO_SSL_DIR:-/home/neko/ssl}"
+    mkdir -p "$ssl_dir"
+    
+    local cert_file="$ssl_dir/N.E.K.O.crt"
+    local key_file="$ssl_dir/N.E.K.O.key"
+    
+    if ! ensure_ssl_certificates "$cert_file" "$key_file"; then
+        exit 1
     fi
     
     # 输出详细的证书信息（就是为了图一乐！）
@@ -616,8 +705,9 @@ start_nginx_reloader() {
     
     # 记录初始配置文件的修改时间。分层之后配置由多个文件组成，全部纳入指纹：
     # 用户覆盖 snippets/ 或 locations.conf 时同样能触发重载。
-    local ssl_cert="/home/neko/ssl/N.E.K.O.crt"
-    local ssl_key="/home/neko/ssl/N.E.K.O.key"
+    local ssl_dir="${NEKO_SSL_DIR:-/home/neko/ssl}"
+    local ssl_cert="$ssl_dir/N.E.K.O.crt"
+    local ssl_key="$ssl_dir/N.E.K.O.key"
     local -a nginx_confs=(
         /etc/nginx/nginx.conf
         /etc/nginx/conf.d/neko-proxy.conf
@@ -718,7 +808,7 @@ migrate_legacy_bootstrap_config() {
     # mount), seed the new runtime root before setup_configuration decides
     # whether a bootstrap file exists.  An explicit force update intentionally
     # wins over this compatibility path.
-    local LEGACY_CONFIG_FILE="/app/config/core_config.json"
+    local LEGACY_CONFIG_FILE="${NEKO_LEGACY_CONFIG_FILE:-/app/config/core_config.json}"
     local CONFIG_ROOT="${NEKO_STORAGE_SELECTED_ROOT:-${XDG_DATA_HOME:-/home/neko/.local/share}/N.E.K.O}"
     local RUNTIME_CONFIG_FILE="$CONFIG_ROOT/config/core_config.json"
     local RUNTIME_CONFIG_DIR="$(dirname "$RUNTIME_CONFIG_FILE")"
@@ -729,7 +819,7 @@ migrate_legacy_bootstrap_config() {
     fi
 
     mkdir -p "$RUNTIME_CONFIG_DIR"
-    if ! TEMP_CONFIG_FILE=$(mktemp "$RUNTIME_CONFIG_DIR/.core_config.json.migrate.XXXXXX"); then
+    if ! TEMP_CONFIG_FILE=$(umask 077 && mktemp "$RUNTIME_CONFIG_DIR/.core_config.json.migrate.XXXXXX"); then
         echo "❌ Failed to create a temporary file for legacy configuration migration"
         return 1
     fi
@@ -738,7 +828,12 @@ migrate_legacy_bootstrap_config() {
         echo "❌ Failed to copy legacy configuration into the persistent runtime root"
         return 1
     fi
-    if ! mv -f "$TEMP_CONFIG_FILE" "$RUNTIME_CONFIG_FILE"; then
+    if [ "$(id -u)" -eq 0 ] && ! chown -h 1000:1000 "$TEMP_CONFIG_FILE"; then
+        rm -f "$TEMP_CONFIG_FILE"
+        echo "❌ Failed to set ownership on migrated configuration file"
+        return 1
+    fi
+    if ! chmod 600 "$TEMP_CONFIG_FILE" || ! mv -f "$TEMP_CONFIG_FILE" "$RUNTIME_CONFIG_FILE"; then
         rm -f "$TEMP_CONFIG_FILE"
         echo "❌ Failed to finalize legacy configuration migration"
         return 1
@@ -758,8 +853,13 @@ setup_configuration() {
     mkdir -p "$CONFIG_DIR"
     
     # 只有在配置文件不存在或强制更新时才生成
-    if [ ! -f "$CORE_CONFIG_FILE" ] || [ -n "${NEKO_FORCE_ENV_UPDATE}" ]; then
-        cat > "$CORE_CONFIG_FILE" <<EOF
+    if [ ! -f "$CORE_CONFIG_FILE" ] || [ -n "${NEKO_FORCE_ENV_UPDATE:-}" ]; then
+        local TEMP_CONFIG_FILE=""
+        if ! TEMP_CONFIG_FILE=$(umask 077 && mktemp "$CONFIG_DIR/.core_config.json.XXXXXX"); then
+            echo "❌ Failed to create a temporary configuration file"
+            return 1
+        fi
+        if ! cat > "$TEMP_CONFIG_FILE" <<EOF
 {
   "coreApiKey": "${NEKO_CORE_API_KEY:-}",
   "coreApi": "${NEKO_CORE_API:-qwen}",
@@ -774,8 +874,30 @@ setup_configuration() {
   "mcpToken": "${NEKO_MCP_TOKEN:-}"
 }
 EOF
+        then
+            rm -f "$TEMP_CONFIG_FILE"
+            echo "❌ Failed to write temporary configuration file"
+            return 1
+        fi
+        if [ "$(id -u)" -eq 0 ] && ! chown -h 1000:1000 "$TEMP_CONFIG_FILE"; then
+            rm -f "$TEMP_CONFIG_FILE"
+            echo "❌ Failed to set ownership on configuration file"
+            return 1
+        fi
+        if ! chmod 600 "$TEMP_CONFIG_FILE" || ! mv -f "$TEMP_CONFIG_FILE" "$CORE_CONFIG_FILE"; then
+            rm -f "$TEMP_CONFIG_FILE"
+            echo "❌ Failed to install configuration file"
+            return 1
+        fi
         echo "✅ Configuration file created/updated"
     else
+        if [ -f "$CORE_CONFIG_FILE" ] && [ ! -L "$CORE_CONFIG_FILE" ]; then
+            if [ "$(id -u)" -eq 0 ] && ! chown -h 1000:1000 "$CORE_CONFIG_FILE"; then
+                echo "⚠️ Failed to set ownership on existing configuration file; permissions were not tightened: $CORE_CONFIG_FILE"
+            elif ! chmod 600 "$CORE_CONFIG_FILE"; then
+                echo "⚠️ Failed to tighten permissions to 600 on existing configuration file: $CORE_CONFIG_FILE"
+            fi
+        fi
         echo "📄 Using existing configuration"
     fi
     
@@ -789,7 +911,7 @@ EOF
     echo "   SSL Domain: ${SSL_DOMAIN}"
     echo "   SSL Validity: ${SSL_DAYS} days (~$(($SSL_DAYS/365)) years)"
     echo "   SSL Enabled: $([ "${DISABLE_SSL:-0}" = "1" ] && echo "No" || echo "Yes")"
-    echo "   Auto-regenerate cert: $([ "${AUTO_REGENERATE_CERT:-1}" = "1" ] && echo "Yes" || echo "No")"
+    echo "   Auto-regenerate cert: $([ "${AUTO_REGENERATE_CERT:-0}" = "1" ] && echo "Yes" || echo "No")"
     echo "   Nginx auto-reload: $([ "${NGINX_AUTO_RELOAD:-1}" = "1" ] && echo "Enabled (every 5 min)" || echo "Disabled")"
 }
 
@@ -807,6 +929,10 @@ setup_dependencies() {
     echo "   Installing Python dependencies using uv..."
     
     # 检查是否存在uv.lock
+    local -a uv_dev_args=(--no-dev)
+    if [ "${NEKO_INSTALL_DEV_DEPS:-0}" = "1" ]; then
+        uv_dev_args=()
+    fi
     #
     # 带 --frozen：镜像里的 uv.lock 与 pyproject.toml 是同一个 commit 的，运行时
     # 只需要补齐/校验环境，不该重新解析依赖（那会联网、且可能改掉锁）。缺锁时才
@@ -819,20 +945,20 @@ setup_dependencies() {
         # 锁过期时 --locked 会失败，那不是配置错误，是"源码比锁新"：退回普通
         # sync 重新解析并告警，让容器起得来，而不是把开发挡在门外。
         # 生产镜像里两者一致，这条永不触发。
-        if ! uv sync --locked; then
+        if ! uv sync --locked "${uv_dev_args[@]+"${uv_dev_args[@]}"}"; then
             echo "⚠️ uv sync --frozen 失败：容器里的 pyproject.toml 与 uv.lock 不一致"
             echo "   常见于把源码挂进容器做开发（源码比锁新）。退回普通 uv sync 重新解析依赖。"
             echo "   生产镜像里两者应当一致；若未挂载源码也出现本提示，请检查镜像版本。"
-            uv sync
+            uv sync "${uv_dev_args[@]+"${uv_dev_args[@]}"}"
         fi
     else
         # 如果没有锁定文件，尝试初始化
         if [ -f "pyproject.toml" ]; then
-            uv sync
+            uv sync "${uv_dev_args[@]+"${uv_dev_args[@]}"}"
         else
             echo "⚠️ No pyproject.toml found. Initializing project..."
             uv init --non-interactive
-            uv sync
+            uv sync "${uv_dev_args[@]+"${uv_dev_args[@]}"}"
         fi
     fi
     
@@ -879,6 +1005,53 @@ ensure_shared_instance_id() {
     export NEKO_INSTANCE_ID="$generated_id"
 }
 
+# One credential per container start for main_server <-> plugin server tool
+# registration. Each of the two processes gets its own copy in a file that it
+# reads and deletes at import; the value is never exported or printed.
+prepare_tool_registration_token_files() {
+    local py_bin="${1:-python3}"
+    local token=""
+    if command -v "$py_bin" >/dev/null 2>&1; then
+        token="$("$py_bin" -c 'import secrets; print(secrets.token_urlsafe(32))' 2>/dev/null || true)"
+    fi
+    if [ -z "$token" ] && command -v openssl >/dev/null 2>&1; then
+        token="$(openssl rand -hex 32 2>/dev/null || true)"
+    fi
+    if [ -z "$token" ]; then
+        echo "❌ Failed to generate the tool registration credential" >&2
+        return 1
+    fi
+    TOOL_REGISTRATION_TOKEN_DIR="$(mktemp -d)" || return 1
+    chmod 700 "$TOOL_REGISTRATION_TOKEN_DIR"
+    local name
+    for name in main agent; do
+        (umask 077 && printf '%s' "$token" > "$TOOL_REGISTRATION_TOKEN_DIR/$name") || return 1
+    done
+    token=""
+    if id neko >/dev/null 2>&1; then
+        chown -R neko "$TOOL_REGISTRATION_TOKEN_DIR" 2>/dev/null || true
+    fi
+}
+
+# Wait until the server started as PID $2 has read and deleted its credential
+# file $1 (it does so at import). Stops early if that process exits. On
+# failure the credential directory is removed: a server that has not loaded
+# its file would hold a different credential than the other one.
+wait_for_tool_registration_credential() {
+    local file="$TOOL_REGISTRATION_TOKEN_DIR/$1"
+    local pid="$2"
+    local waited=0
+    while [ -e "$file" ] && [ "$waited" -lt 600 ] && kill -0 "$pid" 2>/dev/null; do
+        sleep 0.5
+        waited=$((waited + 1))
+    done
+    if [ -e "$file" ]; then
+        rm -rf "$TOOL_REGISTRATION_TOKEN_DIR"
+        echo "❌ $1 server did not load the tool registration credential" >&2
+        return 1
+    fi
+}
+
 # 7. 服务启动优化
 start_services() {
     echo "🚀 Starting N.E.K.O. services..."
@@ -898,6 +1071,22 @@ start_services() {
     # AUTOSTART_CSRF_TOKEN，导致 plugin server 的 console_proxy 与知识/剧场桥接
     # 转发给主服务的写请求全部因 CSRF 不匹配被 403/502 拒绝 (#4019 P4/R04)。
     ensure_shared_instance_id "$VENV_PYTHON" || return 1
+
+    # Finish or undo a character rename / delete the previous run died in the
+    # middle of, as the desktop launcher does before it starts the servers.
+    # It runs in the foreground and must be done before the memory server
+    # starts: once that server opens a character's database, the character's
+    # directories cannot be moved back. Same user and environment as the
+    # servers, so it resolves the same data root. It never stops the start.
+    # No time limit: normally a few directory renames, but on a slow volume
+    # a `docker stop` meanwhile kills it after the grace period, and each run
+    # cut short counts as one of a journal's three recovery attempts. It logs
+    # how long it took, here and in the main server's log file.
+    echo "   Recovering interrupted character renames / deletes..."
+    runuser -u neko -- "$VENV_PYTHON" -m launcher_core.character_operation_recovery \
+        || echo "⚠️ Character operation recovery did not finish; starting the services anyway"
+
+    prepare_tool_registration_token_files "$VENV_PYTHON" || return 1
     
     # PR #1265: 4 个 server 入口搬进 app/ 子包；这里跟着改成 app/<name>.py
     # PR #2265: agent_server 拆成包（app/agent_server/），存在性检查落在包的
@@ -920,20 +1109,33 @@ start_services() {
         echo "   Starting $service as neko user..."
         # 启动服务并记录PID（以 neko 用户运行，使用 venv 的 Python）
         if [[ "$service" == "app/agent_server/__main__.py" ]]; then
-            runuser -u neko -- "$VENV_PYTHON" -m app.agent_server &
+            runuser -u neko -- env NEKO_TOOL_REGISTRATION_TOKEN_FILE="$TOOL_REGISTRATION_TOKEN_DIR/agent" \
+                "$VENV_PYTHON" -m app.agent_server &
         elif [[ "$service" == "app/memory_server/__main__.py" ]]; then
             runuser -u neko -- "$VENV_PYTHON" -m app.memory_server &
         elif [[ "$service" == "app/main_server/__main__.py" ]]; then
-            runuser -u neko -- "$VENV_PYTHON" -m app.main_server &
+            runuser -u neko -- env NEKO_TOOL_REGISTRATION_TOKEN_FILE="$TOOL_REGISTRATION_TOKEN_DIR/main" \
+                "$VENV_PYTHON" -m app.main_server &
         else
             runuser -u neko -- "$VENV_PYTHON" "$service" &
         fi
         local pid=$!
         PIDS+=("$pid")
         echo "     Started $service with PID: $pid (running as neko)"
+        # Each server deletes its credential file at import. agent_server starts
+        # only after main_server has loaded its copy.
+        if [[ "$service" == "app/main_server/__main__.py" ]]; then
+            wait_for_tool_registration_credential main "$pid" || return 1
+        elif [[ "$service" == "app/agent_server/__main__.py" ]]; then
+            wait_for_tool_registration_credential agent "$pid" || return 1
+        fi
         sleep 5  # 给服务启动留出更多时间
     done
     
+    # Both servers have read their copies by now; nothing of the credential
+    # stays on disk even if a server was skipped.
+    rm -rf "$TOOL_REGISTRATION_TOKEN_DIR"
+
     # 健康检查
     echo "🔍 Performing health checks..."
     sleep 15
@@ -1262,4 +1464,6 @@ main() {
 }
 
 # 执行主函数
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    main "$@"
+fi

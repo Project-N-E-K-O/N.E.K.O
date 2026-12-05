@@ -88,15 +88,18 @@ def test_cost_calculation_all_providers():
     print("-" * 60)
 
     miss_tokens = prompt_tokens - cached_tokens
+    session_turns = 10
     for config in PROVIDER_CACHE_CONFIG.values():
         cache_price = config["cache_price"]
         creation_price = config["creation_price"]
 
-        if config["cache_mode"] == "session":
-            cached_cost = (cached_tokens / 1000) * input_price * cache_price
-            creation_cost = (cached_tokens / 1000) * input_price * (creation_price - cache_price)
-            miss_cost = (miss_tokens / 1000) * input_price
-            total_cost = cached_cost + creation_cost + miss_cost
+        if config["cache_mode"] in ("session", "explicit"):
+            # Explicit/session prompt caches pay creation_price on the cold write
+            # turn and cache_price on subsequent warm read turns.
+            assert creation_price >= 1.0, f"{config['name']}: creation_price {creation_price} < 1.0"
+            write_turn_cost = (cached_tokens / 1000) * input_price * creation_price + (miss_tokens / 1000) * input_price
+            read_turn_cost = (cached_tokens / 1000) * input_price * cache_price + (miss_tokens / 1000) * input_price
+            total_cost = (write_turn_cost + (session_turns - 1) * read_turn_cost) / session_turns
         elif config["cache_mode"] == "upstream":
             total_cost = (cached_tokens / 1000) * input_price * 0.10 + (miss_tokens / 1000) * input_price
         else:
@@ -139,7 +142,8 @@ def test_cache_hit_rate_scenarios():
 
 def test_provider_compatibility():
     """enable_cache_control tracks requires_body_flag only, orthogonal to
-    requires_header. Header-only providers (qwen) must now report False."""
+    requires_header. Anthropic and DashScope endpoints enable
+    requires_body_flag while all other registered providers keep it False."""
     print("\n" + "="*70)
     print("测试: 提供商兼容性检查")
     print("="*70)
@@ -147,7 +151,10 @@ def test_provider_compatibility():
     from config.providers import get_cache_kwargs
 
     for provider_id, config in PROVIDER_CACHE_CONFIG.items():
-        cache_config = get_cache_kwargs(config["base_url"])
+        cache_config = get_cache_kwargs(
+            config["base_url"],
+            model="qwen3.8-flash" if config.get("body_flag_model_prefixes") else None,
+        )
 
         # requires_body_flag, not requires_header, controls body-level cache flags.
         expected = config["requires_body_flag"]
@@ -157,11 +164,33 @@ def test_provider_compatibility():
         print(f"  {status} {config['name']}: 缓存控制 = {actual}")
         assert actual == expected, f"{config['name']}: expected {expected}, got {actual}"
 
-    # Without a body-flag provider, all should be False; header behavior is unaffected.
-    assert all(
-        not get_cache_kwargs(c["base_url"])["enable_cache_control"]
-        for c in PROVIDER_CACHE_CONFIG.values()
-    ), "当前没有 provider 需要 body 级 flag，enable_cache_control 应全为 False"
+    # Only providers with requires_body_flag=True (Anthropic and DashScope) should enable body-level cache_control.
+    body_flag_providers = [
+        name for name, c in PROVIDER_CACHE_CONFIG.items()
+        if get_cache_kwargs(
+            c["base_url"],
+            model="qwen3.8-flash" if c.get("body_flag_model_prefixes") else None,
+        )["enable_cache_control"]
+    ]
+    expected_body_flag = [
+        name for name, c in PROVIDER_CACHE_CONFIG.items() if c["requires_body_flag"]
+    ]
+    assert body_flag_providers == expected_body_flag, (
+        f"enable_cache_control 应仅对 requires_body_flag=True 的 provider 开启: "
+        f"got {body_flag_providers}, expected {expected_body_flag}"
+    )
+    expected_body_flag_set = {
+        "anthropic",
+        "qwen",
+        "qwen_intl",
+        "qwen_us",
+        "qwen_coding_intl",
+        "qwen_token_plan",
+        "qwen_token_plan_intl",
+    }
+    assert set(body_flag_providers) == expected_body_flag_set, (
+        f"unexpected body-flag providers: {body_flag_providers}"
+    )
 
 
 def test_min_cache_tokens_all_providers():
@@ -181,31 +210,33 @@ def test_min_cache_tokens_all_providers():
 
 
 def test_session_cache_header():
-    """Session Cache Header (qwen only).
-
-    qwen takes the header path: default_headers carries the session-cache
-    header, but enable_cache_control must be False -- it needs no body-level
-    cache_control marker, and stamping an Anthropic-style cache_control onto
-    DashScope (an OpenAI-compatible endpoint) would be wrong.
-    """
+    """DashScope endpoints carry both the session-cache header and model-gated body-flag capability."""
     print("\n" + "="*70)
     print("测试: Session Cache Header 配置")
     print("="*70)
 
     from config.providers import get_cache_kwargs
 
-    qwen_config = get_cache_kwargs("https://dashscope.aliyuncs.com/compatible-mode/v1")
+    dashscope_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    qwen_config = get_cache_kwargs(dashscope_url, model="qwen3.8-flash")
+    omitted_model_config = get_cache_kwargs(dashscope_url)
 
     print("\n  qwen (DashScope):")
-    print(f"    enable_cache_control: {qwen_config['enable_cache_control']}")
+    print(f"    enable_cache_control (qwen3.8-flash): {qwen_config['enable_cache_control']}")
+    print(f"    enable_cache_control (no model): {omitted_model_config['enable_cache_control']}")
     print(f"    default_headers: {qwen_config['default_headers']}")
 
     expected_header = {"x-dashscope-session-cache": "enable"}
-    passed = qwen_config["enable_cache_control"] is False and qwen_config["default_headers"] == expected_header
+    passed = (
+        qwen_config["enable_cache_control"] is True
+        and omitted_model_config["enable_cache_control"] is False
+        and qwen_config["default_headers"] == expected_header
+    )
 
     status = "[PASS]" if passed else "[FAIL]"
     print(f"\n  {status} Session Cache Header 正确配置")
-    assert qwen_config["enable_cache_control"] is False, "header-only provider 不应打 body flag"
+    assert qwen_config["enable_cache_control"] is True, "DashScope 应为白名单 qwen 模型开启 body 级缓存能力"
+    assert omitted_model_config["enable_cache_control"] is False, "未指定 model 时 DashScope 不应绕过模型门控"
     assert qwen_config["default_headers"] == expected_header, f"headers mismatch: {qwen_config['default_headers']}"
 
 

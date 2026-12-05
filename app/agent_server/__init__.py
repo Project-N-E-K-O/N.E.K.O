@@ -15,6 +15,9 @@
 
 """Compatibility facade for the split agent server implementation."""
 
+# Imported first: takes the tool registration credential out of the
+# environment before any plugin process can be started from here.
+from utils import tool_registration_credential as _tool_registration_credential  # noqa: F401
 from .api_shared import (  # noqa: F401
     AgentServerEventBridge,
     Any,
@@ -98,6 +101,8 @@ from .api_runtime import (  # noqa: F401
     get_task,
     health,
     nekopower_brief,
+    nekopower_dialogue_capabilities,
+    nekopower_dialogue_proactive_turn,
     nekopower_dispatch,
     nekopower_query,
     shutdown,
@@ -120,6 +125,7 @@ from .api_routes import (  # noqa: F401
     computer_use_availability,
     get_agent_flags,
     get_agent_state,
+    headless_browser_availability,
     list_tasks,
     notify_config_changed,
     set_agent_flags,

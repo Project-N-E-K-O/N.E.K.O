@@ -108,8 +108,10 @@ Callbacks, their payload and their result:
 ``subagent_interrupt``  (tool ``interrupt_agent``)
     Payload: ``{"agent": str}``. Result: ``None``.
 
-The four ``subagent_*`` callbacks are offered together or not at all;
-``wait_agent`` needs no callback and appears with them.
+The four ``subagent_*`` callbacks are offered together or not at all.
+``subagent`` is a tool of the session; the other three are reached through
+``more_tools`` (the group ``agents``). No tool waits for a child: its result
+reaches the session as said above, and starts its next run when it is idle.
 
 ``session_list``  (tool ``list_sessions``)
     Payload: ``{"query": str | None, "project": str | None, "page": int}``.
@@ -139,7 +141,8 @@ The four ``subagent_*`` callbacks are offered together or not at all;
     the host, as a message. A question that is not asked raises with the
     reason.
 
-Each of these five is offered when its callback is there.
+Each of these five is there when its callback is, reached through
+``more_tools`` (the group ``sessions``).
 
 ``hand_over``  (tool ``hand_over``)
     Payload: ``{"to": str | None, "preset": str | None, "description": str,
@@ -163,6 +166,22 @@ Each of these five is offered when its callback is there.
     did not allow task agents that write, nowhere for them to write side by
     side, too many at work) raises with the reason.
 
+``staff``  (tool ``more_tools``, the group ``staff``)
+    Payload: ``{"tool": str, "arguments": dict}``: one of the tools of the
+    group (``ON_DEMAND_GROUPS`` of ``prompts_nekopower_tools.py``) and what
+    it was called with, as the model wrote it. Result: ``{"message":
+    str}``, what the model is told came of it. What is not done (not for
+    this session, no such member, the user declined) raises with the
+    reason. ``more_tools`` is offered when a session has any tool that is
+    reached through it: of this group, of the two above, or of the runtime's
+    own (the goal tools, which need no callback).
+
+``plugins``  (tool ``more_tools``, the group ``plugins``)
+    Payload and result as ``staff``: one of the tools of the group, which
+    reach the plugin workbench for the plugins the session's project
+    writes (``nekopower.host.plugin_dev``). What is refused (not a plugin
+    of this project, the user declined) raises with the reason.
+
 ``budget``  (no tool)
     Asked before every model request of a run, between two steps: whether
     what the session works on may use more. Payload: ``{}``. Result:
@@ -172,6 +191,37 @@ Each of these five is offered when its callback is there.
     none it may ask the user first, and the request waits for as long as
     that takes. Without this callback nothing is asked. A callback that
     fails does not hold the request up.
+
+``refresh_space_brief``  (no tool)
+    Asked after in-turn compaction so the renewed system snapshot picks up
+    the latest space rules and indexes and learns whether post-compaction
+    file re-reads are permitted. Supports three request payloads:
+
+    - ``{}`` (refresh): Result is
+      ``{"instructions"?: str, "instructions_encoded"?: bool,
+      "workspace_brief_unavailable"?: bool, "ack_token"?: str,
+      "space_root"?: str, "reread_managed_allowed"?: bool,
+      "reread_workdir_allowed"?: bool, "reread_outside_allowed"?: bool,
+      "reread_filter_supported"?: bool}``. ``reread_managed_allowed`` gates
+      all compaction re-reads; ``reread_workdir_allowed`` permits re-reading
+      files inside the working directory and ``space_root``;
+      ``reread_outside_allowed`` permits re-reading files outside both. When
+      omitted, a managed host (offering ``decide_permission`` or
+      ``execution_action``) fails closed with all three treated as ``False``;
+      an unmanaged standalone host defaults ``reread_managed_allowed`` and
+      ``reread_workdir_allowed`` to ``True`` and ``reread_outside_allowed``
+      to ``False``. ``reread_filter_supported: true`` advertises that the
+      host implements per-path authorization via ``filter_reread_paths``.
+    - ``{"ack_token": str}`` (acknowledge): Sent only after the renewed
+      system snapshot containing the refreshed instructions has been written
+      to disk so the host advances delivered space marks only once persisted.
+    - ``{"filter_reread_paths": [str, ...]}`` (filter): Asked before reading
+      candidates when ``reread_filter_supported`` is true or the host is
+      managed. Result is ``{"allowed_paths": [str, ...],
+      "reread_managed_allowed"?: bool, "reread_workdir_allowed"?: bool,
+      "reread_outside_allowed"?: bool}``; if a host advertising
+      ``reread_filter_supported`` does not return ``allowed_paths``, the
+      runtime fails closed and skips re-reads.
 """
 
 from __future__ import annotations
@@ -189,13 +239,14 @@ SUBAGENT_CALLS: tuple[str, ...] = (
     "subagent_interrupt",
 )
 
-# Reaching other sessions, and being woken; each has a tool of its own.
+# Reaching other sessions, being woken, and scheduled cron jobs; each has a tool of its own.
 SESSION_CALLS: tuple[str, ...] = (
     "session_list",
     "session_read",
     "session_send",
     "wake_schedule",
     "session_ask",
+    "session_cron",
 )
 
 HOST_CALLS: tuple[str, ...] = (
@@ -210,8 +261,13 @@ HOST_CALLS: tuple[str, ...] = (
     *SESSION_CALLS,
     "hand_over",
     "start_team",
+    "staff",
+    "plugins",
     "budget",
     "task_control_begin",
+    "refresh_space_brief",
+    "plan_approval",
+    "goal_evaluate",
 )
 
 
@@ -248,12 +304,18 @@ class HostCallbacks:
     session_send: HostCallback | None = None
     wake_schedule: HostCallback | None = None
     session_ask: HostCallback | None = None
+    session_cron: HostCallback | None = None
     hand_over: HostCallback | None = None
     start_team: HostCallback | None = None
+    staff: HostCallback | None = None
+    plugins: HostCallback | None = None
     budget: HostCallback | None = None
     execution_action: HostCallback | None = None
     native_execution_action: HostCallback | None = None
     task_control_begin: HostCallback | None = None
+    refresh_space_brief: HostCallback | None = None
+    plan_approval: HostCallback | None = None
+    goal_evaluate: HostCallback | None = None
 
     @property
     def capabilities(self) -> frozenset[str]:

@@ -6,6 +6,7 @@ import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
 import chinese from '@/i18n/power/zh-CN'
+import consent from '@/i18n/plugin-consent/en-US'
 import type {
   BoardAsk, CommissionRow, McpView, RoleModelsView, SessionUsage, TranscriptEntry, UsageLimit,
 } from '@/api/console'
@@ -26,6 +27,8 @@ const api = vi.hoisted(() => ({
   getUsageLimit: vi.fn(), setUsageLimit: vi.fn(), getMcp: vi.fn(), setMcpPermission: vi.fn(),
   listCommissions: vi.fn(), listProjects: vi.fn(), tellCommission: vi.fn(), answerCommission: vi.fn(), stopCommission: vi.fn(),
   getTimeline: vi.fn(), getTimelineStart: vi.fn(), getProjectBoard: vi.fn(),
+  // Nobody is shelved, and nothing is on record, unless a test says so.
+  getLibrary: vi.fn(async () => ({ familiars: [], total: 0 })), getResume: vi.fn(async () => null),
   consoleErrorCode: (error: unknown) => (error as { code?: string })?.code ?? null,
 }))
 vi.mock('@/api/console', () => api)
@@ -76,14 +79,20 @@ async function type(testId: string, value: string) {
   input.dispatchEvent(new Event('input', { bubbles: true }))
   await flush()
 }
-/** Press Enter in a field. */
-function enter(testId: string) {
+/** Press Enter in a field: down, then let go. */
+function enter(testId: string, down: KeyboardEventInit = { key: 'Enter', keyCode: 13 }) {
   const input = document.querySelector([
     `input[data-testid="${testId}"]`, `[data-testid="${testId}"] input`,
   ].join(', ')) as HTMLInputElement
   expect(input).toBeTruthy()
-  input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }))
+  input.dispatchEvent(new KeyboardEvent('keydown', { ...down, bubbles: true }))
+  input.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', keyCode: 13, bubbles: true }))
 }
+/** Enter as it goes down while it picks a word of an input method, in the two ways browsers tell of it. */
+const PICKING: Array<[string, KeyboardEventInit]> = [
+  ['isComposing', { key: 'Process', keyCode: 229, isComposing: true }],
+  ['keyCode 229 alone', { key: 'Enter', keyCode: 229 }],
+]
 const i18n = createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: words } } })
 const { t, te } = i18n.global
 
@@ -101,6 +110,30 @@ const permission = (over: Partial<BoardAsk> = {}): BoardAsk => ({
 })
 
 describe('what a familiar asks the user', () => {
+  it('names, before a familiar\'s plugin starts, the permissions not decided as the start dialog words them', () => {
+    const both = createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: words, pluginConsent: consent } } }).global
+    const memory = 'plugin_sdk.main_agent.memory:read'
+    const asked: BoardAsk = {
+      id: 'q2', kind: 'permission', category: 'plugin_run', options: ['once', 'deny'],
+      detail: {
+        tool: 'plugin_run', title: 'weather_now', project: 'Weather', permissions_more: 2,
+        permissions: [{ id: memory, declared: true, reason: 'remember the city' }, { id: 'odd:thing', declared: false, reason: '' }],
+      },
+    }
+    const facts = askFacts(asked, both.t, both.te)
+    const told = facts.find(fact => fact.name === 'permissions')
+    expect(told?.label).toBe(words.ask.facts.permissions)
+    expect(told?.value.split('\n')).toEqual([
+      `· ${both.t('pluginConsent.capabilities.plugin_sdk_main_agent_memory_read.title')}: ${both.t('pluginConsent.tab.pluginSays', { reason: 'remember the city' })}`,
+      `· odd:thing: ${both.t('pluginConsent.tab.undeclaredWarning')}`,
+      both.t('power.ask.permissionsMore', { n: 2 }),
+    ])
+    // Neither the list nor the count is shown again as a raw fact.
+    expect(facts.map(fact => fact.name)).toEqual(['permissions', 'title', 'project'])
+    // Without any, the question is as it was.
+    const plain = { ...asked, detail: { tool: 'plugin_run', title: 'weather_now', project: 'Weather' } }
+    expect(askFacts(plain, both.t, both.te).map(fact => fact.name)).toEqual(['title', 'project'])
+  })
   it('is told by the kind of thing, with the command it would run whole however long it is', () => {
     expect(askLines(permission(), t, te)).toEqual([`${words.runtime.permissions.categories.run_command} · bash`])
     expect(askWhole(permission())).toEqual({ kind: 'command', text: LONG })
@@ -144,6 +177,24 @@ describe('what a familiar asks the user', () => {
     expect(askLines({ category: 'open_session', detail: { tool: 'brand_new' } }, t, te)[0]).toContain('brand_new')
     expect(askFacts({ category: 'open_session', detail: { preset: 'translator' } }, t, te)[0].value).toBe('translator')
     expect(askFacts({ detail: { odd: 3, nested: { a: 1 }, empty: '' } }, t, te)).toEqual([{ name: 'odd', label: 'odd', value: '3' }])
+    // A familiar proposing a change to who works on its project: who, whom and what in a sentence, and why in its own words.
+    const merge = { category: 'staffing', options: ['once', 'deny'], detail: {
+      tool: 'staff', action: 'merge', title: 'its pages are part of the cart now', by: 'Shop', member: 'Shop/general', into: 'Shop/cart',
+      project: 'Shop', member_id: 's2', into_id: 's3',
+    } }
+    expect(askLines(merge, t, te)).toEqual([
+      words.ask.staffing.merge.replace('{by}', 'Shop').replace('{member}', 'Shop/general').replace('{into}', 'Shop/cart'),
+    ])
+    expect(askFacts(merge, t, te)).toEqual([{ name: 'why', label: words.ask.facts.why, value: 'its pages are part of the cart now' }])
+    expect(askSummary(merge, t, te, 400)).toBe(askLines(merge, t, te)[0])
+    const duty = { category: 'staffing', detail: { tool: 'staff', action: 'duty', title: '', by: 'Shop', member: 'Shop/general', preset: 'scout', member_id: 's2' } }
+    expect(askLines(duty, t, te)[0]).toContain(words.home.presets.scout)
+    expect(askFacts(duty, t, te)).toEqual([])
+    // One the pages have no sentence for is said by its kind, as any other.
+    expect(askLines({ category: 'staffing', detail: { action: 'later' } }, t, te)).toEqual([words.ask.categories.staffing])
+    // Who summons a new familiar is named; which session a name stands for is not shown.
+    expect(askFacts({ category: 'open_session', detail: { tool: 'hand_over', title: 'x', preset: 'worker', by: 'Shop', member_id: 's9' } }, t, te).map(fact => fact.name))
+      .toEqual(['title', 'preset', 'by'])
     // In a list it is one short line.
     expect(askSummary(permission(), t, te).length).toBeLessThanOrEqual(80)
     expect(askSummary(permission(), t, te)).toContain('npm run build')
@@ -466,6 +517,19 @@ describe('the model of each kind of familiar', () => {
     expect(document.querySelector('[data-preset="scout"]')?.textContent).toContain(words.roles.advice.scout)
   })
 
+  it('names the advanced familiar model as the default of a kind that goes by it', async () => {
+    const view = roles()
+    view.presets.push({
+      preset: 'planner', label: '', source: 'builtin', valid: true, setting: null, default: 'advanced', can_inherit: true,
+      in_effect: { follows: null, slot: null, model: 'advanced-model', agent: false, free: false, fallback: null },
+    })
+    api.getRoleModels.mockResolvedValue(view)
+    await mount(RoleModelsTab)
+    expect(options('planner')[0]).toEqual(['', words.roles.default.replace('{what}', words.roles.advancedModel)])
+    expect(options('boss')[0]).toEqual(['', words.roles.default.replace('{what}', words.roles.agentModel)])
+    expect(document.querySelector('[data-effect="planner"]')?.textContent).toContain('advanced-model')
+  })
+
   it('sets what was chosen and shows what the host then says; a choice that is refused goes back', async () => {
     api.getRoleModels.mockResolvedValue(roles())
     await mount(RoleModelsTab)
@@ -586,6 +650,19 @@ describe('the usage limit', () => {
     enter('limit-amount')
     await flush()
     expect(api.setUsageLimit).toHaveBeenCalledTimes(2)
+  })
+
+  it.each(PICKING)('is not saved at the Enter that picks a word of an input method (%s)', async (_name, picking) => {
+    api.getUsageLimit.mockResolvedValue(limit())
+    api.setUsageLimit.mockResolvedValue(limit({ tokens: 800_000, set: 800_000 }))
+    await mount(UsageLimitCard)
+    await type('limit-amount', '800')
+    enter('limit-amount', picking)
+    await flush()
+    expect(api.setUsageLimit).not.toHaveBeenCalled()
+    enter('limit-amount')
+    await flush()
+    expect(api.setUsageLimit).toHaveBeenCalledTimes(1)
   })
 
   it('says why a number was not taken and keeps what was typed', async () => {
@@ -754,6 +831,22 @@ describe('the commissions', () => {
     expect(api.listCommissions).toHaveBeenLastCalledWith({ status: ['waiting_user'], loose: true, project: null, days: 0 })
   })
 
+  it('says above the list that a sentence added to an answer was not taken, with which commission it was', async () => {
+    api.answerCommission.mockResolvedValue({ success: true, note_taken: false })
+    await mount(Commissions)
+    await click(document.querySelector('[data-commission="c3"]'))
+    const title = document.querySelector('[data-commission="c3"]')?.textContent ?? ''
+    // Read again once it is answered: it does not wait any more, and is gone from what is listed.
+    api.listCommissions.mockResolvedValue({ commissions: [], more: false })
+    await click(document.querySelector('[data-detail="c3"] [data-choice="once"]'))
+    await flush()
+    expect(document.querySelector('[data-detail="c3"]')).toBeNull()
+    const said = byTest('commission-answer-note')?.textContent ?? ''
+    expect(said).toContain(words.ask.noteLost)
+    // Which commission: by what it is called in the list.
+    expect(title).toContain(said.split(':')[0].trim())
+  })
+
   it('opens one to what it used and what it asks, whole, and answers it from there', async () => {
     api.answerCommission.mockResolvedValue({ success: true })
     await mount(Commissions)
@@ -848,6 +941,23 @@ describe('the commissions', () => {
     taken({ success: true })
     await flush()
     expect(typed()).toBe('same words')
+  })
+
+  it.each(PICKING)('does not tell one at work a thing at the Enter that picks a word of an input method (%s)', async (_name, picking) => {
+    api.tellCommission.mockResolvedValue({ success: true })
+    const typed = () => (document.querySelector('[data-testid="commission-say"] input, input[data-testid="commission-say"]') as HTMLInputElement).value
+    await mount(Commissions)
+    await click(document.querySelector('[data-commission="c1"]'))
+    await type('commission-say', '深色主题也要')
+    enter('commission-say', picking)
+    await flush()
+    expect(api.tellCommission).not.toHaveBeenCalled()
+    expect(typed()).toBe('深色主题也要')
+    // Enter once more, with no word left to pick: now it is told.
+    enter('commission-say')
+    await flush()
+    expect(api.tellCommission).toHaveBeenCalledTimes(1)
+    expect(api.tellCommission).toHaveBeenCalledWith('c1', '深色主题也要')
   })
 
   it('reads what the open one used again when the list says it used more or stands otherwise', async () => {

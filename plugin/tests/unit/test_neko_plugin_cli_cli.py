@@ -6,6 +6,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import zipfile
 from pathlib import Path, PureWindowsPath
 
@@ -15,6 +16,7 @@ from plugin.neko_plugin_cli import cli as neko_plugin_cli
 from plugin.neko_plugin_cli.commands import init_cmd, release_cmd, validate_cmd
 from plugin.neko_plugin_cli.commands._resolve import parse_github_repository_remote
 from plugin.neko_plugin_cli.commands.validate_cmd import validate_plugin_dir
+from plugin.neko_plugin_cli.core.lint import RUFF_LINT_SPEC, ruff_command
 from plugin.neko_plugin_cli.core.toml_utils import load_toml
 from plugin.neko_plugin_cli.paths import CliDefaults
 from plugin.neko_plugin_cli.templates import agent_kit
@@ -22,6 +24,7 @@ from plugin.neko_plugin_cli.templates.generator import (
     PluginSpec,
     generate_plugin,
     render_release_workflow,
+    render_ruff_config,
 )
 
 pytestmark = pytest.mark.plugin_unit
@@ -123,41 +126,67 @@ def _append_raw_install_declaration(plugin_dir: Path, declaration: str) -> None:
     )
 
 
-def test_cli_runtime_install_is_disabled_without_writing_plugin_directories(
+@pytest.mark.parametrize(
+    ("runner", "tampered", "extra_args"),
+    [
+        # In-process entry point with an intact package and a conflict policy.
+        ("main", False, ["--on-conflict", "fail"]),
+        # A tampered payload is refused before it is read (no hash error).
+        ("main", True, []),
+        # `python -m plugin.neko_plugin_cli` cannot bypass the refusal either.
+        ("subprocess", False, []),
+    ],
+    ids=["intact", "tampered-payload", "python-m-subprocess"],
+)
+def test_cli_runtime_install_is_refused_without_writing_plugin_directories(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    runner: str,
+    tampered: bool,
+    extra_args: list[str],
 ) -> None:
     plugin_dir = _make_plugin_dir(tmp_path)
     target_dir = tmp_path / "target"
     plugins_root = tmp_path / "plugins"
     profiles_root = tmp_path / "profiles"
 
-    exit_code = neko_plugin_cli.main(
-        ["build", str(plugin_dir), "-t", str(target_dir)]
-    )
-    assert exit_code == 0
+    assert neko_plugin_cli.main(["build", str(plugin_dir), "-t", str(target_dir)]) == 0
     package_path = target_dir / "cli_demo.neko-plugin"
     assert package_path.is_file()
+    if tampered:
+        _tamper_package(package_path, "payload/profiles/default.toml")
+    capsys.readouterr()
 
-    install_exit = neko_plugin_cli.main(
-        [
-            "install",
-            str(package_path),
-            "--plugins-root",
-            str(plugins_root),
-            "--profiles-root",
-            str(profiles_root),
-            "--on-conflict",
-            "fail",
-        ]
-    )
-    assert install_exit == 2
+    install_args = [
+        "install",
+        str(package_path),
+        "--plugins-root",
+        str(plugins_root),
+        "--profiles-root",
+        str(profiles_root),
+        *extra_args,
+    ]
+    if runner == "subprocess":
+        completed = subprocess.run(
+            [sys.executable, "-m", "plugin.neko_plugin_cli", *install_args],
+            cwd=Path(__file__).resolve().parents[3],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        exit_code, stderr = completed.returncode, completed.stderr
+    else:
+        exit_code = neko_plugin_cli.main(install_args)
+        stderr = capsys.readouterr().err
+
+    assert exit_code == 2
+    assert "Plugin Center" in stderr
+    assert "does not write plugin runtime directories" in stderr
+    assert "payload hash mismatch" not in stderr
+    # The built package is left alone; nothing is unpacked.
+    assert package_path.is_file()
     assert not plugins_root.exists()
     assert not profiles_root.exists()
-
-    captured = capsys.readouterr()
-    assert "Plugin Center" in captured.err
-    assert "does not write plugin runtime directories" in captured.err
 
 
 def test_cli_build_profile_prefers_config_example_over_legacy_manifest_config(tmp_path: Path) -> None:
@@ -181,34 +210,6 @@ def test_cli_build_profile_prefers_config_example_over_legacy_manifest_config(tm
     assert "auto_start = true" in profile
     assert 'token = "portable-default"' in profile
     assert 'token = "demo"' not in profile
-
-
-def test_cli_runtime_install_is_disabled_before_reading_package_payload(
-    tmp_path: Path,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    plugin_dir = _make_plugin_dir(tmp_path)
-    package_path = tmp_path / "cli_demo.neko-plugin"
-    neko_plugin_cli.main(["build", str(plugin_dir), "-o", str(package_path)])
-    _tamper_package(package_path, "payload/profiles/default.toml")
-
-    exit_code = neko_plugin_cli.main(
-        [
-            "install",
-            str(package_path),
-            "--plugins-root",
-            str(tmp_path / "plugins"),
-            "--profiles-root",
-            str(tmp_path / "profiles"),
-        ]
-    )
-
-    assert exit_code == 2
-    captured = capsys.readouterr()
-    assert "Plugin Center" in captured.err
-    assert "payload hash mismatch" not in captured.err
-    assert not (tmp_path / "plugins").exists()
-    assert not (tmp_path / "profiles").exists()
 
 
 def test_cli_build_bundle_reports_package_shape(
@@ -722,44 +723,25 @@ def test_validate_plugin_dir_rejects_empty_or_padded_install_text(
     assert any(level == "error" and field in message for level, message in issues)
 
 
-@pytest.mark.parametrize("ui_i18n_dir", ["../outside", "/absolute/i18n"])
-def test_validate_plugin_dir_rejects_install_i18n_escape(
+@pytest.mark.parametrize(
+    "ui_i18n_dir",
+    ["../outside", "/absolute/i18n", "missing-i18n", "linked-i18n"],
+    ids=["parent-escape", "absolute", "missing-directory", "symlink-escape"],
+)
+def test_validate_plugin_dir_rejects_invalid_install_i18n_dir(
     tmp_path: Path,
     ui_i18n_dir: str,
 ) -> None:
     plugin_dir = _make_plugin_dir(tmp_path)
+    if ui_i18n_dir == "linked-i18n":
+        # A directory inside the plugin that links outside of it.
+        outside = tmp_path / "outside-i18n"
+        outside.mkdir()
+        try:
+            (plugin_dir / ui_i18n_dir).symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"directory symlinks unavailable: {exc}")
     _append_install_declaration(plugin_dir, ui_i18n_dir=ui_i18n_dir)
-
-    issues = validate_plugin_dir(plugin_dir)
-
-    assert any(
-        level == "error" and "ui_i18n_dir" in message
-        for level, message in issues
-    )
-
-
-def test_validate_plugin_dir_rejects_missing_install_i18n_directory(tmp_path: Path) -> None:
-    plugin_dir = _make_plugin_dir(tmp_path)
-    _append_install_declaration(plugin_dir, ui_i18n_dir="missing-i18n")
-
-    issues = validate_plugin_dir(plugin_dir)
-
-    assert any(
-        level == "error" and "ui_i18n_dir" in message
-        for level, message in issues
-    )
-
-
-def test_validate_plugin_dir_rejects_install_i18n_symlink_escape(tmp_path: Path) -> None:
-    plugin_dir = _make_plugin_dir(tmp_path)
-    outside = tmp_path / "outside-i18n"
-    outside.mkdir()
-    link = plugin_dir / "linked-i18n"
-    try:
-        link.symlink_to(outside, target_is_directory=True)
-    except OSError as exc:
-        pytest.skip(f"directory symlinks unavailable: {exc}")
-    _append_install_declaration(plugin_dir, ui_i18n_dir="linked-i18n")
 
     issues = validate_plugin_dir(plugin_dir)
 
@@ -785,50 +767,34 @@ def test_validate_plugin_dir_rejects_invalid_install_timeout(
     )
 
 
-def test_validate_plugin_dir_reports_invalid_config_example_without_crashing(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("config_example", "expected_error"),
+    [
+        # Unparseable TOML is reported, not raised.
+        ("[plugin_runtime\n", "config.example.toml could not be read"),
+        (
+            '[plugin]\nid = "hijack"\n\n[plugin_runtime]\nenabled = true\n',
+            "config.example.toml must not contain [plugin]",
+        ),
+        (
+            "[plugin_runtime]\nenabled = true\ntimeout = 0\n",
+            "[plugin_runtime].timeout must be > 0",
+        ),
+    ],
+    ids=["invalid-toml", "plugin-identity", "runtime-field"],
+)
+def test_validate_plugin_dir_reports_config_example_errors(
+    tmp_path: Path,
+    config_example: str,
+    expected_error: str,
+) -> None:
     plugin_dir = _make_plugin_dir(tmp_path)
-    (plugin_dir / "config.example.toml").write_text("[plugin_runtime\n", encoding="utf-8")
+    (plugin_dir / "config.example.toml").write_text(config_example, encoding="utf-8")
 
     issues = validate_plugin_dir(plugin_dir)
 
     assert any(
-        level == "error" and "config.example.toml could not be read" in message
-        for level, message in issues
-    )
-
-
-def test_validate_plugin_dir_rejects_plugin_identity_in_config_example(tmp_path: Path) -> None:
-    plugin_dir = _make_plugin_dir(tmp_path)
-    (plugin_dir / "config.example.toml").write_text(
-        "[plugin]\n"
-        'id = "hijack"\n'
-        "\n"
-        "[plugin_runtime]\n"
-        "enabled = true\n",
-        encoding="utf-8",
-    )
-
-    issues = validate_plugin_dir(plugin_dir)
-
-    assert any(
-        level == "error" and "config.example.toml must not contain [plugin]" in message
-        for level, message in issues
-    )
-
-
-def test_validate_plugin_dir_checks_runtime_fields_in_config_example(tmp_path: Path) -> None:
-    plugin_dir = _make_plugin_dir(tmp_path)
-    (plugin_dir / "config.example.toml").write_text(
-        "[plugin_runtime]\n"
-        "enabled = true\n"
-        "timeout = 0\n",
-        encoding="utf-8",
-    )
-
-    issues = validate_plugin_dir(plugin_dir)
-
-    assert any(
-        level == "error" and "[plugin_runtime].timeout must be > 0" in message
+        level == "error" and expected_error in message
         for level, message in issues
     )
 
@@ -872,31 +838,16 @@ def test_validate_plugin_dir_accepts_previous_plugin_ids(tmp_path: Path) -> None
     assert not any("previous_ids is not a recognized" in message for _level, message in issues)
 
 
-def test_validate_plugin_dir_accepts_declared_plugin_entries(tmp_path: Path) -> None:
-    plugin_dir = _make_plugin_dir(tmp_path)
-    _append_raw_install_declaration(
-        plugin_dir,
+@pytest.mark.parametrize(
+    "declaration",
+    [
         """
         [[plugin.entries]]
         id = "self_check"
         name = "Self Check"
         description = "Return plugin version and readiness"
         """,
-    )
-
-    issues = validate_plugin_dir(plugin_dir)
-
-    assert not any("[plugin].entries is not a recognized" in message for _level, message in issues)
-    assert not any(
-        "[plugin].entries" in message and "is not a recognized" in message
-        for _level, message in issues
-    )
-
-
-def test_validate_plugin_dir_accepts_entry_contract_and_display_fields(tmp_path: Path) -> None:
-    plugin_dir = _make_plugin_dir(tmp_path)
-    _append_raw_install_declaration(
-        plugin_dir,
+        # Contract and display fields are recognized too.
         """
         [[plugin.entries]]
         id = "self_check"
@@ -906,7 +857,12 @@ def test_validate_plugin_dir_accepts_entry_contract_and_display_fields(tmp_path:
         timeout = 30
         auto_start = true
         """,
-    )
+    ],
+    ids=["basic", "contract-and-display-fields"],
+)
+def test_validate_plugin_dir_accepts_declared_plugin_entries(tmp_path: Path, declaration: str) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path)
+    _append_raw_install_declaration(plugin_dir, declaration)
 
     issues = validate_plugin_dir(plugin_dir)
 
@@ -1718,9 +1674,14 @@ target-version = "py311"
 line-length = 120
 extend-exclude = ["vendor"]
 respect-gitignore = false
+# Sort imports as Market CI does: the plugin's own modules are third-party there.
+src = []
 
 [lint]
 select = ["E4", "E7", "E9", "F", "I"]
+
+[lint.isort]
+detect-same-package = false
 '''
 
     assert "plugin-market-verify.yml@main" in verify_workflow
@@ -1783,6 +1744,72 @@ def test_generated_ruff_config_ignores_vendor_but_checks_plugin_source(
     assert plugin_result.returncode == 1
     assert "bad_plugin.py" in plugin_result.stdout
     assert "F401" in plugin_result.stdout
+
+
+# Market CI sorts every non-stdlib import here as third-party: the plugin's own
+# top-level module, its own package and ``plugin.sdk`` alike.
+_CI_SORTED_IMPORTS = """import json
+
+import helpers_mod
+import requests
+from plugin.sdk import plugin as sdk_plugin
+from ruff_src_demo import helpers_mod as own
+
+print(json, helpers_mod, requests, sdk_plugin, own)
+"""
+# Sorted as ruff sorts it from the plugin repository root without the Market CI
+# settings: ``helpers_mod`` (in ``src``) and ``ruff_src_demo`` (the file's own
+# package) are first-party.
+_PLUGIN_DIR_SORTED_IMPORTS = """import json
+
+import requests
+from plugin.sdk import plugin as sdk_plugin
+
+import helpers_mod
+from ruff_src_demo import helpers_mod as own
+
+print(json, helpers_mod, requests, sdk_plugin, own)
+"""
+
+
+@pytest.mark.usefixtures("pinned_ruff")
+@pytest.mark.parametrize(
+    ("source", "ci_passes"),
+    [
+        pytest.param(_CI_SORTED_IMPORTS, True, id="ci-sorted"),
+        pytest.param(_PLUGIN_DIR_SORTED_IMPORTS, False, id="plugin-dir-sorted"),
+    ],
+)
+def test_generated_ruff_config_sorts_imports_as_market_ci(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str, ci_passes: bool
+) -> None:
+    monkeypatch.delenv("NEKO_PLUGIN_UV", raising=False)
+    # Named after the plugin so ``from ruff_src_demo import ...`` is its own package.
+    repo_dir = tmp_path / "ruff_src_demo"
+    assert neko_plugin_cli.main(["init", "ruff_src_demo", "--output", str(repo_dir)]) == 0
+    assert (repo_dir / "__init__.py").is_file()
+    (repo_dir / "helpers_mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    (repo_dir / "probe.py").write_text(source, encoding="utf-8")
+
+    # Market CI's workspace: the N.E.K.O checkout and the plugin repository side by side.
+    workspace = tmp_path / "workspace"
+    (workspace / "neko" / "plugin").mkdir(parents=True)
+    shutil.copytree(repo_dir, workspace / "plugin-repo")
+    # ruff_command's defaults are the Market CI command (pinned by the precheck tests).
+    ci = subprocess.run(
+        ruff_command("plugin-repo/"), cwd=workspace, capture_output=True, text=True, check=False
+    )
+    assert ci.returncode == (0 if ci_passes else 1), ci.stdout + ci.stderr
+
+    # The command the generated README gives, run from the plugin repository root.
+    local = subprocess.run(
+        ["uvx", f"ruff=={RUFF_LINT_SPEC.version}", "check", "--ignore-noqa", "--config", "ruff.toml", "."],
+        cwd=repo_dir,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert local.returncode == ci.returncode, local.stdout + local.stderr
 
 
 def test_init_adapter_scaffold_uses_ruff_clean_imports(tmp_path: Path) -> None:
@@ -2497,6 +2524,43 @@ def test_setup_repo_upgrade_github_actions_replaces_recognized_legacy_templates(
     assert captured.out.count("[UPGRADE]") == 3
 
 
+# The managed ruff.toml emitted before the Market CI import-sorting settings.
+_PREVIOUS_RUFF_CONFIG = (
+    "# Generated by neko-plugin\n"
+    "# managed-template: plugin-market-actions-v1\n"
+    'target-version = "py311"\n'
+    "line-length = 120\n"
+    'extend-exclude = ["vendor"]\n'
+    "respect-gitignore = false\n\n"
+    "[lint]\n"
+    'select = ["E4", "E7", "E9", "F", "I"]\n'
+)
+
+
+def test_setup_repo_upgrade_github_actions_keeps_the_previous_managed_ruff_config(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Repositories generated before the import-sorting settings keep their ruff.toml, and it does not
+    # block upgrading the workflows next to it.
+    plugin_dir = _make_plugin_dir(tmp_path / "repo", "legacy_demo")
+    ruff_config = plugin_dir / "ruff.toml"
+    ruff_config.write_text(_PREVIOUS_RUFF_CONFIG, encoding="utf-8")
+    assert render_ruff_config() != _PREVIOUS_RUFF_CONFIG
+
+    assert (
+        neko_plugin_cli.main(
+            ["setup-repo", str(plugin_dir), "--upgrade-github-actions"]
+        )
+        == 0
+    )
+
+    out = capsys.readouterr().out
+    assert "[CURRENT] ruff.toml" in out
+    assert "[ADD] .github/workflows/release.yml" in out
+    assert ruff_config.read_text(encoding="utf-8") == _PREVIOUS_RUFF_CONFIG
+
+
 def test_setup_repo_upgrade_github_actions_adds_attestation_permissions(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
@@ -3182,6 +3246,50 @@ def test_external_test_import_hook_does_not_require_a_checkout_pytest_ini(tmp_pa
     assert kwargs["env"][release_cmd.PLUGIN_SOURCE_ENV] == str(source)
 
 
+def test_run_tests_uses_the_packaged_test_config(tmp_path, monkeypatch):
+    source = tmp_path / "demo"
+    (source / "tests").mkdir(parents=True)
+    config = tmp_path / "tools" / "pytest.ini"
+    config.parent.mkdir()
+    config.write_text("[pytest]\n", encoding="utf-8")
+    monkeypatch.setenv("NEKO_PLUGIN_TEST_CONFIG", str(config))
+    root = tmp_path / "checkout"
+    (root / "pytest.ini").parent.mkdir(parents=True)
+    (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    defaults = CliDefaults(root / "plugin", root / "target", root / "plugin/plugins", root / "profiles")
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0, "")
+
+    monkeypatch.setattr(release_cmd.subprocess, "run", run)
+    assert release_cmd._run_tests(source, plugin_id="demo", defaults=defaults, skip_tests=False) == "passed"
+    command, _ = calls[0]
+    assert command[command.index("-c") + 1] == str(config)
+    assert command[command.index("--rootdir") + 1] == str(source)
+
+
+def test_test_import_hook_exposes_the_plugin_vendor_directory(tmp_path, monkeypatch):
+    import sys
+
+    from plugin.neko_plugin_cli import plugin_import_alias
+
+    source = tmp_path / "demo"
+    vendor = source / "vendor"
+    vendor.mkdir(parents=True)
+    monkeypatch.setenv(plugin_import_alias.PLUGIN_SOURCE_ENV, str(source))
+    monkeypatch.setenv(plugin_import_alias.PLUGIN_ID_ENV, "demo")
+    monkeypatch.setattr(plugin_import_alias, "install_source_imports", lambda *a: None)
+    monkeypatch.setattr(plugin_import_alias, "ensure_plugins_namespace", lambda *a: None)
+    monkeypatch.delitem(sys.modules, "plugins", raising=False)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    plugin_import_alias.pytest_load_initial_conftests()
+
+    assert sys.path[0] == str(vendor)
+
+
 def _validate_with_extra_toml(tmp_path: Path, extra: str) -> list[tuple[str, str]]:
     plugin_dir = _make_plugin_dir(tmp_path)
     plugin_toml_path = plugin_dir / "plugin.toml"
@@ -3479,8 +3587,11 @@ def _plugin_with_ignored_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, 
 
         monkeypatch.setattr(os, "readlink", readlink)
     else:
+        # The ignored link is a file link: the build would not follow a
+        # directory symlink, so the scan would not count one.
+        (target / "index.js").write_text("module.exports = 1\n", encoding="utf-8")
         try:
-            ignored.symlink_to(target, target_is_directory=True)
+            ignored.symlink_to(target / "index.js")
             tracked.symlink_to(target, target_is_directory=True)
         except OSError:
             pytest.skip("symlinks are not available here")
@@ -3601,8 +3712,10 @@ def test_link_scan_skips_a_link_that_is_itself_ignored(
         validate_cmd._check_symlink_tree(plugin_dir, issues)
         assert issues == [("error", "plugin source must not contain symbolic links: shared_cache")]
     else:
+        # A file link: the build would not follow a directory symlink.
+        (tmp_path / "cache.txt").write_text("cache\n", encoding="utf-8")
         try:
-            link.symlink_to(tmp_path, target_is_directory=True)
+            link.symlink_to(tmp_path / "cache.txt")
         except OSError:
             pytest.skip("symlinks are not available here")
 
@@ -3812,6 +3925,9 @@ def test_ignored_link_warning_skips_what_the_build_excludes(
         (plugin_dir / "notes.lnk").symlink_to(target)
         (plugin_dir / "local_cache").mkdir()
         (plugin_dir / "local_cache" / "config.txt").symlink_to(target)
+        # The build does not follow a directory symlink (it makes an empty
+        # directory), unlike a junction, so nothing of its target is copied.
+        (plugin_dir / "local_cache" / "shared").symlink_to(tmp_path, target_is_directory=True)
     except OSError:
         pytest.skip("symlinks are not available here")
 
@@ -3862,3 +3978,76 @@ def test_link_scan_keeps_going_when_an_ignored_link_cannot_be_followed(
     assert f"plugin source must not contain symbolic links: {Path('assets/pkg')}\n" in captured.err
     assert "could not be scanned" not in captured.out
     assert f"[WARNING] 1 symbolic link(s) in gitignored paths ({Path('node_modules/.pnpm/pkg')})" in captured.out
+
+    # The build fails on the same is_dir() call, so file-only rules that
+    # would drop a file link do not hide it from the warning.
+    from plugin.neko_plugin_cli.core.build_rules import BuildRuleSet
+
+    issues = []
+    validate_cmd._check_symlink_tree(
+        plugin_dir,
+        issues,
+        ignored_paths=["node_modules/"],
+        build_rules=BuildRuleSet(exclude=["node_modules/.pnpm/pkg"]),
+    )
+    assert any("1 symbolic link(s) in gitignored paths" in message for _, message in issues)
+
+
+def test_validate_plugin_dir_supports_plugin_service_and_service_panel(tmp_path: Path) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path, "service_cli_demo")
+    manifest = plugin_dir / "plugin.toml"
+    base_toml = manifest.read_text(encoding="utf-8")
+
+    # 1. Valid [plugin.service] + panel mode="service" (strict validates listen declaration)
+    manifest.write_text(
+        base_toml
+        + '\n[permissions.require]\n"system.network:listen" = { reason = "Local web service" }\n'
+        + '\n[plugin.service]\nenabled = true\nwebsocket = true\n'
+        + '\n[[plugin.ui.panel]]\nid = "main"\nmode = "service"\nentry = "/app"\n',
+        encoding="utf-8",
+    )
+    issues_ok = validate_plugin_dir(plugin_dir)
+    assert not [msg for level, msg in issues_ok if level == "error"], issues_ok
+
+    # 2. panel mode="service" without [plugin.service].enabled = true fails validation.
+    manifest.write_text(
+        base_toml
+        + '\n[[plugin.ui.panel]]\nid = "main"\nmode = "service"\n',
+        encoding="utf-8",
+    )
+    issues_missing = validate_plugin_dir(plugin_dir)
+    assert any(level == "error" and "service" in msg.lower() for level, msg in issues_missing)
+
+    # 3. Traversal entry on service panel fails validation.
+    manifest.write_text(
+        base_toml
+        + '\n[plugin.service]\nenabled = true\n'
+        + '\n[[plugin.ui.panel]]\nid = "main"\nmode = "service"\nentry = "../bad"\n',
+        encoding="utf-8",
+    )
+    issues_bad_entry = validate_plugin_dir(plugin_dir)
+    assert any(level == "error" for level, _msg in issues_bad_entry)
+
+    # 4. [plugin.service] enabled = false (including boolean string false) rejects service panel.
+    manifest.write_text(
+        base_toml
+        + '\n[plugin.service]\nenabled = "false"\n'
+        + '\n[[plugin.ui.panel]]\nid = "main"\nmode = "service"\n',
+        encoding="utf-8",
+    )
+    issues_disabled = validate_plugin_dir(plugin_dir)
+    assert any(level == "error" and "service" in msg.lower() for level, msg in issues_disabled)
+
+    # 5. mode="service" paired with external url or used on guide fails validation.
+    manifest.write_text(
+        base_toml
+        + '\n[permissions.require]\n"system.network:listen" = { reason = "Local web service" }\n'
+        + '\n[plugin.service]\nenabled = true\n'
+        + '\n[[plugin.ui.panel]]\nid = "main"\nmode = "service"\nurl = "https://example.com"\n'
+        + '\n[plugin.ui.guide]\nmode = "service"\nentry = "/guide"\n',
+        encoding="utf-8",
+    )
+    issues_mode_rules = validate_plugin_dir(plugin_dir)
+    errors_mode_rules = [msg for level, msg in issues_mode_rules if level == "error"]
+    assert any("url" in msg.lower() for msg in errors_mode_rules)
+    assert any("guide" in msg.lower() or "panel" in msg.lower() for msg in errors_mode_rules)

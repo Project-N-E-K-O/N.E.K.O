@@ -225,7 +225,8 @@ def test_orcarouter_default_models_resolve():
     from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
 
     profile = DEFAULT_ASSIST_API_PROFILES['orcarouter']
-    models = {v for k, v in profile.items() if k.endswith('_MODEL')}
+    # The decision model answers on /systemone, never as a chat model.
+    models = {v for k, v in profile.items() if k.endswith('_MODEL') and k != 'DECISION_MODEL'}
     assert models
     for model in models:
         assert P.resolve_router_model(model, profile['OPENROUTER_URL']) in P.MODELS_EXTRA_BODY_MAP
@@ -356,7 +357,8 @@ def test_atlascloud_effort_table_matches_measurements_and_floor():
     assert table['google/gemini-2.5-flash-lite'] == ('none', 'low')
     assert table['google/gemini-2.5-flash'] == ('minimal', 'low')
     assert table['google/gemini-3.8-flash'] == ('low', 'low')
-    for model in ('google/gemini-3-flash-preview', 'google/gemini-3.1-flash-lite', 'google/gemini-3.5-flash'):
+    for model in ('google/gemini-3-flash-preview', 'google/gemini-3.1-flash-lite', 'google/gemini-3.5-flash',
+                  'google/gemini-3.5-flash-lite'):
         assert table[model] == ('minimal', 'low')
     for model, efforts in table.items():
         assert model in P.MODELS_EXTRA_BODY_MAP
@@ -430,3 +432,18 @@ def test_atlascloud_rules_stay_on_the_atlas_host(endpoint):
         assert 'reasoning_effort' not in params
     finally:
         client.close()
+
+
+@pytest.mark.unit
+def test_standardcompute_routed_id_turns_thinking_off_and_focus_on():
+    """Every Standard Compute profile default sends the OpenRouter dialect on its own host."""
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+
+    profile = DEFAULT_ASSIST_API_PROFILES['standardcompute']
+    endpoint = profile['OPENROUTER_URL']
+    assert endpoint == 'https://api.stdcmpt.com/v1'
+    models = {v for k, v in profile.items() if k.endswith('_MODEL')}
+    assert 'StandardCompute' in models
+    for model in models:
+        assert P.get_extra_body(model, endpoint) == {'reasoning': {'effort': 'none'}}, model
+        assert focus_extra_body(model, endpoint) == {'reasoning': {'effort': 'low'}}, model

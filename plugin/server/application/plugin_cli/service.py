@@ -7,9 +7,11 @@ import hashlib
 import secrets
 import shutil
 import threading
+import time
 import tomllib
 import uuid
 import zipfile
+from concurrent.futures import CancelledError as BuildCancelled
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
@@ -64,7 +66,7 @@ from plugin.server.application.plugins.source_switch import (
     SourceSwitchRequest,
     switch_builtin_source,
 )
-from plugin.server.application.plugins.operation_lock import serialized_plugin_operation
+from plugin.server.application.plugins.operation_lock import PluginOperationBusy, serialized_plugin_operation
 from plugin.server.application.plugins.permission_service import (
     bind_current_permission_source,
     bind_entry_permission_source,
@@ -81,6 +83,7 @@ from plugin.settings import (
     USER_PLUGIN_CONFIG_ROOT,
     USER_PLUGIN_PACKAGES_ROOT,
 )
+from plugin.utils.asyncio_utils import await_cancellation_safe
 
 _PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 # Deprecated compatibility anchors. Package-management code below resolves
@@ -95,6 +98,8 @@ _ALLOWED_UPLOAD_SUFFIXES = frozenset({".neko-plugin", ".neko-bundle"})
 # Maximum upload size (500 MiB)
 _UPLOAD_MAX_BYTES = MAX_PLUGIN_PACKAGE_BYTES
 _UPLOAD_COPY_CHUNK_BYTES = 1024 * 1024
+# Preparing uv (and, packaged, Python) on first use downloads tens of megabytes.
+_LOCK_CHECK_TOOLS_SECONDS = 30 * 60.0
 
 from plugin.server.application.plugins.capability_analysis_service import (
     notify_install_committed_async,
@@ -202,10 +207,52 @@ def _replacement_error_details(
     return details
 
 
+def _lock_check_tools(plugin_dirs: list[Path], cancelled: threading.Event) -> dict[str, object]:
+    """uv and the plugin Python for checking uv.lock files, when a plugin to pack needs them.
+
+    From the shared tool layer, as dependency installs get them (a packaged
+    server has no uv of its own, and its own executable is not a Python).
+    When the layer can not provide them, a source checkout falls back to the
+    builder's defaults (uv on PATH, this interpreter); a packaged server
+    refuses the locked plugins with the reason.
+    """
+    from plugin.neko_plugin_cli.core.lock_pack_checks import lock_installs_dependencies
+    from plugin.server.infrastructure.plugin_tool_runtime import (
+        ToolRuntimeError,
+        prepare_tool_runtime,
+        read_tool_runtime_status,
+    )
+
+    if not any(lock_installs_dependencies(Path(plugin_dir)) for plugin_dir in plugin_dirs):
+        return {}
+    try:
+        runtime = prepare_tool_runtime(cancel=cancelled, deadline=time.monotonic() + _LOCK_CHECK_TOOLS_SECONDS)
+    except ToolRuntimeError as exc:
+        logger.warning("plugin tools unavailable for checking uv.lock: {} {}", exc.code, exc.detail)
+        if not read_tool_runtime_status().packaged:
+            return {}
+        return {"lock_tools_error": f"the plugin tools (uv and Python) could not be prepared ({exc.code}); retry"}
+    # With the layer's environment, as every other child of it runs.
+    return {"uv_executable": runtime.uv, "python": runtime.python, "lock_env": runtime.env}
+
+
+def _log_build_warnings(result) -> None:
+    # Packaging facts (package names, versions, platforms), no user content.
+    for warning in result.warnings:
+        logger.warning("plugin build warning: {}", warning)
+
+
 @dataclass(frozen=True, slots=True)
 class _StagedBuiltinOverride:
     result: InstallResult
     plugin_dir: Path
+
+
+@dataclass
+class _BuildSources:
+    sources: list[ResolvedPluginSource]
+    failures: list[ProjectSourceFailure]
+    claimed_projects: list[str]
 
 
 def _require_within(path: Path, root: Path, *, field: str) -> Path:
@@ -252,27 +299,67 @@ class PluginCliService:
         package_description: str | None = None,
         version: str | None = None,
     ) -> dict[str, object]:
+        from plugin.server.application.plugin_project_commands import release_project
+
         cancelled = threading.Event()
+        prepared = _BuildSources([], [], [])
         try:
-            return await asyncio.to_thread(
-                self._build_sync,
-                mode=mode,
-                plugin=plugin,
-                plugins=plugins,
-                plugin_ref=plugin_ref,
-                plugin_refs=plugin_refs,
-                cancelled=cancelled,
-                out=out,
-                target_dir=target_dir,
-                keep_staging=keep_staging,
-                bundle_id=bundle_id,
-                package_name=package_name,
-                package_description=package_description,
-                version=version,
+            await self._prepare_build_sources(
+                prepared, mode=mode, plugin=plugin, plugins=plugins or [],
+                plugin_ref=plugin_ref, plugin_refs=plugin_refs or [],
             )
+        except BaseException as exc:
+            for project_id in prepared.claimed_projects:
+                release_project(project_id)
+            if isinstance(exc, PluginOperationBusy):
+                raise ServerDomainError(code="PLUGIN_OPERATION_BUSY", message=str(exc), status_code=409) from exc
+            raise
+        execution = asyncio.create_task(asyncio.to_thread(
+            self._build_sync,
+            prepared=prepared,
+            mode=mode,
+            cancelled=cancelled,
+            out=out,
+            target_dir=target_dir,
+            keep_staging=keep_staging,
+            bundle_id=bundle_id,
+            package_name=package_name,
+            package_description=package_description,
+            version=version,
+        ))
+        try:
+            return await asyncio.shield(execution)
         except asyncio.CancelledError:
             cancelled.set()
+            # The prepared leases now belong to the worker. Keep it alive even
+            # if cancellation arrived while its executor job was still queued.
+            try:
+                await await_cancellation_safe(execution)
+            except Exception:
+                pass
             raise
+
+    @serialized_plugin_operation
+    async def _prepare_build_sources(self, prepared: _BuildSources, **selection: Any) -> None:
+        await asyncio.to_thread(self._prepare_build_sources_sync, prepared, **selection)
+
+    def _prepare_build_sources_sync(self, prepared: _BuildSources, **selection: Any) -> None:
+        from plugin.server.application.plugin_project_commands import claim_project
+        from plugin.server.application.plugins.project_sources import same_source_directory
+        from plugin.server.infrastructure.authoring_project_store import list_records
+
+        try:
+            prepared.sources, prepared.failures = self._resolve_plugin_sources(**selection)
+            project_dirs = [source.plugin_dir for source in prepared.sources if source.root_id == "project"]
+            if project_dirs:
+                for record in list_records():
+                    # By identity, as the other project fences: a registered
+                    # path may reach the source through a symlink or case alias.
+                    if any(same_source_directory(record.source_dir, directory) for directory in project_dirs):
+                        claim_project(record.project_id, "build")
+                        prepared.claimed_projects.append(record.project_id)
+        except Exception as exc:
+            raise self._domain_error_from_exception(exc, action="build") from exc
 
     async def inspect(self, *, package: str) -> dict[str, object]:
         return await asyncio.to_thread(self._inspect_sync, package=package)
@@ -2082,11 +2169,8 @@ class PluginCliService:
     def _build_sync(
         self,
         *,
+        prepared: _BuildSources,
         mode: str,
-        plugin: str | None,
-        plugins: list[str] | None,
-        plugin_ref: dict[str, Any] | None,
-        plugin_refs: list[dict[str, Any]] | None,
         out: str | None,
         target_dir: str | None,
         keep_staging: bool,
@@ -2094,27 +2178,27 @@ class PluginCliService:
         package_name: str | None,
         package_description: str | None,
         version: str | None,
-        cancelled: threading.Event | None = None,
+        cancelled: threading.Event,
     ) -> dict[str, object]:
         from plugin.neko_plugin_cli.core.build import PluginBuilder
+        from plugin.server.application.plugin_project_commands import release_project
 
+        claimed_projects = prepared.claimed_projects
         try:
+            if cancelled.is_set():
+                raise BuildCancelled("Plugin build canceled")
             policy = self._path_policy()
             target_root = policy.package_artifacts_root
-            sources, source_failures = self._resolve_plugin_sources(
-                mode=mode,
-                plugin=plugin,
-                plugins=plugins or [],
-                plugin_ref=plugin_ref,
-                plugin_refs=plugin_refs or [],
-            )
+            sources, source_failures = prepared.sources, prepared.failures
             plugin_dirs = [source.plugin_dir for source in sources]
             # Workbench projects live outside the plugin roots, so metadata probing
             # imports them from their own directory, as the runtime does.
             builder = PluginBuilder(
                 source_only_roots=tuple(
                     source.plugin_dir for source in sources if source.root_id == "project"
-                )
+                ),
+                cancelled=cancelled.is_set,
+                **_lock_check_tools(plugin_dirs, cancelled),
             )
             resolved_target_dir = Path(target_dir).expanduser().resolve() if target_dir else target_root
             _require_within(resolved_target_dir, target_root, field="target_dir")
@@ -2143,6 +2227,7 @@ class PluginCliService:
                     version=version or "0.1.0",
                     keep_staging=keep_staging,
                 )
+                _log_build_warnings(result)
                 built = [result.model_dump(mode="json")]
                 return {
                     "built": built,
@@ -2162,6 +2247,8 @@ class PluginCliService:
             ]
             output_stems = self._output_stems_for_sources(sources)
             for source, plugin_dir in zip(sources, plugin_dirs, strict=True):
+                if cancelled.is_set():
+                    raise BuildCancelled("Plugin build canceled")
                 output_path = (
                     _require_within(Path(out).expanduser().resolve(), target_root, field="out")
                     if out
@@ -2173,8 +2260,11 @@ class PluginCliService:
                         output_path,
                         keep_staging=keep_staging,
                     )
+                    _log_build_warnings(result)
                     built.append(result.model_dump(mode="json"))
                 except Exception as exc:
+                    if isinstance(exc, BuildCancelled):
+                        raise
                     failed.append({"plugin": f"{source.root_id}/{source.directory_name}", "error": str(exc)})
 
             return {
@@ -2184,8 +2274,13 @@ class PluginCliService:
                 "failed_count": len(failed),
                 "ok": not failed,
             }
+        except BuildCancelled:
+            raise
         except Exception as exc:
             raise self._domain_error_from_exception(exc, action="build") from exc
+        finally:
+            for project_id in claimed_projects:
+                release_project(project_id)
 
     def _inspect_sync(self, *, package: str) -> dict[str, object]:
         try:

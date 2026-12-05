@@ -1038,6 +1038,27 @@ def scrub_non_finite_numbers(
     return value
 
 
+def is_replace_busy_read_error(exc: BaseException) -> bool:
+    """Return True when ``exc`` is a Windows read error from racing ``os.replace``.
+
+    Win32 APIs (``os.replace`` / ``os.rename`` / ``os.unlink``) populate
+    ``exc.winerror`` with 5 (``ERROR_ACCESS_DENIED``) or 32
+    (``ERROR_SHARING_VIOLATION``). Python's ``open()`` and ``Path.read_bytes()``
+    instead go through Windows CRT ``_wopen()``, which collapses both codes into
+    ``PermissionError(errno.EACCES, ...)`` with ``winerror=None``.
+    """
+    if not isinstance(exc, OSError):
+        return False
+    winerror = getattr(exc, "winerror", None)
+    if winerror is not None:
+        return winerror in _REPLACE_BUSY_WINERRORS
+    return (
+        os.name == "nt"
+        and isinstance(exc, PermissionError)
+        and exc.errno == errno.EACCES
+    )
+
+
 def read_json_tolerating_replace(
     path: str | os.PathLike[str],
     *,
@@ -1050,15 +1071,17 @@ def read_json_tolerating_replace(
     turns a transient sharing violation into "the file is unreadable" and falls
     back to defaults, which is far worse than waiting a few milliseconds.
 
-    Only the Windows "target is busy" codes are retried, the budget is the same
-    bounded one as the write side, and the final attempt re-raises the real
-    error rather than a wrapped one.
+    Only Windows "target is busy" errors (Win32 codes 5/32, or the CRT
+    ``PermissionError(errno.EACCES)`` with ``winerror=None`` that Python's
+    ``open()`` raises on Windows) are retried, the budget is the same bounded
+    one as the write side, and the final attempt re-raises the real error
+    rather than a wrapped one.
     """
     for delay in _REPLACE_RETRY_BACKOFF_S:
         try:
             return read_json(path, encoding=encoding)
         except OSError as exc:
-            if getattr(exc, "winerror", None) not in _REPLACE_BUSY_WINERRORS:
+            if not is_replace_busy_read_error(exc):
                 raise
             # Same rule as writes: never sleep on event loops. Synchronous reads such as
             # get_workshop_path() also run in async handlers; loop callers get first-attempt
@@ -1078,12 +1101,34 @@ def read_bytes_tolerating_replace(path: str | os.PathLike[str]) -> bytes:
         try:
             return target_path.read_bytes()
         except OSError as exc:
-            if getattr(exc, "winerror", None) not in _REPLACE_BUSY_WINERRORS:
+            if not is_replace_busy_read_error(exc):
                 raise
             if running_on_event_loop():
                 raise
         time.sleep(delay)
     return target_path.read_bytes()
+
+
+def read_bytes_with_busy_retry(path: str | os.PathLike[str], limit: int) -> bytes:
+    """Read up to ``limit`` bytes of ``path``, riding out a Windows "file is
+    busy" error the way :func:`read_bytes_tolerating_replace` does (Win32
+    5/32 or CRT ``EACCES``, see :func:`is_replace_busy_read_error`; never
+    sleeping on an event loop)."""
+
+    def attempt() -> bytes:
+        with open(path, "rb") as stream:
+            return stream.read(limit)
+
+    for delay in _REPLACE_RETRY_BACKOFF_S:
+        try:
+            return attempt()
+        except OSError as exc:
+            if not is_replace_busy_read_error(exc):
+                raise
+            if running_on_event_loop():
+                raise
+        time.sleep(delay)
+    return attempt()
 
 
 def read_json(path: str | os.PathLike[str], *, encoding: str = "utf-8") -> Any:

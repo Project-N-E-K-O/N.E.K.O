@@ -214,7 +214,8 @@ async def test_the_permission_table_shows_each_category_and_what_auto_comes_to(c
     rows = {row["category"]: row for row in seen["categories"]}
     assert list(rows) == [
         "workdir_files", "outside_read", "outside_write", "run_command",
-        "keyboard_mouse", "browser", "plugin_entry", "managed_delivery", "other", "open_session", "open_beside",
+        "keyboard_mouse", "browser", "headless_browser", "plugin_entry", "managed_delivery", "other", "open_session", "open_beside",
+        "plugin_run",
     ]
     assert all(row["mode"] == "auto" for row in rows.values()) and seen["unreadable"] is False
     assert rows["run_command"]["auto"] == "first_ask" and rows["workdir_files"]["auto"] == "allow"
@@ -222,6 +223,8 @@ async def test_the_permission_table_shows_each_category_and_what_auto_comes_to(c
     assert rows["open_session"]["auto"] == "first_ask"
     # Another one beside a busy one, for something else (a category of its own): likewise.
     assert rows["open_beside"]["auto"] == "first_ask"
+    # Starting or reloading a plugin a familiar writes: asked about first, and set here.
+    assert rows["plugin_run"]["auto"] == "first_ask"
     # The tools of dsh plugins: confirmed at install, not asked for.
     assert rows["other"]["auto"] == "allow"
     assert seen["modes"] == ["auto", "first_ask", "always_ask", "allow", "deny"]
@@ -380,7 +383,7 @@ async def test_the_places_are_listed_with_what_they_hold_and_only_they_are_opene
     (space / "AGENTS.md").write_text("123", encoding="utf-8")
 
     places = {place["key"]: place for place in (await client.get("/console/places", headers=HEADERS)).json()["places"]}
-    assert list(places) == ["task_agents", "space", "dsh", "browser_profile"]
+    assert list(places) == ["task_agents", "space", "dsh", "browser_profile", "browser_headless_profile", "worktrees"]
     assert places["space"] == {"key": "space", "path": str(space), "exists": True, "bytes": 8, "bytes_whole": True}
     assert places["dsh"]["exists"] is False and places["dsh"]["bytes"] is None
 
@@ -393,6 +396,88 @@ async def test_the_places_are_listed_with_what_they_hold_and_only_they_are_opene
         refused = await client.post("/console/places/open", headers=HEADERS, json={"key": key})
         assert refused.status_code == 400 and refused.json()["detail"]["code"] == "bad_place"
     assert opened == [space]
+
+
+async def test_storage_routes_report_inventory_update_policy_open_and_clean(console):
+    client, host, opened = console
+
+    # Requires CSRF token like every other console route.
+    denied = await client.get("/console/storage")
+    assert denied.status_code == 403 and denied.json()["detail"]["code"] == "forbidden"
+
+    # Populate one idle session work/ dir and one orphan worktree dir.
+    sess = await host.ledger.create_session(name="clean-me", lanlan_name="Lan", project="_daily")
+    await host.ledger.update_session(sess.id, status="idle")
+    work_dir = host.paths.work_dir(sess.id, "_daily")
+    work_dir.mkdir(parents=True)
+    (work_dir / "temp.bin").write_bytes(b"a" * 256)
+    orphan_wt = host.paths.worktree_dir("orph9999")
+    orphan_wt.mkdir(parents=True)
+    (orphan_wt / "blob.bin").write_bytes(b"b" * 512)
+
+    overview = (await client.get("/console/storage", headers=HEADERS)).json()
+    assert overview["success"] is True
+    assert overview["total_bytes"] >= 768
+    assert overview["reclaimable_bytes"] >= 768
+    assert any(item["id"] == f"session:_daily/{sess.id}" for item in overview["work_dirs"])
+    assert any(item["id"] == "orph9999" for item in overview["worktrees"])
+
+    # Settings validation and update.
+    for payload, code in (
+        ({}, "nothing_to_change"),
+        ({"auto_clean_work_dirs": "yes"}, "bad_flag"),
+        ({"work_dir_kept_days": True}, "bad_number"),
+        ({"work_dir_kept_days": "10"}, "bad_number"),
+        ({"work_dir_kept_days": 0}, "out_of_range"),
+        ({"worktree_kept_days": 400}, "out_of_range"),
+    ):
+        bad = await client.post("/console/storage/settings", headers=HEADERS, json=payload)
+        assert bad.status_code == 400 and bad.json()["detail"]["code"] == code
+
+    saved = (await client.post(
+        "/console/storage/settings",
+        headers=HEADERS,
+        json={"auto_clean_work_dirs": False, "worktree_kept_days": 21},
+    )).json()
+    assert saved["success"] is True
+    assert saved["settings"]["auto_clean_work_dirs"] is False
+    assert saved["settings"]["worktree_kept_days"] == 21
+
+    # Open by validated id works for work_dir and worktree; rejects bad kinds/traversal.
+    assert (await client.post(
+        "/console/storage/open", headers=HEADERS, json={"kind": "work_dir", "id": f"session:_daily/{sess.id}"}
+    )).json() == {"success": True}
+    assert (await client.post(
+        "/console/storage/open", headers=HEADERS, json={"kind": "worktree", "id": "orph9999"}
+    )).json() == {"success": True}
+    assert opened == [work_dir, orphan_wt]
+
+    assert (await client.post(
+        "/console/storage/open", headers=HEADERS, json={"kind": "unknown", "id": "x"}
+    )).status_code == 400
+    assert (await client.post(
+        "/console/storage/open", headers=HEADERS, json={"kind": "work_dir", "id": "session:../x/y"}
+    )).status_code == 400
+
+    # Clean work_dir, worktree, and transcripts endpoints + validation.
+    assert (await client.post("/console/storage/work-dirs/clean", headers=HEADERS, json={"ids": []})).status_code == 400
+    assert (await client.post("/console/storage/work-dirs/clean", headers=HEADERS, json={"ids": ["bad"]})).status_code == 400
+    wd_clean = (await client.post(
+        "/console/storage/work-dirs/clean", headers=HEADERS, json={"ids": [f"session:_daily/{sess.id}"]}
+    )).json()
+    assert wd_clean == {"success": True, "cleaned": [f"session:_daily/{sess.id}"], "freed_bytes": 256, "failed": []}
+    assert not work_dir.exists()
+
+    assert (await client.post("/console/storage/worktrees/clean", headers=HEADERS, json={"ids": ["../bad"]})).status_code == 400
+    wt_clean = (await client.post(
+        "/console/storage/worktrees/clean", headers=HEADERS, json={"ids": ["orph9999"]}
+    )).json()
+    assert wt_clean["success"] is True and wt_clean["cleaned"] == ["orph9999"]
+    assert not orphan_wt.exists()
+
+    assert (await client.post("/console/storage/transcripts/clean", headers=HEADERS, json={"mode": "bogus"})).status_code == 400
+    tr_clean = (await client.post("/console/storage/transcripts/clean", headers=HEADERS, json={"mode": "expired"})).json()
+    assert tr_clean == {"success": True, "cleaned": 0, "freed_bytes": 0, "skipped": 0}
 
 
 def test_the_sizes_stop_being_added_up_when_their_time_is_over(tmp_path, monkeypatch):
@@ -859,6 +944,44 @@ async def test_the_form_of_a_new_task_agent_is_filled_in_and_a_failure_says_whic
         assert bad.status_code == 400 and bad.json()["detail"]["code"] == "bad_text"
 
 
+async def test_the_user_changes_what_kind_of_task_agent_a_session_is(familiars, tmp_path):
+    client, host = familiars
+    session_id = (await client.post("/console/familiars", headers=HEADERS, json={"name": "Ledger tool"})).json()["session_id"]
+
+    async def change(target: str, payload: Any) -> Any:
+        return await client.post(f"/console/familiars/{target}/duty", headers=HEADERS, json=payload)
+
+    changed = await change(session_id, {"preset": " scout "})
+    assert changed.status_code == 200 and changed.json() == {
+        "success": True, "session_id": session_id, "preset": "scout", "was": "general", "seat": "",
+        "changed": True, "widened": False, "at_work": False,
+    }
+    assert (await host.ledger.get_session(session_id)).preset == "scout"
+    # Back to one that changes files: the user says so here, and nobody is asked.
+    back = (await change(session_id, {"preset": "general"})).json()
+    assert (back["preset"], back["widened"], back["changed"]) == ("general", True, True)
+
+    for payload, code in (({}, "bad_text"), ({"preset": 3}, "bad_text"), ({"preset": " "}, "bad_preset"),
+                          ({"preset": "boss"}, "bad_preset"), ({"preset": "no-such-preset"}, "bad_preset")):
+        refused = await change(session_id, payload)
+        assert (refused.status_code, refused.json()["detail"]["code"]) == (400, code)
+    missing = await change("no-such-session", {"preset": "scout"})
+    assert (missing.status_code, missing.json()["detail"]["code"]) == (404, "no_familiar")
+    # A project's leader is not made a member by its preset.
+    leader = (await client.post("/console/familiars", headers=HEADERS, json={"name": "Shop site", "preset": "boss"})).json()
+    led = await change(leader["session_id"], {"preset": "scout"})
+    assert (led.status_code, led.json()["detail"]["code"]) == (400, "not_changeable")
+    # Work of it waits in a git worktree: it is not made one that cannot land it.
+    left = tmp_path / "left"
+    await host.ledger.add_tree(
+        id="left", session_id=session_id, project="Ledger tool", project_dir=str(tmp_path), path=str(left),
+        workdir=str(left), state="unlanded",
+    )
+    waits = await change(session_id, {"preset": "scout"})
+    assert (waits.status_code, waits.json()["detail"]["code"]) == (409, "tree_not_landed")
+    assert (await host.ledger.get_session(session_id)).preset == "general"
+
+
 async def test_the_user_writes_a_card_and_a_project_description_which_stay_the_users(familiars):
     client, host = familiars
     made = (await client.post("/console/familiars", headers=HEADERS, json={"name": "Ledger tool"})).json()
@@ -1164,3 +1287,166 @@ async def test_where_a_project_works_is_not_changed_while_its_record_cannot_be_r
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "space_refused"
     assert (await host.ledger.get_session(session.id)).workdir == str(old)
     assert (host.paths.space().project_dir("ledger-tool") / "project.json").read_text(encoding="utf-8") == "{ not json"
+
+
+async def test_stray_topics_are_discoverable_and_editable_via_console_without_polluting_projects(console):
+    """Stray topics are enumerated via /console/space/stray-topics while /space/projects stays named-only."""
+    from nekopower.host.paths import DEFAULT_PROJECT, stray_scope
+
+    client, host, _ = console
+    assert (await client.get("/console/space/stray-topics", headers=HEADERS)).json() == {"success": True, "topics": []}
+
+    c_gen, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="General tip",
+        dispatch_text="general tip",
+        user_text="tip",
+        source="dispatch",
+        route="task_agent",
+        project=None,
+    )
+    c_py, _ = await host.ledger.create(
+        lanlan_name="Lan",
+        title="Python tip",
+        dispatch_text="python tip",
+        user_text="py",
+        source="dispatch",
+        route="task_agent",
+        project=None,
+    )
+    await host.space.submit(
+        c_gen,
+        {"title": "General tip", "content": "Keep notes short.", "kind": "lesson", "confidence": "observed"},
+    )
+    await host.space.submit(
+        c_py,
+        {
+            "title": "Use uv run",
+            "content": "Run pytest via uv run.",
+            "kind": "lesson",
+            "confidence": "observed",
+            "topic": "python",
+        },
+    )
+    await host.space.write_review(DEFAULT_PROJECT, c_gen, "General review notes.", entries=("_daily/general-tip",))
+    await host.space.write_review(stray_scope("python"), c_py, "Python review notes.", entries=("stray:python/use-uv-run",))
+
+    # Named projects list remains empty so project management flows are unaffected.
+    assert (await client.get("/console/space/projects", headers=HEADERS)).json() == {"success": True, "projects": []}
+
+    topics_resp = (await client.get("/console/space/stray-topics", headers=HEADERS)).json()
+    assert topics_resp["success"] is True
+    topics = topics_resp["topics"]
+    assert [item["scope"] for item in topics] == ["stray:_general", "stray:python"]
+    assert all(item["entries"] == 1 and item["reviews"] == 1 for item in topics)
+
+    # Full console inspect/confirm/edit/delete/review lifecycle works for both _general and named topics.
+    for scope_name, entry_id in (("stray:_general", "general-tip"), (stray_scope("python"), "use-uv-run")):
+        listed = (await client.get("/console/space/entries", headers=HEADERS, params={"project": scope_name})).json()
+        assert [e["id"] for e in listed["entries"]] == [entry_id]
+
+        confirmed = await client.post(
+            f"/console/space/entries/{entry_id}/confirm", headers=HEADERS, json={"project": scope_name}
+        )
+        assert confirmed.status_code == 200 and confirmed.json()["entry"]["status"] == "active"
+
+        edited = await client.patch(
+            f"/console/space/entries/{entry_id}",
+            headers=HEADERS,
+            json={"project": scope_name, "content": f"Updated content for {scope_name}."},
+        )
+        assert edited.status_code == 200 and edited.json()["entry"]["content"].startswith("Updated content")
+
+        reviews = (await client.get("/console/space/reviews", headers=HEADERS, params={"project": scope_name})).json()
+        assert len(reviews["reviews"]) == 1
+
+        # Stray topics do not allow writing AGENTS.md rules.
+        rules_refused = await client.put(
+            "/console/space/rules", headers=HEADERS, json={"project": scope_name, "text": "forbidden"}
+        )
+        assert rules_refused.status_code == 400 and rules_refused.json()["detail"]["code"] == "space_refused"
+
+        # Creating a new user-authored note in an existing stray topic succeeds.
+        created = await client.post(
+            "/console/space/entries",
+            headers=HEADERS,
+            json={"project": scope_name, "title": "Added from console", "content": f"Manual note for {scope_name}."},
+        )
+        assert created.status_code == 200 and created.json()["entry"]["id"] == "added-from-console"
+
+        deleted = await client.delete(
+            f"/console/space/entries/{entry_id}", headers=HEADERS, params={"project": scope_name}
+        )
+        assert deleted.status_code == 200 and deleted.json() == {"success": True}
+
+    # Legacy _daily alias is also refused for AGENTS.md rules writes.
+    daily_rules_refused = await client.put(
+        "/console/space/rules", headers=HEADERS, json={"project": "_daily", "text": "forbidden"}
+    )
+    assert daily_rules_refused.status_code == 400 and daily_rules_refused.json()["detail"]["code"] == "space_refused"
+
+    # A stray topic with 0 remaining entries and 0 reviews but a removed-title history in notes.json
+    # must still list cleanly without raising (regression for _notes vs _read_notes).
+    await host.space.delete_entry("added-from-console", stray_scope("python"))
+    await host.space.delete_review(c_py.id)
+    after_empty = (await client.get("/console/space/stray-topics", headers=HEADERS)).json()
+    assert after_empty["success"] is True
+    py_row = next((item for item in after_empty["topics"] if item["scope"] == "stray:python"), None)
+    assert py_row is not None and py_row["entries"] == 0 and py_row["reviews"] == 0
+
+    # Nonexistent stray topic is still rejected with 404 no_project; unsafe slug fails 400 bad_name.
+    missing_stray = await client.post(
+        "/console/space/entries",
+        headers=HEADERS,
+        json={"project": "stray:does-not-exist", "title": "Nope", "content": "Should not create dir."},
+    )
+    assert missing_stray.status_code == 404 and missing_stray.json()["detail"]["code"] == "no_project"
+    bad_stray = await client.post(
+        "/console/space/entries",
+        headers=HEADERS,
+        json={"project": "stray:../escape", "title": "Nope", "content": "Unsafe."},
+    )
+    assert bad_stray.status_code == 400 and bad_stray.json()["detail"]["code"] == "bad_name"
+
+
+async def test_default_stray_scope_allows_creating_entries_before_strays_general_exists(console):
+    """Upgraded installs with only legacy projects/_daily can still create entries in _daily / stray:_general."""
+    from nekopower.host.paths import DEFAULT_PROJECT, DEFAULT_STRAY_TOPIC
+
+    client, host, _ = console
+    space_paths = host.space._paths()
+    legacy_daily_dir = space_paths.projects_dir() / DEFAULT_PROJECT
+    legacy_daily_dir.mkdir(parents=True, exist_ok=True)
+    stray_general_dir = space_paths.stray_dir(DEFAULT_STRAY_TOPIC)
+    assert not stray_general_dir.exists()
+
+    # Creating an entry via legacy `_daily` alias initializes `strays/_general` on demand.
+    via_daily = await client.post(
+        "/console/space/entries",
+        headers=HEADERS,
+        json={"project": DEFAULT_PROJECT, "title": "Legacy default note", "content": "Created after upgrade."},
+    )
+    assert via_daily.status_code == 200 and via_daily.json()["entry"]["id"] == "legacy-default-note"
+    assert (stray_general_dir / "memory" / "legacy-default-note.md").is_file()
+
+    # Creating another entry via canonical `stray:_general` also succeeds and lists under stray-topics.
+    via_canonical = await client.post(
+        "/console/space/entries",
+        headers=HEADERS,
+        json={"project": "stray:_general", "title": "Canonical general note", "content": "Also stored in _general."},
+    )
+    assert via_canonical.status_code == 200 and via_canonical.json()["entry"]["id"] == "canonical-general-note"
+    topics_resp = (await client.get("/console/space/stray-topics", headers=HEADERS)).json()
+    assert [item["scope"] for item in topics_resp["topics"]] == ["stray:_general"]
+    assert topics_resp["topics"][0]["entries"] == 2
+
+    # Nonexistent named stray topics still fail with 404 no_project; unsafe status scope fails 400 bad_name.
+    missing_named = await client.post(
+        "/console/space/entries",
+        headers=HEADERS,
+        json={"project": "stray:missing-topic", "title": "Nope", "content": "Rejected."},
+    )
+    assert missing_named.status_code == 404 and missing_named.json()["detail"]["code"] == "no_project"
+    bad_status = await client.get("/console/space/status", headers=HEADERS, params={"project": "stray:../escape"})
+    assert bad_status.status_code == 400 and bad_status.json()["detail"]["code"] == "bad_name"
+

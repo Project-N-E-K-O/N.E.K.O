@@ -28,13 +28,17 @@ has a setting of its own, kept in ``role_models.json`` next to the ledger:
   model of the main app, or that model itself when there is no such slot
   (the user removed it, or the plugin server never ran); ``inherit`` the
   model of the session that started it, else that of its project's lead,
-  else ``agent``.
+  else ``agent``; ``advanced`` the slot that follows the advanced task agent
+  model of the main app and declares tool calling, else that model itself,
+  else ``agent`` (when that model cannot be read, names none or has an
+  address that is not an HTTP one, or there are no slots to read it by).
 
 A copy of a session (preset ``shadow``) has no setting: it is sent where the
 session it was copied from is, or what was cached of the conversation is lost.
 
 Out of the box every session is so sent to the task agent model of the main
-app, as before there were settings.
+app, as before there were settings, but a planner's: it is sent to the
+advanced one, which is the task agent model itself until the user sets it.
 
 A session's model is settled when it is made and kept on its row of the
 ledger (``Session.model_*``): which slot, the model's name, a digest of its
@@ -53,6 +57,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import os
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -64,6 +69,7 @@ logger = logging.getLogger(__name__)
 INHERIT = "inherit"
 # The defaults a template can name (``templates.MODELS``).
 AGENT = "agent"
+ADVANCED = "advanced"
 # Why a slot could not be used (``model_slot_resolver``), kept on a session
 # whose preset's default was used in its place.
 SLOT_NOT_FOUND = "slot_not_found"
@@ -97,6 +103,8 @@ REQUIRED_CAPABILITIES: tuple[str, ...] = ("tool_calling",)
 IMAGE_INPUT = "image_input"
 # The tier of the main app a slot follows when it follows the task agent model.
 AGENT_TIER = "agent"
+# The one it follows when it follows the advanced task agent model.
+ADVANCED_TIER = "agent_advanced"
 _SLOT_PREFIX = "slot_"
 _FILE_VERSION = 1
 
@@ -176,6 +184,20 @@ class PluginModelSlots:
             # with the file; the code is all that is kept.
             raise SlotUnavailable(exc.code) from None
 
+    async def resolve_with_fallback(self, slot_id: str) -> Any:
+        from plugin.server.infrastructure.model_slot_resolver import ModelSlotUnavailable, resolve_model_slot
+
+        try:
+            return await asyncio.to_thread(
+                resolve_model_slot,
+                slot_id,
+                require=REQUIRED_CAPABILITIES,
+                config_manager=self._config_manager,
+                follow_fallback=True,
+            )
+        except ModelSlotUnavailable as exc:
+            raise SlotUnavailable(exc.code) from None
+
     async def tier(self, host_api: str) -> dict[str, Any] | None:
         from plugin.server.domain.model_config import HOST_API_MODEL_TYPES
 
@@ -184,6 +206,24 @@ class PluginModelSlots:
             return None
         config = await asyncio.to_thread(lambda: self._manager().get_model_api_config(model_type))
         return host_model_config(config)
+
+    async def host_tier(self, model_type: str) -> dict[str, Any] | None:
+        """Return any configured main-app model tier by name (for opt-in fallback slots)."""
+        name = str(model_type or "").strip()
+        if not name:
+            return None
+        config = await asyncio.to_thread(lambda: self._manager().get_model_api_config(name))
+        return host_model_config(config)
+
+
+def configured_fallback_model_slot() -> str:
+    """Return the opt-in fallback slot/tier setting (empty when disabled, default OFF)."""
+    from config import nekopower_settings
+
+    configured = str(getattr(nekopower_settings, "TASK_AGENT_FALLBACK_MODEL_SLOT", "") or "").strip()
+    if configured:
+        return configured
+    return os.environ.get("NEKO_TASK_AGENT_FALLBACK_MODEL_SLOT", "").strip()
 
 
 def model_ident(base_url: Any, model: Any) -> str:
@@ -205,7 +245,7 @@ class Choice:
     """The model a session is sent to, as it is settled; with what it is called on (in memory only).
 
     ``slot`` is the slot of the model panel ("" for the task agent model of
-    the main app itself), ``agent`` whether it is that model (that slot, or
+    the main app itself, or its advanced one), ``agent`` whether it is that model (that slot, or
     the slot that follows it), ``tier`` the tier of the main app it is
     (that model, or a slot that follows a tier; "" for a slot the user
     filled in), ``fallback`` why the setting of the preset could not be
@@ -263,6 +303,11 @@ def same_as_kept(session: Any, choice: Choice) -> bool:
     return all(getattr(session, name, None) == value for name, value in choice.columns().items())
 
 
+def _http_address(config: dict[str, Any]) -> bool:
+    """Return whether a model's address is an HTTP one, as ``materialize_host_slot`` asks of a followed tier."""
+    return str(config.get("base_url") or "").strip().lower().startswith(("http://", "https://"))
+
+
 def _protocol_provider(protocol: Any) -> str:
     """Return the provider type the client is made with for a slot's protocol (``utils.llm_client``)."""
     return "anthropic" if protocol == "anthropic_messages" else "openai_compatible"
@@ -285,14 +330,16 @@ class RoleModelStore:
         source = self._path_source
         return Path(source() if callable(source) else source)
 
-    def _read(self, *, strict: bool = False, path: Path | None = None) -> dict[str, str]:
-        """Return the settings in the file. One that cannot be read is read as none, or raises with ``strict``."""
+    def _read_doc(
+        self, *, strict: bool = False, path: Path | None = None
+    ) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+        """Return ``(roles, project_roles)`` in the file. Unreadable returns empty dicts, or raises with ``strict``."""
         import json
 
         try:
             raw = json.loads((path or self._path()).read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return {}
+            return {}, {}
         except (OSError, ValueError) as exc:
             if strict:
                 # About to be written: what is in the file is not known, and
@@ -300,58 +347,113 @@ class RoleModelStore:
                 raise OSError("the preset model settings cannot be read; nothing is written") from exc
             # Read as nothing set: every preset goes by its default meanwhile.
             logger.warning("the preset model settings cannot be read (%s); the defaults are used", type(exc).__name__)
-            return {}
+            return {}, {}
         roles = raw.get("roles") if isinstance(raw, dict) else None
         if not isinstance(roles, dict):
             if strict:
                 # Not settings as this build writes them: not written over either.
                 raise OSError("the preset model settings are not as they are written; nothing is written")
-            return {}
-        return {
+            return {}, {}
+        clean_roles = {
             str(name): value
             for name, value in roles.items()
             if isinstance(value, str) and (value == INHERIT or value.startswith(_SLOT_PREFIX))
         }
+        raw_projects = raw.get("project_roles")
+        clean_projects: dict[str, dict[str, str]] = {}
+        if isinstance(raw_projects, dict):
+            for proj_name, proj_map in raw_projects.items():
+                if not isinstance(proj_name, str) or not proj_name.strip() or not isinstance(proj_map, dict):
+                    continue
+                filtered = {
+                    str(name): value
+                    for name, value in proj_map.items()
+                    if isinstance(value, str) and (value == INHERIT or value.startswith(_SLOT_PREFIX))
+                }
+                if filtered:
+                    clean_projects[proj_name] = filtered
+        elif raw_projects is not None and strict:
+            raise OSError("the project preset model settings are not as they are written; nothing is written")
+        return clean_roles, clean_projects
 
-    def _write(self, roles: dict[str, str], path: Path | None = None) -> None:
+    def _read(self, *, strict: bool = False, path: Path | None = None) -> dict[str, str]:
+        """Return the global settings in the file."""
+        roles, _projects = self._read_doc(strict=strict, path=path)
+        return roles
+
+    def _write(
+        self,
+        roles: dict[str, str],
+        path: Path | None = None,
+        project_roles: dict[str, dict[str, str]] | None = None,
+    ) -> None:
         from utils.file_utils import atomic_write_json
 
         path = path or self._path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(path, {"version": _FILE_VERSION, "roles": roles})
+        payload: dict[str, Any] = {"version": _FILE_VERSION, "roles": roles}
+        if project_roles:
+            payload["project_roles"] = project_roles
+        atomic_write_json(path, payload)
 
     async def all(self) -> dict[str, str]:
-        """Return every setting there is, by preset."""
+        """Return every global setting there is, by preset."""
         return await asyncio.to_thread(self._read)
 
-    async def get(self, preset: str) -> str | None:
-        """Return a preset's setting: a slot's id, ``inherit``, or None for its default."""
-        return (await self.all()).get(preset)
+    async def project_overrides(self, project: str) -> dict[str, str]:
+        """Return the per-project preset overrides for ``project``."""
+        _roles, projects = await asyncio.to_thread(self._read_doc)
+        return dict(projects.get(project, {}))
 
-    async def put(self, preset: str, value: str | None) -> None:
-        """Write a preset's setting; None goes back to its default.
+    async def snapshot(self, project: str | None = None) -> tuple[dict[str, str], dict[str, str]]:
+        """Read global settings and ``project`` overrides from a single consistent file snapshot."""
+        roles, projects = await asyncio.to_thread(self._read_doc)
+        return roles, (dict(projects.get(project, {})) if project else {})
+
+    async def get(self, preset: str, *, project: str | None = None) -> str | None:
+        """Return a preset's setting: project override first when ``project`` is given, else global, else None."""
+        roles, projects = await asyncio.to_thread(self._read_doc)
+        if project:
+            override = projects.get(project, {}).get(preset)
+            if override is not None:
+                return override
+        return roles.get(preset)
+
+    async def put(self, preset: str, value: str | None, *, project: str | None = None) -> None:
+        """Write a preset's setting (global, or scoped to ``project``); None clears it.
 
         Raises ``OSError`` when the file is there and cannot be read: the
         other settings in it would be lost. Done to the end once begun, the
         caller cancelled or not: the write in its thread cannot be stopped,
         and the next one must not begin before it is over.
         """
-        writing = asyncio.ensure_future(self._put(preset, value))
+        writing = asyncio.ensure_future(self._put(preset, value, project=project))
         # Told of where whoever asked gave up before it was over.
         writing.add_done_callback(_note_a_write_that_failed)
         await asyncio.shield(writing)
 
-    async def _put(self, preset: str, value: str | None) -> None:
+    async def _put(self, preset: str, value: str | None, *, project: str | None = None) -> None:
         async with self._lock:
             # One file from the read to the write: what is read where the
             # data used to be is not written where it is now.
             path = self._path()
-            roles = await asyncio.to_thread(lambda: self._read(strict=True, path=path))
-            if value is None:
-                roles.pop(preset, None)
+            roles, project_roles = await asyncio.to_thread(lambda: self._read_doc(strict=True, path=path))
+            if project:
+                scoped = dict(project_roles.get(project, {}))
+                if value is None:
+                    scoped.pop(preset, None)
+                else:
+                    scoped[preset] = value
+                if scoped:
+                    project_roles[project] = scoped
+                else:
+                    project_roles.pop(project, None)
             else:
-                roles[preset] = value
-            await asyncio.to_thread(self._write, roles, path)
+                if value is None:
+                    roles.pop(preset, None)
+                else:
+                    roles[preset] = value
+            await asyncio.to_thread(self._write, roles, path, project_roles)
 
 
 class RoleModels:
@@ -361,7 +463,7 @@ class RoleModels:
     session was sent to before there were settings); ``slots`` the slots of
     the model panel, None where there are none to read (then every preset
     is sent to ``agent_config``). ``default_of`` returns a preset's default
-    (``AGENT`` or ``INHERIT``) for a project, as its template says.
+    (``AGENT``, ``ADVANCED`` or ``INHERIT``) for a project, as its template says.
     """
 
     def __init__(
@@ -381,16 +483,27 @@ class RoleModels:
         """Return the task agent model of the main app itself, the slot that follows it aside."""
         return _choice("", True, await self._agent_config(), fallback)
 
-    async def slot(self, slot_id: str) -> Choice:
+    async def slot(self, slot_id: str, *, follow_fallback: bool = False) -> Choice:
         """Return a slot's model as it resolves now; raises ``SlotUnavailable``.
 
         A slot that does not declare that it takes pictures is opened as one
         that does not; one that does is taken at its word only as far as the
         host has not learned otherwise (``ModelCapabilityStore``).
+        When ``follow_fallback`` is True, an unavailable slot follows its
+        configured ``fallback_slot_id`` chain.
         """
+        import math
+
         if self.slots is None:
             raise SlotUnavailable(MODEL_CONFIG_UNREADABLE)
-        resolved = await self.slots.resolve(slot_id)
+        try:
+            resolved = await self.slots.resolve(slot_id)
+        except SlotUnavailable:
+            resolver = getattr(self.slots, "resolve_with_fallback", None) if follow_fallback else None
+            if not callable(resolver):
+                raise
+            resolved = await resolver(slot_id)
+        effective_slot_id = str(getattr(resolved, "slot_id", None) or slot_id)
         tier = str(resolved.host_api) if resolved.source == "host_follow" else ""
         if tier:
             if resolved.host_api == AGENT_TIER:
@@ -417,9 +530,24 @@ class RoleModels:
         if not config or not config.get("model"):
             # The tier was there as the slot was resolved, and is not now.
             raise SlotUnavailable(HOST_API_NOT_CONFIGURED)
+        if tier and tier != AGENT_TIER and not _http_address(config):
+            # The tier's address may have changed since the slot was resolved.
+            raise SlotUnavailable(HOST_API_UNSUPPORTED)
+        timeout_raw = getattr(resolved, "timeout_seconds", None)
+        if (
+            not isinstance(timeout_raw, bool)
+            and isinstance(timeout_raw, (int, float))
+            and math.isfinite(float(timeout_raw))
+            and float(timeout_raw) > 0
+        ):
+            timeout_val = float(timeout_raw)
+            # Both manual and host-follow slots inherit ModelConfig's 180s task-agent
+            # default unless customized away from ModelSlot's 60s plugin-gateway default.
+            if timeout_val != 60.0:
+                config = {**config, "request_timeout_seconds": timeout_val}
         if IMAGE_INPUT not in tuple(resolved.capabilities):
             config = {**config, "supports_images": False}
-        return _choice(slot_id, agent, config, tier=tier)
+        return _choice(effective_slot_id, agent, config, tier=tier)
 
     async def agent_slot(self) -> str | None:
         """Return the slot that follows the task agent model of the main app, None when there is none; raises ``SlotUnavailable``."""
@@ -449,6 +577,66 @@ class RoleModels:
             return await self.agent(fallback or SLOT_CHANGED)
         return dataclass_replace(found, fallback=fallback)
 
+    async def advanced(self) -> Choice:
+        """Return the advanced task agent model of the main app itself; raises ``SlotUnavailable``.
+
+        ``MODEL_CONFIG_UNREADABLE`` where it cannot be read (or there are no
+        slots to read it by), ``HOST_API_NOT_CONFIGURED`` where it names no
+        model, ``HOST_API_UNSUPPORTED`` where its address is not an HTTP one:
+        as a slot that follows it is refused (``materialize_host_slot``).
+        """
+        if self.slots is None:
+            raise SlotUnavailable(MODEL_CONFIG_UNREADABLE)
+        try:
+            config = await self.slots.tier(ADVANCED_TIER)
+        except SlotUnavailable:
+            raise
+        except Exception:  # noqa: BLE001 - the tier cannot be read just now
+            raise SlotUnavailable(MODEL_CONFIG_UNREADABLE) from None
+        if not config or not config.get("model"):
+            raise SlotUnavailable(HOST_API_NOT_CONFIGURED)
+        if not _http_address(config):
+            # A WebSocket address, say: no session can be opened with it, and
+            # sent there a planner would only fail at its first request.
+            raise SlotUnavailable(HOST_API_UNSUPPORTED)
+        return _choice("", False, config, tier=ADVANCED_TIER)
+
+    async def advanced_default(self, fallback: str = "") -> Choice:
+        """Return the default ``advanced``: the slot that follows the advanced task agent model, else that model.
+
+        Only a slot that declares tool calling counts. Where neither can be
+        used, the default ``agent``, with why; where there are no slots, that
+        default as it is without them.
+        """
+        if self.slots is None:
+            return await self.agent_default(fallback)
+        try:
+            listed = await self.slots.list()
+        except SlotUnavailable as exc:
+            return await self.agent_default(fallback or exc.code)
+        slot_id = next(
+            (
+                str(item.slot_id)
+                for item in listed
+                if item.source == "host_follow"
+                and item.host_api == ADVANCED_TIER
+                and set(REQUIRED_CAPABILITIES) <= set(item.capabilities)
+            ),
+            None,
+        )
+        try:
+            if slot_id is None:
+                found = await self.advanced()
+            else:
+                found = await self.slot(slot_id)
+        except SlotUnavailable as exc:
+            return await self.agent_default(fallback or exc.code)
+        if found.tier != ADVANCED_TIER:
+            # Listed as following the advanced model, and read as another:
+            # what it says now nobody chose.
+            return await self.agent_default(fallback or SLOT_CHANGED)
+        return dataclass_replace(found, fallback=fallback)
+
     async def choose(
         self,
         preset: str,
@@ -472,10 +660,10 @@ class RoleModels:
         elif settings is not None:
             setting = settings.get(preset)
         else:
-            setting = await self.store.get(preset)
+            setting = await self.store.get(preset, project=project)
         if setting is not None and setting != INHERIT:
             try:
-                return await self.slot(setting)
+                return await self.slot(setting, follow_fallback=True)
             except SlotUnavailable as exc:
                 logger.info("the model slot set for preset %s cannot be used (%s); its default is", preset, exc.code)
                 fallback = exc.code
@@ -485,6 +673,8 @@ class RoleModels:
             found = await inherited()
             if found is not None:
                 return dataclass_replace(found, fallback=fallback)
+        if wanted == ADVANCED:
+            return await self.advanced_default(fallback)
         return await self.agent_default(fallback)
 
     async def describe(
@@ -500,11 +690,12 @@ class RoleModels:
         """
 
         async def starter() -> Choice:
-            # Told apart by what no other choice is: no slot, and not the task agent model.
-            return Choice(slot="", agent=False, name="", ident="", free=False)
+            # Told apart by what no other choice is: no slot, not the task
+            # agent model, and no tier of the main app.
+            return Choice(slot="", agent=False, name="", ident="", free=False, tier="")
 
         choice = await self.choose(preset, project, starter, settings=settings)
-        if not choice.slot and not choice.agent:
+        if not choice.slot and not choice.agent and not choice.tier:
             return {"follows": "starter", "fallback": choice.fallback or None}
         return {
             "follows": None,
@@ -523,10 +714,12 @@ class RoleModels:
         there (``SLOT_CHANGED``), unless it still follows the tier of the
         main app it followed then: what the user sets for the main app is
         taken as it always was. A slot made to follow a tier since, or
-        another tier, is not: slots are written by more than the user.
+        another tier, is not: slots are written by more than the user. No
+        slot is the task agent model itself, or the advanced one where that
+        is the tier it was settled on.
         """
         if not slot_id:
-            return await self.agent()
+            return await (self.advanced() if tier == ADVANCED_TIER else self.agent())
         found = await self.slot(slot_id)
         if found.tier != tier:
             # Made to follow a tier since, or another one, or to follow
@@ -536,6 +729,52 @@ class RoleModels:
         if found.ident != ident and not found.tier:
             raise SlotUnavailable(SLOT_CHANGED)
         return found
+
+    async def resolve_fallback(
+        self,
+        target: str | None = None,
+        *,
+        primary: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        """Resolve an opt-in fallback slot id or main-app tier, returning None when disabled or identical to primary.
+
+        Never raises on unavailable or misconfigured fallback slots so the
+        primary session starts unaffected, and never logs credentials.
+        """
+        raw = str(target if target is not None else configured_fallback_model_slot()).strip()
+        if not raw:
+            return None
+        config: dict[str, Any] | None = None
+        try:
+            if raw.startswith(_SLOT_PREFIX):
+                choice = await self.slot(raw)
+                config = choice.config
+            elif raw == AGENT_TIER:
+                config = await self._agent_config()
+            elif self.slots is not None:
+                config = await self.slots.tier(raw)
+                if config is None:
+                    host_tier = getattr(self.slots, "host_tier", None)
+                    if callable(host_tier):
+                        config = await host_tier(raw)
+        except SlotUnavailable as exc:
+            logger.debug("fallback model slot %r is unavailable (%s); continuing without fallback", raw, exc.code)
+            return None
+        except Exception as exc:  # noqa: BLE001 - fallback resolution is strictly best effort
+            logger.debug(
+                "resolving fallback model slot %r failed (%s); continuing without fallback",
+                raw,
+                type(exc).__name__,
+            )
+            return None
+        if not config or not config.get("model") or not _http_address(config):
+            return None
+        if primary is not None and primary.get("model"):
+            primary_id = model_ident(primary.get("base_url"), primary.get("model"))
+            fallback_id = model_ident(config.get("base_url"), config.get("model"))
+            if primary_id == fallback_id:
+                return None
+        return dict(config)
 
 
 def dataclass_replace(choice: Choice, **changes: Any) -> Choice:

@@ -25,6 +25,7 @@ import ru from '@/i18n/locales/ru'
 import zhCN from '@/i18n/locales/zh-CN'
 import zhTW from '@/i18n/locales/zh-TW'
 
+vi.mock('@/i18n', () => ({ messageKeyReady: vi.fn(async (key: string) => key) }))
 vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     locale: { value: 'zh-CN' },

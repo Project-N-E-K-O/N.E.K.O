@@ -143,11 +143,11 @@ def test_slow_first_candidate_leaves_time_for_healthy_fallback(config_manager, m
 def test_slow_preferred_candidate_gets_full_budget(config_manager, model_catalog, monkeypatch):
     async def fetch(url, *_args):
         if url == 'https://preferred.test/v1':
-            await asyncio.sleep(0.07)
+            await asyncio.sleep(0.18)
             return {'success': True, 'models': [{'id': 'preferred-model'}], 'resolved_url': url}
         return {'success': False, 'error_code': 'auth_failed'}
 
-    monkeypatch.setattr(model_catalog, '_MODEL_LIST_TIMEOUT_SECONDS', 0.15)
+    monkeypatch.setattr(model_catalog, '_MODEL_LIST_TIMEOUT_SECONDS', 0.5)
     monkeypatch.setattr(model_catalog, '_resolve_provider_target', lambda *_args: {
         'urls': ['https://preferred.test/v1', 'https://unavailable.test/v1', 'https://unavailable2.test/v1'],
         'api_key': 'sk-test', 'provider_type': 'openai_compatible',

@@ -205,7 +205,11 @@ async def test_the_switch_puts_the_plugins_on_for_the_session_as_the_agent_proce
 
     await agent_router.post_agent_command(Asked({"command": "set_agent_enabled", "enabled": False}))
     assert manager.agent_flags == {
-        "agent_enabled": False, "computer_use_enabled": False, "browser_use_enabled": False, "user_plugin_enabled": False,
+        "agent_enabled": False,
+        "computer_use_enabled": False,
+        "browser_use_enabled": False,
+        "headless_browser_enabled": False,
+        "user_plugin_enabled": False,
     }
     await client.aclose()
 

@@ -44,9 +44,13 @@ Asking means the commission waits for the user, who answers one of:
   in memory only: it ends with the commission and with the host process.
   Task agents the commission starts are covered by it as well.
 * "once"    - allow the one request that asked. For the keyboard and mouse
-  and for the browser (``RUN_SCOPED_CATEGORIES``) it lasts until the task
-  agent's current run is over: their tools are single clicks and keys, and
-  an approval that covered one click would be asked for again at the next.
+  (``RUN_SCOPED_CATEGORIES``) it lasts until the task agent's current run is
+  over: its tools are single clicks and keys, and an approval that covered one
+  click would be asked for again at the next. For the browser
+  (``COMMISSION_SCOPED_CATEGORIES``) it lasts until the commission ends
+  (including follow-up runs and child task agents), so one commission asks at
+  most once even under ``always_ask``; under ``auto`` an already-open visible
+  browser window is reused without asking again.
 * "deny"    - refuse this request; the settings stay as they are.
 
 Task preferences are never read here: guidance for a model cannot open a
@@ -73,6 +77,9 @@ CHOICES: tuple[str, ...] = ("always", "session", "once", "deny")
 _MODE_RANK = {"deny": 0, "always_ask": 1, "first_ask": 2, "allow": 3}
 # What a category that asks every time offers.
 CHOICES_ALWAYS_ASK: tuple[str, ...] = ("once", "deny")
+# What a commission-scoped category offers in first_ask: "once" already covers
+# the whole commission, so "session" is not shown beside it.
+CHOICES_COMMISSION_SCOPED: tuple[str, ...] = ("always", "once", "deny")
 
 MCP_SERVER_CATEGORY = "mcp_server"
 
@@ -86,6 +93,7 @@ AUTO_POLICY: dict[str, str] = {
     # Capabilities behind the gateway.
     "keyboard_mouse": "first_ask",
     "browser": "first_ask",
+    "headless_browser": "first_ask",
     "plugin_entry": "allow",
     "managed_delivery": "first_ask",
     MCP_SERVER_CATEGORY: "first_ask",
@@ -95,6 +103,8 @@ AUTO_POLICY: dict[str, str] = {
     # Another member opened in a project without a leader, for work that waits
     # for a busy one and is about something else (``OPEN_BESIDE``).
     "open_beside": "first_ask",
+    # Starting or reloading a plugin a task agent writes in the plugin workbench (``PLUGIN_RUN``).
+    "plugin_run": "first_ask",
 }
 DEFAULT_MODES = dict.fromkeys(AUTO_POLICY, "auto")
 
@@ -108,13 +118,30 @@ def _effective_mode(category: str, mode: str, *, category_mode: str = "auto") ->
     return AUTO_POLICY.get(category, "always_ask")
 
 
+def _options_for(
+    category: str, mode: str, *, allow_always: bool = True, delivery: bool = False
+) -> tuple[str, ...]:
+    if mode == "always_ask":
+        return CHOICES_ALWAYS_ASK
+    if category in COMMISSION_SCOPED_CATEGORIES:
+        return CHOICES_COMMISSION_SCOPED if allow_always else CHOICES_ALWAYS_ASK
+    if delivery or not allow_always:
+        return ("session", "once", "deny")
+    return CHOICES
+
+
 # Native categories that follow ``AUTO_POLICY`` when left on ``auto``; see
 # ``PermissionStore.native_mode``.
 NATIVE_AUTO_CATEGORIES: frozenset[str] = frozenset({"workdir_files", "other"})
 
 # Categories whose tools are single small steps. "once" covers the rest of
 # the run that asked instead of one call, in both asking modes.
-RUN_SCOPED_CATEGORIES: frozenset[str] = frozenset({"keyboard_mouse", "browser"})
+RUN_SCOPED_CATEGORIES: frozenset[str] = frozenset({"keyboard_mouse"})
+
+# Categories where one approval covers the rest of the commission (and its
+# sharing team), in both first_ask and always_ask modes. Under ``auto`` an
+# already-open visible window is reused without asking again for ``browser``.
+COMMISSION_SCOPED_CATEGORIES: frozenset[str] = frozenset({"browser", "headless_browser"})
 
 DENIED_BY_SETTINGS = "permission denied: the permission settings forbid this"
 DENIED_BY_USER = "permission denied: the user declined"
@@ -131,9 +158,37 @@ OPEN_SESSION = "open_session"
 # 2026-11-25): allowed for good, it allows that alone, and not what a leader opens.
 OPEN_BESIDE = "open_beside"
 
+# Starting or reloading a plugin of the plugin workbench that a task agent
+# writes, from the group ``plugins`` of ``more_tools``. Only a plugin bound to
+# the task agent's own project is started (``nekopower.host.plugin_dev``).
+# Asked first by default, as a new member is.
+PLUGIN_RUN = "plugin_run"
+
+# Not a category of the settings, and no answer is kept as a rule: the
+# Python packages a plugin of the workbench locks (``uv.lock``) are listed to
+# the user before they are installed for a start, and the packages it
+# declares before a check installs them into ``vendor/``
+# (``nekopower.host.plugin_dev``). A start asks each time it installs; a
+# check does not ask again, within one commission, about a list of one plugin
+# the user already agreed to, until the commission's session leaves the
+# runtime (``PluginDesk.forget``: then asked again). The plugin server
+# installs them as for any plugin it is asked to start.
+PLUGIN_DEPENDENCIES = "plugin_dependencies"
+
 # Not a category of the settings: asked each time it comes up, whatever the
 # settings say of the browser (``PermissionGate.ask_each_time``).
 BROWSER_REOPEN = "browser_reopen"
+
+# Nor is this one: a change to who works on a project that the user did not make
+# themselves. A rule of the host that would give a project a leader, and what a task
+# agent proposes (a leader for its project, merging or retiring a member, another
+# preset for one, a project of its own work). Asked each time, with nothing to allow
+# it for good (the owner, 2026-11-29): the user confirms every one.
+STAFFING = "staffing"
+
+# Creating, updating, or deleting a persisted cron job on behalf of a task
+# agent is confirmed by the user each time, as staffing changes are.
+CRON_SCHEDULE = "cron_schedule"
 
 # Not a category of the settings either: a shell command that points at the
 # task agent space, the files task agents keep for good, is asked about each
@@ -146,6 +201,16 @@ SPACE_COMMAND = "space_command"
 # again (``TaskAgentManager``). Asked each time that much is used; what is
 # allowed is allowed once.
 USAGE_LIMIT = "usage_limit"
+
+# Nor are these three: a task agent that finds the browser, the keyboard and
+# mouse or the user plugins switched off asks the user to turn them on
+# (``CapabilityGateway`` and its ``enable_capability``), asked each time
+# whatever the settings say. A category the settings forbid is never asked
+# about: ``deny`` stays ``deny``.
+ENABLE_BROWSER = "enable_browser"
+ENABLE_HEADLESS_BROWSER = "enable_headless_browser"
+ENABLE_KEYBOARD_MOUSE = "enable_keyboard_mouse"
+ENABLE_PLUGINS = "enable_plugins"
 
 _FILE_VERSION = 1
 # The mode of every category while an existing file cannot be read.
@@ -164,6 +229,8 @@ class PermissionDecision:
     asked: bool = False
     # Host-only audit reference. Never returned to the model as a credential.
     grant_id: str | None = None
+    # Whether ``auto`` allowed this call only because a reusable visible window was already open.
+    reused: bool = False
 
     def to_json(self) -> dict[str, Any]:
         return {"allow": self.allow, "reason": self.reason}
@@ -231,6 +298,11 @@ class PermissionStore:
         # it was based on changed meanwhile.
         self._version = 0
         self._revisions: dict[tuple[str, str | None], int] = {}
+        # Generation bumped whenever an ``auto`` setting is replaced by a stricter
+        # explicit rule (including ``auto`` -> ``first_ask``), so grants issued
+        # solely on ``auto`` open-window reuse are revoked without revoking
+        # explicit user approvals that already satisfy ``first_ask``.
+        self._auto_revisions: dict[tuple[str, str | None], int] = {}
         self._session_read_denied_at = 0
         self._lock = asyncio.Lock()
 
@@ -326,6 +398,15 @@ class PermissionStore:
         """True while an existing permissions file cannot be read."""
         return self._unreadable
 
+    async def configured_mode(self, category: str, key: str | None = None) -> str:
+        """Return the stored mode before ``auto`` expansion, or ``deny`` while unreadable."""
+        await self._ensure_loaded()
+        if self._unreadable:
+            return _UNREADABLE_MODE
+        name, slot = _slot(category, key)
+        category_mode = self._categories.get(name, "auto")
+        return self._mcp_servers.get(slot, category_mode) if name == MCP_SERVER_CATEGORY else category_mode
+
     async def mode(self, category: str, key: str | None = None) -> str:
         """Return the mode of a category; an unknown category is asked about every time."""
         await self._ensure_loaded()
@@ -362,10 +443,19 @@ class PermissionStore:
             return self._revisions.get((name, slot), 0)
         return self._revisions.get((name, None), 0)
 
-    def loan_revision(self, slot: tuple[str, str | None], scope: GrantScope) -> int:
+    def loan_revision(self, slot: tuple[str, str | None], scope: GrantScope, *, auto_only: bool = False) -> int:
         if slot[0] == "outside_read" and isinstance(scope, SessionActionScope):
             return self._session_read_denied_at
-        return self.revision(*slot)
+        rev = self.revision(*slot)
+        if not auto_only:
+            return rev
+        name, key = _slot(*slot)
+        auto_rev = (
+            self._auto_revisions.get((name, key), 0)
+            if name == MCP_SERVER_CATEGORY and key in self._mcp_servers
+            else self._auto_revisions.get((name, None), 0)
+        )
+        return max(rev, auto_rev)
 
     async def set_mode(
         self, category: str, mode: str, key: str | None = None, *, expected_version: int | None = None,
@@ -441,6 +531,8 @@ class PermissionStore:
         new_rule = _effective_mode(name, mode, category_mode=categories.get(name, "auto"))
         tighter = min(_MODE_RANK[new_rule], ceiling) < min(_MODE_RANK[old_rule], ceiling)
         self._revisions[setting] = self._version if tighter else generation
+        if previous == "auto" and mode in ("first_ask", "always_ask", "deny"):
+            self._auto_revisions[setting] = self._version
         if name == MCP_SERVER_CATEGORY and setting[1] is None:
             old_auto = _effective_mode(name, "auto", category_mode=fallback)
             new_auto = _effective_mode(name, "auto", category_mode=mode)
@@ -552,6 +644,7 @@ class _Loan:
     lifetime: str
     parent_id: str | None = None
     branch: tuple[str, ...] = ()
+    auto_only: bool = False
 
 
 class PermissionGate:
@@ -565,6 +658,8 @@ class PermissionGate:
         self._parent_of = parent_of
         # commission id -> what the user allowed for that commission's session.
         self._session_grants: dict[str, set[tuple[str, str | None]]] = {}
+        # (owner, slot) -> store tightening revision when an unscoped session grant was recorded.
+        self._session_grant_revisions: dict[tuple[str, tuple[str, str | None]], int] = {}
         # commission id -> what the user allowed "once" for the run under way
         # (``RUN_SCOPED_CATEGORIES`` only).
         self._run_grants: dict[str, set[tuple[str, str | None]]] = {}
@@ -590,6 +685,8 @@ class PermissionGate:
         self._external_input_roots.discard(commission_id)
         self._lives.pop(commission_id, None)
         self._session_grants.pop(commission_id, None)
+        for grant_key in [grant_key for grant_key in self._session_grant_revisions if grant_key[0] == commission_id]:
+            del self._session_grant_revisions[grant_key]
         self._run_grants.pop(commission_id, None)
         self._work.pop(commission_id, None)
         for loan in tuple(self._loans.values()):
@@ -606,6 +703,10 @@ class PermissionGate:
             if actor in received or actor in self._external_input_roots:
                 return lineage[: i + 1]
         return lineage
+
+    def _has_external_input(self, lineage: list[str], received: set[str]) -> bool:
+        """Whether this commission or any ancestor in its lineage received external input."""
+        return any(actor in received or actor in self._external_input_roots for actor in lineage)
 
     def current_rules(self, commission_id: str, *categories: str) -> Callable[[], bool]:
         """Check the same rules again at handoff, including a tightening later undone."""
@@ -630,14 +731,25 @@ class PermissionGate:
     def run_grants(self, commission_id: str) -> frozenset[tuple[str, str | None]]:
         """Return what the user allowed "once" for this commission's run under way."""
         return frozenset(self._run_grants.get(commission_id, ())) | frozenset(
-            loan.slot for loan in self._loans.values() if loan.owner == commission_id and loan.lifetime == 'run'
+            loan.slot
+            for loan in self._loans.values()
+            if loan.owner == commission_id and loan.lifetime == "run" and self.grant_active(loan.id)
         )
 
     def session_grants(self, commission_id: str) -> frozenset[tuple[str, str | None]]:
         """Return what the user allowed for this commission's own session."""
-        return frozenset(self._session_grants.get(commission_id, ())) | frozenset(
-            loan.slot for loan in self._loans.values() if loan.owner == commission_id and loan.lifetime == 'session'
+        unscoped = frozenset(
+            slot
+            for slot in self._session_grants.get(commission_id, ())
+            if (saved := self._session_grant_revisions.get((commission_id, slot))) is None
+            or saved == self._store.revision(*slot)
         )
+        scoped = frozenset(
+            loan.slot
+            for loan in self._loans.values()
+            if loan.owner == commission_id and loan.lifetime == "session" and self.grant_active(loan.id)
+        )
+        return unscoped | scoped
 
     async def _lineage(self, commission_id: str, received: set[str], *, verified: bool = False) -> list[str]:
         """Return the commission and the commissions it descends from, nearest first."""
@@ -675,11 +787,13 @@ class PermissionGate:
         detail: dict[str, Any] | None = None,
         scope: GrantScope | None = None,
         hold_once: bool = False,
+        allow_on_auto: Callable[[], bool] | None = None,
     ) -> PermissionDecision:
         """Check host-verified scope when available; older callers retain their category contract."""
         if scope is not None:
             return await self._check_scoped(
-                commission_id, category, key, scope, detail, hold_once, allow_always=scope.provider != "dsh-stock",
+                commission_id, category, key, scope, detail, hold_once,
+                allow_always=scope.provider != "dsh-stock", allow_on_auto=allow_on_auto,
             )
         if category == "managed_delivery":
             return PermissionDecision(False, DENIED_NO_ANSWER)
@@ -692,66 +806,104 @@ class PermissionGate:
         # lineage (one ledger read per level) is looked up only now. The mode
         # is then read again together with its version, with nothing awaited
         # between the two.
+        commission_scoped = category in COMMISSION_SCOPED_CATEGORIES
+        verify_lineage = allow_on_auto is not None
         received: set[str] = set()
-        lineage = await self._lineage(commission_id, received) if mode == "first_ask" else [commission_id]
-        mode = await self._store.mode(category, key)
-        version = self._store.version
-        if mode == "allow":
-            return PermissionDecision(True)
-        if mode == "deny":
-            return PermissionDecision(False, DENIED_BY_SETTINGS)
-        slot = _slot(category, key)
-        if mode == "first_ask" and any(slot in self._session_grants.get(item, ()) for item in self._sharing_lineage(lineage, received)):
-            # Allowed for this session, or for the session of the commission
-            # that started this one. A category that asks every time has no
-            # such answer and keeps asking.
-            return PermissionDecision(True)
-        run_scoped = category in RUN_SCOPED_CATEGORIES
-        if run_scoped and slot in self._run_grants.get(commission_id, ()):
-            # Allowed "once" earlier in this run. Only the commission that
-            # asked is covered: a task agent it started has runs of its own.
-            return PermissionDecision(True)
-        if self._asker is None:
-            return PermissionDecision(False, DENIED_NO_ANSWER)
-        options = CHOICES if mode == "first_ask" else CHOICES_ALWAYS_ASK
-        ask = PermissionAsk(category=category, key=key, detail=dict(detail or {}), options=options)
-        # The session this question is asked in. A "session" answer goes
-        # into this very set. ``end_session`` drops it, so an answer that
-        # comes in after the commission ended is kept for nobody, instead of
-        # starting a new session for a commission that is over. The same
-        # holds for a "once" answer and the run it is asked in.
-        session = self._session_grants.setdefault(commission_id, set())
-        run = self._run_grants.setdefault(commission_id, set()) if run_scoped else None
+        lookup = object()
+        ended = self._lineage_lookups[lookup] = set()
         try:
-            choice = await self._asker(commission_id, ask)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - no answer is a refusal
-            logger.warning("asking for permission failed: %s", type(exc).__name__)
-            return PermissionDecision(False, DENIED_NO_ANSWER)
-        if choice in ("always", "session") and choice not in options:
-            # Approved, though more widely than this category offers (it asks
-            # every time): the approval covers the one request that asked.
-            choice = "once"
-        if choice not in options or choice == "deny":
-            return PermissionDecision(False, DENIED_BY_USER)
-        if self._store.version != version:
-            return await self._decide_again(category, key)
-        if choice == "always":
+            lineage = (
+                await self._lineage(commission_id, received, verified=verify_lineage)
+                if (mode == "first_ask" or commission_scoped or verify_lineage)
+                else [commission_id]
+            )
+            if (verify_lineage and not lineage) or not ended.isdisjoint(lineage):
+                return PermissionDecision(False, DENIED_NO_ANSWER)
+            configured = await self._store.configured_mode(category, key)
+            mode = await self._store.mode(category, key)
+            version = self._store.version
+            if mode == "allow":
+                return PermissionDecision(True)
+            if mode == "deny":
+                return PermissionDecision(False, DENIED_BY_SETTINGS)
+            slot = _slot(category, key)
+            sharing = self._sharing_lineage(lineage, received)
+            sharing_root = sharing[-1]
+            if mode == "first_ask" or commission_scoped:
+                current_revision = self._store.revision(*slot)
+                for item in sharing:
+                    grants = self._session_grants.get(item)
+                    if not grants or slot not in grants:
+                        continue
+                    saved_revision = self._session_grant_revisions.get((item, slot))
+                    if saved_revision is not None and saved_revision != current_revision:
+                        grants.discard(slot)
+                        self._session_grant_revisions.pop((item, slot), None)
+                        continue
+                    # Allowed for this commission, or for the commission that started
+                    # this one. Commission-scoped categories honour this in always_ask too.
+                    return PermissionDecision(True)
+            if (
+                configured == "auto"
+                and allow_on_auto is not None
+                and lineage
+                and not self._has_external_input(lineage, received)
+                and allow_on_auto()
+            ):
+                return PermissionDecision(True, reused=True)
+            run_scoped = category in RUN_SCOPED_CATEGORIES
+            if run_scoped and slot in self._run_grants.get(commission_id, ()):
+                # Allowed "once" earlier in this run. Only the commission that
+                # asked is covered: a task agent it started has runs of its own.
+                return PermissionDecision(True)
+            if self._asker is None:
+                return PermissionDecision(False, DENIED_NO_ANSWER)
+            options = _options_for(category, mode)
+            ask = PermissionAsk(category=category, key=key, detail=dict(detail or {}), options=options)
+            # The session this question is asked in. A "session" answer goes
+            # into this very branch's owner. ``end_session`` drops it (and
+            # records the actor in ``ended`` while asking), so a late answer is
+            # kept for nobody without recreating entries in ``self._lives`` for
+            # ended or unrelated ancestors.
+            owner = sharing_root if commission_scoped else commission_id
+            live_actors = sharing if commission_scoped else (commission_id,)
+            lives = [(actor, self._lives.get(actor)) for actor in live_actors]
+            run = self._run_grants.setdefault(commission_id, set()) if run_scoped else None
             try:
-                saved = await self._store.set_mode(category, "allow", key, expected_version=version)
-            except OSError as exc:
-                # Approved, but not remembered: it holds as "once", and is asked again later.
-                _log_unsaved_always(category, exc)
+                choice = await self._asker(commission_id, ask)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - no answer is a refusal
+                logger.warning("asking for permission failed: %s", type(exc).__name__)
+                return PermissionDecision(False, DENIED_NO_ANSWER)
+            if choice in ("always", "session") and choice not in options:
+                # Approved, though more widely than this category offers: the
+                # approval covers what "once" covers for this category.
                 choice = "once"
-            else:
-                if not saved:
-                    return await self._decide_again(category, key)
-        if choice == "session":
-            session.add(slot)
-        elif choice == "once" and run is not None:
-            run.add(slot)
-        return PermissionDecision(True, asked=True)
+            if choice not in options or choice == "deny":
+                return PermissionDecision(False, DENIED_BY_USER)
+            if self._store.version != version:
+                return await self._decide_again(category, key)
+            if choice == "always":
+                try:
+                    saved = await self._store.set_mode(category, "allow", key, expected_version=version)
+                except OSError as exc:
+                    # Approved, but not remembered: it holds as "once", and is asked again later.
+                    _log_unsaved_always(category, exc)
+                    choice = "once"
+                else:
+                    if not saved:
+                        return await self._decide_again(category, key)
+            if choice == "session" or (choice == "once" and commission_scoped):
+                if ended.isdisjoint(live_actors) and all(self._lives.get(actor) is life for actor, life in lives):
+                    self._session_grants.setdefault(owner, set()).add(slot)
+                    self._session_grant_revisions[(owner, slot)] = self._store.revision(*slot)
+            elif choice == "once" and run is not None:
+                if commission_id not in ended:
+                    run.add(slot)
+            return PermissionDecision(True, asked=True)
+        finally:
+            self._lineage_lookups.pop(lookup, None)
 
     async def check_builtin(
         self, commission_id: str, category: str, *, detail: dict[str, Any],
@@ -762,8 +914,22 @@ class PermissionGate:
         mode = await self._store.mode(category)
         if self._work.get(commission_id) is not work:
             return PermissionDecision(False, DENIED_NO_ANSWER)
-        if mode in ("allow", "deny"):
-            return PermissionDecision(mode == "allow", DENIED_BY_SETTINGS if mode == "deny" else None)
+        if mode == "deny":
+            return PermissionDecision(False, DENIED_BY_SETTINGS)
+        high_risk = detail.get("high_risk_reason")
+        if isinstance(high_risk, str) and high_risk.strip():
+            # High-impact destructive commands and sensitive credential/hook writes
+            # cannot be silently bypassed by a broad "allow" setting: ask each time.
+            decision = await self.ask_each_time(commission_id, category, detail=detail)
+            if self._work.get(commission_id) is not work:
+                return PermissionDecision(False, DENIED_NO_ANSWER)
+            if await self._store.mode(category) == "deny":
+                return PermissionDecision(False, DENIED_BY_SETTINGS)
+            if self._work.get(commission_id) is not work:
+                return PermissionDecision(False, DENIED_NO_ANSWER)
+            return decision
+        if mode == "allow":
+            return PermissionDecision(True, None)
         tool = str(detail.get("tool") or "")
         resource = tool
         if category == "run_command":
@@ -801,8 +967,11 @@ class PermissionGate:
         mode = await self._store.native_mode(category)
         if not live():
             return PermissionDecision(False, DENIED_NO_ANSWER)
-        if mode in ("allow", "deny"):
-            return PermissionDecision(mode == "allow", DENIED_BY_SETTINGS if mode == "deny" else None)
+        if mode == "deny":
+            return PermissionDecision(False, DENIED_BY_SETTINGS)
+        high_risk = detail.get("high_risk_reason")
+        if mode == "allow" and not (isinstance(high_risk, str) and high_risk.strip()):
+            return PermissionDecision(True, None)
         decision = await self.ask_each_time(commission_id, category, detail=detail)
         if not live():
             return PermissionDecision(False, DENIED_NO_ANSWER)
@@ -821,7 +990,8 @@ class PermissionGate:
         """Last synchronous check before crossing a host-owned boundary."""
         loan = self._loans.get(grant_id) if grant_id else None
         return bool(
-            loan and loan.scope.registered() and self._store.loan_revision(loan.slot, loan.scope) == loan.revision
+            loan and loan.scope.registered()
+            and self._store.loan_revision(loan.slot, loan.scope, auto_only=loan.auto_only) == loan.revision
             and (loan.parent_id is None or loan.parent_id in self._loans)
         )
 
@@ -860,9 +1030,12 @@ class PermissionGate:
 
     def _record_loan(
         self, owner: str, root: str, slot: tuple[str, str | None], scope: GrantScope, lifetime: str,
-        parent_id: str | None = None, branch: tuple[str, ...] = (),
+        parent_id: str | None = None, branch: tuple[str, ...] = (), *, auto_only: bool = False,
     ) -> str:
-        loan = _Loan(uuid.uuid4().hex, owner, root, slot, scope, self._store.loan_revision(slot, scope), lifetime, parent_id, branch)
+        loan = _Loan(
+            uuid.uuid4().hex, owner, root, slot, scope,
+            self._store.loan_revision(slot, scope, auto_only=auto_only), lifetime, parent_id, branch, auto_only,
+        )
         self._loans[loan.id] = loan
         if lifetime != "once":
             self._shared[(owner, slot, scope)] = loan
@@ -871,6 +1044,7 @@ class PermissionGate:
     async def _check_scoped(
         self, commission_id: str, category: str, key: str | None, scope: GrantScope,
         detail: dict[str, Any] | None, hold_once: bool, *, allow_always: bool = True,
+        allow_on_auto: Callable[[], bool] | None = None,
     ) -> PermissionDecision:
         if not scope.registered() or not scope.provider or (category == "managed_delivery" and not scope.recipient):
             return PermissionDecision(False, DENIED_NO_ANSWER)
@@ -923,7 +1097,9 @@ class PermissionGate:
                 return self._record_loan(commission_id, root, slot, scope, "once", parent_id=loan_id, branch=branch)
             return loan_id
 
+        commission_scoped = category in COMMISSION_SCOPED_CATEGORIES
         while live():
+            configured = "allow" if isinstance(scope, SessionActionScope) else await self._store.configured_mode(category, key)
             mode = await effective_mode()
             if mode == "deny" or not live():
                 return PermissionDecision(False, DENIED_BY_SETTINGS)
@@ -939,10 +1115,23 @@ class PermissionGate:
                     continue
                 if not self.grant_active(loan.id):
                     self.revoke_grant(loan.id)
-                elif (loan.lifetime == "session" and mode == "first_ask") or (
+                elif (loan.lifetime == "session" and (mode == "first_ask" or commission_scoped)) or (
                     loan.lifetime == "run" and loan.owner == commission_id
                 ):
                     return PermissionDecision(True, grant_id=receipt(loan.id))
+            if (
+                configured == "auto"
+                and not delivery
+                and allow_on_auto is not None
+                and not self._has_external_input(lineage, received)
+                and allow_on_auto()
+            ):
+                grant_id = (
+                    self._record_loan(commission_id, root, slot, scope, "once", branch=branch, auto_only=True)
+                    if hold_once
+                    else None
+                )
+                return PermissionDecision(True, grant_id=grant_id, reused=True)
             if self._asker is None:
                 return PermissionDecision(False, DENIED_NO_ANSWER)
             pending_key = (sharing_root, slot, scope)
@@ -960,9 +1149,7 @@ class PermissionGate:
             result = PermissionDecision(False, DENIED_NO_ANSWER)
             try:
                 revision = self._store.revision(*slot)
-                options = CHOICES_ALWAYS_ASK if mode == "always_ask" else CHOICES
-                if (delivery or not allow_always) and mode != "always_ask":
-                    options = ("session", "once", "deny")
+                options = _options_for(category, mode, allow_always=allow_always, delivery=delivery)
                 ask = PermissionAsk(category, key, dict(detail or {}), options)
                 choice = await self._asker(commission_id, ask)
                 if not live():
@@ -989,7 +1176,7 @@ class PermissionGate:
                     pending.set_result(PermissionDecision(True))
                     return result
                 tightened = self._store.revision(*slot) != revision
-                if choice == "session" and not tightened:
+                if (choice == "session" or (choice == "once" and commission_scoped)) and not tightened:
                     ancestors = branch[branch.index(sharing_root):]
                     grant_id = receipt(self._record_loan(sharing_root, root, slot, scope, "session", branch=ancestors))
                 elif choice == "once" and category in RUN_SCOPED_CATEGORIES and not tightened:
@@ -1057,6 +1244,67 @@ class PermissionGate:
         if choice != "once":
             return PermissionDecision(False, DENIED_BY_USER)
         return PermissionDecision(True, asked=True)
+
+    async def grant_run(
+        self,
+        commission_id: str,
+        category: str,
+        *,
+        scope: GrantScope,
+        still_valid: Callable[[], bool] | None = None,
+    ) -> bool:
+        """Cover follow-up calls for a category the user just turned on, if it asks once.
+
+        For the keyboard and mouse (``RUN_SCOPED_CATEGORIES``) this grants a
+        ``"run"`` loan for ``commission_id``; for the browser
+        (``COMMISSION_SCOPED_CATEGORIES``) this grants a ``"session"`` loan on
+        ``sharing_root`` with the same commission-wide lifetime and branch
+        isolation rules as any other browser approval. Only a category on
+        ``first_ask`` is covered; ``deny`` and ``always_ask`` stay as the
+        settings say, and a setting tightened afterwards withdraws what is
+        granted here like any loan.
+
+        ``still_valid`` is what the caller took before it asked the user
+        (``PermissionGate.current_run`` and ``current_rules``): nothing is
+        granted on an answer that no longer stands, neither when this is
+        called nor after the waits in it. The settings are looked at again
+        after the lineage is read, a tightening put back included.
+        Returns whether a grant was made.
+        """
+        if category not in (RUN_SCOPED_CATEGORIES | COMMISSION_SCOPED_CATEGORIES) or not scope.registered() or not scope.provider:
+            return False
+        if still_valid is not None and not still_valid():
+            return False
+        work = self._work.setdefault(commission_id, object())
+        lookup = object()
+        ended = self._lineage_lookups[lookup] = set()
+        slot = _slot(category, None)
+        received: set[str] = set()
+        try:
+            if await self._store.mode(category) != "first_ask":
+                return False
+            revision = self._store.revision(*slot)
+            lineage = await self._lineage(commission_id, received, verified=True)
+            if await self._store.mode(category) != "first_ask" or self._store.revision(*slot) != revision:
+                return False
+        finally:
+            del self._lineage_lookups[lookup]
+        if (
+            not lineage
+            or not ended.isdisjoint(lineage)
+            or self._work.get(commission_id) is not work
+            or not scope.registered()
+            or (still_valid is not None and not still_valid())
+        ):
+            return False
+        branch = tuple(lineage)
+        if category in COMMISSION_SCOPED_CATEGORIES:
+            sharing_root = self._sharing_lineage(lineage, received)[-1]
+            ancestors = branch[branch.index(sharing_root):]
+            self._record_loan(sharing_root, branch[-1], slot, scope, "session", branch=ancestors)
+        else:
+            self._record_loan(commission_id, branch[-1], slot, scope, "run", branch=branch)
+        return True
 
     async def _decide_again(self, category: str, key: str | None) -> PermissionDecision:
         """Decide a request the user approved after the settings changed under the question.

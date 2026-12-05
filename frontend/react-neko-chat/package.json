@@ -16,7 +16,7 @@
     "sync-css": "node scripts/sync-css.mjs"
   },
   "dependencies": {
-    "@xyflow/react": "12.12.0",
+    "@xyflow/react": "12.12.1",
     "clsx": "^2.1.1",
     "katex": "^0.19.1",
     "react": "^18.3.1",

@@ -39,6 +39,7 @@ vi.mock('@/api/market', () => ({
 vi.mock('@/composables/useGithubMirrorSource', () => ({
   useGithubMirrorSource: () => ({ ensureDownloadPreferences: vi.fn() }),
 }))
+vi.mock('@/i18n', () => ({ messageKeyReady: vi.fn(async (key: string) => key) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 const workbench = vi.hoisted(() => ({ filterText: null as unknown as { value: string } }))
 vi.mock('@/composables/useMarketWorkbench', async () => {

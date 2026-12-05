@@ -70,7 +70,7 @@ const reading = ref(false)
 const form = reactive({ preset: 'general', title: '', duty: '' })
 
 /** What a member can be: any kind that works, not a leader (a project gets that with the other button). */
-const kinds = computed(() => templates.value.filter(item => item.valid && item.name !== 'boss'))
+const kinds = computed(() => templates.value.filter(item => item.valid && item.name !== 'boss' && item.name !== 'messenger'))
 /** Whether the kind chosen is one this project offers, as read for it. */
 const offered = computed(() => !reading.value && kinds.value.some(item => item.name === form.preset))
 

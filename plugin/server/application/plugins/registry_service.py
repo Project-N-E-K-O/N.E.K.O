@@ -17,10 +17,13 @@ from plugin.core.registry import (
     _build_plugin_meta,
     _check_plugin_dependency,
     _extract_entries_preview,
+    _extract_plugin_service_config,
     _overlay_entry_declaration,
     _extract_plugin_ui_config,
     _find_missing_python_requirements,
     _parse_single_plugin_config,
+    lock_dependencies_stale,
+    missing_dependencies_error_type,
     _prepare_plugin_import_roots,
     _resolve_plugin_id_conflict,
     register_plugin,
@@ -42,6 +45,11 @@ from plugin.utils.path_resolution import PathResolutionCache, canonical_read_pat
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.domain.normalization import is_valid_plugin_id
 from plugin.settings import BUILTIN_PLUGIN_CONFIG_ROOT, PLUGIN_CONFIG_ROOTS
+from plugin.server.application.plugins.operation_lock import (
+    _HeldPluginOperationLock,
+    _operation_lock_is_held_by_current_task,
+    serialized_plugin_operation,
+)
 from plugin.server.application.plugins.project_sources import (
     PROJECT_SOURCE,
     ProjectSource,
@@ -73,6 +81,7 @@ _MANAGED_META_KEYS = {
     "dependencies",
     "i18n",
     "plugin_ui",
+    "service",
     "config_path",
     "entry_point",
     "runtime_enabled",
@@ -831,9 +840,13 @@ def _build_discovery_payload(
                     ctx.python_requirements,
                     search_paths=ctx.python_requirement_paths,
                 )
-                if missing_requirements:
-                    error_type = "MissingPythonDependencies"
-                    error_message = f"Unsatisfied Python dependencies: {missing_requirements}"
+                stale = not missing_requirements and lock_dependencies_stale(ctx.toml_path.parent)
+                if missing_requirements or stale:
+                    error_type = missing_dependencies_error_type(ctx.toml_path.parent)
+                    error_message = (
+                        f"Unsatisfied Python dependencies: {missing_requirements}" if missing_requirements
+                        else "Python dependencies need installing again: vendor/ was made for another uv.lock or Python"
+                    )
                     error_phase = "python_requirements"
                     entries_preview = _extract_entries_preview(
                         plugin_id,
@@ -853,6 +866,7 @@ def _build_discovery_payload(
         sdk_conflicts_list=ctx.sdk_conflicts_list,
         dependencies=ctx.dependencies,
         plugin_ui=_extract_plugin_ui_config(ctx.conf, plugin_id=plugin_id, logger=logger),
+        service_config=_extract_plugin_service_config(ctx.conf, ctx.pdata),
     )
     payload = plugin_meta.model_dump(mode="python")
     payload["config_path"] = str(ctx.toml_path)
@@ -932,7 +946,8 @@ def _validate_plugin_runtime_source_sync(
         replace(ctx, enabled=True),
         plugin_id=plugin_id,
     )
-    if payload.get("runtime_load_state") == "failed":
+    dependencies_pending = payload.get("runtime_load_error_type") == "PythonDependenciesPending"
+    if payload.get("runtime_load_state") == "failed" and not dependencies_pending:
         error_type = str(payload.get("runtime_load_error_type") or "unknown")
         error_phase = str(payload.get("runtime_load_error_phase") or "unknown")
         raise RuntimeError(
@@ -947,6 +962,12 @@ def _validate_plugin_runtime_source_sync(
             f"(malformed entry point {entry!r} during entry_validation)"
         )
     module_path, class_name = entry.split(":", 1)
+    if dependencies_pending:
+        # Its dependencies install from uv.lock on first start; importing it
+        # before that can only fail on them. Only the manifest and the entry
+        # string's form ("module:Class") are checked; the module and class
+        # are first loaded, and checked, when it starts.
+        return
     try:
         scan_plugin_metadata_isolated(
             plugin_id=plugin_id,
@@ -1063,16 +1084,43 @@ def _apply_discovery_record_sync(
         sdk_conflicts_list=record.meta_payload.get("sdk_conflicts") if isinstance(record.meta_payload.get("sdk_conflicts"), list) else None,
         dependencies=record.meta_payload.get("dependencies") if isinstance(record.meta_payload.get("dependencies"), list) else None,
         plugin_ui=record.meta_payload.get("plugin_ui") if isinstance(record.meta_payload.get("plugin_ui"), dict) else None,
+        service_config=record.meta_payload.get("service") if isinstance(record.meta_payload.get("service"), dict) else None,
     )
+    is_project_source = record.meta_payload.get("source") == PROJECT_SOURCE
+    project_id = record.meta_payload.get("project_id")
+    if is_project_source and isinstance(project_id, str) and project_id:
+        from plugin.server.infrastructure import authoring_project_store
+
+        if not any(
+            item.project_id == project_id
+            for item in authoring_project_store.list_records()
+        ):
+            raise ServerDomainError(
+                code="PLUGIN_CONFIG_NOT_FOUND",
+                message=f"Plugin '{record.plugin_id}' configuration not found",
+                status_code=404,
+                details={"plugin_id": record.plugin_id},
+            )
+    prior_meta: dict[str, object] | None = None
     if source_replacement:
         resolved_id = runtime_plugin_id
         with state.acquire_plugins_write_lock():
+            existing_live = state.plugins.get(resolved_id)
+            if isinstance(existing_live, dict):
+                prior_meta = dict(existing_live)
+            elif isinstance((existing_snapshot or {}).get(resolved_id), dict):
+                prior_meta = dict((existing_snapshot or {})[resolved_id])
             replacement_dump = plugin_meta.model_dump(mode="python")
             replacement_dump["config_path"] = str(record.config_path)
             replacement_dump["entry_point"] = record.entry_point
             state.plugins[resolved_id] = replacement_dump
         state.invalidate_snapshot_cache("plugins")
     else:
+        pre_register_snapshot = (
+            existing_snapshot
+            if existing_snapshot is not None
+            else state.get_plugins_snapshot()
+        )
         resolved_id = register_plugin(
             plugin_meta,
             logger,
@@ -1080,6 +1128,10 @@ def _apply_discovery_record_sync(
             entry_point=record.entry_point,
             read_cache=read_cache,
         )
+        if resolved_id is not None:
+            prior_entry = pre_register_snapshot.get(resolved_id)
+            if isinstance(prior_entry, dict):
+                prior_meta = dict(prior_entry)
     if resolved_id is None:
         raise ServerDomainError(
             code="PLUGIN_REGISTRY_CONFLICT",
@@ -1098,24 +1150,62 @@ def _apply_discovery_record_sync(
                 plugin_id=resolved_id,
             )
 
-    with state.acquire_plugins_write_lock():
-        current_meta = state.plugins.get(resolved_id)
-        merged = dict(current_meta) if isinstance(current_meta, dict) else {}
-        if (
-            record.meta_payload.get("source") == PROJECT_SOURCE
-            and isinstance(existing_target_meta, dict)
-            and existing_target_meta.get("project_id") == record.meta_payload.get("project_id")
-        ):
-            for runtime_key in ("runtime_startup_state", "runtime_startup_error"):
-                if runtime_key in existing_target_meta:
-                    merged[runtime_key] = existing_target_meta[runtime_key]
-        for key in _MANAGED_META_KEYS:
-            if key in payload:
-                merged[key] = payload[key]
-            else:
-                merged.pop(key, None)
-        state.plugins[resolved_id] = merged
-    state.invalidate_snapshot_cache("plugins")
+    removed_project_concurrently = False
+    read_error: Exception | None = None
+    try:
+        with state.acquire_plugins_write_lock():
+            if is_project_source and isinstance(project_id, str) and project_id:
+                from plugin.server.infrastructure import authoring_project_store
+
+                try:
+                    records = authoring_project_store.list_records()
+                except Exception as exc:
+                    if isinstance(prior_meta, dict):
+                        state.plugins[resolved_id] = dict(prior_meta)
+                    else:
+                        state.plugins.pop(resolved_id, None)
+                    read_error = exc
+                else:
+                    if not any(
+                        item.project_id == project_id
+                        for item in records
+                    ):
+                        if (
+                            isinstance(prior_meta, dict)
+                            and prior_meta.get("source") != PROJECT_SOURCE
+                        ):
+                            state.plugins[resolved_id] = dict(prior_meta)
+                        else:
+                            state.plugins.pop(resolved_id, None)
+                        removed_project_concurrently = True
+            if read_error is None and not removed_project_concurrently:
+                current_meta = state.plugins.get(resolved_id)
+                merged = dict(current_meta) if isinstance(current_meta, dict) else {}
+                if (
+                    is_project_source
+                    and isinstance(existing_target_meta, dict)
+                    and existing_target_meta.get("project_id") == project_id
+                ):
+                    for runtime_key in ("runtime_startup_state", "runtime_startup_error"):
+                        if runtime_key in existing_target_meta:
+                            merged[runtime_key] = existing_target_meta[runtime_key]
+                for key in _MANAGED_META_KEYS:
+                    if key in payload:
+                        merged[key] = payload[key]
+                    else:
+                        merged.pop(key, None)
+                state.plugins[resolved_id] = merged
+    finally:
+        state.invalidate_snapshot_cache("plugins")
+    if read_error is not None:
+        raise read_error
+    if removed_project_concurrently:
+        raise ServerDomainError(
+            code="PLUGIN_CONFIG_NOT_FOUND",
+            message=f"Plugin '{record.plugin_id}' configuration not found",
+            status_code=404,
+            details={"plugin_id": record.plugin_id},
+        )
     return resolved_id, payload
 
 
@@ -1322,6 +1412,7 @@ def _get_autostart_plugin_groups_sync() -> tuple[list[str], list[str]]:
 
 
 class PluginRegistryService:
+    @serialized_plugin_operation
     async def refresh_registry(self) -> dict[str, object]:
         """Rebuild the registry from what is on disk.
 
@@ -1332,8 +1423,22 @@ class PluginRegistryService:
         """
         return await asyncio.to_thread(self._refresh_registry_sync)
 
+    @serialized_plugin_operation
     async def refresh_plugin(self, plugin_id: str) -> dict[str, object]:
         """Rebuild one plugin's registry entry from what is on disk."""
+        return await asyncio.to_thread(self._refresh_plugin_sync, plugin_id)
+
+    async def refresh_plugin_under_lock(
+        self,
+        plugin_id: str,
+        *,
+        operation_scope: _HeldPluginOperationLock | None = None,
+    ) -> dict[str, object]:
+        """Rebuild one plugin's registry entry within an active operation lock scope."""
+        if operation_scope is not None:
+            operation_scope.require_active()
+        elif not _operation_lock_is_held_by_current_task():
+            return await self.refresh_plugin(plugin_id)
         return await asyncio.to_thread(self._refresh_plugin_sync, plugin_id)
 
     async def validate_plugin_runtime_source(
@@ -1425,6 +1530,11 @@ class PluginRegistryService:
                     else:
                         updated.append(resolved_id)
                 except ServerDomainError as exc:
+                    if (
+                        record.meta_payload.get("source") == PROJECT_SOURCE
+                        and exc.code == "PLUGIN_CONFIG_NOT_FOUND"
+                    ):
+                        continue
                     failed.append(
                         {
                             "plugin_id": record.plugin_id,
@@ -1447,7 +1557,28 @@ class PluginRegistryService:
                         }
                     )
 
-            missing_ids = _collect_missing_plugin_ids_sync(existing_snapshot) - refreshed_ids
+            from plugin.server.infrastructure import authoring_project_store
+
+            try:
+                active_project_ids = {
+                    rec.project_id for rec in authoring_project_store.list_records()
+                }
+            except ServerDomainError:
+                active_project_ids = None
+
+            missing_ids = _collect_missing_plugin_ids_sync(existing_snapshot)
+            if active_project_ids is not None:
+                for plugin_id, meta in existing_snapshot.items():
+                    if meta.get("source") != PROJECT_SOURCE:
+                        continue
+                    project_id = meta.get("project_id")
+                    if (
+                        isinstance(project_id, str)
+                        and project_id
+                        and project_id not in active_project_ids
+                    ):
+                        missing_ids.add(plugin_id)
+            missing_ids -= refreshed_ids
             removed, removed_running = _remove_stale_plugin_metadata_sync(missing_ids, running_ids=running_ids)
             return {
                 "success": not failed,

@@ -16,6 +16,7 @@
 """Framework-independent proactive-chat orchestration service."""
 
 import asyncio
+from dataclasses import replace as _dc_replace
 import random
 from typing import Any
 from uuid import uuid4
@@ -108,6 +109,13 @@ from main_logic.proactive_chat.generation import (
     _proactive_vision_consent_checker,
     _run_phase2_generation,
     _run_unified_phase1,
+)
+from main_logic.proactive_chat.messenger import (
+    ack_owner_inbox,
+    format_for_owner_block,
+    peek_owner_inbox,
+    query_messenger_image_support,
+    should_use_messenger_proactive,
 )
 from main_logic.proactive_chat.mini_game_invite import (
     _advance_mini_game_invite_entry,
@@ -318,6 +326,92 @@ def _open_threads_for_activity_state(
     return list(fresh_open_threads or [])
 
 
+async def _fetch_user_profile_payload(
+    lanlan_name: str,
+    lang: str,
+    *,
+    include_dialog: bool,
+    memory_server_port: int = MEMORY_SERVER_PORT,
+) -> dict[str, Any] | None:
+    """Fetch raw ``/user_profile/{lanlan_name}`` JSON payload, failing closed to None."""
+    try:
+        from utils.internal_http_client import get_internal_http_client
+
+        client = get_internal_http_client()
+        query_params: dict[str, str] = {
+            "include_dialog": "1" if include_dialog else "0",
+        }
+        if lang:
+            query_params["lang"] = lang
+        resp = await client.get(
+            f"http://127.0.0.1:{memory_server_port}/user_profile/{lanlan_name}",
+            params=query_params,
+            timeout=2.0,
+        )
+        if resp.status_code != 200:
+            return None
+        payload = resp.json()
+        if not isinstance(payload, dict) or not payload.get("enabled"):
+            return None
+        return payload
+    except Exception as exc:
+        logger.debug(
+            f"[{lanlan_name}] 共享用户画像切片获取失败（不影响主流程）: {type(exc).__name__}"
+        )
+        return None
+
+
+async def _fetch_proactive_user_profile_slices(
+    lanlan_name: str,
+    lang: str,
+    *,
+    memory_server_port: int = MEMORY_SERVER_PORT,
+) -> tuple[str, str]:
+    """Fetch bounded ``(proactive_p1, proactive_p2)`` user-profile slices from memory_server.
+
+    Never gated by screen/OS privacy mode (built solely from private-chat dialogue).
+    Fails open to ``("", "")`` on any transport or schema error so proactive chat
+    never stalls or fails.
+    """
+    payload = await _fetch_user_profile_payload(
+        lanlan_name,
+        lang,
+        include_dialog=False,
+        memory_server_port=memory_server_port,
+    )
+    if payload is None:
+        return "", ""
+    p1 = str(payload.get("proactive_p1") or "").strip()
+    p2 = str(payload.get("proactive_p2") or "").strip()
+    return p1, p2
+
+
+async def _fetch_proactive_phase2_user_profile_slices(
+    lanlan_name: str,
+    lang: str,
+    *,
+    memory_server_port: int = MEMORY_SERVER_PORT,
+) -> tuple[str, str]:
+    """Fetch freshly revalidated ``(dialog, proactive_p2)`` slices for Phase 2 prompt assembly.
+
+    Keeping cross-character dialog traits out of ``/new_dialog`` for proactive turns
+    and fetching both ``dialog`` and ``proactive_p2`` here in one request ensures
+    that opting out of ``share_user_profile`` during Phase 1 removes both slices
+    from Phase 2 while preserving the character's own ``inner_thoughts``.
+    """
+    payload = await _fetch_user_profile_payload(
+        lanlan_name,
+        lang,
+        include_dialog=True,
+        memory_server_port=memory_server_port,
+    )
+    if payload is None:
+        return "", ""
+    dialog = str(payload.get("dialog") or "").strip()
+    p2 = str(payload.get("proactive_p2") or "").strip()
+    return dialog, p2
+
+
 def _offered_commitment_ids(commitment: dict[str, Any] | None) -> list[Any]:
     """The id of the promise the memory cues render, kept apart from reflections.
 
@@ -332,11 +426,26 @@ def _offered_commitment_ids(commitment: dict[str, Any] | None) -> list[Any]:
     return []
 
 
+def _offered_clarification_ids(clarification: dict[str, Any] | None) -> list[Any]:
+    """The id of a conflict clarification when the cue renders it, else ``[]``.
+
+    Like commitments, a conflict clarification has its own character-wide offer
+    cooldown and never counts as use of the reminiscence channel.
+    """
+    from main_logic.topic.hooks import clarification_cue_texts
+
+    old_text, new_text = clarification_cue_texts(clarification)
+    if old_text and new_text and isinstance(clarification, dict) and clarification.get("id"):
+        return [clarification["id"]]
+    return []
+
+
 def _render_followup_topic_hooks(
     proactive_lang: str,
     followup_topics: list[dict[str, Any]],
     *,
     commitment: dict[str, Any] | None = None,
+    clarification: dict[str, Any] | None = None,
 ) -> tuple[str, list[Any]]:
     """Render follow-up topic hooks and return the surfaced reflection ids.
 
@@ -349,12 +458,18 @@ def _render_followup_topic_hooks(
     and decision rules can arbitrate them separately from old reminiscence.
 
     ``commitment`` (from /followup_topics: a promise that comes due soon)
-    renders first. Its id is not a reflection id: see _offered_commitment_ids.
+    renders first, followed by optional ``clarification`` (an uncertain
+    private-chat conflict). Neither id is a reflection id: see
+    _offered_commitment_ids and _offered_clarification_ids.
     """
     from main_logic.topic.common import clean_text
     from main_logic.topic.hooks import build_topic_hook_prompt
 
-    if not followup_topics and not _offered_commitment_ids(commitment):
+    if (
+        not followup_topics
+        and not _offered_commitment_ids(commitment)
+        and not _offered_clarification_ids(clarification)
+    ):
         return "", []
 
     rendered_followup_topics = followup_topics[:3]
@@ -362,6 +477,7 @@ def _render_followup_topic_hooks(
         proactive_lang,
         followup_topics=rendered_followup_topics,
         commitment=commitment,
+        clarification=clarification,
     )
     if not prompt:
         return "", []
@@ -385,26 +501,37 @@ def _drop_reminiscence_cues(
     proactive_lang: str,
     commitment: dict[str, Any] | None,
     commitment_ids: list[Any],
+    *,
+    clarification: dict[str, Any] | None = None,
+    clarification_ids: list[Any] | None = None,
 ) -> tuple[str, list[Any], list[Any]]:
     """The memory cues left once the reminiscence channel is suppressed.
 
-    Old reflections go. A promise coming due is not reminiscence: it stays
-    (its own offer cooldown keeps it from repeating), but only if it was
-    offered (``commitment_ids``) and still renders. Returns ``(prompt,
+    Old reflections go. A promise coming due and an optional conflict
+    clarification are not reminiscence: they stay (each has its own offer
+    cooldown), but only if offered and still rendering. Returns ``(prompt,
     surfaced reflection ids, offered commitment ids)``.
     """
-    if not commitment_ids:
+    keep_commitment = commitment if commitment_ids else None
+    keep_clarification = clarification if clarification_ids else None
+    if keep_commitment is None and keep_clarification is None:
         return "", [], []
     try:
         prompt, reflection_ids = _render_followup_topic_hooks(
-            proactive_lang, [], commitment=commitment,
+            proactive_lang,
+            [],
+            commitment=keep_commitment,
+            clarification=keep_clarification,
         )
     except Exception as err:
-        logger.debug(f"[{lanlan_name}] commitment cue build failed: {err}")
+        logger.debug(f"[{lanlan_name}] non-reminiscence cue build failed: {err}")
         return "", [], []
     if not prompt:
         return "", [], []
-    return prompt, reflection_ids, list(commitment_ids)
+    kept_commitment_ids = (
+        list(commitment_ids) if _offered_commitment_ids(keep_commitment) else []
+    )
+    return prompt, reflection_ids, kept_commitment_ids
 
 
 def _command_language_candidates(
@@ -591,6 +718,16 @@ async def _vision_consent_declined(vision_consent_check: Any) -> bool:
     except Exception:
         return True
     return False
+
+
+async def _privacy_mode_active_for_round() -> bool:
+    """Fail-closed check whether privacy mode is active for the current round."""
+    from utils.preferences import ais_privacy_mode_enabled
+
+    try:
+        return bool(await ais_privacy_mode_enabled())
+    except Exception:
+        return True
 
 
 async def _withhold_revoked_vision_sources(
@@ -1447,6 +1584,15 @@ async def handle_proactive_chat(
         )
         enabled_modes = source_mode_selection.enabled_modes
         _has_unfinished_thread = source_mode_selection.has_unfinished_thread
+        is_restricted_screen_only = bool(
+            (
+                activity_snapshot is not None
+                and getattr(activity_snapshot, "propensity", None)
+                == "restricted_screen_only"
+            )
+            or source_mode_selection.restricted_to_vision
+            or source_mode_selection.text_only_followup
+        )
 
         # restricted_screen_only: gaming/focused_work permits screen channel only.
         # Narrow enabled_modes to vision; if frontend did not enable vision this round,
@@ -1622,7 +1768,10 @@ async def handle_proactive_chat(
             _pt_client = get_internal_http_client()
             resp = await _pt_client.get(
                 f"http://127.0.0.1:{MEMORY_SERVER_PORT}/new_dialog/{lanlan_name}",
-                params=_new_dialog_locale_params(command, mgr),
+                params={
+                    **(_new_dialog_locale_params(command, mgr) or {}),
+                    "include_user_profile": "0",
+                },
                 timeout=5.0,
             )
             resp.raise_for_status()  # Check for HTTP errors explicitly
@@ -1693,7 +1842,9 @@ async def handle_proactive_chat(
         followup_topics_prompt = ""
         _followup_topics = []
         _due_commitment = None  # A promise coming due, offered ahead of the reflections.
+        _due_clarification = None  # At most one uncertain conflict for casual clarification.
         _surfaced_commitment_ids = []  # Its id once the cue renders it; not a reflection.
+        _surfaced_clarification_ids = []  # Its id once the cue renders it; not a reflection.
         _surfaced_reflection_ids = []  # Track pending reflections mentioned this turn.
         _allow_reminiscence = (
             activity_snapshot is None
@@ -1724,7 +1875,8 @@ async def handle_proactive_chat(
                     _topics_payload = _topics_resp.json()
                     _followup_topics = _topics_payload.get("topics", [])
                     _due_commitment = _topics_payload.get("commitment")
-                    if _followup_topics or _due_commitment:
+                    _due_clarification = _topics_payload.get("clarification")
+                    if _followup_topics or _due_commitment or _due_clarification:
                         try:
                             (
                                 followup_topics_prompt,
@@ -1733,10 +1885,14 @@ async def handle_proactive_chat(
                                 topic_hook_lang,
                                 _followup_topics,
                                 commitment=_due_commitment,
+                                clarification=_due_clarification,
                             )
                             if followup_topics_prompt:
                                 _surfaced_commitment_ids = _offered_commitment_ids(
                                     _due_commitment
+                                )
+                                _surfaced_clarification_ids = _offered_clarification_ids(
+                                    _due_clarification
                                 )
                         except Exception as _followup_prompt_err:
                             logger.debug(
@@ -1745,9 +1901,33 @@ async def handle_proactive_chat(
                         print(
                             f"[{lanlan_name}] 回调话题候选: {len(_followup_topics)} 条"
                             f"{'，另有 1 条快到期的承诺' if _due_commitment else ''}"
+                            f"{'，另有 1 条待确认记忆线索' if _due_clarification else ''}"
                         )
             except Exception as e:
                 logger.debug(f"[{lanlan_name}] 回调话题获取失败（不影响主流程）: {e}")
+
+        # Phase1 preemption before optional profile GET: if user intervened during
+        # followup topic fetch, skip the profile HTTP round-trip and exit early.
+        if _round_preempted():
+            return await _end_proactive(
+                ProactiveChatResult(
+                    body=_proactive_preempted_json("phase1_post_reflect")
+                )
+            )
+
+        # Shared cross-character user profile Phase 1 slice (interests/fatigue,
+        # gated by _allow_reminiscence during restricted_screen_only). Phase 2
+        # fetches both dialog traits and 0-LLM activity rhythm freshly right
+        # before Phase 2 prompt assembly (while /new_dialog passed
+        # include_user_profile=0). Derived purely from private dialogue, so
+        # intentionally independent of privacy mode.
+        user_profile_p1_section, _ = (
+            await _fetch_proactive_user_profile_slices(
+                lanlan_name,
+                topic_hook_lang,
+                memory_server_port=MEMORY_SERVER_PORT,
+            )
+        )
 
         # Phase1 preemption: followup GET(5s) may await long enough that interruption otherwise
         # still runs LLM configuration and later work until pre-LLM
@@ -1913,7 +2093,17 @@ async def handle_proactive_chat(
                     _surfaced_reflection_ids,
                     _surfaced_commitment_ids,
                 ) = _drop_reminiscence_cues(
-                    lanlan_name, topic_hook_lang, _due_commitment, _surfaced_commitment_ids,
+                    lanlan_name,
+                    topic_hook_lang,
+                    _due_commitment,
+                    _surfaced_commitment_ids,
+                    clarification=_due_clarification,
+                    clarification_ids=_surfaced_clarification_ids,
+                )
+                _surfaced_clarification_ids = (
+                    _offered_clarification_ids(_due_clarification)
+                    if followup_topics_prompt and _surfaced_clarification_ids
+                    else []
                 )
 
 
@@ -2007,8 +2197,14 @@ async def handle_proactive_chat(
         has_web_task = bool(merged_web_content)
 
         enriched_memory_context = memory_context
+        if user_profile_p1_section and _allow_reminiscence:
+            enriched_memory_context = (
+                enriched_memory_context + "\n" + user_profile_p1_section
+                if enriched_memory_context
+                else user_profile_p1_section
+            )
         if followup_topics_prompt:
-            enriched_memory_context = memory_context + "\n" + followup_topics_prompt
+            enriched_memory_context = enriched_memory_context + "\n" + followup_topics_prompt
 
         if has_web_task or has_music_task or has_meme_task:
             # Phase1 preemption: final check before dialing. Expensive LLM call starts next;
@@ -2362,8 +2558,24 @@ async def handle_proactive_chat(
         ).replace("{MASTER_NAME}", master_name_current)
 
         # --- Request fresh frontend screenshot, replacing Phase1's old image ---
+        messenger_candidate = should_use_messenger_proactive(
+            mgr,
+            is_restricted_screen_only=is_restricted_screen_only,
+        )
+        messenger_can_see_images = False
+        if vision_content and messenger_candidate:
+            messenger_can_see_images = await query_messenger_image_support(
+                lanlan_name=lanlan_name,
+                log=logger,
+            )
+            if _round_preempted():
+                return await _end_proactive(
+                    ProactiveChatResult(
+                        body=_proactive_preempted_json("phase1_post_messenger_capabilities"),
+                    )
+                )
         screenshot_b64_for_phase2 = ""
-        if vision_content and model_config.has_vision_model:
+        if vision_content and (model_config.has_vision_model or messenger_can_see_images):
             fresh = await mgr.request_fresh_screenshot(
                 timeout=3.0,
                 allow_backend_fallback=command.screenshot_allow_desktop_fallback,
@@ -2506,9 +2718,15 @@ async def handle_proactive_chat(
         # Falls back to the entry snapshot if the refresh fails / is unavailable.
         # (The idle Focus decision no longer consumes a snapshot — it is a pure
         # charge cooldown — so this block only feeds the prompt now.)
+        # F0172: if privacy mode was enabled mid-round after the entry snapshot
+        # was captured, degrade cleanly to no-tracker mode (skipping fresh
+        # enrichment and omitting state_section) rather than aborting
+        # non-vision proactive chat. Vision/screenshot sources stay guarded by
+        # vision_consent_check.
+        if activity_snapshot is not None and await _privacy_mode_active_for_round():
+            activity_snapshot = None
+            _has_unfinished_thread = False
         if activity_snapshot is not None:
-            from dataclasses import replace as _dc_replace
-
             from main_logic.activity import format_activity_state_section
 
             try:
@@ -2541,8 +2759,37 @@ async def handle_proactive_chat(
         # Use enriched_memory_context with reminiscence cues, not raw memory_context.
         # Keep open_threads in activity state section above, outside memory_context.
         phase2_memory_context = memory_context
+        if _round_preempted():
+            return await _end_proactive(
+                ProactiveChatResult(
+                    body=_proactive_preempted_json("phase1_pre_prepare")
+                )
+            )
+        # Re-fetch both Phase 2 shared-profile slices (dialog traits + 0-LLM rhythm)
+        # right before Phase 2 prompt assembly (while /new_dialog above passed
+        # include_user_profile=0) so toggling share_user_profile off during Phase 1
+        # withholds BOTH cross-character dialog traits and rhythm from Phase 2 while
+        # preserving the character's own inner_thoughts.
+        user_profile_dialog_section, user_profile_p2_section = (
+            await _fetch_proactive_phase2_user_profile_slices(
+                lanlan_name,
+                proactive_lang,
+                memory_server_port=MEMORY_SERVER_PORT,
+            )
+        )
+        phase2_inner_thoughts = (
+            f"{user_profile_dialog_section}\n\n{inner_thoughts}"
+            if user_profile_dialog_section and inner_thoughts
+            else (user_profile_dialog_section or inner_thoughts)
+        )
+        if user_profile_p2_section:
+            phase2_memory_context = (
+                phase2_memory_context + "\n" + user_profile_p2_section
+                if phase2_memory_context
+                else user_profile_p2_section
+            )
         if followup_topics_prompt:
-            phase2_memory_context = memory_context + "\n" + followup_topics_prompt
+            phase2_memory_context = phase2_memory_context + "\n" + followup_topics_prompt
 
         # ── Explicit user topic bans ─────────────────────────────────
         # Phase2 builds its own system prompt, never _build_initial_prompt,
@@ -2558,7 +2805,7 @@ async def handle_proactive_chat(
         phase2_prompt_context = Phase2PromptContext(
             music_playing_hint=music_playing_hint,
             character_prompt=character_prompt,
-            inner_thoughts=inner_thoughts,
+            inner_thoughts=phase2_inner_thoughts,
             state_section=state_section,
             memory_context=phase2_memory_context,
             recent_chats_section=proactive_chat_history_prompt,
@@ -2569,6 +2816,23 @@ async def handle_proactive_chat(
             source_instruction=source_instruction,
             output_format_section=output_format_section,
         )
+        legacy_phase2_prompt_context = phase2_prompt_context
+        if screenshot_b64_for_phase2 and not model_config.has_vision_model:
+            legacy_source_instruction, legacy_output_format_section = (
+                get_proactive_format_sections(
+                    has_screen=False,
+                    has_web=bool(external_section),
+                    has_music=bool(music_section),
+                    has_meme=bool(meme_section),
+                    lang=proactive_lang,
+                )
+            )
+            legacy_phase2_prompt_context = _dc_replace(
+                phase2_prompt_context,
+                screen_section="",
+                source_instruction=legacy_source_instruction,
+                output_format_section=legacy_output_format_section,
+            )
         dynamic_context_for_phase2 = _build_music_dynamic_context(
             selected_music_link=selected_music_link,
             music_content=music_content,
@@ -2576,7 +2840,7 @@ async def handle_proactive_chat(
             master_name=master_name_current,
             lang=proactive_lang,
         )
-        phase2_system_prompt = phase2_prompt_context.render(
+        phase2_system_prompt = legacy_phase2_prompt_context.render(
             proactive_lang=proactive_lang,
             master_name=master_name_current,
         )
@@ -2648,13 +2912,58 @@ async def handle_proactive_chat(
         # exact episode/turn (race guard: a no-op if inline moved it since).
         lifecycle.mark_phase2(mgr.state.snapshot())
 
+        def _clear_activity_for_privacy() -> None:
+            nonlocal activity_snapshot, _has_unfinished_thread, state_section
+            activity_snapshot = None
+            _has_unfinished_thread = False
+            state_section = ""
+
+        # Re-check after prepare/phase2 awaits before handing prompts to Phase 2 LLM creation.
+        if state_section and await _privacy_mode_active_for_round():
+            _clear_activity_for_privacy()
+            phase2_prompt_context = _dc_replace(
+                phase2_prompt_context,
+                state_section="",
+            )
+            legacy_phase2_prompt_context = _dc_replace(
+                legacy_phase2_prompt_context,
+                state_section="",
+            )
+            phase2_system_prompt = legacy_phase2_prompt_context.render(
+                proactive_lang=proactive_lang,
+                master_name=master_name_current,
+            )
+
+        phase2_degraded_system_prompt = (
+            _dc_replace(legacy_phase2_prompt_context, state_section="").render(
+                proactive_lang=proactive_lang,
+                master_name=master_name_current,
+            )
+            if state_section
+            else None
+        )
+
+        try:
+            messenger_locale = _resolve_proactive_locale(command, mgr, fmt="full")
+        except Exception:
+            messenger_locale = proactive_lang
+
+        for_owner_block = ""
+        for_owner_ids: list[int] = []
+        if messenger_candidate:
+            for_owner_items = await peek_owner_inbox(lanlan_name=lanlan_name, log=logger)
+            for_owner_block, for_owner_ids = format_for_owner_block(for_owner_items)
+
         # Recorded as offered once the model answered, whatever the answer: a
         # [PASS] must not bring the same promise (and another Phase 2 call)
         # back next round. The reply only sets a flag; the record goes out
         # after generation, so nothing is awaited between the last consent
         # check and the send.
         commitment_offer = CommitmentOffer(
-            lanlan_name, _surfaced_commitment_ids, memory_server_port=MEMORY_SERVER_PORT,
+            lanlan_name,
+            _surfaced_commitment_ids,
+            clarification_ids=_surfaced_clarification_ids,
+            memory_server_port=MEMORY_SERVER_PORT,
         )
         guarded_output = await _run_phase2_generation(
             on_model_reply=commitment_offer.mark_model_replied,
@@ -2668,6 +2977,9 @@ async def handle_proactive_chat(
             proactive_lang=proactive_lang,
             master_name=master_name_current,
             system_prompt=phase2_system_prompt,
+            degraded_system_prompt=phase2_degraded_system_prompt,
+            privacy_mode_check=_privacy_mode_active_for_round if state_section else None,
+            on_privacy_degraded=_clear_activity_for_privacy if state_section else None,
             dynamic_context=dynamic_context_for_phase2,
             screenshot_b64=screenshot_b64_for_phase2,
             focus_thinking=_focus_phase2_thinking,
@@ -2679,6 +2991,15 @@ async def handle_proactive_chat(
             meme_content=meme_content,
             is_playing_music=is_playing_music,
             music_cooldown=music_cooldown,
+            prompt_context=phase2_prompt_context,
+            full_locale=messenger_locale,
+            is_restricted_screen_only=is_restricted_screen_only,
+            window_source_active="window" in sources,
+            messenger_privacy_mode_check=_privacy_mode_active_for_round,
+            messenger_supports_images=(
+                messenger_can_see_images if (vision_content and messenger_candidate) else None
+            ),
+            for_owner_block=for_owner_block,
             log=logger,
         )
         await commitment_offer.record_if_offered()
@@ -2704,8 +3025,15 @@ async def handle_proactive_chat(
         selected_music_link = guarded_output.selected_music_link
         music_content = guarded_output.music_content
         is_music_used = guarded_output.is_music_used
+        used_vision_image = getattr(guarded_output, "used_vision_image", None)
         phase2_use_vision = bool(
-            screenshot_b64_for_phase2 and model_config.has_vision_model
+            screenshot_b64_for_phase2
+            and (
+                model_config.has_vision_model
+                if used_vision_image is None
+                else used_vision_image
+            )
+            and not await _privacy_mode_active_for_round()
         )
         delivery_commit = await _commit_proactive_delivery(
             mgr=mgr,
@@ -2737,6 +3065,8 @@ async def handle_proactive_chat(
         committed_delivery = delivery_commit.delivery
         if committed_delivery is None:  # Defensive: the stage contract is exhaustive.
             raise RuntimeError("delivery commit returned neither result nor delivery")
+        if for_owner_ids:
+            await ack_owner_inbox(lanlan_name=lanlan_name, item_ids=for_owner_ids, log=logger)
         if (
             committed_delivery.is_music_used
             and committed_delivery.delivered_music_link
@@ -2760,6 +3090,10 @@ async def handle_proactive_chat(
             has_unfinished_thread=_has_unfinished_thread,
             surfaced_reflection_ids=_surfaced_reflection_ids,
             surfaced_commitment_ids=commitment_offer.unrecorded_ids,
+            # Committed delivery always counts the ask attempt (default
+            # clarification_count_ask=True); CommitmentOffer.record_if_offered
+            # only started cooldown so [PASS] turns never burn ask attempts.
+            surfaced_clarification_ids=_surfaced_clarification_ids,
             selected_web_link=selected_web_link,
             selected_web_topic_key=selected_web_topic_key,
             web_parsed=web_parsed,

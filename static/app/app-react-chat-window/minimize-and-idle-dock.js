@@ -1411,6 +1411,548 @@
         return icon;
     }
 
+    // ── 喵能力毛线球 14px 4 色单字符角标聚合器（决策 2A/2B/3A）──────────
+    // 聚合 agent_task_update（含 task.sub_questions.length）与 React 上报的 onNekoPowerAskWaitingChange，
+    // 按严格单优先级 P1(waiting #E8962A) > P2(failed #DC3545) > P3(running #2A7BC4) > P4(done #1FA866)
+    // 计算唯一 mode、唯一单字符 badge_text、counts 与 tasks_preview[<=3]；
+    // 派发 react-chat-window:nekopower-ask-waiting-change 保持顶层 waiting / label 向后兼容旧桌面壳。
+    I.nekoPowerAskWaiting = false;
+    var NEKOPOWER_ASK_BADGE_CLASS = 'react-chat-minimized-ask-badge';
+    var BALL_RECENT_DONE_TTL_MS = 30000;
+    var BALL_PREVIEW_MAX_ITEMS = 3;
+    var nekoPowerAskBadgeTooltipShown = false;
+    var nekoPowerAskBadgeReplacedTooltip = null;
+    var ballTrackedTasks = [];
+    var ballReadFailedKeys = Object.create(null);
+    var ballClearedDoneKeys = Object.create(null);
+    var ballRecentDoneTimes = Object.create(null);
+    var ballRecentDoneTimer = null;
+    var lastDispatchedBallBadgeSignature = '';
+    var lastNotifiedPreviewSignature = '';
+
+    function interpolateBadgeText(template, vars) {
+        var result = String(template || '');
+        Object.keys(vars || {}).forEach(function (name) {
+            result = result
+                .split('{{' + name + '}}').join(String(vars[name]))
+                .split('{' + name + '}').join(String(vars[name]));
+        });
+        return result;
+    }
+
+    function nekoPowerAskWaitingLabel() {
+        return I.getI18nText('chat.nekoPowerAskWaitingBadge', '喵能力在等你回话');
+    }
+
+    function truncateBadgeLine(raw, maxLen) {
+        if (typeof raw !== 'string') return '';
+        var clean = raw.replace(/\s+/g, ' ').trim();
+        if (!clean) return '';
+        return clean.length > maxLen ? clean.slice(0, maxLen - 1) + '…' : clean;
+    }
+
+    function resolvePreviewDetailRef(task, subItem) {
+        var target = subItem || task;
+        if (!target || typeof target !== 'object') return null;
+        if (target.commission_ref && typeof target.commission_ref === 'object' && target.commission_ref.page) {
+            return target.commission_ref;
+        }
+        var id = target.id != null ? String(target.id).trim() : '';
+        if (!id) return null;
+        if (subItem) {
+            var subQ = subItem.question && typeof subItem.question === 'object' ? subItem.question : null;
+            return {
+                page: 'commission',
+                commission: id,
+                tab: (subQ && (subQ.plan_approval === true || Boolean(subQ.plan_text))) ? 'plan' : 'overview'
+            };
+        }
+        var rawType = task.type || task.source || '';
+        if (rawType !== 'task_agent' && !task.familiar && !task.has_plan && !task.has_artifacts) {
+            return null;
+        }
+        var ref = {
+            page: 'commission',
+            commission: id,
+            tab: (task.has_plan === true || (task.question && task.question.plan_approval === true)) ? 'plan' : 'overview'
+        };
+        if (task.familiar && typeof task.familiar.session_id === 'string' && task.familiar.session_id.trim()) {
+            ref.familiar = task.familiar.session_id.trim();
+        }
+        return ref;
+    }
+
+    function resolvePreviewFamiliarTitle(task, subItem) {
+        if (subItem) {
+            var subName = typeof subItem.name === 'string' ? subItem.name.trim() : '';
+            if (subName) return truncateBadgeLine(subName, 24);
+        }
+        if (task && task.familiar && typeof task.familiar === 'object') {
+            var famTitle = typeof task.familiar.title === 'string' ? task.familiar.title.trim() : '';
+            if (famTitle) return truncateBadgeLine(famTitle, 24);
+            var preset = typeof task.familiar.preset === 'string' ? task.familiar.preset.trim() : '';
+            if (preset && /^[a-z_]+$/.test(preset)) {
+                var roleLabel = I.getI18nText('agent.taskHud.roles.' + preset, '');
+                if (roleLabel) return truncateBadgeLine(roleLabel, 24);
+            }
+        }
+        var rawType = (task && (task.type || task.source)) || '';
+        if (rawType === 'user_plugin' || rawType === 'plugin_direct') {
+            var params = task.params || {};
+            return truncateBadgeLine(params.plugin_name || params.plugin_id || I.getI18nText('agent.taskHud.typeUserPlugin', '用户插件'), 24);
+        }
+        return truncateBadgeLine(I.getI18nText('agent.taskHud.typeTaskAgent', '使魔'), 24);
+    }
+
+    function resolveTaskOutcomeBrief(task) {
+        if (!task || typeof task !== 'object') return '';
+        if (window.AgentHUD && typeof window.AgentHUD._resolveTaskOutcomeText === 'function') {
+            var resolved = window.AgentHUD._resolveTaskOutcomeText(task);
+            if (resolved && resolved.text) return resolved.text;
+        }
+        var rawBrief = typeof task.outcome_brief === 'string' ? task.outcome_brief.trim() : '';
+        if (task.ui_notice && typeof task.ui_notice === 'object') {
+            var hadPrefix = Boolean(
+                task.ui_notice.has_prefix === true
+                || (typeof task.ui_notice.prefix_text === 'string' && task.ui_notice.prefix_text.trim())
+            );
+            var rendered = '';
+            if (window.AgentHUD && typeof window.AgentHUD._renderUiNotice === 'function') {
+                rendered = window.AgentHUD._renderUiNotice(task.ui_notice, { excludePrefix: true });
+            } else if (typeof window.translateUiNotice === 'function') {
+                try {
+                    var arg = Object.prototype.hasOwnProperty.call(task.ui_notice, 'prefix_text')
+                        ? Object.assign({}, task.ui_notice, { prefix_text: '' })
+                        : task.ui_notice;
+                    var ext = window.translateUiNotice(arg);
+                    if (typeof ext === 'string' && ext.trim()) rendered = ext.trim();
+                } catch (_) { /* fall through */ }
+            }
+            if (rendered) {
+                var isFailureLike = task.status === 'failed' || task.status === 'blocked';
+                if (!hadPrefix || isFailureLike) return rendered;
+                return rawBrief || rendered;
+            }
+        }
+        return rawBrief;
+    }
+
+    function extractQuestionPreviewLine(question) {
+        if (!question || typeof question !== 'object') return '';
+        if (window.NekoPowerAsk && typeof window.NekoPowerAsk.view === 'function') {
+            try {
+                var shown = window.NekoPowerAsk.view(question);
+                if (shown.planApproval && shown.planSummary) return truncateBadgeLine(shown.planSummary, 60);
+                if (shown.line) return truncateBadgeLine(shown.line, 60);
+            } catch (_) { /* fall through */ }
+        }
+        return truncateBadgeLine(question.line || question.question || question.plan_summary || '', 60);
+    }
+
+    function readActiveLanlanFilter() {
+        return (window.lanlan_config && typeof window.lanlan_config.lanlan_name === 'string')
+            ? window.lanlan_config.lanlan_name.trim()
+            : '';
+    }
+
+    function failKeyOf(task) {
+        return String(task.id || '') + ':' + String(task.terminal_at || task.end_time || task.status || '');
+    }
+
+    function doneKeyOf(task) {
+        return String(task.id || '') + ':' + String(task.terminal_at || task.end_time || 'completed');
+    }
+
+    function terminalSeenKeyOf(task) {
+        if (!task || typeof task !== 'object' || !task.id) return '';
+        if (task.status === 'failed' || task.status === 'blocked') {
+            return 'fail:' + failKeyOf(task);
+        }
+        if (task.status === 'completed') {
+            return 'done:' + doneKeyOf(task);
+        }
+        return '';
+    }
+
+    function attachTerminalSeenKey(item, seenKey) {
+        if (!item || !seenKey) return item;
+        try {
+            Object.defineProperty(item, '_terminalSeenKey', {
+                value: seenKey,
+                enumerable: false,
+                configurable: true
+            });
+        } catch (_) {
+            item._terminalSeenKey = seenKey;
+        }
+        return item;
+    }
+
+    function scheduleRecentDoneExpiry(earliestRemainingMs) {
+        if (ballRecentDoneTimer) {
+            window.clearTimeout(ballRecentDoneTimer);
+            ballRecentDoneTimer = null;
+        }
+        if (earliestRemainingMs > 0 && Number.isFinite(earliestRemainingMs)) {
+            ballRecentDoneTimer = window.setTimeout(function () {
+                ballRecentDoneTimer = null;
+                refreshBallBadgeAndNotify(false);
+            }, Math.max(50, earliestRemainingMs + 20));
+        }
+    }
+
+    function computeBallBadgeState(nowMs) {
+        var now = typeof nowMs === 'number' ? nowMs : Date.now();
+        var curLanlan = readActiveLanlanFilter();
+        var tasks = Array.isArray(ballTrackedTasks) ? ballTrackedTasks : [];
+        var waitingCount = 0;
+        var failedUnreadCount = 0;
+        var runningCount = 0;
+        var recentDoneCount = 0;
+        var earliestDoneRemaining = Infinity;
+        var previewCandidates = [];
+
+        tasks.forEach(function (task) {
+            if (!task || typeof task !== 'object' || !task.id) return;
+            if (curLanlan && task.lanlan_name && task.lanlan_name !== curLanlan) return;
+            var status = String(task.status || '');
+            var params = task.params && typeof task.params === 'object' ? task.params : {};
+            var taskTitle = truncateBadgeLine(params.description || params.instruction || task.title || '', 40);
+            var famTitle = resolvePreviewFamiliarTitle(task, null);
+            var underWay = status === 'running' || status === 'queued' || status === 'waiting_user';
+
+            if (status === 'waiting_user') {
+                waitingCount += 1;
+                previewCandidates.push({
+                    priority: 0,
+                    item: {
+                        id: String(task.id),
+                        status: 'waiting_user',
+                        familiar_title: famTitle,
+                        title: taskTitle || famTitle,
+                        line: extractQuestionPreviewLine(task.question) || truncateBadgeLine(task.doing || '', 60),
+                        detail_ref: resolvePreviewDetailRef(task, null)
+                    }
+                });
+            } else if (status === 'failed' || status === 'blocked') {
+                var fKey = failKeyOf(task);
+                var isFailedUnread = !ballReadFailedKeys[fKey];
+                if (isFailedUnread) {
+                    failedUnreadCount += 1;
+                }
+                previewCandidates.push({
+                    priority: isFailedUnread ? 1 : 4,
+                    item: attachTerminalSeenKey({
+                        id: String(task.id),
+                        status: status,
+                        familiar_title: famTitle,
+                        title: taskTitle || famTitle,
+                        line: truncateBadgeLine(resolveTaskOutcomeBrief(task) || task.error || task.reason || '', 60),
+                        detail_ref: resolvePreviewDetailRef(task, null)
+                    }, 'fail:' + fKey)
+                });
+            } else if (status === 'running' || status === 'queued') {
+                runningCount += 1;
+                previewCandidates.push({
+                    priority: 2,
+                    item: {
+                        id: String(task.id),
+                        status: status,
+                        familiar_title: famTitle,
+                        title: taskTitle || famTitle,
+                        line: truncateBadgeLine(task.doing || '', 60),
+                        detail_ref: resolvePreviewDetailRef(task, null)
+                    }
+                });
+            } else if (status === 'completed') {
+                var dKey = doneKeyOf(task);
+                if (!ballClearedDoneKeys[dKey]) {
+                    var recorded = ballRecentDoneTimes[dKey];
+                    if (typeof recorded !== 'number') {
+                        recorded = Number(task.terminal_at) || now;
+                        ballRecentDoneTimes[dKey] = recorded;
+                    }
+                    var remaining = BALL_RECENT_DONE_TTL_MS - (now - recorded);
+                    if (remaining > 0) {
+                        recentDoneCount += 1;
+                        if (remaining < earliestDoneRemaining) earliestDoneRemaining = remaining;
+                        previewCandidates.push({
+                            priority: 3,
+                            item: attachTerminalSeenKey({
+                                id: String(task.id),
+                                status: 'completed',
+                                familiar_title: famTitle,
+                                title: taskTitle || famTitle,
+                                line: truncateBadgeLine(resolveTaskOutcomeBrief(task) || '', 60),
+                                detail_ref: resolvePreviewDetailRef(task, null)
+                            }, 'done:' + dKey)
+                        });
+                    }
+                }
+            }
+
+            if (underWay && Array.isArray(task.sub_questions)) {
+                task.sub_questions.forEach(function (sub) {
+                    if (!sub || typeof sub !== 'object' || !sub.id || !sub.question || typeof sub.question !== 'object') return;
+                    waitingCount += 1;
+                    var subFam = resolvePreviewFamiliarTitle(task, sub);
+                    var subTitle = truncateBadgeLine(sub.title || sub.name || taskTitle || subFam, 40);
+                    previewCandidates.push({
+                        priority: 0,
+                        item: {
+                            id: String(sub.id),
+                            status: 'waiting_user',
+                            familiar_title: subFam,
+                            title: subTitle,
+                            line: extractQuestionPreviewLine(sub.question),
+                            detail_ref: resolvePreviewDetailRef(task, sub)
+                        }
+                    });
+                });
+            }
+        });
+
+        var hasTaskSignals = waitingCount > 0 || failedUnreadCount > 0 || runningCount > 0 || recentDoneCount > 0;
+        if (waitingCount === 0 && I.nekoPowerAskWaiting === true) {
+            waitingCount = 1;
+        }
+
+        scheduleRecentDoneExpiry(recentDoneCount > 0 ? earliestDoneRemaining : 0);
+
+        var mode = 'none';
+        var badgeText = '';
+        if (waitingCount > 0) {
+            mode = 'waiting';
+            badgeText = waitingCount >= 10 ? '+' : String(waitingCount);
+        } else if (failedUnreadCount > 0) {
+            mode = 'failed';
+            badgeText = '!';
+        } else if (runningCount > 0) {
+            mode = 'running';
+            badgeText = runningCount >= 10 ? '+' : String(runningCount);
+        } else if (recentDoneCount > 0) {
+            mode = 'done';
+            badgeText = '✓';
+        }
+
+        previewCandidates.sort(function (a, b) { return a.priority - b.priority; });
+        var tasksPreview = previewCandidates.slice(0, BALL_PREVIEW_MAX_ITEMS).map(function (entry) { return entry.item; });
+
+        var label = '';
+        if (mode !== 'none') {
+            if (!hasTaskSignals && I.nekoPowerAskWaiting === true) {
+                label = nekoPowerAskWaitingLabel();
+            } else {
+                var parts = [];
+                if (waitingCount > 0) {
+                    parts.push(interpolateBadgeText(
+                        I.getI18nText('chat.ballBadgeWaitingCount', '{{count}} 件等你回话'),
+                        { count: waitingCount }
+                    ));
+                }
+                if (failedUnreadCount > 0) {
+                    parts.push(interpolateBadgeText(
+                        I.getI18nText('chat.ballBadgeFailedCount', '{{count}} 件执行出错'),
+                        { count: failedUnreadCount }
+                    ));
+                }
+                if (runningCount > 0) {
+                    parts.push(interpolateBadgeText(
+                        I.getI18nText('chat.ballBadgeRunningCount', '{{count}} 只使魔进行中'),
+                        { count: runningCount }
+                    ));
+                }
+                if (recentDoneCount > 0) {
+                    parts.push(interpolateBadgeText(
+                        I.getI18nText('chat.ballBadgeDoneCount', '{{count}} 件任务已完成'),
+                        { count: recentDoneCount }
+                    ));
+                }
+                var sep = I.getI18nText('chat.ballBadgeSeparator', '，');
+                label = parts.join(sep);
+            }
+        }
+
+        return {
+            waiting: waitingCount > 0,
+            label: label,
+            mode: mode,
+            badge_text: badgeText,
+            counts: {
+                waiting: waitingCount,
+                failed_unread: failedUnreadCount,
+                running: runningCount,
+                recent_done: recentDoneCount
+            },
+            tasks_preview: tasksPreview
+        };
+    }
+
+    function ensureNekoPowerAskBadge(shell) {
+        var badge = shell.querySelector('.' + NEKOPOWER_ASK_BADGE_CLASS);
+        if (badge) return badge;
+        badge = document.createElement('span');
+        badge.className = NEKOPOWER_ASK_BADGE_CLASS;
+        badge.setAttribute('aria-hidden', 'true');
+        var handle = I.getHeader();
+        (handle || shell).appendChild(badge);
+        return badge;
+    }
+
+    function applyBallBadgeDom(state) {
+        var shell = I.getShell();
+        if (!shell) return;
+        if (state.mode !== 'none') {
+            var badge = ensureNekoPowerAskBadge(shell);
+            badge.textContent = state.badge_text;
+            shell.setAttribute('data-neko-ball-badge-mode', state.mode);
+        } else {
+            shell.removeAttribute('data-neko-ball-badge-mode');
+            var existingBadge = shell.querySelector('.' + NEKOPOWER_ASK_BADGE_CLASS);
+            if (existingBadge) existingBadge.textContent = '';
+        }
+        if (state.waiting) {
+            shell.setAttribute('data-nekopower-ask-waiting', 'true');
+        } else {
+            shell.removeAttribute('data-nekopower-ask-waiting');
+        }
+        var handle = I.getHeader();
+        if (!handle) return;
+        if (state.mode !== 'none' && I.minimized && state.label) {
+            if (!nekoPowerAskBadgeTooltipShown) {
+                nekoPowerAskBadgeReplacedTooltip = handle.getAttribute('data-neko-tooltip');
+            }
+            handle.setAttribute('data-neko-tooltip', state.label);
+            nekoPowerAskBadgeTooltipShown = true;
+        } else if (nekoPowerAskBadgeTooltipShown) {
+            if (nekoPowerAskBadgeReplacedTooltip === null) handle.removeAttribute('data-neko-tooltip');
+            else handle.setAttribute('data-neko-tooltip', nekoPowerAskBadgeReplacedTooltip);
+            nekoPowerAskBadgeTooltipShown = false;
+            nekoPowerAskBadgeReplacedTooltip = null;
+        }
+    }
+
+    function markBallBadgeSeenInternal(seenTerminalKeys) {
+        var mutated = false;
+        var curLanlan = readActiveLanlanFilter();
+        var allowedKeys = null;
+        if (Array.isArray(seenTerminalKeys)) {
+            allowedKeys = Object.create(null);
+            seenTerminalKeys.forEach(function (key) {
+                if (typeof key === 'string' && key) allowedKeys[key] = true;
+            });
+        }
+        (Array.isArray(ballTrackedTasks) ? ballTrackedTasks : []).forEach(function (task) {
+            if (!task || typeof task !== 'object' || !task.id) return;
+            if (curLanlan && task.lanlan_name && task.lanlan_name !== curLanlan) return;
+            var seenKey = terminalSeenKeyOf(task);
+            if (!seenKey) return;
+            if (allowedKeys && !allowedKeys[seenKey]) return;
+            if (task.status === 'failed' || task.status === 'blocked') {
+                var fKey = failKeyOf(task);
+                if (!ballReadFailedKeys[fKey]) {
+                    ballReadFailedKeys[fKey] = true;
+                    mutated = true;
+                }
+            } else if (task.status === 'completed') {
+                var dKey = doneKeyOf(task);
+                if (!ballClearedDoneKeys[dKey]) {
+                    ballClearedDoneKeys[dKey] = true;
+                    delete ballRecentDoneTimes[dKey];
+                    mutated = true;
+                }
+            }
+        });
+        return mutated;
+    }
+
+    function refreshBallBadgeAndNotify(forceEmit) {
+        var state = computeBallBadgeState();
+        I.ballBadgeState = state;
+        applyBallBadgeDom(state);
+        var signature = JSON.stringify(state);
+        var changed = signature !== lastDispatchedBallBadgeSignature;
+        if (forceEmit || changed) {
+            if (lastDispatchedBallBadgeSignature || state.mode !== 'none' || forceEmit) {
+                lastDispatchedBallBadgeSignature = signature;
+                I.dispatchHostEvent('nekopower-ask-waiting-change', state);
+            }
+        }
+        var previewSig = JSON.stringify(state.tasks_preview);
+        if (previewSig !== lastNotifiedPreviewSignature) {
+            lastNotifiedPreviewSignature = previewSig;
+            if (typeof I.syncMinimizedChatMessage === 'function') {
+                I.syncMinimizedChatMessage();
+            }
+        }
+    }
+
+    I.ballBadgeState = computeBallBadgeState();
+
+    I.getBallTasksPreview = function getBallTasksPreview() {
+        return (I.ballBadgeState && Array.isArray(I.ballBadgeState.tasks_preview))
+            ? I.ballBadgeState.tasks_preview
+            : [];
+    };
+
+    I.markBallBadgeSeen = function markBallBadgeSeen(seenTerminalKeys) {
+        if (markBallBadgeSeenInternal(seenTerminalKeys)) {
+            refreshBallBadgeAndNotify(false);
+        }
+    };
+
+    I.syncAgentTaskBadge = function syncAgentTaskBadge(tasks) {
+        if (Array.isArray(tasks)) {
+            ballTrackedTasks = tasks.slice();
+        } else if (window._agentTaskMap && typeof window._agentTaskMap.values === 'function') {
+            ballTrackedTasks = Array.from(window._agentTaskMap.values());
+        } else {
+            ballTrackedTasks = [];
+        }
+        refreshBallBadgeAndNotify(false);
+    };
+
+    I.syncNekoPowerAskBadge = function syncNekoPowerAskBadge() {
+        if (!I.minimized) {
+            markBallBadgeSeenInternal();
+        }
+        var state = computeBallBadgeState();
+        I.ballBadgeState = state;
+        applyBallBadgeDom(state);
+        var signature = JSON.stringify(state);
+        if (lastDispatchedBallBadgeSignature && signature !== lastDispatchedBallBadgeSignature) {
+            lastDispatchedBallBadgeSignature = signature;
+            I.dispatchHostEvent('nekopower-ask-waiting-change', state);
+        }
+    };
+
+    // 作为 React 的宿主回调（z.function 校验返回值为 void），不能有返回值。
+    I.handleNekoPowerAskWaitingChange = function handleNekoPowerAskWaitingChange(waiting) {
+        var next = waiting === true;
+        var changed = next !== I.nekoPowerAskWaiting;
+        I.nekoPowerAskWaiting = next;
+        var state = computeBallBadgeState();
+        I.ballBadgeState = state;
+        applyBallBadgeDom(state);
+        if (!changed) return;
+        var signature = JSON.stringify(state);
+        if (signature !== lastDispatchedBallBadgeSignature) {
+            lastDispatchedBallBadgeSignature = signature;
+            I.dispatchHostEvent('nekopower-ask-waiting-change', state);
+        }
+    };
+
+    window.addEventListener('neko:agent-tasks-updated', function (event) {
+        var detail = event && event.detail ? event.detail : null;
+        I.syncAgentTaskBadge(detail && Array.isArray(detail.tasks) ? detail.tasks : null);
+    });
+
+    // 换了界面语言：按新语言重算角标悬停文案并通知桌面壳（空闲态不发空事件）。
+    window.addEventListener('localechange', function () {
+        if (!I.ballBadgeState || I.ballBadgeState.mode === 'none') return;
+        refreshBallBadgeAndNotify(true);
+    });
+
     I.setCompactChatState = function setCompactChatState(nextCompactChatState) {
         var normalized = I.normalizeCompactChatState(nextCompactChatState);
         if (normalized === 'input' && (I.state.homeTutorialInputLocked || I.isHomeTutorialInteractionLocked())) {
@@ -1628,6 +2170,10 @@
     }
 
     I._handleIdleCat1PlaygroundYarnRequest = function _handleIdleCat1PlaygroundYarnRequest(event) {
+        // The desktop Pet already sends this request through main to the compact
+        // preload, which waits for the native transition to unlock.
+        var detail = event && event.detail;
+        if (window.__NEKO_DESKTOP_RUNTIME__ && detail?.via === 'broadcast-channel') return;
         if (I.getCurrentChatSurfaceMode() === 'minimized') return;
         if (I.isMinimizeTransitioning && I.pendingChatSurfaceMode
             && I.pendingChatSurfaceMode.mode === 'minimized'
@@ -2191,6 +2737,8 @@
             shell.setAttribute('data-chat-surface-mode', surfaceMode);
             shell.setAttribute('data-compact-chat-state', I.getCurrentCompactChatState());
         }
+        I.syncNekoPowerAskBadge();
+        I.syncMinimizedChatMessage?.();
         I.scheduleCompactMinimizeBallTracking();
     }
 

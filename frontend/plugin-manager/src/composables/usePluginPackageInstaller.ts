@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { messageKeyReady } from '@/i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
@@ -150,7 +151,7 @@ export function usePluginPackageInstaller() {
       const isPackageFailure = errorCode === 'PLUGIN_UPGRADE_ROLLED_BACK'
         || errorCode.startsWith('PLUGIN_PACKAGE_')
       if (installPlan.value && errorCode && !isPackageFailure) {
-        ElMessage.error(t(resolvePluginInstallErrorKey(errorCode)))
+        ElMessage.error(t(await messageKeyReady(resolvePluginInstallErrorKey(errorCode))))
       } else {
         ElMessage.error(resolvePluginPackageErrorMessage(
           error,

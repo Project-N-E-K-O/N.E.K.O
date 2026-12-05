@@ -19,15 +19,15 @@
       <el-button data-testid="surface-apply-locale" @click="applyDocumentLocale">{{ t('common.surfaceApplyLanguage') }}</el-button>
     </div>
 
-    <!-- Preserve standard alert/confirm/prompt behavior authored by static plugins. -->
+    <!-- Preserve standard alert/confirm/prompt behavior authored by static and service plugins. -->
     <iframe
-      v-if="surface.mode === 'static' && surfaceUrl"
+      v-if="shouldRenderExternalIframe"
       ref="iframeRef"
-      :key="iframeKey"
+      :key="`${iframeKey}:${staticSandbox}`"
       :src="surfaceUrl"
       :title="surfaceTitle"
       class="hosted-surface-frame__iframe"
-      sandbox="allow-scripts allow-forms allow-popups allow-same-origin allow-modals"
+      :sandbox="staticSandbox"
       allow="fullscreen"
       @load="handleLoad"
       @error="handleError"
@@ -57,7 +57,17 @@
       <p v-if="loading" class="hosted-surface-frame__slow-message" aria-live="polite">
         <span v-if="loadSlow" data-testid="surface-load-slow">{{ t('plugins.ui.loadingSlow') }}</span>
       </p>
-      <div v-if="surface.available !== false && (surface.mode === 'hosted-tsx' || surface.mode === 'markdown')" class="hosted-surface-frame__load-actions">
+      <div v-if="surface.available !== false && surface.mode === 'service' && !isPluginRunning" class="hosted-surface-frame__load-actions">
+        <el-button
+          type="primary"
+          :loading="startingServicePlugin"
+          data-testid="surface-start-plugin"
+          @click="handleStartServicePlugin"
+        >
+          {{ t('plugins.start') }}
+        </el-button>
+      </div>
+      <div v-else-if="surface.available !== false && (surface.mode === 'hosted-tsx' || surface.mode === 'markdown')" class="hosted-surface-frame__load-actions">
         <template v-if="error || (loading && loadActionsAvailable)">
           <el-button v-if="!rendererReloadRequired" data-testid="surface-retry" @click="loadHostedTsx">{{ t('market.retry') }}</el-button>
           <el-button data-testid="surface-open-logs" @click="emit('openLogs')">{{ t('plugins.ui.openLogs') }}</el-button>
@@ -73,19 +83,21 @@
       </div>
     </div>
 
-    <template v-for="dialog in activeParseDocumentConfirmDialogs" :key="dialog.token">
+    <!-- One host-rendered confirmation at a time; sandboxed panels have no allow-modals. -->
+    <template v-for="dialog in activeHostedConfirmDialogs" :key="dialog.token">
       <el-dialog
         :model-value="true"
-        :title="t('common.confirm')"
-        :append-to="parseDocumentConfirmAppendTarget"
+        :title="dialog.title"
+        :append-to="hostedConfirmAppendTarget"
         append-to-body
         :close-on-click-modal="false"
         width="min(440px, calc(100vw - 32px))"
-        data-testid="parse-document-confirm-dialog"
+        :data-testid="`${dialog.testIdPrefix}-dialog`"
         :before-close="dialog.cancel"
         @update:model-value="(open: boolean) => { if (!open) dialog.cancel() }"
         @close="dialog.cancel"
       >
+        <!-- Plugin-supplied text: plain-text interpolation only, never v-html. -->
         <p class="hosted-surface-frame__confirm-message">{{ dialog.message }}</p>
         <ul
           v-if="dialog.fileNames.length"
@@ -93,15 +105,12 @@
           data-testid="parse-document-confirm-files"
         >
           <li v-for="(name, index) in dialog.fileNames" :key="index">{{ name }}</li>
-          <li v-if="dialog.hiddenCount > 0" class="hosted-surface-frame__confirm-more">
-            {{ t('plugins.ui.parseDocumentConfirmMore', { count: dialog.hiddenCount }) }}
-          </li>
         </ul>
         <template #footer>
-          <el-button data-testid="parse-document-confirm-cancel" @click="dialog.cancel">
+          <el-button :data-testid="`${dialog.testIdPrefix}-cancel`" @click="dialog.cancel">
             {{ t('common.cancel') }}
           </el-button>
-          <el-button type="primary" data-testid="parse-document-confirm-ok" @click="dialog.accept">
+          <el-button type="primary" :data-testid="`${dialog.testIdPrefix}-ok`" @click="dialog.accept">
             {{ t('common.confirm') }}
           </el-button>
         </template>
@@ -111,18 +120,27 @@
 </template>
 
 <script setup lang="ts">
+import { getActivePinia } from 'pinia'
 import { computed, onMounted, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Document, Loading, WarningFilled } from '@element-plus/icons-vue'
 import { callPluginHostedSurfaceAction, getPluginHostedSurfaceContext, getPluginHostedSurfaceSource, parseHostedDocument } from '@/api/plugins'
 import { loadTsxRenderer, loadMarkdownRenderer } from '@/components/plugin/hosted/rendererModules'
-import { openExternalUrl, openLocalPath } from '@/utils/openExternal'
+import {
+  MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE,
+  PARSE_DOCUMENT_COLLECT_MS,
+  acquireHostedDocumentParseSlot,
+} from '@/components/plugin/hosted/hostedDocumentParse'
+import { NO_DESKTOP_BRIDGE, openExternalUrl, openVerifiedLocalPath, resolvePathWithinRoots } from '@/utils/openExternal'
 import { PANEL_FILL_HEIGHT } from '@/utils/constants'
 import type { PluginUiSurface } from '@/types/api'
 import { OptionalModuleError } from '@/utils/retryableModule'
-import { ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { usePluginDisplayFrame } from '@/composables/usePluginDisplay'
 import { displayRevision } from '@/composables/usePluginDisplayDialog'
+import { usePluginStartGate } from '@/composables/usePluginStartGate'
+import { showActionError } from '@/composables/usePluginStopAction'
+import { usePluginStore } from '@/stores/plugin'
 
 const props = withDefaults(defineProps<{
   pluginId: string
@@ -144,11 +162,28 @@ const emit = defineEmits<{
 }>()
 
 const { locale, t } = useI18n()
+const pluginStore = getActivePinia() ? usePluginStore() : null
+const startGate = getActivePinia() ? usePluginStartGate() : null
+const startingServicePlugin = ref(false)
+const isExternalIframeMode = computed(() => props.surface.mode === 'static' || props.surface.mode === 'service')
+const isPluginRunning = computed(() => pluginStore?.getPluginById(props.pluginId)?.status === 'running')
+const staticSandbox = computed(() => {
+  const flags = 'allow-scripts allow-forms allow-popups allow-same-origin allow-modals'
+  return props.surface.kind === 'panel' && props.surface.permissions?.includes('file:download')
+    ? flags + ' allow-downloads'
+    : flags
+})
+const staticDocumentSandbox = computed(() => isExternalIframeMode.value ? staticSandbox.value : null)
 const iframeRef = ref<HTMLIFrameElement | null>(null)
 const displayTarget = ref<HTMLElement | null>(null)
 const display = usePluginDisplayFrame({
   target: displayTarget,
-  active: () => props.active && props.surface.kind === 'panel' && props.surface.available !== false,
+  active: () => (
+    props.active
+    && props.surface.kind === 'panel'
+    && props.surface.available !== false
+    && (props.surface.mode !== 'service' || isPluginRunning.value)
+  ),
   identity: () => `${props.pluginId}:${props.surface.kind}:${props.surface.id}:${props.surface.mode}:${props.surface.entry}:${props.surface.url}`,
   name: () => props.pluginId,
   connect: (connectionId) => {
@@ -185,109 +220,209 @@ let currentLoadId = 0
 let sourceController: AbortController | null = null
 let hostedRequestGeneration = 0
 let componentMounted = false
-type ParseDocumentConfirmOutcome = 'confirm' | 'user_cancel' | 'host_cancel'
-type ParseDocumentConfirmEntry = {
+// Host-rendered confirmation shared by document parsing and panel actions.
+// 'host_cancel' means the host dropped it (cancel message, surface switch,
+// unmount) and nobody is waiting for an answer; 'timeout' means its deadline
+// passed while still open.
+type HostedConfirmOutcome = 'confirm' | 'user_cancel' | 'host_cancel' | 'timeout'
+type HostedConfirmEntry = {
   requestId: string
+  // parseDocument only: the file name shown in the dialog.
   fileName: string
-  resolve: (outcome: ParseDocumentConfirmOutcome) => void
+  resolve: (outcome: HostedConfirmOutcome) => void
 }
-// parseDocument requests that arrive while a confirmation is open (for
-// example one call per file in a single drop handler) join that confirmation,
-// so the user answers once for the whole batch. The object is replaced on
-// every change so the shallowRef re-renders the dialog.
-type PendingParseDocumentConfirm = {
+// An action confirmation has one entry. A parseDocument confirmation collects
+// the calls that arrive within PARSE_DOCUMENT_COLLECT_MS of the first one (one
+// call per file from the same user action) and is shown only after that, so
+// the list on screen is exactly what "confirm" allows. Later calls never join
+// a confirmation that is already shown. The object is replaced on every change
+// so the shallowRef re-renders the dialog.
+type PendingHostedConfirm = {
   token: number
+  title: string
+  // Action confirmations only; a parseDocument message is built from entries.
+  message: string
   pluginId: string
-  entries: ParseDocumentConfirmEntry[]
+  testIdPrefix: string
+  kind: 'parseDocument' | 'action'
+  entries: HostedConfirmEntry[]
+  collecting: boolean
   accept: () => void
   cancel: () => void
+  dispose: () => void
 }
-const MAX_PARSE_DOCUMENT_CONFIRM_BATCH = 20
-const MAX_PARSE_DOCUMENT_CONFIRM_LISTED_FILES = 5
-let parseDocumentConfirmToken = 0
-const pendingParseDocumentConfirm = shallowRef<PendingParseDocumentConfirm | null>(null)
-const activeParseDocumentConfirmDialogs = computed(() => {
-  const pending = pendingParseDocumentConfirm.value
-  if (!pending || !pending.entries.length) return []
-  const { entries } = pending
-  if (entries.length === 1) {
-    return [{
-      token: pending.token,
-      message: t('plugins.ui.parseDocumentConfirm', { plugin: pending.pluginId, file: entries[0].fileName }),
-      fileNames: [] as string[],
-      hiddenCount: 0,
-      accept: pending.accept,
-      cancel: pending.cancel,
-    }]
+let hostedConfirmToken = 0
+const pendingHostedConfirm = shallowRef<PendingHostedConfirm | null>(null)
+const activeHostedConfirmDialogs = computed(() => {
+  const pending = pendingHostedConfirm.value
+  if (!pending || pending.collecting || !pending.entries.length) return []
+  let message = pending.message
+  let fileNames: string[] = []
+  if (pending.kind === 'parseDocument') {
+    if (pending.entries.length === 1) {
+      message = t('plugins.ui.parseDocumentConfirm', { plugin: pending.pluginId, file: pending.entries[0].fileName })
+    } else {
+      message = t('plugins.ui.parseDocumentConfirmBatch', { plugin: pending.pluginId, count: pending.entries.length })
+      fileNames = pending.entries.map((entry) => entry.fileName)
+    }
   }
-  const fileNames = entries.slice(0, MAX_PARSE_DOCUMENT_CONFIRM_LISTED_FILES).map((entry) => entry.fileName)
   return [{
     token: pending.token,
-    message: t('plugins.ui.parseDocumentConfirmBatch', { plugin: pending.pluginId, count: entries.length }),
+    title: pending.title,
+    message,
     fileNames,
-    hiddenCount: entries.length - fileNames.length,
+    testIdPrefix: pending.testIdPrefix,
     accept: pending.accept,
     cancel: pending.cancel,
   }]
 })
+// Directories this plugin's panel may open, taken only from the host's own
+// context reads. Never from the panel's messages.
+let openPathRoots: string[] | null = null
 const fullscreenRevision = ref(0)
 function handleFullscreenChange() {
   fullscreenRevision.value += 1
 }
-const parseDocumentConfirmAppendTarget = computed<string | HTMLElement>(() => {
+// Overlays must live inside the fullscreen element to stay visible.
+function fullscreenOverlayTarget(): HTMLElement | null {
+  const target = displayTarget.value
+  if (typeof document !== 'undefined' && target && document.fullscreenElement === target) return target
+  return null
+}
+const hostedConfirmAppendTarget = computed<string | HTMLElement>(() => {
   void displayRevision.value
   void fullscreenRevision.value
-  void pendingParseDocumentConfirm.value
-  const target = displayTarget.value
-  if (typeof document !== 'undefined' && target && document.fullscreenElement === target) {
-    return target
-  }
-  return 'body'
+  void pendingHostedConfirm.value
+  return fullscreenOverlayTarget() ?? 'body'
 })
+type HostMessageEntry = { target: HTMLElement; handle: { close: () => void } | undefined }
+const openHostMessages = new Map<string, HostMessageEntry>()
+function showHostMessage(type: 'warning' | 'error', message: string) {
+  // Element Plus grouping is not used: a grouped message is reused in place
+  // and would stay on its old mount target after entering or leaving
+  // fullscreen. Instead, a repeat of a message that is still visible on the
+  // same target is dropped, and one on another target is replaced.
+  const target = fullscreenOverlayTarget() ?? document.body
+  const key = `${type}\u0000${message}`
+  const existing = openHostMessages.get(key)
+  if (existing && existing.target === target) return
+  existing?.handle?.close()
+  const entry: HostMessageEntry = { target, handle: undefined }
+  openHostMessages.set(key, entry)
+  entry.handle = ElMessage({
+    type,
+    message,
+    appendTo: target,
+    onClose: () => {
+      if (openHostMessages.get(key) === entry) openHostMessages.delete(key)
+    },
+  })
+}
 const hostedDocumentControllers = new Map<string, AbortController>()
+// parseDocument requests of this surface from the confirmation until the
+// response: they count toward MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE.
+const activeHostedDocumentRequests = new Set<string>()
 const hostedActionControllers = new Map<string, AbortController>()
 const contextControllers = new Set<AbortController>()
 let contextQueue: Promise<unknown> = Promise.resolve()
 
-function settlePendingParseDocumentConfirm(outcome: ParseDocumentConfirmOutcome, token?: number) {
-  const current = pendingParseDocumentConfirm.value
+function settlePendingHostedConfirm(
+  outcome: HostedConfirmOutcome,
+  filter?: { token?: number; requestId?: string },
+) {
+  const current = pendingHostedConfirm.value
   if (!current) return
-  if (token !== undefined && current.token !== token) return
-  pendingParseDocumentConfirm.value = null
-  for (const entry of current.entries) entry.resolve(outcome)
-}
-
-function releasePendingParseDocumentConfirm(requestIdToCancel?: string) {
-  if (requestIdToCancel === undefined) {
-    settlePendingParseDocumentConfirm('host_cancel')
-    return
+  if (filter?.token !== undefined && current.token !== filter.token) return
+  let settled = current.entries
+  let remaining: HostedConfirmEntry[] = []
+  if (filter?.requestId !== undefined) {
+    // Only that request leaves; the rest of a parseDocument batch stays open.
+    settled = current.entries.filter((entry) => entry.requestId === filter.requestId)
+    if (!settled.length) return
+    remaining = current.entries.filter((entry) => entry.requestId !== filter.requestId)
   }
-  const current = pendingParseDocumentConfirm.value
-  if (!current) return
-  const released = current.entries.filter((entry) => entry.requestId === requestIdToCancel)
-  if (!released.length) return
-  const remaining = current.entries.filter((entry) => entry.requestId !== requestIdToCancel)
-  pendingParseDocumentConfirm.value = remaining.length ? { ...current, entries: remaining } : null
-  for (const entry of released) entry.resolve('host_cancel')
+  if (remaining.length) {
+    pendingHostedConfirm.value = { ...current, entries: remaining }
+  } else {
+    pendingHostedConfirm.value = null
+    current.dispose()
+  }
+  for (const entry of settled) entry.resolve(outcome)
 }
 
-function requestParseDocumentConfirm(requestId: string, fileName: string): Promise<ParseDocumentConfirmOutcome> {
-  return new Promise<ParseDocumentConfirmOutcome>((resolve) => {
-    const entry: ParseDocumentConfirmEntry = { requestId, fileName, resolve }
-    const current = pendingParseDocumentConfirm.value
-    if (current) {
-      pendingParseDocumentConfirm.value = { ...current, entries: [...current.entries, entry] }
-      return
-    }
-    const token = ++parseDocumentConfirmToken
-    pendingParseDocumentConfirm.value = {
+function releasePendingHostedConfirm(requestIdToCancel?: string) {
+  settlePendingHostedConfirm(
+    'host_cancel',
+    requestIdToCancel !== undefined ? { requestId: requestIdToCancel } : undefined,
+  )
+}
+
+// Callers must check pendingHostedConfirm first: confirmations are serialized.
+function openHostedConfirm(options: {
+  requestId: string
+  title: string
+  message: string
+  testIdPrefix: string
+  kind: 'parseDocument' | 'action'
+  // parseDocument only.
+  fileName?: string
+  // When set, the dialog closes itself with 'timeout' at this time.
+  deadline?: number
+}): Promise<HostedConfirmOutcome> {
+  const token = ++hostedConfirmToken
+  return new Promise<HostedConfirmOutcome>((resolve) => {
+    const deadline = options.deadline
+    const timer = deadline === undefined
+      ? undefined
+      : window.setTimeout(() => settlePendingHostedConfirm('timeout', { token }), Math.max(0, deadline - Date.now()))
+    const collectTimer = options.kind === 'parseDocument'
+      ? window.setTimeout(() => {
+        const current = pendingHostedConfirm.value
+        if (current?.token === token) pendingHostedConfirm.value = { ...current, collecting: false }
+      }, PARSE_DOCUMENT_COLLECT_MS)
+      : undefined
+    pendingHostedConfirm.value = {
       token,
+      title: options.title,
+      message: options.message,
       pluginId: props.pluginId,
-      entries: [entry],
-      accept: () => settlePendingParseDocumentConfirm('confirm', token),
-      cancel: () => settlePendingParseDocumentConfirm('user_cancel', token),
+      testIdPrefix: options.testIdPrefix,
+      kind: options.kind,
+      entries: [{ requestId: options.requestId, fileName: options.fileName ?? '', resolve }],
+      collecting: collectTimer !== undefined,
+      accept: () => {
+        // The dialog is not rendered while collecting; refuse a stray accept.
+        if (pendingHostedConfirm.value?.collecting) return
+        settlePendingHostedConfirm('confirm', { token })
+      },
+      cancel: () => settlePendingHostedConfirm('user_cancel', { token }),
+      dispose: () => {
+        if (timer !== undefined) window.clearTimeout(timer)
+        if (collectTimer !== undefined) window.clearTimeout(collectTimer)
+      },
     }
   })
+}
+
+// Adds a parseDocument call to the confirmation that is still collecting
+// calls from the same user action. Callers check that it is collecting.
+function joinParseDocumentConfirm(requestId: string, fileName: string): Promise<HostedConfirmOutcome> {
+  return new Promise<HostedConfirmOutcome>((resolve) => {
+    const current = pendingHostedConfirm.value!
+    pendingHostedConfirm.value = { ...current, entries: [...current.entries, { requestId, fileName, resolve }] }
+  })
+}
+
+// Split host-only fields off a context read. `paths` holds absolute local
+// directories (they include the OS user name); the host keeps them for the
+// open-path check and never forwards them into the panel iframe.
+function splitHostOnlyContext<T>(context: T): { context: T; roots: string[] } {
+  if (!context || typeof context !== 'object' || Array.isArray(context)) return { context, roots: [] }
+  const { paths, ...panelContext } = context as Record<string, unknown>
+  const record = paths && typeof paths === 'object' ? paths as Record<string, unknown> : {}
+  const roots = [record.plugin_dir, record.plugin_dir_unresolved, record.data_dir]
+    .filter((value): value is string => typeof value === 'string' && !!value.trim())
+  return { context: panelContext as T, roots }
 }
 
 function readContextInOrder() {
@@ -299,7 +434,9 @@ function readContextInOrder() {
     const controller = new AbortController()
     contextControllers.add(controller)
     try {
-      return await getPluginHostedSurfaceContext(pluginId, params, { signal: controller.signal, suppressErrorMessage: true })
+      const split = splitHostOnlyContext(await getPluginHostedSurfaceContext(pluginId, params, { signal: controller.signal, suppressErrorMessage: true }))
+      if (componentMounted && generation === hostedRequestGeneration) openPathRoots = split.roots
+      return split.context
     } finally { contextControllers.delete(controller) }
   })
   contextQueue = task.catch(() => {})
@@ -307,7 +444,8 @@ function readContextInOrder() {
 }
 
 function abortAllHostedRequests(reason: string) {
-  releasePendingParseDocumentConfirm()
+  releasePendingHostedConfirm()
+  openPathRoots = null
   for (const controller of contextControllers) controller.abort(reason)
   contextControllers.clear()
   contextQueue = Promise.resolve()
@@ -319,6 +457,11 @@ function abortAllHostedRequests(reason: string) {
 
 const HOST_STARTUP_RETRY_DELAYS_MS = [100, 200, 400, 800, 1600] as const
 const MAX_HOSTED_DOCUMENT_BYTES = 16 * 1024 * 1024
+const DEFAULT_HOSTED_CONFIRM_MS = 120000
+const MAX_HOSTED_CONFIRM_MS = 10 * 60 * 1000
+// Must stay in sync with the margin the panel runtime adds to its confirm request.
+const HOSTED_CONFIRM_RESPONSE_MARGIN_MS = 5000
+const MAX_HOSTED_CONFIRM_MESSAGE_CHARS = 2000
 const HOSTED_DOCUMENT_MIME_BY_EXTENSION = {
   pdf: 'application/pdf',
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -348,13 +491,26 @@ const surfaceUrl = computed(() => {
     // Later this URL should come from the unified surface metadata.
     return `/plugin/${encodeURIComponent(props.pluginId)}/ui/`
   }
+  if (props.surface.mode === 'service') {
+    return `/plugin/${encodeURIComponent(props.pluginId)}/service/`
+  }
   return ''
 })
+
+const shouldRenderExternalIframe = computed(() => (
+  (props.surface.mode === 'static' && Boolean(surfaceUrl.value))
+  || (
+    props.surface.mode === 'service'
+    && props.surface.available !== false
+    && isPluginRunning.value
+    && Boolean(surfaceUrl.value)
+  )
+))
 
 // PR #1480 review-fix 1.30: trust boundary for postMessage between this
 // component and the embedded iframe. Two iframe modes coexist:
 //
-//   - ``surface.mode === 'static'``: iframe loads ``surfaceUrl`` (an http(s)
+//   - ``surface.mode === 'static'`` / ``'service'``: iframe loads ``surfaceUrl`` (an http(s)
 //     URL or a same-origin path). Legacy static plugins rely on same-origin
 //     `/runs`, `/security/csrf-token`, `/plugin/{id}/ui-api/*`, ES modules,
 //     and `localStorage`, so keep same-origin until static plugins move to a
@@ -366,7 +522,7 @@ const surfaceUrl = computed(() => {
 //     origin), so we accept the literal string ``'null'`` as the trusted
 //     origin sentinel for srcdoc iframes.
 const trustedIframeOrigin = computed(() => {
-  if (props.surface.mode === 'static') {
+  if (isExternalIframeMode.value) {
     const url = surfaceUrl.value
     if (!url) return window.location.origin
     try {
@@ -391,6 +547,7 @@ const placeholderTitle = computed(() => {
   if (loading.value) return loadPhaseTitle.value
   if (error.value) return t('plugins.ui.loadError')
   if (props.surface.available === false) return t('plugins.ui.surfaceUnavailable')
+  if (props.surface.mode === 'service' && !isPluginRunning.value) return t('plugins.ui.serviceNotRunningTitle')
   if (props.surface.mode === 'hosted-tsx') return t('plugins.ui.hostedTsxPending')
   if (props.surface.mode === 'markdown') return t('plugins.ui.markdownPending')
   if (props.surface.mode === 'auto') return t('plugins.ui.autoPending')
@@ -410,6 +567,7 @@ const placeholderText = computed(() => {
     return t('plugins.ui.loadingResourcesHint')
   }
   if (props.surface.available === false) return t('plugins.ui.surfaceEntryMissing')
+  if (props.surface.mode === 'service' && !isPluginRunning.value) return t('plugins.ui.serviceNotRunningDescription')
   if (props.surface.mode === 'static') return t('plugins.ui.noUI')
   return t('plugins.ui.hostedRuntimePending')
 })
@@ -449,6 +607,10 @@ function normalizeHostedBridgeError(caught: any): HostedBridgeError {
 
   if (!code && typeof data?.code === 'string') code = data.code
   if (details === undefined && data?.details !== undefined) details = data.details
+  if (code === 'PLUGIN_NOT_RUNNING') {
+    const localized = t('plugins.hostedUi.pluginNotRunning')
+    if (localized && localized !== 'plugins.hostedUi.pluginNotRunning') message = localized
+  }
   if (!message && typeof data?.message === 'string') message = data.message
   if (!message) message = caught?.message || String(caught)
 
@@ -457,12 +619,24 @@ function normalizeHostedBridgeError(caught: any): HostedBridgeError {
 
 function handleLoad() {
   display.connectDocument()
-  if (props.surface.mode === 'static') {
+  if (isExternalIframeMode.value) {
     staticSurfaceReady.value = true
     flushStaticSurfaceMessages()
   }
   postActivation()
   emit('load')
+}
+
+async function handleStartServicePlugin() {
+  if (!startGate || startingServicePlugin.value) return
+  startingServicePlugin.value = true
+  try {
+    await startGate.startWithReview(props.pluginId)
+  } catch (caught: any) {
+    showActionError(caught, t('messages.startFailed'))
+  } finally {
+    startingServicePlugin.value = false
+  }
 }
 
 function postActivation() {
@@ -494,7 +668,7 @@ function flushStaticSurfaceMessages() {
 }
 
 function sendSurfaceMessage(message: unknown) {
-  if (props.surface.mode !== 'static') return
+  if (!isExternalIframeMode.value) return
   const target = iframeRef.value?.contentWindow
   if (target && staticSurfaceReady.value) {
     const targetOrigin = trustedIframeOrigin.value === 'null' ? '*' : trustedIframeOrigin.value
@@ -585,8 +759,10 @@ async function loadHostedTsx() {
       document = (module as Awaited<ReturnType<typeof loadMarkdownRenderer>>).buildMarkdownDocument(response.source, title, requestLocale)
     } else {
       enterLoadPhase('context', loadId)
-      const context = await getPluginHostedSurfaceContext(pluginId, { kind: surface.kind, id: surface.id, locale: requestLocale }, requestConfig)
+      const split = splitHostOnlyContext(await getPluginHostedSurfaceContext(pluginId, { kind: surface.kind, id: surface.id, locale: requestLocale }, requestConfig))
       if (!isCurrent()) return
+      openPathRoots = split.roots
+      const context = split.context
       enterLoadPhase('render', loadId)
       document = (module as Awaited<ReturnType<typeof loadTsxRenderer>>).buildHostedTsxDocument({
         source: response.source, dependencies: response.dependencies, pluginId, surface, context, locale: requestLocale,
@@ -670,13 +846,13 @@ function handleMessage(event: MessageEvent) {
   }
   if (data && typeof data === 'object' && data.type === 'neko-hosted-surface-open-path') {
     const path = typeof data.payload?.path === 'string' ? data.payload.path : ''
-    if (path) openLocalPath(path).catch(() => {}) // 宿主插件发起的打开请求，失败时静默处理
+    if (path) void openHostedSurfacePath(path)
     return
   }
   if (data && typeof data === 'object' && data.type === 'neko-hosted-surface-cancel') {
     const requestId = typeof data.requestId === 'string' ? data.requestId : ''
     if (requestId) {
-      releasePendingParseDocumentConfirm(requestId)
+      releasePendingHostedConfirm(requestId)
     }
     hostedDocumentControllers.get(requestId)?.abort('client-cancelled')
     hostedActionControllers.get(requestId)?.abort('client-cancelled')
@@ -691,11 +867,45 @@ function handleMessage(event: MessageEvent) {
   }
 }
 
+// Scope: the plugin's own plugin directory and data directory (and anything
+// below them), compared by whole path segments after lexical normalization.
+async function openHostedSurfacePath(rawPath: string) {
+  const generation = hostedRequestGeneration
+  let roots = openPathRoots
+  if (roots === null) {
+    // Markdown surfaces never load context, so read it on first use.
+    try {
+      await readContextInOrder()
+    } catch (caught: unknown) {
+      if (!componentMounted || generation !== hostedRequestGeneration) return
+      showHostMessage('error', t('plugins.ui.openPathFailed', { message: caught instanceof Error ? caught.message : String(caught) }))
+      return
+    }
+    if (!componentMounted || generation !== hostedRequestGeneration) return
+    // readContextInOrder stored the roots for this generation.
+    roots = openPathRoots ?? []
+  }
+  const target = resolvePathWithinRoots(rawPath, roots)
+  if (!target) {
+    showHostMessage('warning', t('plugins.ui.openPathOutOfScope'))
+    return
+  }
+  try {
+    await openVerifiedLocalPath(target)
+  } catch (caught: unknown) {
+    if ((caught as { code?: unknown } | null)?.code === NO_DESKTOP_BRIDGE) {
+      showHostMessage('warning', t('plugins.ui.openPathNoBridge'))
+      return
+    }
+    showHostMessage('error', t('plugins.ui.openPathFailed', { message: caught instanceof Error ? caught.message : String(caught) }))
+  }
+}
+
 async function handleHostedRequest(data: any) {
   const requestId = typeof data.requestId === 'string' ? data.requestId : ''
   const method = typeof data.method === 'string' ? data.method : ''
   const actionId = method === 'call' ? String(data.payload?.actionId || '') : ''
-  const userInitiated = (method === 'call' || method === 'parseDocument') && data.userInitiated === true
+  const userInitiated = (method === 'call' || method === 'parseDocument' || method === 'confirm') && data.userInitiated === true
   const requestGeneration = hostedRequestGeneration
   let responded = false
   const isCurrentRequest = () => componentMounted && requestGeneration === hostedRequestGeneration
@@ -801,55 +1011,153 @@ async function handleHostedRequest(data: any) {
         respond({ ok: false, error: 'Only PDF and DOCX documents are supported.', code: 'unsupported_document' })
         return
       }
-      if ((pendingParseDocumentConfirm.value?.entries.length ?? 0) >= MAX_PARSE_DOCUMENT_CONFIRM_BATCH) {
+      const pendingConfirm = pendingHostedConfirm.value
+      if (pendingConfirm?.kind === 'action') {
         respond({
           ok: false,
-          error: `At most ${MAX_PARSE_DOCUMENT_CONFIRM_BATCH} documents can wait for one confirmation.`,
-          code: 'document_parse_busy',
-        })
-        return
-      }
-      const requestedTimeoutMs = Number(data.timeoutMs)
-      const timeoutMs = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0 ? requestedTimeoutMs : 30000
-      const requestDeadline = Date.now() + timeoutMs
-      const safeFileName = String(file.name || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 255)
-      const confirmOutcome = await requestParseDocumentConfirm(requestId, safeFileName)
-      if (!isCurrentRequest() || confirmOutcome === 'host_cancel') {
-        return
-      }
-      if (confirmOutcome === 'user_cancel') {
-        respond({
-          ok: false,
-          error: 'Document parsing was cancelled by the user.',
+          // Code kept for existing parseDocument callers; only the text says why.
+          error: 'Another confirmation is already pending.',
           code: 'document_parse_permission_denied',
         })
         return
       }
-      const remainingTimeoutMs = requestDeadline - Date.now()
-      if (remainingTimeoutMs <= 0) {
-        respond({ ok: false, error: 'Document parsing timed out.', code: 'document_parse_timeout' })
+      if (pendingConfirm && !pendingConfirm.collecting) {
+        // The user is already looking at a list; this call must not ride on
+        // that answer. The plugin can ask again from a new user action.
+        respond({
+          ok: false,
+          error: 'A document parsing confirmation is already open.',
+          code: 'document_parse_busy',
+        })
         return
       }
-      const controller = new AbortController()
-      hostedDocumentControllers.set(requestId, controller)
-      const timeoutId = window.setTimeout(() => controller.abort('timeout'), remainingTimeoutMs)
+      if (activeHostedDocumentRequests.has(requestId)) {
+        respond({
+          ok: false,
+          error: 'A document parsing request with this requestId is already in progress.',
+          code: 'document_parse_busy',
+        })
+        return
+      }
+      if (activeHostedDocumentRequests.size >= MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE) {
+        respond({
+          ok: false,
+          error: `At most ${MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE} documents can be waiting or parsing at once.`,
+          code: 'document_parse_busy',
+        })
+        return
+      }
+      activeHostedDocumentRequests.add(requestId)
       try {
-        const parsed = await parseHostedDocument(file, { timeoutMs: remainingTimeoutMs, signal: controller.signal })
-        if (!parsed?.document) throw new Error('Document parser returned an invalid response.')
-        respond({ ok: true, result: parsed.document })
-      } catch (caught: any) {
-        if (controller.signal.aborted && controller.signal.reason === 'timeout') {
+        const requestedTimeoutMs = Number(data.timeoutMs)
+        const timeoutMs = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0 ? requestedTimeoutMs : 30000
+        const requestDeadline = Date.now() + timeoutMs
+        const safeFileName = String(file.name || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 255)
+        const confirmOutcome = await (pendingConfirm
+          ? joinParseDocumentConfirm(requestId, safeFileName)
+          : openHostedConfirm({
+            requestId,
+            title: t('common.confirm'),
+            message: '',
+            fileName: safeFileName,
+            testIdPrefix: 'parse-document-confirm',
+            kind: 'parseDocument',
+          }))
+        // No dialog deadline here: the expired-deadline check below answers.
+        if (!isCurrentRequest() || confirmOutcome === 'host_cancel' || confirmOutcome === 'timeout') {
+          return
+        }
+        if (confirmOutcome === 'user_cancel') {
+          respond({
+            ok: false,
+            error: 'Document parsing was cancelled by the user.',
+            code: 'document_parse_permission_denied',
+          })
+          return
+        }
+        if (requestDeadline - Date.now() <= 0) {
           respond({ ok: false, error: 'Document parsing timed out.', code: 'document_parse_timeout' })
           return
         }
-        if (controller.signal.aborted) return
-        throw caught
-      } finally {
-        window.clearTimeout(timeoutId)
-        if (hostedDocumentControllers.get(requestId) === controller) {
-          hostedDocumentControllers.delete(requestId)
+        const controller = new AbortController()
+        hostedDocumentControllers.set(requestId, controller)
+        // Time spent waiting for a parse slot counts toward the same deadline.
+        const timeoutId = window.setTimeout(() => controller.abort('timeout'), requestDeadline - Date.now())
+        let releaseSlot: (() => void) | null = null
+        try {
+          releaseSlot = await acquireHostedDocumentParseSlot(controller.signal)
+          if (!releaseSlot) {
+            if (controller.signal.reason === 'timeout') {
+              respond({ ok: false, error: 'Document parsing timed out.', code: 'document_parse_timeout' })
+            }
+            return
+          }
+          const remainingTimeoutMs = requestDeadline - Date.now()
+          if (remainingTimeoutMs <= 0) {
+            respond({ ok: false, error: 'Document parsing timed out.', code: 'document_parse_timeout' })
+            return
+          }
+          const parsed = await parseHostedDocument(file, { timeoutMs: remainingTimeoutMs, signal: controller.signal })
+          if (!parsed?.document) throw new Error('Document parser returned an invalid response.')
+          respond({ ok: true, result: parsed.document })
+        } catch (caught: any) {
+          if (controller.signal.aborted && controller.signal.reason === 'timeout') {
+            respond({ ok: false, error: 'Document parsing timed out.', code: 'document_parse_timeout' })
+            return
+          }
+          if (controller.signal.aborted) return
+          throw caught
+        } finally {
+          releaseSlot?.()
+          window.clearTimeout(timeoutId)
+          if (hostedDocumentControllers.get(requestId) === controller) {
+            hostedDocumentControllers.delete(requestId)
+          }
         }
+      } finally {
+        activeHostedDocumentRequests.delete(requestId)
       }
+      return
+    }
+    if (method === 'confirm') {
+      if (!userInitiated) {
+        respond({
+          ok: false,
+          error: 'Action confirmation must be started by a user action.',
+          code: 'action_confirm_not_user_initiated',
+        })
+        return
+      }
+      if (pendingHostedConfirm.value) {
+        respond({ ok: false, error: t('plugins.ui.actionConfirmPending'), code: 'action_confirm_pending' })
+        return
+      }
+      const rawMessage = data.payload?.message
+      const message = typeof rawMessage === 'string' && rawMessage.trim()
+        ? rawMessage.slice(0, MAX_HOSTED_CONFIRM_MESSAGE_CHARS)
+        : t('plugins.ui.actionConfirmDefault')
+      // Close the dialog a little before the panel's own request timeout so
+      // the panel receives a real answer instead of a lost response.
+      const requestedTimeoutMs = Number(data.timeoutMs)
+      const dialogMs = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0
+        ? Math.min(MAX_HOSTED_CONFIRM_MS, Math.max(1000, requestedTimeoutMs - HOSTED_CONFIRM_RESPONSE_MARGIN_MS))
+        : DEFAULT_HOSTED_CONFIRM_MS
+      const outcome = await openHostedConfirm({
+        requestId,
+        title: t('plugins.ui.actionConfirmTitle', { plugin: props.pluginId }),
+        message,
+        testIdPrefix: 'action-confirm',
+        kind: 'action',
+        deadline: Date.now() + dialogMs,
+      })
+      if (!isCurrentRequest() || outcome === 'host_cancel') return
+      if (outcome === 'timeout') {
+        const timeoutMessage = t('plugins.ui.actionConfirmTimeout')
+        showHostMessage('warning', timeoutMessage)
+        respond({ ok: false, error: timeoutMessage, code: 'action_confirm_timeout' })
+        return
+      }
+      respond({ ok: true, result: { confirmed: outcome === 'confirm' } })
       return
     }
     respond({ ok: false, error: `Unsupported hosted surface method: ${method}` })
@@ -903,9 +1211,8 @@ onBeforeUnmount(() => {
 })
 
 watch(
-  // Static iframe messages must be queued again only when its document is
-  // actually replaced. Locale changes leave a static iframe in place.
-  () => [props.pluginId, props.surface.mode, surfaceUrl.value],
+  // Restart the static message queue whenever its document is replaced.
+  () => [props.pluginId, props.surface.mode, surfaceUrl.value, staticDocumentSandbox.value],
   () => {
     staticSurfaceReady.value = false
     pendingStaticSurfaceMessages.length = 0
@@ -921,6 +1228,7 @@ watch(
     props.surface.entry,
     props.surface.available,
     surfaceUrl.value,
+    staticDocumentSandbox.value,
   ],
   (current, previous) => {
     // Metadata refresh replaces surface objects even when the document identity
@@ -933,17 +1241,48 @@ watch(
 )
 
 watch(
+  shouldRenderExternalIframe,
+  (visible, wasVisible) => {
+    if (!visible && wasVisible) {
+      staticSurfaceReady.value = false
+      pendingStaticSurfaceMessages.length = 0
+      if (props.surface.mode === 'service') {
+        display.invalidateDocument()
+        error.value = ''
+        runtimeError.value = ''
+        runtimeErrorFatal.value = false
+        abortAllHostedRequests('service-stopped')
+      }
+    }
+  },
+)
+
+watch(
+  () => [props.pluginId, props.surface.mode, isPluginRunning.value] as const,
+  ([pluginId, mode, running], [prevPluginId, prevMode, wasRunning]) => {
+    if (mode === 'service' && pluginId === prevPluginId && mode === prevMode && running && !wasRunning) {
+      error.value = ''
+      runtimeError.value = ''
+      runtimeErrorFatal.value = false
+      iframeKey.value += 1
+    }
+  },
+)
+
+watch(
   () => [locale.value, props.surface.mode, props.pluginId, props.surface.id, props.surface.entry, surfaceTitle.value],
   (current, previous) => {
     if (current.slice(1, 5).some((value, index) => !Object.is(value, previous[index + 1]))) return
     const localeChanged = !Object.is(current[0], previous[0])
     if (!localeChanged && Object.is(current[5], previous[5])) return
-    // Static plugin documents cannot receive the hosted locale handshake.
+    // Static and service plugin documents cannot receive the hosted locale handshake.
     // Reload them when the app locale changes, matching the old full-page
     // reload behavior while keeping the rest of the app mounted. Their title
     // only lives on the iframe attribute, so a title change needs no reload.
-    if (props.surface.mode === 'static') {
+    if (isExternalIframeMode.value) {
       if (!localeChanged) return
+      hostedRequestGeneration += 1
+      abortAllHostedRequests('service-reload')
       display.invalidateDocument()
       staticSurfaceReady.value = false
       pendingStaticSurfaceMessages.length = 0
@@ -1089,11 +1428,5 @@ defineExpose({
   line-height: 1.6;
   color: var(--el-text-color-regular);
   word-break: break-all;
-}
-
-.hosted-surface-frame__confirm-more {
-  list-style: none;
-  margin-left: -20px;
-  color: var(--el-text-color-secondary);
 }
 </style>

@@ -15,7 +15,9 @@
 """Presets of task agent sessions: the built-in ones and the user's template files.
 
 Every session has a preset (``ledger.Session.preset``), set when it is made
-and never changed. A preset is a ``Template``: one sentence that says when
+and changed afterwards only for a member of a project or a session of one
+commission (``TaskAgentManager.change_duty``): what such a session may do
+and is told is the new preset's from its next start. A preset is a ``Template``: one sentence that says when
 it is used, what a session of it is told of its role, and what it is opened
 without. Six come with the program (``PRESETS``):
 
@@ -35,9 +37,11 @@ without. Six come with the program (``PRESETS``):
   agent space keeps: it judges with nothing but the work before it. It is
   told the user's rules like every session (``TaskAgentSpace.brief``).
 
-A session whose preset withholds a tool, or caps its requests, is opened in
-the built-in runtime (``Template.needs_builtin``): dsh has file and command
-tools of its own, which the host cannot keep from a session there.
+A session whose preset withholds a tool is held to it for certain in the
+built-in runtime only (``Template.needs_builtin``): dsh has file and command
+tools of its own, which the host cannot keep from a session there. In dsh
+such a session is told its role and not to use those tools, and is opened
+without the host's own tools its preset withholds; that is all that holds it.
 
 Withholding the tools that write files is not a sandbox. A preset that
 keeps the shell (the inspector, or a template with ``writes: none`` alone)
@@ -66,8 +70,8 @@ agents that session starts as well (``Template.under``), except what it
 names under ``withhold_own``: tools a session of it is without itself and
 the task agents it starts keep, for one that is to hand work out and not
 do it. It names no model, address or key (``model`` says only
-whose model a session of it follows by default, and is kept for the pull
-request that makes use of it). What a file gets wrong is an error with a
+whose model a session of it follows by default, as ``role_models.py``
+settles it). What a file gets wrong is an error with a
 reason, never ignored: a field this does not know, a value that is not one
 of those allowed, a text over its cap. A file that is wrong takes the place
 of the template it would have replaced all the same: a session of that
@@ -91,7 +95,7 @@ from typing import Any
 
 from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
 
-PRESETS: tuple[str, ...] = ("boss", "worker", "scout", "inspector", "planner", "general")
+PRESETS: tuple[str, ...] = ("boss", "worker", "scout", "inspector", "planner", "general", "messenger")
 # The preset of a copy of a session; no template.
 SHADOW = "shadow"
 # The pictures a template may be drawn with: those of the built-in presets.
@@ -105,7 +109,8 @@ WRITES: tuple[str, ...] = ("inherit", "none")
 # In a work tree of its own: for the pull request that makes them.
 WRITES_LATER = "tree"
 MEMORIES: tuple[str, ...] = ("project", "none")
-MODELS: tuple[str, ...] = ("agent", "inherit")
+MODELS: tuple[str, ...] = ("agent", "inherit", "advanced")
+PROMPT_PROFILES: tuple[str, ...] = ("task", "dialogue")
 
 # What a session that reads only is opened without: what writes files, runs
 # commands, calls capabilities (which can write as well), files notes for
@@ -123,21 +128,53 @@ MODELS: tuple[str, ...] = ("agent", "inherit")
 # say what it saw (an inspector in a team, a scout that watches something
 # and wakes itself to look again). A copy is without them for another
 # reason: it answers once and is done with.
-READ_ONLY_WITHHELD: tuple[str, ...] = ("write", "edit", "bash", "pwsh", "capability_call", "note_lesson", "subagent")
-_WRITES_NONE_WITHHELD: tuple[str, ...] = ("write", "edit")
+# (And the plugins a project writes in the plugin workbench, ``plugins``: making one writes
+# files, and starting, checking or trying one runs its code.)
+READ_ONLY_WITHHELD: tuple[str, ...] = (
+    "write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson", "subagent", "plugins",
+)
+# What writes files: making a plugin writes its scaffold (``plugin_create`` of ``plugins``).
+_WRITES_NONE_WITHHELD: tuple[str, ...] = ("write", "edit", "plugin_create")
 _MEMORY_NONE_WITHHELD: tuple[str, ...] = ("note_lesson",)
 # A session reports through it: one without it could not end a commission.
 _NEVER_WITHHELD: frozenset[str] = frozenset({"report"})
 # The tools of the gateway, which the runtime's own list of tools does not hold.
 _GATEWAY_TOOLS: tuple[str, ...] = ("capability_search", "capability_call")
 # Presets no task agent is started with by another: the first is the lead of
-# a project, the second a session of its own.
-NOT_FOR_CHILDREN: frozenset[str] = frozenset({"boss", "general"})
+# a project, the second a session of its own, the third a 1:1 dialogue messenger.
+NOT_FOR_CHILDREN: frozenset[str] = frozenset({"boss", "general", "messenger"})
 # What the leader of a project is without, itself only: what writes or edits
 # a file and what runs a command. It keeps what reads and searches (it has
 # to understand the work to hand it out), what reaches other sessions, and
 # what starts task agents and hands a commission over.
-LEADER_WITHHELD: tuple[str, ...] = ("write", "edit", "bash", "pwsh")
+LEADER_WITHHELD: tuple[str, ...] = ("write", "edit", "bash", "pwsh", "monitor")
+# Non-dialogue tools withheld from the 1:1 dialogue messenger preset (in addition
+# to ``READ_ONLY_WITHHELD`` and ``_WRITES_NONE_WITHHELD``), keeping it strictly
+# read-only, non-interactive, and privacy-safe.
+MESSENGER_WITHHELD: tuple[str, ...] = (
+    "ask_user_question",
+    "capability_search",
+    "enter_plan_mode",
+    "exit_plan_mode",
+    "glob",
+    "grep",
+    "hand_over",
+    "job_kill",
+    "job_list",
+    "job_output",
+    "more_tools",
+    "read",
+    "read_image",
+    "start_team",
+    "todo_write",
+    "web_fetch",
+    "web_search",
+    "sessions",
+    "agents",
+    "goal",
+    "staff",
+    "tasks",
+)
 
 _FIELDS: frozenset[str] = frozenset(
     {
@@ -176,8 +213,9 @@ class Template:
     # it. ``none``: neither; it is told the user's rules and nothing else.
     memory: str = "project"
     # Whose model its sessions use unless the user says otherwise: the task
-    # agents' (``agent``) or that of the session that started it
-    # (``inherit``). Kept and shown; nothing goes by it yet.
+    # agents' (``agent``), the advanced one of the main app (``advanced``)
+    # or that of the session that started it (``inherit``); see
+    # ``role_models.py``.
     model: str = "inherit"
     # Most model requests one run of its sessions may make; None sets none.
     max_requests: int | None = None
@@ -187,6 +225,8 @@ class Template:
     # which the interface names in the user's language.
     label: str = ""
     source: str = SOURCE_BUILTIN
+    # Runtime prompt profile ("task" for coding/work sessions, "dialogue" for messenger sessions).
+    prompt_profile: str = "task"
 
     def handed_down(self) -> frozenset[str]:
         """Return the tools a session of this preset is opened without that its task agents are without as well."""
@@ -224,7 +264,7 @@ class Template:
         one. (The built-in inspector keeps the shell to run checks, and
         so counts.)
         """
-        return not {"write", "edit", "bash", "pwsh"} <= self.withheld()
+        return not {"write", "edit", "bash", "pwsh", "monitor"} <= self.withheld()
 
     def under(self, starter: Template) -> Template:
         """Return this preset as a task agent has it that a session of ``starter`` started.
@@ -263,13 +303,15 @@ class Template:
 
     @property
     def needs_builtin(self) -> bool:
-        """Whether its sessions are opened in the built-in runtime, whatever else would be chosen.
+        """Whether the host holds its sessions to it in the built-in runtime only.
 
-        dsh has tools of its own that write files and run commands, and
-        makes its model requests by itself: the host can neither keep a
-        tool from a session there nor count its requests. A preset that
-        withholds a tool or caps the requests is held to only where the
-        host opens the session itself.
+        Not where they run: dsh has tools of its own that write files and
+        run commands, and makes its model requests by itself, so the host
+        can neither keep a tool from a session there nor count its
+        requests. A session of such a preset is opened in dsh like any
+        other all the same, where it is held to its preset by what it is
+        told (``TaskAgentManager._start``); only one whose requests are
+        capped is not opened there.
         """
         return bool(self.withheld()) or self.max_requests is not None
 
@@ -319,6 +361,13 @@ class Listed:
             "writes": found.writes if found else None,
             "memory": found.memory if found else None,
             "model": found.model if found else None,
+            # Whether its sessions can change files, with a tool or through the shell
+            # (``Template.changes_files``): what a page warns of before a session is made one.
+            "changes_files": found.changes_files if found else None,
+            # Whether its sessions are held to it for certain in the built-in runtime only
+            # (``Template.needs_builtin``): one that was begun in dsh stays there when it is
+            # made one, held to it by what it is told, which a page says before it is.
+            "needs_builtin": found.needs_builtin if found else None,
             "valid": found is not None,
             "error": self.error,
         }
@@ -352,6 +401,8 @@ def _builtin(name: str, **values: Any) -> Template:
 
 def builtin_templates() -> dict[str, Template]:
     """Return the presets that come with the program, by name, in the order they are listed in."""
+    from config.nekopower_settings import DIALOGUE_TURN_MAX_REQUESTS
+
     made = {
         "boss": _builtin("boss", model="agent", withhold_own=LEADER_WITHHELD),
         "worker": _builtin("worker"),
@@ -362,17 +413,33 @@ def builtin_templates() -> dict[str, Template]:
             writes="none",
             memory="none",
         ),
-        "planner": _builtin("planner", read_only=True, writes="none"),
+        "planner": _builtin("planner", read_only=True, writes="none", model="advanced"),
         "general": _builtin("general", model="agent"),
+        "messenger": _builtin(
+            "messenger",
+            read_only=True,
+            writes="none",
+            memory="none",
+            model="agent",
+            prompt_profile="dialogue",
+            max_requests=DIALOGUE_TURN_MAX_REQUESTS,
+            withhold=MESSENGER_WITHHELD,
+        ),
     }
     return {name: made[name] for name in PRESETS}
 
 
 def known_tools() -> frozenset[str]:
-    """Return the names of the tools a template may withhold: every tool a session can be offered."""
-    from nekopower.runtime.tools import tool_schemas
+    """Return the names of the tools a template may withhold: every tool a session can be offered.
 
-    return frozenset(tool_schemas()) | frozenset(_GATEWAY_TOOLS)
+    Those reached through ``more_tools`` as well, by their own names, and
+    a whole group of them by the group's.
+    """
+    from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
+    from nekopower.runtime.tools import tool_schemas
+    from nekopower.runtime.tools.host_tools import on_demand_tools
+
+    return frozenset(tool_schemas()) | frozenset(on_demand_tools()) | frozenset(ON_DEMAND_GROUPS) | frozenset(_GATEWAY_TOOLS)
 
 
 def _one_line(value: Any) -> str:
