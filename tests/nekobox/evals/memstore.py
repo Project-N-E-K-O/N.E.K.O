@@ -74,6 +74,8 @@ class MemoryEntry:
     text: str
     created_at: str = ""
     vector: list[float] | None = None
+    #: The model id the product stamped on that vector (``embedding_model_id``); empty when none.
+    vector_model: str = ""
     #: Not shown to the model although its layer is: suppressed by the product itself.
     suppressed: bool = False
     meta: dict[str, Any] = field(default_factory=dict)
@@ -151,6 +153,7 @@ def _entry(layer: str, collection: str, entry_id: str, raw: dict[str, Any], at: 
     return MemoryEntry(
         layer=layer, collection=collection, entry_id=entry_id, text=text,
         created_at=_moment(raw.get("created_at")), vector=vectors.decode(raw.get("embedding")),
+        vector_model=str(raw.get("embedding_model_id") or ""),
         suppressed=suppressed, meta={name: raw[name] for name in _KEPT_FIELDS if raw.get(name) is not None},
     )
 

@@ -10,6 +10,7 @@ import asyncio
 import base64
 import dataclasses
 import json
+import struct
 
 import pytest
 
@@ -3379,3 +3380,49 @@ def test_an_old_statement_known_by_its_opening_is_not_made_unsure_by_a_wording_n
     assert carried("fact_archive") == {"old": 1}
     # Both wordings in a layer prompts are made from: which of the two the prompt had cannot be told.
     assert carried("facts") == {}
+
+
+class _RecordingTokenizer(_FakeTokenizer):
+    def __init__(self):
+        self.seen = []
+
+    def encode_batch(self, texts):
+        self.seen.extend(texts)
+        return super().encode_batch(texts)
+
+
+def test_the_embedder_puts_the_product_prefix_before_every_text_and_keys_its_cache_by_it(tmp_path):
+    assert vectors.prefix_for("local-text-retrieval-v1-256d-int8-mlen1024-qdprefix1") == "Document: "
+    assert vectors.prefix_for("local-text-retrieval-v1-256d-int8-mlen1024") == ""
+    assert vectors.prefix_for(None) == "" and vectors.prefix_for("") == ""
+    path = tmp_path / "cache" / "vectors.json"
+    tokenizer = _RecordingTokenizer()
+    prefixed = vectors.Embedder(_FakeSession(), tokenizer, dim=2, cache_path=path, prefix="Document: ")
+    prefixed.embed(["ab"])
+    prefixed.agreement([("ab", [1.0, 0.0])])
+    assert tokenizer.seen == ["Document: ab", "Document: ab"]
+    prefixed.save()
+    bare = vectors.Embedder(_FakeSession(), _FakeTokenizer(), dim=2, cache_path=path)
+    bare.embed(["ab"])
+    assert bare._session.runs == 1, "vectors remembered with the prefix are not read back without it"
+
+
+def test_the_evaluation_embeds_the_way_the_run_stored_its_vectors(run_dir, monkeypatch):
+    asked = []
+
+    def load_embedder(**kwargs):
+        asked.append(kwargs)
+        return None, "not in this test"
+
+    monkeypatch.setattr(vectors, "load_embedder", load_embedder)
+    memory = run_dir / "snapshots" / "day-03" / "root" / "memory" / CHARACTER / "facts.json"
+    entries = json.loads(memory.read_bytes())
+    stored = base64.b64encode(struct.pack("<2e", 0.6, 0.8)).decode("ascii")
+    entries += [
+        {"id": f"v{i}", "text": f"向量条目{i}", "created_at": "2027-03-03T20:10:00", "embedding": stored,
+         "embedding_model_id": model_id}
+        for i, model_id in enumerate(["m-2d-int8-mlen1024-qdprefix1"] * 2 + ["m-2d-int8-mlen1024"])
+    ]
+    memory.write_bytes(json.dumps(entries, ensure_ascii=False).encode("utf-8"))
+    whitebox.evaluate(run_dir)
+    assert len(asked) == 1 and asked[0]["prefix"] == "Document: " and asked[0]["dim"] == 2

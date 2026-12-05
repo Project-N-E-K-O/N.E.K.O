@@ -13,6 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
+from memory._embeddings.schema import EmbeddingPurpose
+
 from app.memory_server.knowledge_routes import _SharedEmbedder
 from services.knowledge.chunking import derive_chunks
 from services.knowledge.models import KnowledgeEntry
@@ -169,11 +171,14 @@ class _FakeService:
     def is_available(self):
         return True
 
-    async def embed(self, text, *, sticky_failure=True):
+    async def embed(self, text, *, purpose, sticky_failure=True):
+        # Knowledge keeps the unprefixed algorithm its packs were built with (#4489).
+        assert purpose is EmbeddingPurpose.RAW
         self.calls.append(("embed", text, sticky_failure))
         return [1.0]
 
-    async def embed_batch(self, texts, *, sticky_failure=True):
+    async def embed_batch(self, texts, *, purpose, sticky_failure=True):
+        assert purpose is EmbeddingPurpose.RAW
         self.calls.append(("embed_batch", list(texts), sticky_failure))
         self.running += 1
         self.peak = max(self.peak, self.running)
@@ -207,7 +212,8 @@ async def test_knowledge_index_batches_run_one_at_a_time_without_queueing_querie
 async def test_knowledge_documents_isolate_a_bad_row_without_disabling_memory():
     service = _FakeService()
 
-    async def all_missing(texts, *, sticky_failure=True):
+    async def all_missing(texts, *, purpose, sticky_failure=True):
+        assert purpose is EmbeddingPurpose.RAW
         service.calls.append(("embed_batch", list(texts), sticky_failure))
         return [None] * len(texts)
 

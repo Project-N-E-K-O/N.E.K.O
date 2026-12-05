@@ -561,7 +561,7 @@ async def test_a_cancelled_embedding_keeps_the_slot_until_it_drains(tmp_path):
     )
     drained = asyncio.Event()
 
-    async def embed_batch(texts):
+    async def embed_batch(texts, *, purpose):
         try:
             await asyncio.sleep(10)
         except asyncio.CancelledError:
