@@ -24,6 +24,7 @@ import ast
 import asyncio
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -367,6 +368,81 @@ def test_parse_resolve_decisions_validates_shape():
         0: ("add", None),
     }
     assert parse_resolve_decisions("not json", 1, valid) == {}
+
+
+def test_parse_resolve_decisions_hands_back_further_removes_of_a_decided_candidate():
+    valid = {"pin_a", "pin_b", "pin_c"}
+    results = [
+        {"candidate": 1, "action": "replace", "target": "pin_a"},
+        {"candidate": 1, "action": "remove", "target": "pin_b", "reason": "不住了"},
+        {"candidate": 1, "action": "remove", "target": "pin_a"},    # its own target
+        {"candidate": 1, "action": "remove", "target": "pin_zzz"},  # not listed
+        {"candidate": 1, "action": "add"},                          # not a remove
+        {"candidate": 2, "action": "remove", "target": "pin_c"},    # 2's own decision
+    ]
+    extra: list[dict] = []
+    decisions = parse_resolve_decisions(results, 2, valid, extra_removals=extra)
+    assert decisions == {0: ("replace", "pin_a"), 1: ("remove", "pin_c")}
+    assert extra == [{
+        "target": "pin_b", "outcome": "invalid", "reason": "不住了",
+        "candidate": 0, "evidence": None,
+    }]
+    # Without the list nothing changes for existing callers.
+    assert parse_resolve_decisions(results, 2, valid) == decisions
+
+
+def test_one_change_of_plan_takes_out_every_entry_it_invalidates(tmp_path, monkeypatch):
+    # Recorded long run, day 8 noon: "the trip moved to Friday, a day trip"
+    # replaced the trip entry and the model also removed the two about staying
+    # two nights; only the first action counted, and both stale entries stayed
+    # in the section for another eight hours.
+    store = _store(tmp_path)
+    trip, nights, feeding, allergy = asyncio.run(_seed(store, [
+        ("主人下周三要去杭州出差", 14),
+        ("主人下周三去杭州出差期间需要住两晚", 14),
+        ("主人计划拜托阿宁在出差期间喂汤圆", 14),
+        ("主人对花生过敏", 365),
+    ]))
+    _install_model(monkeypatch, _Model([
+        {"candidate": 1, "action": "replace", "target": trip["id"]},
+        {"candidate": 1, "action": "remove", "target": nights["id"]},
+        {"candidate": 1, "action": "remove", "target": feeding["id"]},
+    ]))
+    later = _T0 + 6 * _DAY
+
+    counts = asyncio.run(store.aadmit_extracted(
+        _NAME, [_pin("主人去杭州的行程改到了本周五，当天来回", 14)], now=later,
+    ))
+
+    assert (counts["replaced"], counts["retired"], counts.get("added", 0)) == (1, 2, 0)
+    live = {e["id"]: e["text"] for e in store.get_active(_NAME, now=later)}
+    assert live == {trip["id"]: "主人去杭州的行程改到了本周五，当天来回", allergy["id"]: "主人对花生过敏"}
+    retired = [h for h in _read_file(tmp_path)["history"] if h["action"] == "retire"]
+    assert sorted(h["id"] for h in retired) == sorted([nights["id"], feeding["id"]])
+    assert {h["outcome"] for h in retired} == {"invalid"}
+    assert [h["noted_at"] for h in retired] == [pytest.approx(later)] * 2
+
+
+def test_a_further_remove_never_retires_an_entry_newer_than_the_candidate(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    [trip] = asyncio.run(_seed(store, [("主人下周三要去杭州出差", 14)]))
+    store.apply_decisions(
+        _NAME, [_candidate("主人周五要交季度报告", 14)], [("add", None)], now=_T0 + 2 * _DAY,
+    )
+    [newer] = [e for e in store.get_active(_NAME, now=_T0 + 2 * _DAY) if e["id"] != trip["id"]]
+    _install_model(monkeypatch, _Model([
+        {"candidate": 1, "action": "replace", "target": trip["id"]},
+        {"candidate": 1, "action": "remove", "target": newer["id"]},
+    ]))
+
+    # A replayed account from before the report entry was noted.
+    counts = asyncio.run(store.aadmit_extracted(
+        _NAME, [_pin("主人去杭州的行程改到了本周五", 14)],
+        noted_at=_T0 + _DAY, now=_T0 + 3 * _DAY,
+    ))
+
+    assert counts["retired"] == 0
+    assert newer["id"] in {e["id"] for e in store.get_active(_NAME, now=_T0 + 3 * _DAY)}
 
 
 @pytest.mark.parametrize("error", [RuntimeError("upstream down"), None])
@@ -1501,6 +1577,22 @@ def test_pinned_prompt_tables_cover_every_locale():
             assert token in prompt, (lang, token)
         delimiters = [ln for ln in prompt.splitlines() if ln.startswith("======")]
         assert len(delimiters) == 4, lang
+
+
+def test_resolve_prompt_keeps_a_follow_up_step_from_replacing_its_matter():
+    # Recorded long run, day 8 evening: "will settle Friday's trip tomorrow"
+    # (due in two days) replaced "trip moved to Friday, a day trip" (due in
+    # two weeks), and the trip left the section before it happened.
+    from config.prompts import prompts_memory as pm
+
+    for lang, prompt in pm.PINNED_FACT_RESOLVE_PROMPT.items():
+        lines = prompt.splitlines()
+        [replace_rule] = [ln for ln in lines if re.match(r"- replace\s*[:：]", ln)]
+        assert "add" in replace_rule, lang
+        # One candidate invalidating several entries: the rest go by retire.
+        assert any(
+            "replace" in ln and "retire" in ln and "invalid" in ln for ln in lines
+        ), lang
 
 
 def test_both_private_extraction_prompts_carry_the_pin_fields():

@@ -81,6 +81,7 @@ from config import (
     USER_PROFILE_WEEKLY_INTERVAL_DAYS,
 )
 from config.prompts.prompts_user_profile import (
+    format_user_profile_today,
     get_user_profile_group_label,
     get_user_profile_incremental_prompt,
     get_user_profile_rhythm_period_label,
@@ -104,7 +105,7 @@ from utils.prompt_fence import fence_safe
 from utils.tokenize import (
     count_tokens,
     take_lines_within_token_budget,
-    truncate_to_tokens,
+    truncate_to_tokens_at_boundary,
 )
 
 logger = get_module_logger(__name__, "Memory")
@@ -225,13 +226,19 @@ def _clamp(val: float, low: float, high: float) -> float:
 
 
 def _clean_item_text(raw: Any, max_tokens: int = USER_PROFILE_ITEM_TEXT_MAX_TOKENS) -> str:
+    """Normalize one synthesized profile string and cap it at ``max_tokens``.
+
+    The stored text goes into dialog and proactive prompts verbatim, so an
+    over-long one is shortened at a sentence or clause boundary and marked,
+    never left as half a sentence.
+    """
     if not isinstance(raw, str):
         return ""
     cleaned = " ".join(raw.split())
     if not cleaned:
         return ""
     cleaned = fence_safe(cleaned)
-    return truncate_to_tokens(cleaned, max_tokens).strip()
+    return truncate_to_tokens_at_boundary(cleaned, max_tokens).strip()
 
 
 def _has_clinical_label(text: str) -> bool:
@@ -1975,7 +1982,7 @@ class UserProfileStore:
                 {
                     "CURRENT_PROFILE": fence_safe(current_block),
                     "NEW_EVIDENCE": fence_safe(evidence_block),
-                    "TODAY": datetime.fromtimestamp(ts).strftime("%Y-%m-%d"),
+                    "TODAY": format_user_profile_today(datetime.fromtimestamp(ts).date(), lang),
                 },
             )
             prompt_skeys: set[str] = {
@@ -2268,7 +2275,7 @@ class UserProfileStore:
                 {
                     "CURRENT_PROFILE": fence_safe(current_block),
                     "NEW_EVIDENCE": fence_safe(evidence_block or "(none)"),
-                    "TODAY": datetime.fromtimestamp(ts).strftime("%Y-%m-%d"),
+                    "TODAY": format_user_profile_today(datetime.fromtimestamp(ts).date(), lang),
                 },
             )
             prompt_skeys: set[str] = {
@@ -2535,7 +2542,7 @@ class UserProfileStore:
                     prefix_overhead = count_tokens(f"\n- {label}: ")
                     avail = max_tokens - count_tokens(base_without) - prefix_overhead
                     if avail >= 6:
-                        shortened = truncate_to_tokens(entry, avail).strip()
+                        shortened = truncate_to_tokens_at_boundary(entry, avail).strip()
                         if shortened:
                             trial_short = [list(p) for p in selected]
                             trial_short[idx].append(shortened)

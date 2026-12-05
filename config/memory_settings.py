@@ -344,8 +344,14 @@ USER_PROFILE_RHYTHM_MIN_SAMPLES = 10
 """Minimum user-utterance timestamp samples required before surfacing an
 activity-rhythm summary in proactive prompts."""
 
-USER_PROFILE_ITEM_TEXT_MAX_TOKENS = 40
-"""Per-item text cap enforced when normalizing synthesized profile entries."""
+USER_PROFILE_ITEM_TEXT_MAX_TOKENS = 60
+"""Per-item text cap enforced when normalizing synthesized profile entries.
+
+The synthesis prompts ask for one short sentence per entry (about 30 CJK
+characters / 20 words, roughly 20 to 30 tokens); this cap leaves twice that
+as headroom. At 40, 15 to 23 percent of entries in recorded long runs were
+cut. Over-long entries are shortened at a sentence or clause boundary
+(``truncate_to_tokens_at_boundary``)."""
 
 USER_PROFILE_SYNTHESIS_CURRENT_MAX_TOKENS = 1200
 """Token budget for the serialized existing profile fed into synthesis."""
