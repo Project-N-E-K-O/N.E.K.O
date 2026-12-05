@@ -19,7 +19,12 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from main_logic.music_context import record_music_playback, receipt_is_routine, track_netease_id
+from main_logic.music_context import (
+    music_context_state,
+    receipt_is_routine,
+    record_music_playback,
+    track_netease_id,
+)
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -103,6 +108,7 @@ def handle_music_playback_state(
         artist=artist,
         netease_id=track_netease_id(event),
         owner_key=owner_key,
+        started_at=playback_started_at,
         websocket=websocket,
     )
     if receipt_is_routine(manager, state):
@@ -114,7 +120,54 @@ def handle_music_playback_state(
             getattr(manager, "lanlan_name", "") or "unknown",
             failure_reason,
         )
+    return _enqueue_playback_callback(
+        manager,
+        state=state,
+        name=name,
+        artist=artist,
+        playback_id=playback_id,
+        playback_window_id=playback_window_id,
+        playback_started_at=playback_started_at,
+        failure_reason=failure_reason,
+    )
 
+
+def queue_live_record_for_voice(manager: Any) -> bool:
+    """Hand a new realtime session the track its character is playing.
+
+    Text sessions read the listening record through their tools, so routine
+    receipts that arrived before a voice session existed were not queued.
+    The voice session reads the record as passive background instead, on the
+    same hot-swap prime a queued receipt would have used.
+    """
+    record = music_context_state(manager)
+    if record is None or record.get("state") == "error":
+        # Errors were queued when they arrived.
+        return False
+    started_at = record.get("playback_started_at")
+    return _enqueue_playback_callback(
+        manager,
+        state=record["state"],
+        name=record.get("name") or "",
+        artist=record.get("artist") or "",
+        playback_id=record.get("playback_id") or "",
+        playback_window_id=record.get("playback_window_id") or "",
+        playback_started_at=started_at if isinstance(started_at, float) else 0.0,
+        failure_reason="",
+    )
+
+
+def _enqueue_playback_callback(
+    manager: Any,
+    *,
+    state: str,
+    name: str,
+    artist: str,
+    playback_id: str,
+    playback_window_id: str,
+    playback_started_at: float,
+    failure_reason: str,
+) -> bool:
     title = f"《{name}》" if name else "所选歌曲"
     by_artist = f"（{artist}）" if artist else ""
     facts = {
@@ -123,7 +176,8 @@ def handle_music_playback_state(
         "ended": f"播放器已结束播放{title}{by_artist}。",
         "error": f"播放器未能正常播放{title}{by_artist}。",
     }
-    detail = facts[state]
+    # A state without its own line (buffering, until it gets one) reads as playing.
+    detail = facts.get(state) or facts["playing"]
     callback = {
         "event": "agent_task_callback",
         "origin": "event",

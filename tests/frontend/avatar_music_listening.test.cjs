@@ -156,6 +156,32 @@ test('the mood request carries the local mutation token and retries once with a 
     assert.equal(window.nekoMusicMood.category(), 'joyful');
 });
 
+test('a rate-limited or failed mood request is retried a few times for the same track only', async () => {
+    const calls = [], timers = [];
+    let audible = true, playbackId = 'pb-1';
+    const window = {
+        getMusicPlaybackSnapshot: () => ({ audible, playbackId, track: { name: '晴天', neteaseId: 1 } }),
+        addEventListener() {}, dispatchEvent() {}, setInterval() { return 1; }, clearInterval() {},
+        setTimeout(fn, ms) { if (ms === 20000) timers.push(fn); return timers.length; }, clearTimeout() {}
+    };
+    const fetch = () => {
+        calls.push(playbackId);
+        return calls.length === 2
+            ? Promise.reject(new Error('offline'))
+            : Promise.resolve({ ok: true, json: async () => ({ category: 'unknown', reason: 'rate_limited', confidence: 0 }) });
+    };
+    vm.runInNewContext(MOOD, { window, fetch, AbortController, CustomEvent: class { constructor(t) { this.type = t; } }, Date, console });
+    window.nekoMusicMood.sync(); await flush();
+    for (let i = 0; i < 5; i++) { const fn = timers.shift(); if (fn) fn(); await flush(); }
+    assert.equal(calls.length, 4);  // first try + three retries, then it stops
+    playbackId = 'pb-2'; window.nekoMusicMood.sync(); await flush();
+    const stale = timers.shift();
+    assert.equal(calls.length, 5);
+    playbackId = 'pb-3'; window.nekoMusicMood.sync(); await flush();
+    if (stale) stale(); await flush();
+    assert.deepEqual(calls.slice(4), ['pb-2', 'pb-3']);
+});
+
 test('no player snapshot API, no mood request', async () => {
     const h = moodHarness(null);
     h.window.nekoMusicMood.sync(); await flush();

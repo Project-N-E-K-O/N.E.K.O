@@ -410,3 +410,64 @@ def test_a_voice_session_keeps_receiving_routine_receipts_as_passive_background(
     assert len(manager.callbacks) == 1
     assert manager.callbacks[0]["delivery_mode"] == "passive"
     assert manager._music_confirmed_state["state"] == "playing"
+
+
+def test_the_report_on_a_new_connection_restores_the_record_after_a_drop():
+    manager, old_socket, new_socket = _Manager(), object(), object()
+    handle_music_playback_state(manager, _receipt(), websocket=old_socket)
+    music_context.clear_music_playback_connection(manager, old_socket)
+    assert music_context.music_context_tools(manager) == ()
+    # The player re-reports exactly the same receipt on the new connection.
+    assert handle_music_playback_state(manager, _receipt(), websocket=new_socket) is True
+    assert {tool.definition.name for tool in music_context.music_context_tools(manager)} == MUSIC_TOOLS
+    assert manager._music_playback_websocket is new_socket
+
+
+@pytest.mark.parametrize("state, queued", [("playing", True), ("paused", True), ("ended", True), ("error", False)])
+def test_a_new_voice_session_gets_the_live_record_as_passive_background(state, queued):
+    from main_logic.music_playback import queue_live_record_for_voice
+
+    manager = _Manager()
+    handle_music_playback_state(manager, _receipt(state))  # no session yet: routine receipts stay local
+    manager.callbacks.clear()
+    assert queue_live_record_for_voice(manager) is queued
+    if queued:
+        callback = manager.callbacks[-1]
+        assert callback["delivery_mode"] == "passive"
+        assert callback["metadata"]["state"] == state
+        assert callback["metadata"]["playback_started_at"] == 1000.0
+        assert "晴天" in callback["detail"]
+
+
+def test_a_buffering_record_reads_as_playing_for_voice():
+    from main_logic.music_playback import queue_live_record_for_voice
+
+    manager = _Manager()
+    handle_music_playback_state(manager, _receipt())
+    manager._music_confirmed_state["state"] = "buffering"
+    assert queue_live_record_for_voice(manager) is True
+    assert "开始播放" in manager.callbacks[-1]["detail"]
+
+
+def test_no_live_record_queues_nothing_for_voice():
+    from main_logic.music_playback import queue_live_record_for_voice
+
+    manager = _Manager()
+    assert queue_live_record_for_voice(manager) is False
+    handle_music_playback_state(manager, _receipt("ended"))
+    manager._music_confirmed_state["confirmed_at"] -= MUSIC_CONTEXT_RECENT_SECONDS + 5
+    assert queue_live_record_for_voice(manager) is False
+    assert manager.callbacks == []
+
+
+def test_both_realtime_session_constructions_queue_the_record():
+    import inspect
+
+    from main_logic.core import lifecycle as core_lifecycle
+
+    source = inspect.getsource(core_lifecycle)
+    for anchor in ("new_session = OmniRealtimeClient(", "self.pending_session = OmniRealtimeClient("):
+        start = source.index(anchor)
+        constructed = source.index("turn_admission_lock=self._voice_proactive_inject_lock,", start)
+        window = source[constructed:constructed + 200]
+        assert "self._queue_music_record_for_voice()" in window, anchor

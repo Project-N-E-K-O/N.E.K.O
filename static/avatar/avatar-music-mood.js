@@ -17,8 +17,10 @@
 
     const REQUEST_TIMEOUT_MS = 21000;
     const MIN_CONFIDENCE = 0.6;
+    const RETRY_DELAY_MS = 20000;
+    const MAX_RETRIES = 3;
     let key = '', controller = null, result = null, state = 'idle';
-    let changedAt = Date.now(), playbackId = '';
+    let changedAt = Date.now(), playbackId = '', retryTimer = null;
 
     function describe(track) {
         if (!track || typeof track !== 'object') return null;
@@ -65,6 +67,36 @@
         window.dispatchEvent(new CustomEvent('neko-music-mood-change'));
     }
 
+    // A rate-limited or failed request is not an answer: ask again for the
+    // same track a little later, a few times at most. Timeouts and model
+    // failures come back as answers the backend already caches for a while.
+    function retryLater(token, body, attempt) {
+        if (attempt >= MAX_RETRIES) return;
+        retryTimer = window.setTimeout(() => {
+            retryTimer = null;
+            if (key === token) request(token, body, attempt + 1);
+        }, RETRY_DELAY_MS);
+    }
+
+    function request(token, body, attempt) {
+        const abort = new AbortController();
+        controller = abort;
+        const timer = window.setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
+        requestMood(body, abort.signal).then(data => {
+            if (controller !== abort || key !== token || abort.signal.aborted) return;
+            result = data && typeof data === 'object' ? data : null;
+            state = result ? 'ready' : 'unavailable'; changedAt = Date.now();
+            if (result && result.reason === 'rate_limited') retryLater(token, body, attempt);
+        }).catch(() => {
+            if (controller !== abort) return;
+            state = 'unavailable'; changedAt = Date.now();
+            if (key === token && !abort.signal.aborted) retryLater(token, body, attempt);
+        }).finally(() => {
+            window.clearTimeout(timer);
+            if (controller === abort) notify();
+        });
+    }
+
     function sync() {
         let snapshot = null;
         try { snapshot = window.getMusicPlaybackSnapshot?.() || null; } catch (_) { snapshot = null; }
@@ -73,24 +105,12 @@
         if (nextKey === key) return;
         if (controller) controller.abort();
         controller = null;
+        if (retryTimer) { window.clearTimeout(retryTimer); retryTimer = null; }
         key = nextKey; result = null;
         playbackId = body ? String(snapshot.playbackId || '') : '';
         state = key ? 'pending' : 'idle'; changedAt = Date.now();
         notify();
-        if (!key) return;
-        const token = key, abort = new AbortController();
-        controller = abort;
-        const timer = window.setTimeout(() => abort.abort(), REQUEST_TIMEOUT_MS);
-        requestMood(body, abort.signal).then(data => {
-            if (controller !== abort || key !== token || abort.signal.aborted) return;
-            result = data && typeof data === 'object' ? data : null;
-            state = result ? 'ready' : 'unavailable'; changedAt = Date.now();
-        }).catch(() => {
-            if (controller === abort) { state = 'unavailable'; changedAt = Date.now(); }
-        }).finally(() => {
-            window.clearTimeout(timer);
-            if (controller === abort) notify();
-        });
+        if (key) request(key, body, 0);
     }
 
     function category() {
@@ -108,6 +128,7 @@
     window.addEventListener('pagehide', event => {
         if (event.persisted) return;
         if (controller) controller.abort();
+        if (retryTimer) window.clearTimeout(retryTimer);
         window.clearInterval(timer);
     });
 })();

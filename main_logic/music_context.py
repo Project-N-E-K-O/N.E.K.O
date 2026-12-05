@@ -104,6 +104,7 @@ def record_music_playback(
     artist: str,
     netease_id: Optional[int],
     owner_key: tuple[str, str],
+    started_at: Optional[float] = None,
     websocket: Any = None,
 ) -> None:
     """Keep the receipt that ``music_playback`` accepted as the character's current track."""
@@ -116,6 +117,7 @@ def record_music_playback(
         "netease_id": netease_id,
         "playback_window_id": owner_key[0],
         "playback_id": owner_key[1],
+        "playback_started_at": started_at,
         "confirmed_at": time.time(),
     }
     manager._music_playback_websocket = websocket
@@ -126,6 +128,9 @@ def clear_music_playback_connection(manager: Any, websocket: Any) -> None:
     if websocket is not None and getattr(manager, "_music_playback_websocket", None) is websocket:
         manager._music_confirmed_state = None
         manager._music_playback_websocket = None
+        # The player re-reports its current state on the next connection; that
+        # report must not be dropped as a duplicate of the one just forgotten.
+        manager._music_playback_event_key = None
 
 
 def music_context_state(manager: Any, *, now: Optional[float] = None) -> Optional[dict]:

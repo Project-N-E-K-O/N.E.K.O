@@ -2554,6 +2554,7 @@ class LifecycleMixin:
                 noise_reduction_enabled=nr_enabled,
                 turn_admission_lock=self._voice_proactive_inject_lock,
             )
+            self._queue_music_record_for_voice()
             # Apply user's noise reduction preference to the AudioProcessor
             if hasattr(new_session, '_audio_processor') and new_session._audio_processor:
                 await new_session.set_audio_noise_reduction_enabled(nr_enabled)
@@ -2913,6 +2914,7 @@ class LifecycleMixin:
                     noise_reduction_enabled=nr_enabled,
                     turn_admission_lock=self._voice_proactive_inject_lock,
                 )
+                self._queue_music_record_for_voice()
                 # Apply user's noise reduction preference to the AudioProcessor
                 if hasattr(self.pending_session, '_audio_processor') and self.pending_session._audio_processor:
                     await self.pending_session.set_audio_noise_reduction_enabled(nr_enabled)
@@ -3260,6 +3262,17 @@ class LifecycleMixin:
             if bool(effective_pending_tts):
                 return True
         return getattr(self, "input_mode", None) == "audio"
+
+    def _queue_music_record_for_voice(self) -> None:
+        """A new realtime session has no listening tools: queue the track this
+        character is playing as passive background, delivered on the next
+        hot-swap prime like any routine player receipt."""
+        try:
+            from main_logic.music_playback import queue_live_record_for_voice
+
+            queue_live_record_for_voice(self)
+        except Exception as exc:
+            logger.debug("[%s] music record not queued for voice: %s", self.lanlan_name, exc)
 
     def _select_passive_callbacks_for_swap_prime(
         self,
