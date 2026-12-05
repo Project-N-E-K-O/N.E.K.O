@@ -211,21 +211,19 @@ async def test_direct_reply_published_then_ws_failed_still_records_and_skips_cal
 
 @pytest.mark.unit
 def test_merge_unsynced_tail_assistants_preserves_agent_callbacks():
-    """Consecutive plain idle proactive messages still collapse to the latest 1,
-    while unread agent_callback reports (capped at latest 2) survive alongside
-    at most 1 latest idle proactive message in chronological order."""
-    # Pure idle proactive chain -> keeps only latest 1 (anti-bloat rule).
+    """Collapse adjacent idle messages while preserving unread agent reports."""
     plain_history = [
         {"role": "user", "content": [{"type": "text", "text": "你好"}]},
         _assistant_history_message("闲聊1", None),
         _assistant_history_message("闲聊2", None),
+        _assistant_history_message("闲聊2", None),
         _assistant_history_message("闲聊3", None),
     ]
     removed = merge_unsynced_tail_assistants(plain_history, last_synced_index=1)
-    assert removed == 2
-    assert [m["content"][0]["text"] for m in plain_history[1:]] == ["闲聊3"]
+    assert removed == 3
+    assert [m["content"][0]["text"] for m in plain_history[1:]] == ["闲聊1\n闲聊2\n闲聊3"]
 
-    # Mixed agent_callback + idle proactive -> keeps report AND latest idle proactive.
+    # A report remains separate from the idle messages delivered after it.
     mixed_history = [
         {"role": "user", "content": [{"type": "text", "text": "你好"}]},
         _assistant_history_message("插件/使魔汇报1", None, proactive_kind="agent_callback"),
@@ -234,7 +232,7 @@ def test_merge_unsynced_tail_assistants_preserves_agent_callbacks():
     ]
     removed_mixed = merge_unsynced_tail_assistants(mixed_history, last_synced_index=1)
     assert removed_mixed == 1
-    assert [m["content"][0]["text"] for m in mixed_history[1:]] == ["插件/使魔汇报1", "闲聊新"]
+    assert [m["content"][0]["text"] for m in mixed_history[1:]] == ["插件/使魔汇报1", "闲聊旧\n闲聊新"]
 
     # Interleaved chronological order is preserved when plain message precedes callback.
     interleaved = [
@@ -256,6 +254,28 @@ def test_merge_unsynced_tail_assistants_preserves_agent_callbacks():
     removed_burst = merge_unsynced_tail_assistants(burst_history, last_synced_index=0)
     assert removed_burst == 2
     assert [m["content"][0]["text"] for m in burst_history] == ["汇报2", "汇报3"]
+
+
+@pytest.mark.unit
+def test_merge_unsynced_tail_assistants_keeps_newest_text_when_history_is_long():
+    before_sync = _assistant_history_message("已经同步", None)
+    middle = "乙" * 1500
+    latest = "丙" * 400
+    chat = [
+        before_sync,
+        _assistant_history_message("甲" * 1500, None),
+        _assistant_history_message(middle, None),
+        _assistant_history_message(latest, None),
+    ]
+
+    assert merge_unsynced_tail_assistants(chat, last_synced_index=1) == 2
+    assert chat[0] is before_sync
+    assert chat[1]["content"] == [{"type": "text", "text": f"{middle}\n{latest}"}]
+
+    longest_latest = "丁" * 2500
+    chat.append(_assistant_history_message(longest_latest, None))
+    assert merge_unsynced_tail_assistants(chat, last_synced_index=1) == 1
+    assert chat[1]["content"] == [{"type": "text", "text": longest_latest}]
 
 
 @pytest.mark.unit
@@ -334,7 +354,7 @@ def test_assistant_history_message_and_proactive_kind_classification():
     ]
     removed = merge_unsynced_tail_assistants(history, last_synced_index=1)
     assert removed == 1
-    assert [m["content"][0]["text"] for m in history[1:]] == ["后台任务已完成", "在忙吗"]
+    assert [m["content"][0]["text"] for m in history[1:]] == ["后台任务已完成", "早上好呀\n在忙吗"]
 
 
 # ---------------------------------------------------------------------------
@@ -859,7 +879,7 @@ async def test_only_explicit_agent_callback_occupies_reserved_tail_merge_slots()
     assert [m["content"][0]["text"] for m in history[1:]] == [
         "任务报告1",
         "任务报告2",
-        "在忙吗",
+        "早上好呀\n在忙吗",
     ]
 
 

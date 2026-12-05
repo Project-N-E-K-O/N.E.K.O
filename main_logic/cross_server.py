@@ -260,6 +260,23 @@ from main_logic.mirror_meta import (
 
 _USER_IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})
 AVATAR_DROP_SOURCE = "avatar-drop"
+_MAX_MERGED_PROACTIVE_HISTORY_CHARS = 2000
+
+
+def _merge_proactive_history_text(items: list[tuple[dict, str]]) -> str:
+    """Join a recent run of proactive text, keeping the newest message intact."""
+    newest = items[-1][1]
+    parts = [newest]
+    remaining = _MAX_MERGED_PROACTIVE_HISTORY_CHARS - len(newest)
+    for _, text in reversed(items[:-1]):
+        if text == parts[-1]:
+            continue
+        cost = len(text) + 1  # Newline separator.
+        if cost > remaining:
+            break
+        parts.append(text)
+        remaining -= cost
+    return "\n".join(reversed(parts))
 
 
 def merge_unsynced_tail_assistants(chat_history, last_synced_index):
@@ -299,16 +316,15 @@ def merge_unsynced_tail_assistants(chat_history, last_synced_index):
 
     has_agent_callback = any(_is_agent_callback_msg(msg) for msg, _ in non_empty_items)
     if not has_agent_callback:
-        # Keep only the latest idle proactive message, discarding older redundancy to avoid persistent-memory growth.
-        last_msg, last_text = non_empty_items[-1]
-        merged = {**last_msg, 'content': [{'type': 'text', 'text': last_text}]}
+        last_msg = non_empty_items[-1][0]
+        merged = {**last_msg, 'content': [{'type': 'text', 'text': _merge_proactive_history_text(non_empty_items)}]}
         removed = consecutive - 1
         chat_history[first_idx:] = [merged]
-        logger.info(f"[cleanup] 精简了 {consecutive} 条未同步的连续主动搭话消息，仅保留最后一条")
+        logger.info(f"[cleanup] 合并了 {consecutive} 条未同步的连续主动搭话消息")
         return removed
 
     # Preserve distinct plugin/task-agent callback replies (capped to latest 2)
-    # alongside at most the latest 1 plain idle proactive message in chronological
+    # alongside the latest run of plain idle proactive messages in chronological
     # order so an idle proactive comment never wipes out an unsynced report.
     callback_indices = [
         idx for idx, (msg, _) in enumerate(non_empty_items) if _is_agent_callback_msg(msg)
@@ -316,9 +332,19 @@ def merge_unsynced_tail_assistants(chat_history, last_synced_index):
     plain_indices = [
         idx for idx, (msg, _) in enumerate(non_empty_items) if not _is_agent_callback_msg(msg)
     ][-1:]
+    plain_text = ""
+    if plain_indices:
+        latest_plain = plain_indices[0]
+        first_plain = latest_plain
+        while first_plain > 0 and not _is_agent_callback_msg(non_empty_items[first_plain - 1][0]):
+            first_plain -= 1
+        plain_text = _merge_proactive_history_text(non_empty_items[first_plain:latest_plain + 1])
     keep_indices = sorted(set(callback_indices) | set(plain_indices))
     retained = [
-        {**non_empty_items[idx][0], 'content': [{'type': 'text', 'text': non_empty_items[idx][1]}]}
+        {
+            **non_empty_items[idx][0],
+            'content': [{'type': 'text', 'text': plain_text if idx in plain_indices else non_empty_items[idx][1]}],
+        }
         for idx in keep_indices
     ]
     removed = consecutive - len(retained)
