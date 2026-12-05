@@ -133,10 +133,17 @@ class Proactive:
     #: Cap on proactive requests per lingering period. 0 means none, which is
     #: what the page does: it keeps asking, at growing intervals, for as long
     #: as the window stays open, and that is about three times the model calls
-    #: of a day. So the page's pace is asked for by writing 0, and a
-    #: configuration that says nothing gets the cap the shipped ones use
-    #: (the first five minutes of every idle window, where the asking is dense).
+    #: of a day. So the page's pace is asked for by writing 0 (and turning
+    #: ``stop_when_unanswered`` off), and a configuration that says nothing
+    #: gets the cap the shipped ones use (the first five minutes of every idle
+    #: window, where the asking is dense).
     max_requests_per_linger: int = 12
+    #: The sandbox's own rule, not the page's (the page keeps asking): every
+    #: request the backend spoke on counts as one unanswered message until she
+    #: writes. From the fifth on, each further wait is doubled again; at the
+    #: eighth, or when the next request would come 30 minutes or more after the
+    #: first unanswered one, the window asks nothing more until she writes.
+    stop_when_unanswered: bool = True
     #: She lets NEKO look at the screen (the page's privacy switch; on by
     #: default for a first start in China). Proactive requests then carry a
     #: screenshot and the window title, taken from the picture library.

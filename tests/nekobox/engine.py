@@ -1537,13 +1537,25 @@ class Engine:
         # Someone who walked away is not at the machine; someone who stays is using it.
         attended = session.ending != "walk_away"
         await self._show_screen(session, attended=attended)
-        timer = ProactiveTimer(proactive.base_interval_seconds, self.rng)
+        timer = ProactiveTimer(
+            proactive.base_interval_seconds, self.rng, stop_when_unanswered=proactive.stop_when_unanswered
+        )
         requests = 0
         cap = proactive.max_requests_per_linger
+        def stopped_at(when: float) -> bool:
+            # Nobody answered for long enough: the sandbox sends nothing more until she writes.
+            if not timer.stop_due(when):
+                return False
+            self._event("proactive_stopped", session_id=session.session_id, unanswered=timer.unanswered)
+            return True
+
         while True:
             delay = timer.next_delay()
             earliest = self._last_user_message_epoch + MIN_SECONDS_AFTER_USER_INPUT
             fire_at = max(self.sim_epoch() + delay, earliest)
+            # Before the window's end and the sandbox cap: a stop that already happened is recorded.
+            if stopped_at(fire_at):
+                break
             if not proactive.enabled or (cap and requests >= cap) or fire_at >= end_epoch:
                 break
             await self._control_point(f"lingering in {session.session_id}")
@@ -1556,6 +1568,9 @@ class Engine:
                 self._event("page_lost_during_linger", session_id=session.session_id, closed=self.front.closed_by_server)
                 return
             await self._show_screen(session, attended=attended)
+            if stopped_at(self.sim_epoch()):
+                # A pause, or the screen being set up, took the firing past the line.
+                break
             request_started = time.monotonic()
             result = await self.front.proactive_chat(
                 enabled_modes=list(proactive.enabled_modes), base_interval_seconds=proactive.base_interval_seconds,
@@ -1570,6 +1585,7 @@ class Engine:
             timer.request_sent(
                 status=result.get("status"), reason_code=reason,
                 next_schedule_fixed_mode=body.get("next_schedule_fixed_mode"),
+                action=action, success=body.get("success"), now=self.sim_epoch(),
             )
             sent = result.get("sent") or {}
             self._counts[f"proactive:{action or result.get('status')}"] += 1
@@ -1579,7 +1595,7 @@ class Engine:
             scene_id = self._screen_scene.id if self._screen_scene else None
             self._event(
                 "proactive_request", session_id=session.session_id, status=result.get("status"), action=action,
-                reason_code=reason, level=timer.level, fixed_mode=timer.fixed_mode,
+                reason_code=reason, level=timer.level, fixed_mode=timer.fixed_mode, unanswered=timer.unanswered,
                 source_mode=body.get("source_mode"), error=result.get("error"),
                 real_seconds=round(request_seconds, 2), modes=sent.get("enabled_modes"),
                 screenshot=bool(sent.get("screenshot")), window_title=sent.get("window_title"), scene=scene_id,
@@ -1609,6 +1625,7 @@ class Engine:
             if delivered and answers and self.sim_epoch() < end_epoch:
                 reading = min(self.rng.uniform(5.0, 40.0), max(0.0, end_epoch - self.sim_epoch()))
                 await self._advance(by=reading, why="noticing_proactive")
+                last_message = self._last_user_message_epoch
                 answered = await self._converse(
                     session,
                     planned_turns=self.rng.randint(1, MAX_PROACTIVE_REPLY_TURNS),
@@ -1619,7 +1636,9 @@ class Engine:
                     # The page went and would not come back: nothing is left to linger in.
                     self._event("page_lost_during_linger", session_id=session.session_id, closed=self.front.closed_by_server)
                     return
-                timer.reset()
+                if self._last_user_message_epoch != last_message:
+                    # Only a message she really sent resets the page's timer.
+                    timer.reset()
         if self.sim_epoch() < end_epoch:
             await self._advance(to=dt.datetime.fromtimestamp(end_epoch), why=f"linger_{session.ending}")
 
