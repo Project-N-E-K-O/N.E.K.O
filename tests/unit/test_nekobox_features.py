@@ -1,0 +1,673 @@
+"""The nekobox headless page's first batch of features, against a stand-in backend.
+
+The stand-in answers the endpoints the page's features use with the shapes
+the product answers with (read from ``main_routers``); the real endpoints are
+exercised by a nekobox run. It also fails the test the moment anything asks
+for audio or for a recommended link: nothing may ever be played or opened.
+"""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import json
+import re
+from urllib.parse import unquote
+
+import httpx
+import pytest
+
+from tests.nekobox.frontend import features as ft
+from tests.nekobox.frontend.headless import HeadlessFrontend
+
+CHARACTER = "Nana"
+TRACK_URL = "https://music.example/track.mp3"
+DAY1_MORNING = dt.datetime(2027, 3, 1, 8, 0).timestamp()
+
+SCRIPTS = {
+    "version": 1,
+    "days": {
+        str(day): {
+            "root": "1",
+            "nodes": {
+                "1": {"lineKey": f"day{day}.1.line", "voiceKey": f"v{day}_1", "options": [
+                    {"id": "A", "labelKey": f"day{day}.1.options.A", "next": "1A"},
+                    {"id": "B", "labelKey": f"day{day}.1.options.B", "next": "1A"},
+                ]},
+                "1A": {"lineKey": f"day{day}.1A.line", "voiceKey": f"v{day}_1A", "options": [
+                    {"id": "A", "labelKey": f"day{day}.1A.options.A", "handoffKey": f"day{day}.1A.handoff.A", "handoffVoiceKey": "hA"},
+                    {"id": "B", "labelKey": f"day{day}.1A.options.B", "handoffKey": f"day{day}.1A.handoff.B", "handoffVoiceKey": "hB"},
+                ], "complete": True},
+            },
+            "fallback": {"redirectKey": f"day{day}.fallback.redirect", "releaseKey": f"day{day}.fallback.release",
+                         "releaseVoiceKey": "rel"},
+        }
+        for day in range(1, 8)
+    },
+}
+LOCALE = {}
+for _day in range(1, 8):
+    LOCALE.update({
+        f"day{_day}.1.line": f"第{_day}天的开场白", f"day{_day}.1.options.A": "选甲", f"day{_day}.1.options.B": "选乙",
+        f"day{_day}.1A.line": f"第{_day}天的第二句", f"day{_day}.1A.options.A": "收尾甲", f"day{_day}.1A.options.B": "收尾乙",
+        f"day{_day}.1A.handoff.A": f"第{_day}天说再见甲", f"day{_day}.1A.handoff.B": f"第{_day}天说再见乙",
+        f"day{_day}.fallback.redirect": "我接住啦", f"day{_day}.fallback.release": "不看小路牌也可以",
+    })
+PAGE_LOCALE = {"agent": {"ask": {"settings": {"settingKeys": {
+    "proactiveMusicEnabled": "音乐推荐", "proactive": {"mode": "主动搭话模式"},
+}}}}}
+PRESETS = [
+    {"preset_id": "frail_younger_sister", "display_name": "病弱妹妹", "summary_fallback": "总想让你多陪一会儿",
+     "preview_line": "你先别走嘛"},
+    {"preset_id": "empathetic_older_sister", "display_name": "知心姐姐", "summary_fallback": "温柔接管节奏",
+     "preview_line": "先别逞强"},
+]
+
+
+class Backend:
+    """The endpoints of the page's features, answered as the product answers them."""
+
+    def __init__(self) -> None:
+        self.requests: list[dict] = []
+        self.settings: dict = {}
+        self.onboarding = "pending"
+        self.route: dict | None = None
+        self.interpretations: list[dict] = []
+        self.questions: list[dict] = []
+        self.answer_outcome = "accepted"
+        self.expired: set[str] = set()
+        self.choice_failures = 0
+        self.search_results: list[dict] = []
+        self.stale_token_once = False
+
+    def sent(self, path: str, method: str | None = None) -> list[dict]:
+        return [item for item in self.requests if item["path"] == path and (method is None or item["method"] == method)]
+
+    def paths(self) -> list[str]:
+        return [item["path"] for item in self.requests]
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        path = unquote(request.url.path)
+        body = json.loads(request.content) if request.content else None
+        self.requests.append({
+            "method": request.method, "path": path, "body": body, "params": dict(request.url.params),
+            "origin": request.headers.get("origin"), "csrf": request.headers.get("x-csrf-token"),
+        })
+        if "/api/music/play" in path or "/api/music/proxy" in path or request.url.host == "music.example":
+            pytest.fail(f"the page reached for audio: {request.url}")
+        if path == "/api/config/page_config":
+            return httpx.Response(200, json={"lanlan_name": CHARACTER, "autostart_csrf_token": "token-2"})
+        if self.stale_token_once and request.method == "POST":
+            self.stale_token_once = False
+            return httpx.Response(403, json={"ok": False, "error_code": "csrf_validation_failed"})
+        if path == "/api/config/conversation-settings":
+            return httpx.Response(200, json={"success": True, "settings": dict(self.settings), "revision": 1})
+        if path == ft.ICEBREAKER_SCRIPT_URL:
+            return httpx.Response(200, json=SCRIPTS)
+        if path == ft.ICEBREAKER_LOCALE_URL.format(locale="zh-CN"):
+            return httpx.Response(200, json=LOCALE)
+        if path == "/static/locales/zh-CN.json":
+            return httpx.Response(200, json=PAGE_LOCALE)
+        if path == "/api/characters/persona-onboarding-state":
+            if request.method == "POST":
+                self.onboarding = body["status"]
+            return httpx.Response(200, json={"success": True, "state": {"status": self.onboarding}})
+        if path == "/api/characters/persona-presets":
+            return httpx.Response(200, json={"success": True, "presets": PRESETS})
+        if path == f"/api/characters/character/{CHARACTER}/persona-selection":
+            self.onboarding = "completed"
+            return httpx.Response(200, json={"success": True, "selection": {"preset_id": body["preset_id"]}})
+        if path == "/api/agent/questions":
+            return httpx.Response(200, json={"questions": list(self.questions)})
+        if path.startswith("/api/icebreaker/"):
+            return self._icebreaker(path[len("/api/icebreaker"):], body or {}, request)
+        if path.startswith("/api/agent/commissions/"):
+            return httpx.Response(200, json={"success": True, "outcome": self.answer_outcome})
+        if path.startswith("/api/proactive/recommendations/") and path.endswith("/events"):
+            recommendation_id = path.split("/")[4]
+            if recommendation_id in self.expired:
+                return httpx.Response(409, json={"success": False, "error": "recommendation_expired"})
+            return httpx.Response(200, json={"success": True, "applied": True, "state": body["kind"],
+                                             "playback_grant": body["kind"] == "accepted", "action_grant": True})
+        if path == "/api/proactive/music_card_decision":
+            return httpx.Response(200, json={"success": True})
+        if path == "/api/music/search":
+            return httpx.Response(200, json={"success": True, "data": list(self.search_results)})
+        return httpx.Response(404, json={"error": "not here"})
+
+    def _icebreaker(self, path: str, body: dict, request: httpx.Request) -> httpx.Response:
+        if path == "/route/start":
+            self.route = {"icebreaker_active": True, "session_id": body["session_id"]}
+            return httpx.Response(200, json={"ok": True, "state": dict(self.route)})
+        if path == "/route/end":
+            if self.route is None or self.route["session_id"] != body["session_id"]:
+                return httpx.Response(200, json={"ok": False, "reason": "session_id_mismatch"})
+            self.route = None
+            return httpx.Response(200, json={"ok": True, "state": None})
+        if path == "/route/state":
+            return httpx.Response(200, json={"ok": True, "state": self.route})
+        if self.route is None:
+            return httpx.Response(200, json={"ok": False, "reason": "route_not_active"})
+        if path == "/choice" and self.choice_failures:
+            self.choice_failures -= 1
+            return httpx.Response(200, json={"ok": False, "reason": "choice_write_failed"})
+        if path == "/free-text/interpret":
+            if not self.interpretations:
+                return httpx.Response(200, json={"ok": False, "reason": "free_text_interpreter_failed"})
+            return httpx.Response(200, json={"ok": True, **self.interpretations.pop(0)})
+        return httpx.Response(200, json={"ok": True})
+
+
+def _features(backend: Backend, **kwargs) -> ft.Features:
+    page = HeadlessFrontend("http://127.0.0.1:1", CHARACTER)
+    page._http = httpx.AsyncClient(base_url=page.main_url, transport=httpx.MockTransport(backend))
+    page._csrf_token = "token-1"
+    return ft.Features(page, **kwargs)
+
+
+def _run(coro):
+    return asyncio.run(coro)
+
+
+def _labels(shown: list[ft.Shown]) -> dict[str, str]:
+    """The buttons in what appeared: text -> label."""
+    found = {}
+    for item in shown:
+        for label, text in re.findall(r"\[(b\d+)\] ([^\s（]+)", item.text):
+            found[text] = label
+    return found
+
+
+# ----------------------------------------------------------------- storage
+
+
+def test_the_tour_gives_one_round_a_day_round_one_first():
+    storage = ft.PageStorage()
+    monday = dt.date(2027, 3, 1)
+    assert storage.next_auto_round(monday) == 1
+    storage.settle_round(1, monday)
+    assert storage.next_auto_round(monday) is None  # one round a day
+    assert storage.next_auto_round(monday + dt.timedelta(days=1)) == 2
+    # Days she did not open it are not made up: the next round, one a day.
+    assert storage.next_auto_round(monday + dt.timedelta(days=5)) == 2
+    for number in range(2, 8):
+        storage.settle_round(number, monday + dt.timedelta(days=number - 1))
+    assert storage.next_auto_round(monday + dt.timedelta(days=20)) is None
+    again = ft.PageStorage.from_dict(json.loads(json.dumps(storage.to_dict())))
+    assert again == storage
+
+
+def test_an_unfinished_icebreaker_keeps_proactive_chat_away_for_two_hours():
+    storage = ft.PageStorage()
+    storage.mark_day(1, started=True, completed=False, updated_at=1000.0)
+    assert storage.icebreaker_blocks(1000.0 + ft.ICEBREAKER_BLOCKING_SECONDS)
+    assert not storage.icebreaker_blocks(1000.0 + ft.ICEBREAKER_BLOCKING_SECONDS + 1)
+    storage.mark_day(1, completed=True, completed_at=1000.0)
+    assert not storage.icebreaker_blocks(1001.0)
+    storage.mark_day(2, started=True, completed=False, updated_at=5000.0)
+    storage.mark_day(7, started=True, completed=True, completed_at=4000.0)
+    assert not storage.icebreaker_blocks(5001.0), "after the last day nothing blocks any more"
+
+
+def test_labels_are_never_used_twice_and_go_on_after_a_resume():
+    pressables = ft.Pressables()
+    first = pressables.offer("a", [("x", {}), ("y", {})])
+    again = pressables.offer("a", [("z", {})])
+    assert [b.label for b in first] == ["b1", "b2"] and again[0].label == "b3"
+    assert pressables.get("b1") is None and pressables.get("b3").text == "z"
+    restored = ft.Pressables()
+    restored.restore(pressables.to_dict())
+    assert restored.get("b3") is None and restored.offer("c", [("w", {})])[0].label == "b4"
+
+
+# --------------------------------------------------------------- page load
+
+
+def test_the_first_page_load_plays_the_tour_offers_presets_and_starts_the_icebreaker():
+    backend = Backend()
+    features = _features(backend)
+
+    async def scenario():
+        return await features.on_page_load(DAY1_MORNING)
+
+    shown = _run(scenario())
+    text = ft.render(shown, character_name=CHARACTER)
+    assert "新手引导（第 1 天的）" in text
+    assert "你想让我变成哪种陪着你的样子喵？" in text and "病弱妹妹：总想让你多陪一会儿" in text
+    assert f"{CHARACTER}：第1天的开场白" in text and "（也可以不点，直接打字回它）" in text
+    labels = _labels(shown)
+    assert set(labels) >= {"病弱妹妹", "知心姐姐", "先跳过喵", "选甲", "选乙"}
+    # The icebreaker went the page's way: route, then the line into the context, then spoken.
+    order = [path for path in backend.paths() if path.startswith("/api/icebreaker")]
+    assert order == ["/api/icebreaker/route/start", "/api/icebreaker/context", "/api/icebreaker/speak"]
+    start = backend.sent("/api/icebreaker/route/start")[0]
+    assert start["body"]["source"] == "new_user_icebreaker" and start["body"]["lanlan_name"] == CHARACTER
+    assert start["body"]["session_id"].startswith("icebreaker-day1-")
+    assert start["origin"] == "http://127.0.0.1:1" and start["csrf"] == "token-1"
+    context = backend.sent("/api/icebreaker/context")[0]["body"]
+    assert context["role"] == "assistant" and context["text"] == "第1天的开场白"
+    assert context["event"]["kind"] == "icebreaker-context" and context["event"]["day"] == "1"
+    speak = backend.sent("/api/icebreaker/speak")[0]["body"]
+    assert speak["request_id"].startswith("icebreaker-tts-") and speak["mirror_text"] is False
+    # While it runs: no greeting, no proactive chat, her typing goes to it.
+    assert features.icebreaker_active and features.takes_text
+    assert not features.greeting_allowed(DAY1_MORNING) and not features.proactive_allowed(DAY1_MORNING)
+    assert features.storage.icebreaker_days["1"]["started"] is True
+    assert [entry["what"] for entry in features.take_log()][:2] == ["tour_round", "persona_offered"]
+
+
+def test_pressing_through_the_icebreaker_ends_it_and_lets_the_greeting_come():
+    backend = Backend()
+    features = _features(backend)
+
+    async def scenario():
+        shown = await features.on_page_load(DAY1_MORNING)
+        second = await features.press(_labels(shown)["选乙"], DAY1_MORNING + 30)
+        last = await features.press(_labels(second)["收尾甲"], DAY1_MORNING + 60)
+        return second, last
+
+    second, last = _run(scenario())
+    assert [(item.kind, item.text) for item in second[:2]] == [(ft.HER_LINE, "选乙"), (ft.NEKO_LINE, "第1天的第二句")]
+    assert [(item.kind, item.text) for item in last] == [(ft.HER_LINE, "收尾甲"), (ft.NEKO_LINE, "第1天说再见甲")]
+    choices = [item["body"] for item in backend.sent("/api/icebreaker/choice")]
+    assert [(c["node_id"], c["choice"], c["seq"], c["handoff"], c["completed"]) for c in choices] == [
+        ("1", "B", 1, False, False), ("1A", "A", 2, True, True)
+    ]
+    assert "render_language" not in choices[0], "the page's choice body has no language fields"
+    users = [item["body"] for item in backend.sent("/api/icebreaker/context") if item["body"]["role"] == "user"]
+    assert [(u["text"], u["event"]["choice"]) for u in users] == [("选乙", "B"), ("收尾甲", "A")]
+    end = backend.sent("/api/icebreaker/route/end")[0]["body"]
+    assert end["reason"] == "icebreaker_handoff"
+    assert not features.icebreaker_active and features.greeting_due
+    assert features.greeting_allowed(DAY1_MORNING + 61) and features.proactive_allowed(DAY1_MORNING + 61)
+    assert features.storage.icebreaker_days["1"]["completed"] is True
+    assert not features.pressables.has("icebreaker")
+
+
+def test_a_failed_choice_write_is_tried_again_and_then_the_answers_come_back():
+    backend = Backend()
+    backend.choice_failures = 2
+    features = _features(backend)
+
+    async def scenario():
+        shown = await features.on_page_load(DAY1_MORNING)
+        return await features.press(_labels(shown)["选甲"], DAY1_MORNING + 5)
+
+    after = _run(scenario())
+    assert len(backend.sent("/api/icebreaker/choice")) == 2
+    assert features.icebreaker_active and set(_labels(after)) == {"选甲", "选乙"}
+
+
+def test_typing_instead_is_interpreted_and_two_strays_in_a_row_let_her_go():
+    backend = Backend()
+    features = _features(backend)
+    backend.interpretations = [
+        {"action": "respond_and_keep_options", "reply": "哈哈你说什么呀", "topic_state": "soft_derail"},
+        {"action": "respond_and_keep_options", "reply": "嗯嗯", "topic_state": "soft_derail"},
+    ]
+
+    async def scenario():
+        await features.on_page_load(DAY1_MORNING)
+        first = await features.icebreaker_text("你能干嘛", DAY1_MORNING + 20)
+        second = await features.icebreaker_text("算了不说这个", DAY1_MORNING + 40)
+        return first, second
+
+    first, second = _run(scenario())
+    assert first[0].text == "哈哈你说什么呀" and "选甲" in _labels(first)
+    # The second stray at the same node: the page lets go with its release line.
+    assert [item.text for item in second] == ["不看小路牌也可以"]
+    interpret = [item["body"] for item in backend.sent("/api/icebreaker/free-text/interpret")]
+    assert interpret[0]["free_text_derail_streak"] == 0 and interpret[1]["free_text_derail_streak"] == 1
+    assert interpret[1]["recent_free_text_turns"][0]["user_text"] == "你能干嘛"
+    assert interpret[0]["options"] == [{"choice": "A", "label": "选甲"}, {"choice": "B", "label": "选乙"}]
+    assert backend.sent("/api/icebreaker/route/end")[0]["body"]["reason"] == "icebreaker_free_text_release"
+    assert features.storage.icebreaker_days["1"]["released"] is True and features.greeting_due
+    free = [item["body"] for item in backend.sent("/api/icebreaker/context") if item["body"]["event"]["free_text"]]
+    assert [(f["role"], f["text"]) for f in free][:2] == [("user", "你能干嘛"), ("assistant", "哈哈你说什么呀")]
+
+
+def test_typed_words_that_mean_an_answer_count_as_pressing_it_and_a_failed_interpreter_redirects():
+    backend = Backend()
+    features = _features(backend)
+    backend.interpretations = [{"action": "choose", "choice": "b", "reply": "", "topic_state": "on_topic"}]
+
+    async def scenario():
+        await features.on_page_load(DAY1_MORNING)
+        chose = await features.icebreaker_text("那就第二个吧", DAY1_MORNING + 20)
+        redirected = await features.icebreaker_text("嗯？", DAY1_MORNING + 40)
+        return chose, redirected
+
+    chose, redirected = _run(scenario())
+    assert chose[0] == ft.Shown(ft.NEKO_LINE, "第1天的第二句", DAY1_MORNING + 20, "icebreaker")
+    assert backend.sent("/api/icebreaker/choice")[0]["body"]["choice"] == "B"
+    assert redirected[0].text == "我接住啦" and features.icebreaker_active  # the interpreter failed: soft redirect
+
+
+def test_closing_the_window_mid_icebreaker_leaves_it_unfinished_for_the_rest_of_the_day():
+    backend = Backend()
+    features = _features(backend)
+
+    async def scenario():
+        await features.on_page_load(DAY1_MORNING)
+        await features.on_page_closed(DAY1_MORNING + 60)
+        same_day = await features.on_page_load(DAY1_MORNING + 3600)
+        gates = (features.proactive_allowed(DAY1_MORNING + 3600), features.greeting_allowed(DAY1_MORNING + 3600),
+                 features.proactive_allowed(DAY1_MORNING + ft.ICEBREAKER_BLOCKING_SECONDS + 1))
+        await features.on_page_closed(DAY1_MORNING + 3700)
+        next_day = await features.on_page_load(DAY1_MORNING + 86400)
+        return same_day, gates, next_day
+
+    same_day, gates, next_day = _run(scenario())
+    end = backend.sent("/api/icebreaker/route/end")[0]["body"]
+    assert end["reason"] == "icebreaker_page_exit" and end["_csrf_token"] == "token-1"
+    assert features.storage.icebreaker_days["1"]["completed"] is False
+    # Back the same day: no round, no icebreaker, and still within two hours of the last step.
+    assert not any(item.source in ("tour", "icebreaker") for item in same_day)
+    # Two hours from its last step (the line at 08:00), not from the window closing.
+    assert gates == (False, False, True)
+    # The next day brings round 2 and its icebreaker; day 1's stays unfinished.
+    assert "新手引导（第 2 天的）" in ft.render(next_day, character_name=CHARACTER)
+    assert any(item.text == "第2天的开场白" for item in next_day)
+
+
+# ----------------------------------------------------------------- persona
+
+
+def test_choosing_a_preset_or_skipping_goes_to_the_persona_endpoints():
+    backend = Backend()
+    features = _features(backend)
+
+    async def scenario():
+        shown = await features.on_page_load(DAY1_MORNING)
+        chosen = await features.press(_labels(shown)["知心姐姐"], DAY1_MORNING + 10)
+        await features.on_page_closed(DAY1_MORNING + 20)
+        again = await features.on_page_load(DAY1_MORNING + 86400)
+        return chosen, again
+
+    chosen, again = _run(scenario())
+    put = backend.sent(f"/api/characters/character/{CHARACTER}/persona-selection", "PUT")[0]["body"]
+    assert put == {"preset_id": "empathetic_older_sister", "source": "onboarding", "i18n_language": "zh-CN"}
+    assert "你选了「知心姐姐」" in chosen[0].text and not features.pressables.has("persona")
+    assert not any(item.source == "persona" for item in again), "chosen once, never offered again"
+
+    backend2 = Backend()
+    skipping = _features(backend2)
+
+    async def skip():
+        shown = await skipping.on_page_load(DAY1_MORNING)
+        return await skipping.press(_labels(shown)["先跳过喵"], DAY1_MORNING + 5)
+
+    _run(skip())
+    assert backend2.sent("/api/characters/persona-onboarding-state", "POST")[0]["body"] == {"status": "skipped"}
+
+
+# --------------------------------------------------------------- settings
+
+
+def _card(task_id: str = "self-settings:Nana:ss-abc", *, question: dict | None = None) -> dict:
+    return {
+        "type": "nekopower_question", "task_id": task_id, "lanlan_name": CHARACTER, "question_id": "ss-abc",
+        "question": question if question is not None else {
+            "id": "ss-abc", "kind": "permission", "category": "self_setting", "options": ["once", "deny"],
+            "detail": {"setting_change": {"setting_key": "proactiveMusicEnabled", "risk": "low",
+                                          "diffs": [{"field": "proactiveMusicEnabled", "before": True, "after": False}]}},
+        },
+    }
+
+
+def test_a_settings_card_is_shown_pressed_and_withdrawn_the_page_way():
+    backend = Backend()
+    features = _features(backend)
+    features.storage.settle_round(1, dt.date(2027, 3, 1))
+    backend.onboarding = "completed"
+
+    async def scenario():
+        features.page._ui_frames.append(_card())
+        card = await features.take_frames(DAY1_MORNING)
+        answered = await features.press(_labels(card)["只这一次"], DAY1_MORNING + 5)
+        # The server withdraws the card it answered: nothing more to see.
+        features.page._ui_frames.append({**_card(), "question": None})
+        quiet = await features.take_frames(DAY1_MORNING + 6)
+        # Another card withdrawn while still up (it expired): she sees it go.
+        features.page._ui_frames.append(_card("self-settings:Nana:ss-def"))
+        await features.take_frames(DAY1_MORNING + 7)
+        features.page._ui_frames.append({**_card("self-settings:Nana:ss-def"), "question": None})
+        gone = await features.take_frames(DAY1_MORNING + 130)
+        # Other commissions' questions are not the chat page's to answer here.
+        features.page._ui_frames.append({**_card("task-42"), "question": {"id": "q"}})
+        other = await features.take_frames(DAY1_MORNING + 131)
+        return card, answered, quiet, gone, other
+
+    card, answered, quiet, gone, other = _run(scenario())
+    assert "「调整设置」：音乐推荐 开启 → 关闭" in card[0].text
+    post = [item for item in backend.requests if item["path"].startswith("/api/agent/commissions/")][0]
+    assert post["path"] == "/api/agent/commissions/self-settings:Nana:ss-abc/answer"
+    assert post["body"] == {"question_id": "ss-abc", "choice": "once"} and post["csrf"] == "token-1"
+    assert "改好了（音乐推荐 开启 → 关闭）" in answered[0].text
+    assert quiet == [] and "收起了" in gone[0].text and other == []
+    assert [entry["what"] for entry in features.take_log()][-1] == "other_question"
+
+
+@pytest.mark.parametrize("outcome, says", [("declined", "没有改"), ("stale", "已经失效"), ("failed", "出错了")])
+def test_what_she_sees_after_answering_follows_the_outcome(outcome, says):
+    backend = Backend()
+    backend.answer_outcome = outcome
+    features = _features(backend)
+
+    async def scenario():
+        features.page._ui_frames.append(_card())
+        card = await features.take_frames(DAY1_MORNING)
+        return await features.press(_labels(card)["拒绝" if outcome == "declined" else "只这一次"], DAY1_MORNING + 5)
+
+    assert says in _run(scenario())[0].text
+
+
+def test_a_card_waiting_from_before_is_shown_when_the_page_loads():
+    backend = Backend()
+    backend.onboarding = "completed"
+    row = _card()
+    backend.questions = [{"task_id": row["task_id"], "title": "t", "question": row["question"], "route": None},
+                         {"task_id": "task-9", "question": {"id": "x"}}]
+    features = _features(backend)
+    shown = _run(features.on_page_load(DAY1_MORNING))
+    assert sum(item.source == "settings" for item in shown) == 1
+
+
+def test_changed_settings_change_the_proactive_request_as_the_page_builds_it():
+    backend = Backend()
+    features = _features(backend, enabled_modes=("video", "music", "meme"), base_interval_seconds=20.0)
+    assert features.proactive_request() == {
+        "enabled_modes": ["video", "music", "meme"], "base_interval_seconds": 20.0, "is_music_occupied": False,
+        "mini_game_invite_enabled": True, "theater_invite_enabled": True,
+    }
+
+    async def change(**settings):
+        backend.settings = settings
+        features.page._ui_frames.append({"type": "conversation_settings_changed", "revision": 2, "changed_keys": list(settings)})
+        await features.take_frames(DAY1_MORNING)
+
+    _run(change(proactiveMusicEnabled=False, proactiveChatInterval=60))
+    request = features.proactive_request()
+    assert request["enabled_modes"] == ["video", "meme"] and request["base_interval_seconds"] == 60.0
+    _run(change(proactiveChatEnabled=False))
+    assert features.proactive_request() is None and not features.proactive_on
+    # A mode the run's configuration leaves out stays out unless the settings turn it on.
+    plain = _features(Backend(), enabled_modes=("video",))
+    assert plain.proactive_request()["enabled_modes"] == ["video"]
+
+
+# ---------------------------------------------------------- recommendations
+
+
+ANSWER = {
+    "success": True, "action": "chat", "turn_id": "t1",
+    "proactive_recommendations": [
+        {"id": "r-video", "category": "video", "state": "pending", "content": {"title": "猫猫合集", "source": "B站", "url": "https://v.example/1"}},
+        {"id": "r-meme", "category": "meme", "state": "pending", "content": {"title": "震惊猫", "source": "x", "url": "https://m.example/1.gif"}},
+        {"id": "r-vision", "category": "vision", "state": "pending", "content": {"title": "", "source": "", "url": ""}},
+    ],
+    "music_recommendation": {"id": "m-1", "track": {"name": "晴天", "artist": "周杰伦", "url": TRACK_URL, "cover": ""}, "state": "pending"},
+}
+
+
+def test_cards_of_a_proactive_answer_are_shown_and_reported_as_shown():
+    backend = Backend()
+    features = _features(backend)
+    shown = _run(features.on_proactive_answer(ANSWER, DAY1_MORNING))
+    text = ft.render(shown, character_name=CHARACTER)
+    assert "推荐卡片（视频·B站）：「猫猫合集」" in text and "表情包：「震惊猫」" in text
+    assert "《晴天》— 周杰伦" in text and "10 秒后自动播放" in text
+    events = {item["path"].split("/")[4]: item["body"] for item in backend.requests if item["path"].endswith("/events")}
+    assert set(events) == {"r-video", "r-meme", "m-1"}, "the hidden screen card shows nothing"
+    assert all(body["kind"] == "shown" and len(body["event_id"]) == 32 for body in events.values())
+    assert events["m-1"]["occurred_at"] == DAY1_MORNING
+    labels = _labels(shown)
+    assert set(labels) == {"查看", "跳过", "听听看", "这次不听"}, "a meme card has nothing to press"
+    # While the song card waits, the page counts the music as taken.
+    request = features.proactive_request()
+    assert "music" not in request["enabled_modes"] and request["is_music_occupied"] is True
+    # Nothing comes of an answer NEKO did not speak on.
+    assert _run(features.on_proactive_answer({**ANSWER, "action": "pass"}, DAY1_MORNING)) == []
+
+
+def test_pressing_a_card_reports_the_decision_and_opens_and_plays_nothing():
+    backend = Backend()
+    features = _features(backend)
+
+    async def scenario():
+        shown = await features.on_proactive_answer(ANSWER, DAY1_MORNING)
+        labels = _labels(shown)
+        viewed = await features.press(labels["查看"], DAY1_MORNING + 4)
+        listened = await features.press(labels["听听看"], DAY1_MORNING + 5)
+        return viewed, listened
+
+    viewed, listened = _run(scenario())
+    decided = [(item["path"].split("/")[4], item["body"]["kind"]) for item in backend.requests
+               if item["path"].endswith("/events") and item["body"]["kind"] != "shown"]
+    assert decided == [("r-video", "accepted"), ("m-1", "accepted")]
+    assert backend.sent("/api/proactive/music_card_decision")[0]["body"] == {
+        "lanlan_name": CHARACTER, "recommendation_id": "m-1", "decision": "accepted"
+    }
+    assert "浏览器打开了「猫猫合集」（内容在这里看不到" in viewed[0].text
+    assert "这台电脑一直静音，歌其实没有放出来" in listened[0].text
+    assert not features.music_occupied
+    log = [entry for entry in features.take_log() if entry["what"] == "song_decision"]
+    assert log[0]["played"] is False and log[0]["by"] == "press"
+
+
+def test_a_song_card_left_alone_is_accepted_after_ten_seconds_without_a_manual_decision():
+    backend = Backend()
+    features = _features(backend)
+
+    async def scenario():
+        await features.on_proactive_answer(ANSWER, DAY1_MORNING)
+        early = await features.tick(DAY1_MORNING + 9)
+        late = await features.tick(DAY1_MORNING + 300)
+        return early, late
+
+    early, late = _run(scenario())
+    assert early == [] and "自动开始放《晴天》" in late[0].text and late[0].at == DAY1_MORNING + 10
+    accepted = [item["body"] for item in backend.requests if item["path"] == "/api/proactive/recommendations/m-1/events"][-1]
+    assert accepted["kind"] == "accepted" and accepted["reason"] == "countdown_elapsed"
+    assert accepted["occurred_at"] == DAY1_MORNING + 10
+    assert backend.sent("/api/proactive/music_card_decision") == [], "the page reports only a manual decision there"
+    assert not features.pressables.has("music:m-1")
+
+
+def test_an_expired_card_says_so_and_an_unknown_label_presses_nothing():
+    backend = Backend()
+    backend.expired = {"r-video"}
+    features = _features(backend)
+
+    async def scenario():
+        shown = await features.on_proactive_answer({**ANSWER, "music_recommendation": None}, DAY1_MORNING)
+        expired = await features.press(_labels(shown)["跳过"], DAY1_MORNING + 2000)
+        unknown = await features.press("b99", DAY1_MORNING + 2001)
+        return expired, unknown
+
+    expired, unknown = _run(scenario())
+    assert "已经过期" in expired[0].text and "没有 [b99] 可点" in unknown[0].text
+
+
+def test_closing_the_window_takes_every_card_down():
+    backend = Backend()
+    features = _features(backend)
+
+    async def scenario():
+        shown = await features.on_proactive_answer(ANSWER, DAY1_MORNING)
+        await features.on_page_closed(DAY1_MORNING + 3)
+        return shown, await features.tick(DAY1_MORNING + 60)
+
+    shown, ticked = _run(scenario())
+    assert features.pressables.groups() == [] and ticked == [] and not features.music_occupied
+    assert "没有" in _run(features.press(_labels(shown)["听听看"], DAY1_MORNING + 61))[0].text
+
+
+# ------------------------------------------------------------ music in replies
+
+
+def test_a_song_named_in_a_reply_is_searched_like_the_page_does_and_never_played():
+    assert ft.music_commands('好呀[play_music: {"name": "晴天", "artist": "周杰伦"}]给你') == [{"name": "晴天", "artist": "周杰伦"}]
+    assert ft.music_commands("[play_music: not json] [play_music: {\"artist\": \"x\"}]") == []
+    assert ft.strip_music_commands('好呀[play_music: {"name": "晴天"}]') == "好呀"
+    assert ft.strip_music_commands("半截[play_music: {\"name") == "半截"
+    tracks = [{"name": "晴天（Live）", "artist": "某翻唱", "url": TRACK_URL},
+              {"name": "晴天", "artist": "周杰伦", "url": TRACK_URL}]
+    assert ft.best_track(tracks, "晴天", "周杰伦")["artist"] == "周杰伦"
+
+    backend = Backend()
+    backend.search_results = tracks
+    features = _features(backend)
+    text, shown = _run(features.on_reply('来一首[play_music: {"name": "晴天", "artist": "周杰伦"}]', DAY1_MORNING))
+    assert text == "来一首" and "播放器开始放《晴天》— 周杰伦（这台电脑一直静音" in shown[0].text
+    assert backend.sent("/api/music/search")[0]["params"] == {"query": "晴天 周杰伦"}
+    backend.search_results = []
+    _text, missing = _run(features.on_reply('[play_music: {"name": "不存在的歌"}]', DAY1_MORNING))
+    assert "找不到歌曲: 不存在的歌" in missing[0].text
+
+
+# ------------------------------------------------------------ page hooks
+
+
+def test_the_spoken_line_turn_end_is_not_a_reply_and_feature_frames_are_kept_apart():
+    page = HeadlessFrontend("http://127.0.0.1:1", CHARACTER)
+    page._on_message({"type": "system", "data": "turn end", "request_id": "icebreaker-tts-1-abc"})
+    assert page.take_unsolicited() == [] and page.message_counts["icebreaker_speech_end"] == 1
+    page._on_message({"type": "conversation_settings_changed", "revision": 3, "changed_keys": ["x"]})
+    page._on_message({"type": "nekopower_question", "task_id": "self-settings:a", "question": None})
+    page._on_message({"type": "reload_page", "message": "{}"})
+    assert [frame["type"] for frame in page.take_ui_frames()] == [
+        "conversation_settings_changed", "nekopower_question", "reload_page"
+    ]
+    assert page.take_ui_frames() == []
+    # An ordinary turn end with no text is still what it was.
+    page._on_message({"type": "system", "data": "turn end", "request_id": "req-1"})
+    assert len(page.take_unsolicited()) == 1
+
+
+def test_a_stale_token_is_read_again_once_as_the_page_does():
+    backend = Backend()
+    backend.stale_token_once = True
+    features = _features(backend)
+    status, body = _run(features.page.call("POST", "/api/icebreaker/route/state", json_body={}))
+    tokens = [item["csrf"] for item in backend.requests if item["path"] != "/api/config/page_config"]
+    assert tokens == ["token-1", "token-2"] and features.page._csrf_token == "token-2"
+    assert status == 200
+
+    def down(request):
+        raise httpx.ConnectError("gone")
+
+    page = HeadlessFrontend("http://127.0.0.1:1", CHARACTER)
+    page._http = httpx.AsyncClient(base_url=page.main_url, transport=httpx.MockTransport(down))
+    status, body = _run(page.call("GET", "/x"))
+    assert status is None and "ConnectError" in body["error"]
+
+
+def test_features_survive_a_resume_as_the_browser_storage_would():
+    backend = Backend()
+    features = _features(backend)
+    _run(features.on_page_load(DAY1_MORNING))
+    kept = json.loads(json.dumps(features.to_dict()))
+    resumed = _features(Backend())
+    resumed.restore(kept)
+    assert resumed.storage == features.storage and resumed.pressables.groups() == []
+    assert resumed.pressables.offer("x", [("y", {})])[0].label != "b1"
