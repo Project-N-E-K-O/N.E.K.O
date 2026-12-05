@@ -70,6 +70,7 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("ちゃん付けで呼ばないで", BAN, ("ちゃん付け",)),
     ("試験のことは聞かないで", BAN, ("試験",)),
     ("もう天気の話は嫌だ", BAN, ("天気",)),
+    ("元カノの話しないで", BAN, ("元カノ",)),
     ("もう仕事の話はしたくない", BAN, ("仕事",)),
     # ── ko ──
     ("회사 얘기하지 마", BAN, ("회사",)),
@@ -80,6 +81,7 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("나를 꼬맹이라고 부르지 마", BAN, ("꼬맹이",)),
     # ── ru ──
     ("Не говори о работе", BAN, ("работе",)),
+    ("хватит говорить о работе", BAN, ("работе",)),
     ("хватит про экзамены", BAN, ("экзамены",)),
     ("не называй меня малыш", BAN, ("малыш",)),
     ("Я не хочу больше говорить о работе", BAN, ("работе",)),
@@ -87,12 +89,14 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("No hables de mi ex, por favor", BAN, ("mi ex",)),
     ("deja de mencionar el trabajo", BAN, ("el trabajo",)),
     ("no me llames gordito", BAN, ("gordito",)),
+    ("no hables más de mi ex", BAN, ("mi ex",)),
     ("no quiero hablar más del trabajo", BAN, ("trabajo",)),
     # ── pt ──
     ("Para de falar do meu chefe, nunca mais", BAN, ("meu chefe",)),
     ("Não quero mais falar de trabalho", BAN, ("trabalho",)),
     ("para de falar da minha ex", BAN, ("minha ex",)),
     ("não me chame de bebê", BAN, ("bebê",)),
+    ("não fale mais de trabalho", BAN, ("trabalho",)),
     # ── mixed language ──
     ("别再提crypto了", BAN, ("crypto",)),
     ("stop talking about 加班 ok", BAN, ("加班",)),
@@ -147,6 +151,8 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("無語", VENTING, ()),
     ("ugh this is so annoying", VENTING, ()),
     ("I hate Mondays", VENTING, ()),
+    ("no sé de qué hablas", ORDINARY, ()),
+    ("хватит уже, пошли гулять", ORDINARY, ()),
     ("うざい", VENTING, ()),
     ("짜증나", VENTING, ()),
 ]

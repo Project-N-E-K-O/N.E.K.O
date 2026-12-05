@@ -152,9 +152,13 @@ async def _spawn_outbox_post_turn_signals(
     # Before the first await: this is where a character's turns are seen in
     # the order they were accepted. The ban-topic extraction later runs
     # concurrently with other turns, so its context is captured now.
-    from memory.directive_extraction import snapshot_directive_context
+    try:
+        from memory.directive_extraction import snapshot_directive_context
 
-    directive_context = snapshot_directive_context(lanlan_name, messages)
+        directive_context = snapshot_directive_context(lanlan_name, messages)
+    except Exception as e:  # pragma: no cover - defensive: never block the turn's signals
+        logger.debug(f"[MemoryServer] 话题禁令上下文快照失败: {type(e).__name__}")
+        directive_context = []
     from .locale_state import (
         PromptLocalePersistenceError,
         allocate_character_prompt_locale_order,

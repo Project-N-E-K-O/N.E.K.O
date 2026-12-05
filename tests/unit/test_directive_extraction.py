@@ -241,6 +241,8 @@ def test_other_kinds_are_skipped_missing_kind_is_accepted():
         {"term": "考研"},
     ]}, ensure_ascii=False)
     assert dx.parse_extracted_terms(raw, "别提加班和考研") == ["考研"]
+    raw = json.dumps({"bans": [{"term": "加班", "kind": None}]}, ensure_ascii=False)
+    assert dx.parse_extracted_terms(raw, "别提加班") == []
 
 
 def test_capitalized_multiword_referents_are_dropped():

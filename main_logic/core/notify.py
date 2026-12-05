@@ -423,18 +423,32 @@ class NotifyMixin:
         deliberately NOT injected into the live session — see the ``lifetime``
         comment below.
 
-        Called from both user-utterance entry points (text and voice). The
+        Called from both user-utterance entry points (text and voice) and from
+        the hot-swap sequence right before it reads the next-session cache. The
         directives themselves are written by the memory server after a turn
         ends (``memory.directive_extraction``) or by the memory browser, so
         "pending" is read from the shared file: anything written or refreshed
         since this process last looked (``take_pending_injection``). A ban said
         at turn N is picked up at the first user-turn entry after its
         background confirmation finished: usually turn N+1, turn N+2 when the
-        user answers faster than the confirmation. The turn end that triggers
-        a hot swap checks once more before the swap reads the next-session
-        cache (``_finalize_turn_after_emit``), so a confirmation that finished
-        in between still reaches the swapped session.
+        user answers faster than the confirmation. The hot-swap sequence
+        checks once more right before it reads the next-session cache
+        (``_perform_final_swap_sequence``), so a confirmation that finished in
+        between still reaches the swapped session.
         """
+        # One pickup at a time per session manager: the user-turn entry and the
+        # hot-swap sequence both call this. Without it, one call could take the
+        # pending state and still be rendering when the other finds nothing
+        # pending and lets the swap read the next-session cache without it.
+        lock = getattr(self, "_user_directives_inject_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._user_directives_inject_lock = lock
+        async with lock:
+            await self._inject_pending_user_directives_locked()
+
+    async def _inject_pending_user_directives_locked(self) -> None:
+        """Body of ``_inject_pending_user_directives``; caller holds the inject lock."""
         # Layering: memory L3 cannot import main_logic L4,
         # so the store only reports what is new, while L4 injects here.
         try:

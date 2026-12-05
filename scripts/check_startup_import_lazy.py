@@ -380,7 +380,7 @@ def check_source(path: Path, source: str, tree: ast.Module) -> list[tuple[int, i
                                 True,
                             )
                         )
-        # Attribute form: `import ... as d` followed by module-scope `t.DEFAULT_ENCODER`.
+        # Attribute form: `import ... as t` followed by module-scope `t.DEFAULT_ENCODER`.
         # Checking only from-imports would let this equivalent form bypass the gate, even though it triggers the same
         # __getattr__ and incurs the same cost (CodeRabbit). Only inspect Load contexts, not assignment targets.
         for node in _iter_eager_nodes(stmt):

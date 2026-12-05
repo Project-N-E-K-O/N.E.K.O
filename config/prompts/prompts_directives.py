@@ -277,7 +277,7 @@ def is_semantically_empty_term(term: str) -> bool:
     pasted string, which is a different codepoint sequence from the composed
     form written in the table above — the lookup would silently miss and the
     pronoun would go back to hard-blocking every draft. The proactive gate
-    normalizes for the same reason (``generation._normalize_for_match``); this
+    normalizes for the same reason (``memory.user_directives._normalize_for_match``); this
     predicate has to agree with it or the two disagree on the same term.
     """
     normalized = unicodedata.normalize("NFC", term.strip())
@@ -386,6 +386,8 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
     "ja": (
         "話はやめて", "話をやめて", "話はしないで", "話をしないで",
         "話はしたくない", "話をしたくない", "話は嫌", "話はいや", "話もうやめ",
+        "話しないで", "話するな", "話すな", "話やめて", "話題にしないで",
+        "話題に出さないで", "言及しないで",
         "話さないで", "話したくない", "話はもういい", "の話はもう",
         "話題を変え", "話題変え", "触れないで", "持ち出さないで",
         "聞きたくない", "言わないで", "呼ばないで", "勧めないで",
@@ -474,6 +476,17 @@ def _fold_cue_text(text: str) -> str:
     return unicodedata.normalize("NFC", folded).replace("'", "")
 
 
+# Words a speaker slips between the words of a cue: "хватит говорить о",
+# "no hables más de", "não fale mais de", "stop always mentioning". Up to two
+# per gap; each phrase still has to appear in order and within one stretch.
+_CUE_GAP = r"(?: [^ ]+){0,2} "
+
+
+def _spaced_cue_pattern(phrase: str) -> str:
+    """Regex for a folded, single-spaced phrase, tolerating short insertions."""
+    return _CUE_GAP.join(re.escape(word) for word in phrase.split(" "))
+
+
 def _build_cue_matchers() -> tuple:
     spaceless: set[str] = set()
     ja_shared: set[str] = set()
@@ -494,7 +507,7 @@ def _build_cue_matchers() -> tuple:
                 spaced.add(_CUE_WHITESPACE_RE.sub(" ", folded).strip())
     spaced_re = re.compile(
         rf"(?<![{_CUE_WORD_CHAR}])(?:"
-        + "|".join(re.escape(p) for p in sorted(spaced, key=len, reverse=True))
+        + "|".join(_spaced_cue_pattern(p) for p in sorted(spaced, key=len, reverse=True))
         + rf")(?![{_CUE_WORD_CHAR}])"
     )
     return frozenset(spaceless), frozenset(ja_shared), spaced_re

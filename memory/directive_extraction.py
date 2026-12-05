@@ -266,7 +266,7 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
     An answer whose ``bans`` list has entries but none of the expected shape
     (``[null]``, ``[1]``) is malformed, not a refusal. An entry whose
     ``kind`` is present and is not ``ban_topic`` is not a topic ban and is
-    skipped; a missing ``kind`` is accepted.
+    skipped (``null`` included); a missing ``kind`` is accepted.
     """  # noqa: DOCSTRING_CJK
     from config import USER_DIRECTIVE_EXTRACTION_MAX_TERMS
     from memory.user_directives import _normalize_term
@@ -299,8 +299,7 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
     seen: set[str] = set()
     for item in well_formed:
         if isinstance(item, dict):
-            kind = item.get("kind")
-            if kind is not None and kind != _KIND:
+            if "kind" in item and item["kind"] != _KIND:
                 continue
             raw_term = item.get("term")
         else:
