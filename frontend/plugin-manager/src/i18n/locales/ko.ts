@@ -547,6 +547,7 @@ export default {
     previewPermissionsUnknown: '일부 권한 선언을 비교할 수 없습니다.',
     previewLockChanged: '의존성 잠금 파일이 변경되었습니다. 업그레이드 후 처음 실행할 때 의존성을 설치해야 할 수 있습니다.',
     previewPythonMismatch: '새 버전의 Python 요구 사항은 {required}입니다. 이 기기의 N.E.K.O는 {current}을 사용합니다.',
+    previewLockPythonUnknown: '의존성 잠금 파일에서 Python 요구 사항을 확인할 수 없습니다.',
     previewConfirm: '업그레이드 확인',
     previewUnavailable: '이 업그레이드를 미리 볼 수 없습니다. 마켓 페이지에서 릴리스를 확인하세요.',
     previewExpired: '미리보기 시간이 만료되었습니다. 업데이트를 다시 시작하세요.',

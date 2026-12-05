@@ -11,7 +11,7 @@ type UpdatesStore = ReturnType<typeof usePluginUpdatesStore>
 const mocks = vi.hoisted(() => ({
   store: null as unknown as Record<string, unknown>,
   messages: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
-  t: vi.fn((key: string, _params?: Record<string, unknown>) => key),
+  t: vi.fn((key: string) => key),
 }))
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: mocks.t }) }))
@@ -25,6 +25,7 @@ vi.mock('@/stores/pluginUpdates', () => ({
 // Reactive so the popup's close watcher sees slot / task changes like production.
 const installTask = reactive({
   task: null as unknown,
+  taskId: null as string | null,
   owner: null as string | null,
   reservation: null as string | null,
   context: null as { pluginId: string } | null,
@@ -36,6 +37,7 @@ const installTask = reactive({
   upgradePreview: null as MarketUpgradePreview | null,
   upgradeConfirmation: 'idle',
   confirmUpgrade: vi.fn(async () => 'ok'),
+  cancel: vi.fn(async () => 'ok'),
 })
 vi.mock('@/stores/marketInstallTask', () => ({
   useMarketInstallTaskStore: () => installTask,
@@ -418,6 +420,38 @@ describe('plugin update float window', () => {
       installTask.reservation = null
     }
   })
+
+  it.each(['pending', 'downloading', 'accepted'] as const)(
+    'cleans up a preview on close according to its state (%s)',
+    async (state) => {
+      const preview: MarketUpgradePreview = {
+        current_version: '1.0.0', target_version: '1.1.0', permission_changes: [],
+        lock_changed: false, python_version: '3.11.11', excluding_python_requirement: null,
+      }
+      const store = makeStore({ candidates: [candidate()] })
+      installTask.taskId = 'preview'
+      installTask.owner = 'float'
+      installTask.upgradePreview = state === 'downloading' ? null : preview
+      installTask.upgradeConfirmation = state === 'accepted' ? 'accepted' : 'idle'
+      try {
+        mount()
+        store.popupOpen = false
+        await nextTick()
+        expect(installTask.cancel).toHaveBeenCalledTimes(state === 'pending' ? 1 : 0)
+
+        // A download may deliver its first preview poll after the popup closed.
+        installTask.upgradePreview = { ...preview }
+        await nextTick()
+        expect(installTask.cancel).toHaveBeenCalledTimes(state === 'accepted' ? 0 : 1)
+        if (state !== 'accepted') expect(installTask.cancel).toHaveBeenCalledWith('float')
+      } finally {
+        installTask.taskId = null
+        installTask.owner = null
+        installTask.upgradePreview = null
+        installTask.upgradeConfirmation = 'idle'
+      }
+    },
+  )
 
   it('locks the per-item buttons while a refresh keeps the previous list', () => {
     // ``check()`` retains the old candidates while it runs, but ``updateOne``

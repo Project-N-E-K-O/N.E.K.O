@@ -547,6 +547,7 @@ export default {
     previewPermissionsUnknown: '无法完整比较权限声明。',
     previewLockChanged: '依赖锁文件有变化。升级后首次启动可能需要安装依赖。',
     previewPythonMismatch: '新版本要求 Python {required}，本机 N.E.K.O 使用 {current}。',
+    previewLockPythonUnknown: '无法检查依赖锁文件中的 Python 版本要求。',
     previewConfirm: '确认升级',
     previewUnavailable: '当前无法预览此升级，可到插件市场页查看。',
     previewExpired: '升级预览已过期，请重新发起更新。',

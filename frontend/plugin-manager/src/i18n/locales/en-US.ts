@@ -547,6 +547,7 @@ export default {
     previewPermissionsUnknown: 'Some permission declarations could not be compared.',
     previewLockChanged: 'The dependency lockfile changed. The plugin may need to install dependencies the next time it starts.',
     previewPythonMismatch: 'The new version declares Python {required}. This device runs N.E.K.O on {current}.',
+    previewLockPythonUnknown: 'Could not check the Python requirement in the dependency lockfile.',
     previewConfirm: 'Confirm upgrade',
     previewUnavailable: 'This upgrade cannot be previewed. Check its release on the Plugin Market page.',
     previewExpired: 'The upgrade preview expired. Start the update again to review it.',

@@ -5,6 +5,7 @@ import plugin.server.application.plugin_cli as plugin_cli_application
 from plugin.utils.http_imports import load_httpx
 
 import asyncio
+from contextlib import asynccontextmanager
 import hashlib
 from pathlib import Path
 import shutil
@@ -639,10 +640,18 @@ def _configure_paths(
     ("decision", "expected_status", "expected_error"),
     [
         ("confirm", "completed", None),
+        ("large_locks", "completed", None),
+        ("large_lock_header_unknown", "completed", None),
+        ("manifest_config_changed", "completed", None),
+        ("release_metadata_updated", "completed", None),
         ("cancel", "canceled", "install_cancelled"),
+        ("cancel_during_recheck", "canceled", "install_cancelled"),
         ("expire", "failed", "plugin_upgrade_preview_expired"),
+        ("late_confirm", "canceled", "install_cancelled"),
         ("entry_changed", "failed", "plugin_upgrade_plan_changed"),
         ("metadata_changed", "failed", "plugin_upgrade_plan_changed"),
+        ("large_lock_tail_changed", "failed", "plugin_upgrade_plan_changed"),
+        ("permission_changed", "failed", "plugin_upgrade_plan_changed"),
         ("archive_changed", "failed", "package_hash_mismatch"),
         ("release_withdrawn", "failed", "market_release_mismatch"),
     ],
@@ -660,7 +669,16 @@ async def test_market_upgrade_preview_holds_the_replacement(
         '"system.fs:read" = { reason = "read data" }\n'
     )
     (plugin_dir / "plugin.toml").write_text(installed_manifest, encoding="utf-8")
-    (plugin_dir / "uv.lock").write_bytes(b'version = 1\nrequires-python = ">=3.11"\n')
+    # Model a valid lock with lots of metadata after its top-level Python requirement.
+    padding = b"# lock metadata\n" * 150_000 if decision.startswith("large_lock") else b""
+    lock_tail = b""
+    if padding:
+        lock_tail = b'\n[[package]]\nname = "demo"\nversion = "2.0.0"\n' + padding
+    installed_lock = plugin_dir / "uv.lock"
+    installed_lock.write_bytes(b'version = 1\nrequires-python = ">=3.11"\n' + lock_tail)
+    candidate_lock = b'version = 1\nrequires-python = ">=100"\n' + lock_tail
+    if decision == "large_lock_header_unknown":
+        candidate_lock = padding + candidate_lock
     package = tmp_path / "demo.neko-plugin"
     with zipfile.ZipFile(package, "w") as archive:
         archive.writestr("manifest.toml", 'id = "demo"\nversion = "2.0.0"\npackage_type = "plugin"\n')
@@ -670,7 +688,7 @@ async def test_market_upgrade_preview_holds_the_replacement(
             + '[permissions.require]\n"system.network:connect" = { reason = "fetch", hosts = ["new.example"] }\n'
             + '[permissions.ask]\n"plugin_sdk.models:invoke" = { reason = "generate text" }\n',
         )
-        archive.writestr("payload/plugins/demo/uv.lock", 'version = 1\nrequires-python = ">=100"\n')
+        archive.writestr("payload/plugins/demo/uv.lock", candidate_lock)
 
     real_inspect = market_bridge._inspect_package_sync
     entry = _entry(version="1.0.0")
@@ -687,6 +705,8 @@ async def test_market_upgrade_preview_holds_the_replacement(
         install_result={}, restarted=True, rollback_status="not_needed", backup_dir=tmp_path / "backup",
     ))
     monkeypatch.setattr(market_bridge, "replace_plugin", replacement)
+    build_override = Mock(wraps=market_bridge._build_market_override)
+    monkeypatch.setattr(market_bridge, "_build_market_override", build_override)
 
     ready = asyncio.Event()
     set_stage = market_bridge._set_task_stage
@@ -700,9 +720,19 @@ async def test_market_upgrade_preview_holds_the_replacement(
     if decision == "expire":
         monkeypatch.setattr(_market_bridge_install, "_UPGRADE_CONFIRMATION_TIMEOUT", 0)
 
+    recheck_started = asyncio.Event()
+    finish_recheck = asyncio.Event()
+    updated_url = "https://market.test/moved-demo.neko-plugin"
+
     async def bind_release(payload):
-        if decision == "release_withdrawn" and ready.is_set():
-            raise market_bridge._TaskError(code="market_release_mismatch", message="Release withdrawn")
+        if ready.is_set():
+            if decision == "cancel_during_recheck":
+                recheck_started.set()
+                await finish_recheck.wait()
+            if decision in ("release_withdrawn", "cancel_during_recheck"):
+                raise market_bridge._TaskError(code="market_release_mismatch", message="Release withdrawn")
+            if decision == "release_metadata_updated":
+                return payload.model_copy(update={"canonical_package_url": updated_url}), {}
         return payload, {}
 
     bind = AsyncMock(side_effect=bind_release)
@@ -733,21 +763,47 @@ async def test_market_upgrade_preview_holds_the_replacement(
                 {"id": "system.network:connect", "change": "changed"},
             ]
             assert preview["lock_changed"]
-            assert preview["excluding_python_requirement"] == ">=100"
+            unknown_header = decision == "large_lock_header_unknown"
+            assert preview["lock_python_check_incomplete"] == unknown_header
+            assert preview["excluding_python_requirement"] == (None if unknown_header else ">=100")
             with pytest.raises(HTTPException) as rejected:
                 await market_bridge.confirm_market_upgrade(task_id, token="wrong-token")
             assert rejected.value.status_code == 403
 
-        if decision == "cancel":
+        if decision == "late_confirm":
+            # The deadline has passed, but the worker has yet to handle its timer.
+            market_bridge._tasks[task_id]["_upgrade_deadline"] = asyncio.get_running_loop().time() - 1
+            with pytest.raises(HTTPException) as expired:
+                await market_bridge.confirm_market_upgrade(task_id, token=token)
+            assert expired.value.status_code == 409
+            assert expired.value.detail["code"] == "plugin_upgrade_preview_expired"
+        if decision in ("cancel", "late_confirm"):
             await market_bridge.cancel_market_install_task(task_id, token=token)
         elif decision != "expire":
             if decision == "entry_changed":
                 entry.updated_at = "changed in another window"
             elif decision == "metadata_changed":
-                (plugin_dir / "uv.lock").write_bytes(b'version = 1\nrequires-python = ">=3.12"\n')
+                installed_lock.write_bytes(b'version = 1\nrequires-python = ">=3.12"\n')
+            elif decision == "large_lock_tail_changed":
+                with installed_lock.open("ab") as lock:
+                    lock.write(b"# edited outside the Python header\n")
+            elif decision == "manifest_config_changed":
+                (plugin_dir / "plugin.toml").write_text(
+                    installed_manifest.replace('reason = "fetch"', 'reason = "network"')
+                    + '\n[config]\nshow_banner = true\n',
+                    encoding="utf-8",
+                )
+            elif decision == "permission_changed":
+                (plugin_dir / "plugin.toml").write_text(
+                    installed_manifest.replace("old.example", "elsewhere.example"), encoding="utf-8",
+                )
             elif decision == "archive_changed":
                 package.write_bytes(b"changed since preview")
             await market_bridge.confirm_market_upgrade(task_id, token=token)
+            if decision == "cancel_during_recheck":
+                await asyncio.wait_for(recheck_started.wait(), timeout=5)
+                await market_bridge.cancel_market_install_task(task_id, token=token)
+                finish_recheck.set()
 
         await asyncio.wait_for(worker, timeout=5)
         status = await market_bridge.market_task_status(task_id, token=token)
@@ -755,9 +811,11 @@ async def test_market_upgrade_preview_holds_the_replacement(
         assert status.error_code == expected_error
         assert status.upgrade_preview is None
         assert not package.exists()
-        assert bind.await_count == (1 if decision in ("cancel", "expire") else 2)
-        if decision == "confirm":
+        assert bind.await_count == (1 if decision in ("cancel", "expire", "late_confirm") else 2)
+        if expected_status == "completed":
             replacement.assert_awaited_once()
+            if decision == "release_metadata_updated":
+                assert build_override.call_args.args[0].canonical_package_url == updated_url
         else:
             replacement.assert_not_called()
             bind_permission.assert_not_called()
@@ -768,6 +826,29 @@ async def test_market_upgrade_preview_holds_the_replacement(
         if not worker.done():
             worker.cancel()
             await asyncio.gather(worker, return_exceptions=True)
+
+
+async def test_confirmed_upgrade_survives_the_waiter_timeout_race(monkeypatch: pytest.MonkeyPatch) -> None:
+    task = {"task_id": "preview", "status": "verifying"}
+    monkeypatch.setattr(market_bridge, "_tasks", {"preview": task})
+    preview = market_bridge.MarketUpgradePreview(
+        current_version="1.0.0", target_version="2.0.0", permission_changes=[],
+        lock_changed=False, python_version="3.11.11", excluding_python_requirement=None,
+    )
+
+    @asynccontextmanager
+    async def race_with_timeout(_deadline):
+        status = await market_bridge.confirm_market_upgrade("preview", token=market_bridge.get_bridge_token())
+        assert status.status == "verifying"
+        yield
+        # The loop delivered the timeout on the same turn as the accepted decision.
+        raise TimeoutError
+
+    monkeypatch.setattr(_market_bridge_install, "asyncio", SimpleNamespace(
+        Event=asyncio.Event, get_running_loop=asyncio.get_running_loop, timeout_at=race_with_timeout,
+    ))
+    await _market_bridge_install._wait_for_upgrade_confirmation(task, preview)
+    assert "upgrade_preview" not in task
 
 
 async def test_market_upgrade_preview_refuses_an_already_replaced_version(

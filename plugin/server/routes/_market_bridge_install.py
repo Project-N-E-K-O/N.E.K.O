@@ -872,33 +872,42 @@ async def _wait_for_upgrade_confirmation(
 
     _mb._raise_if_task_cancel_requested(task)
     decision = asyncio.Event()
+    deadline = asyncio.get_running_loop().time() + _UPGRADE_CONFIRMATION_TIMEOUT
     task["_upgrade_decision"] = decision
+    task["_upgrade_deadline"] = deadline
     task["upgrade_preview"] = preview
     _mb._set_task_stage(
         task, status="awaiting_confirmation", stage="verify", progress=0.7,
         message="Upgrade preview ready for confirmation",
     )
     try:
-        async with asyncio.timeout(_UPGRADE_CONFIRMATION_TIMEOUT):
+        async with asyncio.timeout_at(deadline):
             await decision.wait()
     except TimeoutError as exc:
         _mb._raise_if_task_cancel_requested(task)
-        raise _mb._TaskError(
-            code="plugin_upgrade_preview_expired", message="The upgrade preview expired",
-        ) from exc
+        # A valid confirmation may have set the event before the waiter resumed.
+        if not decision.is_set():
+            raise _mb._TaskError(
+                code="plugin_upgrade_preview_expired", message="The upgrade preview expired",
+            ) from exc
     finally:
         task.pop("_upgrade_decision", None)
+        task.pop("_upgrade_deadline", None)
         task.pop("upgrade_preview", None)
     _mb._raise_if_task_cancel_requested(task)
 
 
 async def _recheck_confirmed_upgrade(
     task: dict[str, Any], payload: MarketInstallRequest, package_path: Path,
-) -> None:
+) -> tuple[MarketInstallRequest, dict[str, Any]]:
     from . import market_bridge as _mb
 
     # A release can be withdrawn while the user reviews the downloaded package.
-    await _mb._bind_market_package_hash(payload)
+    try:
+        payload, release = await _mb._bind_market_package_hash(payload)
+    except _mb._TaskError:
+        _mb._raise_if_task_cancel_requested(task)
+        raise
     _mb._raise_if_task_cancel_requested(task)
     verification = asyncio.create_task(
         asyncio.to_thread(_mb._verify_sha256_file, package_path, payload.package_sha256)
@@ -909,8 +918,29 @@ async def _recheck_confirmed_upgrade(
         await _mb._wait_for_verification_task(verification)
         raise
     except (OSError, ValueError) as exc:
+        _mb._raise_if_task_cancel_requested(task)
         raise _mb._TaskError(
             code="package_hash_mismatch", message="The verified upgrade archive changed",
+        ) from exc
+    _mb._raise_if_task_cancel_requested(task)
+    return payload, release
+
+
+async def _upgrade_override_release(
+    payload: MarketInstallRequest, market_release: dict[str, Any] | None,
+) -> dict[str, object]:
+    from . import market_bridge as _mb
+
+    try:
+        if market_release is None:
+            return await _mb._fetch_authoritative_market_override_release(payload)
+        return _mb._market_override_release_evidence(payload, market_release)
+    except HTTPException as exc:
+        detail = exc.detail if isinstance(exc.detail, dict) else {}
+        raise _mb._TaskError(
+            code=str(detail.get("code") or "market_catalog_unavailable"),
+            message=str(detail.get("message") or exc.detail),
+            http_status=exc.status_code,
         ) from exc
 
 
@@ -988,18 +1018,7 @@ async def _do_upgrade(
     continues_builtin_override = builtin_plugin_id == installed_plugin_id
     authoritative_release: dict[str, object] | None = None
     if continues_builtin_override:
-        try:
-            if market_release is None:
-                authoritative_release = await _mb._fetch_authoritative_market_override_release(payload)
-            else:
-                authoritative_release = _mb._market_override_release_evidence(payload, market_release)
-        except HTTPException as exc:
-            detail = exc.detail if isinstance(exc.detail, dict) else {}
-            raise _mb._TaskError(
-                code=str(detail.get("code") or "market_catalog_unavailable"),
-                message=str(detail.get("message") or exc.detail),
-                http_status=exc.status_code,
-            ) from exc
+        authoritative_release = await _upgrade_override_release(payload, market_release)
     package_path: Path | None = None
     try:
         _mb._set_task_stage(
@@ -1099,7 +1118,9 @@ async def _do_upgrade(
                     code="plugin_upgrade_preview_unavailable", message="Could not read upgrade metadata",
                 ) from exc
             await _wait_for_upgrade_confirmation(task, preview)
-            await _recheck_confirmed_upgrade(task, payload, package_path)
+            payload, market_release = await _recheck_confirmed_upgrade(task, payload, package_path)
+            if continues_builtin_override:
+                authoritative_release = await _upgrade_override_release(payload, market_release)
 
         market_override = _mb._build_market_override(
             payload,

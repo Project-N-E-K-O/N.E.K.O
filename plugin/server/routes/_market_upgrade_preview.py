@@ -2,24 +2,29 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 import stat
 import sys
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import BinaryIO, Literal
 
 from pydantic import BaseModel
 
-from plugin.core.permission_declarations import PermissionDeclaration, parse_permission_declarations
+from plugin.core.permission_declarations import parse_permission_declarations
 from plugin.neko_plugin_cli.core.archive_utils import (
     MAX_ARCHIVE_TOML_BYTES,
     load_toml_from_bytes,
-    read_archive_member_limited,
     read_archive_toml,
 )
 from plugin.neko_plugin_cli.core.lock_pack_checks import excluding_python_requirement
 from plugin.neko_plugin_cli.core.uv_lock_install import LOCK_FILE_NAME
+
+
+_PermissionScopes = dict[str, tuple[str, bool, frozenset[str]]]
+_LOCK_PACKAGE_HEADER = re.compile(rb"(?m)^[ \t]*\[\[package\]\][ \t]*(?:#[^\r\n]*)?\r?$")
 
 
 class PermissionChange(BaseModel):
@@ -34,54 +39,62 @@ class MarketUpgradePreview(BaseModel):
     lock_changed: bool
     python_version: str
     excluding_python_requirement: str | None
+    lock_python_check_incomplete: bool = False
 
 
 @dataclass(frozen=True)
 class InstalledUpgradeInputs:
-    manifest: bytes | None
-    lock: bytes | None
+    permissions: _PermissionScopes | None
+    unparsed_manifest_sha256: str | None
+    lock_sha256: str | None
 
     @classmethod
     def read(cls, plugin_dir: Path) -> InstalledUpgradeInputs:
-        return cls(
-            manifest=_read_installed_file(plugin_dir / "plugin.toml"),
-            lock=_read_installed_file(plugin_dir / LOCK_FILE_NAME),
-        )
+        permissions = None
+        manifest_sha256 = None
+        manifest_path = plugin_dir / "plugin.toml"
+        if (manifest := _open_installed_file(manifest_path)) is not None:
+            with manifest:
+                raw = manifest.read(MAX_ARCHIVE_TOML_BYTES + 1)
+            if len(raw) > MAX_ARCHIVE_TOML_BYTES:
+                raise ValueError(f"Cannot preview local {manifest_path.name}")
+            try:
+                permissions = _declared_permission_scopes(load_toml_from_bytes(raw, source_name=manifest_path.name))
+            except ValueError:
+                pass
+            if permissions is None:
+                manifest_sha256 = hashlib.sha256(raw).hexdigest()
+
+        lock_sha256 = None
+        if (lock := _open_installed_file(plugin_dir / LOCK_FILE_NAME)) is not None:
+            with lock:
+                lock_sha256 = hashlib.file_digest(lock, "sha256").hexdigest()
+        return cls(permissions, manifest_sha256, lock_sha256)
 
 
-def _read_installed_file(path: Path) -> bytes | None:
+def _open_installed_file(path: Path) -> BinaryIO | None:
     try:
         metadata = path.lstat()
     except FileNotFoundError:
         return None
-    if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > MAX_ARCHIVE_TOML_BYTES:
+    if not stat.S_ISREG(metadata.st_mode):
         raise ValueError(f"Cannot preview local {path.name}")
-    with path.open("rb") as handle:
-        raw = handle.read(MAX_ARCHIVE_TOML_BYTES + 1)
-    if len(raw) > MAX_ARCHIVE_TOML_BYTES:
-        raise ValueError(f"Cannot preview local {path.name}")
-    return raw
+    return path.open("rb")
 
 
-def _declared_permissions(
-    manifest: dict[str, object],
-) -> dict[str, PermissionDeclaration] | None:
+def _declared_permission_scopes(manifest: dict[str, object]) -> _PermissionScopes | None:
     declarations, issues = parse_permission_declarations(manifest)
     if any(issue.severity == "error" for issue in issues):
         return None
-    return declarations.items
+    return {
+        permission: (declaration.level, declaration.background, frozenset(declaration.hosts))
+        for permission, declaration in declarations.items.items()
+    }
 
 
 def _permission_changes(
-    installed: bytes | None, candidate: dict[str, object],
+    before: _PermissionScopes | None, after: _PermissionScopes | None,
 ) -> list[PermissionChange] | None:
-    if installed is None:
-        return None
-    try:
-        before = _declared_permissions(load_toml_from_bytes(installed, source_name="plugin.toml"))
-    except ValueError:
-        return None
-    after = _declared_permissions(candidate)
     if before is None or after is None:
         return None
     changes = [
@@ -92,10 +105,34 @@ def _permission_changes(
         for permission in before.keys() - after.keys()
     ]
     for permission in before.keys() & after.keys():
-        old, new = before[permission], after[permission]
-        if (old.level, old.background, set(old.hosts)) != (new.level, new.background, set(new.hosts)):
+        if before[permission] != after[permission]:
             changes.append(PermissionChange(id=permission, change="changed"))
     return sorted(changes, key=lambda item: item.id)
+
+
+def _read_lock_preview(
+    archive: zipfile.ZipFile, member_name: str,
+) -> tuple[str | None, dict[str, object] | None]:
+    try:
+        lock = archive.open(member_name)
+    except KeyError:
+        return None, {}
+    with lock:
+        prefix = lock.read(MAX_ARCHIVE_TOML_BYTES + 1)
+        digest = hashlib.sha256(prefix)
+        while chunk := lock.read(1024 * 1024):
+            digest.update(chunk)
+    if len(prefix) <= MAX_ARCHIVE_TOML_BYTES:
+        return digest.hexdigest(), load_toml_from_bytes(prefix, source_name=member_name)
+
+    # uv writes its top-level requires-python before the package array. Keep
+    # the full digest while limiting TOML parsing to that header for large locks.
+    if first_package := _LOCK_PACKAGE_HEADER.search(prefix):
+        try:
+            return digest.hexdigest(), load_toml_from_bytes(prefix[:first_package.start()], source_name=member_name)
+        except ValueError:
+            pass
+    return digest.hexdigest(), None
 
 
 def build_upgrade_preview(
@@ -110,17 +147,14 @@ def build_upgrade_preview(
         manifest = read_archive_toml(archive, f"{archive_path}/plugin.toml", required=True)
         assert manifest is not None
         pyproject = read_archive_toml(archive, f"{archive_path}/pyproject.toml", required=False)
-        lock_file = f"{archive_path}/{LOCK_FILE_NAME}"
-        lock_bytes = read_archive_member_limited(
-            archive, lock_file, required=False, max_bytes=MAX_ARCHIVE_TOML_BYTES,
-        )
-    lock = load_toml_from_bytes(lock_bytes, source_name=lock_file) if lock_bytes is not None else {}
+        lock_sha256, lock = _read_lock_preview(archive, f"{archive_path}/{LOCK_FILE_NAME}")
     version = (sys.version_info.major, sys.version_info.minor, sys.version_info.micro)
     return MarketUpgradePreview(
         current_version=current_version,
         target_version=target_version,
-        permission_changes=_permission_changes(installed.manifest, manifest),
-        lock_changed=installed.lock != lock_bytes,
+        permission_changes=_permission_changes(installed.permissions, _declared_permission_scopes(manifest)),
+        lock_changed=installed.lock_sha256 != lock_sha256,
         python_version=".".join(map(str, version)),
-        excluding_python_requirement=excluding_python_requirement(lock, version, pyproject),
+        excluding_python_requirement=excluding_python_requirement(lock or {}, version, pyproject),
+        lock_python_check_incomplete=lock is None,
     )

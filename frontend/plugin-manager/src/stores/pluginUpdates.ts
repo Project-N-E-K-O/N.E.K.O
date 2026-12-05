@@ -154,6 +154,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
   let forceCheckQueued = false
   /** Bumped whenever the user opens or closes the popup themselves. */
   let popupInteractions = 0
+  let popupClosures = 0
   /** pluginId → the version an upgrade from this popup replaced and the one it
    *  installed. The registry sync that follows can fail before the plugin list
    *  is refetched, leaving the replaced version in it. Only while the list still
@@ -600,6 +601,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
       .map((candidate) => candidate.pluginId)
     if (queue.length === 0) return
 
+    const closuresAtStart = popupClosures
     batchRunning.value = true
     batchTotal.value = queue.length
     batchDone.value = 0
@@ -607,10 +609,11 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
 
     try {
       for (const pluginId of queue) {
+        if (popupClosures !== closuresAtStart) break
         // Earlier iterations may have removed this candidate (success) or sent
         // it down the manual path; re-read instead of trusting the queue.
         const current = candidates.value.find((entry) => entry.pluginId === pluginId)
-        if (current && !current.needsManualUpgrade) await updateOne(pluginId)
+        if (current && !current.needsManualUpgrade) await updateOne(pluginId, { preview: true })
         batchDone.value += 1
       }
       updateLog.info('batch finished', { done: batchDone.value, total: batchTotal.value })
@@ -627,6 +630,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
 
   function closePopup(): void {
     popupInteractions += 1
+    popupClosures += 1
     popupOpen.value = false
   }
 

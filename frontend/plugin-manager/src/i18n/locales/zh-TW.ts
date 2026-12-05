@@ -547,6 +547,7 @@ export default {
     previewPermissionsUnknown: '無法完整比較權限宣告。',
     previewLockChanged: '相依套件鎖定檔案已變更。升級後首次啟動可能需要安裝相依套件。',
     previewPythonMismatch: '新版本需要 Python {required}，本機 N.E.K.O 使用 {current}。',
+    previewLockPythonUnknown: '無法檢查相依性鎖定檔中的 Python 版本需求。',
     previewConfirm: '確認升級',
     previewUnavailable: '目前無法預覽這次升級，可至外掛市集頁面查看。',
     previewExpired: '升級預覽已過期，請重新發起更新。',

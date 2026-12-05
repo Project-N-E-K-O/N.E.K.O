@@ -547,6 +547,7 @@ export default {
     previewPermissionsUnknown: 'Não foi possível comparar todas as declarações de permissões.',
     previewLockChanged: 'O arquivo de bloqueio de dependências mudou. Talvez o plugin precise instalá-las na próxima vez que for iniciado.',
     previewPythonMismatch: 'A nova versão declara Python {required}. Neste dispositivo, o N.E.K.O usa {current}.',
+    previewLockPythonUnknown: 'Não foi possível verificar o requisito do Python no arquivo de bloqueio de dependências.',
     previewConfirm: 'Confirmar atualização',
     previewUnavailable: 'A prévia desta atualização está indisponível. Consulte a versão na página do mercado.',
     previewExpired: 'A prévia expirou. Inicie a atualização de novo para revisá-la.',

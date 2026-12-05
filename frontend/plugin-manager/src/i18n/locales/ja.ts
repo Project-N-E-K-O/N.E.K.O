@@ -547,6 +547,7 @@ export default {
     previewPermissionsUnknown: '一部の権限宣言を比較できませんでした。',
     previewLockChanged: '依存関係のロックファイルが変わりました。更新後の初回起動時に依存関係のインストールが必要な場合があります。',
     previewPythonMismatch: '新しいバージョンの Python 要件は {required} です。この端末の N.E.K.O は {current} を使用しています。',
+    previewLockPythonUnknown: '依存関係のロックファイルにある Python の要件を確認できませんでした。',
     previewConfirm: 'アップグレードを確定',
     previewUnavailable: 'このアップグレードはプレビューできません。マーケットページでリリースを確認できます。',
     previewExpired: 'プレビューの有効期限が切れました。もう一度更新を開始してください。',

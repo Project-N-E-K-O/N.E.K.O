@@ -1272,6 +1272,11 @@ async def confirm_market_upgrade(
             status_code=409,
             detail={"code": "plugin_upgrade_plan_changed", "message": "The upgrade preview is no longer pending"},
         )
+    if asyncio.get_running_loop().time() >= task["_upgrade_deadline"]:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "plugin_upgrade_preview_expired", "message": "The upgrade preview expired"},
+        )
     _set_task_stage(
         task, status="verifying", stage="verify", progress=0.7, message="Checking the confirmed upgrade",
     )

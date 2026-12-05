@@ -61,6 +61,7 @@ export interface MarketUpgradePreview {
   lock_changed: boolean
   python_version: string
   excluding_python_requirement: string | null
+  lock_python_check_incomplete?: boolean
 }
 
 export interface MarketInstallTask {

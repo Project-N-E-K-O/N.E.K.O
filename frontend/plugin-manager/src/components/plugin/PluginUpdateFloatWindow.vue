@@ -125,6 +125,9 @@
             required: installTask.upgradePreview.excluding_python_requirement,
           }) }}
         </p>
+        <p v-else-if="installTask.upgradePreview.lock_python_check_incomplete" class="upgrade-preview__warning">
+          {{ t('pluginUpdates.previewLockPythonUnknown') }}
+        </p>
         <div class="upgrade-preview__actions">
           <el-button
             size="small"
@@ -201,6 +204,17 @@ watch(
   () => [updates.popupOpen, installTask.reservation, installTask.done] as const,
   ([open, reservation, done]) => {
     if (!open && done && reservation !== 'float') installTask.dismiss('float')
+  },
+)
+
+// Closing during the download also cancels the preview when the first poll
+// delivers it. Watch the ID so later polls of the same task cannot resend it.
+watch(
+  () => !updates.popupOpen && installTask.owner === 'float'
+    && installTask.upgradePreview && installTask.upgradeConfirmation === 'idle'
+    && !installTask.task?.cancel_requested ? installTask.taskId : null,
+  (taskId) => {
+    if (taskId && !installTask.cancelling) void handleCancelUpdate()
   },
 )
 
