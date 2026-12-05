@@ -592,15 +592,16 @@ async def test_a_proactive_request_looks_at_the_screen_only_as_often_as_the_sett
     page.vision_enabled = True
     page.set_screen(JPEG)
     try:
+        # A page that has not looked yet looks, however early its clock and however long the interval.
         await page.proactive_chat(enabled_modes=["video"], base_interval_seconds=15.0, now=1000.0,
-                                  vision_interval_seconds=600.0)
+                                  vision_interval_seconds=3600.0)
         assert seen[0]["enabled_modes"] == ["vision", "window", "video"]
-        # A minute on: past the default ten seconds, not past the ten minutes the settings ask for.
+        # A minute on: past the default ten seconds, not past the hour the settings ask for.
         await page.proactive_chat(enabled_modes=["video"], base_interval_seconds=15.0, now=1060.0,
-                                  vision_interval_seconds=600.0)
+                                  vision_interval_seconds=3600.0)
         assert seen[1]["enabled_modes"] == ["video"] and "screenshot_data" not in seen[1]
-        await page.proactive_chat(enabled_modes=["video"], base_interval_seconds=15.0, now=1600.0,
-                                  vision_interval_seconds=600.0)
+        await page.proactive_chat(enabled_modes=["video"], base_interval_seconds=15.0, now=4600.0,
+                                  vision_interval_seconds=3600.0)
         assert seen[2]["enabled_modes"] == ["vision", "window", "video"]
     finally:
         await page._http.aclose()

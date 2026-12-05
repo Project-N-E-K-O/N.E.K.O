@@ -178,7 +178,9 @@ class HeadlessFrontend:
         self.vision_enabled = False
         #: The picture on the screen right now, as a JPEG data URL; None for none.
         self._screen: str | None = None
-        self._last_screen_look = 0.0
+        #: When the page last looked at the screen for proactive chat (the caller's clock); None for not yet.
+        #: A page loaded anew starts so (``_lastProactiveChatScreenTime``); a socket that reconnects keeps it.
+        self.last_screen_look: float | None = None
         #: Answers to the server's screenshot requests: (request id, what was sent).
         self.screenshot_requests: list[dict[str, Any]] = []
         self._background: set[asyncio.Task] = set()
@@ -712,12 +714,12 @@ class HeadlessFrontend:
         screenshot: str | None = None
         title: str | None = None
         moment = time.time() if now is None else float(now)
-        looked_long_enough_ago = moment - self._last_screen_look >= vision_interval_seconds
+        looked_long_enough_ago = self.last_screen_look is None or moment - self.last_screen_look >= vision_interval_seconds
         if self.vision_enabled and vision_chat_enabled and looked_long_enough_ago:
             screenshot = self._screen
             title = await self.window_title()
             if screenshot is not None or title:
-                self._last_screen_look = moment
+                self.last_screen_look = moment
         modes = (["vision"] if screenshot else []) + (["window"] if title else []) + [
             mode for mode in modes if mode not in ("vision", "window")
         ]

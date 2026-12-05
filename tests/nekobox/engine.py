@@ -1872,6 +1872,9 @@ class Engine:
         if self.front.connected:
             return
         self.front.vision_enabled = bool(self.config.proactive.vision and self.library is not None)
+        if not reconnect:
+            # A page loaded anew has not looked at the screen yet; a reconnected one keeps its last look.
+            self.front.last_screen_look = None
         await self.front.open()
         if not reconnect:
             # Songs named in what an earlier window received were that window's to search for: it is gone.
@@ -3073,6 +3076,10 @@ class Engine:
                 if until_it_speaks:
                     self._take_what_came(session)
                     return delivered_total
+            if self._retime_for_a_changed_interval(session):
+                # The page's own moments looked at it and read a new interval: the firing worked out on the old
+                # one is not waited for, nor is a stop it would have met.
+                continue
             # Before the sandbox cap: a stop that happens now is recorded.
             if await stopped_at(fire_at):
                 break
