@@ -838,6 +838,8 @@ class UserDirectivesManager:
             )
             self._write_mark[name] = written_at
             prev = [dict(e) for e in entries]
+            self._merge_same_key_unlocked(name, entries, key)
+            entries = self._cache.get(name, entries)
             target: Optional[Dict[str, Any]] = None
             for e in entries:
                 if (e["kind"], _term_key(e["term"])) == key:
@@ -845,7 +847,9 @@ class UserDirectivesManager:
                         # The same turn again (an outbox replay after a restart):
                         # already counted, so nothing is written. Reported as
                         # "not written" so the caller does not flag a pending
-                        # injection or count it as stored.
+                        # injection or count it as stored. Any merge above
+                        # is undone too: the cache must match the file.
+                        self._cache[name] = prev
                         return {}
                     hits = int(e.get("hit_count", 1)) + 1
                     # Never moved backwards: an older turn confirmed after a newer
@@ -894,6 +898,38 @@ class UserDirectivesManager:
                 self._cache[name] = prev
                 return {}
             return self._report_if_kept(name, target)
+
+    def _merge_same_key_unlocked(
+        self, name: str, entries: List[Dict[str, Any]], key: tuple,
+    ) -> None:
+        """Fold entries that only differ in width into the first one.
+
+        Files written before the key folded width can hold ``ＰＳ５`` and
+        ``ps5`` as two entries. When ``key`` is written again they become one,
+        keeping the user's first spelling, the summed hits, the longest
+        lifetime and every counted turn id, so the refresh lands on the whole
+        history. Only the writing path calls this, so readers never rewrite.
+        """  # noqa: DOCSTRING_CJK
+        same = [e for e in entries if (e["kind"], _term_key(e["term"])) == key]
+        if len(same) < 2:
+            return
+        head, rest = same[0], same[1:]
+        turn_ids: List[str] = []
+        for e in same:
+            for tid in e.get("turn_ids") or ():
+                if tid not in turn_ids:
+                    turn_ids.append(tid)
+        head["hit_count"] = sum(int(e.get("hit_count", 1)) for e in same)
+        head["created_at"] = min(float(e.get("created_at", 0)) for e in same)
+        head["last_seen_at"] = max(float(e.get("last_seen_at", 0)) for e in same)
+        head["expire_at"] = max(float(e.get("expire_at", 0)) for e in same)
+        head["source"] = max(
+            (e.get("source") for e in same), key=lambda s: _SOURCE_RANK.get(s, 0),
+        )
+        if turn_ids:
+            head["turn_ids"] = turn_ids[-_TURN_IDS_KEPT:]
+        dropped = {id(e) for e in rest}
+        self._cache[name] = [e for e in entries if id(e) not in dropped]
 
     def _report_if_kept(
         self, name: str, entry: Dict[str, Any],
