@@ -100,7 +100,7 @@ _FRAME_NONCE_LINE_RE = re.compile(r"(?m)^={6,}\s+\S+\s+={6,}$")
 # 8-language negation guard for remote DM approval / consent messages (includes Traditional Chinese).
 _NEGATION_LATIN_RE = re.compile(
     r"\b(?:"
-    r"no|not|never|deny|denied|reject|rejected|refuse|refused|cancel|cancelled|canceled|stop|abort|forbid|disallow|don't|dont|won't|wont"
+    r"no|not|never|deny|denied|reject|rejected|refuse|refused|cancel|cancelled|canceled|stop|abort|forbid|forbidden|disallow|disallowed|cannot|can't|cant|don't|dont|won't|wont"
     r"|non|nein|nicht|no\s+aceptar|rechazar|cancelar|denegar|nunca|jam[aá]s"
     r"|n[aã]o|recusar|negar|cancelar|proibir"
     r")\b",
@@ -111,13 +111,101 @@ _NEGATION_CYRILLIC_RE = re.compile(
 )
 _NEGATION_CJK_SUBSTRINGS: tuple[str, ...] = (
     # Simplified Chinese
-    "不要", "不行", "不同意", "拒绝", "取消", "禁止", "别", "不能", "不许", "不可以", "算了", "驳回", "否决",
+    "不要", "不行", "不同意", "不允许", "不准", "不可", "不让", "不给", "不用", "免了",
+    "拒绝", "取消", "禁止", "别", "不能", "不许", "不可以", "算了", "驳回", "否决",
     # Traditional Chinese
-    "不同意", "拒絕", "取消", "禁止", "別", "不能", "不許", "不可以", "算了", "駁回", "否決",
+    "不同意", "不允許", "不准", "不可", "不讓", "不給", "不用", "免了",
+    "拒絕", "取消", "禁止", "別", "不能", "不許", "不可以", "算了", "駁回", "否決",
     # Japanese
-    "だめ", "ダメ", "駄目", "いや", "イヤ", "拒否", "却下", "キャンセル", "中止", "やめて", "しないで", "禁止", "許可しない",
+    "だめ", "ダメ", "駄目", "いや", "イヤ", "拒否", "却下", "キャンセル", "中止", "やめて", "しないで", "見ないで", "見ちゃだめ", "禁止", "許可しない",
     # Korean
-    "안돼", "안 돼", "거절", "거부", "취소", "금지", "하지마", "하지 마", "아니요", "아니오",
+    "안돼", "안 돼", "거절", "거부", "취소", "금지", "하지마", "하지 마", "보지마", "보지 마", "아니요", "아니오",
+)
+_CJK_NEGATED_CONSENT_RE = re.compile(
+    r"[不别別没沒勿未非无無](?!问题|問題)[^，。！？!?,.\n]{0,3}?(?:允许|允許|可以|同意|准|让|讓|给|給|看|查|问(?!题)|問(?!題)|翻)"
+)
+
+# 8-language explicit DM-consent guard for group -> same-participant DM fork queries.
+# Consent must be an explicit grant phrase that binds a permission cue to the speaker's OWN
+# private chat ("you can check my DMs", "我同意你查看我的私聊"). Bare keywords (``ok``, ``check``,
+# ``pm``, ``可以``, ``看看``), questions, and requests to DM the speaker are never consent.
+_DM_NOUN_EN = r"(?:dms?|pms?|direct\s+messages?|private\s+(?:chat|chats|message|messages|dm|dms))"
+_ZH_SELF = r"(?:我的|我|咱们的|咱们|咱們的|咱們|我们的|我们|我們的|我們)?"
+_ZH_DM_NOUN = r"(?:私聊|私信|私訊|小窗)"
+_ZH_YOU = r"(?:你们|你們|你)?"
+_ZH_LOOK = r"(?:查看|看看|查查|翻翻|查一下|看一下|翻一下|查一查|看一看|翻一翻|查|看|翻|读|讀|核对|核對)"
+_CONSENT_PHRASE_RES: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(?:you\s+(?:can|may)|feel\s+free\s+to|go\s+ahead\s+(?:and|to)|"
+        r"i\s+(?:allow|permit|authorize|consent\s+to)(?:\s+you\s+to)?|ok(?:ay)?\s+to|fine\s+to)\s+"
+        r"(?:check|read|look\s+at|consult|view|access|check\s+out|ask\s+about)\s+"
+        r"(?:my|our|the)\s+" + _DM_NOUN_EN + r"\b",
+        re.IGNORECASE,
+    ),
+    # The grantee must be the agent ("you") or implicit: never a third person ("I allow Alice to ...").
+    re.compile(
+        r"\b(?:i\s+(?:agree|consent|allow|permit|authorize)(?:\s+you)?(?:\s+to)?|"
+        r"yes,?\s+(?:you\s+can|go\s+ahead)(?:\s+and)?)\s+"
+        r"(?:check|read|look\s+at|consult|view|access)\s+"
+        r"(?:my|our|the)\s+" + _DM_NOUN_EN + r"\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:yes|yeah|yep|ok|okay|sure|fine|go\s+ahead|feel\s+free)\s*[,:]\s*(?:please\s+)?"
+        r"(?:check|read|look\s+at|consult|view)\s+(?:my|our)\s+" + _DM_NOUN_EN + r"\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:puedes|puede|te\s+(?:permito|autorizo)\s+(?:a\s+)?|autorizo\s+(?:a\s+)?|s[ií],?\s+puedes)\s*"
+        r"(?:ver|leer|revisar|consultar|mirar)\s+(?:mi|mis|nuestro|nuestros)\s+"
+        r"(?:dm|dms|mensajes?\s+privados?|chat\s+privado)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:pode|voc[eê]\s+pode|(?:eu\s+)?(?:permito|autorizo)\s+(?:que\s+voc[eê]\s+)?|sim,?\s+pode)\s*"
+        r"(?:ver|ler|checar|consultar|olhar)\s+(?:meu|meus|minha|minhas|nosso|nossa)\s+"
+        r"(?:dm|dms|mensagem\s+privada|mensagens\s+privadas|chat\s+privado)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?i)(?:^|[^\w])(?:можно|можешь|разрешаю)\s+"
+        r"(?:посмотреть|проверить|глянуть|почитать|прочитать|посмотри|проверь|глянь)"
+        r"[^.!?\n]{0,20}?(?:мо[еёюи]\w*|наш\w*)\s+(?:личк[аеуи]|личн(?:ых|ом|ые)\s+сообщ)"
+    ),
+    re.compile(
+        r"(?i)(?:^|[^\w])(?:посмотри|проверь|глянь)\s+(?:в\s+)?(?:мо[еёюи]\w*|наш\w*)\s+"
+        r"(?:личк[аеуи]|личн(?:ых|ом|ые)\s+сообщ)"
+    ),
+    # Chinese, grant first: "我同意你查看我的私聊", "你可以去看看我们私聊...", "没问题，去看看私聊".
+    re.compile(
+        r"(?:我?(?:同意|允许|允許|准许|准許|授权|授權)" + _ZH_YOU + r"|" + _ZH_YOU + r"可以|"
+        r"(?:^|[，,\s])(?:没问题|沒問題|好的|好|行)[，,\s]*(?:" + _ZH_YOU + r"可以|去)?)\s*(?:去)?"
+        + _ZH_LOOK + r"(?:一下|下)?" + _ZH_SELF + _ZH_DM_NOUN
+    ),
+    # Chinese, topic first: "我的私聊你可以看". The private chat must be the speaker's own: either an
+    # explicit first-person possessive, or a clause-initial noun (never mid-phrase after "小王的").
+    re.compile(
+        r"(?:(?:我的|咱们的|咱們的|我们的|我們的|我们|我們|咱们|咱們)|(?:^|[，,、]))" + _ZH_DM_NOUN
+        + r"(?:记录|記錄|内容|內容|消息|里|裡|中)?\s*"
+        + _ZH_YOU + r"(?:可以|允许|允許|同意)(?:去)?" + _ZH_LOOK
+    ),
+    # Japanese / Korean: the private chat must be the speaker's own, via an explicit first-person
+    # possessive or a clause-initial noun (never after another possessive such as "彼の" / "친구의").
+    re.compile(
+        r"(?:(?:私|わたし|僕|俺)の|(?:^|[、，,]))(?:DM|ダイレクトメッセージ|個人チャット)(?:を|の履歴を)?"
+        r"(?:見て|確認して|読んで)(?:もいい|いい|大丈夫|構わない|かまわない|ください|OK)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:(?:내|제|저의|나의)\s*|(?:^|[,，])\s*)(?:DM|디엠|개인\s*메시지)(?:을|를)?\s*"
+        r"(?:봐도\s*돼|봐도돼|봐도\s*됩니다|확인해도\s*돼|확인해도돼|확인해\s*봐도\s*돼|읽어도\s*돼)",
+        re.IGNORECASE,
+    ),
+)
+_CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?。！？;；\n])")
+_QUESTION_TAIL_RE = re.compile(
+    r"""(?:[?？]|(?:吗|嗎|么|麼|でしょうか|ですか|까요|나요|인가요)(?=$|[，,。！？!?\s"'”’）)])"""
+    r"""|(?:呢|か)[\s"'”’）)]*$)"""
 )
 
 _MODE_PRIORITY: dict[str, int] = {
@@ -434,6 +522,24 @@ def contains_negation(text: str) -> bool:
         return True
     lowered = clean.lower()
     return any(tok in lowered or tok in clean for tok in _NEGATION_CJK_SUBSTRINGS)
+
+
+def contains_dm_consent(text: str) -> bool:
+    """Return True only when ``text`` explicitly grants permission to consult the speaker's own DM.
+
+    Questions, requests to DM the speaker, and bare keyword co-occurrence (``ok`` + ``pm``) never
+    count; a non-question clause must carry a full grant phrase bound to a private-chat noun.
+    """
+    clean = str(text or "").strip()
+    if not clean or contains_negation(clean) or _CJK_NEGATED_CONSENT_RE.search(clean) is not None:
+        return False
+    for clause in _CLAUSE_SPLIT_RE.split(clean):
+        piece = clause.strip()
+        if not piece or _QUESTION_TAIL_RE.search(piece) is not None:
+            continue
+        if any(pat.search(piece) is not None for pat in _CONSENT_PHRASE_RES):
+            return True
+    return False
 
 
 def is_cross_session_framed(text: str) -> bool:

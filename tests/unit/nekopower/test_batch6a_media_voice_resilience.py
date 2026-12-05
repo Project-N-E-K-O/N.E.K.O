@@ -1099,6 +1099,7 @@ def test_voice_dispatched_survives_discard_until_terminal_commission_end():
     mgr._side_said = {}
     mgr._notes = {}
     mgr._tainted_commissions = set()
+    mgr._ask_dialogue_fork_max_requests = {}
     mgr._held_by = {}
     mgr._tree_commission_changed = lambda _c, _p: None
 

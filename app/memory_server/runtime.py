@@ -109,6 +109,8 @@ _CHARACTER_SCOPED_WRITE_OPS = frozenset({
     "scoped_mentions",
     # Visit remember-as-diary fact writes (OD-16 v4).
     "visit_facts",
+    # Verified Owner DM Stage-1 fact extraction (Decision 1C).
+    "owner_dm_extract",
     # Theater forgetting changes recent and time indexes; it must share the fence during character deletion.
     "theater/forget",
     # Retracting a declined archive capsule writes recent and the time index too.

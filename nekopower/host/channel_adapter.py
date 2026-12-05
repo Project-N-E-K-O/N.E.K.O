@@ -420,6 +420,69 @@ _RESOLVE_APPROVAL_TOOL_DEF: dict[str, Any] = {
     },
 }
 
+_NOTE_FOR_OWNER_TOOL_DEF: dict[str, Any] = {
+    "name": "note_for_owner",
+    "description": (
+        "Queue a brief, safe reminder note for the main session's next proactive turn. "
+        "Never include secrets, passwords, API keys, phone numbers, emails, or ID numbers."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "message": {
+                "type": "string",
+                "description": "Concise note to mention gently to the user later (<= 300 chars).",
+            },
+        },
+        "required": ["message"],
+    },
+}
+
+_ASK_MAIN_SESSION_TOOL_DEF: dict[str, Any] = {
+    "name": "ask_main_session",
+    "description": (
+        "Bound owner DM only: silently ask the main session a concise read-only question "
+        "to check recent desktop conversation context or private memory without speaking aloud."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "question": {
+                "type": "string",
+                "description": "Concise question for the main session.",
+            },
+        },
+        "required": ["question"],
+    },
+}
+
+_ASK_PARTICIPANT_DM_TOOL_DEF: dict[str, Any] = {
+    "name": "ask_participant_dm",
+    "description": (
+        "Group chat only: silently ask that exact participant's DM session a minimal read-only question "
+        "ONLY when that participant gave explicit, non-negated consent in an inbound message ``M<id>`` "
+        "in this group."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "participant_id": {
+                "type": "string",
+                "description": "Platform sender_id of the consenting participant whose DM is queried.",
+            },
+            "question": {
+                "type": "string",
+                "description": "Minimal necessary read-only question.",
+            },
+            "consent_msg_ref": {
+                "type": "string",
+                "description": "Inbound message reference 'M<id>' from that exact participant in this group.",
+            },
+        },
+        "required": ["participant_id", "question", "consent_msg_ref"],
+    },
+}
+
 
 DownlinkPusher = Callable[[str, dict[str, Any]], Awaitable[bool | None]]
 PrefilterFn = Callable[[str, Sequence[dict[str, Any]]], Awaitable[bool]]
@@ -2689,6 +2752,7 @@ class ExternalChannelAdapter:
         share_no: set[str] | None = None,
         expand_cross_group: bool = False,
         actor_scope_global: bool | None = None,
+        owner_private_access: bool = False,
         raise_on_unavailable: bool = False,
     ) -> MemoryAccessPolicy:
         blocked = await self._share_no_set() if share_no is None else share_no
@@ -2724,6 +2788,7 @@ class ExternalChannelAdapter:
                 allow_propose=False,
                 context_tier=CONTEXT_TIER_PRIVATE,
                 expand_cross_group=False,
+                owner_private_access=bool(owner_private_access),
             ).normalized()
 
         group_subj = _subject_group_chat(platform, external_chat_id)
@@ -2782,6 +2847,83 @@ class ExternalChannelAdapter:
             context_tier=CONTEXT_TIER_PRIVATE,
             expand_cross_group=bool(expand_cross_group) and actor_scope_global,
         ).normalized()
+
+    async def _mark_session_owner_private_provenance(
+        self,
+        session_id: str,
+        *,
+        lanlan_name: str = "",
+        channel_kind: str = "",
+        session_key: str = "",
+    ) -> None:
+        """Persist owner-private provenance on a DM channel binding so it survives across turns."""
+        clean_sid = str(session_id or "").strip()
+
+        def work(conn: sqlite3.Connection) -> None:
+            row = None
+            if clean_sid:
+                row = conn.execute(
+                    "SELECT id, memory_policy_json FROM channel_bindings WHERE session_id = ?",
+                    (clean_sid,),
+                ).fetchone()
+            if row is None and lanlan_name and channel_kind and session_key:
+                row = conn.execute(
+                    "SELECT id, memory_policy_json FROM channel_bindings "
+                    "WHERE lanlan_name = ? AND channel_kind = ? AND session_key = ?",
+                    (lanlan_name, channel_kind, session_key),
+                ).fetchone()
+            if row is None:
+                return
+            try:
+                pol = json.loads(row["memory_policy_json"] or "{}")
+            except Exception:  # noqa: BLE001
+                pol = {}
+            if not isinstance(pol, dict):
+                pol = {}
+            if pol.get("owner_private_access") is True and pol.get("owner_private_provenance") is True:
+                return
+            pol["owner_private_access"] = True
+            pol["owner_private_provenance"] = True
+            conn.execute(
+                "UPDATE channel_bindings SET memory_policy_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(pol, ensure_ascii=False), self._clock(), int(row["id"])),
+            )
+
+        await self._ledger.run(work)
+
+    async def _session_has_owner_private_provenance(
+        self,
+        session_id: str,
+        *,
+        lanlan_name: str = "",
+        channel_kind: str = "",
+        session_key: str = "",
+    ) -> bool:
+        """Return whether the bound dialogue session contains persisted owner-private tool provenance."""
+        clean_sid = str(session_id or "").strip()
+
+        def work(conn: sqlite3.Connection) -> bool:
+            row = None
+            if clean_sid:
+                row = conn.execute(
+                    "SELECT memory_policy_json FROM channel_bindings WHERE session_id = ?",
+                    (clean_sid,),
+                ).fetchone()
+            elif lanlan_name and channel_kind and session_key:
+                row = conn.execute(
+                    "SELECT memory_policy_json FROM channel_bindings "
+                    "WHERE lanlan_name = ? AND channel_kind = ? AND session_key = ?",
+                    (lanlan_name, channel_kind, session_key),
+                ).fetchone()
+            if row is None:
+                return False
+            try:
+                pol = json.loads(row["memory_policy_json"] or "{}")
+            except Exception:  # noqa: BLE001
+                return False
+            return isinstance(pol, dict) and bool(pol.get("owner_private_provenance"))
+
+        return await self._ledger.run(work)
 
     def _make_governed_tool_wrapper(
         self,
@@ -2983,6 +3125,7 @@ class ExternalChannelAdapter:
         policy: MemoryAccessPolicy,
         actor_scope_global: bool = False,
         session_id_getter: Callable[[], str] | None = None,
+        on_owner_private_delivered: Callable[[], None] | None = None,
         budget_actor_key: str = "",
         budget_extra_actor_keys: Sequence[str] = (),
         origin_budget_actors: Sequence[str] = (),
@@ -3408,6 +3551,237 @@ class ExternalChannelAdapter:
 
                 tools["manage_governance"] = (_MANAGE_GOVERNANCE_TOOL_DEF, _manage_governance)
                 tools["resolve_approval"] = (_RESOLVE_APPROVAL_TOOL_DEF, _resolve_approval)
+
+        if chat_type == "dm" and trust_tier == "T1":
+            async def _ask_main_session(args: dict[str, Any]) -> str:
+                live_tier = await self._resolve_live_trust_tier(
+                    platform=platform, chat_type=chat_type, sender_ids=team_check_senders
+                )
+                if live_tier != "T1":
+                    return "ask_main_session refused: bound owner DM verification failed."
+                q = str(args.get("question") or "").strip()
+                if not q:
+                    return "ask_main_session refused: question must not be empty."
+                max_per_hour = int(settings.MESSENGER_MAIN_SIDE_ANSWER_PER_HOUR)
+                if self._governance is not None and callable(getattr(self._governance, "effective_limit", None)):
+                    try:
+                        max_per_hour = max(
+                            1,
+                            int(await self._governance.effective_limit("side_answer_max_per_hour", scope_key="global")),
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                msg_id, _refusal, wait = await self._ledger.side_answer_record_and_check(
+                    from_session=channel_slug,
+                    from_commission=None,
+                    question=q,
+                    max_per_hour=max_per_hour,
+                )
+                if msg_id is None:
+                    return f"ask_main_session rate limit reached ({max_per_hour}/h); retry in {int(wait) + 1}s."
+                res = await self._memory_bridge.ask_main_side_answer(
+                    lanlan_name,
+                    question=q,
+                    caller_label=f"owner_dm:{platform}:{external_chat_id}",
+                    language=None,
+                )
+                # Re-verify live owner binding right before returning main session private data.
+                live_tier_after = await self._resolve_live_trust_tier(
+                    platform=platform, chat_type=chat_type, sender_ids=team_check_senders
+                )
+                if live_tier_after != "T1":
+                    return "ask_main_session refused: bound owner DM verification revoked."
+                if not isinstance(res, dict) or not res.get("ok") or not str(res.get("answer") or "").strip():
+                    reason = str((res or {}).get("reason") or "unavailable") if isinstance(res, dict) else "unavailable"
+                    return f"Main session side-answer unavailable ({reason})."
+                active_sid = str(session_id_getter() if callable(session_id_getter) else "").strip()
+                await self._mark_session_owner_private_provenance(
+                    active_sid,
+                    lanlan_name=lanlan_name,
+                    channel_kind=f"ext_{platform}_{chat_type}",
+                    session_key=external_chat_id,
+                )
+                if callable(on_owner_private_delivered):
+                    on_owner_private_delivered()
+                return str(res["answer"]).strip()
+
+            tools["ask_main_session"] = (
+                _ASK_MAIN_SESSION_TOOL_DEF,
+                _wrap_governed_tool("ask_main_session", _ask_main_session),
+            )
+
+        async def _note_for_owner(args: dict[str, Any]) -> str:
+            raw_msg = str(args.get("message") or "").strip()
+            if not raw_msg:
+                return "note_for_owner rejected: message must not be empty."
+            secret_hit = detect_sensitive_note_line(raw_msg)
+            if secret_hit is not None:
+                return f"note_for_owner rejected by L0 safety filter ({secret_hit})."
+            await self._ledger.enqueue_owner_inbox(
+                lanlan_name,
+                raw_msg[:300],
+                source_kind="channel_note",
+                source_channel=channel_slug,
+                source_label=f"{platform}:{external_chat_id}",
+            )
+            return "Queued note for the main session's next proactive turn."
+
+        tools["note_for_owner"] = (_NOTE_FOR_OWNER_TOOL_DEF, _wrap_governed_tool("note_for_owner", _note_for_owner))
+
+        if chat_type == "group":
+            async def _ask_participant_dm(args: dict[str, Any]) -> str:
+                from nekopower.host.governance import contains_dm_consent, contains_negation, normalize_msg_ref
+
+                pid = _normalize_safe_id(str(args.get("participant_id") or ""))
+                q = str(args.get("question") or "").strip()
+                parsed_ref = normalize_msg_ref(str(args.get("consent_msg_ref") or ""))
+                if not pid or not q or parsed_ref is None:
+                    return "ask_participant_dm refused: participant_id, question, and valid consent_msg_ref (M<id>) are required."
+                _canon_ref, consent_id = parsed_ref
+                now_ts = float(self._clock())
+                ttl = float(settings.MESSENGER_EVIDENCE_TTL_SECONDS)
+
+                def _check_consent(conn: sqlite3.Connection) -> tuple[bool, str]:
+                    row = conn.execute(
+                        "SELECT direction, sender_id, text, created_at FROM channel_messages "
+                        "WHERE id = ? AND channel_slug = ?",
+                        (consent_id, channel_slug),
+                    ).fetchone()
+                    if row is None:
+                        return False, "consent_message_not_found_in_channel"
+                    if str(row["direction"] or "") != "in":
+                        return False, "consent_message_not_inbound"
+                    if str(row["sender_id"] or "").strip() != pid:
+                        return False, "consent_sender_mismatch"
+                    age = now_ts - float(row["created_at"] or 0.0)
+                    if age < 0.0 or age > ttl:
+                        return False, "consent_message_expired"
+                    text = str(row["text"] or "").strip()
+                    if not text or contains_negation(text):
+                        return False, "consent_negated_or_empty"
+                    if not contains_dm_consent(text):
+                        return False, "consent_missing_affirmative"
+                    return True, ""
+
+                consent_ok, consent_reason = await self._ledger.run(_check_consent)
+                if not consent_ok:
+                    return f"ask_participant_dm refused ({consent_reason})."
+
+                # Fail closed on conversation-local / undeclared platforms: a group sender_id
+                # is only guaranteed to identify the same person across a DM when the platform
+                # declares global actor_scope.
+                if not await self._platform_has_global_actor_scope(platform, pid):
+                    return "ask_participant_dm refused (non_global_actor_scope)."
+
+                dm_channel_kind = f"ext_{platform}_dm"
+
+                def _resolve_dm_chat_id(conn: sqlite3.Connection) -> str:
+                    dm_row = conn.execute(
+                        "SELECT external_chat_id FROM channel_messages "
+                        "WHERE platform = ? AND chat_type = 'dm' AND direction = 'in' "
+                        "AND sender_id = ? AND lanlan_name = ? "
+                        "ORDER BY id DESC LIMIT 1",
+                        (platform, pid, lanlan_name),
+                    ).fetchone()
+                    if dm_row is not None and str(dm_row["external_chat_id"] or "").strip():
+                        return str(dm_row["external_chat_id"]).strip()
+                    return pid
+
+                dm_chat_id = await self._ledger.run(_resolve_dm_chat_id)
+                dm_binding = await self._ledger.get_channel_binding(lanlan_name, dm_channel_kind, dm_chat_id)
+                if dm_binding is None and dm_chat_id != pid:
+                    dm_binding = await self._ledger.get_channel_binding(lanlan_name, dm_channel_kind, pid)
+                if dm_binding is None:
+                    return "ask_participant_dm refused: no DM session found for that participant."
+
+                dm_mem_policy = MemoryAccessPolicy.from_dict(dm_binding.memory_policy())
+                if dm_mem_policy.owner_private_provenance:
+                    return "ask_participant_dm refused (dm_owner_private_context)."
+                requires_live_owner = bool(dm_mem_policy.owner_private_access)
+
+                async def _dm_still_authorized() -> bool:
+                    # Resolve live owner status BEFORE the atomic SQLite check so any admin
+                    # channel disable occurring while awaiting trust_store is always observed.
+                    ep_key = (platform, pid)
+                    ep_before = self._owner_unbind_epoch.get(ep_key, 0)
+                    dm_is_owner, dm_loaded = await self._live_owner_status(platform, pid)
+
+                    def _check_dm_binding_and_policy(conn: sqlite3.Connection) -> bool:
+                        brow = conn.execute(
+                            "SELECT session_id, memory_policy_json FROM channel_bindings "
+                            "WHERE lanlan_name = ? AND channel_kind = ? AND session_key = ?",
+                            (lanlan_name, dm_channel_kind, dm_binding.session_key),
+                        ).fetchone()
+                        if brow is None or str(brow["session_id"] or "") != dm_binding.session_id:
+                            return False
+                        try:
+                            raw_pol = json.loads(brow["memory_policy_json"] or "{}")
+                        except Exception:  # noqa: BLE001
+                            raw_pol = {}
+                        live_mem_policy = MemoryAccessPolicy.from_dict(raw_pol)
+                        # Never fork a DM transcript containing owner-private main-session results into a group.
+                        if live_mem_policy.owner_private_provenance:
+                            return False
+                        needs_owner = requires_live_owner or bool(live_mem_policy.owner_private_access)
+                        prow = conn.execute(
+                            "SELECT chat_type, authorized, lanlan_name FROM channel_policies "
+                            "WHERE platform = ? AND external_chat_id = ?",
+                            (platform, dm_binding.session_key),
+                        ).fetchone()
+                        if prow is not None:
+                            if str(prow["chat_type"] or "") != "dm" or not bool(int(prow["authorized"] or 0)):
+                                return False
+                            if prow["lanlan_name"] and str(prow["lanlan_name"]) != lanlan_name:
+                                return False
+                            if needs_owner:
+                                return bool(
+                                    dm_loaded
+                                    and dm_is_owner
+                                    and self._owner_unbind_epoch.get(ep_key, 0) == ep_before
+                                )
+                            return True
+                        return bool(
+                            dm_loaded
+                            and dm_is_owner
+                            and self._owner_unbind_epoch.get(ep_key, 0) == ep_before
+                        )
+
+                    return await self._ledger.run(_check_dm_binding_and_policy)
+
+                # Confirm the target DM channel is STILL authorized (admin-disabled DMs cannot be read).
+                if not await _dm_still_authorized():
+                    return "ask_participant_dm refused (dm_channel_unauthorized)."
+
+                req_cap = int(settings.MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS)
+                if self._governance is not None and callable(getattr(self._governance, "effective_limit", None)):
+                    dm_slug = _channel_storage_key(lanlan_name, dm_channel_kind, dm_binding.session_key)
+                    try:
+                        req_cap = max(
+                            1,
+                            int(await self._governance.effective_limit("dialogue_ask_max_requests", scope_key=dm_slug)),
+                        )
+                    except Exception:  # noqa: BLE001
+                        pass
+                res = await self._channels.ask_dialogue_via_fork(
+                    dm_binding.session_id,
+                    q,
+                    caller_label=f"group:{platform}:{external_chat_id}",
+                    max_requests=req_cap,
+                    language=None,
+                )
+                # Re-verify target DM authorization after awaiting the fork so an admin revoke,
+                # character reassignment, or owner unbind mid-fork never leaks the DM's answer.
+                if not await _dm_still_authorized():
+                    return "ask_participant_dm refused (dm_channel_unauthorized)."
+                if not isinstance(res, dict) or not res.get("ok") or not str(res.get("answer") or "").strip():
+                    reason = str((res or {}).get("reason") or "unavailable") if isinstance(res, dict) else "unavailable"
+                    return f"Participant DM side-answer unavailable ({reason})."
+                return str(res["answer"]).strip()
+
+            tools["ask_participant_dm"] = (
+                _ASK_PARTICIPANT_DM_TOOL_DEF,
+                _wrap_governed_tool("ask_participant_dm", _ask_participant_dm),
+            )
 
         if self._shared_artifacts is not None:
             shared_artifacts = self._shared_artifacts
@@ -4216,6 +4590,7 @@ class ExternalChannelAdapter:
                     share_no=share_no,
                     expand_cross_group=live_expand_cross_group,
                     actor_scope_global=actor_scope_global,
+                    owner_private_access=(chat_type == "dm" and trust_tier == "T1"),
                     raise_on_unavailable=True,
                 )
             except _TrustStoreUnavailableError:
@@ -4250,6 +4625,7 @@ class ExternalChannelAdapter:
             "profile_complete": False,
             "session_id": "",
             "system_notice_ids": [],
+            "owner_private_delivered": False,
         }
 
         memseen_slug = _channel_storage_key(lanlan_name, channel_kind, session_key)
@@ -4421,6 +4797,10 @@ class ExternalChannelAdapter:
 
         system_context = EXTERNAL_GROUP_SYSTEM_GUIDANCE if chat_type == "group" else EXTERNAL_DM_SYSTEM_GUIDANCE
         session_id_getter = lambda: str(turn_state.get("session_id") or "")
+
+        def _mark_owner_private_delivered() -> None:
+            turn_state["owner_private_delivered"] = True
+
         extra_tools = self._build_external_tools(
             channel_slug=channel_slug,
             lanlan_name=lanlan_name,
@@ -4433,6 +4813,7 @@ class ExternalChannelAdapter:
             policy=policy,
             actor_scope_global=actor_scope_global,
             session_id_getter=session_id_getter,
+            on_owner_private_delivered=_mark_owner_private_delivered,
             budget_actor_key=usage_actor_key,
             budget_extra_actor_keys=eval_extra_actors,
             origin_budget_actors=budget_actors,
@@ -4715,6 +5096,8 @@ class ExternalChannelAdapter:
                 turn_call_kwargs["usage_sink"] = turn_usage
             if "inherited_tool_wrapper" in sig_params or has_varkw:
                 turn_call_kwargs["inherited_tool_wrapper"] = inherited_tool_wrapper
+            if "owner_private_access" in sig_params or has_varkw:
+                turn_call_kwargs["owner_private_access"] = policy.owner_private_access
         except (TypeError, ValueError):
             pass
 
@@ -4753,6 +5136,25 @@ class ExternalChannelAdapter:
                     restore_reason="cancelled_before_execution",
                 )
             raise
+
+        owner_private_mark_failed = False
+        if bool(turn_state.get("owner_private_delivered")):
+            try:
+                await self._mark_session_owner_private_provenance(
+                    str(result.session_id or turn_state.get("session_id") or ""),
+                    lanlan_name=lanlan_name,
+                    channel_kind=channel_kind,
+                    session_key=session_key,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - never trigger whole-turn replay after executed tool turn
+                owner_private_mark_failed = True
+                logger.warning(
+                    "[Messenger] failed persisting owner_private_provenance for %s (exc_type=%s)",
+                    channel_slug,
+                    type(exc).__name__,
+                )
 
         if (
             not result.ok
@@ -4941,6 +5343,36 @@ class ExternalChannelAdapter:
             semantic_key = f"reply:{channel_slug}:{last['event_id']}"
             batch_msg_ids = [int(item["id"]) for item in batch if isinstance(item.get("id"), int)]
             max_enqueue_attempts = 3
+            used_owner_private_context = bool(turn_state.get("owner_private_delivered"))
+            provenance_check_failed = owner_private_mark_failed
+            if not used_owner_private_context and not provenance_check_failed and chat_type == "dm":
+                try:
+                    used_owner_private_context = await self._session_has_owner_private_provenance(
+                        str(result.session_id or turn_state.get("session_id") or ""),
+                        lanlan_name=lanlan_name,
+                        channel_kind=channel_kind,
+                        session_key=session_key,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - fail closed without replaying executed turn
+                    provenance_check_failed = True
+                    logger.warning(
+                        "[Messenger] failed reading owner_private_provenance for %s (exc_type=%s)",
+                        channel_slug,
+                        type(exc).__name__,
+                    )
+            if provenance_check_failed:
+                # Fail closed: suppress outbound delivery when privacy provenance cannot be confirmed,
+                # and mark tool_used=True so the channel runner never replays the already-executed turn.
+                return DialogueTurnResult(
+                    ok=False,
+                    fallback=False,
+                    tool_used=True,
+                    tools_called=result.tools_called,
+                    session_id=result.session_id,
+                    reason="provenance_unavailable",
+                )
             for attempt in range(max_enqueue_attempts):
                 try:
                     enq_res = await self.enqueue_outbound(
@@ -4955,6 +5387,7 @@ class ExternalChannelAdapter:
                         semantic_key=semantic_key,
                         mark_dispatched_ids=batch_msg_ids,
                         expected_lanlan_name=lanlan_name,
+                        owner_only=used_owner_private_context,
                     )
                 except asyncio.CancelledError:
                     raise

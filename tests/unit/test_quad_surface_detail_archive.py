@@ -148,7 +148,7 @@ async def test_ledger_schema_v15_side_table_leaves_commissions_columns_intact(tm
         tables = await upgraded.run(
             lambda c: {r["name"] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         )
-        assert version == _SCHEMA_VERSION == 18
+        assert version == _SCHEMA_VERSION == 19
         assert set(cols) == set(_COMMISSION_COLUMNS)
         assert "commission_archives" in tables
     finally:

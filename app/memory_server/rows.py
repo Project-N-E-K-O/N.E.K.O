@@ -140,12 +140,12 @@ def _extract_user_messages_from_rows(rows: list) -> list[str]:
 
 
 def _is_keyed_diary(msg: dict) -> bool:
-    """Whether a stored message is a visit diary entry (an AI message keyed ``visit-debrief:*``)."""
+    """Whether a stored message is a keyed diary/memo entry (``visit-debrief:*`` or ``owner-dm-memo:*``)."""
     from utils.llm_client import message_metadata
-    from utils.recent_file import RECENT_IDEMPOTENCY_META_KEY, VISIT_DIARY_KEY_RE
+    from utils.recent_file import KEYED_CACHE_KEY_RE, RECENT_IDEMPOTENCY_META_KEY
 
     key = message_metadata(msg).get(RECENT_IDEMPOTENCY_META_KEY)
-    return msg.get('type') == 'ai' and isinstance(key, str) and VISIT_DIARY_KEY_RE.fullmatch(key) is not None
+    return msg.get('type') == 'ai' and isinstance(key, str) and KEYED_CACHE_KEY_RE.fullmatch(key) is not None
 
 
 def _extract_role_tagged_messages_from_rows(rows: list) -> list[dict]:

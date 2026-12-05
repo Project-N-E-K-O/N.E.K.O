@@ -978,6 +978,7 @@ async def _run_phase2_generation(
     window_source_active: bool = False,
     messenger_privacy_mode_check: Callable[[], Awaitable[bool]] | None = None,
     messenger_supports_images: bool | None = None,
+    for_owner_block: str = "",
 ) -> Phase2GuardedOutput:
     """Own Phase 2 messages, model stream, and output guards.
 
@@ -991,7 +992,11 @@ async def _run_phase2_generation(
     use_vision = bool(screenshot_b64 and model_config.has_vision_model)
     disable_thinking = use_vision or not focus_thinking
     begin_text = _loc(BEGIN_GENERATE, proactive_lang)
-    human_text = f"{dynamic_context}\n\n{begin_text}" if dynamic_context else begin_text
+    base_human_text = f"{dynamic_context}\n\n{begin_text}" if dynamic_context else begin_text
+    clean_for_owner = str(for_owner_block or "").strip()
+    human_text = (
+        f"{clean_for_owner}\n\n{base_human_text}" if clean_for_owner else base_human_text
+    )
     if use_vision:
         human_content: Any = [
             {
@@ -1203,12 +1208,13 @@ async def _run_phase2_generation(
             full_locale=full_locale,
             prompt_context=prompt_context,
             fallback_system_prompt=str(messages[0].content),
-            human_text=human_text,
+            human_text=base_human_text,
             screenshot_b64=screenshot_b64,
             privacy_mode=privacy_active,
             vision_allowed=vision_allowed,
             images_supported=(messenger_supports_images is not False),
             window_source_active=window_source_active,
+            for_owner_block=clean_for_owner,
             log=active_logger,
         )
         messenger_outcome = await request_messenger_proactive_turn(

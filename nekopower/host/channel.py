@@ -676,6 +676,8 @@ class ChannelService:
         subjects: Sequence[Any] = (),
         boundary_subjects: Sequence[Any] | None = None,
         expand_cross_group: bool = False,
+        owner_private_access: bool = False,
+        owner_private_provenance: bool = False,
         context_tier: str = CONTEXT_TIER_SCREEN,
         language: str | None = None,
         max_output_tokens: int = settings.DIALOGUE_TURN_DEFAULT_OUTPUT_TOKENS,
@@ -685,6 +687,8 @@ class ChannelService:
         inherited_tool_wrapper: Callable[[str, CustomToolHandler], CustomToolHandler] | None = None,
         prompt_builder: Callable[[str, bool], Awaitable[str]] | None = None,
         usage_sink: dict[str, Any] | None = None,
+        expected_session_id: str | None = None,
+        use_binding_policy: bool = False,
     ) -> DialogueTurnResult:
         """Run one bounded silent dialogue turn on the 1:1 Messenger task agent for a channel."""
         if self._closing or self._closed:
@@ -738,6 +742,8 @@ class ChannelService:
             allow_propose=False,
             context_tier=str(context_tier or CONTEXT_TIER_SCREEN).strip(),
             expand_cross_group=bool(expand_cross_group),
+            owner_private_access=bool(owner_private_access),
+            owner_private_provenance=bool(owner_private_provenance),
         ).normalized()
         validated_images = validate_inbound_images(images)
 
@@ -775,6 +781,14 @@ class ChannelService:
                     existing = await _await_with_deadline(
                         self._ledger.get_channel_binding(clean_name, clean_channel, clean_key), deadline
                     )
+                    if expected_session_id is not None:
+                        if existing is None or existing.session_id != expected_session_id:
+                            return DialogueTurnResult(
+                                ok=False,
+                                fallback=True,
+                                session_id=existing.session_id if existing is not None else None,
+                                reason="channel_binding_rotated",
+                            )
                     rotate = False
                     stored_policy = policy
                     if existing is not None:
@@ -791,7 +805,12 @@ class ChannelService:
                                 reason="agent_dismissed",
                             )
                         prev_policy = MemoryAccessPolicy.from_dict(existing.memory_policy())
-                        if policy_tightened(prev_policy, policy):
+                        if use_binding_policy:
+                            # Adopt the locked binding's authoritative policy rather than a pre-lock
+                            # snapshot so concurrent policy tightening can never be undone.
+                            policy = prev_policy
+                            stored_policy = prev_policy
+                        elif policy_tightened(prev_policy, policy):
                             # Rotate to a fresh clean dialogue session so previously persisted
                             # private memories or ambient window/screen cues cannot enter this turn.
                             rotate = True
@@ -799,19 +818,27 @@ class ChannelService:
                         else:
                             stored_policy = merge_policy_high_water(prev_policy, policy)
 
-                    _binding, session, created = await _await_with_deadline(
-                        self._ledger.bind_channel_session(
-                            clean_name,
-                            clean_channel,
-                            clean_key,
-                            runtime_set="builtin",
-                            memory_policy_json=json.dumps(stored_policy.to_dict(), ensure_ascii=False),
-                            title=f"{clean_channel}:{clean_key}",
-                            duty="1:1 dialogue messenger session",
-                            rotate=rotate,
-                        ),
-                        deadline,
-                    )
+                    try:
+                        _binding, session, created = await _await_with_deadline(
+                            self._ledger.bind_channel_session(
+                                clean_name,
+                                clean_channel,
+                                clean_key,
+                                runtime_set="builtin",
+                                memory_policy_json=json.dumps(stored_policy.to_dict(), ensure_ascii=False),
+                                title=f"{clean_channel}:{clean_key}",
+                                duty="1:1 dialogue messenger session",
+                                rotate=rotate,
+                                expected_session_id=expected_session_id,
+                            ),
+                            deadline,
+                        )
+                    except ValueError as exc:
+                        if str(exc) == "channel_binding_rotated":
+                            return DialogueTurnResult(
+                                ok=False, fallback=True, reason="channel_binding_rotated"
+                            )
+                        raise
                 except asyncio.TimeoutError:
                     return DialogueTurnResult(ok=False, fallback=True, reason="timeout")
                 return await self._execute_locked_turn(
@@ -1560,3 +1587,138 @@ class ChannelService:
             tokens_used=turn_tokens_used,
             duration_seconds=elapsed_sec,
         )
+
+    async def deliver_session_note(
+        self,
+        target_session: Any,
+        framed_body: str,
+        notes: Sequence[Any] = (),
+    ) -> str:
+        """Deliver a ``SESSION_NOTE_FRAME`` cross-session note to a ``dialogue`` session via one bounded silent turn.
+
+        Creates zero commissions and zero task HUD cards. Returns ``"delivered"`` on success,
+        ``"permanent:<reason>"`` when the target session cannot accept notes (e.g. rotated/missing
+        binding or empty payload, so the caller drops/voids the wake), or ``"transient:<reason>"``
+        when delivery should be retried with backoff.
+        """
+        del notes
+        if self._closing or self._closed:
+            return "transient:host_closing"
+        sid = str(getattr(target_session, "id", "") or "").strip()
+        if not sid or not str(framed_body or "").strip():
+            return "permanent:invalid_note_target"
+        binding = await self._ledger.get_channel_binding_by_session(sid)
+        if binding is None:
+            return "permanent:channel_binding_missing"
+        policy = MemoryAccessPolicy.from_dict(binding.memory_policy())
+        result = await self.run_dialogue_turn(
+            lanlan_name=binding.lanlan_name,
+            prompt_text=str(framed_body).strip(),
+            session_key=binding.session_key,
+            channel_kind=binding.channel_kind,
+            memory_scope=policy.scope,
+            subjects=list(policy.subjects),
+            context_tier=policy.context_tier,
+            boundary_subjects=policy.boundary_subjects,
+            expand_cross_group=policy.expand_cross_group,
+            owner_private_access=policy.owner_private_access,
+            owner_private_provenance=policy.owner_private_provenance,
+            expected_session_id=sid,
+            use_binding_policy=True,
+            max_output_tokens=300,
+            max_requests=2,
+            timeout_seconds=float(settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS),
+        )
+        if result.ok:
+            return "delivered"
+        reason = str(result.reason or "dialogue_turn_failed").strip() or "dialogue_turn_failed"
+        if reason in ("session_cleared", "invalid_request", "channel_binding_missing", "channel_binding_rotated"):
+            return f"permanent:{reason}"
+        return f"transient:{reason}"
+
+    async def ask_dialogue_via_fork(
+        self,
+        target_session_id: str,
+        question: str,
+        *,
+        caller_label: str = "",
+        max_requests: int | None = None,
+        timeout_seconds: float | None = None,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        """Answer a read-only question against a (possibly closed) dialogue session via disk ``ForkCommand``.
+
+        Forks the target session's transcript on disk (zero runtime modifications),
+        runs a bounded read-only turn capped at ``max_requests`` (default 3) with
+        ``SCOPE_NONE`` (no write/exec/cross-session tools), and discards the temporary
+        fork copy cleanly in ``finally``.
+        """
+        from nekopower.host.memory_bridge import CONTEXT_TIER_PRIVATE, SCOPE_NONE
+        from utils.prompt_fence import fence_safe
+        from utils.tokenize import truncate_to_tokens
+
+        if self._closing or self._closed:
+            return {"ok": False, "answer": "", "reason": "host_shutting_down"}
+        clean_target = str(target_session_id or "").strip()
+        clean_q = truncate_to_tokens(str(question or "").strip(), int(settings.MESSENGER_MESSAGE_SESSION_MAX_TOKENS))
+        if not clean_target or not clean_q:
+            return {"ok": False, "answer": "", "reason": "invalid_request"}
+
+        target_sess = await self._ledger.get_session(clean_target)
+        if target_sess is None or target_sess.kind != "dialogue" or target_sess.status == "cleared":
+            return {"ok": False, "answer": "", "reason": "target_unavailable"}
+
+        req_cap = _clamp_int(
+            max_requests if max_requests is not None else settings.MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS,
+            default=int(settings.MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS),
+            low=1,
+            high=10,
+        )
+        clamped_timeout = _clamp_float(
+            timeout_seconds if timeout_seconds is not None else settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS,
+            default=float(settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS),
+            low=float(settings.DIALOGUE_TURN_MIN_TIMEOUT_SECONDS),
+            high=float(settings.DIALOGUE_TURN_MAX_TIMEOUT_SECONDS),
+        )
+        copy = None
+        try:
+            copy = await self._task_agents.fork_session(clean_target)
+        except Exception as exc:  # noqa: BLE001 - fail cleanly on fork refusal
+            logger.warning("[Dialogue] fork_session failed for %s: %s", clean_target, exc)
+            return {"ok": False, "answer": "", "reason": f"fork_refused:{exc}"}
+
+        try:
+            safe_caller = fence_safe(" ".join(str(caller_label or "internal_session").split())[:80])
+            prompt_text = (
+                f"[Internal read-only side question from {safe_caller}]\n"
+                "Answer concisely using ONLY the minimum necessary facts from this conversation transcript. "
+                "Do not take actions, do not reveal unrelated private details, and say clearly if the "
+                "transcript does not contain the answer.\n\n"
+                f"Question:\n{fence_safe(clean_q)}"
+            )
+            deadline = time.monotonic() + clamped_timeout
+            res = await self._execute_locked_turn(
+                session=copy,
+                lanlan_name=target_sess.lanlan_name,
+                channel_slug=f"fork_{copy.id[:12]}",
+                prompt_text=prompt_text,
+                system_context="",
+                images=[],
+                deadline=deadline,
+                timeout_seconds=clamped_timeout,
+                max_output_tokens=300,
+                max_requests=req_cap,
+                policy=MemoryAccessPolicy(scope=SCOPE_NONE, context_tier=CONTEXT_TIER_PRIVATE),
+                language=language,
+            )
+            if res.ok and res.text.strip():
+                return {"ok": True, "answer": res.text.strip(), "reason": "", "max_requests": req_cap}
+            return {"ok": False, "answer": "", "reason": res.reason or "empty_reply", "max_requests": req_cap}
+        finally:
+            if copy is not None:
+                discard = getattr(self._task_agents, "_discard_copy", None)
+                if callable(discard):
+                    try:
+                        await discard(copy)
+                    except Exception:  # noqa: BLE001 - best-effort temp fork cleanup
+                        logger.debug("[Dialogue] failed discarding temp fork %s", copy.id)
