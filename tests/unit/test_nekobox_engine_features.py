@@ -339,8 +339,9 @@ async def test_a_request_after_a_reload_is_counted_on_the_new_windows_timer(tmp_
 
     async def reload_once(session):
         await original(session)
-        if not reloaded["done"] and engine._timer is not None and engine.front.connected and engine.features is not None:
-            # As a reload does: the window's new timer, before the request is sent.
+        # Inside the stretch (its next firing is worked out), as a reload does: the window's new timer, before
+        # the request is sent.
+        if not reloaded["done"] and engine._timer_due is not None and engine.front.connected:
             reloaded["done"] = True
             engine._new_timer()
 
