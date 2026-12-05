@@ -234,13 +234,21 @@ class ToolCallingMixin:
         single session), then routes any images the tool returned.
         """
         if call.name == "read_current_screen":
+            from main_logic.screen_inspection import failure
+
             if (invoking_session is not None and invoking_session is not self.session) or (
                 call.reply_owner is not None
                 and call.reply_owner != getattr(self.session, "_active_reply_owner", None)
             ):
-                from main_logic.screen_inspection import failure
-
                 rejected = failure(self, "superseded")
+                return ToolResult(call_id=call.call_id, name=call.name,
+                                  output=rejected["output"], is_error=True)
+            # Only a reply to the user's own input may look. Agent-callback,
+            # greeting and other proactive replies run through prompt_ephemeral
+            # with tools too, and complete as "agent_callback".
+            turn_session = invoking_session if invoking_session is not None else self.session
+            if getattr(turn_session, "_active_completion_kind", "response") != "response":
+                rejected = failure(self, "not_user_turn")
                 return ToolResult(call_id=call.call_id, name=call.name,
                                   output=rejected["output"], is_error=True)
         # Capture the current speech_id BEFORE the first await (light_bubble) so

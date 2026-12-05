@@ -115,10 +115,33 @@ def _owner(manager):
             getattr(manager, "_proactive_vision_revocation_epoch", 0))
 
 
+async def _screen_share_switch_off() -> bool:
+    """Whether the saved Screen Share switch (``proactiveVisionChatEnabled``) is off.
+
+    Proactive chat looks at the screen only with privacy mode off and this
+    switch on; the main chat passes the same two gates. Unreadable settings
+    decline, like the privacy check.
+    """
+    import main_logic.core as core_facade
+
+    try:
+        settings = await core_facade.aload_global_conversation_settings(strict=True)
+    except Exception as exc:
+        logger.warning("[screen-inspection] settings unreadable; declining capture: %s", type(exc).__name__)
+        return True
+    return settings.get("proactiveVisionChatEnabled", True) is not True
+
+
 async def _check_permission(manager, owner):
-    """Recheck consent after asynchronous image work, including revoke/re-enable."""
+    """Recheck consent after asynchronous image work, including revoke/re-enable.
+
+    Two gates, the same as proactive chat's screenshots: privacy mode
+    (``proactiveVisionEnabled``, live and saved) and the Screen Share switch.
+    """
     declined = getattr(manager, "_proactive_screenshot_declined", None)
     if getattr(manager, "_proactive_vision_enabled", None) is False or (declined and await declined()):
+        raise InspectionError("disabled")
+    if await _screen_share_switch_off():
         raise InspectionError("disabled")
     if owner != _owner(manager):
         raise InspectionError("superseded")

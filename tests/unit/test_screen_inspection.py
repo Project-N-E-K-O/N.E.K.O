@@ -370,17 +370,29 @@ def test_cancel_and_timeout_release_request_slot(monkeypatch):
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("language", ["en", "zh-CN", "ja"])
-def test_localized_tools_and_errors(language):
+@pytest.mark.parametrize("language,expected", [
+    ("en", "Privacy Mode"), ("zh-CN", "隐私模式"), ("zh-TW", "隱私模式"), ("ja", "プライバシーモード"),
+    ("ko", "프라이버시 모드"), ("ru", "Приватный режим"), ("es", "Modo Privacidad"), ("pt", "Modo Privacidade"),
+])
+def test_localized_tools_and_errors(language, expected):
     manager, _ = fixture()
     manager.user_language = language
     tools = m.build_tools(manager)
     assert {t.name for t in tools} == {"read_current_screen"}
     assert all(t.description for t in tools)
     result = m.failure(manager, "disabled")
-    expected = {"en": "disabled", "zh-CN": "关闭", "ja": "無効"}[language]
     assert expected in result["output"]["message"]
     assert result["images"] == []
+
+
+def test_every_failure_reason_is_written_in_all_prompt_locales():
+    from config.prompts.prompts_screen_inspection import ERRORS, TEXT
+
+    locales = {"en", "zh", "zh-TW", "ja", "ko", "ru", "es", "pt"}
+    for table in (ERRORS, TEXT):
+        for key, values in table.items():
+            assert set(values) == locales, key
+            assert all(isinstance(v, str) and v.strip() for v in values.values()), key
 
 
 def test_transparent_window_pixels_composite_on_white():
@@ -711,3 +723,74 @@ async def test_nonempty_conflicting_screen_targets_remain_invalid():
     })
     assert result["output"]["reason"] == "invalid_request"
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("saved", [
+    {"proactiveVisionChatEnabled": False},
+    {"proactiveVisionChatEnabled": "yes"},
+    OSError("synthetic unreadable preferences"),
+])
+async def test_screen_share_switch_gates_capture_like_proactive_chat(monkeypatch, saved):
+    import main_logic.core as core_facade
+
+    async def load(*, strict=False):
+        assert strict is True
+        if isinstance(saved, Exception):
+            raise saved
+        return saved
+
+    monkeypatch.setattr(core_facade, "aload_global_conversation_settings", load)
+    manager, calls = fixture()
+    result = await m.read_screen(manager, {})
+    assert result["is_error"] and result["output"]["reason"] == "disabled"
+    assert result["images"] == [] and not calls
+
+
+async def test_screen_share_switch_turned_off_mid_capture_drops_the_image(monkeypatch):
+    import main_logic.core as core_facade
+
+    switch = {"proactiveVisionChatEnabled": True}
+
+    async def load(*, strict=False):
+        return dict(switch)
+
+    monkeypatch.setattr(core_facade, "aload_global_conversation_settings", load)
+    manager, calls = fixture()
+    send = manager.websocket.send_json
+
+    async def send_then_switch_off(message):
+        await send(message)
+        switch["proactiveVisionChatEnabled"] = False
+
+    manager.websocket.send_json = send_then_switch_off
+    result = await m.read_screen(manager, {})
+    assert len(calls) == 1
+    assert result["is_error"] and result["output"]["reason"] == "disabled"
+    assert result["images"] == []
+    assert "windows" not in result["output"]
+
+
+@pytest.mark.parametrize("kind", ["agent_callback", "response"])
+async def test_only_replies_to_user_input_may_read_the_screen(kind):
+    from main_logic.core.tool_calling import ToolCallingMixin
+    from main_logic.tool_calling import ToolCall, ToolRegistry
+
+    manager, calls = fixture()
+    manager.tool_registry = ToolRegistry()
+    manager.tool_registry.register(m.build_tools(manager)[0])
+    manager._only_looks_up = lambda name: True
+    manager._route_tool_images = ToolCallingMixin._route_tool_images.__get__(manager)
+    session = manager.session
+    # A proactive / agent-callback reply via prompt_ephemeral has no owner.
+    session._active_reply_owner = None
+    session._active_completion_kind = kind
+    session.prepare_for_tool_images = lambda: asyncio.sleep(0, result=True)
+    result = await ToolCallingMixin._on_tool_call(manager, ToolCall(
+        call_id="nudge", name="read_current_screen", arguments={}, reply_owner=None,
+    ), invoking_session=session)
+    if kind == "agent_callback":
+        assert result.is_error and result.output["reason"] == "not_user_turn"
+        assert result.images == [] and not calls
+    else:
+        assert not result.is_error and result.output["status"] == "captured"
+        assert len(calls) == 1
