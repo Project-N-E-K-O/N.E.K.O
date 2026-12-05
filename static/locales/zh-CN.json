@@ -1509,7 +1509,7 @@
         "quickStart": "快速开始",
         "freeVersion": "免费版（推荐新手）",
         "fullVersion": "获取 API Key",
-        "fullVersionNote": "以下以阿里云百炼为例，你也可以使用其他供应商。",
+        "fullVersionNote": "以下以阿里云百炼中国站为例，你也可以使用其他供应商。",
         "step1": "在阿里云注册账号并",
         "step1Link": "完成实名认证",
         "step2": "访问阿里云百炼平台",

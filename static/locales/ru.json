@@ -1509,7 +1509,7 @@
         "quickStart": "Быстрый старт",
         "freeVersion": "Бесплатная версия (Рекомендуется для начинающих)",
         "fullVersion": "Получение ключа API",
-        "fullVersionNote": "В примере ниже используется Alibaba Cloud Bailian. Вы также можете выбрать другого провайдера.",
+        "fullVersionNote": "В примере ниже используется китайская версия Alibaba Cloud Bailian. Вы также можете выбрать другого провайдера.",
         "step1": "Зарегистрируйте аккаунт на Alibaba Cloud и",
         "step1Link": "пройдите верификацию",
         "step2": "Перейдите на платформу Alibaba Cloud Bailian",

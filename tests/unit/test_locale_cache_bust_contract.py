@@ -66,6 +66,7 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-05-api-quick-start-layout",
         "2026-12-04-gal-curtain-consent-governance-cards-merge",
         # Both sides of the second #4318 main merge; keep each.
         "2026-12-04-gal-curtain-consent-cheaper-inference-merge",

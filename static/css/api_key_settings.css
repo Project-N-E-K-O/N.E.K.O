@@ -307,6 +307,10 @@ flex: 0 0 auto;
 -webkit-app-region: drag;
 }
 
+body:has(#api-quick-start-dialog:modal) .container-header {
+    -webkit-app-region: no-drag;
+}
+
 /* 标题栏内的可交互元素需要禁用拖动 */
 .container-header .close-btn {
 -webkit-app-region: no-drag;

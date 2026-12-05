@@ -1509,7 +1509,7 @@
         "quickStart": "Início rápido",
         "freeVersion": "Versão gratuita (recomendada para iniciantes)",
         "fullVersion": "Obter uma chave de API",
-        "fullVersionNote": "As etapas abaixo usam o Alibaba Cloud Bailian como exemplo. Você também pode usar outro provedor.",
+        "fullVersionNote": "As etapas abaixo usam o site chinês do Alibaba Cloud Bailian como exemplo. Você também pode usar outro provedor.",
         "step1": "Registre uma conta no Alibaba Cloud e",
         "step1Link": "verificação completa do nome real",
         "step2": "Visite a plataforma Alibaba Cloud Bailian",

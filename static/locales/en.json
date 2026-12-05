@@ -1509,7 +1509,7 @@
         "quickStart": "Quick Start",
         "freeVersion": "Free Version (Recommended for Beginners)",
         "fullVersion": "Get an API Key",
-        "fullVersionNote": "The steps below use Alibaba Cloud Bailian as an example. You can also use another provider.",
+        "fullVersionNote": "The steps below use Alibaba Cloud Bailian’s China site as an example. You can also use another provider.",
         "step1": "Register an account on Alibaba Cloud and",
         "step1Link": "complete real-name verification",
         "step2": "Visit Alibaba Cloud Bailian Platform",
