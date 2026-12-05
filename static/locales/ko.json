@@ -1802,7 +1802,7 @@
         "mimoTokenPlanKeyHint": "활성화하면 MiMo는 이 Token Plan 키와 엔드포인트만 사용하며 일반 MiMo API 키는 잠깁니다.",
         "bailianWorkspaceIdLabel": "Bailian API Host(의사결정 모델)",
         "bailianWorkspaceIdPlaceholder": "예: ws-xxxxxxxxxxxxxxxx.ap-southeast-1.maas.aliyuncs.com",
-        "bailianWorkspaceIdHint": "Bailian(Model Studio)의 전용 의사결정 모델을 사용하려면 입력하세요. 비워 두면 일반 채팅 모델이 의사결정을 처리합니다.",
+        "bailianWorkspaceIdHint": "Bailian(Model Studio) 전용 의사결정 모델의 호스트를 설정합니다. Bailian의 기본 의사결정 엔드포인트를 사용하는 경우, 비워 두면 일반 채팅 모델이 의사결정을 처리합니다.",
         "bailianWorkspaceGuideTitle": "입력 방법",
         "bailianWorkspaceGuideFind": "의사결정 모델의 API 키를 만들 때 선택한 워크스페이스를 찾으세요. 일반적으로 기본 워크스페이스입니다.",
         "bailianWorkspaceGuideSave": "해당 워크스페이스의 ‘API Host’ 열에서 전체 도메인을 복사해 위 입력란에 붙여 넣고 ‘설정 저장’을 클릭하세요.",

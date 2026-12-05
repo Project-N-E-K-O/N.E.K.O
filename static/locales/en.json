@@ -1802,7 +1802,7 @@
         "mimoTokenPlanKeyHint": "When enabled, MiMo uses only this Token Plan key and endpoint; the normal MiMo API key is locked.",
         "bailianWorkspaceIdLabel": "Bailian API Host (decision model)",
         "bailianWorkspaceIdPlaceholder": "e.g. ws-xxxxxxxxxxxxxxxx.ap-southeast-1.maas.aliyuncs.com",
-        "bailianWorkspaceIdHint": "Fill this in to use the dedicated Bailian (Model Studio) decision model. Leave it blank to let a regular chat model handle decisions.",
+        "bailianWorkspaceIdHint": "Set the host for the dedicated Bailian (Model Studio) decision model. If you use Bailian’s default decision endpoint, leaving this blank lets a regular chat model handle decisions.",
         "bailianWorkspaceGuideTitle": "How to fill this in",
         "bailianWorkspaceGuideFind": "Find the workspace you selected when you created the API key for the decision model. This is usually the default workspace.",
         "bailianWorkspaceGuideSave": "Copy the full domain from that workspace’s API Host column, paste it into the field above, and click Save Settings.",

@@ -1802,7 +1802,7 @@
         "mimoTokenPlanKeyHint": "啟用後，MiMo 只使用此 Token Plan Key 和端點；普通 MiMo API Key 會被鎖定。",
         "bailianWorkspaceIdLabel": "百煉 API Host（決策模型）",
         "bailianWorkspaceIdPlaceholder": "例如 ws-xxxxxxxxxxxxxxxx.cn-beijing.maas.aliyuncs.com",
-        "bailianWorkspaceIdHint": "使用阿里百煉或阿里國際版的專用決策模型時填寫。留空時由一般聊天模型處理決策任務。",
+        "bailianWorkspaceIdHint": "用於設定阿里百煉或阿里國際版的專用決策介面。沿用阿里的預設決策網址時，留空會改用一般聊天模型。",
         "bailianWorkspaceGuideTitle": "如何填寫",
         "bailianWorkspaceGuideFind": "找到建立決策模型 API Key 時選擇的業務空間，通常是「預設業務空間」。",
         "bailianWorkspaceGuideSave": "複製該空間「API Host」欄的完整網域名稱，貼到上方輸入框，再點選「保存設置」。",
