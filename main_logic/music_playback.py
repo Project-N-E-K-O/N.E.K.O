@@ -20,6 +20,7 @@ import math
 from typing import Any
 
 from main_logic.music_context import (
+    adopt_music_playback_connection,
     music_context_state,
     receipt_is_routine,
     record_music_playback,
@@ -98,6 +99,8 @@ def handle_music_playback_state(
 
     event_key = (playback_id, state, playback_started_at)
     if getattr(manager, "_music_playback_event_key", None) == event_key:
+        # The player re-reported on a new connection before the old one closed.
+        adopt_music_playback_connection(manager, websocket)
         return False
     manager._music_playback_event_key = event_key
 

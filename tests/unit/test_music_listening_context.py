@@ -471,3 +471,13 @@ def test_both_realtime_session_constructions_queue_the_record():
         constructed = source.index("turn_admission_lock=self._voice_proactive_inject_lock,", start)
         window = source[constructed:constructed + 200]
         assert "self._queue_music_record_for_voice()" in window, anchor
+
+
+def test_a_re_report_on_a_new_connection_before_the_old_one_closes_keeps_the_record():
+    manager, old_socket, new_socket = _Manager(), object(), object()
+    handle_music_playback_state(manager, _receipt(), websocket=old_socket)
+    assert handle_music_playback_state(manager, _receipt(), websocket=new_socket) is False  # duplicate
+    music_context.clear_music_playback_connection(manager, old_socket)
+    assert music_context.music_context_state(manager) is not None
+    music_context.clear_music_playback_connection(manager, new_socket)
+    assert music_context.music_context_state(manager) is None

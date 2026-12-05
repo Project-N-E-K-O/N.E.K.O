@@ -123,6 +123,12 @@ def record_music_playback(
     manager._music_playback_websocket = websocket
 
 
+def adopt_music_playback_connection(manager: Any, websocket: Any) -> None:
+    """A repeated receipt on another connection moves the record to that connection."""
+    if websocket is not None and isinstance(getattr(manager, "_music_confirmed_state", None), dict):
+        manager._music_playback_websocket = websocket
+
+
 def clear_music_playback_connection(manager: Any, websocket: Any) -> None:
     """Forget the record when the connection that reported it closes."""
     if websocket is not None and getattr(manager, "_music_playback_websocket", None) is websocket:
