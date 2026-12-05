@@ -817,7 +817,13 @@ class _StreamingMixin:
         """
         if not thinking_on:
             return {}
-        from config.providers import focus_extra_body, get_extra_body
+        from config.providers import (
+            API_PROTOCOL_CHAT_TEMPLATE,
+            apply_api_protocol_thinking,
+            focus_extra_body,
+            get_extra_body,
+            normalize_api_protocol,
+        )
         fb = focus_extra_body(model, base_url)
         overrides: dict = {"extra_body": fb}
         if api_protocol:
@@ -831,11 +837,16 @@ class _StreamingMixin:
         # preserving their own extras). Either way there's no reasoning to
         # reserve for, and a needless +800 could push a request past a model's
         # output ceiling.
-        if (
-            base_max_tokens is not None
-            and fb is not None
-            and fb != get_extra_body(model, base_url)
-        ):
+        thinking_engaged = fb is not None and fb != get_extra_body(model, base_url)
+        if not thinking_engaged and normalize_api_protocol(api_protocol) == API_PROTOCOL_CHAT_TEMPLATE:
+            # A chat_template slot turns thinking on through chat_template_kwargs
+            # even for an unregistered model (fb None), unless the model's own
+            # explicit switch keeps it off; reserve the same headroom then.
+            kwargs = (apply_api_protocol_thinking(api_protocol, fb, thinking_on=True) or {}).get(
+                "chat_template_kwargs"
+            )
+            thinking_engaged = isinstance(kwargs, dict) and kwargs.get("enable_thinking") is True
+        if base_max_tokens is not None and thinking_engaged:
             overrides["max_completion_tokens"] = base_max_tokens + FOCUS_THINKING_EXTRA_TOKENS
         return overrides
 

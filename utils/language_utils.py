@@ -2087,7 +2087,8 @@ class TranslationService:
                 return None
 
             route = (config.get('base_url'), config.get('model'),
-                     config.get('api_key'), config.get('provider_type'))
+                     config.get('api_key'), config.get('provider_type'),
+                     config.get('api_protocol'))
             cached = self._llm_client
             if cached is not None and cached[0] == route:
                 return cached[1]

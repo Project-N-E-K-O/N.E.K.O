@@ -1785,6 +1785,9 @@ class CompressedRecentHistoryManager:
             extra_body=memory_thinking_extra_body(api_config['base_url'], max_completion_tokens),
             provider_type=api_config.get('provider_type'),
             api_protocol=api_config.get('api_protocol'),
+            # Review thinks on purpose: a chat_template slot must send
+            # enable_thinking=true, not the normal-turn false.
+            thinking_on=True,
         )
 
     def _append_and_persist_locked(
