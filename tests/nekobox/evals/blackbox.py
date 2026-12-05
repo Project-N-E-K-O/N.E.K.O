@@ -123,7 +123,19 @@ def proactive_repetition(messages: list[Message], *, examples_limit: int | None 
         by_day[message.sim_day]["proactive"] += 1
     for row in repeats:
         by_day[row["sim_day"]]["repeats"] += 1
-    # Runs of unasked messages with no user message in between, per session.
+    total = len(unasked)
+    return {
+        "proactive_messages": total, "repeats": len(repeats),
+        "repeat_rate": round(len(repeats) / total, 4) if total else None,
+        "repeats_within_session": same_session, "repeats_within_day": same_day,
+        "by_day": [{"day": day, **by_day[day]} for day in sorted(by_day)],
+        "unanswered_streaks": unanswered_streaks(messages),
+        "examples": repeats if examples_limit is None else repeats[:examples_limit],
+    }
+
+
+def unanswered_streaks(messages: list[Message]) -> dict[str, int]:
+    """Runs of unasked messages with no user message in between, per session: how many, the longest, the median, those of 5 or more."""
     streaks: list[int] = []
     run = 0
     last_session = None
@@ -141,18 +153,10 @@ def proactive_repetition(messages: list[Message], *, examples_limit: int | None 
     if run:
         streaks.append(run)
     streaks.sort()
-    total = len(unasked)
     return {
-        "proactive_messages": total, "repeats": len(repeats),
-        "repeat_rate": round(len(repeats) / total, 4) if total else None,
-        "repeats_within_session": same_session, "repeats_within_day": same_day,
-        "by_day": [{"day": day, **by_day[day]} for day in sorted(by_day)],
-        "unanswered_streaks": {
-            "count": len(streaks), "longest": streaks[-1] if streaks else 0,
-            "median": streaks[len(streaks) // 2] if streaks else 0,
-            "of_5_or_more": sum(1 for value in streaks if value >= 5),
-        },
-        "examples": repeats if examples_limit is None else repeats[:examples_limit],
+        "count": len(streaks), "longest": streaks[-1] if streaks else 0,
+        "median": streaks[len(streaks) // 2] if streaks else 0,
+        "of_5_or_more": sum(1 for value in streaks if value >= 5),
     }
 
 

@@ -255,9 +255,9 @@ def _candidates(item: Said, known: list[tuple[str, str, int]], ledger: list[dict
     return [{"id": fact_id, "text": text} for fact_id, text in list(rows.items())[:MAX_CANDIDATES]]
 
 
-def _digest(item: Said, candidates: list[dict[str, str]], before: str) -> str:
+def _digest(text: str, candidates: list[dict[str, str]], before: str) -> str:
     """A name for the question a message is asked: the question's version, the message, what came before it, the candidates."""
-    shown = [PROMPT_VERSION, item.text, before, candidates]
+    shown = [PROMPT_VERSION, text, before, candidates]
     return hashlib.sha1(json.dumps(shown, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
 
 
@@ -307,12 +307,13 @@ def _plan(run_dir: Path, messages: list[blackbox.Message], share: float) -> list
     out = []
     for item, why in sample(run_dir, said, checked, share):
         marked = [row for row in checked["under"] if row["message_seq"] == item.seq]
-        candidates = _candidates(item, known, ledger, marked)
-        before = _before(item, messages)
+        # Cleaned as it will be sent, whoever read the messages and whenever: what is asked and its name are the same text.
+        candidates = [{"id": row["id"], "text": scrub_text(row["text"])} for row in _candidates(item, known, ledger, marked)]
+        text, before = scrub_text(item.text), scrub_text(_before(item, messages))
         reported = sorted({str(row.get("fact_id")) for row in item.entries if row.get("fact_id") and str(row.get("source") or "") != "image"})
         out.append({
-            "item": item, "why": why, "candidates": candidates, "before": before, "digest": _digest(item, candidates, before),
-            "reported": reported,
+            "item": item, "why": why, "text": text, "candidates": candidates, "before": before,
+            "digest": _digest(text, candidates, before), "reported": reported,
             "over_marked": sorted({str(row["fact_id"]) for row in checked["over"] if row["message_seq"] == item.seq}),
             "under_marked": sorted({str(row["fact_id"]) for row in marked}),
         })
@@ -353,7 +354,10 @@ async def spot_check(
     async def worker() -> None:
         nonlocal spent, stopped
         while True:
+            if queue.empty():
+                return
             if spent >= settings.budget_usd:
+                # Only a budget that keeps a message from being asked has stopped anything.
                 stopped = f"budget: ${spent:.2f} spent of ${settings.budget_usd:.2f}"
                 return
             try:
@@ -382,7 +386,7 @@ async def _ask(run_dir: Path, row: dict[str, Any], model: ModelGroupConfig, chat
     request = [
         {"role": "system", "content": _PROMPT},
         {"role": "user", "content": json.dumps(
-            {"before": row.get("before", ""), "message": item.text, "facts": row["candidates"]}, ensure_ascii=False,
+            {"before": row.get("before", ""), "message": row["text"], "facts": row["candidates"]}, ensure_ascii=False,
         )},
     ]
     error = ""
@@ -420,7 +424,7 @@ async def _ask(run_dir: Path, row: dict[str, Any], model: ModelGroupConfig, chat
     if said is not None:
         _append(tasks_module.eval_dir(run_dir) / SPOT_FILE, {
             "message_seq": item.seq, "digest": row["digest"], "why_sampled": row["why"], "sim_day": item.sim_day,
-            "message": item.text, "before": row.get("before", ""), "reported": row["reported"], "said": said, "partly": partly,
+            "message": row["text"], "before": row.get("before", ""), "reported": row["reported"], "said": said, "partly": partly,
             "candidates": [candidate["id"] for candidate in row["candidates"]],
             "over_marked": row["over_marked"], "under_marked": row["under_marked"],
             "rationale": rationale, "model": model.model,
@@ -470,17 +474,23 @@ def _estimate(answered: list[dict[str, Any]], said: list[Said], checked: dict[st
     part_marked, part_drawn = _rates(marked), _rates(drawn)
     reported_unmarked = sum(entries(item) for item in unmarked)
     reported = part_marked["reported"] + reported_unmarked
+    under = part_marked["under"] + part_drawn["under"] / len(drawn) * len(unmarked)
+    out: dict[str, Any] = {
+        "messages": len(said), "unmarked": len(unmarked), "drawn": len(drawn),
+        "drawn_reported": part_drawn["reported"], "unmarked_reported": reported_unmarked,
+        "reported": reported, "under": round(under, 1),
+    }
+    if reported_unmarked and not part_drawn["reported"]:
+        # The drawn messages reported nothing: nothing to tell how much of the others' entries they tell.
+        return {**out, "told": None, "over": None, "partly": None, "over_rate": None, "under_rate": None}
     over_share = part_drawn["over"] / part_drawn["reported"] if part_drawn["reported"] else 0.0
     partly_share = part_drawn["partly"] / part_drawn["reported"] if part_drawn["reported"] else 0.0
     over = part_marked["over"] + over_share * reported_unmarked
     partly = part_marked["partly"] + partly_share * reported_unmarked
-    under = part_marked["under"] + part_drawn["under"] / len(drawn) * len(unmarked)
     # Told in full: what she reported less what was not told at all and what was told only in part, and what she left out.
     told = reported - over - partly + under
     return {
-        "messages": len(said), "unmarked": len(unmarked), "drawn": len(drawn),
-        "drawn_reported": part_drawn["reported"], "unmarked_reported": reported_unmarked,
-        "reported": reported, "told": round(told, 1), "over": round(over, 1), "partly": round(partly, 1), "under": round(under, 1),
+        **out, "told": round(told, 1), "over": round(over, 1), "partly": round(partly, 1),
         "over_rate": round(over / reported, 4) if reported else None, "under_rate": round(under / told, 4) if told else None,
     }
 
@@ -516,9 +526,20 @@ def summary(run_dir: Path, messages: list[blackbox.Message], checked: dict[str, 
     counts are scaled up to all unmarked messages.
     """
     stored = _stored(run_dir)
-    plan = _plan(run_dir, messages, RANDOM_SHARE) if stored else []
-    answered = [stored[(row["item"].seq, row["digest"])] for row in plan if (row["item"].seq, row["digest"]) in stored]
+    # Every message the run could be asked about now, so that an answer given in a wider sample than the default one
+    # counts as well; of an answer only what the model said is taken, the rest from the run as it is now.
+    plan = _plan(run_dir, messages, 1.0) if stored else []
+    answered = [
+        {
+            "message_seq": row["item"].seq, "message": row["text"], "reported": row["reported"], "why_sampled": row["why"],
+            "over_marked": row["over_marked"], "under_marked": row["under_marked"],
+            "said": stored[(row["item"].seq, row["digest"])]["said"],
+            "partly": stored[(row["item"].seq, row["digest"])].get("partly") or [],
+        }
+        for row in plan if (row["item"].seq, row["digest"]) in stored
+    ]
     said = her_messages(run_dir, messages, _ledger_rows(run_dir)) if plan else []
+    sampled = len(sample(run_dir, said, checked, RANDOM_SHARE)) if plan else 0
     over_marks = [(row, fact) for row in answered for fact in row.get("over_marked") or []]
     under_marks = [(row, fact) for row in answered for fact in row.get("under_marked") or []]
     calls = [row for row in records.iter_jsonl(tasks_module.eval_dir(run_dir) / CALLS_FILE) if isinstance(row, dict)]
@@ -531,7 +552,7 @@ def summary(run_dir: Path, messages: list[blackbox.Message], checked: dict[str, 
     }
     if plan or calls:
         out["spot"] = {
-            "sampled": len(plan), "answered": len(answered),
+            "sampled": sampled, "answered": len(answered),
             "all": _rates(answered),
             "random": _rates([row for row in answered if row.get("why_sampled") == "random"]),
             "marked": _rates([row for row in answered if row.get("why_sampled") == "marked"]),

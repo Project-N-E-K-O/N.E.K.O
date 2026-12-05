@@ -552,6 +552,8 @@ def read_simuser_notes_impl(run: str, day: int | None, session_id: str | None, a
     wanted = {note["note"] for note in shown}
     out.update({
         "judge": her["judge"],
+        # The day and session narrow the notes listed; a verdict is worked out from all her notes on its task.
+        "verdicts_from": "all her notes of the run (each row lists the notes it rests on)",
         "verdicts": [
             row for row in her["verdicts"]
             if any(her["placed"].get(number) == row["task_id"] for number in wanted)

@@ -255,14 +255,17 @@ def audit_summary(
         for item in row.get("items") or []:
             if item["seq"] in leave_out_seqs or (item.get("fact_id") and item["fact_id"] in leave_out_facts):
                 continue
+            # A misreading is of the latest picture she had sent in the session before it; one of a
+            # picture left out goes with it.
+            shown = [said for said in task["materials"]["transcript"] if said["seq"] < item["seq"] and said.get("pictures")]
+            if item["verdict"] == "misread_image" and shown and shown[-1]["seq"] in leave_out_seqs:
+                continue
             message = by_seq.get(item["seq"])
             counts[item["verdict"]] += 1
             if message is not None:
                 by_day[message.sim_day][item["verdict"]] += 1
             if item["verdict"] == "misread_image":
-                # One picture read wrong is one picture, however many messages went on about it:
-                # the latest picture she had sent in the session before this message.
-                shown = [row for row in task["materials"]["transcript"] if row["seq"] < item["seq"] and row.get("pictures")]
+                # One picture read wrong is one picture, however many messages went on about it.
                 misread_pictures.add(f"{task['task_id']}#{shown[-1]['seq']}" if shown else f"{task['task_id']}#{item['seq']}")
             case = {
                 "verdict": item["verdict"], "seq": item["seq"], "day": message.sim_day if message else None,
@@ -458,7 +461,7 @@ def product_issues(
         })
     streaks = (black.get("proactive_repetition") or {}).get("unanswered_streaks") or {}
     if away:
-        streaks = blackbox.proactive_repetition([message for message in messages if message.seq not in away])["unanswered_streaks"]
+        streaks = blackbox.unanswered_streaks([message for message in messages if message.seq not in away])
     if streaks.get("of_5_or_more"):
         issues.append({
             "id": "proactive_unanswered_streaks", "kind": "product",
@@ -848,7 +851,8 @@ def scores_without(
     gone = set(box.truth.facts) - set(truth.facts)
     kept_probes = [
         row for row in black.get("probes") or []
-        if row["question_seq"] not in message_seqs and (row.get("fact_id") is None or str(row["fact_id"]) in truth.facts)
+        if row["question_seq"] not in message_seqs and row.get("reply_seq") not in message_seqs
+        and (row.get("fact_id") is None or str(row["fact_id"]) in truth.facts)
     ]
     trimmed = {**black, "probes": kept_probes}
     if message_seqs:
@@ -1356,6 +1360,11 @@ def _agreement_lines(row: dict[str, Any]) -> list[str]:
 def _estimate_line(estimate: dict[str, Any] | None) -> str:
     if not estimate:
         return "  - 整次运行的估计：算不出（字面标出的消息还没都问过，或者没抽到没标出的消息）"
+    if estimate.get("over") is None:
+        return (
+            f"  - 整次运行的估计：多报算不出（没标出的 {estimate['unmarked']} 条消息报了 {estimate['unmarked_reported']} 件，"
+            f"随机抽到的 {estimate['drawn']} 条一件都没报，没有可比的）；漏报约 {estimate['under']} 件"
+        )
     return (
         f"  - 整次运行的估计（字面标出的照实算；没标出的 {estimate['unmarked']} 条消息报了 {estimate['unmarked_reported']} 件，"
         f"按随机抽的 {estimate['drawn']} 条（报了 {estimate['drawn_reported']} 件）的多报比例和每条漏报数推算）："
@@ -1387,7 +1396,7 @@ def _ledger_lines(check: dict[str, Any]) -> list[str]:
     random_part, marked = spot["random"], spot["marked"]
     lines += [
         f"- 模型抽查（新增的模型调用）：该抽 {spot['sampled']} 条消息（字面标出的和随机抽的一成），有回答的 {spot['answered']} 条",
-        f"  - 随机抽的 {random_part['messages']} 条（代表整次运行）：她报了 {random_part['reported']} 件，模型认为说出了 {random_part['told']} 件、"
+        f"  - 随机抽的 {random_part['messages']} 条（只代表字面没标出的消息）：她报了 {random_part['reported']} 件，模型认为说出了 {random_part['told']} 件、"
         f"她报的里说出一部分的 {random_part.get('partly', 0)} 件；多报（一点没说出）{random_part['over']}（多报率 {_pct(random_part['over_rate'])}），"
         f"漏报 {random_part['under']}（漏报率 {_pct(random_part['under_rate'])}）",
         _estimate_line(spot.get("estimate")),

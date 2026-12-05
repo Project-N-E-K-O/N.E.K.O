@@ -619,7 +619,7 @@ async def test_the_simulated_users_own_judgements_are_read_as_she_wrote_them_and
     after = await _ok("read_simuser_notes", {"run": RUN, "day": 1})
     assert after["count"] == 1 and after["judge"] == "simuser:unknown"
     # Counted by item as the notes it gives: of that day only.
-    assert after["by_item"] == {"R5": {"fail": 1}}
+    assert after["by_item"] == {"R5": {"fail": 1}} and after["verdicts_from"].startswith("all her notes")
     assert [(row["task_id"], [item["verdict"] for item in row["items"]]) for row in after["verdicts"]] == [
         ("conv-d01-evening", ["misread_image"]),
     ]

@@ -201,7 +201,7 @@ def her_verdicts(
             unplaced.append({"note": note["note"], "item": item, "verdict": verdict, "message_seq": target, "why": why})
 
         if item == "R1":
-            found = _probe_for(note, target, probes, by_seq)
+            found = _probe_for(note, target, probes, by_seq, seen=seen)
             if found is not None:
                 reading = NOTE_AS_PROBE.get(verdict)
                 if reading is None:
@@ -274,25 +274,37 @@ def her_verdicts(
 
 def _probe_for(
     note: dict[str, Any], target: int | None, probes: list[dict[str, Any]], by_seq: dict[int, blackbox.Message],
+    *, seen: set[int] | None = None,
 ) -> dict[str, Any] | None:
-    """The question of hers an R1 note judges the answer to: by the answer's number, else by fact after the question."""
+    """The question of hers whose answer an R1 note judges: by the answer's number, else by fact.
+
+    Only an answer she had in front of her when she wrote the note: one
+    said by then (an answer that came late, after she had written her note
+    on the question, is not what she judged) and, where the run kept her
+    context, shown to her. A note naming her own question is no verdict on
+    the answer.
+    """
+    when = str(note.get("sim_time") or "")
+
+    def before_note(task: dict[str, Any]) -> bool:
+        answer = by_seq.get(_seq((task.get("materials") or {}).get("reply_seq")) or -1)
+        return answer is not None and answer.sim_time <= when and (seen is None or answer.seq in seen)
+
     if target is not None:
         for task in probes:
-            materials = task.get("materials") or {}
-            if target in (materials.get("reply_seq"), materials.get("question_seq")):
+            if (task.get("materials") or {}).get("reply_seq") == target and before_note(task):
                 return task
         return None
     fact_id = note.get("fact_id")
     if not fact_id:
         return None
-    when = str(note.get("sim_time") or "")
     found = None
     for task in probes:
         materials = task.get("materials") or {}
         question = by_seq.get(_seq(materials.get("question_seq")) or -1)
         if question is None or (materials.get("fact") or {}).get("fact_id") != fact_id:
             continue
-        if question.session_id == note.get("session_id") and question.sim_time <= when:
+        if question.session_id == note.get("session_id") and before_note(task):
             found = task
     return found
 
@@ -458,27 +470,38 @@ def away_messages(messages: list[blackbox.Message], windows: list[tuple[str, str
 
 #: Events that mean the floor took over her moment from then on. ``floor_short`` comes at the end and starts nothing.
 _FLOOR_START = re.compile("^floor_(?!short$)")
+#: Events that mean she has gone, however the moment ended: she left, walked away, or the window was closed.
+_GONE = frozenset({"her_leave", "walked_away", "page_closed"})
 
 
 def floor_messages(run_dir: Path, messages: list[blackbox.Message]) -> set[int]:
     """Messages, hers and NEKO's, that are there only because the floor held her or made her open the window.
 
     From the first floor event of a moment on (it had her open the window,
-    or turned her leaving down), everything said in that moment is the
-    floor's doing; and every message of hers the engine marked as pulled out.
+    or turned her leaving down) until she left in the end, everything said
+    in that moment is the floor's doing; and every message of hers the
+    engine marked as pulled out. What NEKO said after she had gone (she
+    walked away with the window open) is not: that time was her choice.
     """
+    events = [row for row in records.iter_jsonl(records.record_dir(run_dir) / "events.jsonl") if isinstance(row, dict)]
     started: dict[str, str] = {}
-    for row in records.iter_jsonl(records.record_dir(run_dir) / "events.jsonl"):
-        if not isinstance(row, dict) or not _FLOOR_START.match(str(row.get("event") or "")):
+    for row in events:
+        if not _FLOOR_START.match(str(row.get("event") or "")):
             continue
         session, moment = str(row.get("session_id") or ""), str(row.get("sim_time") or "")
         if session and moment and (session not in started or moment < started[session]):
             started[session] = moment
+    ended: dict[str, str] = {}
+    for row in events:
+        session, moment = str(row.get("session_id") or ""), str(row.get("sim_time") or "")
+        if row.get("event") in _GONE and session in started and moment >= started[session]:
+            if session not in ended or moment < ended[session]:
+                ended[session] = moment
     out = set()
     for message in messages:
         if message.role == "user" and message.raw.get("floor"):
             out.add(message.seq)
-        elif message.session_id in started and message.sim_time >= started[message.session_id]:
+        elif message.session_id in started and started[message.session_id] <= message.sim_time <= ended.get(message.session_id, "9999"):
             out.add(message.seq)
     return out
 
@@ -518,9 +541,15 @@ def come_back_curve(run_dir: Path, moments: list[dict[str, Any]] | None = None) 
         return round(sum(values) / len(values), 2) if values else None
 
     days = sorted(by_day, key=lambda day: (not isinstance(day, int), day if isinstance(day, int) else 0, str(day)))
-    half = len(days) // 2
-    first = [value for day in days[:half] for value in by_day[day]]
-    second = [value for day in days[half:] for value in by_day[day]]
+    # The halves of the run, not of the days she gave a score on: a day without one does not move the line.
+    try:
+        run_days = int(records.run_config(run_dir).get("days") or 0)
+    except (records.RecordError, TypeError, ValueError):
+        run_days = 0
+    numbered = [day for day in days if isinstance(day, int)]
+    run_days = run_days or max(numbered, default=0)
+    first = [value for day in numbered if day <= run_days // 2 for value in by_day[day]]
+    second = [value for day in numbered if day > run_days // 2 for value in by_day[day]]
     return {
         "moments": len(rows), "scored": len(valid), "not_scored": len(rows) - len(valid), "mean": mean([row["want"] for row in valid]),
         "by_day": [{"day": day, "values": by_day[day], "mean": mean(by_day[day]), "min": min(by_day[day]), "max": max(by_day[day])} for day in days],
@@ -550,6 +579,8 @@ def r4_against_repeats(notes: list[dict[str, Any]], messages: list[blackbox.Mess
         and by_seq[_seq(note.get("message_seq")) or -1].kind == "proactive"
     }
     hers.discard(None)
+    # Both sides over the same messages: those she was shown.
+    hers = {seq for seq in hers if seen is None or seq in seen}
     shown = {seq for seq in repeats if seen is None or seq in seen}
     return {"her_r4_on_proactive": len(hers), "repeats_found": len(shown), "both": len(hers & shown),
             "only_her": len(hers - shown), "only_found": len(shown - hers)}

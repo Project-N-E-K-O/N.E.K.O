@@ -385,6 +385,72 @@ def test_scores_without_the_floor_leave_out_its_messages_and_what_was_told_only_
     assert report_module.scores_without(run_dir, box, JUDGE, built, messages, black) is None
 
 
+def test_the_floor_ends_where_she_left(run_dir):
+    events = run_dir / "record" / "events.jsonl"
+    rows = [json.loads(line) for line in events.read_bytes().decode("utf-8").splitlines()]
+    rows.append({"sim_time": "2027-03-02T20:10:00", "event": "her_leave", "session_id": "d02-evening", "how": "walk_away"})
+    _jsonl(events, rows)
+    # She walked away at 20:10: what NEKO said at 20:20 to the open window is not the floor's doing.
+    assert simuser_side.floor_messages(run_dir, _messages(run_dir)) == {15, 16}
+
+
+def test_the_halves_of_the_come_back_curve_are_halves_of_the_run(run_dir):
+    _jsonl(run_dir / "record" / "simuser_moments.jsonl", [
+        {"session_id": "a", "kind": "evening", "day": 1, "want_to_come_back": 5},
+        {"session_id": "b", "kind": "evening", "day": 2, "want_to_come_back": 1},
+    ])
+    config = json.loads((run_dir / "record" / "run_config.json").read_bytes())
+    _json(run_dir / "record" / "run_config.json", {**config, "days": 4})
+    curve = simuser_side.come_back_curve(run_dir)
+    # Days 1 and 2 are the first half of four days; the second half has no score.
+    assert curve["first_half_mean"] == 3.0 and curve["second_half_mean"] is None
+
+
+def test_her_r4_and_the_repeats_are_counted_over_the_messages_she_was_shown(run_dir):
+    notes = simuser_side.load_notes(run_dir) + [_note(20, "R4", "fail", 17, day=2, time="20:21:00", session="d02-evening")]
+    messages = _messages(run_dir)
+    seen = simuser_side.seen_messages(run_dir)
+    # 17 she never saw: on neither side.
+    assert simuser_side.r4_against_repeats(notes, messages, seen)["her_r4_on_proactive"] == 0
+    assert simuser_side.r4_against_repeats(notes, messages, None)["her_r4_on_proactive"] == 1
+
+
+def test_an_r1_note_is_on_an_answer_she_had_seen_and_not_on_her_question(run_dir, box):
+    built = _tasks(run_dir, box)
+    messages = _messages(run_dir)
+    on_question = {**_note(30, "R1", "fail", 13, day=2, time="20:02:06", session="d02-evening"), "note": 30}
+    before_answer = {**_note(31, "R1", "fail", None, day=2, time="20:02:01", session="d02-evening", fact_id="trip"), "note": 31}
+    her = simuser_side.her_verdicts(run_dir, built, messages, [on_question, before_answer], seen=simuser_side.seen_messages(run_dir))
+    assert her["verdicts"] == [] or all(row["task_id"] != "probe-13" for row in her["verdicts"])
+    assert {row["note"]: row["why"] for row in her["unplaced"]} == {30: "her_own_message", 31: "no_message"}
+    # The answer not shown to her: no verdict of hers on it either.
+    late = {**_note(32, "R1", "pass", 14, day=2, time="20:02:06", session="d02-evening"), "note": 32}
+    unseen = simuser_side.her_verdicts(run_dir, built, messages, [late], seen={2})
+    assert all(row["task_id"] != "probe-13" for row in unseen["verdicts"])
+
+
+def test_scores_without_a_left_out_answer_or_picture_count_neither(run_dir, box):
+    # Her first message carries a picture.
+    record = run_dir / "record" / "conversation.jsonl"
+    rows = [json.loads(line) for line in record.read_bytes().decode("utf-8").splitlines()]
+    rows[0].update(image_id="hamster-photo", image_caption="汤圆缩在鞋柜后面", image_depicts=["一只金棕色的仓鼠"])
+    _jsonl(record, rows)
+    built = _judged(run_dir, box)
+    messages = _messages(run_dir)
+    from tests.nekobox.evals import blackbox
+
+    black = blackbox.evaluate(run_dir, box.truth)
+    # Her question stays, its answer goes: the question is in no score.
+    made = report_module.scores_without(run_dir, box, JUDGE, built, messages, black, message_seqs={14})
+    assert made["left_out"]["probes"] == 1 and made["scores"]["parts"]["probes"] is None
+    # A misreading of the picture of a message left out goes with it; the reply itself stays.
+    tasks_module.submit_verdict(run_dir, "conv-d01-evening", JUDGE, {"items": [{"seq": 2, "verdict": "misread_image"}]})
+    kept = report_module.audit_summary(run_dir, JUDGE, messages, built)
+    assert kept["pictures_misread"] == 1 and kept["pictures_judged"] == 1
+    left = report_module.audit_summary(run_dir, JUDGE, messages, built, leave_out_seqs={1})
+    assert left["pictures_misread"] == 0 and left["pictures_judged"] == 0 and left["verdicts"] == {}
+
+
 # ------------------------------------------------------------- ledger check
 
 
@@ -457,16 +523,24 @@ def test_the_spot_check_asks_once_per_message_and_gives_rates_and_cost(run_dir, 
     assert spot["first"]["over"] >= 1 and spot["first"]["reported"] >= 1
     assert (spot["under_marks_confirmed"], spot["under_marks_checked"]) == (1, 1)
     assert spot["random"]["messages"] == 1
-    # The whole run: the three marked messages as asked, the one drawn of the four unmarked ones times four.
+    # The one message drawn of the four unmarked ones (her question, 13) reported nothing: how much of the
+    # others' four entries they tell is not known, and is not taken to be all of them.
     estimate = spot["estimate"]
-    assert (estimate["messages"], estimate["unmarked"], estimate["drawn"]) == (7, 4, 1)
-    # Reported is known for every message: two in the marked ones, four in the others (1, 5 and 15 with two).
-    assert estimate["unmarked_reported"] == 4 and estimate["reported"] == 6
-    random_part = spot["random"]
-    share = random_part["over"] / random_part["reported"] if random_part["reported"] else 0.0
-    assert estimate["over"] == pytest.approx(2 + share * 4, abs=0.05)
-    assert estimate["told"] == pytest.approx(6 - estimate["over"] - estimate["partly"] + estimate["under"], abs=0.1)
+    assert (estimate["messages"], estimate["unmarked"], estimate["drawn"], estimate["drawn_reported"]) == (7, 4, 1, 0)
+    assert estimate["unmarked_reported"] == 4 and estimate["reported"] == 6 and estimate["over"] is None
     assert spot["calls"]["model_calls"] == 4 and spot["calls"]["cost_usd"] == pytest.approx(0.012)
+    # All the unmarked messages drawn: the answers count though the report's own sample is the default one.
+    wider = asyncio.run(ledger_check.spot_check(
+        run_dir, ledger_check.SpotSettings(random_share=1.0), model=MODEL, chat=chat, log=lambda _line: None,
+    ))
+    assert wider["asked"] == 3
+    spot = ledger_check.summary(run_dir, _messages(run_dir), ledger_check.literal(run_dir))["spot"]
+    assert spot["sampled"] == 4 and spot["answered"] == 7 and spot["random"]["messages"] == 4
+    estimate = spot["estimate"]
+    # Every message asked: the estimate is the count itself.
+    assert estimate["drawn"] == 4 and estimate["over"] == spot["marked"]["over"] + spot["random"]["over"]
+    assert estimate["told"] == pytest.approx(6 - estimate["over"] - estimate["partly"] + estimate["under"], abs=0.1)
+    assert spot["calls"]["model_calls"] == 7
     # An id the model made up is not one of the candidates and is dropped.
     stored = [json.loads(line) for line in (tasks_module.eval_dir(run_dir) / ledger_check.SPOT_FILE).read_bytes().decode("utf-8").splitlines()]
     assert all("no-such-fact" not in row["said"] for row in stored)
@@ -490,9 +564,24 @@ def test_the_spot_check_sends_no_key_of_this_machine_whatever_its_shape(run_dir,
     assert all(plain not in text for text in chat.before.values())
 
 
+def test_what_is_sent_is_cleaned_even_of_messages_read_before_the_keys_were_known(run_dir, tmp_path, monkeypatch):
+    plain = "correct horse battery staple 0451"
+    record = run_dir / "record" / "conversation.jsonl"
+    record.write_bytes(record.read_bytes().decode("utf-8").replace("汤圆真能跑", "汤圆真能跑 " + plain).encode("utf-8"))
+    early = _messages(run_dir)  # read while the key is known to nobody
+    key_file = tmp_path / "keys.json"
+    _json(key_file, {"relay": {"api_key": plain}})
+    monkeypatch.setenv("NEKOBOX_KEYS_FILE", str(key_file))
+    chat = StandIn()
+    asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=chat, messages=early, log=lambda _line: None))
+    assert chat.before["顺手买的吧 不说了"].startswith("汤圆真能跑") and all(plain not in text for text in chat.before.values())
+
+
 def test_a_fact_told_in_part_is_neither_over_reported_nor_told(run_dir):
-    # The coffee entry: the model says the message tells it in part.
-    asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=StandIn(partly=("coffee",)), log=lambda _line: None))
+    # The coffee entry: the model says the message tells it in part. Every message asked, for a whole-run count.
+    asyncio.run(ledger_check.spot_check(
+        run_dir, ledger_check.SpotSettings(random_share=1.0), model=MODEL, chat=StandIn(partly=("coffee",)), log=lambda _line: None,
+    ))
     spot = ledger_check.summary(run_dir, _messages(run_dir), ledger_check.literal(run_dir))["spot"]
     assert spot["marked"]["partly"] == 1 and spot["marked"]["over"] == 1
     assert (spot["over_marks_confirmed"], spot["over_marks_checked"]) == (1, 2)
@@ -501,6 +590,19 @@ def test_a_fact_told_in_part_is_neither_over_reported_nor_told(run_dir):
     estimate = spot["estimate"]
     assert estimate["partly"] >= 1
     assert estimate["told"] == pytest.approx(estimate["reported"] - estimate["over"] - estimate["partly"] + estimate["under"], abs=0.1)
+
+
+def test_a_budget_that_stopped_nothing_is_not_reported_as_a_stop(run_dir):
+    # The budget is reached by the last call: nothing was left to ask, nothing was stopped.
+    done = asyncio.run(ledger_check.spot_check(
+        run_dir, ledger_check.SpotSettings(budget_usd=0.012), model=MODEL, chat=StandIn(), log=lambda _line: None,
+    ))
+    assert done["asked"] == 4 and done["answered"] == 4 and done["left"] == 0 and done["stopped"] == ""
+    # A budget that keeps messages from being asked is a stop.
+    held = asyncio.run(ledger_check.spot_check(
+        run_dir, ledger_check.SpotSettings(budget_usd=0.0, random_share=1.0), model=MODEL, chat=StandIn(), log=lambda _line: None,
+    ))
+    assert held["answered"] == 0 and held["left"] == 3 and held["stopped"].startswith("budget")
 
 
 def test_the_spot_check_sample_is_the_same_every_time(run_dir):
