@@ -38,7 +38,9 @@ REPORT_MD = "report.md"
 #: task the run was set, what unasked entries could decide), and a report that does not say it
 #: is not guessed at. To be raised whenever a report comes to say such a thing otherwise.
 #: 2: a report says who played the user (model, writing version, floor settings), which the task now includes.
-REPORT_FORMAT = 2
+#: 3: a report says which plan the run walked (its fingerprint): the code that draws the plan can change
+#: the task without any setting changing.
+REPORT_FORMAT = 3
 #: Under this key a freshly built report carries the full results; they go into files of their own.
 DETAILS_KEY = "_details"
 #: Points each part of the score carries. A part that cannot be worked out drops out of the mean.
@@ -153,6 +155,19 @@ def workload_of(config: dict[str, Any]) -> str:
             value = None
         sections[name] = value or None
     return tasks_module._digest_of(sections)
+
+
+def plan_fingerprint_of(run_dir: Path) -> str:
+    """The fingerprint of the plan a run walked (``record/plan.json``): when she was free, what happened to her computer.
+
+    Part of what task a run was set, besides its configuration: the same
+    settings drawn by other code are another plan. Empty when there is none to read.
+    """
+    try:
+        plan = records.read_json(records.record_dir(run_dir) / "plan.json")
+    except records.RecordError:
+        return ""
+    return str(plan.get("fingerprint") or "") if isinstance(plan, dict) else ""
 
 
 def simuser_of(config: dict[str, Any], cost: dict[str, Any]) -> dict[str, Any]:
@@ -544,7 +559,7 @@ def _floor_lines(simuser: dict[str, Any]) -> list[str]:
     if simuser.get("material_short"):
         lines.append(
             f"- **材料太少，各项分数不比**：她只发了 {simuser.get('messages')} 条，"
-            f"不到日程原来安排的 {simuser.get('planned_turns')} 条的一半"
+            f"不到按旧写法估的 {simuser.get('yardstick_messages', simuser.get('planned_turns'))} 条的一半"
         )
     return lines
 
@@ -585,6 +600,8 @@ def cost_and_time(run_dir: Path) -> dict[str, Any]:
             "waits": simuser.get("waits"), "checks": simuser.get("checks"),
             "cache_read_share": simuser.get("cache_read_share"), "cache_misses": simuser.get("cache_misses"),
             "floor": simuser.get("floor"), "planned_turns": simuser.get("planned_turns"),
+            "yardstick_messages": simuser.get("yardstick_messages", simuser.get("planned_turns")),
+            "moments_found": simuser.get("found"), "waits_away_and_back": simuser.get("waits_away_and_back"),
             "material_short": simuser.get("material_short"),
         },
         "neko": {
@@ -818,7 +835,7 @@ def build(run_dir: Path, *, box: whitebox.WhiteBox | None = None, judge: str | N
         "built_at_real": dt.datetime.now().isoformat(timespec="seconds"),
         "config": {
             **{key: config.get(key) for key in ("name", "start", "days", "seed", "persona")}, "workload": workload_of(config),
-            "simuser": simuser_of(config, cost),
+            "simuser": simuser_of(config, cost), "plan_fingerprint": plan_fingerprint_of(run_dir),
         },
         "scenario": _scenario_of(run_dir),
         "judge_used": used, "judges": known_judges, "tasks": dict(Counter(task["kind"] for task in current)),
@@ -1159,9 +1176,14 @@ def _other_task(new: dict[str, Any], old: dict[str, Any]) -> str:
     # A run in which she said under half of what the schedule planned says of itself that its scores are not to be compared.
     short = [name for name, report in (("基线", old), ("这次", new)) if ((report.get("cost_and_time") or {}).get("simuser") or {}).get("material_short")]
     if short:
-        return f"{'和'.join(short)}的运行材料太少（她说的不到日程原来排的一半），各项分数不比"
+        return f"{'和'.join(short)}的运行材料太少（她说的不到按旧写法估的一半），各项分数不比"
     if new["config"].get("workload") != old["config"].get("workload"):
         return "两次运行不是同一套场景（日历、作息、回访题、断线安排这些设置不一样）"
+    if new["config"].get("plan_fingerprint") != old["config"].get("plan_fingerprint"):
+        return (
+            "两次运行走的不是同一份日程（她什么时候有空、电脑什么时候关机合盖重启，日程的指纹不同；"
+            "设置一样时是排日程的代码改了）"
+        )
     return ""
 
 
@@ -1317,7 +1339,7 @@ def comparison_markdown(result: dict[str, Any]) -> str:
 
 
 __all__ = [
-    "CORRECTION_POINTS", "DETAILS_KEY", "KNOWN_LOOP_CAUSES", "PART_NOTES", "REGRESSION_DROP", "REPORT_FORMAT", "REPORT_JSON", "REPORT_MD", "SETTINGS_FILE", "WEIGHTS", "audit_summary", "simuser_of",
+    "CORRECTION_POINTS", "DETAILS_KEY", "KNOWN_LOOP_CAUSES", "PART_NOTES", "REGRESSION_DROP", "REPORT_FORMAT", "REPORT_JSON", "REPORT_MD", "SETTINGS_FILE", "WEIGHTS", "audit_summary", "plan_fingerprint_of", "simuser_of",
     "build", "compare", "comparison_markdown", "cost_and_time", "curves", "dead_hosts", "empty_room", "evaluation_settings",
     "failed_model_calls", "probe_summary", "product_issues", "read", "scores", "to_markdown", "worst_cases", "write",
 ]

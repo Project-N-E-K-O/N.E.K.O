@@ -26,11 +26,7 @@
     },
     "days": 9,
     "app_closed": {
-      "overnight_probability": 0.25,
       "crashes": 1
-    },
-    "proactive": {
-      "max_requests_per_linger": 12
     },
     "probes": {
       "enabled": true,
@@ -38,6 +34,10 @@
       "first_day": 4,
       "per_day": 2,
       "min_age_days": 2
+    },
+    "routine": {
+      "_note": "这 9 天每天都有改口或者被改口的事（第 1 到 9 天），每周巡检要比改口，所以每天都开软件",
+      "skip_day_probability": [0, 0, 0, 0, 0, 0, 0]
     }
   },
   "judge": {

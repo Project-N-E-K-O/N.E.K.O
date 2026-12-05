@@ -30,7 +30,7 @@ import sys
 
 from tests.nekobox import keys, paths, realroot, runctl
 from tests.nekobox.config import RunConfig, RunConfigError, load_run_config
-from tests.nekobox.schedule import ScheduleError, build_downtimes, build_schedule, summarize
+from tests.nekobox.schedule import ScheduleError, build_plan, summarize
 from tests.nekobox.simuser.persona import PersonaError, load_persona
 
 
@@ -188,30 +188,26 @@ def cmd_flag(args: argparse.Namespace) -> int:
 
 def cmd_plan(args: argparse.Namespace) -> int:
     config = _load(args)
-    sessions = build_schedule(
-        config.routine,
-        run_start=config.start,
-        days=config.days,
-        seed=config.seed,
-        close_linger_seconds=config.proactive.linger_seconds,
-        walk_away_linger_seconds=config.routine.walk_away_linger_seconds,
-    )
-    downtimes, kept = build_downtimes(config.app_closed, sessions, run_start=config.start, days=config.days, seed=config.seed)
-    kept_ids = {session.session_id for session in kept}
-    for session in sessions:
-        after = [item for item in downtimes if item.session_id == session.session_id]
-        notes = "".join(
-            f"  [crash after turn {item.after_turn}, back in {item.downtime_seconds / 60:.0f} min]" if item.kind == "crash"
-            else f"  [then closed ({item.kind}) until {item.until:%m-%d %H:%M}]"
-            for item in after
-        )
-        dropped = "" if session.session_id in kept_ids else "  [does not happen: application closed]"
+    plan = build_plan(config, load_persona(config.persona, calendar=config.calendar))
+    kept_ids = {session.session_id for session in plan.sessions}
+    for session in plan.drawn:
+        notes = ""
+        for item in plan.downtimes:
+            if item.session_id != session.session_id:
+                continue
+            if item.timed:
+                notes += f"  [{item.kind} {item.at_seconds / 60:.0f} min in, back in {item.downtime_seconds / 60:.0f} min]"
+            else:
+                notes += f"  [then {item.kind}" + (f" ({item.how})" if item.how else "") + (
+                    f" until {item.until:%m-%d %H:%M}]" if item.until else "]"
+                )
+        dropped = "" if session.session_id in kept_ids else "  [does not happen: she is away]"
+        home = " at home" if session.day in plan.home else ""
         print(
-            f"day {session.day:>2}  {session.start.strftime('%Y-%m-%d %a %H:%M')}  {session.kind:<10} "
-            f"~{session.planned_turns:>2} turns  ends by {session.ending:<9} linger {session.linger_seconds / 60:.0f} min"
+            f"day {session.day:>2}  {session.start.strftime('%Y-%m-%d %a %H:%M')}  {session.kind:<12}{home:<8}"
             f"{notes}{dropped}"
         )
-    print(json.dumps(summarize(kept, days=config.days, downtimes=downtimes), ensure_ascii=False))
+    print(json.dumps(summarize(plan.sessions, days=config.days, downtimes=plan.downtimes), ensure_ascii=False))
     return 0
 
 
