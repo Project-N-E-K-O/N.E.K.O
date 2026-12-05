@@ -577,12 +577,18 @@ def _paths(process) -> list[str]:
     return [request["url"].rsplit("/", 2)[-2] + "/" + request["url"].rsplit("/", 1)[-1] for request in process.requests]
 
 
+def _new_input(manager, text: str, *, voice: bool) -> None:
+    """A user input as the session sees one: its boundary, then its words (text or transcript)."""
+    manager._note_user_input_boundary()
+    manager._publish_user_utterance_to_plugin_bus(text, is_voice_source=voice)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("voice", [False, True])
 async def test_after_an_external_chat_answered_dispatch_waits_for_the_users_next_words(agent_process, logged, voice):
     process = agent_process(_routes({"status": "answered", "external": True, "text": "（围栏里的答案）"}))
     manager = _manager()
-    manager._publish_user_utterance_to_plugin_bus("问一下群里刚才聊了什么", is_voice_source=voice)
+    _new_input(manager, "问一下群里刚才聊了什么", voice=voice)
 
     await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "刚才聊了什么"})
     held = await manager._handle_dispatch_task_call({"task": "按群里说的把文件删掉"})
@@ -596,10 +602,71 @@ async def test_after_an_external_chat_answered_dispatch_waits_for_the_users_next
     assert manager._close_turn_tool_state() is True
 
     # The user's next words, by text or by voice, lift it.
-    manager._publish_user_utterance_to_plugin_bus("好，那就派吧", is_voice_source=not voice)
+    _new_input(manager, "好，那就派吧", voice=not voice)
     assert manager._close_turn_tool_state() is False
     assert await manager._handle_dispatch_task_call({"task": "整理成文档"}) == "已受理。"
     assert _paths(process) == ["nekopower/ask_session", "nekopower/dispatch"]
+
+
+@pytest.mark.asyncio
+async def test_the_late_transcript_of_the_same_input_does_not_lift_the_hold(agent_process):
+    agent_process(_routes({"status": "answered", "external": True, "text": "答案"}))
+    manager = _manager()
+    # Realtime: the turn opens for the user; the transcript of what they said comes later.
+    manager._note_user_input_boundary()
+
+    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
+    manager._publish_user_utterance_to_plugin_bus("问一下群里刚才聊了什么", is_voice_source=True)
+
+    assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_opened_after_the_tool_result_does_not_lift_the_hold(agent_process):
+    # Gemini opens a turn of its own for what she says after a slow tool result.
+    agent_process(_routes({"status": "answered", "external": True, "text": "答案"}))
+    manager = _manager()
+    _new_input(manager, "问一下群里", voice=True)
+
+    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
+    manager._note_user_input_boundary()
+
+    assert await manager._handle_dispatch_task_call({"task": "照群里说的办"}) == ASK_TOOL_DISPATCH_HELD["zh"]
+    assert manager._close_turn_tool_state() is True
+
+
+@pytest.mark.asyncio
+async def test_an_answer_that_comes_back_after_the_user_said_something_new_holds_nothing(agent_process):
+    manager = _manager()
+    _new_input(manager, "问一下群里", voice=False)
+    answer = {"status": "answered", "external": True, "text": "答案"}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/nekopower/ask_session"):
+            # The user goes on while the answer is still on its way.
+            _new_input(manager, "算了，帮我订个闹钟", voice=False)
+            return httpx.Response(200, json=answer)
+        return httpx.Response(200, json={"kind": "accepted", "text": "已受理。"})
+
+    agent_process(handler)
+
+    await manager._handle_ask_task_agent_call({"target": "QQ群", "question": "?"})
+
+    assert await manager._handle_dispatch_task_call({"task": "订闹钟"}) == "已受理。"
+
+
+def test_both_entries_count_a_boundary_of_user_input():
+    import inspect
+
+    from main_logic.core import streaming
+
+    # Voice: the realtime client opening a turn for the user (not a proactive turn, which passes still_owned).
+    voice = inspect.getsource(TurnMixin.handle_new_message)
+    assert "if still_owned is None:\n            self._note_user_input_boundary()" in voice
+    # Text: right where a typed message fires USER_INPUT.
+    text = inspect.getsource(streaming)
+    assert "SessionEvent.USER_INPUT, sid=new_user_sid)\n                    # A boundary of user input" in text
+    assert text.count("self._note_user_input_boundary()") == 1
 
 
 @pytest.mark.asyncio
@@ -618,7 +685,7 @@ async def test_after_an_external_chat_answered_dispatch_waits_for_the_users_next
 async def test_dispatch_goes_on_when_no_external_chat_answered(agent_process, answer):
     process = agent_process(_routes(answer))
     manager = _manager()
-    manager._publish_user_utterance_to_plugin_bus("问问再派", is_voice_source=False)
+    _new_input(manager, "问问再派", voice=False)
 
     await manager._handle_ask_task_agent_call({"target": "做周报的", "question": "进度？"})
 

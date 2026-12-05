@@ -972,6 +972,9 @@ class ToolCallingMixin:
         target = target.strip() if isinstance(target, str) else ""
         question = args_dict.get("question")
         question = question.strip() if isinstance(question, str) else ""
+        # Where the user's input stood when she asked: the answer may come back after the user
+        # has said something new, and the hold is for the input she asked in, not that one.
+        asked_at = (int(getattr(self, "_user_input_seq", 0)), int(getattr(self, "_user_boundary_seq", 0)))
         data, may_have_arrived = await self._post_to_task_system(
             "/nekopower/ask_session",
             {
@@ -985,7 +988,7 @@ class ToolCallingMixin:
         text = str((data or {}).get("text") or "").strip()
         if (data or {}).get("status") == "answered" and (data or {}).get("external") is True:
             # An answer out of an external chat: no dispatch for the rest of this user input.
-            self._asked_external_at_input = int(getattr(self, "_user_input_seq", 0))
+            self._asked_external_at_input = asked_at
         logger.info(
             "[ask_task_agent] called by name=%s mode=%s lang=%s → %s",
             self.lanlan_name, self.input_mode, _lang,
@@ -996,14 +999,29 @@ class ToolCallingMixin:
         return _loc(ASK_TOOL_NO_ANSWER_IN_TIME if may_have_arrived else ASK_TOOL_UNREACHABLE, _lang)
 
     def _asked_external_this_input(self) -> bool:
-        """Whether she was handed an answer from an external chat since the user last spoke.
+        """Whether she was handed an answer from an external chat in the user input still under way.
 
-        Counted by user input (``_user_input_seq``, moved on by every text or
-        voice utterance), not by turn: a realtime reply that goes on after a
-        tool result is a turn of its own, and must stay held.
+        Counted by user input, not by turn: a realtime reply that goes on
+        after a tool result is a turn of its own, and must stay held. No
+        provider names the input a voice transcript belongs to, so the hold
+        lifts only once both have moved on since she asked: a user utterance
+        was published (``_user_input_seq``: text, or a transcript) and a
+        user-input boundary was seen (``_user_boundary_seq``: text input, or
+        the realtime client opening a turn for the user). The transcript of
+        the same input arriving late is an utterance with no boundary; a
+        Gemini turn opened after a tool result is a boundary with no
+        utterance: neither lifts it. A new input whose tool call comes before
+        its own transcript stays held until that transcript is in (the safe
+        side).
         """
         at = getattr(self, "_asked_external_at_input", None)
-        return at is not None and at == int(getattr(self, "_user_input_seq", 0))
+        if at is None:
+            return False
+        utterances, boundaries = at
+        return not (
+            int(getattr(self, "_user_input_seq", 0)) > utterances
+            and int(getattr(self, "_user_boundary_seq", 0)) > boundaries
+        )
 
     # ------------------------------------------------------------------
     # Built-in tool: query_public_knowledge

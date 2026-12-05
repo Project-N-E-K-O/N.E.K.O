@@ -404,6 +404,8 @@ class TurnMixin:
         if self._takeover_active:
             logger.info("[%s] session takeover active: suppressing ordinary realtime new-message handling", self.lanlan_name)
             return False
+        if still_owned is None:
+            self._note_user_input_boundary()
 
         # Reset streaming resampler; new-round audio must not continue the old round's state.
         self.audio_resampler.clear()
@@ -1359,6 +1361,14 @@ class TurnMixin:
             reply_turn.turn_ended = True
         return turn_end_msg
 
+    def _note_user_input_boundary(self) -> None:
+        """Count a boundary of user input: a text input, or the realtime client opening a turn for the user.
+
+        The other of the two things that lift the hold on dispatch after an
+        external chat answered (``ToolCallingMixin._asked_external_this_input``).
+        """
+        self._user_boundary_seq = int(getattr(self, "_user_boundary_seq", 0)) + 1
+
     def _close_turn_tool_state(self) -> bool:
         """Reset what a turn noted about its tool calls; returns whether it acted through one.
 
@@ -2308,8 +2318,9 @@ class TurnMixin:
         # downstream Markdown/code-block grounding sees the exact lines while
         # the plugin bus event still publishes ``cleaned``.
         self._latest_user_utterance = text
-        # A new user input, by text or by voice: what an external chat said in answer before
-        # it no longer holds dispatch back (``ToolCallingMixin._asked_external_this_input``).
+        # A user utterance, by text or by voice (a transcript may come late, after the reply of
+        # its own input began): one of the two things that lift the hold on dispatch after an
+        # external chat answered (``ToolCallingMixin._asked_external_this_input``).
         self._user_input_seq = int(getattr(self, "_user_input_seq", 0)) + 1
         published_at = time.time() if ts is None else ts
         event_id = uuid4().hex
