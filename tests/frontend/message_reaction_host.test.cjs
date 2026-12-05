@@ -13,7 +13,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
 class TestNode {}
 
-function fixture({ withAdapter = false, withPreview = false, electron = true } = {}) {
+function fixture({ withAdapter = false, withPreview = false, electron = true, logger = console } = {}) {
   const calls = [];
   const events = [];
   let header = null;
@@ -42,7 +42,7 @@ function fixture({ withAdapter = false, withPreview = false, electron = true } =
     nekoLocalMutationSecurity: { async getMutationHeaders() { return { 'X-CSRF-Token': 'test-csrf' }; } },
   };
   const ctx = vm.createContext({
-    window, console, Date, AbortController,
+    window, console: logger, Date, AbortController,
     Node: TestNode,
     document: { addEventListener() {}, documentElement: { dataset: {} } },
     CustomEvent: class { constructor(type, options = {}) { this.type = type; this.detail = options.detail; } },
@@ -106,6 +106,27 @@ function fixture({ withAdapter = false, withPreview = false, electron = true } =
   }
   return { I, window, calls, events, header, node: () => new TestNode(), expire() { for (const fn of [...timers.values()]) fn(); } };
 }
+
+test('host reports an empty completed message and keeps an empty streaming placeholder', () => {
+  const warnings = [];
+  const { I } = fixture({ logger: { ...console, warn: (...args) => warnings.push(args) } });
+
+  assert.equal(I.appendMessage({ id: 'empty', role: 'assistant' }), null);
+  assert.equal(I.state.messages.length, 0);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][1].id, 'empty');
+
+  const pending = I.appendMessage(message('pending', { role: 'assistant', status: 'streaming', blocks: [] }));
+  assert.equal(pending.id, 'pending');
+  const updated = I.updateMessage('pending', { blocks: [{ type: 'text', text: 'First reply block' }] });
+  assert.equal(updated.blocks[0].text, 'First reply block');
+
+  const actionOnly = I.appendMessage(message('action', {
+    blocks: [], actions: [{ id: 'continue', action: 'continue', label: 'Continue' }],
+  }));
+  assert.equal(actionOnly.id, 'action');
+  assert.equal(warnings.length, 1);
+});
 
 test('host replacement distinguishes an empty reset from an ordinary snapshot', () => {
   const { I, events } = fixture();

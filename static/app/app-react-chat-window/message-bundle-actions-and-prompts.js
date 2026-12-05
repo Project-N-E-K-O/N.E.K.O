@@ -2460,6 +2460,11 @@
     I.appendMessage = function appendMessage(message) {
         var normalized = I.normalizeMessage(message, getNextAppendSortKey());
         if (!normalized) return null;
+        var awaitingContent = normalized.status === 'sending' || normalized.status === 'streaming';
+        if (!awaitingContent && normalized.blocks.length === 0 && !normalized.actions?.length) {
+            console.warn('[ReactChatWindow] Dropped empty message', { id: normalized.id, role: normalized.role });
+            return null;
+        }
 
         I.state.messages = I.sortMessages(I.state.messages.concat([normalized]));
         if (I.state.messages.length > MAX_MESSAGES) {
