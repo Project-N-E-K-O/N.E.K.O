@@ -629,6 +629,7 @@ async def _run_post_turn_signals(
                     aextract_and_record_directives(
                         lanlan_name, ordinary_messages, get_global_language_full(),
                         context=directive_context,
+                        conversation_at=conversation_at,
                     ),
                 ),
             )

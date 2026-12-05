@@ -425,6 +425,7 @@ async def aextract_and_record_directives(
     lang: str,
     *,
     context: Any = None,
+    conversation_at: Any = None,
     config_manager: Any = None,
     manager: Any = None,
 ) -> int:
@@ -433,8 +434,18 @@ async def aextract_and_record_directives(
     ``context`` is the snapshot ``snapshot_directive_context`` took when the
     turn was accepted; ``None`` (work items queued before this field existed)
     means no carried context.
-    """
-    from config import USER_DIRECTIVE_EXTRACTION_MAX_MESSAGES
+
+    ``conversation_at`` is when the turn happened (a ``datetime``; the outbox
+    keeps it). Directives are stamped with it rather than "now", so a turn
+    replayed after the memory server was down for days does not get a fresh
+    lifetime for a request that has long expired.
+
+    Each judged message is asked about with only the lines before it, in
+    order. A batch can hold several turns (a failed write is carried into the
+    next one), and "别提这个了" after a later question must not be read as
+    referring to an earlier one.
+    """  # noqa: DOCSTRING_CJK
+    from config import USER_DIRECTIVE_EXTRACTION_MAX_MESSAGES, USER_DIRECTIVE_EXTRACTION_MAX_TERMS
 
     try:
         if not lanlan_name:
@@ -447,29 +458,39 @@ async def aextract_and_record_directives(
         ][-USER_DIRECTIVE_EXTRACTION_MAX_MESSAGES:]
         if not judged_indexes:
             return 0
-        # Context: carried lines plus this batch's lines *before the first*
-        # judged message, in their original order. A line said after a
-        # request ("ok, let's talk about X then") must never look like the
-        # topic "this" referred to.
-        context_lines = previous + lines[:judged_indexes[0]]
-        judged = [lines[index][1] for index in judged_indexes]
-        terms = await aconfirm_directive_terms(
-            context_lines, judged, lang, config_manager=config_manager,
-        )
+        terms: List[str] = []
+        seen: set[str] = set()
+        for index in judged_indexes:
+            # Context: carried lines plus this batch's lines before this
+            # message, in their original order. A line said after a request
+            # ("ok, let's talk about X then") never looks like what "this"
+            # referred to.
+            found = await aconfirm_directive_terms(
+                previous + lines[:index], [lines[index][1]], lang,
+                config_manager=config_manager,
+            )
+            for term in found:
+                key = _squeeze(term)
+                if key not in seen and len(terms) < USER_DIRECTIVE_EXTRACTION_MAX_TERMS:
+                    seen.add(key)
+                    terms.append(term)
         if not terms:
             logger.debug(
-                "[Directives] %s: %d cue hit(s), nothing confirmed", lanlan_name, len(judged),
+                "[Directives] %s: %d cue hit(s), nothing confirmed",
+                lanlan_name, len(judged_indexes),
             )
             return 0
         if manager is None:
             from memory.user_directives import get_user_directives_manager
             manager = get_user_directives_manager()
         locale = _short_locale(lang)
+        stamp = _timestamp(conversation_at)
         stored = 0
         for term in terms:
             try:
                 written = await manager.arecord(
                     lanlan_name, locale=locale, kind=_KIND, term=term, source="llm",
+                    **({"now": stamp} if stamp is not None else {}),
                 )
             except Exception as exc:  # noqa: BLE001 — fenced / retired / disk errors
                 logger.debug("[Directives] %s: store skipped: %s", lanlan_name, type(exc).__name__)
@@ -478,9 +499,31 @@ async def aextract_and_record_directives(
                 stored += 1
         logger.info(
             "[Directives] %s: %d cue hit(s), %d term(s) confirmed, %d stored",
-            lanlan_name, len(judged), len(terms), stored,
+            lanlan_name, len(judged_indexes), len(terms), stored,
         )
         return stored
     except Exception as exc:  # noqa: BLE001 — background task, fail-open
         logger.debug("[Directives] %s: extraction skipped: %s", lanlan_name, type(exc).__name__)
         return 0
+
+
+def _timestamp(value: Any) -> Optional[float]:
+    """Epoch seconds from a ``datetime`` (or a number), never later than now.
+
+    ``None`` when unusable. Clamped like the other post-turn writers: a clock
+    that moved backwards must not stamp a directive in the future.
+    """
+    import time
+
+    try:
+        if value is None:
+            return None
+        if hasattr(value, "timestamp"):
+            stamp = float(value.timestamp())
+        elif isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            stamp = float(value)
+        else:
+            return None
+    except (OverflowError, OSError, ValueError):
+        return None
+    return min(stamp, time.time())

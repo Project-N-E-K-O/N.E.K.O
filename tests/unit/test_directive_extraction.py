@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -483,6 +482,50 @@ def test_context_follows_acceptance_order_not_completion_order(monkeypatch):
     ))
     assert "考研复习得怎么样了？" in created[0].prompt
     assert stored == 1
+
+
+def test_each_request_gets_only_the_lines_before_it(monkeypatch):
+    """A carried batch with two requests: each is judged against its own past."""
+    created = _install_llm(monkeypatch, ['{"bans": []}', '{"bans": []}'])
+    asyncio.run(dx.aextract_and_record_directives(
+        "Neko",
+        [
+            AIMessage(content="最近工作怎么样？"),
+            HumanMessage(content="别提这个了"),
+            AIMessage(content="那考试准备得如何？"),
+            HumanMessage(content="也别提这个了"),
+        ],
+        "zh", context=[],
+        config_manager=_Config({"recognition": _USABLE}),
+        manager=SimpleNamespace(arecord=AsyncMock()),
+    ))
+    assert len(created) == 2
+    first, second = created[0].prompt, created[1].prompt
+    assert "最近工作怎么样？" in first and "考试准备得如何" not in first
+    assert "考试准备得如何" in second
+
+
+def test_replayed_turn_is_stamped_with_its_own_time(tmp_path, monkeypatch):
+    """A turn replayed days later must not get a fresh lifetime."""
+    import time
+    from datetime import datetime, timedelta
+
+    from memory.user_directives import UserDirectivesManager
+
+    mgr = UserDirectivesManager()
+    mgr._config_manager = MagicMock(memory_dir=str(tmp_path))
+    _install_llm(monkeypatch, ['{"bans": [{"term": "mc"}]}'])
+    long_ago = datetime.now() - timedelta(days=10)
+    stored = asyncio.run(dx.aextract_and_record_directives(
+        "Neko", [HumanMessage(content="以后别聊mc了")], "zh", context=[],
+        conversation_at=long_ago,
+        config_manager=_Config({"recognition": _USABLE}), manager=mgr,
+    ))
+    assert stored == 1
+    # Stored at the turn's time, so its three days are long over.
+    assert mgr.get_active_terms("Neko") == []
+    # Never stamped in the future.
+    assert dx._timestamp(datetime.now() + timedelta(days=1)) <= time.time()
 
 
 def test_snapshot_skips_theater_lines(monkeypatch):

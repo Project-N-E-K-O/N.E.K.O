@@ -582,9 +582,7 @@ def test_clear_removes_all(tmp_path):
 @pytest.fixture
 def writer_process(monkeypatch):
     """Behave as the memory server, the one process that rewrites old files."""
-    import memory.user_directives as ud_module
-
-    monkeypatch.setattr(ud_module, "_ON_DISK_MIGRATION", True)
+    monkeypatch.setattr("memory.user_directives._ON_DISK_MIGRATION", True)
 
 
 def _read_text(path) -> str:
@@ -729,10 +727,8 @@ def test_migration_under_write_fence_filters_in_memory_and_retries_later(
 def test_reader_process_filters_but_never_rewrites(tmp_path, monkeypatch):
     """The main server must not write: its stale snapshot could overwrite a
     directive the memory server stored in between (no cross-process lock)."""
-    import memory.user_directives as ud_module
-
     # Process-wide flag: set explicitly, whatever earlier tests left behind.
-    monkeypatch.setattr(ud_module, "_ON_DISK_MIGRATION", False)
+    monkeypatch.setattr("memory.user_directives._ON_DISK_MIGRATION", False)
     name = "Neko"
     path = _write_raw(tmp_path, name, {"version": 1, "directives": [
         _entry("哈哈", "regex"), _entry("mc", "manual"),
@@ -744,10 +740,10 @@ def test_reader_process_filters_but_never_rewrites(tmp_path, monkeypatch):
 
     # The memory server then stores a new term (and migrates); the reader
     # reloads on the file change and sees it, without the regex entry.
-    monkeypatch.setattr(ud_module, "_ON_DISK_MIGRATION", True)
+    monkeypatch.setattr("memory.user_directives._ON_DISK_MIGRATION", True)
     writer = _build_manager(tmp_path)
     writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=1002.0)
-    monkeypatch.setattr(ud_module, "_ON_DISK_MIGRATION", False)
+    monkeypatch.setattr("memory.user_directives._ON_DISK_MIGRATION", False)
     assert sorted(reader.get_active_terms(name, now=1003.0)) == ["mc", "考研"]
     assert _read_file(tmp_path, name)["version"] == 2
 
