@@ -1,0 +1,122 @@
+# -*- coding: utf-8 -*-
+"""Where curtain media may come from; the user decides.
+
+  Images (backgrounds / illustrations):
+    off     default: nothing is sent to an image service until the user agrees once
+    api     the image API set under the main app's API settings (only when it is configured)
+    upload  no generation (kept as a valid stored value)
+  Music:
+    off     default: nothing is composed until the user agrees once (local GPU, about
+            16 GB of commit memory, and up to three scene-card requests to the chat model)
+    plugin  compose per scene with the music_synth plugin (only when it is installed)
+    upload  no generation (kept as a valid stored value)
+    none    no generated music
+
+  GET  /api/theater-numeric/stage/sources                 current choice + availability of each source
+  POST /api/theater-numeric/stage/sources {image?, music?}
+
+The choice is stored in sources.json in the stage data directory. Every render /
+compose entry point checks it through source_allows(), so nothing is generated
+behind the user's back. Image availability is resolved exactly like the main app's
+image generation (ConfigManager.get_model_api_config('image')), so "available" here
+and the gate in utils.image_generation agree.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import threading
+
+from . import scene_media as GSM
+
+CHOICES = {'image': ('off', 'api', 'upload'), 'music': ('off', 'plugin', 'upload', 'none')}
+# Both default to off: scene text and lines go to an external, paid image service, and
+# music uses the local GPU plus chat-model requests, only after the user agreed once
+# (the curtain asks before its first request; see static/theater/curtain/curtain.js).
+DEFAULTS = {'image': 'off', 'music': 'off'}
+MAX_BYTES = {'image': 12 * 1024 * 1024, 'audio': 25 * 1024 * 1024}
+_lock = threading.Lock()
+
+
+class SourcesMixin(object):
+    """Mixin for StageMediaService; uses config_manager(), prefs_file and ace_settings()."""
+
+    def _sources_prefs(self):
+        try:
+            with open(self.prefs_file, 'r', encoding='utf-8') as f:
+                d = json.load(f)
+        except Exception:
+            d = {}
+        if not isinstance(d, dict):   # e.g. [1]: treat as an invalid file and use the defaults
+            d = {}
+        out = dict(DEFAULTS)
+        for k, opts in CHOICES.items():
+            if d.get(k) in opts:
+                out[k] = d[k]
+        return out
+
+    def _image_status(self):
+        """Availability of the image API, from the same resolution generate_image uses."""
+        try:
+            cfg = GSM.resolve_image_settings(self.config_manager())
+        except GSM.ImageUnavailable as e:
+            return {'available': False, 'reason': e.code, 'why': GSM.image_why(e.code)}
+        from urllib.parse import urlparse
+        return {'available': True, 'provider': cfg.get('provider'), 'model': cfg.get('model'),
+                'host': urlparse(cfg.get('base_url') or '').hostname or ''}
+
+    def _music_status(self):
+        ace = self.ace_settings()
+        # ffmpeg encodes every track: without it a job would pay for a scene card and then
+        # stop with ffmpeg_missing, so music is not offered at all.
+        ok = (bool(ace) and os.path.isfile(ace['worker']) and os.path.isfile(ace['python'])
+              and bool(shutil.which('ffmpeg')))
+        # A stable plugin id, not a display name: the curtain localizes the name itself.
+        out = {'available': ok, 'plugin': 'music_synth'}
+        if not ok:
+            out['why'] = 'music_synth plugin, its composer environment or ffmpeg was not found'
+        return out
+
+    def source_allows(self, what):
+        """image / music: the user chose the API / plugin and it is actually usable."""
+        p = self._sources_prefs()
+        if what == 'image':
+            return p['image'] == 'api' and self._image_status()['available']
+        if what == 'music':
+            return p['music'] == 'plugin' and self._music_status()['available']
+        return False
+
+    def sources_get(self):
+        # Each choice and each availability is read exactly once and the response is
+        # built from that one snapshot: asking source_allows() again could see a later
+        # write and answer e.g. image=api with effective.image=false in the same body.
+        p = self._sources_prefs()
+        image_status, music_status = self._image_status(), self._music_status()
+        return 200, {'ok': True, 'image': p['image'], 'music': p['music'],
+                     'status': {'image': image_status, 'music': music_status},
+                     'effective': {'image': p['image'] == 'api' and image_status['available'],
+                                   'music': p['music'] == 'plugin' and music_status['available']}}
+
+    def sources_put(self, payload):
+        payload = payload if isinstance(payload, dict) else {}
+        # The lock covers read → merge → replace: two tabs saving different fields
+        # (one turning images off, one turning music on) must not let the later write
+        # put back what the earlier one removed. Only the fields in this request change.
+        prefs_file = self.prefs_file
+        with _lock:
+            p = self._sources_prefs()
+            for k, opts in CHOICES.items():
+                v = payload.get(k)
+                if v is not None:
+                    if v not in opts:
+                        return 400, {'ok': False, 'reason': 'bad_%s' % k}
+                    p[k] = v
+            os.makedirs(os.path.dirname(prefs_file), exist_ok=True)
+            tmp = prefs_file + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                json.dump(p, f, ensure_ascii=False)
+            os.replace(tmp, prefs_file)
+        # Outside the lock: building the answer resolves the image settings and looks for the
+        # music plugin, which other saves need not wait for.
+        return self.sources_get()
