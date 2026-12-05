@@ -242,12 +242,19 @@ class Pipeline:
             return self._fail(report, f"{exc}", tail=40)
 
         self.state("等待就绪", "等待后端启动完成")
-        result = backend_mod.wait_until_ready(
-            backend,
-            config,
-            on_progress=lambda text: self.state("等待就绪", text),
-            should_stop=lambda: self.cancelled,
-        )
+        try:
+            result = backend_mod.wait_until_ready(
+                backend,
+                config,
+                on_progress=lambda text: self.state("等待就绪", text),
+                should_stop=lambda: self.cancelled,
+            )
+        except BaseException:
+            # The wait loop should not raise, but a crash here must not leave the
+            # backend we spawned holding the ports for the next launch.
+            self.stop_backend()
+            self.stop_dev_servers()
+            raise
         report.ready = result.ready
         report.instance_id = result.instance_id
         report.ports = dict(result.ports)

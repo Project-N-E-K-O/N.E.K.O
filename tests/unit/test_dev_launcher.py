@@ -416,6 +416,40 @@ def test_pipeline_stops_a_spawned_backend_when_startup_fails(tmp_path: Path, mon
     assert stopped == [True]
 
 
+def test_pipeline_cleans_up_when_the_wait_loop_raises(tmp_path: Path, monkeypatch, official_origin) -> None:
+    _seed_, work = _seed(tmp_path)
+    stopped: list[bool] = []
+
+    class FakeBackend:
+        attached = False
+        process = None
+        ports: dict = {}
+
+        def __init__(self, config, bus):
+            pass
+
+        def try_attach(self):
+            return None
+
+        def spawn(self):
+            pass
+
+        def stop(self, **kwargs):
+            stopped.append(True)
+
+    def exploding_wait(backend, config, *, on_progress=None, should_stop=None):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(backend_mod, "Backend", FakeBackend)
+    monkeypatch.setattr(backend_mod, "wait_until_ready", exploding_wait)
+
+    config = _config(work, launch=LaunchConfig(enabled=True, command=("noop",)))
+    with pytest.raises(RuntimeError, match="boom"):
+        Pipeline(config, LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert stopped == [True]
+
+
 def test_pipeline_retries_a_pending_dependency_sync(tmp_path: Path, monkeypatch, official_origin) -> None:
     seed, work = _seed(tmp_path)
     calls: list[bool] = []
