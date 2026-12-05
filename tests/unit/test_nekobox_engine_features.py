@@ -478,6 +478,35 @@ async def test_a_new_interval_read_at_a_song_cards_countdown_is_taken_up_then(tm
     assert len(sent) == 2 and (sent[1] - sent[0]).total_seconds() < 120
 
 
+async def test_a_reload_at_a_song_cards_countdown_goes_on_with_the_new_windows_timer(tmp_path, monkeypatch):
+    from tests.nekobox.frontend import proactive as proactive_module
+
+    # The old window's next firing is past its stop: on that window's timer the stretch would end there.
+    monkeypatch.setattr(proactive_module, "UNANSWERED_STOP_SECONDS", 1.0)
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(40), leave("walk_away")], backend=backend, max_requests=10)
+    _done_with_the_icebreaker(engine)
+    page.proactive_answer = {**ANSWER, "proactive_recommendations": []}
+    original = page.proactive_chat
+
+    async def reload_after_the_first(**kwargs):
+        answer = await original(**kwargs)
+        if len(page.proactive_bodies) == 1:
+            # The server tells the page to reload (a persona chosen meanwhile): read when the song card's ten
+            # seconds are up.
+            page._ui_frames.append({"type": "reload_page", "message": "{}"})
+        return answer
+
+    page.proactive_chat = reload_after_the_first
+    await engine._run_session(_session())
+    assert _events(engine, "page_reload")
+    # The new window's timer fired in the stretch; the one stop on record is its own, after its request.
+    assert len(page.proactive_bodies) == 2
+    stops = _events(engine, "proactive_stopped")
+    assert len(stops) <= 1 and all(stop["sim_time"] >= _events(engine, "proactive_request")[1]["sim_time"] for stop in stops)
+
+
 async def test_a_page_loaded_anew_has_not_looked_at_the_screen_yet(tmp_path):
     from tests.unit.test_nekobox_engine import NOTHING
 

@@ -2446,12 +2446,15 @@ class Engine:
         self._timer = ProactiveTimer(base, self.rng, stop_when_unanswered=proactive.stop_when_unanswered)
 
     def _retime_for_a_changed_interval(self, session: PlannedSession) -> bool:
-        """The interval in the settings is not the timer's: scheduled anew from it, as the page does.
+        """The interval in the settings is not the timer's: scheduled anew from it.
 
-        The page reschedules as soon as it reads changed settings
-        (``scheduleProactiveChat``): the firing due on the old interval is
-        dropped, the stay's requests and who answered are as they were.
-        Returns whether the interval had changed.
+        The page reschedules as soon as it reads changed settings, any of
+        them (``scheduleProactiveChat``); here only a changed interval
+        does: a change of any other setting leaves the next firing where it
+        was, where the page would start it anew from that moment. The
+        firing due on the old interval is dropped; the stay's requests and
+        who answered are as they were. Returns whether the interval had
+        changed.
         """
         if self.features is None or self._timer is None:
             return False
@@ -3073,9 +3076,10 @@ class Engine:
                 if until_it_speaks:
                     self._take_what_came(session)
                     return delivered_total
-            if self._retime_for_a_changed_interval(session):
-                # The page's own moments looked at it and read a new interval: the firing worked out on the old
-                # one is not waited for, nor is a stop it would have met, nor is the stretch given up for it.
+            if self._timer is not timer or self._retime_for_a_changed_interval(session):
+                # The page's own moments looked at it: a reload gave the window a timer of its own, or a new
+                # interval was read. The firing worked out on the old timer is not waited for, nor is a stop it
+                # would have met, nor is the stretch given up for it.
                 continue
             if fire_at >= end_epoch:
                 # The next firing is not in this stretch: whether it would be held back is decided when it comes.

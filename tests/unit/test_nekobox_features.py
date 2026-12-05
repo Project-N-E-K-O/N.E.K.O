@@ -572,7 +572,8 @@ def test_the_screen_chat_interval_in_the_settings_goes_with_the_request():
     backend.settings = {"proactiveVisionInterval": 600}
     _run(features.read_settings(DAY1_MORNING))
     assert features.proactive_request()["vision_interval_seconds"] == 600.0
-    # Not an interval the settings allow: the page's default.
+    # Not one the server stores (it allows 1 to 3600 seconds): the sandbox falls back to the page's default,
+    # where the page would take the value as it is.
     backend.settings = {"proactiveVisionInterval": 0}
     _run(features.read_settings(DAY1_MORNING))
     assert features.proactive_request()["vision_interval_seconds"] == 10.0
