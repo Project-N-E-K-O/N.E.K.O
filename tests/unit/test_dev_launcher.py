@@ -1553,26 +1553,38 @@ def test_termination_handlers_do_nothing_on_windows(monkeypatch) -> None:
 def test_termination_signals_raise_keyboard_interrupt(signame: str) -> None:
     from scripts.dev_launcher import __main__ as cli
 
-    restore = cli.install_termination_handlers()
+    signum = getattr(signal, signame)
+    previous = signal.signal(signum, signal.SIG_DFL)
+    restore = None
     try:
+        restore = cli.install_termination_handlers()
         with pytest.raises(KeyboardInterrupt):
-            os.kill(os.getpid(), getattr(signal, signame))
+            os.kill(os.getpid(), signum)
     finally:
-        restore()
+        if restore is not None:
+            restore()
+        signal.signal(signum, previous)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals only")
 def test_restoring_puts_the_previous_handlers_back() -> None:
     from scripts.dev_launcher import __main__ as cli
 
-    original = signal.getsignal(signal.SIGTERM)
-    restore = cli.install_termination_handlers()
-    assert signal.getsignal(signal.SIGTERM) is cli._raise_interrupt
+    previous = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    restore = None
+    try:
+        restore = cli.install_termination_handlers()
+        assert signal.getsignal(signal.SIGTERM) is cli._raise_interrupt
 
-    restore()
+        restore()
+        restore = None
 
-    assert signal.getsignal(signal.SIGTERM) is not cli._raise_interrupt
-    assert signal.getsignal(signal.SIGTERM) == original
+        assert signal.getsignal(signal.SIGTERM) is not cli._raise_interrupt
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+    finally:
+        if restore is not None:
+            restore()
+        signal.signal(signal.SIGTERM, previous)
 
 
 def test_the_interrupt_handler_blinds_further_signals(monkeypatch) -> None:
@@ -1613,8 +1625,11 @@ def test_install_skips_a_signal_that_is_already_ignored(monkeypatch) -> None:
 def test_a_second_signal_cannot_interrupt_the_cleanup() -> None:
     from scripts.dev_launcher import __main__ as cli
 
-    restore = cli.install_termination_handlers()
+    old_hup = signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    old_term = signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    restore = None
     try:
+        restore = cli.install_termination_handlers()
         with pytest.raises(KeyboardInterrupt):
             os.kill(os.getpid(), signal.SIGHUP)
             time.sleep(0.05)
@@ -1626,14 +1641,18 @@ def test_a_second_signal_cannot_interrupt_the_cleanup() -> None:
         os.kill(os.getpid(), signal.SIGHUP)
         time.sleep(0.05)
     finally:
-        restore()
+        if restore is not None:
+            restore()
+        signal.signal(signal.SIGHUP, old_hup)
+        signal.signal(signal.SIGTERM, old_term)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals only")
 def test_an_already_ignored_signal_is_left_alone() -> None:
     from scripts.dev_launcher import __main__ as cli
 
-    old = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    old_hup = signal.signal(signal.SIGHUP, signal.SIG_IGN)
+    old_term = signal.signal(signal.SIGTERM, signal.SIG_DFL)
     restore = None
     try:
         restore = cli.install_termination_handlers()
@@ -1646,7 +1665,8 @@ def test_an_already_ignored_signal_is_left_alone() -> None:
     finally:
         if restore is not None:
             restore()
-        signal.signal(signal.SIGHUP, old)
+        signal.signal(signal.SIGHUP, old_hup)
+        signal.signal(signal.SIGTERM, old_term)
 
 
 
