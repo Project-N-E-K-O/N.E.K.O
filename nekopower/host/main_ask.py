@@ -324,6 +324,11 @@ class MainAsk:
             return MainAskAnswer(REFUSED, words["nothing"], "nothing")
         wanted = target.casefold()
         same = [candidate for candidate in pool if wanted in candidate.names()]
+        if same:
+            # Equal to a title or a chat's name (an id or a session's own name was settled above):
+            # that is a description too, and a kind or platform it names must be met, as in ``rank``.
+            required = cue_tokens(target, {candidate.platform for candidate in pool})
+            same = [candidate for candidate in same if required <= candidate_tokens(candidate)]
         if len(same) == 1:
             return same[0]
         if same:
@@ -430,6 +435,7 @@ class MainAsk:
     async def _ask(self, chosen: Candidate, question: str, words: dict[str, str]) -> MainAskAnswer:
         from config.prompts.prompts_nekopower_sessions import frame
         from nekopower.host.service import HostShuttingDown
+        from nekopower.runtime.session import SessionError
         from utils.tokenize import atruncate_to_tokens
 
         session = chosen.session
@@ -449,6 +455,10 @@ class MainAsk:
                 "hourly_limit",
                 session_id=session.id,
             )
+        if not await self._still_bound(chosen):
+            # Its chat went on in a new session while this was looked up: the old record is not read.
+            await self._ledger.void_main_ask(counted, "rotated")
+            return MainAskAnswer(REFUSED, words["rotated"].format(name=name), "rotated", session.id)
         timeout = float(settings.ASK_TASK_AGENT_ANSWER_TIMEOUT_SECONDS)
         try:
             result = await asyncio.wait_for(
@@ -478,9 +488,19 @@ class MainAsk:
             await self._ledger.void_main_ask(counted, "refused")
             logger.info("[ask_task_agent] side_ask refused session=%s (%s)", session.id, type(exc).__name__)
             return MainAskAnswer(FAILED, words["failed"].format(name=name), "side_ask_refused", session.id)
+        except (OSError, SessionError) as exc:
+            # The copy could not be made or opened (a temporary directory, the record, the runtime session):
+            # ``side_ask`` raises these only before it prompts the copy, so no model was called.
+            await self._ledger.void_main_ask(counted, "not_opened")
+            logger.warning("[ask_task_agent] side_ask could not open a copy session=%s (%s)", session.id, type(exc).__name__)
+            return MainAskAnswer(FAILED, words["failed"].format(name=name), "copy_not_opened", session.id)
         except Exception as exc:  # noqa: BLE001 - every outcome is a text for her, never a server error
             logger.warning("[ask_task_agent] side_ask failed session=%s (%s)", session.id, type(exc).__name__)
             return MainAskAnswer(FAILED, words["failed"].format(name=name), "side_ask_error", session.id, 1)
+        if not await self._still_bound(chosen):
+            # Rotated while the copy answered: what it read is the replaced session's, and is not handed on.
+            await self._ledger.void_main_ask(counted, "rotated")
+            return MainAskAnswer(REFUSED, words["rotated"].format(name=name), "rotated", session.id, 1)
         answer = str((result or {}).get("answer") or (result or {}).get("text") or "").strip()
         if not answer:
             error = str((result or {}).get("error") or "")
@@ -493,6 +513,13 @@ class MainAsk:
         nonce = secrets.token_hex(8)
         text = frame(words["answer"].format(name=name, nonce=nonce), answer, nonce)
         return MainAskAnswer(ANSWERED, text, "", session.id, 1)
+
+    async def _still_bound(self, chosen: Candidate) -> bool:
+        """Whether a chat's dialogue session is still the one bound to its chat; always True for a task session."""
+        if chosen.session.kind != SESSION_KIND_DIALOGUE:
+            return True
+        binding = await self._ledger.get_channel_binding_by_session(chosen.session.id)
+        return binding is not None and binding.session_id == chosen.session.id
 
     @staticmethod
     def _done(answer: MainAskAnswer, started: float) -> MainAskAnswer:

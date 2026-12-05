@@ -764,3 +764,87 @@ async def test_the_router_asks_the_right_session_or_nobody_in_every_synthetic_sc
             assert answer.status in (main_ask.CANDIDATES, main_ask.REFUSED), case
     assert wrong == []
     assert len(scenarios["cases"]) >= 30
+
+
+# ---------------------------------------------------------------------------
+# Review round 1 (#4497)
+# ---------------------------------------------------------------------------
+
+
+async def test_a_title_equal_to_the_description_still_has_to_be_of_the_kind_it_names(host, monkeypatch):
+    copy = _stand_in(host, monkeypatch)
+    await _task(host, name="budget-task", title="the QQ group")
+
+    answer = await host.ask_task_agent("the QQ group", "?", lang="en")
+
+    assert answer.status == main_ask.CANDIDATES
+    assert copy.calls == [] and await _counted(host) == []
+
+
+async def test_a_title_equal_to_the_description_is_asked_when_it_meets_it(host, monkeypatch):
+    copy = _stand_in(host, monkeypatch)
+    task = await _task(host, name="weekly", title="周报")
+    await _task(host, name="other", title="周报草稿")
+
+    answer = await host.ask_task_agent("周报", "?", lang="zh")
+
+    assert answer.status == main_ask.ANSWERED
+    assert [call["session_id"] for call in copy.calls] == [task.id]
+
+
+async def test_a_chat_rotated_before_the_copy_is_made_is_not_read_and_not_counted(host, monkeypatch):
+    copy = _stand_in(host, monkeypatch)
+    old = await _chat(host, platform="qq", chat_type="group", chat_id="g-7")
+
+    async def rotating(_session: Any = None) -> tuple[bool, str]:
+        await host.ledger.bind_channel_session("Lan", "ext_qq_group", "g-7", rotate=True)
+        return True, ""
+
+    monkeypatch.setattr(host.task_agents, "available", rotating)
+
+    answer = await host.ask_task_agent(old.id, "?", lang="en")
+
+    assert (answer.status, answer.reason) == (main_ask.REFUSED, "rotated")
+    assert copy.calls == []
+    assert await _counted(host) == [(old.id, "void")]
+
+
+async def test_a_chat_rotated_while_the_copy_answers_hands_nothing_on(host, monkeypatch):
+    old = await _chat(host, platform="qq", chat_type="group", chat_id="g-8")
+    _stand_in(host, monkeypatch)
+
+    async def answering_while_rotated(session_id: str, question: str, **kwargs: Any) -> dict[str, Any]:
+        await host.ledger.bind_channel_session("Lan", "ext_qq_group", "g-8", rotate=True)
+        return {"answer": "旧会话里的内容", "text": "旧会话里的内容"}
+
+    monkeypatch.setattr(host.task_agents, "side_ask", answering_while_rotated)
+
+    answer = await host.ask_task_agent(old.id, "?", lang="zh")
+
+    assert (answer.status, answer.reason) == (main_ask.REFUSED, "rotated")
+    assert "旧会话里的内容" not in answer.text
+    assert await _counted(host) == [(old.id, "void")]
+
+
+@pytest.mark.parametrize("raised", [PermissionError("no temp dir"), OSError("disk"), "session_error"])
+async def test_a_copy_that_could_not_be_opened_is_not_counted(host, monkeypatch, raised):
+    from nekopower.runtime.session import SessionError
+
+    error = SessionError("workdir is not a directory") if raised == "session_error" else raised
+    _stand_in(host, monkeypatch, _Copy(raises=error))
+    session = await _task(host, name="job")
+
+    answer = await host.ask_task_agent(session.id, "q", lang="en")
+
+    assert (answer.status, answer.reason, answer.model_calls) == (main_ask.FAILED, "copy_not_opened", 0)
+    assert await _counted(host) == [(session.id, "void")]
+
+
+async def test_any_other_failure_of_the_copy_stays_counted(host, monkeypatch):
+    _stand_in(host, monkeypatch, _Copy(raises=ArithmeticError("somewhere after the prompt")))
+    session = await _task(host, name="job")
+
+    answer = await host.ask_task_agent(session.id, "q", lang="en")
+
+    assert (answer.status, answer.reason) == (main_ask.FAILED, "side_ask_error")
+    assert await _counted(host) == [(session.id, "delivered")]
