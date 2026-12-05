@@ -1507,6 +1507,7 @@
         "pluginApiSettings": "Plugin API settings ↗",
         "settingsTitle": "API Key Settings - Project Lanlan",
         "quickStart": "Quick Start",
+        "openExternalLinkFailed": "Could not open the link in your default browser.",
         "freeVersion": "Free Version (Recommended for Beginners)",
         "fullVersion": "Get an API Key",
         "fullVersionNote": "The steps below use Alibaba Cloud Bailian’s China site as an example. You can also use another provider.",

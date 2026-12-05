@@ -1507,6 +1507,7 @@
         "pluginApiSettings": "Configuración de Plugin API ↗",
         "settingsTitle": "Configuración de clave API - Proyecto Lanlan",
         "quickStart": "Inicio rápido",
+        "openExternalLinkFailed": "No se pudo abrir el enlace en el navegador predeterminado.",
         "freeVersion": "Versión gratuita (recomendada para principiantes)",
         "fullVersion": "Obtener una clave API",
         "fullVersionNote": "Los pasos usan el sitio de Alibaba Cloud Bailian para China como ejemplo. También puede usar otro proveedor.",

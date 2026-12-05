@@ -1507,6 +1507,7 @@
         "pluginApiSettings": "Plugin API 設定 ↗",
         "settingsTitle": "APIキー設定 - Project Lanlan",
         "quickStart": "クイックスタート",
+        "openExternalLinkFailed": "既定のブラウザーでリンクを開けませんでした。",
         "freeVersion": "無料版（初心者推奨）",
         "fullVersion": "API キーを取得",
         "fullVersionNote": "以下では Alibaba Cloud Bailian の中国版を例に説明します。他のプロバイダーも利用できます。",

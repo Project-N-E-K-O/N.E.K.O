@@ -802,18 +802,18 @@ function isProviderRestricted(providerKey) {
     return entry && entry.restricted;
 }
 
+const statusHideTimers = new WeakMap();
+
 function showStatus(message, type = 'info', options = {}) {
-    const statusDiv = document.getElementById('status');
+    const statusDiv = options?.target || document.getElementById('status');
     if (!statusDiv) {
         console.warn('[API Key Settings] status element not found');
         return;
     }
 
     // 清除之前的自动隐藏定时器，避免新消息被旧定时器提前关闭
-    if (showStatus._hideTimer) {
-        clearTimeout(showStatus._hideTimer);
-        showStatus._hideTimer = null;
-    }
+    clearTimeout(statusHideTimers.get(statusDiv));
+    statusHideTimers.delete(statusDiv);
 
     statusDiv.textContent = message;
     statusDiv.className = `status ${type}`;
@@ -824,10 +824,10 @@ function showStatus(message, type = 'info', options = {}) {
     }
 
     const delay = type === 'error' ? 5000 : 3000;
-    showStatus._hideTimer = setTimeout(() => {
+    statusHideTimers.set(statusDiv, setTimeout(() => {
         statusDiv.style.display = 'none';
-        showStatus._hideTimer = null;
-    }, delay);
+        statusHideTimers.delete(statusDiv);
+    }, delay));
 }
 
 function setApiSaveInProgress(isBusy) {
@@ -3898,6 +3898,7 @@ function confirmClearCustomApi() {
 // Electron 端按窗口名 neko_plugin_dashboard / dashboard 路径识别（setWindowOpenHandler
 // → 应用内子窗口）；纯浏览器部署时退化为普通弹窗。不再交给系统浏览器打开。
 function openPluginApiSettingsInApp(event) {
+    if (event?.defaultPrevented || (event?.type === 'auxclick' && event.button !== 1)) return;
     if (event) event.preventDefault();
 
     const url = new URL('/api/agent/user_plugin/dashboard', document.baseURI || window.location.href);
@@ -3971,27 +3972,37 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
-    // 拦截所有 target="_blank" 的外部链接，使用系统默认浏览器打开。
-    // data-in-app-window="true" 的链接除外：它们指向本地页面（插件面板 Plugin API 入口），
-    // 要走应用内窗口（openPluginApiSettingsInApp），不能甩给系统浏览器。
-    document.querySelectorAll('a[target="_blank"]').forEach(function (link) {
-        if (link.dataset && link.dataset.inAppWindow === 'true') return;
-        link.addEventListener('click', function (e) {
-            e.preventDefault();
-            var href = link.getAttribute('href');
-            if (!href) return;
-            if (window.electronShell && window.electronShell.openExternal) {
-                // shell.openExternal 不能解析相对路径，先转成绝对地址。
-                window.electronShell.openExternal(new URL(href, window.location.href).href);
-            } else {
-                window.open(href, '_blank', 'noopener,noreferrer');
-            }
-        });
-    });
+    // 在点击时查找链接，覆盖页面更新后插入的链接和鼠标中键。
+    const openSettingsExternalLink = async (event) => {
+        const shell = window.electronShell;
+        if (event.defaultPrevented || typeof shell?.openExternal !== 'function') return;
+        if (event.type === 'auxclick' && event.button !== 1) return;
+
+        const link = event.target?.closest?.('a[target="_blank"][href]');
+        // 同源链接和其他协议交给页面原生处理，应用内入口有自己的窗口逻辑。
+        if (!link || link.dataset.inAppWindow === 'true' || link.origin === window.location.origin) return;
+        if (link.protocol !== 'https:' && link.protocol !== 'http:') return;
+
+        event.preventDefault();
+        try {
+            const result = await shell.openExternal(link.href);
+            if (result?.success !== false) return;
+        } catch {
+            // IPC 拒绝和主进程返回失败使用同一条提示。
+        }
+
+        const dialogStatus = link.closest('#api-quick-start-dialog[open]')
+            ?.querySelector('#api-quick-start-link-status');
+        const message = window.t?.('api.openExternalLinkFailed') || '无法在系统浏览器中打开链接。';
+        showStatus(message, 'error', { target: dialogStatus });
+    };
+    document.addEventListener('click', openSettingsExternalLink);
+    document.addEventListener('auxclick', openSettingsExternalLink);
 
     const pluginApiSettingsLink = document.getElementById('plugin-api-settings-link');
     if (pluginApiSettingsLink) {
         pluginApiSettingsLink.addEventListener('click', openPluginApiSettingsInApp);
+        pluginApiSettingsLink.addEventListener('auxclick', openPluginApiSettingsInApp);
     }
 
 
