@@ -545,6 +545,10 @@ export default {
     },
     previewPermissionsUnchanged: '権限の種類と使用条件に変更はありません。',
     previewPermissionsUnknown: '一部の権限宣言を比較できませんでした。',
+    previewUndeclaredPermission: {
+      while_in_use_only: '宣言されていない権限は「使用中のみ」許可できます。',
+      anytime_available: '宣言されていない権限も「いつでも」許可できるようになります。',
+    },
     previewLockChanged: '依存関係のロックファイルが変わりました。更新後の初回起動時に依存関係のインストールが必要な場合があります。',
     previewPythonMismatch: '新しいバージョンの Python 要件は {required} です。この端末の N.E.K.O は {current} を使用しています。',
     previewLockPythonUnknown: '依存関係のロックファイルにある Python の要件を確認できませんでした。',

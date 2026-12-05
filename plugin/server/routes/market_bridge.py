@@ -1196,7 +1196,7 @@ async def _queue_market_install(
             )
         if expected_current_version is not None:
             recorded_version = getattr(entry.source_detail, "version", "")
-            if recorded_version and recorded_version != expected_current_version:
+            if recorded_version != expected_current_version or not recorded_version.strip():
                 raise HTTPException(
                     status_code=409,
                     detail={"code": "plugin_upgrade_plan_changed", "message": "The installed version changed"},

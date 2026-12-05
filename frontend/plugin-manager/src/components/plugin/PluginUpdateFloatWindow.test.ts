@@ -300,6 +300,29 @@ describe('plugin update float window', () => {
     }
   })
 
+  it.each(['while_in_use_only', 'anytime_available'] as const)(
+    'shows the change to undeclared permission grants (%s)',
+    (change) => {
+      makeStore({ candidates: [candidate({ status: 'updating' })] })
+      installTask.owner = 'float'
+      installTask.task = { status: 'awaiting_confirmation' }
+      installTask.upgradePreview = {
+        current_version: '1.0.0', target_version: '1.1.0', permission_changes: [],
+        undeclared_permission_change: change,
+        lock_changed: false, python_version: '3.11.18', excluding_python_requirement: null,
+      }
+      try {
+        const preview = text(mount().querySelector('.upgrade-preview')!)
+        expect(preview).toContain(`pluginUpdates.previewUndeclaredPermission.${change}`)
+        expect(preview).not.toContain('pluginUpdates.previewPermissionsUnchanged')
+      } finally {
+        installTask.task = null
+        installTask.owner = null
+        installTask.upgradePreview = null
+      }
+    },
+  )
+
   it('reports a warned upgrade as a warning, not a clean success', async () => {
     const store = makeStore({ candidates: [candidate()] })
     store.updateOne.mockImplementation(async () => {

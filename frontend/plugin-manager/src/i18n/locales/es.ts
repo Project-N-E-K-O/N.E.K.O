@@ -545,6 +545,10 @@ export default {
     },
     previewPermissionsUnchanged: 'Los permisos y sus condiciones de uso no han cambiado.',
     previewPermissionsUnknown: 'No se pudieron comparar todas las declaraciones de permisos.',
+    previewUndeclaredPermission: {
+      while_in_use_only: 'Para los permisos no declarados solo se puede elegir «Solo mientras lo uso».',
+      anytime_available: 'Para los permisos no declarados ya se puede elegir «En cualquier momento».',
+    },
     previewLockChanged: 'Cambió el archivo de bloqueo de dependencias. El plugin podría necesitar instalarlas la próxima vez que se inicie.',
     previewPythonMismatch: 'La nueva versión declara Python {required}. En este dispositivo, N.E.K.O usa {current}.',
     previewLockPythonUnknown: 'No se pudo comprobar el requisito de Python en el archivo de bloqueo de dependencias.',

@@ -115,9 +115,15 @@
             {{ t(`pluginUpdates.previewPermission.${permission.change}`, { permission: permission.id }) }}
           </li>
         </ul>
-        <p v-else>{{ t(installTask.upgradePreview.permission_changes === null
-          ? 'pluginUpdates.previewPermissionsUnknown'
-          : 'pluginUpdates.previewPermissionsUnchanged') }}</p>
+        <p v-else-if="installTask.upgradePreview.permission_changes === null">
+          {{ t('pluginUpdates.previewPermissionsUnknown') }}
+        </p>
+        <p v-else-if="!installTask.upgradePreview.undeclared_permission_change">
+          {{ t('pluginUpdates.previewPermissionsUnchanged') }}
+        </p>
+        <p v-if="installTask.upgradePreview.undeclared_permission_change">
+          {{ t(`pluginUpdates.previewUndeclaredPermission.${installTask.upgradePreview.undeclared_permission_change}`) }}
+        </p>
         <p v-if="installTask.upgradePreview.lock_changed">{{ t('pluginUpdates.previewLockChanged') }}</p>
         <p v-if="installTask.upgradePreview.excluding_python_requirement" class="upgrade-preview__warning">
           {{ t('pluginUpdates.previewPythonMismatch', {

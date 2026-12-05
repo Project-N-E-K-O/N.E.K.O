@@ -1289,10 +1289,8 @@ def _build_market_override(
 ) -> dict[str, Any]:
     """Construct the ``install_source_override`` dict for upload_and_install.
 
-    Caller's ``package_sha256`` is passed through verbatim — the CLI
-    service will re-hash and overwrite it with the actual value, but
-    for v1 lock entries that legitimately omit the field we want the
-    caller-provided value to win when present.
+    The CLI service checks the saved package against the Market digest
+    before installing a replacement and records the digest it computes.
     """
     from . import market_bridge as _mb
 

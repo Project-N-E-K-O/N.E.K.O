@@ -545,6 +545,10 @@ export default {
     },
     previewPermissionsUnchanged: 'Permission IDs and usage conditions are unchanged.',
     previewPermissionsUnknown: 'Some permission declarations could not be compared.',
+    previewUndeclaredPermission: {
+      while_in_use_only: 'For undeclared permissions, the available option is “Only while I use it”.',
+      anytime_available: '“Any time” grants are now available for undeclared permissions.',
+    },
     previewLockChanged: 'The dependency lockfile changed. The plugin may need to install dependencies the next time it starts.',
     previewPythonMismatch: 'The new version declares Python {required}. This device runs N.E.K.O on {current}.',
     previewLockPythonUnknown: 'Could not check the Python requirement in the dependency lockfile.',

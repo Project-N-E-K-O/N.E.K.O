@@ -545,6 +545,10 @@ export default {
     },
     previewPermissionsUnchanged: 'Список разрешений и условия их использования прежние.',
     previewPermissionsUnknown: 'Не удалось сравнить все объявления разрешений.',
+    previewUndeclaredPermission: {
+      while_in_use_only: 'Для необъявленных разрешений теперь доступен только вариант «Только пока я пользуюсь».',
+      anytime_available: 'Для необъявленных разрешений теперь доступен вариант «В любое время».',
+    },
     previewLockChanged: 'Файл фиксации зависимостей изменился. При следующем запуске плагину может потребоваться установка зависимостей.',
     previewPythonMismatch: 'Новая версия требует Python {required}. На этом устройстве N.E.K.O использует {current}.',
     previewLockPythonUnknown: 'Не удалось проверить требование к версии Python в файле блокировки зависимостей.',

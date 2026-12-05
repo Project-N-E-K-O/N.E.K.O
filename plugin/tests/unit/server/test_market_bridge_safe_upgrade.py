@@ -25,6 +25,7 @@ from plugin.server.application.plugins.installation_transactions import (
 )
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.routes import _market_bridge_install, market_bridge
+from plugin.server.routes._market_upgrade_preview import InstalledUpgradeInputs, build_upgrade_preview
 from plugin.server.application.plugins import operation_lock
 from plugin.server.application.plugins.operation_lock import serialized_plugin_operation
 
@@ -851,16 +852,26 @@ async def test_confirmed_upgrade_survives_the_waiter_timeout_race(monkeypatch: p
     assert "upgrade_preview" not in task
 
 
-async def test_market_upgrade_preview_refuses_an_already_replaced_version(
+@pytest.mark.parametrize(
+    ("recorded_version", "expected_current_version"),
+    [("2.0.0", "1.0.0"), (None, "1.0.0"), ("", "1.0.0"), ("  ", "  ")],
+)
+async def test_market_upgrade_preview_requires_a_matching_recorded_version(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    recorded_version: str | None, expected_current_version: str,
 ) -> None:
+    entry = _entry()
+    if recorded_version is not None:
+        entry.source_detail = SimpleNamespace(version=recorded_version)
     _configure_paths(
         monkeypatch, plugins_root=tmp_path / "plugins", profiles_root=tmp_path / "profiles",
-        entry=_entry(version="2.0.0"),
+        entry=entry,
     )
     monkeypatch.setattr(market_bridge, "_tasks", {})
+    monkeypatch.setattr(market_bridge, "_task_workers", {})
+    monkeypatch.setattr(market_bridge, "_execute_install", AsyncMock())
     payload = market_bridge.MarketUpgradePreviewRequest(
-        expected_current_version="1.0.0", expected_plugin_toml_id="demo",
+        expected_current_version=expected_current_version, expected_plugin_toml_id="demo",
         plugin_id="demo", mode="upgrade", version="2.0.0",
         package_url="https://market.test/demo.neko-plugin", package_sha256="a" * 64,
     )
@@ -868,6 +879,37 @@ async def test_market_upgrade_preview_refuses_an_already_replaced_version(
         await market_bridge.market_upgrade_preview(payload, token=market_bridge.get_bridge_token())
     assert rejected.value.status_code == 409
     assert rejected.value.detail["code"] == "plugin_upgrade_plan_changed"
+    assert not market_bridge._tasks
+
+
+@pytest.mark.parametrize(
+    ("before_permissions", "after_permissions", "expected"),
+    [
+        ("", "[permissions]\n", "while_in_use_only"),
+        ("[permissions]\n", "", "anytime_available"),
+        ("[permissions]\n", "[permissions]\n", None),
+        ("", "", None),
+    ],
+)
+def test_market_upgrade_preview_preserves_the_permission_declaration_mode(
+    tmp_path: Path, before_permissions: str, after_permissions: str, expected: str | None,
+) -> None:
+    installed_manifest = tmp_path / "plugin.toml"
+    base_manifest = '[plugin]\nid = "demo"\nversion = "1.0.0"\n'
+    installed_manifest.write_text(base_manifest + before_permissions, encoding="utf-8")
+    before = InstalledUpgradeInputs.read(tmp_path)
+    package = tmp_path / "demo.neko-plugin"
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("payload/plugins/demo/plugin.toml", DEMO_MANIFEST_V2 + after_permissions)
+
+    preview = build_upgrade_preview(
+        before, package, "payload/plugins/demo", current_version="1.0.0", target_version="2.0.0",
+    )
+
+    assert preview.permission_changes == []
+    assert preview.model_dump()["undeclared_permission_change"] == expected
+    installed_manifest.write_text(base_manifest + after_permissions, encoding="utf-8")
+    assert (InstalledUpgradeInputs.read(tmp_path) != before) is (expected is not None)
     assert not market_bridge._tasks
 
 

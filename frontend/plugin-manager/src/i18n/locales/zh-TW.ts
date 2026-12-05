@@ -545,6 +545,10 @@ export default {
     },
     previewPermissionsUnchanged: '權限項目與使用條件沒有變更。',
     previewPermissionsUnknown: '無法完整比較權限宣告。',
+    previewUndeclaredPermission: {
+      while_in_use_only: '未宣告的權限只能選「僅在我使用時」。',
+      anytime_available: '未宣告的權限可選擇「任何時候」授權。',
+    },
     previewLockChanged: '相依套件鎖定檔案已變更。升級後首次啟動可能需要安裝相依套件。',
     previewPythonMismatch: '新版本需要 Python {required}，本機 N.E.K.O 使用 {current}。',
     previewLockPythonUnknown: '無法檢查相依性鎖定檔中的 Python 版本需求。',

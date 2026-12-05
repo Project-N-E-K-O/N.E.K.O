@@ -58,6 +58,7 @@ export interface MarketUpgradePreview {
   current_version: string
   target_version: string
   permission_changes: Array<{ id: string; change: 'added' | 'removed' | 'changed' }> | null
+  undeclared_permission_change?: 'while_in_use_only' | 'anytime_available' | null
   lock_changed: boolean
   python_version: string
   excluding_python_requirement: string | null

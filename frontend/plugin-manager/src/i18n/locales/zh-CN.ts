@@ -545,6 +545,10 @@ export default {
     },
     previewPermissionsUnchanged: '权限项目与使用条件无变化。',
     previewPermissionsUnknown: '无法完整比较权限声明。',
+    previewUndeclaredPermission: {
+      while_in_use_only: '未声明的权限只能选「仅在我使用时」。',
+      anytime_available: '未声明的权限可选择「任何时候」授权。',
+    },
     previewLockChanged: '依赖锁文件有变化。升级后首次启动可能需要安装依赖。',
     previewPythonMismatch: '新版本要求 Python {required}，本机 N.E.K.O 使用 {current}。',
     previewLockPythonUnknown: '无法检查依赖锁文件中的 Python 版本要求。',

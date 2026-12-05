@@ -24,6 +24,7 @@ from plugin.neko_plugin_cli.core.uv_lock_install import LOCK_FILE_NAME
 
 
 _PermissionScopes = dict[str, tuple[str, bool, frozenset[str]]]
+_UndeclaredPermissionChange = Literal["while_in_use_only", "anytime_available"]
 _LOCK_PACKAGE_HEADER = re.compile(rb"(?m)^[ \t]*\[\[package\]\][ \t]*(?:#[^\r\n]*)?\r?$")
 
 
@@ -36,6 +37,7 @@ class MarketUpgradePreview(BaseModel):
     current_version: str
     target_version: str
     permission_changes: list[PermissionChange] | None
+    undeclared_permission_change: _UndeclaredPermissionChange | None = None
     lock_changed: bool
     python_version: str
     excluding_python_requirement: str | None
@@ -43,8 +45,14 @@ class MarketUpgradePreview(BaseModel):
 
 
 @dataclass(frozen=True)
+class _PermissionSnapshot:
+    declared: bool
+    scopes: _PermissionScopes
+
+
+@dataclass(frozen=True)
 class InstalledUpgradeInputs:
-    permissions: _PermissionScopes | None
+    permissions: _PermissionSnapshot | None
     unparsed_manifest_sha256: str | None
     lock_sha256: str | None
 
@@ -59,7 +67,7 @@ class InstalledUpgradeInputs:
             if len(raw) > MAX_ARCHIVE_TOML_BYTES:
                 raise ValueError(f"Cannot preview local {manifest_path.name}")
             try:
-                permissions = _declared_permission_scopes(load_toml_from_bytes(raw, source_name=manifest_path.name))
+                permissions = _permission_snapshot(load_toml_from_bytes(raw, source_name=manifest_path.name))
             except ValueError:
                 pass
             if permissions is None:
@@ -82,30 +90,32 @@ def _open_installed_file(path: Path) -> BinaryIO | None:
     return path.open("rb")
 
 
-def _declared_permission_scopes(manifest: dict[str, object]) -> _PermissionScopes | None:
+def _permission_snapshot(manifest: dict[str, object]) -> _PermissionSnapshot | None:
     declarations, issues = parse_permission_declarations(manifest)
     if any(issue.severity == "error" for issue in issues):
         return None
-    return {
+    scopes = {
         permission: (declaration.level, declaration.background, frozenset(declaration.hosts))
         for permission, declaration in declarations.items.items()
     }
+    return _PermissionSnapshot(declared=declarations.status == "declared", scopes=scopes)
 
 
 def _permission_changes(
-    before: _PermissionScopes | None, after: _PermissionScopes | None,
+    before: _PermissionSnapshot | None, after: _PermissionSnapshot | None,
 ) -> list[PermissionChange] | None:
     if before is None or after is None:
         return None
+    old_scopes, new_scopes = before.scopes, after.scopes
     changes = [
         PermissionChange(id=permission, change="added")
-        for permission in after.keys() - before.keys()
+        for permission in new_scopes.keys() - old_scopes.keys()
     ] + [
         PermissionChange(id=permission, change="removed")
-        for permission in before.keys() - after.keys()
+        for permission in old_scopes.keys() - new_scopes.keys()
     ]
-    for permission in before.keys() & after.keys():
-        if before[permission] != after[permission]:
+    for permission in old_scopes.keys() & new_scopes.keys():
+        if old_scopes[permission] != new_scopes[permission]:
             changes.append(PermissionChange(id=permission, change="changed"))
     return sorted(changes, key=lambda item: item.id)
 
@@ -148,11 +158,17 @@ def build_upgrade_preview(
         assert manifest is not None
         pyproject = read_archive_toml(archive, f"{archive_path}/pyproject.toml", required=False)
         lock_sha256, lock = _read_lock_preview(archive, f"{archive_path}/{LOCK_FILE_NAME}")
+    before, after = installed.permissions, _permission_snapshot(manifest)
+    undeclared_permission_change: _UndeclaredPermissionChange | None = None
+    if before is not None and after is not None and before.declared != after.declared:
+        # A manifest without declarations lets inferred permissions be granted any time.
+        undeclared_permission_change = "while_in_use_only" if after.declared else "anytime_available"
     version = (sys.version_info.major, sys.version_info.minor, sys.version_info.micro)
     return MarketUpgradePreview(
         current_version=current_version,
         target_version=target_version,
-        permission_changes=_permission_changes(installed.permissions, _declared_permission_scopes(manifest)),
+        permission_changes=_permission_changes(before, after),
+        undeclared_permission_change=undeclared_permission_change,
         lock_changed=installed.lock_sha256 != lock_sha256,
         python_version=".".join(map(str, version)),
         excluding_python_requirement=excluding_python_requirement(lock or {}, version, pyproject),
