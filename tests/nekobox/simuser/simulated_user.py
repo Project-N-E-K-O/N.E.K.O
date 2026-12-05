@@ -98,6 +98,12 @@ LEFT_HOW_TEXT = {
     "interrupted": "你那次是被打断走开的，聊天窗口关了",
     "gave_up": "那次它一直没反应，你关了聊天窗口",
 }
+#: The lunch moment of a day at work: how she leaves the chat window when she goes back to work, as the
+#: plan drew it for the day (``PlannedSession.back_to_work``).
+BACK_TO_WORK_TEXT = {
+    "close_window": "午休完你就回去上班了，今天走的时候顺手把聊天窗口关掉（close_window）。",
+    "walk_away": "午休完你就回去上班了，今天走的时候聊天窗口开着不用关（walk_away）。",
+}
 #: What happened to the computer meanwhile, as she finds it, by what happened (``kind`` or ``kind:how``).
 CLOSED_TEXT = {
     "overnight": "电脑关过机，软件是开机后重新启动的",
@@ -268,7 +274,7 @@ def build_system_prompt(persona: Persona, *, character_name: str) -> str:
         "它说的话你不一定要接：无聊、不好接、没心情，就 say_nothing，或者直接说你自己想说的。"
         "它问的问题你可以答，也可以不答、岔开、敷衍。它说得不对、记错了你的事，照你的脾气来。"
         "想去干别的就 wait，聊够了、烦了、有事了就 leave。走开时聊天窗口一般开着不关（walk_away），"
-        "休息一下、去忙别的、去睡觉都是这样；只有出门去上班才关掉聊天窗口（close_window）。"
+        "休息一下、去忙别的、去睡觉都是这样；早上出门去上班才关掉聊天窗口（close_window），午休完回去上班关不关，看那段说明。"
         "笔记本也可以合上（close_lid），软件可以退出（quit_app），电脑可以关机（shutdown），照你自己的习惯来。\n"
         "它发来的每条消息前面有时间和编号，比如 [20:15 #37]。\n\n"
         f"{RUBRIC}\n\n"
@@ -346,11 +352,17 @@ class MomentView:
     same_window: bool = False
     #: ... or open but dropped by the server (it reconnects when she opens it).
     window_dropped: bool = False
+    #: When the window she walked away from was closed for her, it having stood open long enough with
+    #: nobody at it; None when it was not.
+    window_closed_for_her: dt.datetime | None = None
     #: Whether the application is running at all; when it is not, why (a key of ``CLOSED_TEXT``'s kinds).
     app_running: bool = True
     app_down: str = ""
     #: A day she does not go to work: the weekend, or a day the calendar keeps her at home.
     home_day: bool = False
+    #: The lunch moment of a day at work: how she leaves the chat window when she goes back to work
+    #: (a key of ``BACK_TO_WORK_TEXT``); empty for any other moment.
+    back_to_work: str = ""
 
 
 def build_moment_block(
@@ -373,6 +385,9 @@ def build_moment_block(
         lines.append(
             f"你上次离开是 {gap_text((now - view.last_left).total_seconds())}前（第{view.last_left_day}天 {clock(view.last_left)}），{how}。"
         )
+    if view.window_closed_for_her is not None and view.last_left is not None:
+        stood = gap_text((view.window_closed_for_her - view.last_left).total_seconds())
+        lines.append(f"你走开后聊天窗口又开了 {stood}，{clock(view.window_closed_for_her)} 关掉了。")
     for kind in dict.fromkeys(view.closed):
         lines.append(f"这期间{CLOSED_TEXT.get(kind, CLOSED_TEXT.get(kind.split(':', 1)[0], '软件关过'))}。")
     said = [item for item in view.unseen if item[1] != WINDOW_LINE_SEQ]
@@ -406,6 +421,8 @@ def build_moment_block(
         lines.append("聊天窗口还开着，但和它断开了连接，要用先 open_app 重新连上。")
     else:
         lines.append("聊天窗口现在是关着的。")
+    if view.back_to_work in BACK_TO_WORK_TEXT:
+        lines.append(BACK_TO_WORK_TEXT[view.back_to_work])
     return "\n".join(lines), [fact.id for fact, _note in new]
 
 

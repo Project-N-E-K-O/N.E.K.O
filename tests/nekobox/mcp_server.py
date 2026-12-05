@@ -24,6 +24,9 @@ What an agent can do:
   ``judge_progress``, ``judge_agreement``. An agent that judges takes the same
   tasks the model judge takes and its verdicts go into the same file, under
   the name ``mcp:<its name>``; see :mod:`tests.nekobox.evals.tasks`.
+- the simulated user's own judgements: ``read_simuser_notes`` (her notes as
+  she wrote them and, for an evaluated run, as verdicts on the judge tasks;
+  they are in no score, see :mod:`tests.nekobox.evals.simuser_side`)
 
 Every answer passes through :func:`redact` before it leaves: the keys in the
 local key file, and anything shaped like a provider key, are replaced. A
@@ -45,7 +48,9 @@ import httpx
 from pydantic import Field
 
 from tests.nekobox import keys, loops, paths, records, runctl, snapshots
-from tests.nekobox.evals import judge_model, memstore, pipeline, report as report_module, scenarios, tasks as judge_tasks
+from tests.nekobox.evals import (
+    blackbox, judge_model, memstore, pipeline, report as report_module, scenarios, simuser_side, tasks as judge_tasks,
+)
 
 SERVER_NAME = "nekobox"
 INSTRUCTIONS = (
@@ -55,7 +60,8 @@ INSTRUCTIONS = (
     "counted from 1, rolling over at 04:00. To judge a run: evaluate_run once, then list_judge_tasks, "
     "read_judge_task for each task (it carries the instructions and the evidence), submit_verdict with the "
     "judged_as value the task came with; "
-    "read_report with rebuild=true shows the scores with your verdicts in."
+    "read_report with rebuild=true shows the scores with your verdicts in. "
+    "The simulated user's own judgements are read with read_simuser_notes; they are compared with the judges, not scored."
 )
 #: Longest text one answer carries for a single field before it is cut, with a note saying so.
 DEFAULT_MAX_CHARS = 20000
@@ -520,6 +526,49 @@ def submit_verdict_impl(
     return {"run": run_dir.name, "stored": row}
 
 
+def read_simuser_notes_impl(run: str, day: int | None, session_id: str | None, as_verdicts: bool) -> dict[str, Any]:
+    run_dir = _run(run)
+    notes = simuser_side.load_notes(run_dir)
+    shown = [
+        note for note in notes
+        if (day is None or note.get("sim_day") == day) and (session_id is None or note.get("session_id") == session_id)
+    ]
+    curve = simuser_side.come_back_curve(run_dir)
+    out: dict[str, Any] = {
+        "run": run_dir.name, "in_scores": False, "count": len(shown), "notes": shown,
+        "by_item": simuser_side.notes_by_item(shown),
+        "come_back": {key: value for key, value in curve.items() if key not in ("moments_list", "grid")},
+    }
+    if not as_verdicts:
+        return out
+    try:
+        tasks = judge_tasks.read_tasks(run_dir)
+    except judge_tasks.TaskError:
+        out["verdicts_note"] = "the run has no judge tasks yet; call evaluate_run first"
+        return out
+    messages = blackbox.load_messages(run_dir)
+    seen = simuser_side.seen_messages(run_dir)
+    her = simuser_side.her_verdicts(run_dir, tasks, messages, notes, seen=seen)
+    wanted = {note["note"] for note in shown}
+    out.update({
+        "judge": her["judge"],
+        # The day and session narrow the notes listed; a verdict is worked out from all her notes on its task.
+        "verdicts_from": "all her notes of the run (each row lists the notes it rests on)",
+        "verdicts": [
+            row for row in her["verdicts"]
+            if any(her["placed"].get(number) == row["task_id"] for number in wanted)
+        ],
+        "unplaced": [row for row in her["unplaced"] if row["note"] in wanted],
+        # Against every judge that has handed verdicts in, over the whole run: where they differ, and why.
+        "agreement": [
+            simuser_side.agreement_with(her, run_dir, tasks, messages, judge, notes, seen=seen)
+            for judge in sorted(judge_tasks.judges(run_dir)) if not judge.startswith(f"{simuser_side.JUDGE_PREFIX}:")
+        ],
+        "agreement_scope": "the whole run, whatever day or session the notes are narrowed to",
+    })
+    return out
+
+
 def read_report_impl(run: str, rebuild: bool, judge: str | None, form: str, max_chars: int, offset: int) -> dict[str, Any]:
     run_dir = _run(run)
     if form not in ("json", "markdown"):
@@ -835,6 +884,21 @@ def build_server() -> Any:
         return answer(read_report_impl, run, rebuild, judge, form, max_chars, offset)
 
     @server.tool(annotations=read_only)
+    def read_simuser_notes(
+        run: Run,
+        day: Annotated[int | None, Field(description="Only notes of this simulated day", ge=1)] = None,
+        session_id: Annotated[str | None, Field(description="Only notes of this session, e.g. d03-evening")] = None,
+        as_verdicts: Annotated[bool, Field(description="Also give them as verdicts on the run's judge tasks (needs evaluate_run first)")] = True,
+    ) -> dict[str, Any]:
+        """The simulated user's own judgements (items R1 to R8), as she wrote them and as verdicts on the judge tasks.
+
+        They are kept out of every score (judge name simuser:<model>). With as_verdicts, also how far they
+        agree with every judge that has handed verdicts in, and why they differ where they do.
+        Also: how much she wanted to open the app again each time she left (1 to 5), by day and time of day.
+        """
+        return answer(read_simuser_notes_impl, run, day, session_id, as_verdicts)
+
+    @server.tool(annotations=read_only)
     def compare_runs(
         run: Run,
         baseline: Annotated[str, Field(description="The run to compare against; both must have a report")],
@@ -856,7 +920,7 @@ TOOL_NAMES = (
     "read_snapshot_file", "diff_snapshots", "list_model_calls", "read_model_call", "loop_activity", "search",
     "add_finding", "list_findings",
     "evaluate_run", "list_judge_tasks", "read_judge_task", "submit_verdict", "judge_progress", "judge_agreement",
-    "read_report", "compare_runs", "list_scenarios",
+    "read_report", "read_simuser_notes", "compare_runs", "list_scenarios",
 )
 
 
