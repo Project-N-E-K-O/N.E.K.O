@@ -181,8 +181,12 @@ def read_checking(value: Any) -> Checking | None:
 
 def read_wait(args: dict[str, Any]) -> tuple[float, str, bool]:
     """Minutes (within bounds), what she is doing, and whether she is at the screen."""
+    raw = args.get("minutes")
     try:
-        minutes = float(args.get("minutes"))
+        minutes = float(raw)
+    except OverflowError:
+        # A whole number too large for a float: as long, or as short, as a wait can be.
+        minutes = MAX_WAIT_MINUTES if raw > 0 else MIN_WAIT_MINUTES
     except (TypeError, ValueError):
         minutes = 5.0
     if math.isnan(minutes):
