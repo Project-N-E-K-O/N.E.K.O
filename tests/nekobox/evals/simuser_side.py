@@ -177,7 +177,10 @@ def her_verdicts(
     "unplaced": [{note, item, verdict, why}]}``. A probe answer gets her last
     R1 note on the answer (or, naming no message, on the fact asked about
     after the question); a session gets every note that points at one of
-    its messages of NEKO's and has a reading (:data:`NOTE_READINGS`).
+    its messages of NEKO's and has a reading (:data:`NOTE_READINGS`). Every
+    session she took part in has a verdict, an empty one where she wrote
+    nothing down: what she read and let pass without a note is what she
+    found nothing in, there as anywhere else.
     """
     notes = load_notes(run_dir) if notes is None else notes
     judge = judge_name_for(_model_of(run_dir))
@@ -234,6 +237,14 @@ def her_verdicts(
         audit_notes[task["task_id"]].append(note)
         placed[note["note"]] = task["task_id"]
     rows = list(probe_rows.values())
+    spoke = {message.session_id for message in messages if message.role == "user"}
+    for session_id, task in audits.items():
+        shown = any(
+            row["who"] == "neko" and (row["seq"] in seen if seen is not None else session_id in spoke)
+            for row in task["materials"]["transcript"]
+        )
+        if shown:
+            audit_notes.setdefault(task["task_id"], [])
     for task_id, listed in audit_notes.items():
         task = next(task for task in audits.values() if task["task_id"] == task_id)
         items: dict[int, dict[str, Any]] = {}
@@ -376,7 +387,9 @@ def agreement_with(
                 reasons_her[why] += 1
             else:
                 others = sorted({item for item in notes_on.get(seq, []) if item and (item, "fail") not in NOTE_READINGS})
-                why = "her_opposite" if mine == "right" else "her_other_item" if others else "her_not_noted"
+                # She looked at this message under a compared item and found it right or fine.
+                looked = mine == "right" or str(seq) in (row.get("readings") or {})
+                why = "her_opposite" if looked else "her_other_item" if others else "her_not_noted"
                 reasons_judge[why if why != "her_other_item" else f"her_other_item:{'/'.join(others)}"] += 1
             if len(examples) < max_examples:
                 said = by_seq.get(seq)
@@ -510,7 +523,7 @@ def come_back_curve(run_dir: Path, moments: list[dict[str, Any]] | None = None) 
         "moments": len(rows), "scored": len(valid), "not_scored": len(rows) - len(valid), "mean": mean([row["want"] for row in valid]),
         "by_day": [{"day": day, "values": by_day[day], "mean": mean(by_day[day]), "min": min(by_day[day]), "max": max(by_day[day])} for day in days],
         "by_kind": {kind: {"values": values, "mean": mean(values)} for kind, values in sorted(by_kind.items())},
-        "grid": [{"day": day, **{kind: grid[day][kind] for kind in sorted(grid[day])}} for day in days],
+        "grid": [{"day": day, "slots": {kind: grid[day][kind] for kind in sorted(grid[day])}} for day in days],
         "first_half_mean": mean(first), "second_half_mean": mean(second),
         "moments_list": rows,
     }

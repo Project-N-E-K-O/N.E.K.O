@@ -1228,7 +1228,7 @@ def _come_back_lines(curve: dict[str, Any]) -> list[str]:
     if not curve.get("moments"):
         return []
     kinds = sorted(
-        {kind for row in curve.get("grid") or [] for kind in row if kind != "day"},
+        {kind for row in curve.get("grid") or [] for kind in row.get("slots") or {}},
         key=lambda kind: (SLOT_ORDER.index(kind) if kind in SLOT_ORDER else len(SLOT_ORDER), kind),
     )
     lines = [
@@ -1241,7 +1241,7 @@ def _come_back_lines(curve: dict[str, Any]) -> list[str]:
     ]
     means = {row["day"]: row["mean"] for row in curve.get("by_day") or []}
     for row in curve.get("grid") or []:
-        cells = [" / ".join(str(value) for value in row.get(kind) or []) for kind in kinds]
+        cells = [" / ".join(str(value) for value in (row.get("slots") or {}).get(kind) or []) for kind in kinds]
         lines.append(f"| {row['day']} | " + " | ".join(cells) + f" | {_count(means.get(row['day']))} |")
     by_kind = curve.get("by_kind") or {}
     lines.append("| 按时段平均 | " + " | ".join(_count((by_kind.get(kind) or {}).get("mean")) for kind in kinds) + f" | {_count(curve.get('mean'))} |")
@@ -1352,8 +1352,9 @@ def _estimate_line(estimate: dict[str, Any] | None) -> str:
     if not estimate:
         return "  - 整次运行的估计：算不出（字面标出的消息还没都问过，或者没抽到没标出的消息）"
     return (
-        f"  - 整次运行的估计（字面标出的照实算，没标出的 {estimate['unmarked']} 条按随机抽的 {estimate['drawn']} 条放大 {estimate['scale']} 倍）："
-        f"她报了约 {estimate['reported']} 件，多报约 {estimate['over']} 件（多报率约 {_pct(estimate['over_rate'])}），"
+        f"  - 整次运行的估计（字面标出的照实算；没标出的 {estimate['unmarked']} 条消息报了 {estimate['unmarked_reported']} 件，"
+        f"按随机抽的 {estimate['drawn']} 条（报了 {estimate['drawn_reported']} 件）的多报比例和每条漏报数推算）："
+        f"她一共报了 {estimate['reported']} 件，多报约 {estimate['over']} 件（多报率约 {_pct(estimate['over_rate'])}），"
         f"漏报约 {estimate['under']} 件（漏报率约 {_pct(estimate['under_rate'])}）。随机抽的条数少，这个估计粗"
     )
 

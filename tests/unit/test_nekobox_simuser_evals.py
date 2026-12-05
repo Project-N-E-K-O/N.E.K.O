@@ -209,6 +209,8 @@ def test_her_notes_become_verdicts_and_every_other_note_says_why_not(run_dir, bo
     # A session's notes as audit items; a picture read right is no item, it is not memory at work.
     assert [(item["seq"], item["verdict"]) for item in by_task["conv-d01-evening"]["items"]] == [(4, "contradiction_or_unsupported")]
     assert by_task["conv-d01-evening"]["readings"] == {"2": "nothing", "4": "wrong"}
+    # Every session she took part in has a verdict, empty where she wrote nothing down.
+    assert set(by_task) == {"probe-13", "conv-d01-evening", "conv-d02-evening"}
     assert [(item["seq"], item["verdict"]) for item in by_task["conv-d02-evening"]["items"]] == [(12, "stale")]
     assert her["placed"] == {1: "conv-d01-evening", 2: "conv-d01-evening", 6: "probe-13", 11: "conv-d02-evening"}
     why = {row["note"]: row["why"] for row in her["unplaced"]}
@@ -218,6 +220,21 @@ def test_her_notes_become_verdicts_and_every_other_note_says_why_not(run_dir, bo
         8: "no_message", 9: "her_own_message", 10: "verdict_unknown",
     }
     assert {row["item"] for row in her["unplaced"] if row["note"] == 7} == {"R9"}
+
+
+def test_a_session_she_took_part_in_without_a_note_is_compared_as_one_she_found_nothing_in(run_dir, box):
+    built = _judged(run_dir, box)
+    notes = [note for note in simuser_side.load_notes(run_dir) if note["session_id"] == "d01-evening"]
+    messages = _messages(run_dir)
+    seen = simuser_side.seen_messages(run_dir)
+    her = simuser_side.her_verdicts(run_dir, built, messages, notes, seen=seen)
+    second = next(row for row in her["verdicts"] if row["task_id"] == "conv-d02-evening")
+    assert second["items"] == [] and second["readings"] == {}
+    row = simuser_side.agreement_with(her, run_dir, built, messages, JUDGE, notes, seen=seen)
+    assert row["conversation_audit"]["sessions"] == 2 and row["conversation_audit"]["messages"] == 9
+    # A session she was never shown anything of has no verdict of hers.
+    unseen = simuser_side.her_verdicts(run_dir, built, messages, notes, seen={2, 4, 6, 7, 8})
+    assert {verdict["task_id"] for verdict in unseen["verdicts"]} == {"conv-d01-evening"}
 
 
 def test_what_she_was_shown_is_read_from_her_context(run_dir):
@@ -248,6 +265,17 @@ def test_her_verdicts_are_set_against_a_judge_with_the_reasons_they_differ(run_d
     # She saw message 6 and wrote it down as a repeat, not as a mistake.
     assert audit["only_judge_why"] == {"her_other_item:R4": 1}
     assert strict["kappa"] is not None and strict["agree"] == pytest.approx(6 / 9, abs=1e-4)
+
+
+def test_a_message_she_found_fine_and_the_judge_wrong_is_told_apart_from_one_she_did_not_note(run_dir, box):
+    built = _tasks(run_dir, box)
+    # The judge holds the picture reply she passed (R5) to be a misreading.
+    tasks_module.submit_verdict(run_dir, "conv-d01-evening", JUDGE, {"items": [{"seq": 2, "verdict": "misread_image"}]})
+    messages = _messages(run_dir)
+    notes = simuser_side.load_notes(run_dir)
+    her = simuser_side.her_verdicts(run_dir, built, messages, notes, seen=simuser_side.seen_messages(run_dir))
+    row = simuser_side.agreement_with(her, run_dir, built, messages, JUDGE, notes)
+    assert row["conversation_audit"]["only_judge_why"] == {"her_opposite": 1}
 
 
 def test_her_verdicts_go_into_no_score_and_no_verdict_file(run_dir, box):
@@ -288,6 +316,7 @@ def test_the_wish_to_come_back_is_given_by_day_and_time_of_day(run_dir):
     assert [(row["day"], row["values"], row["mean"]) for row in curve["by_day"]] == [(1, [4], 4.0), (2, [3, 2], 2.5)]
     assert curve["by_kind"] == {"evening": {"values": [4, 2], "mean": 3.0}, "noon": {"values": [3], "mean": 3.0}}
     assert curve["first_half_mean"] == 4.0 and curve["second_half_mean"] == 2.5
+    assert curve["grid"] == [{"day": 1, "slots": {"evening": [4]}}, {"day": 2, "slots": {"evening": [2], "noon": [3]}}]
     # A run without moments falls back on its summary's list.
     (run_dir / "record" / "simuser_moments.jsonl").unlink()
     _json(run_dir / "record" / "summary.json", {"simuser": {"want_to_come_back": [[1, "morning", 5], [1, "evening", None]]}})
@@ -399,9 +428,13 @@ def test_the_spot_check_asks_once_per_message_and_gives_rates_and_cost(run_dir):
     assert spot["random"]["messages"] == 1
     # The whole run: the three marked messages as asked, the one drawn of the four unmarked ones times four.
     estimate = spot["estimate"]
-    assert (estimate["messages"], estimate["unmarked"], estimate["drawn"], estimate["scale"]) == (7, 4, 1, 4.0)
+    assert (estimate["messages"], estimate["unmarked"], estimate["drawn"]) == (7, 4, 1)
+    # Reported is known for every message: two in the marked ones, four in the others (1, 5 and 15 with two).
+    assert estimate["unmarked_reported"] == 4 and estimate["reported"] == 6
     random_part = spot["random"]
-    assert estimate["over"] == pytest.approx(2 + 4 * random_part["over"]) and estimate["reported"] == pytest.approx(2 + 4 * random_part["reported"])
+    share = random_part["over"] / random_part["reported"] if random_part["reported"] else 0.0
+    assert estimate["over"] == pytest.approx(2 + share * 4, abs=0.05)
+    assert estimate["told"] == pytest.approx(6 - estimate["over"] + estimate["under"], abs=0.1)
     assert spot["calls"]["model_calls"] == 4 and spot["calls"]["cost_usd"] == pytest.approx(0.012)
     # An id the model made up is not one of the candidates and is dropped.
     stored = [json.loads(line) for line in (tasks_module.eval_dir(run_dir) / ledger_check.SPOT_FILE).read_bytes().decode("utf-8").splitlines()]

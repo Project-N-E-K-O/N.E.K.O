@@ -408,26 +408,37 @@ def _rates(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def _estimate(answered: list[dict[str, Any]], said: list[Said], checked: dict[str, Any]) -> dict[str, Any] | None:
-    """Over- and under-reporting for the whole run, marked messages as asked and the random part scaled up.
+    """Over- and under-reporting for the whole run: marked messages as asked, the others from the random part.
 
-    None while not every marked message has an answer, or no unmarked message
-    was drawn: the two parts are then not the whole run.
+    How many entries she reported is known for every message; what is not
+    known is how many of them the message did not tell, and how many facts it
+    told that she did not report. For the marked messages, all asked, that
+    is counted. For the others, the random part's share of over-reported
+    entries is applied to all their entries, and its left-out facts per
+    message to all of them. None while not every marked message has an
+    answer, or no unmarked message was drawn.
     """
     marked_seqs = {row["message_seq"] for row in checked["over"]} | {row["message_seq"] for row in checked["under"]}
     marked = [row for row in answered if row.get("why_sampled") == "marked"]
     drawn = [row for row in answered if row.get("why_sampled") == "random"]
     if len(marked) < len(marked_seqs) or not drawn:
         return None
+
+    def entries(item: Said) -> int:
+        return len({str(row.get("fact_id")) for row in item.entries if row.get("fact_id") and str(row.get("source") or "") != "image"})
+
     unmarked = [item for item in said if item.seq not in marked_seqs]
-    scale = len(unmarked) / len(drawn)
     part_marked, part_drawn = _rates(marked), _rates(drawn)
-    reported = part_marked["reported"] + part_drawn["reported"] * scale
-    told = part_marked["told"] + part_drawn["told"] * scale
-    over = part_marked["over"] + part_drawn["over"] * scale
-    under = part_marked["under"] + part_drawn["under"] * scale
+    reported_unmarked = sum(entries(item) for item in unmarked)
+    reported = part_marked["reported"] + reported_unmarked
+    over_share = part_drawn["over"] / part_drawn["reported"] if part_drawn["reported"] else 0.0
+    over = part_marked["over"] + over_share * reported_unmarked
+    under = part_marked["under"] + part_drawn["under"] / len(drawn) * len(unmarked)
+    told = reported - over + under
     return {
-        "messages": len(said), "unmarked": len(unmarked), "drawn": len(drawn), "scale": round(scale, 2),
-        "reported": round(reported, 1), "told": round(told, 1), "over": round(over, 1), "under": round(under, 1),
+        "messages": len(said), "unmarked": len(unmarked), "drawn": len(drawn),
+        "drawn_reported": part_drawn["reported"], "unmarked_reported": reported_unmarked,
+        "reported": reported, "told": round(told, 1), "over": round(over, 1), "under": round(under, 1),
         "over_rate": round(over / reported, 4) if reported else None, "under_rate": round(under / told, 4) if told else None,
     }
 
