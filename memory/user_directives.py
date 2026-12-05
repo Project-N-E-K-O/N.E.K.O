@@ -292,10 +292,23 @@ def close_cjk_gaps(text: str) -> str:
     return _CJK_GAP_RE.sub("", text)
 
 
-# English plural on the last word of a Latin term: a ban on "horror movie"
-# also covers "Horror movies". Only these two suffixes, so the boundary rule
-# still keeps "it" out of "item" / "favorite".
-_LATIN_PLURAL_SUFFIX = r"(?:s|es)?"
+def _english_plural_suffix(term: str) -> str:
+    """Optional regex suffix for the English plural of ``term``'s last word.
+
+    A ban on "horror movie" also covers "Horror movies", "box" covers
+    "boxes". The suffix follows the spelling rule (``es`` after s / x / z /
+    ch / sh, ``s`` otherwise, either after o), so "car" never reaches
+    "cares" and the boundary rule still keeps "it" out of "item".
+    """
+    last = term[-1]
+    if not (last.isascii() and last.isalpha()):
+        return ""
+    lowered = term.lower()
+    if lowered.endswith(("s", "x", "z", "ch", "sh")):
+        return "(?:es)?"
+    if lowered.endswith("o"):
+        return "(?:s|es)?"
+    return "s?"
 
 
 def _normalize_for_match(text: str) -> str:
@@ -334,7 +347,7 @@ def _term_in_text(term: str, text_prepared: str, *, fold_case: bool = True) -> b
             and _LATIN_EDGE_RE.match(folded_term[-1])):
         return folded_term in text_prepared
     # re already caches compiled patterns; no extra lru_cache.
-    plural = _LATIN_PLURAL_SUFFIX if folded_term[-1].isascii() and folded_term[-1].isalpha() else ""
+    plural = _english_plural_suffix(folded_term)
     return re.search(
         rf"(?<![{_LATIN_WORD_CHAR}]){re.escape(folded_term)}{plural}"
         rf"(?![{_LATIN_WORD_CHAR}])",

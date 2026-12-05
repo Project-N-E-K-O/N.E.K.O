@@ -357,7 +357,8 @@ def test_arecord_marks_pending_injection(tmp_path):
     assert mgr.take_pending_injection(name) is False  # Initially clean.
     # Stamped before this manager existed, so the file check cannot report it:
     # only the in-process flag can make the next take True.
-    assert _arecord(mgr, name, "小明", now=mgr._injection_origin - 60)
+    stored = _arecord(mgr, name, "小明", now=mgr._injection_origin - 60)
+    assert stored
     assert mgr.take_pending_injection(name) is True
     assert mgr.take_pending_injection(name) is False
 
@@ -453,7 +454,8 @@ def test_removal_by_another_process_is_not_pending(tmp_path):
     writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=t0)
     writer.record(name, locale="zh", kind="ban_topic", term="加班", source="llm", now=t0 + 1)
     assert reader.take_pending_injection(name) is True
-    assert writer.remove(name, "加班") is True
+    removed = writer.remove(name, "加班")
+    assert removed is True
     assert reader.take_pending_injection(name) is False
 
 
@@ -585,6 +587,11 @@ def writer_process(monkeypatch):
     monkeypatch.setattr(ud_module, "_ON_DISK_MIGRATION", True)
 
 
+def _read_text(path) -> str:
+    with open(path, encoding="utf-8") as f:
+        return f.read()
+
+
 def _write_raw(tmp_path, name, payload) -> str:
     char_dir = os.path.join(str(tmp_path), name)
     os.makedirs(char_dir, exist_ok=True)
@@ -635,13 +642,13 @@ def test_migration_runs_once(tmp_path, writer_process):
     ]})
     mgr = _build_manager(tmp_path)
     assert mgr.get_active_terms(name, now=1001.0) == ["mc"]
-    first = open(path, encoding="utf-8").read()
+    first = _read_text(path)
     mtime = os.stat(path).st_mtime_ns
 
     # Fresh process, same file: nothing rewritten.
     mgr2 = _build_manager(tmp_path)
     assert mgr2.get_active_terms(name, now=1001.0) == ["mc"]
-    assert open(path, encoding="utf-8").read() == first
+    assert _read_text(path) == first
     assert os.stat(path).st_mtime_ns == mtime
 
     # A version-2 file is never filtered, even if a "regex" row shows up in it.
@@ -678,7 +685,8 @@ def test_migration_survives_damaged_files(tmp_path, writer_process, payload):
     mgr = _build_manager(tmp_path)
     assert mgr.get_active_terms(name, now=1001.0) == []
     # And the store still works afterwards.
-    assert mgr.record(name, locale="zh", kind="ban_topic", term="加班", now=1002.0)
+    stored = mgr.record(name, locale="zh", kind="ban_topic", term="加班", now=1002.0)
+    assert stored
     assert mgr.get_active_terms(name, now=1003.0) == ["加班"]
 
 
@@ -718,28 +726,28 @@ def test_migration_under_write_fence_filters_in_memory_and_retries_later(
     assert _read_file(tmp_path, name)["version"] == 2
 
 
-def test_reader_process_filters_but_never_rewrites(tmp_path):
+def test_reader_process_filters_but_never_rewrites(tmp_path, monkeypatch):
     """The main server must not write: its stale snapshot could overwrite a
     directive the memory server stored in between (no cross-process lock)."""
+    import memory.user_directives as ud_module
+
+    # Process-wide flag: set explicitly, whatever earlier tests left behind.
+    monkeypatch.setattr(ud_module, "_ON_DISK_MIGRATION", False)
     name = "Neko"
     path = _write_raw(tmp_path, name, {"version": 1, "directives": [
         _entry("哈哈", "regex"), _entry("mc", "manual"),
     ]})
-    before = open(path, encoding="utf-8").read()
+    before = _read_text(path)
     reader = _build_manager(tmp_path)
     assert reader.get_active_terms(name, now=1001.0) == ["mc"]
-    assert open(path, encoding="utf-8").read() == before
+    assert _read_text(path) == before
 
     # The memory server then stores a new term (and migrates); the reader
     # reloads on the file change and sees it, without the regex entry.
-    import memory.user_directives as ud_module
-
-    ud_module._ON_DISK_MIGRATION = True
-    try:
-        writer = _build_manager(tmp_path)
-        writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=1002.0)
-    finally:
-        ud_module._ON_DISK_MIGRATION = False
+    monkeypatch.setattr(ud_module, "_ON_DISK_MIGRATION", True)
+    writer = _build_manager(tmp_path)
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm", now=1002.0)
+    monkeypatch.setattr(ud_module, "_ON_DISK_MIGRATION", False)
     assert sorted(reader.get_active_terms(name, now=1003.0)) == ["mc", "考研"]
     assert _read_file(tmp_path, name)["version"] == 2
 
@@ -775,6 +783,9 @@ def test_manual_add_of_an_extracted_term_relabels_it(tmp_path):
     # English plural of the last word still counts, nothing longer does.
     (["horror movie"], "Horror movies tonight?", ["horror movie"]),
     (["box"], "Two boxes arrived", ["box"]),
+    (["car"], "Two cars outside", ["car"]),
+    (["car"], "Nobody cares", []),
+    (["potato"], "Mashed potatoes", ["potato"]),
     (["cat"], "That catalog is long", []),
     ([], "anything", []),
     (["加班"], "", []),

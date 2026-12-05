@@ -53,6 +53,7 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("不想聊工作的事", BAN, ("工作",)),
     ("以後別叫我小可愛", BAN, ("小可愛",)),
     ("別叫我お兄ちゃん。", BAN, ("お兄ちゃん",)),
+    ("別提ポケモン了", BAN, ("ポケモン",)),
     ("別再問我考試成績", BAN, ("考試成績",)),
     # ── en ──
     ("Please stop talking about my ex", BAN, ("my ex",)),
@@ -68,21 +69,28 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("元カレの話はしないで", BAN, ("元カレ",)),
     ("ちゃん付けで呼ばないで", BAN, ("ちゃん付け",)),
     ("試験のことは聞かないで", BAN, ("試験",)),
+    ("もう天気の話は嫌だ", BAN, ("天気",)),
+    ("もう仕事の話はしたくない", BAN, ("仕事",)),
     # ── ko ──
     ("회사 얘기하지 마", BAN, ("회사",)),
     ("전 여자친구 얘기 그만해", BAN, ("전 여자친구",)),
     ("회사 얘기는 그만해", BAN, ("회사",)),
+    ("회사 일에 대해서는 그만 얘기해줘", BAN, ("회사 일",)),
+    ("이제 회사 얘기는 하기 싫어", BAN, ("회사",)),
     ("나를 꼬맹이라고 부르지 마", BAN, ("꼬맹이",)),
     # ── ru ──
     ("Не говори о работе", BAN, ("работе",)),
     ("хватит про экзамены", BAN, ("экзамены",)),
     ("не называй меня малыш", BAN, ("малыш",)),
+    ("Я не хочу больше говорить о работе", BAN, ("работе",)),
     # ── es ──
     ("No hables de mi ex, por favor", BAN, ("mi ex",)),
     ("deja de mencionar el trabajo", BAN, ("el trabajo",)),
     ("no me llames gordito", BAN, ("gordito",)),
+    ("no quiero hablar más del trabajo", BAN, ("trabajo",)),
     # ── pt ──
-    ("Não fale de trabalho agora", BAN, ("trabalho",)),
+    ("Para de falar do meu chefe, nunca mais", BAN, ("meu chefe",)),
+    ("Não quero mais falar de trabalho", BAN, ("trabalho",)),
     ("para de falar da minha ex", BAN, ("minha ex",)),
     ("não me chame de bebê", BAN, ("bebê",)),
     # ── mixed language ──
@@ -99,6 +107,7 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("他叫我别提这个方案", REJECT, ()),
     # Only for now, not from now on: not a lasting ban.
     ("I don't want to talk about work right now", REJECT, ()),
+    ("Não fale de trabalho agora", REJECT, ()),
     ("先别说了，我去洗个澡", REJECT, ()),
     ("别 说 了 太 多 了", REJECT, ()),
     ("你別說，這遊戲還挺好玩的", REJECT, ()),
@@ -119,6 +128,7 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("别熬夜了你也早点休息", ORDINARY, ()),
     ("特別講演について話しましょう。", ORDINARY, ()),
     ("地域別提案を見せて", ORDINARY, ()),
+    ("それは別問題だよね", ORDINARY, ()),
     ("I love this song so much", ORDINARY, ()),
     ("What should I cook tonight?", ORDINARY, ()),
     ("хватит отдыхать, пора работать", ORDINARY, ()),

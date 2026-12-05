@@ -39,7 +39,7 @@ BAN, CASES, ORDINARY, REJECT, VENTING = (
 
 import memory.directive_extraction as dx  # noqa: E402
 from config.prompts import prompts_directives as D  # noqa: E402
-from utils.llm_client import AIMessage, HumanMessage  # noqa: E402
+from utils.llm_client import AIMessage, HumanMessage, messages_to_dict  # noqa: E402
 
 
 # ── 1. prefilter ─────────────────────────────────────────────────────
@@ -158,6 +158,27 @@ def test_build_prompt_fences_and_caps_untrusted_text():
     assert "{CONTEXT}" not in prompt and "{MESSAGES}" not in prompt
 
 
+def test_a_request_at_the_end_of_a_long_message_survives_truncation():
+    long_text = "今天发生了很多事情，" * 300 + "总之以后别再提考研了"
+    prompt, shown = dx.build_extraction_prompt([], [long_text], "zh")
+    assert "以后别再提考研了" in shown
+    assert "考研" in prompt
+
+
+def test_lines_after_the_request_are_not_context(monkeypatch):
+    """A later "let's talk about X" must not look like what "this" meant."""
+    created = _install_llm(monkeypatch, ['{"bans": []}'])
+    asyncio.run(dx.aextract_and_record_directives(
+        "Neko",
+        [HumanMessage(content="别提这个了"), AIMessage(content="好，那我们来聊考研吧")],
+        "zh", context=[["ai", "要不要聊聊加班？"]],
+        config_manager=_Config({"recognition": _USABLE}),
+        manager=SimpleNamespace(arecord=AsyncMock()),
+    ))
+    assert "要不要聊聊加班？" in created[0].prompt
+    assert "来聊考研" not in created[0].prompt
+
+
 def test_build_prompt_keeps_the_newest_context_lines():
     lines = [("human", f"第{i}句话") for i in range(20)]
     prompt, _shown = dx.build_extraction_prompt(lines, ["别提这个了"], "zh")
@@ -199,6 +220,32 @@ def test_parse_joins_spaced_han_terms():
     # Hangul keeps its spaces.
     raw = json.dumps({"bans": [{"term": "전 여자친구"}]}, ensure_ascii=False)
     assert dx.parse_extracted_terms(raw, "전 여자친구 얘기 그만해") == ["전 여자친구"]
+
+
+def test_terms_never_join_across_lines():
+    """The end of one line and the start of the next are not a term."""
+    raw = json.dumps({"bans": [{"term": "考研"}]}, ensure_ascii=False)
+    assert dx.parse_extracted_terms(raw, "我们聊到考\n研别提这个了") == []
+    assert dx.parse_extracted_terms(raw, "我们聊到考研\n别提这个了") == ["考研"]
+
+
+def test_malformed_entries_are_not_a_refusal():
+    assert dx.parse_extracted_terms('{"bans": [null]}', "x") is None
+    assert dx.parse_extracted_terms('{"bans": [1, {"kind": "ban_topic"}]}', "x") is None
+    assert dx.parse_extracted_terms('{"bans": []}', "x") == []
+
+
+def test_other_kinds_are_skipped_missing_kind_is_accepted():
+    raw = json.dumps({"bans": [
+        {"term": "加班", "kind": "ban_address"},
+        {"term": "考研"},
+    ]}, ensure_ascii=False)
+    assert dx.parse_extracted_terms(raw, "别提加班和考研") == ["考研"]
+
+
+def test_capitalized_multiword_referents_are_dropped():
+    raw = json.dumps({"bans": [{"term": "This Topic"}, {"term": "US"}]})
+    assert dx.parse_extracted_terms(raw, "stop talking about This Topic and the US") == ["US"]
 
 
 def test_parse_caps_terms():
@@ -254,9 +301,7 @@ def _install_llm(monkeypatch, answers):
 
         return SimpleNamespace(ainvoke=_ainvoke, aclose=AsyncMock())
 
-    import utils.llm_client as llm_client
-
-    monkeypatch.setattr(llm_client, "create_chat_llm_async", _create)
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", _create)
     return created
 
 
@@ -339,9 +384,7 @@ def test_a_hanging_tier_is_cut_by_the_timeout(monkeypatch):
 
         return SimpleNamespace(ainvoke=_ainvoke, aclose=AsyncMock())
 
-    import utils.llm_client as llm_client
-
-    monkeypatch.setattr(llm_client, "create_chat_llm_async", _create)
+    monkeypatch.setattr("utils.llm_client.create_chat_llm_async", _create)
     config = _Config({"recognition": _USABLE, "conversation": dict(_USABLE, model="big")})
     assert _confirm(config) == ["mc"]
 
@@ -475,7 +518,6 @@ def test_spawn_records_context_in_the_outbox_payload(monkeypatch):
 
 def test_outbox_replay_hands_the_stored_context_to_extraction(monkeypatch):
     from app.memory_server import post_turn
-    from utils.llm_client import messages_to_dict
 
     seen = {}
 

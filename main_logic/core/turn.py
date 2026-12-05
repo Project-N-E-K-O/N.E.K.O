@@ -1853,10 +1853,14 @@ class TurnMixin:
                     # otherwise miss the session this swap is about to start. The
                     # swap reads the next-session cache, so fill it first.
                     await self._inject_pending_user_directives()
-                    # Re-checked: another turn end may have started the swap
-                    # while the directive check above awaited.
-                    if not self.is_hot_swap_imminent and (
-                        not self.final_swap_task or self.final_swap_task.done()
+                    # Re-checked: while the directive check above awaited, another
+                    # turn end may have started the swap, or the pending session
+                    # may have been reset.
+                    if (
+                        self.pending_session_warmed_up_event
+                        and self.pending_session_warmed_up_event.is_set()
+                        and not self.is_hot_swap_imminent
+                        and (not self.final_swap_task or self.final_swap_task.done())
                     ):
                         logger.info(
                             "Main Listener: OLD session completed a turn & PENDING session is warmed up. Triggering FINAL SWAP sequence.")

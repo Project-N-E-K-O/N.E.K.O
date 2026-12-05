@@ -183,10 +183,24 @@ def build_extraction_prompt(
         USER_DIRECTIVE_EXTRACTION_MESSAGE_MAX_TOKENS,
     )
     from utils.prompt_fence import fence_safe, render_prompt_template
-    from utils.tokenize import take_lines_within_token_budget, truncate_to_tokens
+    from utils.tokenize import (
+        count_tokens,
+        take_lines_within_token_budget,
+        truncate_head_tail_tokens,
+        truncate_to_tokens,
+    )
 
     def _body(text: str, budget: int) -> str:
         return truncate_to_tokens(_WHITESPACE_RE.sub(" ", fence_safe(text)).strip(), budget)
+
+    def _judged_body(text: str, budget: int) -> str:
+        # Head and tail: a request often closes a long message ("...anyway,
+        # stop bringing up work"), and a head-only cut would drop it.
+        flat = _WHITESPACE_RE.sub(" ", fence_safe(text)).strip()
+        if count_tokens(flat) <= budget:
+            return flat
+        half = max(1, budget // 2)
+        return truncate_head_tail_tokens(flat, half, budget - half, separator=" … ")
 
     user_label, character_label = get_directive_extraction_speakers(lang)
     context_bodies = [
@@ -207,7 +221,7 @@ def build_extraction_prompt(
     kept_bodies = [body for _label, body in context_bodies[len(context_bodies) - kept_count:]]
     context = "\n".join(reversed(kept_reversed)) or "-"
     judged_bodies = [
-        _body(text, USER_DIRECTIVE_EXTRACTION_MESSAGE_MAX_TOKENS) for text in judged
+        _judged_body(text, USER_DIRECTIVE_EXTRACTION_MESSAGE_MAX_TOKENS) for text in judged
     ]
     messages = "\n".join(f"{user_label}: {body}" for body in judged_bodies)
     prompt = render_prompt_template(
@@ -243,9 +257,16 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
     "nothing here"); ``None`` means the answer could not be read at all, which
     the caller treats as a failed tier.
 
-    A term must appear in ``shown_text`` (whitespace-, case- and
-    script-insensitively): the model distills, it does not invent. ASR splits
-    Chinese into spaced characters, so "工 作" in the input still backs "工作".
+    A term must appear inside one line of ``shown_text`` (whitespace-, case-
+    and script-insensitively): the model distills, it does not invent. ASR
+    splits Chinese into spaced characters, so "工 作" in a line still backs
+    "工作"; but the end of one line and the start of the next never join into
+    a term neither line contains.
+
+    An answer whose ``bans`` list has entries but none of the expected shape
+    (``[null]``, ``[1]``) is malformed, not a refusal. An entry whose
+    ``kind`` is present and is not ``ban_topic`` is not a topic ban and is
+    skipped; a missing ``kind`` is accepted.
     """  # noqa: DOCSTRING_CJK
     from config import USER_DIRECTIVE_EXTRACTION_MAX_TERMS
     from memory.user_directives import _normalize_term
@@ -267,16 +288,28 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
     bans = parsed.get("bans")
     if not isinstance(bans, list):
         return None
-    haystack = _squeeze(shown_text)
+    haystacks = [_squeeze(line) for line in (shown_text or "").split("\n") if line.strip()]
+    well_formed = [
+        item for item in bans
+        if isinstance(item, str) or (isinstance(item, dict) and isinstance(item.get("term"), str))
+    ]
+    if bans and not well_formed:
+        return None
     terms: List[str] = []
     seen: set[str] = set()
-    for item in bans:
-        raw_term = item.get("term") if isinstance(item, dict) else item
+    for item in well_formed:
+        if isinstance(item, dict):
+            kind = item.get("kind")
+            if kind is not None and kind != _KIND:
+                continue
+            raw_term = item.get("term")
+        else:
+            raw_term = item
         term = _normalize_term(_join_spaced_cjk(raw_term))
         if term is None or is_semantically_empty_term(term):
             continue
         squeezed = _squeeze(term)
-        if not squeezed or squeezed not in haystack or squeezed in seen:
+        if not squeezed or squeezed in seen or not any(squeezed in h for h in haystacks):
             continue
         seen.add(squeezed)
         terms.append(term)
@@ -415,11 +448,11 @@ async def aextract_and_record_directives(
         ][-USER_DIRECTIVE_EXTRACTION_MAX_MESSAGES:]
         if not judged_indexes:
             return 0
-        # Context: carried lines plus this batch up to the last judged message.
-        context_lines = previous + [
-            line for index, line in enumerate(lines)
-            if index < judged_indexes[-1] and index not in judged_indexes
-        ]
+        # Context: carried lines plus this batch's lines *before the first*
+        # judged message, in their original order. A line said after a
+        # request ("ok, let's talk about X then") must never look like the
+        # topic "this" referred to.
+        context_lines = previous + lines[:judged_indexes[0]]
         judged = [lines[index][1] for index in judged_indexes]
         terms = await aconfirm_directive_terms(
             context_lines, judged, lang, config_manager=config_manager,

@@ -251,7 +251,7 @@ def term_needs_case_sensitive_match(term: str) -> bool:
     the table get False from both and follow the ordinary path.
     """
     normalized = unicodedata.normalize("NFC", term.strip())
-    if not any(ch.isupper() for ch in normalized):
+    if not _is_capitalized_single_word(normalized):
         return False
     return normalized.casefold() in _SEMANTICALLY_EMPTY_TERMS
 
@@ -281,9 +281,18 @@ def is_semantically_empty_term(term: str) -> bool:
     predicate has to agree with it or the two disagree on the same term.
     """
     normalized = unicodedata.normalize("NFC", term.strip())
-    if any(ch.isupper() for ch in normalized):
+    if _is_capitalized_single_word(normalized):
         return False
     return normalized.casefold() in _SEMANTICALLY_EMPTY_TERMS
+
+
+def _is_capitalized_single_word(normalized: str) -> bool:
+    """The name-shaped case: one word with a capital (``US``, ``Us``, ``Her``).
+
+    Multi-word referents ("This Topic", "That Thing") are never names, so
+    their capitals (sentence case, title case from an IME) do not exempt them.
+    """
+    return any(ch.isupper() for ch in normalized) and not any(ch.isspace() for ch in normalized)
 
 
 # ---------------------------------------------------------------------------
@@ -376,6 +385,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
     ),
     "ja": (
         "話はやめて", "話をやめて", "話はしないで", "話をしないで",
+        "話はしたくない", "話をしたくない", "話は嫌", "話はいや", "話もうやめ",
         "話さないで", "話したくない", "話はもういい", "の話はもう",
         "話題を変え", "話題変え", "触れないで", "持ち出さないで",
         "聞きたくない", "言わないで", "呼ばないで", "勧めないで",
@@ -385,6 +395,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
         "얘기하지마", "이야기하지마", "말하지마", "꺼내지마", "언급하지마",
         "묻지마", "물어보지마", "부르지마", "추천하지마",
         "얘기그만", "이야기그만", "얘기는그만", "이야기는그만",
+        "그만얘기", "그만이야기", "얘기는하기싫", "이야기는하기싫",
         "얘기는하지마", "이야기는하지마", "화제바꾸", "주제바꾸", "얘기하기싫",
         "이야기하기싫", "듣기싫",
     ),
@@ -395,6 +406,8 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
         "смени тему", "сменим тему", "давай сменим тему",
         "не называй меня", "не зови меня",
         "не хочу говорить о", "не хочу говорить об", "не хочу говорить про",
+        "не хочу об этом говорить", "не хочу про это говорить",
+        "не хочу больше говорить",
         "не спрашивай о", "не спрашивай про", "перестань говорить",
         "перестань упоминать", "не поднимай тему", "не напоминай",
         "не советуй",
@@ -403,7 +416,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
         "no hables de", "no me hables de", "deja de hablar de",
         "no menciones", "deja de mencionar", "no vuelvas a mencionar",
         "cambia de tema", "cambiemos de tema", "no me llames",
-        "no quiero hablar de", "no saques el tema", "no me preguntes por",
+        "no quiero hablar de", "no quiero hablar del", "no quiero hablar mas", "no saques el tema", "no me preguntes por",
         "no me preguntes sobre", "basta de hablar", "no me recomiendes",
     ),
     "pt": (
@@ -411,6 +424,7 @@ EXPLICIT_BAN_PREFILTER_I18N: dict[str, tuple] = {
         "pare de falar", "para de falar", "não mencione", "pare de mencionar",
         "muda de assunto", "mude de assunto", "vamos mudar de assunto",
         "não me chame de", "não quero falar de", "não quero falar sobre",
+        "não quero mais falar",
         "não toque no assunto", "não me pergunte", "chega de falar",
         "não me recomende",
     ),
@@ -427,15 +441,21 @@ _CUE_KANA_RE = re.compile(r"[぀-ヿｦ-ﾟ]")
 _CUE_WORD_CHAR = r"0-9a-zà-ɏͰ-ϿЀ-ӿ"
 _CUE_WHITESPACE_RE = re.compile(r"\s+")
 _CUE_APOSTROPHES = str.maketrans({"’": "'", "‘": "'", "ʼ": "'", "＇": "'"})
-# ``別`` is also a Japanese kanji, and directly followed by one of these it
-# spells an ordinary Japanese compound ("特別講演", "地域別提案", "別問題").
-# A message that carries kana is Japanese, and there only those bare
-# ``別`` + verb rows are skipped. Rows with something between ``別`` and the
-# verb (``別叫我``, ``別再提``, ``別跟我說``) are not Japanese words, so they
-# still count: "別叫我お兄ちゃん" is a Chinese request about a Japanese-script
-# nickname.
+# ``別`` is also a Japanese kanji, and directly followed by one of these
+# verbs it can be the start of an ordinary Japanese word ("地域別提案",
+# "特別講演", "別問題"). Those bare ``別`` + verb rows are checked per hit:
+# when the message carries kana and the verb plus the next character spell a
+# common Japanese compound, that hit is ignored. "別提ポケモン了" (a Chinese
+# request about a Japanese name) still counts, as do rows with something
+# between ``別`` and the verb (``別叫我``, ``別再提``).
 _CUE_JA_SHARED_HEAD = "別"
 _CUE_JA_COMPOUND_SECOND = frozenset("提講談問推討說")
+_CUE_JA_COMPOUNDS = frozenset({
+    "提案", "提出", "提供", "提示", "提携", "提言", "提起",
+    "講演", "講義", "講座", "講習", "講師", "講談",
+    "談話", "談義", "問題", "問合", "推薦", "推進", "推奨", "推移",
+    "討論", "討議", "說明",
+})
 
 
 def _fold_cue_text(text: str) -> str:
@@ -497,8 +517,13 @@ def has_explicit_ban_cue(text: str) -> bool:
     squeezed = _CUE_WHITESPACE_RE.sub("", folded)
     if any(cue in squeezed for cue in _CUE_SPACELESS):
         return True
-    if not _CUE_KANA_RE.search(squeezed) and any(cue in squeezed for cue in _CUE_JA_SHARED):
-        return True
+    has_kana = _CUE_KANA_RE.search(squeezed) is not None
+    for cue in _CUE_JA_SHARED:
+        start = squeezed.find(cue)
+        while start != -1:
+            if not has_kana or squeezed[start + 1:start + 3] not in _CUE_JA_COMPOUNDS:
+                return True
+            start = squeezed.find(cue, start + 1)
     return _CUE_SPACED_RE.search(_CUE_WHITESPACE_RE.sub(" ", folded)) is not None
 
 
