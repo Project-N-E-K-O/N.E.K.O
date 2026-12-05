@@ -264,3 +264,14 @@ async def test_the_page_storage_goes_into_the_checkpoint(tmp_path):
     kept = engine._her_checkpoint()["features"]
     assert kept["storage"]["completed_rounds"] == [1] and kept["storage"]["icebreaker_days"]["1"]["started"] is True
     assert kept["pressables"]["next"] > 1
+
+
+def test_how_much_she_wants_to_come_back_is_gathered_by_day():
+    from tests.nekobox.engine import want_by_day
+
+    moments = [{"day": 2, "want_to_come_back": 2}, {"day": 1, "want_to_come_back": 3}, {"day": 1, "want_to_come_back": 4},
+               {"day": 1, "want_to_come_back": None}, {"day": 10, "want_to_come_back": 5}]
+    assert want_by_day(moments) == {
+        "1": {"values": [3, 4], "mean": 3.5}, "2": {"values": [2], "mean": 2.0}, "10": {"values": [5], "mean": 5.0},
+    }
+    assert list(want_by_day(moments)) == ["1", "2", "10"]
