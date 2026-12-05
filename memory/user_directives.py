@@ -360,7 +360,7 @@ def _normalize_for_match(text: str) -> str:
       costs one skipped line).
 
     Stored terms, rendered prompts and logs never see this form.
-    """
+    """  # noqa: DOCSTRING_CJK
     return unicodedata.normalize("NFKC", text)
 
 

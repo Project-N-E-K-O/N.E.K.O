@@ -609,7 +609,7 @@ _BIE_HEAD_CLOSES_WORD = {
 
 
 def _mask_bie_compounds(squeezed: str) -> str:
-    """``squeezed`` with the 别 / 別 of common compounds replaced by NUL."""
+    """``squeezed`` with the 别 / 別 of common compounds replaced by NUL."""  # noqa: DOCSTRING_CJK
     def _mask(match: "re.Match[str]") -> str:
         start = match.start()
         head = squeezed[start - 1]

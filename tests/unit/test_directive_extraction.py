@@ -252,7 +252,7 @@ def test_other_kinds_are_skipped_missing_kind_is_accepted():
     "可惜别提这个了吧", "十分别提这事", "同类别提学习", "等级别说这个",
 ])
 def test_bie_word_masking_keeps_real_requests(text):
-    """特别 / 个别 masking must not swallow a request that only borders them."""
+    """特别 / 个别 masking must not swallow a request that only borders them."""  # noqa: DOCSTRING_CJK
     assert D.has_explicit_ban_cue(text)
 
 
