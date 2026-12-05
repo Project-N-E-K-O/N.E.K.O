@@ -419,6 +419,31 @@ async def test_a_changed_interval_keeps_the_stays_requests_and_its_cap(tmp_path,
     await engine._run_session(_session())
     assert _events(engine, "proactive_interval_changed")
     assert len(page.proactive_bodies) == 2 and page.proactive_bodies[1]["base"] == 20.0
+    # Both went on the window's timer, the one retimed to the new interval.
+    assert engine._timer.base == 20.0 and engine._timer.level == 2
+
+
+async def test_a_longer_interval_read_with_a_look_is_not_fired_on_the_old_one(tmp_path):
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(10), leave("walk_away")], backend=backend, max_requests=2)
+    _done_with_the_icebreaker(engine)
+    original = page.proactive_chat
+
+    async def change_after_the_first(**kwargs):
+        answer = await original(**kwargs)
+        if len(page.proactive_bodies) == 1:
+            # Read with the page's next look, when the firing due on the old interval comes.
+            backend.settings = {"proactiveChatInterval": 1000}
+            page._ui_frames.append({"type": "conversation_settings_changed", "revision": 2,
+                                    "changed_keys": ["proactiveChatInterval"]})
+        return answer
+
+    page.proactive_chat = change_after_the_first
+    await engine._run_session(_session())
+    assert _events(engine, "proactive_interval_changed")
+    # Scheduled anew from it: ten minutes see no second request, neither at the old due time nor on the old interval.
+    assert len(page.proactive_bodies) == 1 and engine._timer.base == 1000.0
 
 
 async def test_a_shorter_interval_read_with_a_reply_is_not_waited_for_on_the_old_one(tmp_path):
