@@ -1941,6 +1941,37 @@ def test_build_mode_drops_departed_projects_from_node_deps_pending(
     assert saved.frontend_pending is False
 
 
+@pytest.mark.usefixtures("official_origin")
+def test_build_mode_persists_build_obligation_before_clearing_node_deps_pending(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """If the build is interrupted after npm ci, the next run must still owe a build."""
+    work, state_file = _build_mode_repo(tmp_path)
+    LaunchState(
+        frontend_pending=False,
+        node_deps_pending={"frontend/plugin-manager": True},
+    ).save(state_file)
+
+    def fake_install(directory, bus, *, timeout, reinstall=False):
+        return True
+
+    def interrupted_build(config, bus, *, dry_run):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(gitops, "changed_paths", lambda repo, before, after: [])
+    monkeypatch.setattr(frontend_mod, "ensure_node_dependencies", fake_install)
+    monkeypatch.setattr(frontend_mod, "build_frontend", interrupted_build)
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+
+    with pytest.raises(KeyboardInterrupt):
+        Pipeline(_config(work, state_path=state_file), LogBus()).run(dry_run=False)
+
+    saved = LaunchState.load(state_file)
+    assert saved.node_deps_pending == {}
+    assert saved.frontend_pending is True
+
+
+
 
 
 

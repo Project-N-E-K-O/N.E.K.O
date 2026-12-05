@@ -292,6 +292,11 @@ class Pipeline:
                     self.bus.write("上次前端构建未完成，本次重试")
                 report.frontend_action = "build"
                 self.state("构建前端", "前端源码有变化")
+                if not dry_run and not self._state.frontend_pending:
+                    # Persist the build obligation before clearing any node_deps_pending
+                    # flag, so an interruption after npm ci still retries the build.
+                    self._state.frontend_pending = True
+                    self._save_state()
                 deps_ok = True
                 if not dry_run:
                     for relative in pending_projects:
