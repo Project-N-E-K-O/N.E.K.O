@@ -2951,9 +2951,8 @@ class Engine:
             if not proactive.enabled:
                 break
             await self._control_point(f"idle in {session.session_id}")
+            # A song card's ten seconds that are up first; a window lost meanwhile is seen to just below.
             await self._countdowns_until(fire_at, session)
-            if not self.front.connected:
-                return delivered_total
             if self.sim_epoch() < fire_at:
                 await self._advance(to=dt.datetime.fromtimestamp(fire_at), why="proactive_timer")
             if self.sim_epoch() >= end_epoch:
