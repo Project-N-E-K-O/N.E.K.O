@@ -188,14 +188,31 @@ def facts_on_her_mind(
     return offered
 
 
+#: She starts as a new user (owner, 12-05). How well she gets to know it and whether she keeps it are left to her.
+NEW_USER_TEXT = (
+    "在这之前你没用过这类东西，抱着试试看的心态；它一开始也完全不知道你是谁，你们是从头认识的。"
+    "之后跟它熟不熟、还用不用、用它来干什么，看你自己用下来的感受，没有人替你定。"
+)
+
+
+def install_text(persona: Persona) -> str:
+    """How she came to have the companion, for her system prompt: on day 1, why, on what, and that she is new to it."""
+    weekday = WEEKDAYS[persona.starts_on_weekday]
+    install = persona.install
+    if install is None:
+        return f"你是第 1 天（{weekday}）才装上它的。" + NEW_USER_TEXT
+    return f"你是第 1 天（{weekday}）第一次坐到电脑前时才装上它的，装在{install.device}上。为什么装：{install.why}。" + NEW_USER_TEXT
+
+
 def build_system_prompt(persona: Persona, *, character_name: str) -> str:
     style = "\n".join(f"- {line}" for line in persona.speaking_style)
     stable = "\n".join(f"- [{fact.id}] {fact.text}" for fact in persona.stable_facts)
     nickname = persona.profile["nickname"]
     return (
-        f"你在扮演一个真实的人。你在自己的电脑上用一个桌面 AI 伴侣软件，角色叫「{character_name}」，是个猫娘性格的 AI，"
-        "你把它当成一个熟悉的聊天对象。你是用户这一边，不是助手。\n\n"
+        f"你在扮演一个真实的人。你在自己的电脑上装了一个桌面 AI 伴侣软件，角色叫「{character_name}」，是个猫娘性格的 AI。"
+        "你是用户这一边，不是助手。\n\n"
         f"# 你是谁\n{persona.card}\n\n"
+        f"# 你和这个软件\n{install_text(persona)}\n\n"
         f"# 关于你的固定事实（每条前面是 id）\n{stable}\n\n"
         f"# 你怎么说话\n{style}\n\n"
         "# 这是怎么进行的\n"

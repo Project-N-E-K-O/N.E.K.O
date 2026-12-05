@@ -59,6 +59,12 @@ START_SESSION_TIMEOUT_SECONDS = 15.0  # the page's own limit (static/app/app-but
 PING_INTERVAL_SECONDS = 30.0
 
 _TURN_END_MARKERS = ("turn end", "turn abandoned")
+#: The turn end the server sends after speaking an icebreaker line (``/api/icebreaker/speak``): no text
+#: comes with it, and the page does not take it for a reply.
+ICEBREAKER_SPEECH_PREFIX = "icebreaker-tts-"
+#: Frames for the page's features rather than for the conversation; kept for
+#: :mod:`tests.nekobox.frontend.features` to read (see :meth:`HeadlessFrontend.take_ui_frames`).
+UI_FRAME_TYPES = frozenset({"nekopower_question", "conversation_settings_changed", "reload_page"})
 #: The only picture format the server takes from the page.
 JPEG_DATA_URL_PREFIX = "data:image/jpeg;base64,"
 #: The page keeps an attached picture below this size (``PENDING_IMAGE_MAX_JPEG_BYTES``).
@@ -168,6 +174,8 @@ class HeadlessFrontend:
         #: Answers to the server's screenshot requests: (request id, what was sent).
         self.screenshot_requests: list[dict[str, Any]] = []
         self._background: set[asyncio.Task] = set()
+        #: Frames of ``UI_FRAME_TYPES`` not taken yet, in the order they came.
+        self._ui_frames: list[dict[str, Any]] = []
 
     # ------------------------------------------------------------------ page load
 
@@ -263,6 +271,7 @@ class HeadlessFrontend:
         self.text_session_active = False
         self._assembling = None
         leftover = self.take_unsolicited()
+        self._ui_frames.clear()
         self._pending_statuses = []
         while not self._session_events.empty():
             self._session_events.get_nowait()
@@ -359,9 +368,15 @@ class HeadlessFrontend:
                 self._assembling.text = ""
                 self._assembling.bubbles = 0
                 self._assembling.discarded += 1
+        elif kind in UI_FRAME_TYPES:
+            self._ui_frames.append(message)
         elif kind == "system":
             data = str(message.get("data") or "")
             if data.startswith(_TURN_END_MARKERS):
+                if self._assembling is None and str(message.get("request_id") or "").startswith(ICEBREAKER_SPEECH_PREFIX):
+                    # The end of a spoken icebreaker line: its text was the page's own, not a reply.
+                    self.message_counts["icebreaker_speech_end"] = self.message_counts.get("icebreaker_speech_end", 0) + 1
+                    return
                 if self._assembling is None:
                     # A turn end with no text: an error path or a cooldown.
                     self._assembling = Turn(kind="unsolicited")
@@ -545,6 +560,11 @@ class HeadlessFrontend:
             turns.append(self._turns.get_nowait())
         return turns
 
+    def take_ui_frames(self) -> list[dict[str, Any]]:
+        """Frames for the page's features (``UI_FRAME_TYPES``) since the last call, in order. Closing forgets them."""
+        frames, self._ui_frames = self._ui_frames, []
+        return frames
+
     @property
     def turn_in_progress(self) -> bool:
         return self._assembling is not None
@@ -555,6 +575,47 @@ class HeadlessFrontend:
         self.text_session_active = False
 
     # ---------------------------------------------------------------------- HTTP
+
+    async def call(
+        self, method: str, path: str, *, json_body: Any = None, params: dict[str, Any] | None = None,
+        timeout: float = 30.0,
+    ) -> tuple[int | None, Any]:
+        """One request of the page's features: (status, body), never an exception.
+
+        Sent with the page's origin and token. A refusal for a stale token
+        (403 ``csrf_validation_failed``) makes the page read the token again
+        and send once more, as its features do. ``status`` is None when the
+        request did not get through; the body is then ``{"error": ...}``.
+        """
+        for attempt in (1, 2):
+            try:
+                response = await self._http.request(
+                    method, path, json=json_body, params=params, headers=self._origin_headers(),
+                    timeout=httpx.Timeout(timeout),
+                )
+            except httpx.HTTPError as exc:
+                return None, {"error": f"{type(exc).__name__}: {exc}"}
+            body = _json_or_text(response)
+            stale_token = (
+                response.status_code == 403 and isinstance(body, dict)
+                and "csrf_validation_failed" in (str(body.get("error_code")), str(body.get("reason")))
+            )
+            if attempt == 1 and stale_token and await self._read_token_again():
+                continue
+            return response.status_code, body
+        raise AssertionError("unreachable")
+
+    async def _read_token_again(self) -> bool:
+        try:
+            response = await self._http.get("/api/config/page_config", params={"lanlan_name": self.character_name})
+            data = response.json()
+        except (httpx.HTTPError, ValueError):
+            return False
+        token = str(data.get("autostart_csrf_token") or "") if isinstance(data, dict) else ""
+        if not token:
+            return False
+        self._csrf_token = token
+        return True
 
     async def analyze_emotion(self, text: str) -> dict[str, Any]:
         """The call the page makes after every reply to pick the avatar's expression."""
@@ -618,7 +679,8 @@ class HeadlessFrontend:
         return None
 
     async def proactive_chat(
-        self, *, enabled_modes: list[str], base_interval_seconds: float, now: float | None = None
+        self, *, enabled_modes: list[str], base_interval_seconds: float, now: float | None = None,
+        is_music_occupied: bool = False, mini_game_invite_enabled: bool = True, theater_invite_enabled: bool = True,
     ) -> dict[str, Any]:
         """One firing of the page's proactive-chat timer. The message itself arrives on the websocket.
 
@@ -627,7 +689,9 @@ class HeadlessFrontend:
         there is no picture to capture or no window title to read, or when
         the last look at the screen was less than ten seconds ago. ``now`` is
         the caller's clock in seconds (the simulated one, in a run); without
-        it the machine's clock is used.
+        it the machine's clock is used. ``is_music_occupied`` and the two
+        invitation switches are what the page's features say (see
+        :mod:`tests.nekobox.frontend.features`); nothing plays here, ever.
         """
         modes = list(enabled_modes)
         screenshot: str | None = None
@@ -645,11 +709,11 @@ class HeadlessFrontend:
             "lanlan_name": self.character_name,
             "enabled_modes": modes,
             "is_playing_music": False,
-            "is_music_occupied": False,
+            "is_music_occupied": bool(is_music_occupied),
             "current_track": None,
             "music_cooldown": False,
-            "theater_invite_enabled": True,
-            "mini_game_invite_enabled": True,
+            "theater_invite_enabled": bool(theater_invite_enabled),
+            "mini_game_invite_enabled": bool(mini_game_invite_enabled),
             "base_interval_seconds": base_interval_seconds,
             "i18n_language": self.language,
             "render_language": self.language,

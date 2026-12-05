@@ -122,6 +122,19 @@ TOOLS: list[dict[str, Any]] = [
 ]
 TOOL_NAMES = tuple(tool["name"] for tool in TOOLS)
 
+#: Pressing something in the window: an option, a button of a card, a song, a recommendation. What can be
+#: pressed comes with a label in square brackets (``[b3]``) in what she sees; the engine knows what each
+#: label stands for (see :mod:`tests.nekobox.frontend.features`). Not among ``TOOLS`` until the engine
+#: carries it out.
+PRESS = _function(
+    "press",
+    "点窗口里的东西：开场的选项、确认卡片上的按钮、它给的歌、它推荐的内容。能点的东西前面有一个方括号里的编号，比如 [b3]。"
+    "不想点就不点，直接说话也行。结果是点了之后窗口里的变化。",
+    {"button": {"type": "string", "description": "要点的那个东西的编号，比如 b3"}},
+    ["button"],
+)
+FEATURE_TOOLS: list[dict[str, Any]] = [PRESS]
+
 
 @dataclass
 class ToolCall:
@@ -212,6 +225,20 @@ def read_leave(args: dict[str, Any]) -> tuple[str, int | None]:
     return how, int(min(max(round(want), 1), 5))
 
 
+def read_press(args: dict[str, Any]) -> str:
+    """The label of what she pressed, as the window shows it (``b3``); empty when she named none.
+
+    Read leniently: brackets, spaces, a capital letter, a bare number for ``b<number>``.
+    """
+    raw = args.get("button")
+    if isinstance(raw, bool) or not isinstance(raw, (str, int)):
+        return ""
+    label = str(raw).strip().strip("[]【】").strip().lower()
+    if label.isdigit():
+        label = "b" + label
+    return label
+
+
 def read_note(args: dict[str, Any]) -> dict[str, Any]:
     item = str(args.get("item") or "")
     verdict = str(args.get("verdict") or "")
@@ -229,11 +256,13 @@ def read_note(args: dict[str, Any]) -> dict[str, Any]:
 
 __all__ = [
     "Checking",
+    "FEATURE_TOOLS",
     "LEAVE_HOW",
     "MAX_WAIT_MINUTES",
     "MIN_WAIT_MINUTES",
     "NOTE_ITEMS",
     "NOTE_VERDICTS",
+    "PRESS",
     "TOOLS",
     "TOOL_NAMES",
     "ToolCall",
@@ -241,6 +270,7 @@ __all__ = [
     "read_checking",
     "read_leave",
     "read_note",
+    "read_press",
     "read_wait",
     "string_list",
 ]
