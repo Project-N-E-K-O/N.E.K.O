@@ -331,7 +331,6 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
         return None
     terms: List[str] = []
     seen: set[str] = set()
-    candidates = 0
     too_long = 0
     for item in well_formed:
         if isinstance(item, dict):
@@ -340,7 +339,6 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
             raw_term = item.get("term")
         else:
             raw_term = item
-        candidates += 1
         joined = _join_spaced_cjk(raw_term)
         if isinstance(joined, str) and len(joined.strip()) > _TERM_MAX_LEN:
             too_long += 1
@@ -361,10 +359,11 @@ def parse_extracted_terms(raw: str, shown_text: str) -> Optional[List[str]]:
         terms.append(term)
         if len(terms) >= USER_DIRECTIVE_EXTRACTION_MAX_TERMS:
             break
-    if not terms and candidates and too_long == candidates:
-        # Every candidate was over the store's limit: the model copied a whole
-        # phrase instead of distilling it. That is an unusable answer, not a
-        # refusal, so the caller tries the next tier.
+    if not terms and too_long:
+        # Nothing usable and at least one candidate was over the store's limit
+        # (the rest, if any, were dropped as empty or unsupported): the model
+        # copied a whole phrase instead of distilling it. That is an unusable
+        # answer, not a refusal, so the caller tries the next tier.
         return None
     return terms
 

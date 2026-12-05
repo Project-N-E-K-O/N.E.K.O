@@ -278,6 +278,12 @@ def test_an_answer_with_only_overlong_terms_is_a_failed_answer():
     # One usable term next to an overlong one: the usable one is kept.
     raw = json.dumps({"bans": [{"term": long_name}, {"term": "加班"}]}, ensure_ascii=False)
     assert dx.parse_extracted_terms(raw, f"别再提{long_name}和加班了") == ["加班"]
+    # Overlong next to a bare referent: nothing usable, still a failed answer.
+    raw = json.dumps({"bans": [{"term": long_name}, {"term": "这个"}]}, ensure_ascii=False)
+    assert dx.parse_extracted_terms(raw, f"别再提{long_name}和这个了") is None
+    # Only a bare referent (no overlong candidate): a plain empty answer.
+    raw = json.dumps({"bans": [{"term": "这个"}]}, ensure_ascii=False)
+    assert dx.parse_extracted_terms(raw, "别再提这个了") == []
 
 
 def test_overlong_answer_falls_back_to_the_conversation_tier(monkeypatch):

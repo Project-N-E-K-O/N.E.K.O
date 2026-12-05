@@ -1072,3 +1072,36 @@ def test_find_directive_term_hits(terms, text, expected):
     from memory.user_directives import find_directive_term_hits
 
     assert find_directive_term_hits(text, terms) == expected
+
+
+def test_full_and_half_width_forms_are_one_entry(tmp_path):
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="ＰＳ５", now=1000.0)
+    stored = mgr.record(name, locale="zh", kind="ban_topic", term="ps5", now=1001.0)
+    assert stored["hit_count"] == 2
+    assert len(mgr.get_active(name, now=1002.0)) == 1
+    # Removing either spelling removes the entry and blocks in-flight writes
+    # of the other spelling.
+    mark = mgr.removal_mark()
+    assert mgr.remove(name, "PS5") is True
+    assert mgr.get_active(name, now=1003.0) == []
+    assert mgr.record(
+        name, locale="zh", kind="ban_topic", term="ＰＳ５", now=1004.0,
+        unless_removed_since=mark,
+    ) == {}
+
+
+def test_failed_save_on_remove_and_clear_is_not_reported_as_done(tmp_path, monkeypatch):
+    from memory.user_directives import _SAVE_FAILED
+
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0)
+    monkeypatch.setattr(mgr, "_save_unlocked", lambda n, raise_on_error=False: _SAVE_FAILED)
+    assert mgr.remove(name, "考研") is False
+    assert mgr.get_active_terms(name, now=1001.0) == ["考研"]
+    mgr.clear(name)
+    monkeypatch.undo()
+    # The file was never cleared, so the entry is still there after the failure.
+    assert mgr.get_active_terms(name, now=1002.0) == ["考研"]
