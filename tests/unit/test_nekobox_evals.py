@@ -947,7 +947,7 @@ def test_the_problem_list_names_what_the_run_showed_with_where_to_look(run_dir, 
     assert not [name for name in issues if name.startswith("loop_never_worked")], "three days are too few to call a loop silent"
     monkeypatch.setattr(report_module, "MIN_DAYS_FOR_LOOP_FINDINGS", 3)
     issues = {issue["id"]: issue for issue in report_module.build(run_dir, box=box)["product_issues"]}
-    assert issues["loop_never_worked:auto_promote"]["kind"] == "product" and "1.0" in issues["loop_never_worked:auto_promote"]["detail"]
+    assert issues["loop_never_worked:auto_promote"]["kind"] == "product" and "0.95" in issues["loop_never_worked:auto_promote"]["detail"]
     assert issues["loop_never_worked:persona_refine"]["kind"] == "by_design"
     assert "loop_never_worked:organizer" not in issues, "a loop that has nothing to do in a sandbox is not a finding"
     assert issues["dead_host:dead.example"]["evidence"] == [{"type": "neko_call", "seq": 1}, {"type": "neko_call", "seq": 2}, {"type": "neko_call", "seq": 3}]

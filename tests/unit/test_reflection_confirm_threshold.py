@@ -90,7 +90,7 @@ def _pass_at(moment: datetime):
     class _Clock(datetime):
         @classmethod
         def now(cls, tz=None):
-            return moment if tz is None else moment.replace(tzinfo=tz)
+            return moment if tz is None else moment.astimezone(tz)
 
     return patch("memory.reflection.promotion.datetime", _Clock)
 

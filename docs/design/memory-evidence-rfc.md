@@ -149,7 +149,11 @@ from a zero score is already slightly under 1.0 when the promotion pass reads
 it; a threshold of exactly 1.0 never let it through. A score of 1.0 stays at or
 above 0.95 for about 2.2 days after its last signal (`30 * log2(1 / 0.95)`),
 and the score-driven pass runs right after the surfaced-feedback check and
-every three minutes besides.
+every three minutes besides. With long-term memory sync on, only the organizing
+device runs that pass: a confirmation given on another device counts once the
+organizer, or a device that takes the role over after two hours without
+renewal, reads it within those 2.2 days on its own clock. Read later, the
+reflection stays pending until it is brought up and confirmed again (2.0).
 
 The tier is a decision result, not always the literal stored `status` field.
 With powerful memory enabled:

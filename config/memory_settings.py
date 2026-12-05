@@ -34,6 +34,11 @@ TIME_COMPRESSED_TABLE_NAME = "time_indexed_compressed"
 # exactly 1.0 never let it through. At 0.95 a score of 1.0 counts while it is
 # read within 30 * log2(1 / 0.95) ≈ 2.2 days of its last signal; the score-driven
 # pass runs right after the feedback check and every few minutes besides.
+# With sync on, only the organizing device runs that pass (memory.organizer): a
+# confirmation given on another device counts once the organizer, or a device
+# that takes the role over after two hours without renewal, reads it within
+# those 2.2 days (on its own clock). Read later, it stays pending until it is
+# brought up and confirmed again, which takes it to 2.0.
 EVIDENCE_CONFIRMED_THRESHOLD = 0.95  # score ≥ 0.95 → confirmed
 EVIDENCE_PROMOTED_THRESHOLD = 2.0    # score ≥ 2 → promoted
 EVIDENCE_ARCHIVE_THRESHOLD = -2.0    # score ≤ -2 → archive_candidate
