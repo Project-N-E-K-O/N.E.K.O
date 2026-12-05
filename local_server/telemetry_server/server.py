@@ -46,6 +46,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request, Depends
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel
 
 from models import TelemetrySubmission, SubmitResponse, model_to_dict, model_to_json, model_from_json
 from security import verify_signature, verify_timestamp, RateLimiter, DEFAULT_HMAC_SECRET
@@ -57,7 +58,7 @@ from storage import TelemetryStorage, normalize_steam_id, normalize_device_hw
 
 HMAC_SECRET = os.getenv("TELEMETRY_HMAC_SECRET", DEFAULT_HMAC_SECRET)
 DB_PATH = os.getenv("TELEMETRY_DB_PATH", "./data/telemetry.db")
-ADMIN_TOKEN = os.getenv("TELEMETRY_ADMIN_TOKEN", "")
+ADMIN_TOKEN = os.getenv("TELEMETRY_ADMIN_TOKEN", "").strip()
 MAX_BODY_SIZE = 512 * 1024  # 512 KB wire-byte limit, usually <=50 KB after gzip.
 # Decompressed-byte limit. Typical client payloads are 5-50 KB raw, and future telemetry still fits 1 MB;
 # allow 2 MB headroom while bounding gzip bombs, even with 1:1000 ratios, to 2 MB.
@@ -129,27 +130,59 @@ def _decompress_if_gzip(body_bytes: bytes, content_encoding: str) -> bytes:
         raise HTTPException(400, f"Invalid gzip body: {e}")
 
 
+_INSECURE_PLACEHOLDER_TOKENS = frozenset({"please-change-me", "changeme"})
+
+
+def _is_admin_token_configured(admin_token: str) -> bool:
+    normalized = (admin_token or "").strip().lower()
+    return bool(normalized) and normalized not in _INSECURE_PLACEHOLDER_TOKENS
+
+
 def _extract_token(request: Request) -> str:
-    """Extract the admin token from the header or the URL ?token= param."""
-    # Prefer URL parameters for direct browser dashboard access.
-    url_token = request.query_params.get("token", "").strip()
-    if url_token:
-        return url_token
-    # Then try the Authorization header.
+    """Extract the admin token from the Authorization header."""
     auth = request.headers.get("Authorization", "")
     return (auth[len("Bearer "):] if auth.startswith("Bearer ") else auth).strip()
 
 
 def require_admin(request: Request):
-    if not ADMIN_TOKEN:
-        raise HTTPException(503, "Admin API not configured (set TELEMETRY_ADMIN_TOKEN env var on server)")
+    expected_token = (ADMIN_TOKEN or "").strip()
+    if not _is_admin_token_configured(expected_token):
+        raise HTTPException(503, "Admin API not configured (set a non-placeholder TELEMETRY_ADMIN_TOKEN env var on server)")
     token = _extract_token(request)
     # Constant-time comparison: the admin endpoint exposes device_id / steam_user_id,
     # and a plain != leaks byte-by-byte match progress to a timing side channel.
     # compare_digest eliminates that. Guard non-ASCII first: compare_digest raises
-    # TypeError on non-ASCII str, otherwise ?token=é turns a 401 into a 500.
-    if not token or not token.isascii() or not ADMIN_TOKEN.isascii() or not hmac.compare_digest(token, ADMIN_TOKEN):
+    # TypeError on non-ASCII str, otherwise a non-ASCII Authorization header turns a 401 into a 500.
+    if (
+        not token
+        or not expected_token
+        or not token.isascii()
+        or not expected_token.isascii()
+        or not hmac.compare_digest(token, expected_token)
+    ):
         raise HTTPException(401, "Invalid admin token")
+
+
+async def _read_limited_body(request: Request, max_bytes: int) -> bytes:
+    """Stream request body chunks and enforce max_bytes before buffering."""
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > max_bytes:
+                raise HTTPException(413, "Payload too large")
+        except ValueError:
+            pass
+
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        if not chunk:
+            continue
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(413, "Payload too large")
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 # ---------------------------------------------------------------------------
@@ -159,10 +192,8 @@ def require_admin(request: Request):
 @app.post("/api/v1/telemetry", response_model=SubmitResponse)
 async def submit_telemetry(request: Request):
     """Receive telemetry. Validation flow: body size → decompress → timestamp → HMAC signature → rate limit → store."""
-    # Wire-body limit: usually <=50 KB gzipped, with 512 KB headroom.
-    body_bytes = await request.body()
-    if len(body_bytes) > MAX_BODY_SIZE:
-        raise HTTPException(413, "Payload too large")
+    # Wire-body limit: usually <=50 KB gzipped, with 512 KB headroom; stream-bounded to prevent chunked OOM.
+    body_bytes = await _read_limited_body(request, MAX_BODY_SIZE)
 
     # Decompress Content-Encoding: gzip; pass older clients without the header through unchanged.
     body_bytes = _decompress_if_gzip(body_bytes, request.headers.get("Content-Encoding", ""))
@@ -333,11 +364,23 @@ async def admin_canonical_rebuild():
     return {"events_processed": processed, "canonical_count": canonicals}
 
 
-@app.post("/api/v1/admin/canonical/denylist", dependencies=[Depends(require_admin)])
-async def admin_canonical_denylist(steam_user_id: str):
+class DenylistRequest(BaseModel):
+    steam_user_id: str
+
+
+def _reject_denylist_query_param(request: Request) -> None:
+    if "steam_user_id" in request.query_params:
+        raise HTTPException(400, "steam_user_id must be provided in JSON body")
+
+
+@app.post(
+    "/api/v1/admin/canonical/denylist",
+    dependencies=[Depends(require_admin), Depends(_reject_denylist_query_param)],
+)
+async def admin_canonical_denylist(payload: DenylistRequest):
     """Account deletion: Steam64 into denylist (prevents resurrection) + redact source data + delete edges + recompute."""
     async with _canonical_lock:
-        sid = await asyncio.to_thread(storage.add_steam_id_to_denylist, steam_user_id)
+        sid = await asyncio.to_thread(storage.add_steam_id_to_denylist, payload.steam_user_id)
         if not sid:
             raise HTTPException(400, "invalid steam_user_id")
         await asyncio.to_thread(storage.recompute_canonical)
@@ -347,6 +390,45 @@ async def admin_canonical_denylist(steam_user_id: str):
 # ---------------------------------------------------------------------------
 # Periodic maintenance.
 # ---------------------------------------------------------------------------
+
+_DEFAULT_RETENTION_DAYS = 180
+_MIN_RETENTION_DAYS = 30
+_background_tasks: list[asyncio.Task] = []
+
+
+def _get_retention_days() -> int:
+    raw = os.getenv("TELEMETRY_RETENTION_DAYS", str(_DEFAULT_RETENTION_DAYS)).strip()
+    try:
+        parsed = int(raw)
+    except ValueError:
+        parsed = _DEFAULT_RETENTION_DAYS
+    return max(parsed, _MIN_RETENTION_DAYS)
+
+
+async def _periodic_prune():
+    """Daily cleanup of expired raw events and instrument aggregates."""
+    await asyncio.sleep(60)
+    while True:
+        try:
+            retention_days = _get_retention_days()
+            deleted_events = await asyncio.to_thread(
+                storage.prune_old_events, max_days=retention_days
+            )
+            deleted_instruments = await asyncio.to_thread(
+                storage.prune_old_instruments, max_days=retention_days
+            )
+            if deleted_events or deleted_instruments:
+                logger.info(
+                    "Periodic prune completed (retention_days=%d, events=%d, instruments=%d)",
+                    retention_days,
+                    deleted_events,
+                    deleted_instruments,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("periodic prune failed")
+        await asyncio.sleep(86400)
 
 async def _periodic_rate_limiter_cleanup():
     """Hourly cleanup of rate-limit records for inactive devices, preventing slow memory bloat."""
@@ -388,6 +470,12 @@ async def _periodic_canonical_rebuild():
 
 @app.on_event("startup")
 async def on_startup():
+    # Suppress uvicorn access logging so client IPs and query parameters are never emitted.
+    access_logger = logging.getLogger("uvicorn.access")
+    access_logger.handlers = []
+    access_logger.propagate = False
+    access_logger.disabled = True
+
     rate_limiter.cleanup_stale()
     # Synchronize canonical_map at startup using only millisecond-scale recomputation/union-find over existing edges,
     # without scanning events, so the first post-restart /canonical/metrics matches current edges.
@@ -399,11 +487,27 @@ async def on_startup():
         await asyncio.to_thread(storage.recompute_canonical)
     except Exception:
         logger.exception("startup canonical recompute failed")
-    asyncio.create_task(_periodic_rate_limiter_cleanup())
-    asyncio.create_task(_periodic_canonical_rebuild())
+    _background_tasks.clear()
+    _background_tasks.extend([
+        asyncio.create_task(_periodic_rate_limiter_cleanup()),
+        asyncio.create_task(_periodic_canonical_rebuild()),
+        asyncio.create_task(_periodic_prune()),
+    ])
     logger.info(f"Telemetry server started. DB={DB_PATH}")
-    if not ADMIN_TOKEN:
+    if not ADMIN_TOKEN or not ADMIN_TOKEN.strip():
         logger.warning("⚠ TELEMETRY_ADMIN_TOKEN not set — admin API disabled")
+    elif ADMIN_TOKEN.strip().lower() in _INSECURE_PLACEHOLDER_TOKENS:
+        logger.warning("⚠ TELEMETRY_ADMIN_TOKEN uses an insecure placeholder value — admin API disabled")
+
+
+@app.on_event("shutdown")
+async def on_shutdown():
+    tasks = list(_background_tasks)
+    _background_tasks.clear()
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 # ---------------------------------------------------------------------------
@@ -423,7 +527,7 @@ if __name__ == "__main__":
         Path(DB_PATH).parent.mkdir(parents=True, exist_ok=True)
         storage = TelemetryStorage(DB_PATH)
     if args.admin_token:
-        ADMIN_TOKEN = args.admin_token
+        ADMIN_TOKEN = args.admin_token.strip()
 
     import uvicorn
-    uvicorn.run(app, host=args.host, port=args.port, log_level="info")
+    uvicorn.run(app, host=args.host, port=args.port, log_level="info", access_log=False)

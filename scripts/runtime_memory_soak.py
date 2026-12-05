@@ -124,6 +124,7 @@ async def _embedding_cycle(args: argparse.Namespace, cycle: int) -> dict[str, An
         VECTORS_MODEL_PROFILE_ID,
         VECTORS_QUANTIZATION,
     )
+    from memory._embeddings.schema import EmbeddingPurpose
     from memory.embeddings import EmbeddingService
 
     model_root = Path(args.embedding_root).resolve()
@@ -143,7 +144,9 @@ async def _embedding_cycle(args: argparse.Namespace, cycle: int) -> dict[str, An
         if not await service.request_load():
             reason = service.disable_reason() or "embedding_load_unavailable"
             raise FeatureUnavailable(reason)
-        vector = await service.embed(SYNTHETIC_EMBEDDING_TEXT)
+        vector = await service.embed(
+            SYNTHETIC_EMBEDDING_TEXT, purpose=EmbeddingPurpose.DOCUMENT,
+        )
         if vector is None:
             raise RuntimeError("embedding_inference_returned_none")
         active = _checkpoint(args, f"cycle_{cycle:04d}_embedding_active")
@@ -199,19 +202,28 @@ async def _ocr_cycle(args: argparse.Namespace, cycle: int) -> dict[str, Any]:
 
 
 async def _browser_cycle(args: argparse.Namespace, cycle: int) -> dict[str, Any]:
-    from brain.browser_use_adapter import BrowserUseAdapter
+    import tempfile
 
-    adapter = BrowserUseAdapter(headless=not args.headed)
-    if not adapter._ready_import:
-        raise FeatureUnavailable("browser_use_import_unavailable")
-    session = await adapter._get_browser_session()
-    try:
-        await session.start()
-        adapter._session_ever_started = True
-        active = _checkpoint(args, f"cycle_{cycle:04d}_browser_use_active")
-    finally:
-        await adapter.close()
-    del session, adapter
+    from nekopower.builtin.browser.session import BrowserError, BrowserSession
+    from nekopower.builtin.browser.settings import BrowserSettings, BrowserSettingsStore
+
+    # A browser installed on this machine, on a throwaway profile directory
+    # that is removed once the browser is closed, whether it started or not:
+    # a soak of many cycles would otherwise fill the disk with profiles.
+    # (What the browser still holds open for a moment on Windows is left.)
+    with tempfile.TemporaryDirectory(prefix="neko-browser-soak-", ignore_cleanup_errors=True) as root:
+        store = BrowserSettingsStore(Path(root))
+        store.save(BrowserSettings(headless=not args.headed))
+        session = BrowserSession(settings=store)
+        try:
+            try:
+                await session.start()
+            except BrowserError as exc:
+                raise FeatureUnavailable("browser_unavailable") from exc
+            active = _checkpoint(args, f"cycle_{cycle:04d}_browser_use_active")
+        finally:
+            await session.close()
+        del session
     released = await _released_checkpoint(
         args, f"cycle_{cycle:04d}_browser_use_released"
     )

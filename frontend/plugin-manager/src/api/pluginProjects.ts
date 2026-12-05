@@ -2,6 +2,7 @@ import type { AxiosError } from 'axios'
 import { del, get, post, put } from './index'
 import { openLocalPath } from '@/utils/openExternal'
 import { readErrorCode } from '@/utils/request'
+import type { ToolErrorCode, ToolProgress, ToolProgressPhase, ToolRuntimeStatus } from './pluginToolRuntime'
 
 export interface PluginProjectRequest {
   parent_dir: string
@@ -67,6 +68,14 @@ export interface AuthoringProject {
     | 'reload_failed'
     | 'startup_degraded'
     | null
+  /** The familiar project the plugin is written for; set by the familiar space, kept after a person edits it. */
+  familiar_project: string | null
+  /** That familiar project's directory; set together with `familiar_project`. */
+  familiar_workdir: string | null
+  /** Whether the folder is `familiar_workdir` or right below it; null without a familiar project. Only reported, never fixed. */
+  binding: 'valid' | 'invalid' | null
+  /** In development: not offered to the task brain or the main dialogue, not hot reloaded. */
+  in_development: boolean
 }
 
 const config = {
@@ -86,6 +95,16 @@ export const updatePluginProjectMetadata = (
   metadata: PluginProjectMetadata
 ): Promise<AuthoringProject> =>
   put(`/plugin-projects/${encodeURIComponent(projectId)}/metadata`, metadata, config)
+/** A running plugin is reloaded once; a failed reload keeps the saved state. */
+export const setPluginProjectDevelopment = (
+  projectId: string,
+  inDevelopment: boolean
+): Promise<AuthoringProject> =>
+  put(
+    `/plugin-projects/${encodeURIComponent(projectId)}/in-development`,
+    { in_development: inDevelopment },
+    config
+  )
 /** Stops and unloads the project plugin, then forgets the project; its files are kept. */
 export const removePluginProject = (projectId: string): Promise<unknown> =>
   del(`/plugin-projects/${encodeURIComponent(projectId)}`, config)
@@ -127,6 +146,19 @@ export interface PublishRepositoryState {
   detached: boolean
   /** True only when the upstream is origin/<branch> and equals HEAD; null without HEAD, upstream or branch. */
   head_pushed: boolean | null
+  /**
+   * The git push that gets HEAD to its origin branch, quoted for the shell (HEAD
+   * stands for the branch); null when no push is due, or when the origin branch
+   * name cannot be quoted literally.
+   */
+  push_command: string | null
+  /**
+   * The branch quoted as one shell argument, for `git init -b` and the push
+   * hints; null without a branch or when no quoting keeps it literal.
+   */
+  branch_argument: string | null
+  /** The upstream (`remote/branch`) quoted the same way, for the push hints; null likewise. */
+  upstream_argument: string | null
   /** Same definition as the CLI publish gate. */
   worktree_clean: boolean | null
   /** The first changed paths when the worktree is not clean. */
@@ -163,6 +195,8 @@ export interface PublishStatus {
   /** Standard GitHub Actions files keyed by path. */
   actions: Record<string, 'ADD' | 'CURRENT' | 'UPGRADE' | 'CONFLICT'>
   remote: PublishRemoteState | null
+  /** The plugin directory quoted as one shell argument; null when no quoting keeps it literal. */
+  plugin_dir_argument: string | null
   /** Recent commits and uncommitted changes; null without the plugin's own repository. */
   workspace: WorkspaceLog | null
 }
@@ -199,13 +233,47 @@ export interface Toolchain {
   git: { installed: boolean; version: string | null; user_name: string | null; user_email: string | null }
   uv: { installed: boolean; version: string | null }
   gh: { installed: boolean; version: string | null; authenticated: boolean; login: string | null }
-  /** Checks, repository creation and publishing need a N.E.K.O source checkout. */
-  source_checkout: boolean
+  /** Checks, repository creation and publishing run the CLI through the plugin tool environment. */
+  tool_environment: ToolEnvironmentState
+  tool_environment_error: string | null
+  /** A shared tool layer code, or this environment's own, for localized text. */
+  tool_environment_error_code: ToolEnvironmentErrorCode | null
+  /** While preparing: the latest phase, or `creating_environment` once uv and Python are ready. */
+  tool_progress: ToolEnvironmentProgress | null
+  /** uv and Python of the shared plugin tool layer. */
+  tools: ToolRuntimeStatus
+}
+
+export type ToolEnvironmentState = 'source' | 'ready' | 'preparing' | 'missing' | 'failed' | 'unavailable'
+export type ToolEnvironmentErrorCode = ToolErrorCode | 'resources_unavailable' | 'environment_failed'
+export interface ToolEnvironmentProgress extends Omit<ToolProgress, 'phase'> {
+  phase: ToolProgressPhase | 'creating_environment'
+}
+export interface ToolEnvironmentStatus {
+  state: ToolEnvironmentState
+  error: string | null
+  error_code: ToolEnvironmentErrorCode | null
+  tool_progress: ToolEnvironmentProgress | null
+  tools: ToolRuntimeStatus
 }
 
 /** The publishing tools of the machine running the server, seen from the project folder. Local reads only. */
 export const getPluginToolchain = (projectId: string): Promise<Toolchain> =>
   get(`/plugin-projects/${encodeURIComponent(projectId)}/toolchain`, config)
+
+export const preparePluginToolEnvironment = (): Promise<ToolEnvironmentStatus> =>
+  post('/plugin-projects/tool-environment', {}, config)
+
+export interface ProjectWorkflowChange {
+  path: string
+  status: 'ADD' | 'CURRENT' | 'UPGRADE' | 'CONFLICT'
+}
+
+export const previewProjectWorkflows = (projectId: string): Promise<ProjectWorkflowChange[]> =>
+  get(`/plugin-projects/${encodeURIComponent(projectId)}/workflows`, config)
+
+export const applyProjectWorkflows = (projectId: string): Promise<ProjectWorkflowChange[]> =>
+  post(`/plugin-projects/${encodeURIComponent(projectId)}/workflows`, {}, config)
 
 /** `fresh` bypasses the server's GitHub cache (an explicit refresh); rate limits still apply. */
 export const getPluginProjectPublishStatus = (
@@ -253,6 +321,18 @@ export type MarketPublicationStatus =
   | 'approved'
   | 'superseded'
   | 'rejected'
+  | 'accepted'
+  | 'waiting_build'
+  | 'verifying'
+  | 'retry_wait'
+  | 'platform_attention'
+
+export function isMarketPublicationStatus(status: string): status is MarketPublicationStatus {
+  return [
+    'published', 'already_published', 'pending_review', 'approved', 'superseded', 'rejected',
+    'accepted', 'waiting_build', 'verifying', 'retry_wait', 'platform_attention',
+  ].includes(status)
+}
 
 export interface PublishTask {
   task_id: string
@@ -265,6 +345,8 @@ export interface PublishTask {
   market_status: MarketPublicationStatus | null
   /** The Market's release review candidate, when it answered with one. */
   market_candidate_id: number | null
+  /** The Market's publication receipt, when it answered with one. */
+  market_request_id: number | null
   /** Bounded tail of the CLI output. */
   log: string[]
   started_at: number | null

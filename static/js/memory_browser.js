@@ -332,7 +332,7 @@
     function visitPeerLabel(peer) {
         const rawName = peer && typeof peer.display_name === 'string' ? peer.display_name.trim() : '';
         const code = peer && typeof peer.short_id === 'string' ? peer.short_id : '';
-        return { name: rawName || visitText('unnamed', '未命名'), code: code };
+        return { name: rawName || visitText('speakerPeerCat', '对方猫娘'), code: code };
     }
 
     function visitPeerCatGroups(peer) {
@@ -568,12 +568,12 @@
         if (action.kind === 'forget') {
             const label = visitPeerLabel(action.peer);
             message.textContent = visitText('forgetPersonConfirm',
-                '只清她（当前角色「{{catgirl}}」）对「{{name}} · {{code}}」的串门记忆，并连带清掉本机这边与这个人的串门史（名册条目、上次串门摘要）；其他角色对这个人的串门记忆不受影响。只清本机：对方机器上的副本无法远程清除。本机已保存的串门转录正文不会被删除，黑名单也不受影响。',
+                '只清她（当前角色「{{catgirl}}」）对「{{name}} · {{code}}」的串门记忆，并连带清掉本机这边与这个人的串门史（名册条目、上次串门摘要、记成日记时留下的共同经历）；其他角色对这个人的串门记忆不受影响。只清本机：对方机器上的副本无法远程清除。本机已保存的串门转录正文不会被删除，黑名单也不受影响。',
                 { catgirl: action.catgirl, name: label.name, code: label.code });
             ok.textContent = visitText('confirmForget', '确认清除');
         } else if (action.kind === 'forget_all') {
             message.textContent = visitText('forgetAllConfirm',
-                '将清除本机的串门记忆（串门记忆区、名册、上次串门摘要），并连带清掉本机这边的串门史。只清本机：对方机器上的副本无法远程清除。本机已保存的串门转录正文不会被删除，黑名单也不受影响。');
+                '将清除本机的串门记忆（串门记忆区、名册、上次串门摘要、记成日记时留下的共同经历），并连带清掉本机这边的串门史。只清本机：对方机器上的副本无法远程清除。本机已保存的串门转录正文不会被删除，黑名单也不受影响。');
             scope.hidden = !action.catgirl;
             scopeLabel.textContent = visitText('forgetAllOnlyCurrent', '只清当前角色「{{name}}」（不勾选则清除这台电脑上所有角色的串门记忆）',
                 { name: action.catgirl });
@@ -806,12 +806,15 @@
         const li = createVisitElement('li', 'memory-visit-item');
         const row = createVisitElement('div', 'memory-visit-row');
         const label = createVisitElement('span', 'memory-visit-row-label');
-        const name = typeof item.peer_display_name === 'string' && item.peer_display_name.trim()
-            ? item.peer_display_name.trim()
-            : visitText('unnamed', '未命名');
+        const rawName = typeof item.peer_display_name === 'string' ? item.peer_display_name.trim() : '';
+        const shortCode = typeof item.peer_short_code === 'string' ? item.peer_short_code : '';
+        const name = rawName
+            || (shortCode
+                ? visitText('speakerPeerCat', '对方猫娘') + ' ' + shortCode
+                : visitText('unnamed', '未命名'));
         label.appendChild(createVisitElement('span', 'memory-visit-name', name));
         const metaParts = [
-            typeof item.peer_short_code === 'string' ? item.peer_short_code : '',
+            rawName ? shortCode : '',
             visitRoleLabel(item.role),
             formatVisitDateTime(item.started_at)
         ];
@@ -4083,6 +4086,11 @@
                 '当前存储位置还未就绪。请先完成存储位置选择、恢复或等待迁移完成，然后再查看记忆。'
             );
             editDiv.appendChild(placeholder);
+            window.__nekoMemoryLimitedMode = true;
+            if (window.nekoMemoryImprint && typeof window.nekoMemoryImprint.setActiveTab === 'function') {
+                window.nekoMemoryImprint.setActiveTab('recent');
+            }
+            window.dispatchEvent(new CustomEvent('neko:memory-limited-state'));
         }
 
         const saveRow = document.getElementById('save-row');
@@ -4772,6 +4780,7 @@
             Array.from(document.getElementById('memory-file-list').children).forEach(function (item) {
                 setRoleSelected(item, item === listItem);
             });
+            window.dispatchEvent(new CustomEvent('neko:memory-refresh-overview'));
             return;
         }
         await selectMemoryFile(
@@ -5208,6 +5217,18 @@
                 const bubble = document.createElement('div');
                 bubble.className = 'chat-bubble';
                 bubble.textContent = content;
+                bubble.tabIndex = 0;
+                bubble.title = translate('memory.doubleClickToEditBubble', '双击可编辑本条内容');
+                bubble.addEventListener('dblclick', function () {
+                    beginBubbleInlineEdit(bubble, msg, 'ai');
+                });
+                bubble.addEventListener('keydown', function (ev) {
+                    if (ev.target !== bubble) return;
+                    if ((ev.key === 'Enter' || ev.key === 'F2') && !bubble.classList.contains('is-inline-editing')) {
+                        ev.preventDefault();
+                        beginBubbleInlineEdit(bubble, msg, 'ai');
+                    }
+                });
                 contentWrapper.appendChild(bubble);
 
                 if (timeStr) {
@@ -5236,6 +5257,18 @@
                 const bubble = document.createElement('div');
                 bubble.className = 'chat-bubble';
                 bubble.textContent = msg.text;
+                bubble.tabIndex = 0;
+                bubble.title = translate('memory.doubleClickToEditBubble', '双击可编辑本条内容');
+                bubble.addEventListener('dblclick', function () {
+                    beginBubbleInlineEdit(bubble, msg, 'human');
+                });
+                bubble.addEventListener('keydown', function (ev) {
+                    if (ev.target !== bubble) return;
+                    if ((ev.key === 'Enter' || ev.key === 'F2') && !bubble.classList.contains('is-inline-editing')) {
+                        ev.preventDefault();
+                        beginBubbleInlineEdit(bubble, msg, 'human');
+                    }
+                });
                 contentWrapper.appendChild(bubble);
 
                 const deleteWrapper = document.createElement('div');
@@ -5266,6 +5299,62 @@
         } else {
             chatData[idx].text = value;
         }
+    }
+
+    function beginBubbleInlineEdit(bubbleEl, msgRef, role) {
+        if (!bubbleEl || bubbleEl.classList.contains('is-inline-editing')) return;
+        const rowEl = bubbleEl.closest('.chat-item');
+        if (rowEl && rowEl.classList.contains('is-leaving')) return;
+        const currentIdx = chatData.indexOf(msgRef);
+        if (currentIdx < 0) return;
+        const msg = chatData[currentIdx];
+        if (!msg) return;
+        const originalText = role === 'ai'
+            ? (function () {
+                const m = String(msg.text || '').match(/^(\[[^\]]+\])([\s\S]*)$/);
+                return (m && m[2]) ? m[2].trim() : String(msg.text || '');
+            })()
+            : String(msg.text || '');
+
+        bubbleEl.classList.add('is-inline-editing');
+        bubbleEl.textContent = '';
+        const textarea = document.createElement('textarea');
+        textarea.className = 'chat-bubble-inline-input';
+        textarea.value = originalText;
+        bubbleEl.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+
+        let committed = false;
+        function finish(commit) {
+            if (committed) return;
+            committed = true;
+            const nextVal = textarea.value.trim();
+            bubbleEl.classList.remove('is-inline-editing');
+            const liveIdx = chatData.indexOf(msgRef);
+            if (commit && nextVal && nextVal !== originalText && liveIdx >= 0) {
+                if (role === 'ai') {
+                    updateAIContent(liveIdx, ' ' + nextVal);
+                } else {
+                    chatData[liveIdx].text = nextVal;
+                }
+                setMemoryDirty(true);
+                bubbleEl.textContent = nextVal;
+            } else {
+                bubbleEl.textContent = originalText;
+            }
+        }
+
+        textarea.addEventListener('blur', function () { finish(true); });
+        textarea.addEventListener('keydown', function (ev) {
+            if (ev.key === 'Escape') {
+                ev.preventDefault();
+                finish(false);
+            } else if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) {
+                ev.preventDefault();
+                finish(true);
+            }
+        });
     }
     // 备忘录正文里 LLM 按 SUMMARY_STALE_HINT 约定，用 `---` 单独占行的分隔符
     // 把"较久前"尾段从主体切开。这里识别"`---` 单独成行（前后都换行了）"——
@@ -5634,6 +5723,9 @@
         }
         setMemoryCurrentRoleName(currentCatName);
         setMemoryRolePanelOpen(false, false);
+        window.dispatchEvent(new CustomEvent('neko:memory-character-selected', {
+            detail: { catName: currentCatName, filename: filename },
+        }));
         const editDiv = document.getElementById('memory-chat-edit');
 
         // 清空并使用 textContent 设置加载中状态
@@ -5867,9 +5959,23 @@
                 }
                 return true;
             } else {
-                const errorMsg = data.error || (window.t ? window.t('common.unknownError') : '未知错误');
+                const code = data && typeof data.code === 'string' ? data.code : '';
+                let errorMsg;
+                if (code === 'RECENT_FILE_CONFLICT') {
+                    errorMsg = translate(
+                        'memory.recentFileConflict',
+                        data.error || '近期记忆已在其他任务中更新，请重新加载并合并后再保存'
+                    );
+                } else if (code === 'RECENT_FILE_THEATER_READONLY') {
+                    errorMsg = translate(
+                        'memory.recentFileTheaterReadonly',
+                        data.error || '小剧场记忆不能在记忆浏览器中编辑，请重新加载后再保存'
+                    );
+                } else {
+                    errorMsg = data.error || translate('common.unknownError', '未知错误');
+                }
                 if (stillTargetsSavedSelection()) {
-                    showSaveStatus(window.t ? window.t('memory.saveFailed', { error: errorMsg }) : '保存失败：' + errorMsg, false);
+                    showSaveStatus(translate('memory.saveFailed', '保存失败：{{error}}', { error: errorMsg }), false);
                 }
                 return false;
             }

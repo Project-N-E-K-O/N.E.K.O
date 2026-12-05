@@ -27,6 +27,7 @@ from websockets import exceptions as web_exceptions
 from utils.screenshot_utils import overlay_avatar_annotation
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
+from main_logic.music_context import bind_listening_packet, reset_listening_packet
 from main_logic.session_state import SessionEvent
 from services.chat_sync.source import is_chat_input_source, mark_turn_origin
 from utils.external_route_registry import RouteClaim
@@ -37,6 +38,8 @@ from ._shared import (
     _TEXT_SESSION_INPUT_TYPES,
     _IMAGE_INPUT_TYPES,
     _LIVE_VISION_STREAM_INPUT_TYPES,
+    _LIVE_VISION_RECENT_SECONDS,
+    _is_live_share_frame,
     FRONTEND_START_SESSION_TIMEOUT_SECONDS,
     logger,
 )
@@ -98,7 +101,10 @@ class StreamingMixin:
                 "code": "MEMORY_SERVER_COOLDOWN",
                 "details": {"wait_time": time_left}
             })))
-            self.sync_message_queue.put({'type': 'system', 'data': 'turn end'})
+            turn_end_msg = {'type': 'system', 'data': 'turn end'}
+            if self._close_turn_tool_state():
+                turn_end_msg['acted_through_tools'] = True
+            self.sync_message_queue.put(turn_end_msg)
             if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
                 self._fire_task(self.websocket.send_json({'type': 'system', 'data': 'turn end'}))
         return True
@@ -158,7 +164,11 @@ class StreamingMixin:
                     # session to text; continue dropping plain text. avatar_drop_image/user_image,
                     # however, are explicit one-shot attachments and must retain their offline-vision contract. screen /
                     # camera continue using valid realtime paths. Audio never appears during buffering.
+                    # Symmetrically, live share frames buffered while the session was rebuilt as text are
+                    # stale environment frames, not attachments: a text session would keep them as the
+                    # user's next message images and resend them on every later turn.
                     dropped_text_for_voice = 0
+                    dropped_live_frames_for_text = 0
                     for index, message in enumerate(pending_messages):
                         msg_input_type = message.get("input_type")
                         # Keep the current item in the rollback window until
@@ -185,6 +195,13 @@ class StreamingMixin:
                                 ):
                                     self.note_stream_input_ingress(message)
                                     dropped_text_for_voice += 1
+                                    next_unprocessed = index + 1
+                                    continue
+                                if (
+                                    _is_live_share_frame(message)
+                                    and self._live_share_frame_targets_text_session()
+                                ):
+                                    dropped_live_frames_for_text += 1
                                     next_unprocessed = index + 1
                                     continue
                                 result = await self._process_stream_input(
@@ -217,6 +234,13 @@ class StreamingMixin:
                             self.lanlan_name,
                             dropped_text_for_voice,
                         )
+                    if dropped_live_frames_for_text:
+                        logger.info(
+                            "[%s] _flush_pending_input_data: dropped %d cached live share "
+                            "frame(s) because final session is text mode",
+                            self.lanlan_name,
+                            dropped_live_frames_for_text,
+                        )
                 except asyncio.CancelledError:
                     raise
                 except Exception as e:
@@ -232,6 +256,69 @@ class StreamingMixin:
             async with self.input_cache_lock:
                 release_gate()
     
+    def _live_share_frame_targets_text_session(self) -> bool:
+        """Whether a live share frame would land in the text session's attachment queue.
+
+        Independent ASR stages live frames in Core even over an offline
+        session (voice mode), so only the plain text mode counts here.
+        """
+        return (
+            isinstance(self.session, OmniOfflineClient)
+            and getattr(self, "_asr_route_mode", "blocked") != "independent"
+        )
+
+    def _is_stale_live_share_frame(self, message: dict) -> bool:
+        """A live share frame that reached the server before the last ``screen_share_stopped``."""
+        if not _is_live_share_frame(message):
+            return False
+        captured_at = message.get("_visual_input_ingress_time")
+        return (
+            isinstance(captured_at, (int, float))
+            and float(captured_at) <= getattr(self, "_live_share_stopped_at", 0.0)
+        )
+
+    def handle_screen_share_stopped(self) -> None:
+        """Forget live share frames once the frontend reports that the share ended.
+
+        Frames still buffered, replaying or validating carry an earlier
+        router ingress time and are dropped by ``_is_stale_live_share_frame``;
+        frames already cached for later turns are cleared here. A text
+        session never holds live frames (they are dropped on arrival), and
+        user attachments are not touched: live frames carry no
+        ``request_id``, a screenshot the user attached does.
+
+        Frames already owned by an independent-ASR turn in progress stay
+        with it: they were captured while the share was on, during the
+        user's own utterance. Stopping a share is not a consent revocation.
+        """
+        self._live_share_stopped_at = time.monotonic()
+        # Independent ASR keeps the latest live frame for the next voice turn.
+        self._discard_independent_live_frames()
+        discard = getattr(self.session, "discard_live_share_frames", None)
+        if callable(discard):
+            try:
+                discard()
+            except Exception:
+                logger.warning(
+                    "[%s] failed to discard cached live share frames",
+                    self.lanlan_name,
+                    exc_info=True,
+                )
+
+    def _live_vision_recent(self) -> bool:
+        """Whether the session took in a live screen or camera frame moments ago.
+
+        True while a share is on (frames keep arriving) and for a short
+        while after the last one; false once the frontend reported the
+        share stopped. Memory uses it only as a note on what the user said
+        meanwhile: such a line may be about what was on the screen.
+        """
+        last = getattr(self, "_last_live_vision_frame_at", 0.0)
+        return (
+            last > getattr(self, "_live_share_stopped_at", 0.0)
+            and time.monotonic() - last <= _LIVE_VISION_RECENT_SECONDS
+        )
+
     def _should_drop_live_vision_stream(self, input_type: str | None) -> bool:
         """Deliberately checked at each stream boundary; callers may enter below stream_data."""
         return input_type in _LIVE_VISION_STREAM_INPUT_TYPES and self.is_goodbye_silent()
@@ -286,6 +373,7 @@ class StreamingMixin:
             if (
                 getattr(self, "_pending_input_flush_active", False)
                 or getattr(self, "_pending_input_flush_scheduled", None) is not None
+                or getattr(self, "_deferred_pending_input_flush_count", 0) > 0
             ):
                 # Replay owns ordering until its current batch finishes. Queue
                 # live input behind it instead of racing the same offline
@@ -775,36 +863,6 @@ class StreamingMixin:
                         record_data,
                     )
 
-                    openclaw_magic_command = self._normalize_explicit_openclaw_magic_command(data)
-                    if (
-                        openclaw_magic_command
-                        and self._is_agent_enabled()
-                        and self.agent_flags.get("openclaw_enabled", False)
-                        and self.agent_flags.get("openclaw_ready", False)
-                    ):
-                        self._session_turn_count += 1
-                        self._clear_text_pending_images()
-                        self._mark_magic_command_image_drop_request(message.get("request_id"))
-                        await self.mirror_user_input(
-                            data,
-                            metadata={
-                                "source": "openclaw",
-                                "kind": "magic_command",
-                                "command": openclaw_magic_command,
-                            },
-                            request_id=message.get("request_id"),
-                        )
-                        await self._emit_agent_callback_turn_end(message.get("request_id"))
-                        # An owed wrap-up is not settled here: typed input only
-                        # reaches this through _process_stream_input, whose hold
-                        # (_with_owed_wrap_up_held) pays it once this input has
-                        # been handled; a settle here would return at once.
-                        self._fire_task(self._publish_openclaw_magic_command(openclaw_magic_command))
-                        logger.info("[%s] text input sent explicit openclaw magic command", self.lanlan_name)
-                        if _turn_context_job is not None:
-                            _turn_context_job.cancel()
-                        return
-
                     # Text mode: **prefix this user message's content in place** with pending agent-task
                     # callbacks. LLM treats them as additional context accompanying the user's current utterance,
                     # naturally mentioning them in the same answer instead of starting an independent
@@ -970,6 +1028,35 @@ class StreamingMixin:
                                 chat_input_source=_original_source,
                             )
 
+                        def _release_deferred_pending_flush(*, schedule_async: bool) -> None:
+                            nonlocal defer_pending_flush
+                            if not defer_pending_flush:
+                                return
+                            defer_pending_flush = False
+                            self._deferred_pending_input_flush_count = max(
+                                0,
+                                getattr(self, "_deferred_pending_input_flush_count", 1) - 1,
+                            )
+                            if (
+                                schedule_async
+                                and self._deferred_pending_input_flush_count == 0
+                                and self.is_active
+                                and isinstance(self.session, OmniOfflineClient)
+                                and self.pending_input_data
+                                and getattr(self, "_pending_input_flush_scheduled", None) is None
+                            ):
+                                scheduler = getattr(self, "_schedule_session_input_flush", None)
+                                if (
+                                    callable(scheduler)
+                                    and hasattr(self, "_bg_tasks")
+                                    and hasattr(self, "_connection_records")
+                                ):
+                                    reservation = object()
+                                    self._pending_input_flush_scheduled = reservation
+                                    scheduler(reservation)
+                                else:
+                                    self._fire_task(self._flush_pending_input_data())
+
                         stream_text_kwargs = {
                             "system_prefix": _agent_cb_ctx or None,
                             "thinking_on": _focus_thinking,
@@ -977,6 +1064,10 @@ class StreamingMixin:
                             "response_done_callback": response_done_callback,
                             "reply_owner": reply_turn,
                         }
+                        if defer_pending_flush:
+                            stream_text_kwargs["on_generation_started"] = (
+                                lambda: _release_deferred_pending_flush(schedule_async=True)
+                            )
                         def _mark_cb_turn_committed() -> None:
                             nonlocal _cb_turn_committed
                             _cb_turn_committed = True
@@ -1029,9 +1120,13 @@ class StreamingMixin:
 
                                 reply_tail_registry.prepare_reply(self, reply_turn, user_text=record_data)
                             observation_token = _reply_observation_owner.set(reply_turn)
+                            # The page's listening observation for this message,
+                            # read only if the reply calls read_listening_context.
+                            listening_token = bind_listening_packet(message)
                             try:
                                 await self.session.stream_text(data, **stream_text_kwargs)
                             finally:
+                                reset_listening_packet(listening_token)
                                 _reply_observation_owner.reset(observation_token)
                         finally:
                             # stream_text claims the staged attachments (or puts them
@@ -1103,6 +1198,10 @@ class StreamingMixin:
 
                         if not self.is_active or self.session is not target_session:
                             return
+                        # Checked after validation: the share may have stopped
+                        # while this frame was still being decoded.
+                        if self._is_stale_live_share_frame(message):
+                            return
 
                         independent_live_frame = (
                             input_type in _LIVE_VISION_STREAM_INPUT_TYPES
@@ -1116,7 +1215,12 @@ class StreamingMixin:
                                 source=input_type,
                                 request_id=message.get("request_id"),
                                 captured_at=captured_at,
+                                consent_epoch=message.get(
+                                    "_visual_input_consent_epoch"
+                                ),
                             )
+                            if image_accepted:
+                                self._last_live_vision_frame_at = time.monotonic()
                             # Keep the active Realtime adapter's provider-neutral
                             # latest-frame cache warm for proactive observation,
                             # without sending the image to the provider. Once a
@@ -1147,6 +1251,15 @@ class StreamingMixin:
 
                         # In text mode (OmniOfflineClient), store images without sending immediately.
                         elif isinstance(target_session, OmniOfflineClient):
+                            # A live share frame is not something the user chose
+                            # to attach. Queued here it would ride the next text
+                            # message and stay in history for later turns. Same
+                            # rule as the pending-input replay.
+                            if (
+                                _is_live_share_frame(message)
+                                and self._live_share_frame_targets_text_session()
+                            ):
+                                return
                             # screen/camera validation runs in background; the same request's slash shortcut
                             # may already have executed, so recheck before buffering to avoid attaching its screenshot to the next message.
                             if self._should_drop_magic_command_image(message.get("request_id")):
@@ -1217,6 +1330,8 @@ class StreamingMixin:
                                 image_accepted = bool(
                                     getattr(stage_result, "accepted", False)
                                 )
+                                if image_accepted:
+                                    self._last_live_vision_frame_at = time.monotonic()
                             else:
                                 logger.info(
                                     "[%s] one-shot image kept out of realtime "
@@ -1252,6 +1367,7 @@ class StreamingMixin:
             await self.send_status(json.dumps({"code": "API_UNKNOWN_ERROR", "details": {"msg": error_message}}))
         finally:
             if defer_pending_flush:
+                defer_pending_flush = False
                 self._deferred_pending_input_flush_count = max(
                     0,
                     getattr(self, "_deferred_pending_input_flush_count", 1) - 1,

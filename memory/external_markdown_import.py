@@ -234,7 +234,7 @@ def batch_daily_fragments(texts: list[str], max_tokens: int) -> list[list[str]]:
     silently dropped (Greptile P1); a slice that cannot shrink further may
     exceed the budget by a fraction of a token — acceptable for an
     extraction-input soft cap. Used by both the commit-side
-    extractor (memory/facts.py) and the preview ETA estimator so the per-day
+    extractor (memory/facts/external_import.py) and the preview ETA estimator so the per-day
     LLM call count never drifts between them.
 
     Returns fragment groups (one list per extraction batch); the caller joins

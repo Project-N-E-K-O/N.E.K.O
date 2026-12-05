@@ -24,7 +24,8 @@ import { useMarketInstallTaskStore } from '@/stores/marketInstallTask'
 import { useMarketVersionsStore } from '@/stores/marketVersions'
 import { usePluginStore } from '@/stores/plugin'
 import { narrowMarketChannel } from '@/utils/narrowChannel'
-import { resolvePluginInstallErrorKey } from '@/utils/pluginInstallError'
+import { normalizePluginInstallErrorCode, resolvePluginInstallErrorKey } from '@/utils/pluginInstallError'
+import { messageKeyReady } from '@/i18n'
 import { hasNewerVersion } from '@/utils/version'
 import type { PluginInstallSourceDetailMarket, PluginMeta } from '@/types/api'
 
@@ -43,7 +44,7 @@ export interface MarketUpdateCandidate {
   status: 'idle' | 'updating' | 'failed'
   /** i18n key, already resolved through `resolvePluginInstallErrorKey`. */
   errorKey: string | null
-  /** This one needs the Market page (builtin override / ownership confirmation). */
+  /** This release needs manual confirmation or is unavailable for in-place upgrades. */
   needsManualUpgrade: boolean
 }
 
@@ -54,6 +55,8 @@ interface MarketUpdateTarget {
   channel: 'stable' | 'beta'
   currentVersion: string
 }
+
+const BUNDLE_UPGRADE_UNSUPPORTED = 'market_bundle_upgrade_unsupported'
 
 const MANUAL_UPGRADE_CODES = new Set([
   'override_confirmation_required',
@@ -68,6 +71,7 @@ const MANUAL_UPGRADE_CODES = new Set([
   'plugin_install_blocked',
   'plugin_builtin_override_market_required',
   'plugin_builtin_override_blocked',
+  BUNDLE_UPGRADE_UNSUPPORTED,
 ])
 
 const updateLog = {
@@ -153,6 +157,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
   let forceCheckQueued = false
   /** Bumped whenever the user opens or closes the popup themselves. */
   let popupInteractions = 0
+  let popupClosures = 0
   /** pluginId → the version an upgrade from this popup replaced and the one it
    *  installed. The registry sync that follows can fail before the plugin list
    *  is refetched, leaving the replaced version in it. Only while the list still
@@ -298,12 +303,13 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
           && priorEntry.channel === target.channel
           ? priorEntry
           : undefined
+        const needsManualUpgrade = prior?.needsManualUpgrade === true && prior.latestVersion === latest
         next.push({
           ...target,
           latestVersion: latest,
           status: prior?.status === 'failed' ? 'failed' : 'idle',
-          errorKey: prior?.status === 'failed' ? prior.errorKey : null,
-          needsManualUpgrade: prior?.needsManualUpgrade === true,
+          errorKey: prior?.status === 'failed' || needsManualUpgrade ? prior?.errorKey ?? null : null,
+          needsManualUpgrade,
         })
       }
 
@@ -340,6 +346,14 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
       errorKey,
       detail,
     })
+    return false
+  }
+
+  function requireManualUpgrade(candidate: MarketUpdateCandidate, code: string): false {
+    updateLog.warn('upgrade needs manual handling', { pluginId: candidate.pluginId, code })
+    candidate.status = 'idle'
+    candidate.errorKey = code === BUNDLE_UPGRADE_UNSUPPORTED ? resolvePluginInstallErrorKey(code) : null
+    candidate.needsManualUpgrade = true
     return false
   }
 
@@ -388,7 +402,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
     completedUpgrades.value += 1
   }
 
-  async function updateOne(pluginId: string): Promise<boolean> {
+  async function updateOne(pluginId: string, { preview = false } = {}): Promise<boolean> {
     const candidate = candidates.value.find((entry) => entry.pluginId === pluginId)
     if (!candidate || candidate.needsManualUpgrade) return false
     if (candidate.status === 'updating') return false
@@ -487,7 +501,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
         return failCandidate(candidate, 'mirrorSource.saveFailed', 'download preferences unavailable')
       }
 
-      const res = await fetchBridge('/market/install', {
+      const res = await fetchBridge(preview ? '/market/upgrade-preview' : '/market/install', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -502,6 +516,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
           // Matches the active lock entry: the backend looks up by plugin.toml
           // id first and only falls back to the Market id.
           expected_plugin_toml_id: candidate.pluginId,
+          ...(preview ? { expected_current_version: installedNow } : {}),
           mode: 'upgrade',
           on_conflict: 'fail',
         }),
@@ -516,28 +531,25 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
       }
 
       if (!res.ok) {
-        const body = await res.json().catch(() => null)
-        const code = readErrorCode(body)
-        if (MANUAL_UPGRADE_CODES.has(code.toLowerCase())) {
-          updateLog.warn('upgrade needs the Market page', {
-            pluginId: candidate.pluginId,
-            status: res.status,
-            code,
-          })
-          candidate.status = 'idle'
-          candidate.errorKey = null
-          candidate.needsManualUpgrade = true
-          return false
+        if (preview && res.status === 404) {
+          return failCandidate(candidate, 'pluginUpdates.previewUnavailable', 'upgrade preview endpoint unavailable')
         }
+        const body = await res.json().catch(() => null)
+        const code = normalizePluginInstallErrorCode(readErrorCode(body))
+        if (MANUAL_UPGRADE_CODES.has(code)) return requireManualUpgrade(candidate, code)
         return failCandidate(
           candidate,
-          resolvePluginInstallErrorKey(code),
+          // Shown once by the update window (ElMessage): its words must be there.
+          await messageKeyReady(resolvePluginInstallErrorKey(code)),
           `install rejected status=${res.status} code=${code || 'unknown'}`,
         )
       }
 
       const body = await res.json().catch(() => null) as { task_id?: string } | null
       if (!body?.task_id) {
+        if (preview) {
+          return failCandidate(candidate, 'pluginUpdates.previewUnavailable', 'upgrade preview task missing')
+        }
         await finishCandidate(candidate)
         return true
       }
@@ -551,6 +563,10 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
         toVersion: candidate.latestVersion,
       }, 'float')
       if (!outcome.ok) {
+        if (outcome.errorCode === BUNDLE_UPGRADE_UNSUPPORTED) {
+          installTask.dismiss('float')
+          return requireManualUpgrade(candidate, outcome.errorCode)
+        }
         if (outcome.refused) {
           updateLog.warn('upgrade refused after POST; leaving the candidate untouched', { pluginId })
           candidate.status = 'idle'
@@ -573,6 +589,11 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
     } catch (err) {
       return failCandidate(candidate, 'market.installFailed', err)
     } finally {
+      if (preview && candidate.errorKey === 'market.confirmationChanged') {
+        await usePluginStore().fetchPluginSummaries().catch((err: unknown) => {
+          updateLog.warn('could not refresh plugins after a stale preview', err)
+        })
+      }
       installTask.release('float')
     }
   }
@@ -586,6 +607,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
       .map((candidate) => candidate.pluginId)
     if (queue.length === 0) return
 
+    const closuresAtStart = popupClosures
     batchRunning.value = true
     batchTotal.value = queue.length
     batchDone.value = 0
@@ -593,10 +615,11 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
 
     try {
       for (const pluginId of queue) {
+        if (popupClosures !== closuresAtStart) break
         // Earlier iterations may have removed this candidate (success) or sent
         // it down the manual path; re-read instead of trusting the queue.
         const current = candidates.value.find((entry) => entry.pluginId === pluginId)
-        if (current && !current.needsManualUpgrade) await updateOne(pluginId)
+        if (current && !current.needsManualUpgrade) await updateOne(pluginId, { preview: true })
         batchDone.value += 1
       }
       updateLog.info('batch finished', { done: batchDone.value, total: batchTotal.value })
@@ -613,6 +636,7 @@ export const usePluginUpdatesStore = defineStore('pluginUpdates', () => {
 
   function closePopup(): void {
     popupInteractions += 1
+    popupClosures += 1
     popupOpen.value = false
   }
 

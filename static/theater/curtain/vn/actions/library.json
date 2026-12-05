@@ -1,0 +1,7024 @@
+{
+ "schema": "neko.actions.library.v1",
+ "version": 1,
+ "count": 150,
+ "actions": [
+  {
+   "id": "idle.breath",
+   "name": "平静呼吸",
+   "category": "idle",
+   "tags": [
+    "待机",
+    "平静",
+    "放松",
+    "呼吸"
+   ],
+   "intent": "安静地呼吸，身体有极轻微的起伏",
+   "duration_ms": 2600,
+   "hold": "loop",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "breath": 0.35,
+     "bodyY": 0.04
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "idle.breath_sway",
+   "name": "轻轻摇晃",
+   "category": "idle",
+   "tags": [
+    "待机",
+    "悠闲",
+    "摇晃",
+    "哼歌"
+   ],
+   "intent": "心情不错，身体随呼吸轻轻摆动",
+   "duration_ms": 3000,
+   "hold": "loop",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "breath": 0.4,
+     "bodyZ": 0.12,
+     "headZ": 0.06
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "idle.breath",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "idle.look_around",
+   "name": "东张西望",
+   "category": "idle",
+   "tags": [
+    "好奇",
+    "张望",
+    "四处看",
+    "踱步",
+    "踱着步"
+   ],
+   "intent": "在等待中好奇地左右张望",
+   "duration_ms": 2200,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": 0.3,
+     "eyeBallX": 0.5
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "action",
+     "id": "look.away",
+     "at_ms": 1100
+    }
+   ],
+   "fallback": [
+    "look.away",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "idle.daze",
+   "name": "发呆",
+   "category": "idle",
+   "tags": [
+    "放空",
+    "走神",
+    "出神",
+    "发呆",
+    "发愣",
+    "无聊"
+   ],
+   "intent": "什么也不想，放空地看着前方",
+   "duration_ms": 2800,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headZ": 0.08,
+     "eyeBallY": 0.1,
+     "eyeLOpen": 0.85,
+     "eyeROpen": 0.85
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "idle.sleepy",
+   "name": "犯困点头",
+   "category": "idle",
+   "tags": [
+    "犯困",
+    "好困",
+    "打盹",
+    "迷糊",
+    "睡意",
+    "眼皮",
+    "闭上眼睛"
+   ],
+   "intent": "困得脑袋一点一点",
+   "duration_ms": 2400,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.35,
+     "eyeLOpen": 0.4,
+     "eyeROpen": 0.4,
+     "browLY": -0.3,
+     "browRY": -0.3
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "blink",
+     "times": 2
+    }
+   ],
+   "fallback": [
+    "expr.speechless",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "idle.wait",
+   "name": "安静等待",
+   "category": "idle",
+   "tags": [
+    "等待",
+    "乖巧",
+    "站好",
+    "耐心"
+   ],
+   "intent": "乖巧地站着等待",
+   "duration_ms": 2000,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "breath": 0.3,
+     "eyeLOpen": 0.95,
+     "eyeROpen": 0.95
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "expr.neutral",
+   "name": "平常",
+   "category": "expr",
+   "tags": [
+    "平静",
+    "普通",
+    "正常",
+    "茫然",
+    "一脸茫然"
+   ],
+   "intent": "做出「平常」的表情",
+   "duration_ms": 500,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "neutral"
+    }
+   ],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "expr.happy",
+   "name": "开心",
+   "category": "expr",
+   "tags": [
+    "高兴",
+    "微笑",
+    "笑着",
+    "笑了笑",
+    "月牙"
+   ],
+   "intent": "做出「开心」的表情",
+   "duration_ms": 500,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "happy"
+    }
+   ],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "expr.laugh",
+   "name": "闭眼笑",
+   "category": "expr",
+   "tags": [
+    "大笑",
+    "＞＜",
+    "前仰后合",
+    "直不起腰"
+   ],
+   "intent": "做出「闭眼笑」的表情",
+   "duration_ms": 500,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "laugh"
+    }
+   ],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "expr.surprised",
+   "name": "惊讶",
+   "category": "expr",
+   "tags": [
+    "吃惊",
+    "意外",
+    "震惊"
+   ],
+   "intent": "做出「惊讶」的表情",
+   "duration_ms": 500,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "surprised"
+    }
+   ],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "expr.shy",
+   "name": "害羞",
+   "category": "expr",
+   "tags": [
+    "脸红",
+    "不好意思",
+    "羞涩"
+   ],
+   "intent": "做出「害羞」的表情",
+   "duration_ms": 500,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "shy"
+    }
+   ],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "expr.sad",
+   "name": "难过",
+   "category": "expr",
+   "tags": [
+    "伤心",
+    "低落",
+    "失落"
+   ],
+   "intent": "做出「难过」的表情",
+   "duration_ms": 500,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "sad"
+    }
+   ],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "expr.pout",
+   "name": "嘟嘴",
+   "category": "expr",
+   "tags": [
+    "不满",
+    "赌气",
+    "别扭",
+    "撇嘴",
+    "抿着嘴"
+   ],
+   "intent": "做出「嘟嘴」的表情",
+   "duration_ms": 500,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "pout"
+    }
+   ],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "expr.speechless",
+   "name": "无语",
+   "category": "expr",
+   "tags": [
+    "无奈",
+    "黑线",
+    "无言",
+    "无语",
+    "无话可说"
+   ],
+   "intent": "做出「无语」的表情",
+   "duration_ms": 500,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "speechless"
+    }
+   ],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "expr.flustered",
+   "name": "慌张",
+   "category": "expr",
+   "tags": [
+    "着急",
+    "手足无措",
+    "慌乱"
+   ],
+   "intent": "做出「慌张」的表情",
+   "duration_ms": 500,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "flustered"
+    }
+   ],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "expr.sparkle",
+   "name": "星星眼",
+   "category": "expr",
+   "tags": [
+    "期待",
+    "崇拜",
+    "兴奋"
+   ],
+   "intent": "做出「星星眼」的表情",
+   "duration_ms": 500,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "sparkle"
+    }
+   ],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.shy.basic",
+   "name": "低头害羞",
+   "category": "emo",
+   "tags": [
+    "害羞",
+    "低头",
+    "脸红",
+    "红着脸",
+    "不好意思",
+    "脸颊",
+    "烧了起来",
+    "别过头"
+   ],
+   "intent": "因为难为情而低下头，脸微微发红",
+   "duration_ms": 900,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.4,
+     "headZ": 0.1,
+     "cheek": 0.9,
+     "eyeBallY": -0.4,
+     "eyeLOpen": 0.8,
+     "eyeROpen": 0.8
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.shy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.shy.turn_away",
+   "name": "害羞地转过身去",
+   "category": "emo",
+   "tags": [
+    "害羞",
+    "转身",
+    "转过身",
+    "转开",
+    "回避",
+    "不好意思"
+   ],
+   "intent": "因为难为情把脸和身体转开，视线躲闪",
+   "duration_ms": 900,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    },
+    "side": {
+     "default": "left",
+     "enum": [
+      "left",
+      "right"
+     ]
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": -0.55,
+     "headZ": 0.15,
+     "bodyX": -0.45,
+     "eyeBallX": 0.4,
+     "eyeBallY": -0.3,
+     "cheek": 1.0,
+     "eyeLOpen": 0.75,
+     "eyeROpen": 0.75
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "emo.shy.basic",
+    "expr.shy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.shy.peek_back",
+   "name": "偷偷回头看",
+   "category": "emo",
+   "tags": [
+    "害羞",
+    "偷看",
+    "回头",
+    "偷瞟"
+   ],
+   "intent": "转开后又忍不住偷偷瞄一眼",
+   "duration_ms": 1100,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": -0.2,
+     "headZ": 0.1,
+     "eyeBallX": 0.6,
+     "cheek": 0.7,
+     "eyeLOpen": 0.9,
+     "eyeROpen": 0.9
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "emo.shy.basic",
+    "expr.shy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.happy.bounce",
+   "name": "开心得轻轻跳",
+   "category": "emo",
+   "tags": [
+    "雀跃",
+    "兴奋",
+    "开心",
+    "蹦跳",
+    "眼睛一亮"
+   ],
+   "intent": "高兴得身体轻轻上下雀跃",
+   "duration_ms": 700,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": 0.25,
+     "headY": 0.15,
+     "browLY": 0.6,
+     "browRY": 0.6
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "happy"
+    }
+   ],
+   "fallback": [
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.happy.giggle",
+   "name": "捂嘴偷笑",
+   "category": "emo",
+   "tags": [
+    "偷笑",
+    "窃喜",
+    "开心",
+    "捂嘴"
+   ],
+   "intent": "捂着嘴忍不住偷偷笑",
+   "duration_ms": 1000,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "cheek": 0.5,
+     "eyeLSmile": 0.8,
+     "eyeRSmile": 0.8,
+     "eyeLOpen": 0.7,
+     "eyeROpen": 0.7,
+     "headZ": 0.08
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "gesture",
+     "name": "cover_mouth"
+    }
+   ],
+   "fallback": [
+    "expr.happy",
+    "expr.laugh"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.angry.huff",
+   "name": "生气扭头",
+   "category": "emo",
+   "tags": [
+    "生气",
+    "哼了一声",
+    "扭头",
+    "不满",
+    "气呼呼",
+    "别过脸"
+   ],
+   "intent": "不满地哼一声把头扭开",
+   "duration_ms": 800,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": 0.5,
+     "headZ": -0.1,
+     "bodyX": 0.3,
+     "browLY": -0.8,
+     "browRY": -0.8,
+     "mouthForm": -0.6
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.pout"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.angry.glare",
+   "name": "瞪人",
+   "category": "emo",
+   "tags": [
+    "瞪眼",
+    "瞪着",
+    "愤怒",
+    "拍桌子",
+    "怒视",
+    "气得",
+    "胸口",
+    "一起一伏"
+   ],
+   "intent": "皱着眉用力瞪着对方",
+   "duration_ms": 900,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "browLY": -1.0,
+     "browRY": -1.0,
+     "browLAngle": -0.8,
+     "browRAngle": -0.8,
+     "eyeLOpen": 0.85,
+     "eyeROpen": 0.85,
+     "mouthForm": -0.7
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "pout"
+    }
+   ],
+   "fallback": [
+    "expr.pout"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.sad.downcast",
+   "name": "垂头丧气",
+   "category": "emo",
+   "tags": [
+    "难过",
+    "低头",
+    "失落",
+    "沮丧"
+   ],
+   "intent": "失望地垂下头，肩膀也塌下来",
+   "duration_ms": 1200,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.7,
+     "bodyY": -0.2,
+     "browLY": -0.9,
+     "browRY": -0.9,
+     "mouthForm": -0.8,
+     "eyeLOpen": 0.7,
+     "eyeROpen": 0.7
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.sad"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.sad.tearful",
+   "name": "眼眶湿润",
+   "category": "emo",
+   "tags": [
+    "想哭",
+    "委屈",
+    "泪目",
+    "眼眶湿润",
+    "眼泪",
+    "擦眼角",
+    "鼻子一酸",
+    "眼圈"
+   ],
+   "intent": "委屈得眼眶泛红，强忍着不让眼泪掉下来",
+   "duration_ms": 1300,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "browLY": -0.8,
+     "browRY": -0.8,
+     "tearfulEye": 0.9,
+     "mouthForm": -0.7,
+     "eyeLOpen": 0.65,
+     "eyeROpen": 0.65
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.sad"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.surprised.jump",
+   "name": "吓一大跳",
+   "category": "emo",
+   "tags": [
+    "惊吓",
+    "后仰",
+    "惊讶",
+    "吓一跳"
+   ],
+   "intent": "被吓到，身体猛地往后一缩",
+   "duration_ms": 500,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": 0.3,
+     "bodyX": -0.4,
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "browLY": 1.0,
+     "browRY": 1.0,
+     "mouthOpen": 0.75,
+     "browLAngle": 0.3,
+     "browRAngle": 0.3
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "surprised"
+    }
+   ],
+   "fallback": [
+    "expr.surprised"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.embarrassed.cover",
+   "name": "尴尬捂脸",
+   "category": "emo",
+   "tags": [
+    "尴尬",
+    "捂脸",
+    "不好意思",
+    "冷汗"
+   ],
+   "intent": "尴尬得用手把脸遮起来",
+   "duration_ms": 1100,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "cheek": 0.8,
+     "sweat": 0.8,
+     "headY": -0.2,
+     "eyeLOpen": 0.6,
+     "eyeROpen": 0.6
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "gesture",
+     "name": "cover_mouth"
+    }
+   ],
+   "fallback": [
+    "expr.shy",
+    "expr.speechless"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.proud",
+   "name": "得意",
+   "category": "emo",
+   "tags": [
+    "骄傲",
+    "得意",
+    "自信",
+    "挺起胸膛",
+    "哼了一声",
+    "了不起",
+    "炫耀",
+    "哼哼"
+   ],
+   "intent": "挺起胸膛，得意地点点头",
+   "duration_ms": 900,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": 0.2,
+     "bodyY": 0.2,
+     "browLY": 0.7,
+     "browRY": 0.7,
+     "mouthForm": 0.8,
+     "eyeLSmile": 0.6,
+     "eyeRSmile": 0.6
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.worried",
+   "name": "担心",
+   "category": "emo",
+   "tags": [
+    "担忧",
+    "不安",
+    "皱眉",
+    "皱着眉",
+    "忧虑",
+    "紧张",
+    "露出犹豫"
+   ],
+   "intent": "不安地皱着眉头，眼神游移",
+   "duration_ms": 1100,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "browLY": -0.6,
+     "browRY": -0.6,
+     "browLAngle": -0.5,
+     "browRAngle": -0.5,
+     "eyeBallX": 0.3,
+     "mouthForm": -0.5
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.sad"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.relieved",
+   "name": "松了口气",
+   "category": "emo",
+   "tags": [
+    "安心",
+    "放松",
+    "放心",
+    "松了口气",
+    "长舒一口气",
+    "放下心",
+    "落了地",
+    "悬着的心"
+   ],
+   "intent": "终于放下心，肩膀松下来",
+   "duration_ms": 1000,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": -0.15,
+     "headY": -0.1,
+     "eyeLOpen": 0.8,
+     "eyeROpen": 0.8,
+     "mouthForm": 0.4
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "happy"
+    },
+    {
+     "use": "blink",
+     "times": 1
+    }
+   ],
+   "fallback": [
+    "expr.happy",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.dizzy",
+   "name": "头晕眼花",
+   "category": "emo",
+   "tags": [
+    "头晕",
+    "转圈",
+    "眼前发花",
+    "晕头转向"
+   ],
+   "intent": "转得头晕，眼前发花",
+   "duration_ms": 1400,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headZ": 0.35,
+     "eyeBallX": 0.5,
+     "eyeLOpen": 0.7,
+     "eyeROpen": 0.7
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.speechless"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.sulky",
+   "name": "闹别扭",
+   "category": "emo",
+   "tags": [
+    "别扭",
+    "不理你",
+    "嘟嘴",
+    "赌气"
+   ],
+   "intent": "闹起小别扭，嘟着嘴不看人",
+   "duration_ms": 1300,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": 0.35,
+     "headZ": -0.12,
+     "mouthForm": -0.8,
+     "browLY": -0.5,
+     "browRY": -0.5,
+     "eyeBallX": 0.5
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "pout"
+    }
+   ],
+   "fallback": [
+    "expr.pout"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.at_you",
+   "name": "看向你",
+   "category": "look",
+   "tags": [
+    "注视",
+    "对视",
+    "看着",
+    "看向"
+   ],
+   "intent": "把视线稳稳地落在对方身上",
+   "duration_ms": 600,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": 0.15,
+     "eyeBallX": 0.6,
+     "eyeBallY": 0.05
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.away",
+   "name": "移开视线",
+   "category": "look",
+   "tags": [
+    "回避",
+    "躲闪",
+    "闪躲",
+    "不看",
+    "移开",
+    "望向",
+    "朝门外",
+    "目光移"
+   ],
+   "intent": "把视线从对方身上挪开",
+   "duration_ms": 600,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": -0.3,
+     "eyeBallX": -0.7,
+     "eyeBallY": -0.1
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.down",
+   "name": "看地面",
+   "category": "look",
+   "tags": [
+    "低头",
+    "看地",
+    "垂眼",
+    "埋头",
+    "垂帘",
+    "垂下眼帘",
+    "脚下"
+   ],
+   "intent": "垂下眼睛看着地面",
+   "duration_ms": 700,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.35,
+     "eyeBallY": -0.6
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.up",
+   "name": "抬头看",
+   "category": "look",
+   "tags": [
+    "仰望",
+    "抬头",
+    "抬起头",
+    "看天",
+    "向上望",
+    "望着天上",
+    "夜空",
+    "抬眼"
+   ],
+   "intent": "抬起头看向上方，像在回忆",
+   "duration_ms": 700,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": 0.35,
+     "eyeBallY": 0.5
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.nod",
+   "name": "点头",
+   "category": "look",
+   "tags": [
+    "同意",
+    "点头",
+    "点点头",
+    "嗯了一声",
+    "好的"
+   ],
+   "intent": "轻轻点一下头表示同意",
+   "duration_ms": 500,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.25
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.shake",
+   "name": "摇头",
+   "category": "look",
+   "tags": [
+    "不要",
+    "否定",
+    "拒绝",
+    "摇头"
+   ],
+   "intent": "慢慢摇着头表示否定",
+   "duration_ms": 700,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": -0.25
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.tilt",
+   "name": "歪头",
+   "category": "look",
+   "tags": [
+    "疑惑",
+    "可爱",
+    "歪头",
+    "歪着脑袋",
+    "歪着脑袋"
+   ],
+   "intent": "好奇地把头歪向一边",
+   "duration_ms": 600,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headZ": 0.35,
+     "bodyZ": 0.08
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.side_glance",
+   "name": "斜眼瞟",
+   "category": "look",
+   "tags": [
+    "怀疑",
+    "偷瞄",
+    "瞟了一眼",
+    "斜眼",
+    "侧过头",
+    "眯起眼睛"
+   ],
+   "intent": "斜过眼睛瞟一眼，带着点怀疑",
+   "duration_ms": 600,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": 0.3,
+     "eyeBallX": 0.55,
+     "browLY": -0.3
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.wave.right",
+   "name": "右手挥手",
+   "category": "gest",
+   "tags": [
+    "打招呼",
+    "再见",
+    "挥手",
+    "道别",
+    "摆手"
+   ],
+   "intent": "抬起右手挥了挥打招呼",
+   "duration_ms": 900,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "gesture",
+     "name": "wave_r"
+    }
+   ],
+   "fallback": [
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.wave.left",
+   "name": "左手挥手",
+   "category": "gest",
+   "tags": [
+    "打招呼",
+    "再见",
+    "挥手",
+    "告别",
+    "摆了摆手"
+   ],
+   "intent": "抬起左手挥了挥打招呼",
+   "duration_ms": 900,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "gesture",
+     "name": "wave_l"
+    }
+   ],
+   "fallback": [
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.heart",
+   "name": "比心",
+   "category": "gest",
+   "tags": [
+    "喜欢",
+    "爱你",
+    "比心",
+    "比了个心"
+   ],
+   "intent": "用双手比出一个心形",
+   "duration_ms": 1000,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "gesture",
+     "name": "heart"
+    }
+   ],
+   "fallback": [
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.cover_mouth",
+   "name": "捂嘴",
+   "category": "gest",
+   "tags": [
+    "惊讶",
+    "偷笑",
+    "害羞",
+    "捂嘴"
+   ],
+   "intent": "抬手把嘴捂起来",
+   "duration_ms": 800,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "gesture",
+     "name": "cover_mouth"
+    }
+   ],
+   "fallback": [
+    "expr.shy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.point_self",
+   "name": "指自己",
+   "category": "gest",
+   "tags": [
+    "我吗",
+    "指自己",
+    "指着我",
+    "指了指自己"
+   ],
+   "intent": "用手指了指自己，像是在问「我吗」",
+   "duration_ms": 700,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headZ": 0.12,
+     "browLY": 0.4,
+     "browRY": 0.4
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "surprised"
+    }
+   ],
+   "fallback": [
+    "expr.surprised"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.think",
+   "name": "托腮思考",
+   "category": "gest",
+   "tags": [
+    "思考",
+    "托腮",
+    "托着腮",
+    "撑着下巴",
+    "想了想",
+    "沉思",
+    "琢磨",
+    "出神地想"
+   ],
+   "intent": "手托着下巴认真想事情",
+   "duration_ms": 1400,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headZ": 0.18,
+     "headY": -0.12,
+     "eyeBallY": 0.25,
+     "browLY": -0.25,
+     "browRY": -0.25
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.cheer",
+   "name": "握拳加油",
+   "category": "gest",
+   "tags": [
+    "加油",
+    "打气",
+    "鼓励",
+    "握拳",
+    "大拇指",
+    "点赞"
+   ],
+   "intent": "握紧拳头给自己打气",
+   "duration_ms": 800,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": 0.12,
+     "headY": 0.1,
+     "browLY": 0.6,
+     "browRY": 0.6
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "happy"
+    }
+   ],
+   "fallback": [
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.shh",
+   "name": "嘘",
+   "category": "gest",
+   "tags": [
+    "安静",
+    "秘密",
+    "嘘声",
+    "噤声",
+    "遮住",
+    "食指",
+    "唇边"
+   ],
+   "intent": "把手指放在嘴边示意安静",
+   "duration_ms": 900,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headZ": 0.1,
+     "eyeLOpen": 0.85,
+     "eyeROpen": 0.85,
+     "browLY": 0.2,
+     "browRY": 0.2
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "gesture",
+     "name": "cover_mouth"
+    }
+   ],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.lean_in",
+   "name": "凑近",
+   "category": "pose",
+   "tags": [
+    "靠近",
+    "好奇",
+    "亲近",
+    "前倾",
+    "挪了挪",
+    "挪过来"
+   ],
+   "intent": "身体微微前倾凑近对方",
+   "duration_ms": 700,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyX": 0.35,
+     "headX": 0.2,
+     "headY": 0.1
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.lean_back",
+   "name": "往后仰",
+   "category": "pose",
+   "tags": [
+    "退缩",
+    "惊讶",
+    "拉开距离",
+    "后仰"
+   ],
+   "intent": "往后仰避开，拉开一点距离",
+   "duration_ms": 600,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyX": -0.35,
+     "headX": -0.25,
+     "headY": 0.1
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.surprised"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.shrink",
+   "name": "缩肩",
+   "category": "pose",
+   "tags": [
+    "害怕",
+    "委屈",
+    "缩起来",
+    "缩了缩",
+    "往后缩",
+    "蹲下",
+    "肩膀",
+    "垮了"
+   ],
+   "intent": "把肩膀缩起来，显得没什么底气",
+   "duration_ms": 900,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": -0.25,
+     "headY": -0.2,
+     "browLY": -0.5,
+     "browRY": -0.5
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.sad"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.chest_out",
+   "name": "挺胸",
+   "category": "pose",
+   "tags": [
+    "自信",
+    "得意",
+    "挺胸",
+    "骄傲",
+    "站起身",
+    "整理"
+   ],
+   "intent": "把胸膛挺起来，显得很有自信",
+   "duration_ms": 700,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": 0.2,
+     "headY": 0.12,
+     "browLY": 0.5,
+     "browRY": 0.5
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.turn_side",
+   "name": "侧过身",
+   "category": "pose",
+   "tags": [
+    "回避",
+    "别扭",
+    "侧身",
+    "侧过身"
+   ],
+   "intent": "把身体侧过去，不太想正面相对",
+   "duration_ms": 800,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    },
+    "side": {
+     "default": "left",
+     "enum": [
+      "left",
+      "right"
+     ]
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyX": -0.4,
+     "headX": -0.3,
+     "headZ": 0.12
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "emo.sulky",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.relax",
+   "name": "放松站姿",
+   "category": "pose",
+   "tags": [
+    "放松",
+    "自在",
+    "随意",
+    "轻松",
+    "靠着",
+    "交叠"
+   ],
+   "intent": "卸下力气随意地站着",
+   "duration_ms": 900,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": -0.08,
+     "bodyZ": 0.05,
+     "breath": 0.35
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.startle",
+   "name": "吓一跳",
+   "category": "react",
+   "tags": [
+    "惊吓",
+    "吓了一跳",
+    "吓到",
+    "吓得",
+    "一震",
+    "一抖",
+    "愣了一下",
+    "停住"
+   ],
+   "intent": "被突然吓到，身体一抖",
+   "duration_ms": 400,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": 0.25,
+     "bodyX": -0.3,
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "browLY": 1.0,
+     "browRY": 1.0,
+     "mouthOpen": 0.8,
+     "browLAngle": 0.35,
+     "browRAngle": 0.35
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "surprised"
+    }
+   ],
+   "fallback": [
+    "expr.surprised"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.sigh",
+   "name": "叹气",
+   "category": "react",
+   "tags": [
+    "唉了一声",
+    "无奈",
+    "好累",
+    "叹气",
+    "吐出一口气",
+    "呼出一口气"
+   ],
+   "intent": "长长地叹了一口气",
+   "duration_ms": 1200,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": -0.18,
+     "headY": -0.15,
+     "mouthOpen": 0.3,
+     "eyeLOpen": 0.8,
+     "eyeROpen": 0.8
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.speechless",
+    "expr.sad"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.yawn",
+   "name": "打哈欠",
+   "category": "react",
+   "tags": [
+    "打哈欠",
+    "哈欠",
+    "想睡",
+    "睡意上涌"
+   ],
+   "intent": "张大嘴打了个哈欠",
+   "duration_ms": 1400,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "mouthOpen": 1.0,
+     "eyeLOpen": 0.35,
+     "eyeROpen": 0.35,
+     "headY": -0.15
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.speechless",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.sneeze",
+   "name": "打喷嚏",
+   "category": "react",
+   "tags": [
+    "感冒",
+    "阿嚏",
+    "喷嚏",
+    "鼻子痒"
+   ],
+   "intent": "忍不住打了个喷嚏",
+   "duration_ms": 500,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.35,
+     "mouthOpen": 0.8,
+     "eyeLOpen": 0.1,
+     "eyeROpen": 0.1
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.surprised",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.giggle_burst",
+   "name": "噗嗤笑出声",
+   "category": "react",
+   "tags": [
+    "没忍住",
+    "笑了出来",
+    "噗地一声",
+    "忍不住笑",
+    "笑了一下",
+    "笑出声"
+   ],
+   "intent": "没忍住笑出了声",
+   "duration_ms": 600,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": 0.15,
+     "eyeLSmile": 1.0,
+     "eyeRSmile": 1.0,
+     "mouthOpen": 0.5,
+     "headZ": 0.1
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "laugh"
+    }
+   ],
+   "fallback": [
+    "expr.laugh",
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.flinch",
+   "name": "缩一下",
+   "category": "react",
+   "tags": [
+    "被吓到",
+    "害怕",
+    "躲开",
+    "一缩",
+    "噎了一下",
+    "噎住"
+   ],
+   "intent": "被吓得缩了一下肩膀",
+   "duration_ms": 450,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": -0.2,
+     "headY": -0.1,
+     "eyeLOpen": 0.9,
+     "eyeROpen": 0.9,
+     "browLY": -0.4,
+     "browRY": -0.4
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.surprised"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "stage.approach",
+   "name": "靠近镜头",
+   "category": "stage",
+   "tags": [
+    "靠近",
+    "凑过来",
+    "接近",
+    "推近"
+   ],
+   "intent": "往镜头方向靠近，让画面更近",
+   "duration_ms": 800,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "shot",
+     "name": "MCU"
+    }
+   ],
+   "fallback": [
+    "pose.lean_in",
+    "expr.neutral"
+   ],
+   "stage": {
+    "shot": "MCU"
+   },
+   "version": 1
+  },
+  {
+   "id": "stage.step_back",
+   "name": "退开一步",
+   "category": "stage",
+   "tags": [
+    "后退",
+    "拉开距离",
+    "退开",
+    "远一点"
+   ],
+   "intent": "往后拉开一点距离",
+   "duration_ms": 800,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "shot",
+     "name": "MS"
+    }
+   ],
+   "fallback": [
+    "pose.lean_back",
+    "expr.neutral"
+   ],
+   "stage": {
+    "shot": "MS"
+   },
+   "version": 1
+  },
+  {
+   "id": "stage.peek_side",
+   "name": "从旁边探头",
+   "category": "stage",
+   "tags": [
+    "探头",
+    "偷看",
+    "露头",
+    "旁边",
+    "探出",
+    "半个脑袋"
+   ],
+   "intent": "从画面边上探出头来",
+   "duration_ms": 900,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    },
+    "side": {
+     "default": "left",
+     "enum": [
+      "left",
+      "right"
+     ]
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "peek",
+     "name": "left"
+    }
+   ],
+   "fallback": [
+    "look.side_glance",
+    "expr.neutral"
+   ],
+   "stage": {
+    "peek": "left"
+   },
+   "version": 1
+  },
+  {
+   "id": "stage.leave",
+   "name": "退场",
+   "category": "stage",
+   "tags": [
+    "离开",
+    "走开",
+    "退场",
+    "走去",
+    "朝门口",
+    "消失在",
+    "朝出口",
+    "挪过去"
+   ],
+   "intent": "转身退场，从画面中淡出",
+   "duration_ms": 1000,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "action",
+     "id": "gest.wave.left"
+    }
+   ],
+   "fallback": [
+    "expr.happy"
+   ],
+   "stage": {
+    "exit": true
+   },
+   "version": 1
+  },
+  {
+   "id": "idle.hum",
+   "name": "哼着小曲",
+   "category": "idle",
+   "tags": [
+    "哼着小曲",
+    "小调",
+    "轻声哼",
+    "哼起歌",
+    "跟着节拍",
+    "打着拍子"
+   ],
+   "intent": "眯着眼轻声哼歌，脑袋跟着节拍一点一点",
+   "duration_ms": 2400,
+   "hold": "loop",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headZ": 0.15,
+     "bodyZ": 0.1,
+     "eyeLOpen": 0.45,
+     "eyeROpen": 0.45,
+     "eyeLSmile": 0.6,
+     "eyeRSmile": 0.6,
+     "mouthForm": 0.5,
+     "mouthOpen": 0.15,
+     "breath": 0.45
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "idle.breath_sway",
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "idle.window",
+   "name": "望着窗外",
+   "category": "idle",
+   "tags": [
+    "望着窗外",
+    "看向窗外",
+    "窗边",
+    "窗前",
+    "窗台"
+   ],
+   "intent": "侧过脸静静望着窗外，呼吸放得很轻",
+   "duration_ms": 3200,
+   "hold": "loop",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": -0.35,
+     "headY": 0.08,
+     "eyeBallX": -0.6,
+     "eyeBallY": 0.1,
+     "eyeLOpen": 0.85,
+     "eyeROpen": 0.85,
+     "breath": 0.35
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "idle.daze",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "idle.fidget",
+   "name": "坐立不安",
+   "category": "idle",
+   "tags": [
+    "坐立不安",
+    "绞着手指",
+    "摆弄着",
+    "捏着衣角",
+    "扯着衣角",
+    "搓着手"
+   ],
+   "intent": "低着眼摆弄手指，身体小幅度地晃来晃去",
+   "duration_ms": 2200,
+   "hold": "loop",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyZ": 0.08,
+     "headZ": -0.06,
+     "eyeBallX": 0.3,
+     "eyeBallY": -0.3,
+     "browLY": -0.2,
+     "browRY": -0.2,
+     "breath": 0.35
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "idle.wait",
+    "expr.flustered"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.fear.tremble",
+   "name": "害怕发抖",
+   "category": "emo",
+   "tags": [
+    "发抖",
+    "颤抖",
+    "哆嗦",
+    "瑟瑟发抖",
+    "浑身发抖",
+    "打颤"
+   ],
+   "intent": "怕得缩着身子微微发抖，眉头揪成一团",
+   "duration_ms": 1400,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": -0.2,
+     "headY": -0.15,
+     "eyeBallX": 0.2,
+     "browLY": -0.6,
+     "browRY": -0.6,
+     "browLAngle": 0.5,
+     "browRAngle": 0.5,
+     "eyeLOpen": 0.95,
+     "eyeROpen": 0.95,
+     "mouthOpen": 0.15
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "flustered"
+    }
+   ],
+   "fallback": [
+    "pose.shrink",
+    "expr.flustered"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.lonely",
+   "name": "孤单",
+   "category": "emo",
+   "tags": [
+    "孤单",
+    "寂寞",
+    "孤零零",
+    "一个人",
+    "形单影只",
+    "冷清"
+   ],
+   "intent": "垂着眼独自待着，神情有些落寞",
+   "duration_ms": 1800,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.3,
+     "bodyZ": 0.05,
+     "eyeBallY": -0.4,
+     "eyeLOpen": 0.75,
+     "eyeROpen": 0.75,
+     "browLY": -0.4,
+     "browRY": -0.4,
+     "browLAngle": 0.3,
+     "browRAngle": 0.3,
+     "mouthForm": -0.3,
+     "breath": 0.3
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "emo.sad.downcast",
+    "expr.sad"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.nostalgia",
+   "name": "怀念",
+   "category": "emo",
+   "tags": [
+    "怀念",
+    "回忆",
+    "往事",
+    "想起从前",
+    "从前",
+    "旧时光"
+   ],
+   "intent": "望向远处回想往事，嘴角带着淡淡的笑",
+   "duration_ms": 1800,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": 0.15,
+     "headZ": 0.1,
+     "eyeBallX": -0.3,
+     "eyeBallY": 0.35,
+     "eyeLOpen": 0.8,
+     "eyeROpen": 0.8,
+     "eyeLSmile": 0.3,
+     "eyeRSmile": 0.3,
+     "mouthForm": 0.3
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "look.up",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.resolve",
+   "name": "下定决心",
+   "category": "emo",
+   "tags": [
+    "下定决心",
+    "决心",
+    "坚定",
+    "咬牙",
+    "咬了咬牙",
+    "毅然",
+    "目光坚定"
+   ],
+   "intent": "抿紧嘴唇抬起头，眼神变得坚定",
+   "duration_ms": 1000,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": 0.1,
+     "bodyY": 0.1,
+     "browLY": -0.3,
+     "browRY": -0.3,
+     "browLAngle": -0.4,
+     "browRAngle": -0.4,
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "mouthForm": -0.2
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "pose.chest_out",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.jealous",
+   "name": "吃醋",
+   "category": "emo",
+   "tags": [
+    "吃醋",
+    "嫉妒",
+    "醋意",
+    "酸溜溜",
+    "醋坛子",
+    "不是滋味"
+   ],
+   "intent": "斜着眼鼓起脸，心里酸溜溜的",
+   "duration_ms": 1200,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": 0.3,
+     "headZ": -0.08,
+     "eyeBallX": 0.6,
+     "browLY": -0.5,
+     "browRY": -0.5,
+     "mouthForm": -0.6,
+     "cheek": 0.3,
+     "eyeLOpen": 0.8,
+     "eyeROpen": 0.8
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "pout"
+    }
+   ],
+   "fallback": [
+    "emo.sulky",
+    "expr.pout"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.grateful",
+   "name": "感激",
+   "category": "emo",
+   "tags": [
+    "感激",
+    "感谢",
+    "道谢",
+    "感动",
+    "鞠了一躬",
+    "欠身",
+    "谢谢"
+   ],
+   "intent": "微微欠身低头，带着温暖的笑表示感谢",
+   "duration_ms": 1200,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.35,
+     "bodyY": -0.15,
+     "eyeLSmile": 0.6,
+     "eyeRSmile": 0.6,
+     "eyeLOpen": 0.75,
+     "eyeROpen": 0.75,
+     "mouthForm": 0.6,
+     "cheek": 0.3
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "happy"
+    }
+   ],
+   "fallback": [
+    "look.nod",
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.cry_relief",
+   "name": "喜极而泣",
+   "category": "emo",
+   "tags": [
+    "喜极而泣",
+    "破涕为笑",
+    "又哭又笑",
+    "含泪笑",
+    "带着泪笑",
+    "抹着眼泪"
+   ],
+   "intent": "眼里还含着泪，却忍不住笑了出来",
+   "duration_ms": 1600,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "browLY": -0.3,
+     "browRY": -0.3,
+     "browLAngle": 0.4,
+     "browRAngle": 0.4,
+     "eyeLSmile": 0.6,
+     "eyeRSmile": 0.6,
+     "tearfulEye": 0.8,
+     "mouthForm": 0.5,
+     "cheek": 0.5
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "happy"
+    }
+   ],
+   "fallback": [
+    "emo.relieved",
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.sad.hold_back",
+   "name": "仰头忍泪",
+   "category": "emo",
+   "tags": [
+    "忍住眼泪",
+    "忍着泪",
+    "咬着嘴唇",
+    "咬住嘴唇",
+    "吸了吸鼻子",
+    "不让眼泪"
+   ],
+   "intent": "仰起脸咬着嘴唇，硬是不让眼泪落下来",
+   "duration_ms": 1500,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": 0.3,
+     "eyeBallY": 0.5,
+     "browLY": -0.6,
+     "browRY": -0.6,
+     "browLAngle": 0.5,
+     "browRAngle": 0.5,
+     "mouthForm": -0.6,
+     "eyeLOpen": 0.7,
+     "eyeROpen": 0.7
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "emo.sad.tearful",
+    "expr.sad"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.tease",
+   "name": "坏笑捉弄",
+   "category": "emo",
+   "tags": [
+    "坏笑",
+    "调皮",
+    "捉弄",
+    "逗你",
+    "狡黠",
+    "促狭",
+    "似笑非笑"
+   ],
+   "intent": "歪着头眯起一只眼，露出不怀好意的笑",
+   "duration_ms": 1000,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headZ": 0.15,
+     "headX": 0.15,
+     "eyeBallX": 0.4,
+     "eyeLOpen": 0.7,
+     "eyeROpen": 0.85,
+     "eyeLSmile": 0.6,
+     "eyeRSmile": 0.4,
+     "mouthForm": 0.7,
+     "browLY": 0.3,
+     "browRY": -0.1
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "emo.proud",
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.caught",
+   "name": "被抓包",
+   "category": "emo",
+   "tags": [
+    "被发现",
+    "抓包",
+    "心虚",
+    "露馅",
+    "僵住",
+    "做贼心虚"
+   ],
+   "intent": "被撞见时整个人一僵，眼睛瞪圆又心虚地移开",
+   "duration_ms": 900,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": 0.1,
+     "bodyX": -0.15,
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "eyeBallX": -0.4,
+     "browLY": 0.6,
+     "browRY": 0.6,
+     "mouthOpen": 0.3,
+     "cheek": 0.3
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "flustered"
+    }
+   ],
+   "fallback": [
+    "react.startle",
+    "expr.flustered"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.up_from_below",
+   "name": "怯怯抬眼",
+   "category": "look",
+   "tags": [
+    "怯生生",
+    "偷偷抬眼",
+    "抬起眼睛",
+    "从下往上",
+    "上目线",
+    "小心翼翼地看"
+   ],
+   "intent": "低着头，慢慢抬起眼睛从下往上看向对方",
+   "duration_ms": 1200,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.25,
+     "eyeBallY": 0.6,
+     "eyeLOpen": 0.95,
+     "eyeROpen": 0.95,
+     "browLY": 0.3,
+     "browRY": 0.3,
+     "browLAngle": 0.3,
+     "browRAngle": 0.3,
+     "cheek": 0.3
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "look.at_you",
+    "expr.shy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.distance",
+   "name": "凝望远方",
+   "category": "look",
+   "tags": [
+    "远方",
+    "望着远处",
+    "眺望",
+    "遥望",
+    "凝望远方",
+    "出神地望"
+   ],
+   "intent": "视线越过眼前，久久望着很远的地方",
+   "duration_ms": 1800,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": -0.15,
+     "headY": 0.1,
+     "eyeBallX": -0.3,
+     "eyeBallY": 0.2,
+     "eyeLOpen": 0.8,
+     "eyeROpen": 0.8,
+     "breath": 0.3
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "idle.daze",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.dart",
+   "name": "眼神游移",
+   "category": "look",
+   "tags": [
+    "眼神游移",
+    "四下张望",
+    "左顾右盼",
+    "眼珠乱转",
+    "心神不宁",
+    "环顾四周"
+   ],
+   "intent": "眼睛不安地左右乱转，像在提防什么",
+   "duration_ms": 1300,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "eyeBallX": 0.7,
+     "headX": 0.15,
+     "browLY": -0.3,
+     "browRY": -0.3,
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "blink",
+     "times": 2
+    }
+   ],
+   "fallback": [
+    "look.away",
+    "expr.flustered"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.away_back",
+   "name": "躲开又看回来",
+   "category": "look",
+   "tags": [
+    "又看回来",
+    "重新看向",
+    "视线又回到",
+    "偷偷看回",
+    "目光又落回",
+    "又抬起眼"
+   ],
+   "intent": "先把视线躲开，犹豫一下又看了回来",
+   "duration_ms": 1600,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": -0.25,
+     "eyeBallX": -0.6,
+     "eyeBallY": -0.2,
+     "cheek": 0.4
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "action",
+     "id": "look.at_you",
+     "at_ms": 900
+    }
+   ],
+   "fallback": [
+    "look.at_you",
+    "expr.shy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.gaze_long",
+   "name": "久久注视",
+   "category": "look",
+   "tags": [
+    "凝视",
+    "久久地看着",
+    "目不转睛",
+    "深深地看",
+    "一动不动地看",
+    "盯着你看"
+   ],
+   "intent": "安静地、长久地看着对方，眼神很柔和",
+   "duration_ms": 2400,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": 0.1,
+     "eyeBallX": 0.6,
+     "eyeLOpen": 0.9,
+     "eyeROpen": 0.9,
+     "breath": 0.3,
+     "mouthForm": 0.15
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "look.at_you",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.half_wave",
+   "name": "怯怯挥手",
+   "category": "gest",
+   "tags": [
+    "怯怯地挥",
+    "犹豫着挥",
+    "轻轻挥了挥",
+    "小幅度地挥",
+    "手抬到一半",
+    "举起手又放下"
+   ],
+   "intent": "有点犹豫地抬起手，小小地挥了一下",
+   "duration_ms": 1000,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 0.6,
+     "min": 0.3,
+     "max": 1.0
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.15,
+     "eyeBallY": -0.2,
+     "cheek": 0.4,
+     "browLAngle": 0.3,
+     "browRAngle": 0.3
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "gesture",
+     "name": "wave_r"
+    }
+   ],
+   "fallback": [
+    "gest.wave.right",
+    "expr.shy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.hand_chest",
+   "name": "手按胸口",
+   "category": "gest",
+   "tags": [
+    "按住胸口",
+    "捂着胸口",
+    "手按在胸前",
+    "抚着胸口",
+    "按着心口",
+    "心口"
+   ],
+   "intent": "把手轻轻按在胸口，像在平复心跳",
+   "duration_ms": 1200,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.1,
+     "bodyY": -0.05,
+     "breath": 0.5,
+     "eyeLOpen": 0.8,
+     "eyeROpen": 0.8,
+     "browLAngle": 0.3,
+     "browRAngle": 0.3
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "emo.relieved",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.shy_heart",
+   "name": "偷偷比心",
+   "category": "gest",
+   "tags": [
+    "偷偷比心",
+    "手指比心",
+    "小小的心",
+    "悄悄比了",
+    "害羞地比",
+    "比个小心心"
+   ],
+   "intent": "红着脸偷偷用手比了个小小的心",
+   "duration_ms": 1100,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 0.7,
+     "min": 0.3,
+     "max": 1.2
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headZ": 0.12,
+     "eyeBallX": 0.3,
+     "eyeLSmile": 0.5,
+     "eyeRSmile": 0.5,
+     "cheek": 0.7
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "gesture",
+     "name": "heart"
+    }
+   ],
+   "fallback": [
+    "gest.heart",
+    "expr.shy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.wave_both",
+   "name": "双手挥舞",
+   "category": "gest",
+   "tags": [
+    "双手挥舞",
+    "拼命挥手",
+    "使劲挥手",
+    "用力挥手",
+    "手舞足蹈",
+    "两只手一起挥"
+   ],
+   "intent": "兴奋地举起两只手一起用力挥",
+   "duration_ms": 1100,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": 0.15,
+     "headY": 0.1,
+     "browLY": 0.6,
+     "browRY": 0.6
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "gesture",
+     "name": "wave_r"
+    },
+    {
+     "use": "gesture",
+     "name": "wave_l"
+    },
+    {
+     "use": "expression",
+     "name": "happy"
+    }
+   ],
+   "fallback": [
+    "gest.wave.right",
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.hug_arms",
+   "name": "抱紧双臂",
+   "category": "pose",
+   "tags": [
+    "抱住自己",
+    "抱紧双臂",
+    "环抱着自己",
+    "搂紧肩膀",
+    "抱着胳膊",
+    "蜷着身子"
+   ],
+   "intent": "双臂环抱住自己，像在寻求一点安全感",
+   "duration_ms": 1100,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": -0.2,
+     "bodyZ": 0.05,
+     "headY": -0.2,
+     "browLY": -0.4,
+     "browRY": -0.4,
+     "browLAngle": 0.3,
+     "browRAngle": 0.3,
+     "eyeLOpen": 0.8,
+     "eyeROpen": 0.8
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "pose.shrink",
+    "expr.sad"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.lean_on",
+   "name": "倚靠",
+   "category": "pose",
+   "tags": [
+    "倚着",
+    "靠在",
+    "倚靠",
+    "靠墙",
+    "倚在",
+    "斜倚"
+   ],
+   "intent": "把身体斜斜地倚在一旁，重心偏向一侧",
+   "duration_ms": 1000,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    },
+    "side": {
+     "default": "left",
+     "enum": [
+      "left",
+      "right"
+     ]
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyZ": 0.18,
+     "headZ": 0.1,
+     "bodyX": -0.1,
+     "breath": 0.3,
+     "eyeLOpen": 0.9,
+     "eyeROpen": 0.9
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "pose.relax",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.back_turned",
+   "name": "背过身去",
+   "category": "pose",
+   "tags": [
+    "背过身",
+    "背对着",
+    "转过背",
+    "背影",
+    "背对",
+    "留下背影"
+   ],
+   "intent": "把整个身子背过去，不让人看见表情",
+   "duration_ms": 1000,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    },
+    "side": {
+     "default": "left",
+     "enum": [
+      "left",
+      "right"
+     ]
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyX": -0.9,
+     "headX": -0.8,
+     "headY": -0.1,
+     "eyeBallX": -0.5
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "pose.turn_side",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.slump",
+   "name": "没精打采",
+   "category": "pose",
+   "tags": [
+    "没精打采",
+    "有气无力",
+    "颓然",
+    "瘫坐",
+    "蔫了",
+    "提不起劲"
+   ],
+   "intent": "整个人泄了气，肩膀和脑袋都耷拉下来",
+   "duration_ms": 1200,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": -0.4,
+     "headY": -0.35,
+     "headZ": 0.1,
+     "eyeLOpen": 0.6,
+     "eyeROpen": 0.6,
+     "browLY": -0.3,
+     "browRY": -0.3,
+     "mouthForm": -0.3,
+     "breath": 0.2
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "emo.sad.downcast",
+    "expr.speechless"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.stand_tall",
+   "name": "站直身子",
+   "category": "pose",
+   "tags": [
+    "站直",
+    "站得笔直",
+    "直起身",
+    "身子一正",
+    "站定",
+    "端正"
+   ],
+   "intent": "深吸一口气，把背脊挺直站好",
+   "duration_ms": 900,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": 0.15,
+     "headY": 0.05,
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "breath": 0.4
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "emo.resolve",
+    "pose.chest_out",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.gasp",
+   "name": "倒吸一口气",
+   "category": "react",
+   "tags": [
+    "倒吸一口",
+    "倒吸了一口",
+    "倒抽一口",
+    "屏住呼吸",
+    "呼吸一滞"
+   ],
+   "intent": "猛地倒吸一口气，眼睛一下子睁大",
+   "duration_ms": 500,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": 0.15,
+     "bodyY": 0.1,
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "browLY": 0.8,
+     "browRY": 0.8,
+     "mouthOpen": 0.6
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "surprised"
+    }
+   ],
+   "fallback": [
+    "react.startle",
+    "expr.surprised"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.gulp",
+   "name": "咽口水",
+   "category": "react",
+   "tags": [
+    "咽了口唾沫",
+    "咽口水",
+    "吞了吞口水",
+    "喉咙发紧",
+    "咽了咽",
+    "干咽"
+   ],
+   "intent": "紧张地咽了一下口水，眉头轻轻一紧",
+   "duration_ms": 700,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.1,
+     "bodyY": -0.05,
+     "eyeLOpen": 0.95,
+     "eyeROpen": 0.95,
+     "browLY": -0.3,
+     "browRY": -0.3,
+     "browLAngle": 0.3,
+     "browRAngle": 0.3,
+     "mouthForm": -0.3
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "emo.worried",
+    "expr.flustered"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.snort",
+   "name": "轻笑一声",
+   "category": "react",
+   "tags": [
+    "轻笑",
+    "哼笑",
+    "嗤笑",
+    "低笑",
+    "笑了一声",
+    "轻轻一笑"
+   ],
+   "intent": "从鼻子里轻轻笑了一声，嘴角一勾",
+   "duration_ms": 500,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "mouthForm": 0.5,
+     "eyeLSmile": 0.4,
+     "eyeRSmile": 0.4,
+     "headY": -0.08,
+     "headZ": 0.06,
+     "eyeLOpen": 0.8,
+     "eyeROpen": 0.8
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.shiver",
+   "name": "打寒颤",
+   "category": "react",
+   "tags": [
+    "打了个寒颤",
+    "寒颤",
+    "打冷战",
+    "冷得",
+    "一激灵",
+    "起鸡皮疙瘩"
+   ],
+   "intent": "冷不丁打了个寒颤，肩膀一缩",
+   "duration_ms": 600,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": -0.15,
+     "headY": -0.1,
+     "bodyZ": 0.08,
+     "eyeLOpen": 0.6,
+     "eyeROpen": 0.6,
+     "browLY": -0.3,
+     "browRY": -0.3,
+     "mouthForm": -0.3
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "react.flinch",
+    "expr.surprised"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.sound",
+   "name": "循声一惊",
+   "category": "react",
+   "tags": [
+    "响声",
+    "巨响",
+    "一声响",
+    "动静",
+    "循声",
+    "闻声"
+   ],
+   "intent": "被突然的声音惊到，猛地转头看过去",
+   "duration_ms": 600,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    },
+    "side": {
+     "default": "right",
+     "enum": [
+      "left",
+      "right"
+     ]
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": 0.4,
+     "eyeBallX": 0.7,
+     "bodyY": -0.1,
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "browLY": 0.6,
+     "browRY": 0.6
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "react.startle",
+    "expr.surprised"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "idle.breath_deep",
+   "name": "深呼吸",
+   "category": "idle",
+   "tags": [
+    "深呼吸",
+    "深深吸气",
+    "吸了一口气",
+    "胸口起伏",
+    "缓缓吐气"
+   ],
+   "intent": "闭上眼慢慢深吸一口气，胸口明显起伏",
+   "duration_ms": 3200,
+   "hold": "loop",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "breath": 0.8,
+     "bodyY": 0.15,
+     "headY": 0.1,
+     "eyeLOpen": 0.6,
+     "eyeROpen": 0.6
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "idle.breath",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "idle.stretch",
+   "name": "伸懒腰",
+   "category": "idle",
+   "tags": [
+    "伸懒腰",
+    "伸了个懒腰",
+    "舒展身体",
+    "活动筋骨",
+    "扭了扭脖子"
+   ],
+   "intent": "仰起头伸了个大大的懒腰，眯着眼张开嘴",
+   "duration_ms": 2400,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": 0.4,
+     "bodyY": 0.35,
+     "eyeLOpen": 0.3,
+     "eyeROpen": 0.3,
+     "mouthOpen": 0.4,
+     "breath": 0.6
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "idle.breath",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "idle.sway_slow",
+   "name": "慢悠悠晃荡",
+   "category": "idle",
+   "tags": [
+    "晃悠",
+    "晃来晃去",
+    "左摇右摆",
+    "摇摇晃晃",
+    "慢悠悠"
+   ],
+   "intent": "身体大幅度地左右慢慢晃荡，脑袋跟着歪",
+   "duration_ms": 3600,
+   "hold": "loop",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyZ": 0.4,
+     "headZ": 0.35,
+     "breath": 0.4
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "idle.breath_sway",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "idle.impatient",
+   "name": "不耐烦地等",
+   "category": "idle",
+   "tags": [
+    "不耐烦",
+    "等得不耐烦",
+    "跺着脚",
+    "催促",
+    "看了看时间"
+   ],
+   "intent": "皱着眉撇着嘴，身体小幅晃动等得有些烦",
+   "duration_ms": 2000,
+   "hold": "loop",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "browLY": -0.5,
+     "browRY": -0.5,
+     "mouthForm": -0.4,
+     "headZ": -0.1,
+     "bodyZ": 0.1,
+     "breath": 0.35
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "idle.wait",
+    "expr.pout"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "idle.doze",
+   "name": "打瞌睡",
+   "category": "idle",
+   "tags": [
+    "打瞌睡",
+    "瞌睡",
+    "小鸡啄米",
+    "昏昏欲睡",
+    "睡眼惺忪",
+    "睡着了"
+   ],
+   "intent": "眼睛完全合上，脑袋沉沉地垂下去打盹",
+   "duration_ms": 3600,
+   "hold": "loop",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.7,
+     "headZ": 0.15,
+     "eyeLOpen": 0.0,
+     "eyeROpen": 0.0,
+     "breath": 0.45
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "idle.sleepy",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "idle.daydream",
+   "name": "想着心事傻笑",
+   "category": "idle",
+   "tags": [
+    "想入非非",
+    "白日梦",
+    "想着心事",
+    "傻笑",
+    "嘴角上扬"
+   ],
+   "intent": "眼神飘向上方想着什么，嘴角忍不住往上翘",
+   "duration_ms": 3000,
+   "hold": "loop",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headZ": 0.15,
+     "headY": 0.15,
+     "eyeBallX": -0.3,
+     "eyeBallY": 0.4,
+     "eyeLSmile": 0.6,
+     "eyeRSmile": 0.6,
+     "mouthForm": 0.6,
+     "cheek": 0.4
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "idle.daze",
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.shy.fidget",
+   "name": "害羞地扭捏",
+   "category": "emo",
+   "tags": [
+    "扭捏",
+    "扭扭捏捏",
+    "忸怩",
+    "羞答答",
+    "含羞"
+   ],
+   "intent": "红着脸身子扭来扭去，视线往旁边飘",
+   "duration_ms": 1400,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.1,
+     "headZ": 0.2,
+     "bodyZ": 0.15,
+     "eyeBallX": 0.35,
+     "eyeBallY": -0.4,
+     "cheek": 0.8,
+     "mouthForm": 0.2,
+     "eyeLOpen": 0.8,
+     "eyeROpen": 0.8
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "shy"
+    }
+   ],
+   "fallback": [
+    "emo.shy.basic",
+    "expr.shy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.shy.flush",
+   "name": "满脸通红",
+   "category": "emo",
+   "tags": [
+    "满脸通红",
+    "红到耳根",
+    "耳根",
+    "面红耳赤",
+    "脸烫"
+   ],
+   "intent": "整张脸红透，头埋得很低，眼睛几乎闭上",
+   "duration_ms": 1100,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.65,
+     "headZ": 0.2,
+     "cheek": 1.0,
+     "blushFx": 1.0,
+     "eyeBallY": -0.5,
+     "eyeLOpen": 0.5,
+     "eyeROpen": 0.5
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "shy"
+    }
+   ],
+   "fallback": [
+    "emo.shy.basic",
+    "expr.shy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.nervous",
+   "name": "局促不安",
+   "category": "emo",
+   "tags": [
+    "局促",
+    "局促不安",
+    "手心冒汗",
+    "心里打鼓",
+    "七上八下",
+    "忐忑"
+   ],
+   "intent": "眉毛八字下垂，额角冒汗，眼神不敢定住",
+   "duration_ms": 1300,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "browLY": -0.3,
+     "browRY": -0.3,
+     "browLAngle": 0.4,
+     "browRAngle": 0.4,
+     "sweat": 0.6,
+     "eyeBallX": -0.3,
+     "eyeBallY": -0.2,
+     "mouthForm": -0.3,
+     "bodyY": -0.1
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "flustered"
+    }
+   ],
+   "fallback": [
+    "emo.worried",
+    "expr.flustered"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.panic",
+   "name": "惊慌失措",
+   "category": "emo",
+   "tags": [
+    "惊慌失措",
+    "手忙脚乱",
+    "乱了阵脚",
+    "六神无主",
+    "急得团团转"
+   ],
+   "intent": "眼睛瞪大、满头大汗，脑袋乱转不知所措",
+   "duration_ms": 800,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "sweat": 1.0,
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "browLY": 0.3,
+     "browRY": 0.3,
+     "browLAngle": 0.7,
+     "browRAngle": 0.7,
+     "mouthOpen": 0.5,
+     "headX": 0.2,
+     "eyeBallX": -0.4
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "flustered"
+    }
+   ],
+   "fallback": [
+    "emo.nervous",
+    "expr.flustered"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.happy.beam",
+   "name": "笑逐颜开",
+   "category": "emo",
+   "tags": [
+    "笑逐颜开",
+    "眉开眼笑",
+    "喜笑颜开",
+    "乐开了花",
+    "合不拢嘴"
+   ],
+   "intent": "满脸是笑，眉眼弯弯，嘴都合不拢",
+   "duration_ms": 900,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "eyeLSmile": 1.0,
+     "eyeRSmile": 1.0,
+     "mouthForm": 1.0,
+     "mouthOpen": 0.5,
+     "browLY": 0.5,
+     "browRY": 0.5,
+     "headY": 0.15,
+     "cheek": 0.4
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "happy"
+    }
+   ],
+   "fallback": [
+    "emo.happy.bounce",
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.happy.soft",
+   "name": "浅浅一笑",
+   "category": "emo",
+   "tags": [
+    "浅浅一笑",
+    "莞尔",
+    "嫣然一笑",
+    "微微一笑",
+    "温柔地笑",
+    "淡淡一笑"
+   ],
+   "intent": "微微歪头，嘴角浅浅地弯起一点",
+   "duration_ms": 1000,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "mouthForm": 0.5,
+     "eyeLSmile": 0.35,
+     "eyeRSmile": 0.35,
+     "headZ": 0.1,
+     "eyeLOpen": 0.85,
+     "eyeROpen": 0.85,
+     "cheek": 0.1
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.angry.fume",
+   "name": "怒火中烧",
+   "category": "emo",
+   "tags": [
+    "怒火中烧",
+    "火冒三丈",
+    "气炸了",
+    "暴跳如雷",
+    "咬牙切齿"
+   ],
+   "intent": "额头青筋暴起，脸色发黑，咬紧牙关",
+   "duration_ms": 1100,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "angerMark": 1.0,
+     "darkFace": 0.4,
+     "browLY": -1.0,
+     "browRY": -1.0,
+     "browLAngle": -1.0,
+     "browRAngle": -1.0,
+     "mouthForm": -0.9,
+     "teeth": 0.6,
+     "bodyY": 0.15
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "pout"
+    }
+   ],
+   "fallback": [
+    "emo.angry.glare",
+    "expr.pout"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.angry.silent",
+   "name": "生闷气",
+   "category": "emo",
+   "tags": [
+    "生闷气",
+    "闷闷不乐",
+    "憋着气",
+    "一声不吭",
+    "不吭声"
+   ],
+   "intent": "低着头鼓着嘴一言不发，暗自憋气",
+   "duration_ms": 1600,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "pout": 0.8,
+     "cheek": 0.3,
+     "headY": -0.2,
+     "eyeBallY": -0.3,
+     "browLY": -0.4,
+     "browRY": -0.4,
+     "mouthForm": -0.5
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "pout"
+    }
+   ],
+   "fallback": [
+    "emo.sulky",
+    "expr.pout"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.sad.sob",
+   "name": "抽泣",
+   "category": "emo",
+   "tags": [
+    "抽泣",
+    "啜泣",
+    "呜咽",
+    "泣不成声",
+    "哭出声",
+    "抽抽搭搭"
+   ],
+   "intent": "眼泪止不住地往下掉，肩膀一抽一抽",
+   "duration_ms": 1800,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "tears": 1.0,
+     "tearfulEye": 1.0,
+     "browLY": -0.9,
+     "browRY": -0.9,
+     "browLAngle": 0.6,
+     "browRAngle": 0.6,
+     "eyeLOpen": 0.3,
+     "eyeROpen": 0.3,
+     "mouthOpen": 0.4,
+     "headY": -0.3,
+     "bodyY": -0.1
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "sad"
+    }
+   ],
+   "fallback": [
+    "emo.sad.tearful",
+    "expr.sad"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.disappointed",
+   "name": "大失所望",
+   "category": "emo",
+   "tags": [
+    "大失所望",
+    "泄气",
+    "扫兴",
+    "希望落空",
+    "垮下脸"
+   ],
+   "intent": "期待落空，脸一下子垮下来",
+   "duration_ms": 1000,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "mouthForm": -0.6,
+     "browLY": -0.4,
+     "browRY": -0.4,
+     "headY": -0.2,
+     "eyeLOpen": 0.7,
+     "eyeROpen": 0.7,
+     "bodyY": -0.1
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "emo.sad.downcast",
+    "expr.sad"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.surprised.dawning",
+   "name": "恍然大悟",
+   "category": "emo",
+   "tags": [
+    "恍然大悟",
+    "恍然",
+    "回过神",
+    "反应过来",
+    "后知后觉",
+    "慢慢睁大"
+   ],
+   "intent": "愣了好一会儿，眼睛才慢慢睁大反应过来",
+   "duration_ms": 2000,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "browLY": 0.6,
+     "browRY": 0.6,
+     "mouthOpen": 0.35,
+     "headY": 0.1
+    },
+    "curve": "ease_in_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "surprised"
+    }
+   ],
+   "fallback": [
+    "emo.surprised.jump",
+    "expr.surprised"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "emo.awe",
+   "name": "看呆了",
+   "category": "emo",
+   "tags": [
+    "惊叹",
+    "赞叹",
+    "看呆了",
+    "目瞪口呆",
+    "叹为观止",
+    "哇地一声"
+   ],
+   "intent": "仰起脸张着嘴，眼睛发亮地看呆了",
+   "duration_ms": 1200,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "mouthOpen": 0.7,
+     "headY": 0.25,
+     "eyeBallY": 0.4,
+     "browLY": 0.8,
+     "browRY": 0.8
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "sparkle"
+    }
+   ],
+   "fallback": [
+    "emo.surprised.dawning",
+    "expr.sparkle"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.glance_left",
+   "name": "向左一瞥",
+   "category": "look",
+   "tags": [
+    "向左瞥",
+    "往左边看",
+    "瞥向左边",
+    "左边看了一眼",
+    "朝左看"
+   ],
+   "intent": "头几乎不动，眼珠飞快地往左一瞥",
+   "duration_ms": 350,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": -0.15,
+     "eyeBallX": -0.9,
+     "eyeBallY": 0.15
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "look.away",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.glance_right",
+   "name": "向右一瞥",
+   "category": "look",
+   "tags": [
+    "向右瞥",
+    "往右边看",
+    "瞥向右边",
+    "右边看了一眼",
+    "朝右看"
+   ],
+   "intent": "头几乎不动，眼珠飞快地往右一瞥",
+   "duration_ms": 350,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": 0.15,
+     "eyeBallX": 0.9,
+     "eyeBallY": 0.15
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "look.at_you",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.nod_eager",
+   "name": "连连点头",
+   "category": "look",
+   "tags": [
+    "连连点头",
+    "连忙点头",
+    "用力点头",
+    "点头如捣蒜",
+    "使劲点头"
+   ],
+   "intent": "眼睛发亮，用力地连点两下头",
+   "duration_ms": 700,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.55,
+     "bodyY": 0.1,
+     "browLY": 0.4,
+     "browRY": 0.4,
+     "eyeLSmile": 0.4,
+     "eyeRSmile": 0.4
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "look.nod",
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.nod_slow",
+   "name": "迟疑点头",
+   "category": "look",
+   "tags": [
+    "迟疑地点头",
+    "勉强点头",
+    "慢慢点了下头",
+    "缓缓点头",
+    "不情愿地点头"
+   ],
+   "intent": "垂着眼犹豫很久，才慢慢点了一下头",
+   "duration_ms": 1400,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.2,
+     "eyeBallY": -0.4,
+     "browLY": -0.3,
+     "browRY": -0.3,
+     "mouthForm": -0.3
+    },
+    "curve": "ease_in_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "look.nod",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.shake_firm",
+   "name": "使劲摇头",
+   "category": "look",
+   "tags": [
+    "拼命摇头",
+    "连连摇头",
+    "把头摇得",
+    "坚决地摇头",
+    "摇成拨浪鼓"
+   ],
+   "intent": "皱着眉大幅度地用力摇头",
+   "duration_ms": 900,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": -0.6,
+     "browLY": -0.5,
+     "browRY": -0.5,
+     "mouthForm": -0.4
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "look.shake",
+    "expr.pout"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.shake_soft",
+   "name": "轻轻摇头",
+   "category": "look",
+   "tags": [
+    "轻轻摇了摇头",
+    "微微摇头",
+    "无奈地摇头",
+    "苦笑着摇头"
+   ],
+   "intent": "半垂着眼，带点苦笑轻轻摇了摇头",
+   "duration_ms": 1200,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": -0.15,
+     "eyeLOpen": 0.6,
+     "eyeROpen": 0.6,
+     "mouthForm": 0.2
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "look.shake",
+    "expr.speechless"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.tilt_cute",
+   "name": "歪头卖萌",
+   "category": "look",
+   "tags": [
+    "卖萌",
+    "装可爱",
+    "歪着头眨眼",
+    "俏皮地歪头"
+   ],
+   "intent": "把头歪得很低，眯眼笑着眨了眨眼",
+   "duration_ms": 800,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headZ": 0.7,
+     "bodyZ": 0.2,
+     "eyeLSmile": 0.5,
+     "eyeRSmile": 0.5,
+     "mouthForm": 0.5
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "blink",
+     "times": 1
+    }
+   ],
+   "fallback": [
+    "look.tilt",
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.eye_roll",
+   "name": "翻白眼",
+   "category": "look",
+   "tags": [
+    "翻白眼",
+    "翻了个白眼",
+    "白了一眼",
+    "眼珠往上一翻"
+   ],
+   "intent": "眼珠往上一翻，嘴角一撇，满脸嫌弃",
+   "duration_ms": 700,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "eyeBallY": 0.9,
+     "headY": 0.1,
+     "headX": 0.15,
+     "eyeLOpen": 0.6,
+     "eyeROpen": 0.6,
+     "mouthForm": -0.4
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "speechless"
+    }
+   ],
+   "fallback": [
+    "look.up",
+    "expr.speechless"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.scrutinize",
+   "name": "上下打量",
+   "category": "look",
+   "tags": [
+    "打量",
+    "上下打量",
+    "端详",
+    "细细打量",
+    "审视"
+   ],
+   "intent": "眯起眼慢慢从上到下打量对方",
+   "duration_ms": 1600,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": 0.1,
+     "headY": -0.05,
+     "eyeBallY": -0.3,
+     "browLY": -0.2,
+     "browRY": -0.2,
+     "eyeLOpen": 0.75,
+     "eyeROpen": 0.75
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "look.side_glance",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "look.follow",
+   "name": "目光追随",
+   "category": "look",
+   "tags": [
+    "目光追随",
+    "目送",
+    "视线跟着",
+    "追着看",
+    "望着背影"
+   ],
+   "intent": "转过头，视线一路跟着对方移动",
+   "duration_ms": 2000,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    },
+    "side": {
+     "default": "right",
+     "enum": [
+      "left",
+      "right"
+     ]
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": 0.45,
+     "eyeBallX": 0.8,
+     "bodyX": 0.1,
+     "eyeLOpen": 0.9,
+     "eyeROpen": 0.9
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "look.at_you",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.scratch_head",
+   "name": "挠头",
+   "category": "gest",
+   "tags": [
+    "挠头",
+    "挠了挠头",
+    "摸摸后脑勺",
+    "挠挠脑袋",
+    "抓了抓头发"
+   ],
+   "intent": "不好意思地挠了挠后脑勺，干笑一下",
+   "duration_ms": 1000,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headZ": 0.2,
+     "headY": -0.1,
+     "eyeLOpen": 0.7,
+     "eyeROpen": 0.7,
+     "eyeLSmile": 0.3,
+     "eyeRSmile": 0.3,
+     "mouthForm": 0.3,
+     "sweat": 0.4
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "expr.flustered"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.clap",
+   "name": "拍手",
+   "category": "gest",
+   "tags": [
+    "拍手",
+    "拍着手",
+    "鼓掌",
+    "拍了拍手",
+    "啪啪"
+   ],
+   "intent": "开心地连连拍手，身子跟着一颠",
+   "duration_ms": 800,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": 0.15,
+     "headY": 0.1,
+     "eyeLSmile": 0.8,
+     "eyeRSmile": 0.8,
+     "mouthOpen": 0.4,
+     "browLY": 0.5,
+     "browRY": 0.5
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "happy"
+    }
+   ],
+   "fallback": [
+    "gest.cheer",
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.point_you",
+   "name": "指向对方",
+   "category": "gest",
+   "tags": [
+    "指着你",
+    "伸手一指",
+    "指向对方",
+    "手指着"
+   ],
+   "intent": "睁大眼睛伸手指向对方，像要说「就是你」",
+   "duration_ms": 700,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": 0.3,
+     "headY": 0.1,
+     "browLY": -0.3,
+     "browRY": -0.3,
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "mouthOpen": 0.3
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "look.at_you",
+    "expr.surprised"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.fist_shake",
+   "name": "挥拳",
+   "category": "gest",
+   "tags": [
+    "挥舞拳头",
+    "扬起拳头",
+    "挥了挥拳头",
+    "冲我挥拳"
+   ],
+   "intent": "气鼓鼓地攥紧拳头扬了扬",
+   "duration_ms": 800,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "angerMark": 0.7,
+     "browLY": -0.8,
+     "browRY": -0.8,
+     "mouthForm": -0.6,
+     "bodyY": 0.1
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "pout"
+    }
+   ],
+   "fallback": [
+    "emo.angry.glare",
+    "expr.pout"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.chin_rub",
+   "name": "摸下巴",
+   "category": "gest",
+   "tags": [
+    "摸着下巴",
+    "捏着下巴",
+    "若有所思",
+    "暗自盘算",
+    "心里盘算"
+   ],
+   "intent": "摸着下巴眼珠一转，在心里打着小算盘",
+   "duration_ms": 1200,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headZ": -0.15,
+     "headY": 0.1,
+     "eyeBallX": 0.4,
+     "eyeBallY": 0.35,
+     "browLY": 0.35,
+     "browRY": -0.1
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "gest.think",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "gest.beckon",
+   "name": "招手示意",
+   "category": "gest",
+   "tags": [
+    "招手",
+    "招了招手",
+    "朝我招手",
+    "勾了勾手指",
+    "示意过去"
+   ],
+   "intent": "笑着轻轻招了招手，示意对方过来",
+   "duration_ms": 900,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 0.5,
+     "min": 0.3,
+     "max": 1.0
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headZ": 0.12,
+     "headY": 0.05,
+     "eyeLSmile": 0.5,
+     "eyeRSmile": 0.5,
+     "mouthForm": 0.5
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "gesture",
+     "name": "wave_r"
+    }
+   ],
+   "fallback": [
+    "gest.wave.right",
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.lean_in_curious",
+   "name": "好奇探身",
+   "category": "pose",
+   "tags": [
+    "探身",
+    "探过身子",
+    "伸长脖子",
+    "凑上前看",
+    "睁大眼睛凑"
+   ],
+   "intent": "睁大眼睛探过身子，歪着头想看清楚",
+   "duration_ms": 700,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyX": 0.5,
+     "headX": 0.1,
+     "headY": 0.25,
+     "headZ": 0.3,
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "browLY": 0.5,
+     "browRY": 0.5
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "pose.lean_in",
+    "expr.surprised"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.lean_in_intimate",
+   "name": "亲昵贴近",
+   "category": "pose",
+   "tags": [
+    "贴近",
+    "贴过来",
+    "依偎",
+    "耳语",
+    "咬耳朵"
+   ],
+   "intent": "红着脸慢慢贴近，眼睛半垂，声音放轻",
+   "duration_ms": 1200,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyX": 0.6,
+     "headZ": 0.25,
+     "headY": -0.1,
+     "eyeLOpen": 0.6,
+     "eyeROpen": 0.6,
+     "cheek": 0.6,
+     "mouthForm": 0.3
+    },
+    "curve": "ease_in_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "pose.lean_in",
+    "expr.shy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.lean_back_wary",
+   "name": "警惕后撤",
+   "category": "pose",
+   "tags": [
+    "警惕",
+    "戒备",
+    "提防",
+    "往后一撤",
+    "防备"
+   ],
+   "intent": "皱眉往后撤开身子，眼睛紧盯着对方",
+   "duration_ms": 600,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyX": -0.6,
+     "headY": -0.15,
+     "browLY": -0.5,
+     "browRY": -0.5,
+     "browLAngle": -0.4,
+     "browRAngle": -0.4,
+     "eyeLOpen": 0.9,
+     "eyeROpen": 0.9
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "pose.lean_back",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.lean_back_laugh",
+   "name": "笑得后仰",
+   "category": "pose",
+   "tags": [
+    "笑得往后仰",
+    "乐得往后一仰",
+    "仰头大笑",
+    "哈哈大笑",
+    "捧腹"
+   ],
+   "intent": "笑得仰起头往后倒，眼睛都眯成缝",
+   "duration_ms": 900,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyX": -0.4,
+     "headY": 0.45,
+     "eyeLSmile": 1.0,
+     "eyeRSmile": 1.0,
+     "mouthOpen": 0.8
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "laugh"
+    }
+   ],
+   "fallback": [
+    "react.giggle_burst",
+    "expr.laugh"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.curl_up",
+   "name": "抱膝蜷缩",
+   "category": "pose",
+   "tags": [
+    "抱膝",
+    "抱着膝盖",
+    "蜷成一团",
+    "缩成一团",
+    "埋进膝盖"
+   ],
+   "intent": "整个人蜷成一团抱住膝盖，头低低地埋着",
+   "duration_ms": 1300,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": -0.7,
+     "headY": -0.5,
+     "eyeLOpen": 0.6,
+     "eyeROpen": 0.6,
+     "browLY": -0.4,
+     "browRY": -0.4
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "pose.shrink",
+    "expr.sad"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.hands_hips",
+   "name": "双手叉腰",
+   "category": "pose",
+   "tags": [
+    "叉腰",
+    "双手叉腰",
+    "叉着腰",
+    "两手叉腰"
+   ],
+   "intent": "双手叉腰挺起身子，皱眉摆出架势",
+   "duration_ms": 800,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": 0.3,
+     "headY": 0.2,
+     "bodyZ": 0.3,
+     "headX": -0.15,
+     "browLY": -0.3,
+     "browRY": -0.3,
+     "mouthForm": -0.3
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "pose.chest_out",
+    "expr.pout"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.arms_crossed",
+   "name": "双手抱胸",
+   "category": "pose",
+   "tags": [
+    "双手抱胸",
+    "两臂交叉",
+    "抱臂",
+    "环着手臂",
+    "交叉双臂"
+   ],
+   "intent": "两臂交叉抱在胸前，微抬下巴斜着看人",
+   "duration_ms": 1000,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": 0.1,
+     "headY": 0.15,
+     "headX": 0.2,
+     "browLY": -0.4,
+     "browRY": -0.4,
+     "mouthForm": -0.3,
+     "eyeLOpen": 0.8,
+     "eyeROpen": 0.8
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "pose.chest_out",
+    "expr.pout"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.spin_away",
+   "name": "猛地转身",
+   "category": "pose",
+   "tags": [
+    "猛地转身",
+    "一扭身",
+    "霍然转身",
+    "扭身就走"
+   ],
+   "intent": "一扭身猛地把身体转开",
+   "duration_ms": 400,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    },
+    "side": {
+     "default": "left",
+     "enum": [
+      "left",
+      "right"
+     ]
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyX": -0.7,
+     "headX": -0.6,
+     "browLY": -0.4,
+     "browRY": -0.4
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "pose.turn_side",
+    "expr.pout"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "pose.sit_straight",
+   "name": "正襟危坐",
+   "category": "pose",
+   "tags": [
+    "正襟危坐",
+    "坐得端端正正",
+    "坐直",
+    "规规矩矩",
+    "挺直腰杆"
+   ],
+   "intent": "腰背绷得笔直，表情认真又有点紧张",
+   "duration_ms": 900,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": 0.5,
+     "headY": -0.15,
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "browLY": 0.35,
+     "browRY": 0.35,
+     "mouthForm": -0.2,
+     "breath": 0.2
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "pose.stand_tall",
+    "expr.neutral"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.startle_sharp",
+   "name": "猛然一惊",
+   "category": "react",
+   "tags": [
+    "猛然一惊",
+    "浑身一僵",
+    "心头一跳",
+    "惊得跳起",
+    "猛地一颤"
+   ],
+   "intent": "受到强烈惊吓，整个人猛地弹起往后缩",
+   "duration_ms": 300,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "bodyY": 0.35,
+     "headY": 0.45,
+     "bodyX": -0.6,
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "browLY": 1.0,
+     "browRY": 1.0,
+     "mouthOpen": 1.0
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "surprised"
+    }
+   ],
+   "fallback": [
+    "react.startle",
+    "expr.surprised"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.startle_mild",
+   "name": "微微一怔",
+   "category": "react",
+   "tags": [
+    "微微一怔",
+    "一怔",
+    "怔了怔",
+    "怔住",
+    "略感意外"
+   ],
+   "intent": "轻轻一怔，眉毛一挑，身体几乎没动",
+   "duration_ms": 600,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "browLY": 0.5,
+     "browRY": 0.5,
+     "mouthOpen": 0.15,
+     "headY": 0.05
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "react.startle",
+    "expr.surprised"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.double_take",
+   "name": "定睛再看",
+   "category": "react",
+   "tags": [
+    "定睛一看",
+    "揉了揉眼睛",
+    "再看一眼",
+    "不敢相信",
+    "以为看错"
+   ],
+   "intent": "眨了眨眼又转头看了一次，不敢相信",
+   "duration_ms": 1100,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headX": 0.3,
+     "headY": 0.15,
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "browLY": 0.7,
+     "browRY": 0.7,
+     "mouthOpen": 0.25
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "blink",
+     "times": 2
+    }
+   ],
+   "fallback": [
+    "react.startle_mild",
+    "expr.surprised"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.blush_sudden",
+   "name": "脸一红",
+   "category": "react",
+   "tags": [
+    "脸一红",
+    "唰地红了",
+    "脸刷地红了",
+    "一下子红了"
+   ],
+   "intent": "被说中心事，脸一下子红了，眼睛睁大",
+   "duration_ms": 500,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "cheek": 1.0,
+     "blushFx": 0.8,
+     "eyeLOpen": 1.0,
+     "eyeROpen": 1.0,
+     "headY": -0.1,
+     "browLY": 0.4,
+     "browRY": 0.4
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "expression",
+     "name": "shy"
+    }
+   ],
+   "fallback": [
+    "emo.shy.basic",
+    "expr.shy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.chuckle",
+   "name": "憋笑",
+   "category": "react",
+   "tags": [
+    "憋笑",
+    "憋着笑",
+    "强忍着笑",
+    "忍俊不禁",
+    "笑意憋不住"
+   ],
+   "intent": "鼓着嘴拼命憋笑，眼睛已经弯了",
+   "duration_ms": 900,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "mouthForm": 0.6,
+     "pout": 0.4,
+     "eyeLSmile": 0.7,
+     "eyeRSmile": 0.7,
+     "cheek": 0.4,
+     "headY": -0.15,
+     "bodyY": 0.05
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "react.snort",
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.cough",
+   "name": "轻咳",
+   "category": "react",
+   "tags": [
+    "咳嗽",
+    "咳了两声",
+    "清了清嗓子",
+    "干咳",
+    "掩饰尴尬"
+   ],
+   "intent": "低头咳了两声，借机掩饰尴尬",
+   "duration_ms": 700,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "headY": -0.25,
+     "bodyY": -0.1,
+     "eyeLOpen": 0.4,
+     "eyeROpen": 0.4,
+     "mouthOpen": 0.4,
+     "browLY": -0.2,
+     "browRY": -0.2
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "react.sneeze",
+    "expr.speechless"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.wince",
+   "name": "吃痛",
+   "category": "react",
+   "tags": [
+    "吃痛",
+    "龇牙咧嘴",
+    "疼得",
+    "嘶了一声",
+    "倒抽冷气"
+   ],
+   "intent": "疼得眯起眼睛龇着牙，脑袋一歪",
+   "duration_ms": 600,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "eyeLOpen": 0.3,
+     "eyeROpen": 0.2,
+     "browLY": -0.8,
+     "browRY": -0.8,
+     "browLAngle": 0.5,
+     "browRAngle": 0.5,
+     "teeth": 0.7,
+     "mouthForm": -0.6,
+     "headZ": 0.15
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "react.flinch",
+    "expr.sad"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.tongue_out",
+   "name": "吐舌头",
+   "category": "react",
+   "tags": [
+    "吐舌头",
+    "吐了吐舌头",
+    "做鬼脸",
+    "略略略"
+   ],
+   "intent": "眨一只眼歪着头，调皮地吐了吐舌头",
+   "duration_ms": 700,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "mouthOpen": 0.4,
+     "eyeLOpen": 0.2,
+     "eyeROpen": 1.0,
+     "headZ": 0.2,
+     "mouthForm": 0.6
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "emo.tease",
+    "expr.happy"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "react.pant",
+   "name": "气喘吁吁",
+   "category": "react",
+   "tags": [
+    "气喘吁吁",
+    "喘着气",
+    "上气不接下气",
+    "喘个不停",
+    "大口喘气"
+   ],
+   "intent": "张着嘴大口喘气，额头冒汗，肩膀起伏",
+   "duration_ms": 1600,
+   "hold": "none",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {
+     "breath": 1.0,
+     "mouthOpen": 0.5,
+     "bodyY": -0.15,
+     "headY": -0.15,
+     "sweat": 0.5,
+     "eyeLOpen": 0.7,
+     "eyeROpen": 0.7
+    },
+    "curve": "ease_out_cubic"
+   },
+   "compose": [],
+   "fallback": [
+    "react.sigh",
+    "expr.speechless"
+   ],
+   "stage": null,
+   "version": 1
+  },
+  {
+   "id": "stage.close_up",
+   "name": "凑到眼前",
+   "category": "stage",
+   "tags": [
+    "特写",
+    "凑到眼前",
+    "近在咫尺",
+    "鼻尖",
+    "脸凑得很近"
+   ],
+   "intent": "一下子凑到镜头跟前，画面拉成特写",
+   "duration_ms": 800,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "shot",
+     "name": "CU"
+    }
+   ],
+   "fallback": [
+    "pose.lean_in_intimate",
+    "expr.neutral"
+   ],
+   "stage": {
+    "shot": "CU"
+   },
+   "version": 1
+  },
+  {
+   "id": "stage.far_off",
+   "name": "退到远处",
+   "category": "stage",
+   "tags": [
+    "远远地",
+    "退到远处",
+    "全身",
+    "站在远处",
+    "拉远"
+   ],
+   "intent": "退到远处，画面拉成全身远景",
+   "duration_ms": 900,
+   "hold": "until_next",
+   "params": {
+    "intensity": {
+     "default": 1.0,
+     "min": 0.3,
+     "max": 1.5
+    },
+    "speed": {
+     "default": 1.0,
+     "min": 0.5,
+     "max": 2.0
+    }
+   },
+   "pose": {
+    "channels": {},
+    "curve": "ease_out_cubic"
+   },
+   "compose": [
+    {
+     "use": "shot",
+     "name": "W"
+    }
+   ],
+   "fallback": [
+    "pose.lean_back",
+    "expr.neutral"
+   ],
+   "stage": {
+    "shot": "W"
+   },
+   "version": 1
+  }
+ ]
+}

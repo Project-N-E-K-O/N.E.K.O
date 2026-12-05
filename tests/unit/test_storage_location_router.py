@@ -5153,3 +5153,130 @@ def test_storage_cleanup_leaves_the_root_while_entries_remain(tmp_path, monkeypa
     assert second.status_code == 200, second.json()
     assert not source_root.exists()
     assert load_storage_migration(_make_real_config_manager(tmp_path))["retained_source_mode"] == "cleaned"
+
+
+_LEDGER = "nekopower/ledger.db"
+_LEDGER_LOG = "nekopower/ledger.db-wal"
+
+
+def _v1_migration_that_left_a_ledger_behind(tmp_path):
+    source_root, target_root = _v1_migration_that_left_pngtuber_behind(tmp_path)
+    (source_root / "nekopower").mkdir()
+    (source_root / _LEDGER).write_bytes(b"the old root's ledger")
+    (source_root / _LEDGER_LOG).write_bytes(b"commits of the old root")
+    return source_root, target_root
+
+
+def _ledger_files(root) -> dict:
+    return {name: (root / name).read_bytes() for name in (_LEDGER, _LEDGER_LOG) if (root / name).exists()}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "new_root",
+    [
+        # No ledger yet: half a pair, should the catch-up be stopped between the two, would be
+        # taken for the new root's own ledger the next time, and the log never follow.
+        {},
+        # Its own ledger, closed down in order: the old root's log is not put next to it.
+        {_LEDGER: b"made at the new root"},
+        # A log without its ledger: the old root's ledger is not put next to it.
+        {_LEDGER_LOG: b"commits of nobody knows what"},
+    ],
+)
+def test_v1_catch_up_leaves_a_ledger_and_its_log_in_the_old_root(tmp_path, new_root):
+    source_root, target_root = _v1_migration_that_left_a_ledger_behind(tmp_path)
+    (source_root / "nekopower" / "permissions.json").write_text('{"browser": "always"}', encoding="utf-8")
+    for name, content in new_root.items():
+        (target_root / name).parent.mkdir(exist_ok=True)
+        (target_root / name).write_bytes(content)
+
+    reloaded_manager = _make_real_config_manager(tmp_path)
+    run_pending_storage_migration(reloaded_manager)
+
+    assert _ledger_files(target_root) == new_root
+    copied = load_storage_migration(reloaded_manager).get("copied_entries") or {}
+    assert not {_LEDGER, _LEDGER_LOG} & set(copied)
+    # What stands on its own is caught up as before.
+    assert (target_root / "nekopower" / "permissions.json").read_text(encoding="utf-8") == '{"browser": "always"}'
+    assert (target_root / "pngtuber" / "set" / "idle.png").is_file()
+    # The pair is still whole in the old root, and cleanup names it instead of taking it away.
+    pair = {_LEDGER: b"the old root's ledger", _LEDGER_LOG: b"commits of the old root"}
+    assert _ledger_files(source_root) == pair
+    response = _cleanup_request(tmp_path, source_root)
+    assert response.status_code == 409, response.json()
+    assert {_LEDGER, _LEDGER_LOG} <= set(response.json()["remaining_entries"])
+    assert _ledger_files(source_root) == pair
+
+
+def _migrate_self_settings_ledger(tmp_path, *, include_wal: bool, include_shm: bool = False):
+    config_manager = _make_real_config_manager(tmp_path)
+    source_root = tmp_path / "legacy-runtime" / "N.E.K.O"
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    (source_root / "config").mkdir(parents=True)
+    (source_root / "config" / "characters.json").write_text("original", encoding="utf-8")
+    (source_root / "self_settings_ledger.db").write_bytes(b"self-ledger")
+    if include_wal:
+        (source_root / "self_settings_ledger.db-wal").write_bytes(b"self-wal")
+    if include_shm:
+        (source_root / "self_settings_ledger.db-shm").write_bytes(b"self-shm")
+    create_pending_storage_migration(
+        config_manager,
+        source_root=source_root,
+        target_root=target_root,
+        selection_source="recommended",
+    )
+    result = run_pending_storage_migration(config_manager)
+    assert result["completed"] is True, result
+    return source_root, target_root
+
+
+@pytest.mark.unit
+def test_retained_cleanup_removes_self_settings_ledger_pair_and_shm_cleanly(tmp_path):
+    """Cleaning a retained root removes -wal before .db and clears regenerable -shm in one pass."""
+    source_root, _target_root = _migrate_self_settings_ledger(
+        tmp_path, include_wal=True, include_shm=True
+    )
+
+    response = _cleanup_request(tmp_path, source_root)
+
+    assert response.status_code == 200, response.json()
+    assert not source_root.exists()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("case", ["late_wal", "modified_wal", "mid_cleanup_wal"])
+def test_retained_cleanup_keeps_ledger_when_nonempty_wal_remains_or_appears(
+    tmp_path, monkeypatch, case
+):
+    """Cleanup must never delete a retained ledger while a non-empty companion WAL remains."""
+    import main_routers.storage_location_router as router_module
+
+    source_root, _target_root = _migrate_self_settings_ledger(
+        tmp_path, include_wal=(case == "modified_wal")
+    )
+    if case == "late_wal":
+        (source_root / "self_settings_ledger.db-wal").write_bytes(b"restored-after-migration")
+    elif case == "modified_wal":
+        (source_root / "self_settings_ledger.db-wal").write_bytes(b"new-uncheckpointed-commits")
+    elif case == "mid_cleanup_wal":
+        original_snapshot = router_module.snapshot_runtime_entry
+
+        def _snapshot_then_wal_appears(path):
+            snap = original_snapshot(path)
+            if path.name.startswith(".neko-cleanup-self_settings_ledger.db-"):
+                (source_root / "self_settings_ledger.db-wal").write_bytes(b"appeared-during-cleanup")
+            return snap
+
+        monkeypatch.setattr(router_module, "snapshot_runtime_entry", _snapshot_then_wal_appears)
+
+    response = _cleanup_request(tmp_path, source_root)
+
+    assert response.status_code == 409, response.json()
+    assert not (source_root / "config").exists()
+    assert (source_root / "self_settings_ledger.db").read_bytes() == b"self-ledger"
+    assert (source_root / "self_settings_ledger.db-wal").stat().st_size > 0
+    assert {"self_settings_ledger.db", "self_settings_ledger.db-wal"} <= set(
+        response.json()["remaining_entries"]
+    )
+    assert not list(source_root.glob(".neko-cleanup-*"))

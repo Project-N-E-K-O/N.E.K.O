@@ -1,5 +1,6 @@
 """Real-browser presence menu regression checks; run this file directly, without a server."""
 
+import json
 import mimetypes
 import time
 import unittest
@@ -343,6 +344,73 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
         self.open_menu()
         self.assertEqual(self.page.locator(MENU).evaluate('e=>getComputedStyle(e).getPropertyValue("--hub-text").trim()'), '#edf5ff')
 
+    def test_power_save_crop_keeps_panel_and_menu_beside_the_button(self):
+        body = {**BODY, 'friends': BODY['friends'][:1], 'recommendations': []}
+        self.complete_refresh(body)
+        button = self.page.locator('#preview-btn-social')
+        button.click()
+        self.page.set_viewport_size({'width': 576, 'height': 740})
+        self.page.evaluate('''() => {
+            Object.defineProperties(screen, {
+                availLeft: {value: 0}, availTop: {value: 0},
+                availWidth: {value: 1700}, availHeight: {value: 1050}
+            });
+            window.__nekoNiriPetPhysicalCrop = {getLayoutState: () => ({
+                enabled: true, offsetX: 840, offsetY: 280,
+                virtualBounds: {x: 0, y: 0, width: 1700, height: 1050}
+            })};
+            Object.assign(document.body.style, {
+                width: '1700px', height: '1050px', transform: 'translate(-840px, -280px)'
+            });
+            Object.assign(document.querySelector('#preview-btn-social').style, {left: '950px', top: '430px'});
+            const hiddenButton = document.createElement('button');
+            hiddenButton.id = 'mmd-btn-social';
+            hiddenButton.hidden = true;
+            document.body.prepend(hiddenButton);
+        }''')
+
+        button.click()
+        self.complete_refresh(body)
+        expect(self.page.locator(PANEL)).to_be_in_viewport(ratio=0.9)
+        self.open_menu()
+        self.assert_options_hit_test()
+
+        # Older host snapshots may only supply the two window origins.
+        self.page.evaluate('''() => {
+            const { virtualBounds } = window.__nekoNiriPetPhysicalCrop.getLayoutState();
+            window.__nekoNiriPetPhysicalCrop = {getState: () => ({
+                enabled: true, virtualBounds, cropBounds: {x: 840, y: 280}
+            })};
+            Object.assign(document.querySelector('#preview-btn-social').style, {left: '900px', top: '480px'});
+            window.dispatchEvent(new Event('neko:niri-pet-physical-crop-state-applied'));
+        }''')
+        panel = self.page.locator(PANEL)
+        expect(panel).to_be_in_viewport(ratio=0.9)
+        button_rect = button.bounding_box()
+        self.assertAlmostEqual(panel.bounding_box()['x'] - (button_rect['x'] + button_rect['width']), 14, delta=1)
+        self.assert_options_hit_test()
+
+    def test_unusable_crop_layout_preserves_panel_and_menu_positioning(self):
+        self.complete_refresh()
+        button = self.page.locator('#preview-btn-social')
+        for scenario in ['throws', 'incomplete']:
+            with self.subTest(scenario=scenario):
+                button.click()
+                self.page.evaluate('''scenario => {
+                    window.__nekoNiriPetPhysicalCrop = {getLayoutState() {
+                        if (scenario === 'throws') throw new Error('crop layout unavailable');
+                        return {enabled: true, offsetX: -2400, offsetY: -2000,
+                            virtualBounds: {x: 0, y: 0, width: 0, height: 800}};
+                    }};
+                }''', scenario)
+                button.click()
+                self.complete_refresh()
+                expect(self.page.locator(PANEL)).to_be_focused()
+                expect(self.page.locator(PANEL)).to_be_in_viewport(ratio=0.9)
+                self.open_menu()
+                self.assert_options_hit_test()
+                self.page.keyboard.press('Escape')
+
     def test_standalone_window_menu_uses_root_and_remains_clickable(self):
         for route in self.pending:
             route.abort()
@@ -351,13 +419,58 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
         html = (ROOT / 'templates/social_hub.html').read_text(encoding='utf-8').replace('{{ static_asset_version }}', 'test')
         self.page.route('**/social_hub', lambda route: route.fulfill(body=html, content_type='text/html; charset=utf-8'))
         self.page.goto('http://neko.test/social_hub')
-        self.page.wait_for_function('window.nekoSocialHub && !nekoSocialHub._state.loading')
+        self.page.wait_for_function(
+            'window.nekoSocialHub && !nekoSocialHub._state.loading && window.i18n && typeof window.t === "function"'
+        )
         self.open_menu()
         self.assertEqual(self.page.locator(MENU).evaluate('e=>e.parentNode.id'), 'neko-social-hub-root')
         self.assert_options_hit_test()
         self.page.locator('[data-neko-focus-key="presence-away"]').click()
         self.page.wait_for_function('!nekoSocialHub._state.presenceSaving')
         self.assertEqual(self.presence_updates, ['away'])
+
+    def test_standalone_window_bootstraps_dark_theme_and_localechange(self):
+        for route in self.pending:
+            route.abort()
+        self.pending.clear()
+        self.reads = 0
+        self.page.evaluate("localStorage.setItem('neko-dark-mode', 'true');")
+        self.page.route(
+            '**/api/config/page_config*',
+            lambda route: route.fulfill(
+                status=200,
+                content_type='application/json',
+                body=json.dumps({'ok': True, 'lanlan_name': 'Neko'}),
+            ),
+        )
+        en_locale = (ROOT / 'static/locales/en.json').read_text(encoding='utf-8')
+        self.page.route(
+            '**/static/locales/en.json*',
+            lambda route: route.fulfill(
+                status=200,
+                content_type='application/json',
+                body=en_locale,
+            ),
+        )
+        html = (ROOT / 'templates/social_hub.html').read_text(encoding='utf-8').replace('{{ static_asset_version }}', 'test')
+        self.page.route('**/social_hub*', lambda route: route.fulfill(body=html, content_type='text/html; charset=utf-8'))
+        self.page.goto('http://neko.test/social_hub?lang=en')
+        self.page.wait_for_function('window.nekoSocialHub && !nekoSocialHub._state.loading')
+        self.assertEqual(
+            self.page.evaluate('document.documentElement.dataset.theme'),
+            'dark',
+        )
+        en_data = json.loads(en_locale)
+        self.page.wait_for_function("window.i18n && window.i18n.language === 'en' && typeof window.t === 'function'")
+        self.assertEqual(
+            self.page.locator('.neko-social-hub-panel').get_attribute('aria-label'),
+            en_data['visit']['socialHub']['windowTitle'],
+        )
+        self.assertEqual(
+            self.page.evaluate('document.title'),
+            en_data['visit']['socialHub']['windowTitle'],
+        )
+        self.assertEqual(self.errors, [])
 
     def test_animation_completion_keeps_menu_attached_to_current_anchor(self):
         self.page.emulate_media(reduced_motion='no-preference')

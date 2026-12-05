@@ -15,6 +15,8 @@ import { formatHttpError } from '@/utils/request'
  * `authoring.*` message key; a test keeps both sides identical.
  */
 export const PROJECT_ERROR_MESSAGES = {
+  PYTHON_PACKAGES_RUNNING: 'dependenciesRunning',
+  PYTHON_PACKAGES_TASK_NOT_FOUND: 'dependenciesTaskMissing',
   INVALID_PARENT: 'invalidParent',
   INVALID_PLUGIN_ID: 'invalidId',
   PROJECT_EXISTS: 'directoryExists',
@@ -27,6 +29,7 @@ export const PROJECT_ERROR_MESSAGES = {
   OPEN_DIRECTORY_UNAVAILABLE: 'openFolderFailed',
   OPEN_DIRECTORY_FAILED: 'openFolderFailed',
   INVALID_PROJECT_DIRECTORY: 'invalidProjectDirectory',
+  INVALID_FAMILIAR_PROJECT: 'invalidFamiliarProject',
   PROJECT_ALREADY_REGISTERED: 'projectAlreadyRegistered',
   PROJECT_PLUGIN_ID_CONFLICT: 'projectPluginIdConflict',
   PROJECT_STOP_FAILED: 'projectStopFailed',
@@ -67,14 +70,21 @@ const CODES_WITH_SERVER_DETAIL: ReadonlySet<string> = new Set([
   'REPO_CREATE_FAILED',
 ])
 
+/**
+ * Physical folder name of a project's source directory.
+ *
+ * The CLI resolves workbench projects by their folder name, not by plugin ID:
+ * a cloned repository keeps a kebab-case folder (`hello-world`) while the plugin
+ * ID and package stay snake_case (`hello_world`), so callers must not substitute
+ * one for the other. Handles both Windows (`\`) and POSIX (`/`) separators.
+ */
+export function projectDirectoryName(project: AuthoringProject): string {
+  return project.source_dir.split(/[\\/]/).filter(Boolean).pop() || project.source_dir
+}
+
 /** Display name; unreadable projects fall back to their folder name. */
 export function projectTitle(project: AuthoringProject): string {
-  return (
-    project.name ||
-    project.plugin_id ||
-    project.source_dir.split(/[\\/]/).filter(Boolean).pop() ||
-    project.source_dir
-  )
+  return project.name || project.plugin_id || projectDirectoryName(project)
 }
 
 /**

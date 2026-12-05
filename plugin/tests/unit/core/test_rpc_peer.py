@@ -13,6 +13,7 @@ from plugin.core.rpc import (
     RpcClosedError,
     RpcDispatcher,
     RpcDeadlineExceededError,
+    RpcDeadlineExpiredBeforeSendError,
     RpcPeer,
     RpcRemoteError,
     RpcTransportError,
@@ -206,6 +207,55 @@ async def test_request_already_started_keeps_its_budget_when_parent_scope_ends()
         await peer.aclose()
 
 
+@pytest.mark.parametrize("delta", [-1.0, 0.0])
+async def test_request_not_sent_because_the_parent_deadline_passed_says_so(delta):
+    """The caller can tell "never reached the peer" from "sent, no answer":
+    same type and code as before, plus ``sent=False``."""
+    sent = []
+    cancelled = []
+
+    async def send(request, timeout):
+        sent.append(request)
+
+    async def cancel(request):
+        cancelled.append(request)
+
+    peer = RpcPeer(send, cancel=cancel)
+    try:
+        with request_scope({
+            "request_id": "entry", "_request_deadline_monotonic": time.monotonic() + delta,
+        }):
+            with pytest.raises(RpcDeadlineExpiredBeforeSendError) as caught:
+                await peer.request("lookup", {}, timeout=1)
+        assert sent == []
+        assert isinstance(caught.value, RpcDeadlineExceededError)
+        assert caught.value.code == "DEADLINE_EXCEEDED"
+        assert caught.value.sent is False
+        assert "not sent" in str(caught.value)
+        await asyncio.sleep(0)
+        # Nothing reached the peer, so no cancel is sent for it either.
+        assert cancelled == []
+    finally:
+        await peer.aclose()
+
+
+async def test_request_sent_then_timed_out_is_not_reported_as_not_sent():
+    sent = []
+
+    async def send(request, timeout):
+        sent.append(request)
+
+    peer = RpcPeer(send)
+    try:
+        with pytest.raises(RpcDeadlineExceededError) as caught:
+            await peer.request("lookup", {}, timeout=0.02)
+        assert len(sent) == 1
+        assert not isinstance(caught.value, RpcDeadlineExpiredBeforeSendError)
+        assert getattr(caught.value, "sent", True) is not False
+    finally:
+        await peer.aclose()
+
+
 async def test_remote_error_is_preserved_and_next_request_succeeds() -> None:
     async def send(request, timeout):
         peer.receive(
@@ -231,18 +281,21 @@ async def test_timeout_cancellation_and_close_release_waiters() -> None:
         cancelled.append(request["request_id"])
 
     peer = RpcPeer(send, cancel=cancel)
+    # Give enough budget (> Windows 15.6ms monotonic tick) so the request
+    # reliably enters send() before timing out instead of raising
+    # RpcDeadlineExpiredBeforeSendError and starving the queue drain below.
     with pytest.raises(TimeoutError):
-        await peer.request("hang", {}, timeout=0.01)
+        await peer.request("hang", {}, timeout=0.06)
+    await asyncio.wait_for(sent.get(), timeout=2.0)
     assert peer.pending_count == 0
-    task = asyncio.create_task(peer.request("hang", {}, timeout=1))
-    await sent.get()
-    await sent.get()
+    task = asyncio.create_task(peer.request("hang", {}, timeout=2.0))
+    await asyncio.wait_for(sent.get(), timeout=2.0)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
     assert peer.pending_count == 0
-    waiting = asyncio.create_task(peer.request("hang", {}, timeout=1))
-    await sent.get()
+    waiting = asyncio.create_task(peer.request("hang", {}, timeout=2.0))
+    await asyncio.wait_for(sent.get(), timeout=2.0)
     peer.close()
     with pytest.raises(RpcClosedError):
         await waiting

@@ -428,3 +428,9 @@ def test_current_catgirl_fallback_syncs_the_panel_triggers():
     assert branch.index("currentCatName = current.current_catgirl || '';") < branch.index("updateExternalImportButton();")
     sync = source[source.index("function updateExternalImportButton() {"):]
     assert "syncVisitMemoryTrigger();" in sync[:sync.index("\n    }\n")]
+
+
+def test_history_row_renders_frontend_peer_cat_fallback_without_duplicate_short_code():
+    body = function_body("renderVisitHistoryRow")
+    assert "visitText('speakerPeerCat'" in body
+    assert "rawName ? shortCode : ''" in body

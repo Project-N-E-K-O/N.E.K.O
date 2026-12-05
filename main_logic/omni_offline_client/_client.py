@@ -66,11 +66,14 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         model (str):
             Model to use for chat.
         vision_model (str):
-            Model to use for vision tasks.
+            Retired, separately configured vision model; images switch to it
+            while it is set. Empty when images go to the chat model.
         vision_base_url (str):
             Optional separate base URL for vision model API.
         vision_api_key (str):
             Optional separate API key for vision model.
+        image_choice:
+            ``utils.legacy_vision.ImageModelChoice`` for this session, or None.
         llm (ChatOpenAI):
             ChatOpenAI client for streaming text generation.
         on_text_delta (Callable[[str, bool], Awaitable[None]]):
@@ -121,13 +124,21 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         max_tool_iterations: int = 3,
         enable_long_response_summary: bool = False,
         user_language_provider: Optional[Callable[[], Optional[str]]] = None,
+        image_choice: Any = None,
+        explicit_cache: bool = True,
+        cache_conversation: bool = True,
     ):
         # Use base_url directly without conversion
         self.base_url = base_url
         self._user_language_provider = user_language_provider
+        self._explicit_cache = bool(explicit_cache)
+        self._cache_conversation = bool(cache_conversation)
         self.api_key = api_key if api_key and api_key != '' else None
         self.model = model
         self.vision_model = vision_model  # Store vision model for temporary switching
+        # Images go to the chat model; ``vision_model`` is set only for a retired,
+        # separately configured vision route (see utils.legacy_vision).
+        self._image_choice = image_choice
         # Independent vision-model configuration: URL and Key must fall back **as a pair**.
         #
         # These two lines originally checked for emptiness independently, so when "the visual slot had its own URL but no Key,"
@@ -218,12 +229,17 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         # so a 3000-token client limit would also let unguarded proactive turns emit 3000
         # tokens. Instead temporarily raise the budget inside stream_text and restore it in finally
         # (see stream_text's start), restricting 3000 strictly to long-response streaming.
+        from utils.http.pool_utils import DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS
+
         self.llm = create_chat_llm(
             self.model, self.base_url, self.api_key,
             streaming=True, max_retries=0,
             max_completion_tokens=_budget_to_max_tokens(self.max_response_length),
             timeout=DIALOG_LLM_STREAM_TIMEOUT_SECONDS,  # hang-guard; generous so normal/long replies aren't truncated
+            keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
             provider_type=self.provider_type,
+            explicit_cache=self._explicit_cache,
+            cache_conversation=self._cache_conversation,
         )
 
         # ── Tool calling state ────────────────────────────────────────
@@ -241,6 +257,9 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         # (main program) don't need it — their text is already on screen.
         self.on_tool_round_start: Optional[Callable[[], Awaitable[None]]] = None
         self._tool_definitions: List[ToolDefinition] = list(tool_definitions or [])
+        # Called at the start of each reply for that reply's read-only context
+        # tools (``ContextTool``); see ``_turn_context``.
+        self.context_tools_provider: Optional[Callable[[], Any]] = None
         self.max_tool_iterations = max(1, int(max_tool_iterations))
         self._use_genai_sdk = _should_use_genai_sdk(self.model, self.base_url)
         self._genai_client = None  # initialized lazily inside _stream_text_genai
@@ -272,11 +291,21 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         # first output (see _run_displaced_followup).
         self._displaced_followup = None
         self.on_idle: Optional[Callable[[], None]] = None
+        # Optional sync on_response_start(): a reply's LLM request is about to
+        # go out (stream_text / prompt_ephemeral). The host uses it to get
+        # speech output ready while the model is still thinking. Sync so the
+        # call adds no await to either entry point's reply-begin section.
+        self.on_response_start: Optional[Callable[[], object]] = None  # return value ignored
         self._conversation_history = []
         self._instructions = ""
         # Knowledge blocks the session's requests carry beside the history
         # (``_turn_context``); never saved in it.
         self._resident_turn_context = []
+        # Passive memory cooldowns and active recall exclusions tied to history
+        # anchors (``_turn_context``); never persisted.
+        self._memory_turn_context = []
+        self._recalled_memory_context = []
+        self._turn_context_settled_turns = 0
         self._stream_task = None
         self._pending_images = []  # Store pending images to send with next text
         # Separate staging for plugin-read images. Sharing _pending_images would make any eviction policy hurt users:
@@ -297,6 +326,10 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         self._proactive_image_to_inject = None
         self._proactive_image_staged_at = 0.0
         self._proactive_image_history_len = 0
+        self._auto_capture_discard_epoch = 0  # Bumped by discard_auto_captured_history_images
+        self._in_flight_user_messages = {}  # task -> user message its stream_text still owns
+        # Screen consent the staged screenshot was taken under (None: no check).
+        self._proactive_image_consent_check = None
 
         # -- Empty-completion diagnostics (finish_reason / prompt_tokens / block_reason). --
         # Gemini may return non-stop finish_reason with empty content for SAFETY / RECITATION / MAX_TOKENS,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta
 
@@ -47,8 +48,8 @@ def merge_covered_fact_ids(entry: dict, fact_ids: list[str]) -> bool:
 
 
 def refine_reflection_id(text: str, *, now: datetime | None = None) -> str:
-    """Return the salted ID used for a newly refined reflection."""
-    salt = (now or datetime.now()).isoformat()
+    """Return a collision-resistant salted ID for a newly refined reflection."""
+    salt = f"{(now or datetime.now()).isoformat()}|{uuid.uuid4().hex}"
     return f"ref_{hashlib.sha1(f'{text}|{salt}'.encode('utf-8')).hexdigest()[:16]}"
 
 
@@ -66,6 +67,7 @@ def normalize_reflection(entry: dict) -> dict:
         "absorbed_into": None,
         "last_promote_attempt_at": None,
         "promote_attempt_count": 0,
+        "last_promote_failure": None,
         "promote_blocked_reason": None,
         "recent_mentions": [],
         "suppress": False,

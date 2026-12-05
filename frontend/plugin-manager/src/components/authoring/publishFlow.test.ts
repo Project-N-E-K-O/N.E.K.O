@@ -6,7 +6,7 @@ import {
   type Toolchain,
 } from '@/api/pluginProjects'
 import type { SubmissionPanelState } from '@/api/marketSubmissions'
-import { publishFlow, type PublishFlowFacts, type PublishStepId } from './publishFlow'
+import { isReleaseUrlOf, publishFlow, type PublishFlowFacts, type PublishStepId } from './publishFlow'
 
 const HEAD = 'a'.repeat(40)
 const APPROVED = 'b'.repeat(40)
@@ -21,6 +21,7 @@ function status(
     remote?: Partial<NonNullable<PublishStatus['remote']>> | null
     actions?: PublishStatus['actions']
     workspace?: PublishStatus['workspace']
+    plugin_dir_argument?: string | null
   } = {}
 ): PublishStatus {
   return {
@@ -37,6 +38,9 @@ function status(
       head: HEAD,
       detached: false,
       head_pushed: true,
+      push_command: null,
+      branch_argument: 'main',
+      upstream_argument: 'origin/main',
       worktree_clean: true,
       dirty_paths: [],
       tag_exists: false,
@@ -56,6 +60,7 @@ function status(
             tag: 'missing',
             ...overrides.remote,
           },
+    plugin_dir_argument: overrides.plugin_dir_argument === undefined ? '/work/hello_world' : overrides.plugin_dir_argument,
     workspace: overrides.workspace ?? null,
   }
 }
@@ -78,6 +83,7 @@ const task = (overrides: Partial<PublishTask> = {}): PublishTask => ({
   release_url: 'https://github.com/owner/n.e.k.o_plugin_hello_world/releases/tag/v0.2.0',
   market_status: null,
   market_candidate_id: null,
+  market_request_id: null,
   log: [],
   started_at: 1,
   updated_at: 2,
@@ -179,7 +185,7 @@ describe('publishFlow', () => {
     ['already_published', 'done', { key: 'marketVersionListed' }],
     ['pending_review', 'waiting', { key: 'marketVersionPendingReview', params: { candidate: 12 } }],
     ['rejected', 'todo', { key: 'marketVersionRejected', params: { candidate: 12 } }],
-    ['superseded', 'waiting', { key: 'marketVersionSuperseded' }],
+    ['superseded', 'failed', { key: 'marketVersionSuperseded' }],
   ] as const)('shows the Market answer %s', (marketStatus, state, detail) => {
     const flow = flowOf({
       status: status({ remote: published }),
@@ -187,6 +193,34 @@ describe('publishFlow', () => {
       task: task({ market_status: marketStatus, market_candidate_id: 12 }),
     })
     expect(step(flow, 'market')).toMatchObject({ state, detail })
+  })
+
+  it.each([
+    ['verifying', 'waiting', { key: 'marketVersionVerifying' }],
+    ['accepted', 'waiting', { key: 'marketVersionVerifying' }],
+    ['platform_attention', 'failed', { key: 'marketVersionPlatformAttention' }],
+    ['rejected', 'todo', { key: 'marketVersionRejectedReceipt' }],
+    ['pending_review', 'waiting', { key: 'marketVersionAwaitingReview' }],
+  ] as const)('shows the Market receipt status %s', (marketStatus, state, detail) => {
+    const flow = flowOf({
+      status: status({ remote: published }),
+      submission: approved(),
+      task: null,
+      marketReceipt: marketStatus,
+    })
+    expect(step(flow, 'market')).toMatchObject({ state, detail })
+  })
+
+  it('shows a task receipt status without a review candidate', () => {
+    const flow = flowOf({
+      status: status({ remote: published }),
+      submission: approved(),
+      task: task({ market_status: 'verifying', market_candidate_id: null, market_request_id: 12 }),
+    })
+    expect(step(flow, 'market')).toMatchObject({
+      state: 'waiting',
+      detail: { key: 'marketVersionVerifying' },
+    })
   })
 
   it('ignores a Market outcome without a release URL to identify its version', () => {
@@ -213,6 +247,8 @@ describe('publishFlow', () => {
   it.each([
     ['https://github.com/other/repo/releases/tag/v0.2.0', false],
     ['https://github.com/OWNER/N.E.K.O_PLUGIN_HELLO_WORLD/releases/tag/v0.2.0', true],
+    // Tags are case-sensitive on GitHub: V0.2.0 is another Release.
+    ['https://github.com/owner/n.e.k.o_plugin_hello_world/releases/tag/V0.2.0', false],
   ] as const)('associates the Market answer with its repository: %s', (url, listed) => {
     const flow = flowOf({ status: status({ remote: published }), submission: approved(), task: task({ release_url: url, market_status: 'published' }) })
     expect(step(flow, 'market').detail?.key).toBe(listed ? 'marketVersionListed' : 'marketVersionNotify')
@@ -229,6 +265,34 @@ describe('publishFlow', () => {
       }),
     })
     expect(step(flow, 'market').detail?.key).toBe('marketVersionPendingReview')
+  })
+
+  describe('isReleaseUrlOf', () => {
+    const repo = 'Owner/Hello_World'
+    it.each([
+      ['plain', 'https://github.com/owner/hello_world/releases/tag/v0.2.0', 'v0.2.0', true],
+      ['owner and repository case', 'https://GitHub.com/OWNER/HELLO_WORLD/releases/tag/v0.2.0', 'v0.2.0', true],
+      ['tag case', 'https://github.com/owner/hello_world/releases/tag/V0.2.0', 'v0.2.0', false],
+      ['encoded dots', 'https://github.com/owner/hello_world/releases/tag/v2%2E0%2E0', 'v2.0.0', true],
+      ['upper-case escape', 'https://github.com/owner/hello_world/releases/tag/v1%2Fpreview', 'v1/preview', true],
+      ['lower-case escape', 'https://github.com/owner/hello_world/releases/tag/v1%2fpreview', 'v1/preview', true],
+      ['raw slash in the tag', 'https://github.com/owner/hello_world/releases/tag/v1/preview', 'v1/preview', true],
+      // A Git tag may contain "%"; it is literal, so only the URL side is decoded.
+      ['literal percent in the tag', 'https://github.com/owner/hello_world/releases/tag/v1.2.0%252E1', 'v1.2.0%2E1', true],
+      ['literal percent, URL of another tag', 'https://github.com/owner/hello_world/releases/tag/v1.2.0.1', 'v1.2.0%2E1', false],
+      ['literal %2F, URL of a slash tag', 'https://github.com/owner/hello_world/releases/tag/v1%2Fpreview', 'v1%2Fpreview', false],
+      ['only a prefix of the tag', 'https://github.com/owner/hello_world/releases/tag/v1', 'v1/preview', false],
+      ['trailing slash', 'https://github.com/owner/hello_world/releases/tag/v0.2.0/', 'v0.2.0', true],
+      ['query and fragment', 'https://github.com/owner/hello_world/releases/tag/v0.2.0?x=1#notes', 'v0.2.0', true],
+      ['legacy numeric Release ID', 'https://github.com/owner/hello_world/releases/123456', 'v0.2.0', false],
+      ['another repository', 'https://github.com/owner/other/releases/tag/v0.2.0', 'v0.2.0', false],
+      ['another host', 'https://github.example/owner/hello_world/releases/tag/v0.2.0', 'v0.2.0', false],
+      ['plain http', 'http://github.com/owner/hello_world/releases/tag/v0.2.0', 'v0.2.0', false],
+      ['broken escape', 'https://github.com/owner/hello_world/releases/tag/v0.2.0%E0', 'v0.2.0', false],
+      ['not a URL', 'releases/tag/v0.2.0', 'v0.2.0', false],
+    ] as const)('%s', (_, url, tag, expected) => {
+      expect(isReleaseUrlOf(url, repo, tag)).toBe(expected)
+    })
   })
 
   it('reads a listed version from the Market when no task survived', () => {
@@ -263,13 +327,23 @@ describe('publishFlow', () => {
 
   it('reports local git problems first and withholds the submission commit', () => {
     const flow = flowOf({
-      status: status({ repository: { head_pushed: false } }),
+      status: status({ repository: { head_pushed: false, push_command: 'git push origin HEAD' } }),
       submission: approved(),
       task: null,
     })
     expect(flow.currentStepId).toBe('repository')
-    expect(step(flow, 'repository').detail).toEqual({ key: 'publishRepoUnpushed' })
+    expect(step(flow, 'repository').detail).toEqual({
+      key: 'publishRepoUnpushed',
+      params: { command: 'git push origin HEAD' },
+    })
     expect(flow.pushedHead).toBeNull()
+  })
+
+  it('offers no command when the origin branch name cannot be quoted', () => {
+    // The server sends no command rather than a placeholder with the raw name.
+    const repository = { upstream: 'origin/a%PATH%&calc&', head_pushed: false, push_command: null }
+    const flow = flowOf({ status: status({ repository }), submission: approved(), task: null })
+    expect(step(flow, 'repository').detail).toEqual({ key: 'publishRepoUpstreamUnsafe' })
   })
 
   it('passes the full pushed HEAD to the submission', () => {
@@ -362,7 +436,10 @@ describe('publishFlow action blockers', () => {
 
   it('puts every local git problem the server gate refuses first, as hard', () => {
     const flow = flowOf({
-      status: status({ repository: { head_pushed: false }, remote: { verify: 'failure' } }),
+      status: status({
+        repository: { head_pushed: false, push_command: 'git push origin HEAD' },
+        remote: { verify: 'failure' },
+      }),
       submission: submission(),
       task: null,
     })
@@ -424,7 +501,14 @@ describe('publishFlow step 0 (toolchain)', () => {
     git: { installed: true, version: '2.55.0', user_name: 'Dev', user_email: 'dev@example.com' },
     uv: { installed: true, version: '0.12.18' },
     gh: { installed: true, version: '2.101.0', authenticated: true, login: 'octocat' },
-    source_checkout: true,
+    tool_environment: 'source',
+    tool_environment_error: null,
+    tool_environment_error_code: null,
+    tool_progress: null,
+    tools: {
+      state: 'source', packaged: false, uv_version: '0.13.6', python: '/usr/bin/python3', uv: '/usr/bin/uv',
+      progress: null, error_code: null, error_detail: null,
+    },
   })
   const tool = (flow: ReturnType<typeof publishFlow>, id: string) =>
     flow.toolchain.tools.find((item) => item.id === id)!
@@ -452,7 +536,7 @@ describe('publishFlow step 0 (toolchain)', () => {
       status: status(),
       submission: approved(),
       task: null,
-      toolchain: { ...ready(), source_checkout: false },
+      toolchain: { ...ready(), tool_environment: 'ready' },
     })
     expect(flow.toolchain.tools.map((item) => item.id)).toEqual([
       'git', 'gitIdentity', 'uv', 'gh', 'githubAccount',
@@ -460,6 +544,58 @@ describe('publishFlow step 0 (toolchain)', () => {
     expect(flow.toolchain.state).toBe('done')
     expect(flow.currentStepId).toBe('release')
     expect(flow.blockers.github).toEqual([])
+  })
+
+  it.each([
+    ['preparing', 'toolEnvironmentPreparing'],
+    ['missing', 'toolEnvironmentMissing'],
+    ['unavailable', 'toolEnvironmentUnavailable'],
+  ] as const)('hard-blocks every publish mode while the tool environment is %s', (environment, key) => {
+    const flow = flowOf({
+      status: status(),
+      submission: approved(),
+      task: null,
+      toolchain: { ...ready(), tool_environment: environment },
+    })
+    for (const blockers of [flow.blockers.github, flow.blockers.github_and_market, flow.blockers.market_notify]) {
+      expect(blockers).toContainEqual({ severity: 'hard', step: 'toolchain', reason: { key } })
+    }
+    // The step bar sends the user to the tools page instead of a later step.
+    expect(flow.toolchain.state).toBe('todo')
+    expect(flow.currentStepId).toBe('toolchain')
+  })
+
+  it('hard-blocks with the stored error when the tool environment failed', () => {
+    const flow = flowOf({
+      status: status(),
+      submission: approved(),
+      task: null,
+      toolchain: { ...ready(), tool_environment: 'failed', tool_environment_error: 'uv not found' },
+    })
+    expect(flow.blockers.github).toContainEqual({
+      severity: 'hard',
+      step: 'toolchain',
+      reason: { key: 'toolEnvironmentFailed', params: { error: 'uv not found' } },
+    })
+  })
+
+  it('hard-blocks with the localized reason when the failure has a known code', () => {
+    const flow = flowOf({
+      status: status(),
+      submission: approved(),
+      task: null,
+      toolchain: {
+        ...ready(),
+        tool_environment: 'failed',
+        tool_environment_error: 'GET https://pypi.org/... timed out',
+        tool_environment_error_code: 'download_failed',
+      },
+    })
+    expect(flow.blockers.github).toContainEqual({
+      severity: 'hard',
+      step: 'toolchain',
+      reason: { key: 'toolErrorDownloadFailed' },
+    })
   })
 
   it('becomes the current page and a hard blocker when a required tool is missing', () => {

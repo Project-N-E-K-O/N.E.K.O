@@ -138,7 +138,7 @@ def test_voice_recognition_copy_keeps_native_and_fail_closed_routes_distinct() -
     assert "window.t('microphone.voiceRecognitionDisabled')" in source
     assert "window.t('microphone.voiceRecognitionDisabledHint')" in source
     assert "window.t('microphone.voiceRecognitionUnavailable')" in source
-    assert "当前核心使用免费API；独立 ASR 相关开关不适用" in source
+    assert "当前语音模型供应商是免费版，独立 ASR 相关开关不适用" in source
     assert "当前核心使用 Omni 原生语音识别" not in source
     assert "语音输入已关闭" not in source
     assert "自动回退到 Omni" not in source
@@ -184,14 +184,14 @@ def test_voice_recognition_popover_keys_match_across_all_locales() -> None:
 
 def test_native_core_hint_describes_the_free_api_in_all_locales() -> None:
     expected = {
-        "en": "This Core uses the free API; independent ASR controls do not apply",
-        "es": "Este Core usa la API gratuita; los controles de ASR independiente no se aplican",
-        "ja": "この Core は無料 API を使用するため、独立 ASR の設定は適用されません",
-        "ko": "이 Core는 무료 API를 사용하므로 독립 ASR 설정이 적용되지 않습니다",
-        "pt": "Este Core usa a API gratuita; os controles de ASR independente não se aplicam",
-        "ru": "Это ядро использует бесплатный API; настройки независимого ASR неприменимы",
-        "zh-CN": "当前核心使用免费API；独立 ASR 相关开关不适用",
-        "zh-TW": "目前核心使用免費 API；獨立 ASR 相關開關不適用",
+        "en": "The Voice Model Provider is the Free version, so the standalone ASR switches don't apply",
+        "es": "El Proveedor de modelo de voz actual es la versión gratuita; los controles de ASR independiente no se aplican",
+        "ja": "現在の音声モデルのプロバイダーは無料版のため、独立 ASR の設定は適用されません",
+        "ko": "현재 음성 모델 제공업체가 무료 버전이므로 독립 ASR 관련 설정이 적용되지 않습니다",
+        "pt": "O Provedor de modelo de voz atual é a versão gratuita; os controles de ASR independente não se aplicam",
+        "ru": "Провайдер голосовой модели — бесплатная версия, поэтому настройки независимого ASR неприменимы",
+        "zh-CN": "当前语音模型供应商是免费版，独立 ASR 相关开关不适用",
+        "zh-TW": "目前語音模型供應商是免費版，獨立 ASR 相關開關不適用",
     }
 
     assert set(expected) == set(LOCALES)
@@ -274,7 +274,8 @@ def test_local_asr_toggle_follows_the_independent_asr_gate() -> None:
     assert "'microphone.localAsr'" in local_setting
     assert "'microphone.localAsrHint'" in local_setting
     assert "? 'faster_whisper'" in local_setting
-    assert "localAsrToggle.setDisabled(!enabled && !localAsrChosen);" in source
+    # A speech-recognition slot from API settings also makes it inapplicable.
+    assert "(slotActive || !enabled) && !localAsrChosen" in source
     # A saved "on" choice can always be switched off.
     assert "if (enabled && !localAsrChoiceActionable())" in local_setting
     # Hidden unless the dependency is installed or the preference is already on.
@@ -412,14 +413,15 @@ def test_settings_hydrated_event_fires_after_the_server_merge() -> None:
     source = (Path(__file__).resolve().parents[2] / "static" / "app" / "app-settings.js").read_text(
         encoding="utf-8"
     )
-    dispatch_at = source.index("new CustomEvent('neko:conversation-settings-hydrated')")
+    assert source.count("neko:conversation-settings-hydrated") == 1
+    assert "new CustomEvent('neko:conversation-settings-hydrated')" in source
     # Both anchors live in the same GET-merge callback: the merge log line comes
     # after every server value is copied into S, and the telemetry broadcast is
     # the callback's documented "all settings merged" point.
     merged_log_at = source.index("已从服务器合并对话设置")
     telemetry_at = source.index("new CustomEvent('neko:telemetry-branch-resolved'")
-    assert source.count("neko:conversation-settings-hydrated") == 1
-    assert merged_log_at < dispatch_at < telemetry_at
+    boot_merge_block = source[merged_log_at:telemetry_at]
+    assert "_dispatchConversationSettingsHydrated();" in boot_merge_block
 
 
 def test_server_authoritative_provider_preference_is_not_filtered_as_stale() -> None:
@@ -464,3 +466,26 @@ def test_adopted_server_provider_preference_reconciles_the_open_panel() -> None:
         source.index("if (providerPreferenceChangedByOtherWindow) {"):gate_start
     ]
     assert "providerPreferenceAdoptedFromServer" not in authority
+
+
+def test_asr_slot_overrides_the_voice_panel_switches() -> None:
+    """A slot from API settings runs on every Core; the panel says so and its
+    independent-ASR switches stop looking like they choose the route."""
+    source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
+    ui = source.split("function updateVoiceRecognitionUi()", maxsplit=1)[1].split(
+        "function onVoiceLifecycleChanged()", maxsplit=1
+    )[0]
+
+    assert "var slotActive = S.asrSlotActive === true;" in ui
+    assert "asrToggle.setDisabled(capabilityUnavailable || slotActive);" in ui
+    assert "optimizationToggle.setDisabled(!enabled && !slotActive);" in ui
+    assert "'microphone.asrSlotSummary'" in ui
+    # An unusable slot is reported before any other status: voice will stop.
+    assert ui.index("if (slotUnavailable)") < ui.index("'microphone.voiceRecognitionSettingsPending'")
+    state = APP_STATE.read_text(encoding="utf-8")
+    assert "asrSlotActive: null" in state
+    for locale in LOCALES:
+        strings = json.loads((LOCALE_DIR / f"{locale}.json").read_text(encoding="utf-8"))["microphone"]
+        for key in ("asrSlotSummary", "asrSlotHint", "asrSlotUnavailable", "asrSlotCustom"):
+            assert strings.get(key), (locale, key)
+        assert "{{provider}}" in strings["asrSlotSummary"], locale

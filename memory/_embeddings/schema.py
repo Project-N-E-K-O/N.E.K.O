@@ -2,12 +2,58 @@
 from __future__ import annotations
 
 import base64
+import enum
 import hashlib
 import re
 from typing import Any
 
 
-_MODEL_ID_DIM_RE = re.compile(r"-(\d+)d-(?:int8|fp32)(?:-mlen\d+)?$")
+class EmbeddingPurpose(str, enum.Enum):
+    """What a text is embedded for; selects the input prefix of the model.
+
+    The retrieval model (jina-embeddings-v5-text-nano-retrieval) expects
+    ``"Query: "`` before a search text and ``"Document: "`` before a stored
+    entry. ``RAW`` adds nothing: it is the pre-prefix algorithm that the
+    published knowledge packs were computed with, and only the knowledge
+    adapter uses it. ``embed`` / ``embed_batch`` take this without a default
+    so every caller states which side of the comparison its text is on.
+    """
+
+    DOCUMENT = "document"
+    QUERY = "query"
+    RAW = "raw"
+
+
+_PURPOSE_PREFIXES = {
+    EmbeddingPurpose.DOCUMENT: "Document: ",
+    EmbeddingPurpose.QUERY: "Query: ",
+    EmbeddingPurpose.RAW: "",
+}
+
+#: Appended to the memory-side model id: vectors computed with the
+#: Query/Document prefixes live in a different space from the raw ones, so
+#: every vector stamped before the prefixes reads as stale and is recomputed.
+#: The knowledge side keeps the un-suffixed id (see ``build_model_id``).
+MEMORY_PREFIX_MARKER = "qdprefix1"
+
+_MODEL_ID_DIM_RE = re.compile(
+    rf"-(\d+)d-(?:int8|fp32)(?:-mlen\d+)?(?:-{MEMORY_PREFIX_MARKER})?$"
+)
+
+
+def coerce_purpose(purpose: Any) -> EmbeddingPurpose:
+    """Validate an ``embed`` purpose; raises ``ValueError`` on anything unknown."""
+    if isinstance(purpose, EmbeddingPurpose):
+        return purpose
+    return EmbeddingPurpose(purpose)
+
+
+def apply_purpose_prefix(texts: list[str], purpose: EmbeddingPurpose) -> list[str]:
+    """The model inputs for ``texts``: each text behind the purpose's prefix."""
+    prefix = _PURPOSE_PREFIXES[purpose]
+    if not prefix:
+        return list(texts)
+    return [prefix + text for text in texts]
 
 
 def encode_vector_fp16(vector) -> str:
@@ -85,11 +131,26 @@ def build_model_id(
     quantization: str,
     max_length: int | None = None,
 ) -> str:
-    """Build the canonical embedding-space identity."""
+    """Build the canonical embedding-space identity of the raw (unprefixed) algorithm.
+
+    This is the id knowledge packs are published and validated with
+    (``utils/knowledge_package.py`` requires exactly this shape), so it must
+    not change. Memory stamps :func:`build_memory_model_id` instead.
+    """
     base = f"{profile}-{dim}d-{quantization}"
     if max_length is None:
         return base
     return f"{base}-mlen{max_length}"
+
+
+def build_memory_model_id(
+    profile: str,
+    dim: int,
+    quantization: str,
+    max_length: int | None = None,
+) -> str:
+    """The id memory stamps on its vectors: the raw id plus the prefix marker."""
+    return f"{build_model_id(profile, dim, quantization, max_length)}-{MEMORY_PREFIX_MARKER}"
 
 
 def cosine_similarity(a, b, *, decoder=None) -> float:

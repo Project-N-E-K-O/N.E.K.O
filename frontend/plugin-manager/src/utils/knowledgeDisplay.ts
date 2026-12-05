@@ -1,6 +1,7 @@
 import {
   isActiveKnowledgeJob,
   type KnowledgeDiagnosticQuery,
+  type KnowledgeEntry,
   type KnowledgePackJob,
   type KnowledgeVectorState,
 } from '@/api/knowledge'
@@ -38,6 +39,9 @@ export function visibleDiagnosticQueries(
 
 export function vectorStateTagType(state: KnowledgeVectorState | string): KnowledgeTagType {
   switch (state) {
+    // Reuse the pack's repair state instead of presenting an endless build.
+    case 'unavailable':
+      return 'danger'
     case 'complete':
       return 'success'
     case 'building':
@@ -107,4 +111,9 @@ export function nextKnowledgePollDelay(options: {
   if (options.serviceStarting) return KNOWLEDGE_STARTING_POLL_MS
   if (options.backgroundProgress && options.showsVectorProgress) return KNOWLEDGE_VECTOR_POLL_MS
   return null
+}
+
+/** One tuple identity for catalog rows and pending writes; titles may contain delimiters. */
+export function knowledgeEntryKey(row: Pick<KnowledgeEntry, 'pack_id' | 'title'>): string {
+  return JSON.stringify([row.pack_id, row.title])
 }

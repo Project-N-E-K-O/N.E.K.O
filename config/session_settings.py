@@ -32,6 +32,20 @@ SESSION_TURN_THRESHOLD = 10
 - Counts only user inputs, not AI replies; see core.py:980.
 - Rationale: ~10 turns correspond to ~5500 total tokens, aligning token triggers."""
 
+GAME_CONTEXT_OWN_APP_GRACE_SECONDS = 180.0
+"""Grace window (seconds) for carrying the last foreground catalog game while the user chats in N.E.K.O.
+
+- Purpose: text chat brings the N.E.K.O window (Desktop ``own_app`` or browser-hosted
+  ``Project N.E.K.O.`` / ``N.E.K.O. Chat`` tab) to the foreground; if the user was just
+  playing a static-catalog game (observed by the 20s heartbeat, external push, or snapshot),
+  lines sent within this grace window inherit that game mark.
+- Cache clearing: the cache is cleared as soon as any subsequent non-game/non-``own_app``
+  foreground window (other browser tabs, IDE, IM, desktop, private app) is observed by a
+  heartbeat tick, external signal push, or snapshot/peek read, or whenever
+  ``proactiveVisionEnabled`` is not explicitly ``True``. State changes between two
+  observations are picked up on the next observed signal.
+- Upstream: main_logic/activity/tracker.py::UserActivityTracker.peek_active_catalog_game."""
+
 USER_DIRECTIVE_TTL_SECONDS = 3 * 86400
 """**Base** lifetime of explicit user ban-topic commands (\"别再提 X / stop saying X\").
 - Purpose: memory/user_directives.py active checks plus render_prompt_block
@@ -136,9 +150,10 @@ ANTI_REPEAT_INJECT_TOP_K = 6
 
 ANTI_REPEAT_REGEN_THRESHOLD = 8.0
 """Proactive outbound BM25 above this total triggers 1 regeneration.
-- Purpose: system_router scores completed streams, then resamples once with avoidance prompts
-  when over threshold.
-- Rationale: empirical starting point, adjustable through testbench later."""
+- Purpose: ``main_logic/proactive_chat/generation.py`` scores completed streams, then resamples
+  once with avoidance prompts when over threshold.
+- Rationale: empirical starting point. It is a plain constant with no runtime override;
+  tune it by editing this value."""
 
 ANTI_REPEAT_DROP_THRESHOLD = 16.0
 """After proactive regeneration, abandon delivery if BM25 still exceeds this value.
@@ -292,6 +307,35 @@ PROACTIVE_PHASE1_FETCH_PER_SOURCE = 10
 """Fixed fetch count per Phase-1 source.
 - Purpose: shared limit for fetch_news_content/fetch_video_content and related functions.
 - Upstream: external web/news/video results."""
+
+MEME_SOURCE_FAILURE_THRESHOLD = 3
+"""Failed searches since the last successful one after which a meme source is skipped.
+- Purpose: utils/meme_fetcher.py keeps an in-process failure count per meme
+  source (Doutupk, Fabiaoqing, Imgflip, ...). A search counts as failed when
+  it ends without a usable page, or is cancelled after at least one of its
+  attempts failed. Any successful search resets the count to zero. A search
+  cancelled before any attempt finished (e.g. it lost the race to another
+  source) leaves the count as it is, so failures spread over a long time can
+  add up; the count has no time-based expiry on purpose, or a source searched
+  less often than once per cooldown would never be skipped.
+- Effect: once the count reaches this value, new searches skip the source for
+  MEME_SOURCE_COOLDOWN_SECONDS and return no results without sending requests.
+  A search already under way at that moment still finishes its own retries.
+- Rationale: 3 keeps a single flaky search from benching a working source,
+  while a source that is down for real (e.g. expired TLS certificate) stops
+  costing requests and wait time within about two proactive rounds."""
+
+MEME_SOURCE_COOLDOWN_SECONDS = 600.0
+"""How long a meme source is skipped after MEME_SOURCE_FAILURE_THRESHOLD failures.
+- Purpose: nothing happens when this expires by itself; the next search against
+  the source then goes through as a single probe (concurrent searches keep
+  skipping meanwhile). A successful probe puts the source back in normal use;
+  only a failed probe starts another cooldown. A probe cancelled before any
+  attempt finished decides nothing, so the next search probes again at once.
+- Rationale: 10 minutes keeps a source that stays down to at most about 6
+  failed probes per hour, and a source that comes back is used again by the
+  first search after the cooldown ends. Process-local only, never persisted:
+  a restart starts clean."""
 
 PROACTIVE_PHASE1_TOTAL_TOPICS = 12
 """Total candidate topics supplied to Phase-1 filtering LLMs.

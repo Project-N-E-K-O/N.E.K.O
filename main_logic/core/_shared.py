@@ -53,6 +53,15 @@ _MEMORY_FLUSH_WAIT_S = 1.5
 _TEXT_SESSION_INPUT_TYPES = frozenset({"text", "avatar_drop_image", "user_image"})
 _IMAGE_INPUT_TYPES = frozenset({"screen", "camera", "avatar_drop_image", "user_image"})
 _LIVE_VISION_STREAM_INPUT_TYPES = frozenset({"screen", "camera"})
+# How long after the last accepted live frame a user line still counts as said
+# while sharing (memory marks such a line; see StreamingMixin._live_vision_recent).
+# Frames arrive every second or two during a share, so this only bridges a
+# pause in the stream.
+_LIVE_VISION_RECENT_SECONDS = 30.0
+# Field the frontend sets on continuous screen/camera frames (manual screen
+# share and the voice-time vision heartbeat). Frames without it are one-shot
+# attachments the user chose to send (screenshot button, pasted image).
+_LIVE_SHARE_FRAME_FIELD = "live_share"
 _CONTEXT_APPEND_DEDUP_TTL_SECONDS = 120.0
 _CONTEXT_APPEND_DEDUP_MAX_ENTRIES = 256
 _CONTEXT_APPEND_READY_FLUSH_MAX_PASSES = 8
@@ -94,6 +103,21 @@ _VOICE_ECHO_MIN_NORMALIZED_CHARS = 6
 _VOICE_ECHO_MIN_WINDOW_CHARS = 10
 _VOICE_ECHO_SIMILARITY_THRESHOLD = 0.88
 _VOICE_ECHO_NORMALIZE_RE = re.compile(r"[\W_]+", re.UNICODE)
+
+
+def _is_live_share_frame(message: Any) -> bool:
+    """Whether ``message`` is a continuous share frame rather than a user attachment.
+
+    Only an explicit ``live_share: true`` counts. Untagged screen/camera
+    frames keep the attachment contract: the bundled web/Electron frontend
+    always tags its live frames, and guessing from a missing ``request_id``
+    could silently drop a photo another client attached on purpose.
+    """
+    return (
+        isinstance(message, dict)
+        and message.get("input_type") in _LIVE_VISION_STREAM_INPUT_TYPES
+        and message.get(_LIVE_SHARE_FRAME_FIELD) is True
+    )
 
 
 def _normalize_voice_echo_text(text: str) -> str:
@@ -173,6 +197,18 @@ CROSS_MODE_RESTART_WAIT_SECONDS = FRONTEND_START_SESSION_TIMEOUT_SECONDS / 2
 # contextvars are task-local and cannot leak into the separate user stream_text task.
 _proactive_expected_sid: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     '_proactive_expected_sid', default=None,
+)
+_proactive_expected_engagement: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    '_proactive_expected_engagement', default=Ellipsis,
+)
+# Explicit turn-end classification for genuine task/plugin callback deliveries.
+# Only real callback producers (trigger_agent_callbacks for non-topic-hook
+# callbacks, and plugin direct_reply) set this to ``'agent_callback'`` so
+# cross_server reserves tail-merge report slots for them and leaves greetings,
+# voice proactive nudges, interrupted-reply closes, and preempted chatter
+# untagged.
+_proactive_turn_end_kind: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    '_proactive_turn_end_kind', default=None,
 )
 
 # Startup greeting text that crossed the real frontend publish boundary in the
@@ -348,6 +384,17 @@ class _ReplyTurn:
 
 
 _reply_observation_owner = contextvars.ContextVar("reply_observation_owner", default=None)
+_tool_call_fallback_turn_id: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "tool_call_fallback_turn_id",
+    default="",
+)
+# Per-call sink populated by ``_handle_recall_memory_call`` so ``_on_tool_call``
+# can attach budget-surviving memory ids onto ``ToolResult`` and let
+# ``OmniOfflineClient._run_tool_round`` anchor them strictly to persisted tool
+# rounds (ignoring nonpersistent turns such as ``prompt_ephemeral(persist_response=False)``).
+_recall_memory_ids_sink: contextvars.ContextVar[list | None] = contextvars.ContextVar(
+    "recall_memory_ids_sink", default=None,
+)
 
 
 def _taken_over_reply_turn(kind) -> _ReplyTurn | None:

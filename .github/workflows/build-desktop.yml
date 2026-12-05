@@ -38,6 +38,19 @@ on:
         required: false
         default: false
         type: boolean
+    secrets:
+      ELECTRON_REPO_TOKEN:
+        description: 'Token to check out the private Electron frontend repository'
+        required: false
+      WIN_CSC_LINK:
+        description: 'Windows code-signing certificate (base64 PFX/P12)'
+        required: false
+      WIN_CSC_KEY_PASSWORD:
+        description: 'Password for the Windows code-signing certificate'
+        required: false
+      PORTABLE_UPDATE_MANIFEST_ED25519_PRIVATE_KEY:
+        description: 'Ed25519 private key for signing Portable update manifests'
+        required: false
   schedule:
     - cron: '0 0 * * *'   # Daily at 8 AM Beijing time (00:00 UTC)
   workflow_dispatch:
@@ -76,6 +89,9 @@ concurrency:
   group: build-desktop-nightly-release
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 env:
   PYTHON_VERSION: '3.11'
   NODE_VERSION: '22'
@@ -93,10 +109,34 @@ jobs:
   version:
     if: github.repository == 'Project-N-E-K-O/N.E.K.O' || inputs.allow_fork_build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.calc.outputs.VERSION }}
     steps:
-      - uses: actions/checkout@v4
+      - name: Validate build inputs
+        env:
+          INPUT_ELECTRON_REPO: ${{ inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC' }}
+          INPUT_ELECTRON_REF: ${{ inputs.electron_ref || 'main' }}
+          INPUT_SKIP_SIGNING: ${{ inputs.skip_signing || 'true' }}
+          INPUT_ALLOW_FORK_BUILD: ${{ inputs.allow_fork_build || false }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$INPUT_ELECTRON_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Invalid electron_repo format"
+            exit 1
+          fi
+          if [[ -z "$INPUT_ELECTRON_REF" || "$INPUT_ELECTRON_REF" == *$'\n'* || "$INPUT_ELECTRON_REF" == *$'\r'* || ! "$INPUT_ELECTRON_REF" =~ ^[A-Za-z0-9_./-]+$ ]]; then
+            echo "::error::Invalid electron_ref format"
+            exit 1
+          fi
+          if [[ "$INPUT_ELECTRON_REPO" != "Project-N-E-K-O/N.E.K.O.-PC" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == "schedule" || "$INPUT_SKIP_SIGNING" != "true" || "$INPUT_ALLOW_FORK_BUILD" != "true" ]]; then
+              echo "::error::Non-official electron_repo requires allow_fork_build=true and skip_signing=true"
+              exit 1
+            fi
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           filter: blob:none
@@ -145,7 +185,24 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows-latest","platform":"win","artifact_name":"python-backend-win","output_binary":"projectneko_server.exe","expect_arch":"x64","expect_platform":"win"}]' || '[{"os":"windows-latest","platform":"win","artifact_name":"python-backend-win","output_binary":"projectneko_server.exe","expect_arch":"x64","expect_platform":"win"},{"os":"macos-15-intel","platform":"mac-x64","python_arch":"x64","artifact_name":"python-backend-mac-x64","output_binary":"projectneko_server","expect_arch":"x64","expect_platform":"mac"},{"os":"macos-latest","platform":"mac-arm64","artifact_name":"python-backend-mac-arm64","output_binary":"projectneko_server","expect_arch":"arm64","expect_platform":"mac"},{"os":"ubuntu-24.04","platform":"linux","artifact_name":"python-backend-linux","output_binary":"projectneko_server","expect_arch":"x64","expect_platform":"linux"},{"os":"ubuntu-24.04-arm","platform":"linux-arm64","artifact_name":"python-backend-linux-arm64","output_binary":"projectneko_server","experimental":true,"expect_arch":"arm64","expect_platform":"linux","nuitka_ldflags":"-fuse-ld=lld"}]') }}
+        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows-latest","platform":"win","artifact_name":"python-backend-win","output_binary":"projectneko_server.exe","expect_arch":"x64","expect_platform":"win"}]' || '[{"os":"windows-latest","platform":"win","artifact_name":"python-backend-win","output_binary":"projectneko_server.exe","expect_arch":"x64","expect_platform":"win"},{"os":"macos-15-intel","platform":"mac-x64","python_arch":"x64","artifact_name":"python-backend-mac-x64","output_binary":"projectneko_server","expect_arch":"x64","expect_platform":"mac"},{"os":"macos-latest","platform":"mac-arm64","artifact_name":"python-backend-mac-arm64","output_binary":"projectneko_server","expect_arch":"arm64","expect_platform":"mac"},{"os":"ubuntu-24.04","platform":"linux","artifact_name":"python-backend-linux","output_binary":"projectneko_server","expect_arch":"x64","expect_platform":"linux"}]') }}
+
+    # linux-arm64 is temporarily out of the matrix (both build-python and build-electron).
+    # Its Nuitka leg ran past the job timeout, and a timed-out leg ends as "cancelled",
+    # which continue-on-error does not cover: build-electron and nightly were skipped for
+    # every platform. Its Electron leg could not ship anyway (see #4400).
+    # Re-add both entries only when BOTH hold:
+    #   1. electron/electron#54858 is released and Linux moves to that Electron (#4400);
+    #   2. the arm64 Nuitka leg can no longer be cancelled by the job timeout: it reliably
+    #      finishes well under timeout-minutes, or the Nuitka step gets its own step-level
+    #      timeout-minutes below the job limit (a step timeout fails the step instead of
+    #      cancelling the job, so continue-on-error applies again), or the nightly gate
+    #      tolerates a cancelled experimental leg.
+    # The arm64-specific handling below (experimental, nuitka_ldflags, builder_target_args,
+    # skip_portable_channel, release-note rows) is kept for that. Removed entries, verbatim
+    # (append each to the end of the non-windows_only list in its job):
+    #   build-python:   {"os":"ubuntu-24.04-arm","platform":"linux-arm64","artifact_name":"python-backend-linux-arm64","output_binary":"projectneko_server","experimental":true,"expect_arch":"arm64","expect_platform":"linux","nuitka_ldflags":"-fuse-ld=lld"}
+    #   build-electron: {"os":"ubuntu-24.04-arm","platform":"linux-arm64","portable_key":"linux_arm64","builder_platform":"linux","portable_arch_args":"--arm64","builder_target_args":"-c.linux.target=AppImage -c.linux.target=deb -c.linux.target=tar.gz","skip_portable_channel":true,"portable_dir":"dist/portable-stage/linux-arm64-unpacked","python_artifact":"python-backend-linux-arm64","electron_args":"--linux --arm64","artifact_name":"desktop-linux-arm64","experimental":true}
 
     # Pin Linux x64 to the last successful Nuitka build image (Ubuntu 24.04 / GCC 13).
     # ubuntu-latest moved to 26.04 / GCC 15; nightly runners then shut down or lost contact
@@ -155,20 +212,21 @@ jobs:
     # 试验性矩阵项（linux-arm64）单独失败时不把整个 job 判红：nightly 发布的门是
     # `needs.build-python.result == 'success'`，arm64 这条腿一红，正式的
     # win / mac / linux-x64 产物就会跟着一起不发布。
+    # (No leg sets experimental while linux-arm64 is out of the matrix; see the note above.)
     continue-on-error: ${{ matrix.experimental || false }}
     timeout-minutes: 300
     steps:
       - name: Checkout backend repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           architecture: ${{ matrix.python_arch || '' }}
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
 
       - name: Create venv and install dependencies
         shell: bash
@@ -275,37 +333,7 @@ jobs:
                 json.dump(data, f, ensure_ascii=False, indent=2)
               print(f'Created {path}')
           "
-          # Copy browser_use prompt .md templates from installed package
-          mkdir -p data/browser_use_prompts
-          VENV_PYTHON=".venv/bin/python"
-          if [ -f ".venv/Scripts/python.exe" ]; then
-            VENV_PYTHON=".venv/Scripts/python.exe"
-          fi
-          $VENV_PYTHON -c "
-          import shutil
-          from pathlib import Path
-          import browser_use.agent.system_prompts as sp
-          src = Path(sp.__file__).parent
-          dst = Path('data/browser_use_prompts')
-          dst.mkdir(parents=True, exist_ok=True)
-          bad = [md.name for md in src.glob('*.md') if not md.name.isascii()]
-          if bad:
-              # Non-ASCII basenames under Contents/MacOS/ make codesign emit a
-              # hex-literal identifier and the whole bundle then fails to seal.
-              # scripts/check_no_nonascii_asset_names.py cannot see this one:
-              # data/ is gitignored and the analyze job installs no dependencies,
-              # so the names only exist here, right after generation.
-              raise SystemExit(
-                  'non-ASCII browser_use prompt template name(s), which break '
-                  f'macOS signing: {bad}'
-              )
-          for md in src.glob('*.md'):
-              shutil.copy2(md, dst / md.name)
-              print(f'Copied {md.name}')
-          "
-          echo "=== browser_use_prompts ==="
-          ls -la data/browser_use_prompts/
-          echo "Default config files and directories ready."
+          echo "Default config files ready."
 
       # --- Platform-specific system dependencies ---
       - name: Install Linux system dependencies
@@ -339,27 +367,6 @@ jobs:
         run: |
           brew install ccache portaudio || true
 
-      # --- Pre-install Playwright Chromium for bundle ---
-      - name: Install Playwright Chromium (Unix)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: |
-          mkdir -p playwright_browsers
-          PLAYWRIGHT_BROWSERS_PATH="$(pwd)/playwright_browsers" \
-            .venv/bin/python -m playwright install chromium || \
-            echo "[WARNING] Playwright Chromium install failed; will download on first run."
-
-      - name: Install Playwright Chromium (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          if (-not (Test-Path "playwright_browsers")) { New-Item -ItemType Directory -Path "playwright_browsers" }
-          $env:PLAYWRIGHT_BROWSERS_PATH = "${{ github.workspace }}\playwright_browsers"
-          .venv\Scripts\python.exe -m playwright install chromium
-          if ($LASTEXITCODE -ne 0) {
-            Write-Warning "Playwright Chromium install failed; will download on first run."
-          }
-
       # --- Prepare local embedding model assets (cross-platform) ---
       # Mirrors the upstream Hugging Face repo at a pinned revision into the
       # anonymous profile folder so the bundled app can run vector memory
@@ -370,7 +377,7 @@ jobs:
       # that broke the Docker build can bite here too. Cache hit -> the next step
       # is a no-op ("keep existing"); only a cold cache actually downloads.
       - name: Cache embedding model weights
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: data/embedding_models
           key: embedding-model-${{ runner.os }}-${{ env.EMBEDDING_MODEL_REVISION }}-both
@@ -390,7 +397,7 @@ jobs:
             --variant both
 
       - name: Cache voice-turn model weights
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: main_logic/asr_client/endpointing/models/*.onnx
           key: voice-turn-models-v2-${{ runner.os }}-${{ hashFiles('main_logic/asr_client/endpointing/models/manifest.json') }}
@@ -400,7 +407,7 @@ jobs:
         run: uv run --no-sync python scripts/prepare_voice_turn_assets.py
 
       - name: Cache CAM++ speaker model weight
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: main_logic/asr_client/speaker_shadow/models/*.onnx
           key: speaker-shadow-campplus-v1-${{ runner.os }}-${{ hashFiles('main_logic/asr_client/speaker_shadow/models/manifest.json') }}
@@ -436,7 +443,7 @@ jobs:
           ls -la data/tiktoken_cache/
 
       - name: Set up Node.js for frontend builds
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
 
@@ -452,7 +459,7 @@ jobs:
           # 内置 Live2D 模型：Linux 分支由 build_frontend.sh 解压，这里是绕过那个脚本
           # 的 Windows/macOS 路径，必须自己解一次，否则 --include-data-dir=static 打进
           # dist 的 static/ 里没有默认模型（check_nuitka_dist 会把这种情况判红）。
-          for model in yui-origin yui-lolita; do
+          for model in yui-origin yui-lolita yui-sister; do
             rm -rf "static/$model"
             tar -xzmf "assets/$model.tar.gz" -C static/
             test -f "static/$model/$model.moc3"
@@ -474,6 +481,7 @@ jobs:
         # 字段都不存在，展开成空串，行为不变。若 lld 仍压不住 CALL26 溢出，下一级杠杆
         # 是给该腿补 "nuitka_ccflags":"-Os"（gcc 取最后一个 -O，能盖过 Nuitka 自己加的
         # -O3），矩阵里加一个字段即可，不用再动这里。
+        # (Dormant while linux-arm64 is out of the matrix: no leg sets nuitka_ldflags now.)
         env:
           LDFLAGS: ${{ matrix.nuitka_ldflags || '' }}
           CCFLAGS: ${{ matrix.nuitka_ccflags || '' }}
@@ -508,7 +516,10 @@ jobs:
           # Data directories
           NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=assets=assets"
           NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=templates=templates"
-          NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=data/browser_use_prompts=data/browser_use_prompts"
+          # Agent kit staged by prepare_nuitka_plugins.py prepare; the frozen
+          # CLI copies it into every scaffolded plugin (see templates/agent_kit.py).
+          NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=plugin/neko_plugin_cli/agent_kit=plugin/neko_plugin_cli/agent_kit"
+          NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=plugin/neko_plugin_cli/templates/agent_guides=plugin/neko_plugin_cli/templates/agent_guides"
           # Plugin manager UI (vite dist; gitignored)
           if [ -d "frontend/plugin-manager/dist" ]; then
             NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=frontend/plugin-manager/dist=frontend/plugin-manager/dist"
@@ -517,11 +528,6 @@ jobs:
           fi
           # Built-in plugin data is installed from the filtered stage after
           # compilation. Nuitka intentionally refuses to treat .py as data.
-          # macOS: skip bundling playwright_browsers (Chromium .app path has spaces
-          # that break Nuitka's xattr call; browser will download on first run)
-          if [[ "$RUNNER_OS" != "macOS" ]]; then
-            NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=playwright_browsers=playwright_browsers"
-          fi
           if [ -d "data/tiktoken_cache" ]; then
             NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=data/tiktoken_cache=data/tiktoken_cache"
           fi
@@ -531,9 +537,6 @@ jobs:
           NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=main_logic/asr_client/endpointing/models=main_logic/asr_client/endpointing/models"
           NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=main_logic/asr_client/speaker_shadow/models=main_logic/asr_client/speaker_shadow/models"
           NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=static=static"
-          # 应用内 OpenClaw 引导文档 + 图片，由 agent_router 经 /api/agent/openclaw/guide/* 提供；
-          # 是纯数据目录，--include-package 不带，漏了引导页内容/图片打包后 404。
-          NUITKA_OPTS="$NUITKA_OPTS --include-data-dir=docs/zh-CN/guide=docs/zh-CN/guide"
           NUITKA_OPTS="$NUITKA_OPTS --include-data-files=docs/development/voice-readiness.md=docs/development/voice-readiness.md"
 
           # Packages
@@ -550,23 +553,23 @@ jobs:
           NUITKA_OPTS="$NUITKA_OPTS --include-package=starlette"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=jinja2"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=websockets"
+          # filelock lazily imports its async locks; chat-sync needs AsyncFileLock.
+          NUITKA_OPTS="$NUITKA_OPTS --include-package=filelock"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=app"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=config"
           # The generated launcher carries selective --nofollow-import-to
           # directives derived from each plugin's [tool.neko.build] rules.
           NUITKA_OPTS="$NUITKA_OPTS --include-package=plugin"
-          NUITKA_OPTS="$NUITKA_OPTS --include-package=brain"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=main_logic"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=main_routers"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=services"
+          NUITKA_OPTS="$NUITKA_OPTS --nofollow-import-to=services.theater_workshop"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=memory"
-          NUITKA_OPTS="$NUITKA_OPTS --include-package=knowledge"
-          NUITKA_OPTS="$NUITKA_OPTS --include-package=nekoclaw"
+          # Keep the Memory-owned domain explicit under the services package.
+          NUITKA_OPTS="$NUITKA_OPTS --include-package=services.knowledge"
+          NUITKA_OPTS="$NUITKA_OPTS --include-package=nekopower"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=utils"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=steamworks"
-          NUITKA_OPTS="$NUITKA_OPTS --include-package=browser_use"
-          NUITKA_OPTS="$NUITKA_OPTS --include-package=browser_use_sdk"
-          NUITKA_OPTS="$NUITKA_OPTS --include-package=playwright"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=tiktoken"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=tiktoken_ext"
           NUITKA_OPTS="$NUITKA_OPTS --include-package=onnxruntime"
@@ -602,10 +605,6 @@ jobs:
           # Package data
           NUITKA_OPTS="$NUITKA_OPTS --include-package-data=audiolab"
           NUITKA_OPTS="$NUITKA_OPTS --include-package-data=pyrnnoise"
-          NUITKA_OPTS="$NUITKA_OPTS --include-package-data=browser_use"
-          # NOTE: do NOT use --include-package-data=playwright here,
-          # Nuitka's built-in playwright plugin handles driver/node automatically
-          # and adding package-data would conflict with the exe at the same path.
           NUITKA_OPTS="$NUITKA_OPTS --include-package-data=jinja2"
           NUITKA_OPTS="$NUITKA_OPTS --include-package-data=certifi"
           NUITKA_OPTS="$NUITKA_OPTS --include-package-data=bilibili_api"
@@ -615,6 +614,9 @@ jobs:
           NUITKA_OPTS="$NUITKA_OPTS --nofollow-import-to=pyrnnoise"
           NUITKA_OPTS="$NUITKA_OPTS --nofollow-import-to=matplotlib"
           NUITKA_OPTS="$NUITKA_OPTS --nofollow-import-to=pytest"
+          # Playwright is a test dependency: plugin/tests/e2e imports it and the
+          # build environment installs it with the dev group. Keep it out of the bundle.
+          NUITKA_OPTS="$NUITKA_OPTS --nofollow-import-to=playwright"
 
           # Plugin & CI flags
           NUITKA_OPTS="$NUITKA_OPTS --enable-plugin=dill-compat"
@@ -685,19 +687,18 @@ jobs:
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=config/surveys=config/surveys
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=assets=assets
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=templates=templates
-          set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=data/browser_use_prompts=data/browser_use_prompts
+          rem Agent kit staged by prepare_nuitka_plugins.py prepare; the frozen
+          rem CLI copies it into every scaffolded plugin (see templates/agent_kit.py).
+          set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=plugin/neko_plugin_cli/agent_kit=plugin/neko_plugin_cli/agent_kit
+          set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=plugin/neko_plugin_cli/templates/agent_guides=plugin/neko_plugin_cli/templates/agent_guides
           if not exist "frontend\plugin-manager\dist" echo [WARNING] frontend\plugin-manager\dist missing; /ui will be empty in bundle.
           if exist "frontend\plugin-manager\dist" set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=frontend/plugin-manager/dist=frontend/plugin-manager/dist
           rem Built-in plugin payload is copied from the filtered stage after Nuitka.
-          set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=playwright_browsers=playwright_browsers
           if exist "data\tiktoken_cache" set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=data/tiktoken_cache=data/tiktoken_cache
           if exist "data\embedding_models" set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=data/embedding_models=data/embedding_models
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=main_logic/asr_client/endpointing/models=main_logic/asr_client/endpointing/models
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=main_logic/asr_client/speaker_shadow/models=main_logic/asr_client/speaker_shadow/models
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=static=static
-          rem 应用内 OpenClaw 引导文档 + 图片，由 agent_router 经 /api/agent/openclaw/guide/* 提供；
-          rem 纯数据目录，漏了引导页内容/图片打包后 404。
-          set NUITKA_OPTS=%NUITKA_OPTS% --include-data-dir=docs/zh-CN/guide=docs/zh-CN/guide
           set NUITKA_OPTS=%NUITKA_OPTS% --include-data-files=docs/development/voice-readiness.md=docs/development/voice-readiness.md
           rem PyAV 部分 .pyd 旁带 Cython 纯 Python 模式 .py 源码，--include-package 会把它们编进去盖掉 .pyd；
           rem 用 --include-module 走正常解析，--no-prefer-source-code 钉住扩展模块优先。详见上方 Unix 构建注释。
@@ -708,19 +709,22 @@ jobs:
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=starlette
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=jinja2
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=websockets
+          rem filelock lazily imports its async locks; chat-sync needs AsyncFileLock.
+          set NUITKA_OPTS=%NUITKA_OPTS% --include-package=filelock
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=app
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=config
           rem The generated launcher excludes Python modules filtered by each
           rem plugin's [tool.neko.build] rules while --include-package compiles
           rem the remaining dynamically imported built-in modules.
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=plugin
-          set NUITKA_OPTS=%NUITKA_OPTS% --include-package=brain
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=main_logic
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=main_routers
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=services
+          set NUITKA_OPTS=%NUITKA_OPTS% --nofollow-import-to=services.theater_workshop
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=memory
-          set NUITKA_OPTS=%NUITKA_OPTS% --include-package=knowledge
-          set NUITKA_OPTS=%NUITKA_OPTS% --include-package=nekoclaw
+          rem Keep the Memory-owned domain explicit under services.
+          set NUITKA_OPTS=%NUITKA_OPTS% --include-package=services.knowledge
+          set NUITKA_OPTS=%NUITKA_OPTS% --include-package=nekopower
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=utils
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=steamworks
           rem PR #1264 moved native libs into steamworks/; runtime still loads them
@@ -739,11 +743,6 @@ jobs:
           set NUITKA_OPTS=%NUITKA_OPTS% --nofollow-import-to=pyrnnoise
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package-data=audiolab
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package-data=pyrnnoise
-          set NUITKA_OPTS=%NUITKA_OPTS% --include-package=browser_use
-          set NUITKA_OPTS=%NUITKA_OPTS% --include-package-data=browser_use
-          set NUITKA_OPTS=%NUITKA_OPTS% --include-package=browser_use_sdk
-          set NUITKA_OPTS=%NUITKA_OPTS% --include-package=playwright
-          set NUITKA_OPTS=%NUITKA_OPTS% --include-package-data=playwright
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=tiktoken
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=tiktoken_ext
           set NUITKA_OPTS=%NUITKA_OPTS% --include-package=onnxruntime
@@ -777,6 +776,8 @@ jobs:
           set NUITKA_OPTS=%NUITKA_OPTS% --enable-plugin=dill-compat
           set NUITKA_OPTS=%NUITKA_OPTS% --nofollow-import-to=matplotlib
           set NUITKA_OPTS=%NUITKA_OPTS% --nofollow-import-to=pytest
+          rem Playwright is a test dependency installed with the dev group. Keep it out of the bundle.
+          set NUITKA_OPTS=%NUITKA_OPTS% --nofollow-import-to=playwright
           set NUITKA_OPTS=%NUITKA_OPTS% --windows-console-mode=force
           set NUITKA_OPTS=%NUITKA_OPTS% --assume-yes-for-downloads
 
@@ -804,24 +805,6 @@ jobs:
             exit 1
           fi
           echo "NEKO_NUITKA_RUNTIME_DIR=$RUNTIME_DIR" >> "$GITHUB_ENV"
-          # macOS: playwright_browsers was excluded from Nuitka (xattr bug with
-          # spaces in .app paths), copy it manually into the output directory
-          if [[ "$RUNNER_OS" == "macOS" && -d "playwright_browsers" ]]; then
-            # This tree lands under Contents/MacOS/, where codesign treats every
-            # file as nested code; a non-ASCII basename becomes a hex-literal
-            # identifier and the whole bundle then fails to seal. The payload is
-            # downloaded, so scripts/check_no_nonascii_asset_names.py structurally
-            # cannot see it — the only place to look is right here, before the copy.
-            # Files only: a CJK *directory* holding ASCII files seals fine
-            # (verified against a real Developer ID cert; see the checker's
-            # module docstring), and failing on it would block the build for nothing.
-            # One physical line on purpose: `python -c` rejects a first line that
-            # starts with whitespace, and a YAML block scalar cannot carry the
-            # column-0 lines a multi-line form would need.
-            .venv/bin/python -c "import sys; from pathlib import Path; bad = [str(p) for p in Path('playwright_browsers').rglob('*') if p.is_file() and not p.name.isascii()]; sys.exit('non-ASCII name(s) in playwright_browsers, which break macOS signing: ' + repr(bad[:10])) if bad else None"
-            cp -R playwright_browsers "$RUNTIME_DIR/playwright_browsers"
-            echo "Copied playwright_browsers into $RUNTIME_DIR/"
-          fi
           VENV_PYTHON=".venv/bin/python"
           if [ -f ".venv/Scripts/python.exe" ]; then
             VENV_PYTHON=".venv/Scripts/python.exe"
@@ -830,6 +813,18 @@ jobs:
             --destination-dir "$RUNTIME_DIR/plugin/plugins"
           echo "=== Build output ==="
           ls -la dist/Xiao8/ || echo "dist/Xiao8 not found!"
+
+      - name: Stage plugin workbench tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            VENV_PYTHON=".venv/Scripts/python.exe"
+          else
+            VENV_PYTHON=".venv/bin/python"
+          fi
+          "$VENV_PYTHON" scripts/build_plugin_tools.py \
+            --backend "$NEKO_NUITKA_RUNTIME_DIR/${{ matrix.output_binary }}"
 
       - name: Smoke test frozen Owner voice identity runtime
         if: runner.os == 'Windows'
@@ -998,9 +993,9 @@ jobs:
 
       # 产物架构闸门（#2898）。`macos-15` 是 Apple Silicon 镜像，mac-x64 那条腿曾经在
       # 它上面构建，`actions/setup-python` 的 architecture: x64 只让 Python 走 Rosetta，
-      # Nuitka 照样吐 arm64，Playwright 也按宿主架构下成了 chrome-mac-arm64 —— 整整几个
-      # 月的 Intel Mac 版都启动不了，而流水线全绿。runner 已换成 macos-15-intel，这一步
-      # 是防它（以及任何一条腿）再无声地跑偏：不匹配就直接红，不上传。
+      # Nuitka 照样吐 arm64 —— 整整几个月的 Intel Mac 版都启动不了，而流水线全绿。
+      # runner 已换成 macos-15-intel，这一步是防它（以及任何一条腿）再无声地跑偏：
+      # 不匹配就直接红，不上传。
       - name: Verify dist CPU architecture
         shell: bash
         run: |
@@ -1014,24 +1009,18 @@ jobs:
           fi
 
       # Nuitka signs macOS app bundles when it creates them. The steps above
-      # then add Playwright and plugin payloads inside the bundle, invalidating
-      # that seal. Restore a valid ad-hoc signature for the backend artifact;
+      # then add plugin payloads inside the bundle, invalidating that seal.
+      # Restore a valid ad-hoc signature for the backend artifact;
       # electron-builder applies the configured distribution identity later.
       - name: Re-sign macOS backend after post-processing
         if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
-          # Playwright uses .links only for browser-cache install/GC bookkeeping.
-          # codesign --deep otherwise mistakes it for a nested bundle.
-          rm -rf -- "$NEKO_NUITKA_RUNTIME_DIR/playwright_browsers/.links"
           codesign --force --deep --sign - dist/Xiao8/projectneko_server.app
           codesign --verify --deep --strict dist/Xiao8/projectneko_server.app
 
       # actions/upload-artifact 打包时会把符号链接展开成实体文件、丢掉可执行位。
-      # macOS 上 Playwright 的 Chrome for Testing.app 里，Framework.framework 顶层和
-      # Versions/Current 两层符号链接都指向同一份 ~370MB 的框架，展开后同一份存了三遍，
-      # mac 包因此超过 GitHub release 单文件 2 GiB 上限（10-28/29 nightly 上传失败）。
       # Unix 腿先打成 tar 再上传，build-electron / nightly 解开后符号链接和权限原样还原。
       # COPYFILE_DISABLE：别让 macOS bsdtar 把扩展属性写成 ._* 文件混进包里。
       - name: Pack Python backend (Unix)
@@ -1043,7 +1032,7 @@ jobs:
           ls -lh dist/python-backend.tar.gz
 
       - name: Upload Python backend artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact_name }}
           path: ${{ runner.os == 'Windows' && 'dist/Xiao8/' || 'dist/python-backend.tar.gz' }}
@@ -1055,36 +1044,71 @@ jobs:
   # Step 2: Build Electron desktop app
   # ──────────────────────────────────────────────
   build-electron:
-    if: github.repository == 'Project-N-E-K-O/N.E.K.O' || inputs.allow_fork_build
+    if: (github.repository == 'Project-N-E-K-O/N.E.K.O' || inputs.allow_fork_build) && ((inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC' || (inputs.skip_signing == 'true' && inputs.allow_fork_build))
     needs: [version, build-python]
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows-latest","platform":"win","portable_key":"win","builder_platform":"windows","portable_dir":"dist/win-unpacked","python_artifact":"python-backend-win","electron_args":"--win","artifact_name":"desktop-win-x64"}]' || '[{"os":"windows-latest","platform":"win","portable_key":"win","builder_platform":"windows","portable_dir":"dist/win-unpacked","python_artifact":"python-backend-win","electron_args":"--win","artifact_name":"desktop-win-x64"},{"os":"macos-15-intel","platform":"mac-x64","portable_key":"mac_x64","builder_platform":"macos","portable_arch_args":"--x64","portable_dir":"dist/portable-stage/mac/N.E.K.O.app","python_artifact":"python-backend-mac-x64","electron_args":"--mac --x64","artifact_name":"desktop-mac-x64"},{"os":"macos-latest","platform":"mac-arm64","portable_key":"mac_arm64","builder_platform":"macos","portable_arch_args":"--arm64","portable_dir":"dist/portable-stage/mac-arm64/N.E.K.O.app","python_artifact":"python-backend-mac-arm64","electron_args":"--mac --arm64","artifact_name":"desktop-mac-arm64"},{"os":"ubuntu-24.04","platform":"linux","portable_key":"linux_x64","builder_platform":"linux","portable_arch_args":"--x64","portable_dir":"dist/portable-stage/linux-unpacked","python_artifact":"python-backend-linux","electron_args":"--linux","artifact_name":"desktop-linux-x64"},{"os":"ubuntu-24.04-arm","platform":"linux-arm64","portable_key":"linux_arm64","builder_platform":"linux","portable_arch_args":"--arm64","builder_target_args":"-c.linux.target=AppImage -c.linux.target=deb -c.linux.target=tar.gz","skip_portable_channel":true,"portable_dir":"dist/portable-stage/linux-arm64-unpacked","python_artifact":"python-backend-linux-arm64","electron_args":"--linux --arm64","artifact_name":"desktop-linux-arm64","experimental":true}]') }}
+        include: ${{ fromJSON(inputs.windows_only && '[{"os":"windows-latest","platform":"win","portable_key":"win","builder_platform":"windows","portable_dir":"dist/win-unpacked","python_artifact":"python-backend-win","electron_args":"--win","artifact_name":"desktop-win-x64"}]' || '[{"os":"windows-latest","platform":"win","portable_key":"win","builder_platform":"windows","portable_dir":"dist/win-unpacked","python_artifact":"python-backend-win","electron_args":"--win","artifact_name":"desktop-win-x64"},{"os":"macos-15-intel","platform":"mac-x64","portable_key":"mac_x64","builder_platform":"macos","portable_arch_args":"--x64","portable_dir":"dist/portable-stage/mac/N.E.K.O.app","python_artifact":"python-backend-mac-x64","electron_args":"--mac --x64","artifact_name":"desktop-mac-x64"},{"os":"macos-latest","platform":"mac-arm64","portable_key":"mac_arm64","builder_platform":"macos","portable_arch_args":"--arm64","portable_dir":"dist/portable-stage/mac-arm64/N.E.K.O.app","python_artifact":"python-backend-mac-arm64","electron_args":"--mac --arm64","artifact_name":"desktop-mac-arm64"},{"os":"ubuntu-24.04","platform":"linux","portable_key":"linux_x64","builder_platform":"linux","portable_arch_args":"--x64","portable_dir":"dist/portable-stage/linux-unpacked","python_artifact":"python-backend-linux","electron_args":"--linux","artifact_name":"desktop-linux-x64"}]') }}
 
+    # linux-arm64 is temporarily removed here too; see the note in build-python.
     runs-on: ${{ matrix.os }}
     # 同 build-python：linux-arm64 是试验腿，失败不应让 nightly 发布判红
     # （nightly 的门是 `needs.build-electron.result != 'failure'`）。
+    # (No leg sets experimental while linux-arm64 is out of the matrix; see build-python.)
     continue-on-error: ${{ matrix.experimental || false }}
     timeout-minutes: 180
     steps:
+      - name: Validate Electron source inputs
+        shell: bash
+        env:
+          INPUT_ELECTRON_REPO: ${{ inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC' }}
+          INPUT_ELECTRON_REF: ${{ inputs.electron_ref || 'main' }}
+          INPUT_SKIP_SIGNING: ${{ inputs.skip_signing || 'true' }}
+          INPUT_ALLOW_FORK_BUILD: ${{ inputs.allow_fork_build || false }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$INPUT_ELECTRON_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Invalid electron_repo format"
+            exit 1
+          fi
+          if [[ -z "$INPUT_ELECTRON_REF" || "$INPUT_ELECTRON_REF" == *$'\n'* || "$INPUT_ELECTRON_REF" == *$'\r'* || ! "$INPUT_ELECTRON_REF" =~ ^[A-Za-z0-9_./-]+$ ]]; then
+            echo "::error::Invalid electron_ref format"
+            exit 1
+          fi
+          if [[ "$INPUT_ELECTRON_REPO" != "Project-N-E-K-O/N.E.K.O.-PC" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == "schedule" || "$INPUT_SKIP_SIGNING" != "true" || "$INPUT_ALLOW_FORK_BUILD" != "true" ]]; then
+              echo "::error::Non-official electron_repo requires allow_fork_build=true and skip_signing=true"
+              exit 1
+            fi
+          fi
+
       - name: Checkout Electron frontend
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC' }}
           ref: ${{ inputs.electron_ref || 'main' }}
-          token: ${{ secrets.ELECTRON_REPO_TOKEN || secrets.GITHUB_TOKEN }}
+          token: ${{ (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC' && (secrets.ELECTRON_REPO_TOKEN || secrets.GITHUB_TOKEN) || secrets.GITHUB_TOKEN }}
           path: electron-app
 
       - name: Set up Node.js ${{ env.NODE_VERSION }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
           cache-dependency-path: electron-app/package-lock.json
 
+      - name: Check out workbench acceptance tests
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: backend-source
+          persist-credentials: false
+
+      - name: Install uv for workbench acceptance
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
       - name: Download Python backend artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.python_artifact }}
           path: electron-app/bin
@@ -1109,7 +1133,7 @@ jobs:
 
       # --- Cache Electron binary to avoid download failures ---
       - name: Cache Electron binary
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/AppData/Local/electron/Cache
@@ -1234,14 +1258,14 @@ jobs:
         run: node scripts/build-electron-distribution.js ${{ matrix.builder_platform }} ${{ matrix.portable_arch_args }} ${{ matrix.builder_target_args }} --publish never
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ (github.event_name == 'schedule' || inputs.skip_signing == 'true') && 'false' || 'true' }}
-          WIN_CSC_LINK: ${{ secrets.WIN_CSC_LINK }}
-          WIN_CSC_KEY_PASSWORD: ${{ secrets.WIN_CSC_KEY_PASSWORD }}
-          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ (github.event_name == 'schedule' || inputs.skip_signing == 'true' || (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') != 'Project-N-E-K-O/N.E.K.O.-PC') && 'false' || 'true' }}
+          WIN_CSC_LINK: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.WIN_CSC_LINK || '' }}
+          WIN_CSC_KEY_PASSWORD: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.WIN_CSC_KEY_PASSWORD || '' }}
+          CSC_LINK: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.APPLE_TEAM_ID || '' }}
 
       # Build a separate marked unpacked tree for the self-managed Portable
       # channel. On macOS the marker is added by afterPack before signing.
@@ -1258,12 +1282,12 @@ jobs:
         env:
           NEKO_PORTABLE_BUILD: '1'
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          CSC_IDENTITY_AUTO_DISCOVERY: ${{ (github.event_name == 'schedule' || inputs.skip_signing == 'true') && 'false' || 'true' }}
-          CSC_LINK: ${{ secrets.MAC_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MAC_CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CSC_IDENTITY_AUTO_DISCOVERY: ${{ (github.event_name == 'schedule' || inputs.skip_signing == 'true' || (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') != 'Project-N-E-K-O/N.E.K.O.-PC') && 'false' || 'true' }}
+          CSC_LINK: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.MAC_CSC_LINK || '' }}
+          CSC_KEY_PASSWORD: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.MAC_CSC_KEY_PASSWORD || '' }}
+          APPLE_ID: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.APPLE_ID || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ (github.event_name != 'schedule' && inputs.skip_signing != 'true' && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC') && secrets.APPLE_TEAM_ID || '' }}
 
       - name: Download previous Portable manifests
         if: (startsWith(github.ref, 'refs/tags/v') || inputs.previous_portable_release != '') && matrix.skip_portable_channel != true
@@ -1377,6 +1401,36 @@ jobs:
             --out dist/portable-update \
             ${PREVIOUS_ARGS[@]+"${PREVIOUS_ARGS[@]}"}
 
+      - name: Verify plugin workbench in the Portable archive
+        if: matrix.skip_portable_channel != true
+        shell: bash
+        env:
+          PORTABLE_KEY: ${{ matrix.portable_key }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          suffix=tar.gz
+          if [[ "$RUNNER_OS" == "Windows" ]]; then suffix=zip; fi
+          archives=(electron-app/dist/portable-update/*_"$PORTABLE_KEY"."$suffix")
+          [[ ${#archives[@]} -eq 1 ]] || { echo "Expected one full Portable archive for $PORTABLE_KEY"; exit 1; }
+          uv run --project backend-source --python "$PYTHON_VERSION" --locked --only-group plugin-tools \
+            python backend-source/scripts/check_plugin_tools.py "${archives[0]}" \
+              --check-desktop-runtime
+
+      - name: Verify plugin workbench in the Linux AppImage
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          APPIMAGE_CHECK: ${{ matrix.skip_portable_channel && '--check-desktop-runtime' || '--resources-only' }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          appimages=(electron-app/dist/*.AppImage)
+          [[ ${#appimages[@]} -eq 1 ]] || { echo "Expected one Linux AppImage"; exit 1; }
+          uv run --project backend-source --python "$PYTHON_VERSION" --locked --only-group plugin-tools \
+            python backend-source/scripts/check_plugin_tools.py "${appimages[0]}" \
+              "$APPIMAGE_CHECK"
+
       - name: List build output
         working-directory: electron-app/dist
         shell: bash
@@ -1385,7 +1439,7 @@ jobs:
           ls -lahR . || true
 
       - name: Upload desktop artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.artifact_name }}
           path: |
@@ -1405,16 +1459,42 @@ jobs:
   # Step 3: Publish Nightly Release
   # ──────────────────────────────────────────────
   nightly:
-    if: (github.repository == 'Project-N-E-K-O/N.E.K.O' || inputs.allow_fork_build) && github.event_name != 'push' && always() && !cancelled() && needs.build-python.result == 'success' && needs.build-electron.result != 'failure'
+    if: (github.repository == 'Project-N-E-K-O/N.E.K.O' || inputs.allow_fork_build) && (inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC') == 'Project-N-E-K-O/N.E.K.O.-PC' && github.event_name != 'push' && always() && !cancelled() && needs.build-python.result == 'success' && needs.build-electron.result != 'failure'
     needs: [version, build-python, build-electron]
     runs-on: ubuntu-latest
+    # Downloading and repacking every platform's artifacts takes 26-39 min on
+    # the nightly runs; keep about 3x headroom.
+    timeout-minutes: 120
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - name: Validate build inputs
+        env:
+          INPUT_ELECTRON_REPO: ${{ inputs.electron_repo || 'Project-N-E-K-O/N.E.K.O.-PC' }}
+          INPUT_ELECTRON_REF: ${{ inputs.electron_ref || 'main' }}
+          INPUT_SKIP_SIGNING: ${{ inputs.skip_signing || 'true' }}
+          INPUT_ALLOW_FORK_BUILD: ${{ inputs.allow_fork_build || false }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$INPUT_ELECTRON_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::Invalid electron_repo format"
+            exit 1
+          fi
+          if [[ -z "$INPUT_ELECTRON_REF" || "$INPUT_ELECTRON_REF" == *$'\n'* || "$INPUT_ELECTRON_REF" == *$'\r'* || ! "$INPUT_ELECTRON_REF" =~ ^[A-Za-z0-9_./-]+$ ]]; then
+            echo "::error::Invalid electron_ref format"
+            exit 1
+          fi
+          if [[ "$INPUT_ELECTRON_REPO" != "Project-N-E-K-O/N.E.K.O.-PC" ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == "schedule" || "$INPUT_SKIP_SIGNING" != "true" || "$INPUT_ALLOW_FORK_BUILD" != "true" ]]; then
+              echo "::error::Non-official electron_repo requires allow_fork_build=true and skip_signing=true"
+              exit 1
+            fi
+          fi
+
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
 

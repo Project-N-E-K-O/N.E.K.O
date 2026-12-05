@@ -8,6 +8,7 @@
     <script src="/static/theme-manager.js"></script>
     <link rel="stylesheet" href="/static/css/subtitle.css">
     <link rel="stylesheet" href="/static/css/dark-mode.css">
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 <body class="subtitle-window-host">
     <div id="subtitle-display" data-subtitle-panel-state="clean">

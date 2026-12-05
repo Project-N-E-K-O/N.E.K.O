@@ -90,19 +90,17 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # Startup-chain source trees: everything launcher_core.runtime.run_merged_servers
 # reaches via `from app import memory_server / agent_server / main_server`, plus the
 # launcher itself (launcher.py + launcher_core) and the config package (imported by
-# all of them). That includes knowledge (the Memory Server's knowledge routes) and
+# all of them). That includes services/knowledge (the Memory Server's knowledge routes) and
 # services (main_server's chat-sync / theater routers and main_logic.core import it
-# at module scope). nekoclaw is not imported at startup yet; it is listed ahead of
+# at module scope). nekopower is not imported at startup yet; it is listed ahead of
 # being wired into the agent server so it can never grow a heavy module-scope import.
 DEFAULT_PATHS: list[str] = [
     "app",
-    "brain",
     "config",
-    "knowledge",
     "main_logic",
     "main_routers",
     "memory",
-    "nekoclaw",
+    "nekopower",
     "services",
     "utils",
     "launcher.py",
@@ -150,6 +148,13 @@ BANNED_SYMBOLS: dict[tuple[str, str], str] = {
     # they are warmed by the table in utils/module_warmup.py. Accessing this name at module scope moves the work before bind.
     ("config.prompts.prompts_directives", "DIRECTIVE_PATTERNS"): (
         "evaluated on first access via the module __getattr__; warmed in "
+        "utils/module_warmup.py"
+    ),
+    # Loading o200k_base (200k BPE ranks) takes ~170 ms from warm disk cache and
+    # several seconds if uncached. Module __getattr__ evaluates it lazily; it is
+    # warmed off the startup path by utils/module_warmup.py.
+    ("utils.tokenize", "DEFAULT_ENCODER"): (
+        "evaluated on first access via utils/tokenize.py __getattr__; warmed in "
         "utils/module_warmup.py"
     ),
 }

@@ -26,10 +26,17 @@ from plugin.neko_plugin_cli.core.project import (
     create_project,
     prepare_project,
 )
+from plugin.neko_plugin_cli.core.toml_utils import load_toml
+from plugin.neko_plugin_cli.templates.agent_kit import AgentKitUnavailableError
 from plugin import settings
+from plugin.core.entry_points import plugin_package_matches_directory
 from plugin.core.state import state
 from plugin.logging_config import get_logger
 from plugin.server.application.plugin_project_commands import project_operation, run_cli
+from plugin.server.application.plugin_tool_environment import (
+    ToolEnvironmentError,
+    tool_environment,
+)
 from plugin.server.application.plugins._env_budgets import env_seconds
 from plugin.server.application.plugins.operation_lock import (
     PluginOperationBusy,
@@ -49,6 +56,13 @@ logger = get_logger("server.application.plugin_projects")
 
 PluginType = Literal["plugin", "adapter"]
 ProjectStatus = Literal["ok", "missing", "invalid"]
+# Whether the project directory is its familiar project's directory
+# (``familiar_workdir``) or a directory right below it; None when no familiar
+# project is set. An ``invalid`` binding is only reported; the record is never
+# changed or removed because of it.
+FamiliarBinding = Literal["valid", "invalid"]
+# A familiar project: its name and its directory, always set together.
+Familiar = tuple[str, Path]
 # What keeps a readable project from working. Not loaded: its plugin ID belongs
 # to another plugin, the directory fails the project-source rules, the runtime
 # refuses its manifest, the plugin system is not running (an embedded server
@@ -124,6 +138,12 @@ class AuthoringProject:
     running: bool
     # Set only for a readable (``ok``) project.
     problem: ProjectProblem | None
+    # Workbench-only settings (``authoring_project_store``), never written
+    # into the plugin itself.
+    familiar_project: str | None
+    familiar_workdir: str | None
+    binding: FamiliarBinding | None
+    in_development: bool
 
 
 def source_repo_root() -> Path | None:
@@ -134,9 +154,61 @@ def source_repo_root() -> Path | None:
     return root if (root / "pyproject.toml").is_file() else None
 
 
+def _familiar_error(message: str) -> ServerDomainError:
+    return project_error(Code.INVALID_FAMILIAR_PROJECT, message, 400)
+
+
+def validate_familiar(name: str | None, workdir: str | None) -> Familiar | None:
+    """Check a familiar project given as a name and its directory; both or neither.
+
+    The rules are the store's (``check_familiar``), so what is written can be
+    read back; a refusal is a 400 ``INVALID_FAMILIAR_PROJECT``. Surrounding
+    whitespace is dropped first, the same through every entry point.
+    """
+    if isinstance(name, str):
+        name = name.strip()
+    if isinstance(workdir, str):
+        workdir = workdir.strip()
+    try:
+        return store.check_familiar(name, workdir)
+    except ValueError as exc:
+        raise _familiar_error(str(exc)) from exc
+
+
+def _initial_development(familiar: Familiar | None, in_development: bool | None) -> bool:
+    # A project a familiar writes starts in development, one a person adds does not.
+    return familiar is not None if in_development is None else in_development
+
+
+def _is_same_or_child(path: Path, directory: Path) -> bool:
+    return path == directory or path.parent == directory
+
+
+def familiar_binding(record: store.ProjectRecord) -> FamiliarBinding | None:
+    """Whether the project directory is its familiar project's directory or one right below it."""
+    if record.familiar_workdir is None:
+        return None
+    # Directory identity as the workbench compares it elsewhere: Path equality
+    # (case-insensitive on Windows) of resolved paths. The project directory is
+    # stored resolved and the familiar's directory as given, so only resolved
+    # paths compare a data root reached through a link; a project directory
+    # that leads somewhere else resolves there and does not bind.
+    try:
+        source = record.source_dir.resolve()
+        workdir = record.familiar_workdir.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return "invalid"
+    return "valid" if _is_same_or_child(source, workdir) else "invalid"
+
+
 def _creation_error(exc: ProjectCreationError) -> ServerDomainError:
     status = 409 if exc.code == Code.PROJECT_EXISTS else 400
     return project_error(Code(exc.code), str(exc), status)
+
+
+def _agent_kit_error(exc: AgentKitUnavailableError) -> ServerDomainError:
+    # Missing install data, not a user input problem; the message names the fix.
+    return project_error(Code.PROJECT_IO_FAILED, str(exc), 500)
 
 
 def _busy_error(exc: PluginOperationBusy) -> ServerDomainError:
@@ -201,6 +273,8 @@ def preview_project(parent_dir: str, identity: ProjectIdentity) -> ProjectPrevie
         files = prepare_project(spec, target, repo_root=source_repo_root())
     except ProjectCreationError as exc:
         raise _creation_error(exc) from exc
+    except AgentKitUnavailableError as exc:
+        raise _agent_kit_error(exc) from exc
     return _preview(spec, target, files)
 
 
@@ -211,6 +285,8 @@ def _create_files(parent_dir: str, identity: ProjectIdentity) -> ProjectPreview:
         written = create_project(spec, target, repo_root=source_repo_root())
     except ProjectCreationError as exc:
         raise _creation_error(exc) from exc
+    except AgentKitUnavailableError as exc:
+        raise _agent_kit_error(exc) from exc
     except FileExistsError as exc:
         raise project_error(Code.PROJECT_EXISTS, str(exc), 409) from exc
     except OSError as exc:
@@ -219,11 +295,21 @@ def _create_files(parent_dir: str, identity: ProjectIdentity) -> ProjectPreview:
 
 
 async def create_and_register_project(
-    parent_dir: str, identity: ProjectIdentity
+    parent_dir: str,
+    identity: ProjectIdentity,
+    *,
+    familiar_project: str | None = None,
+    familiar_workdir: str | None = None,
+    in_development: bool | None = None,
 ) -> CreatedProject:
+    familiar = validate_familiar(familiar_project, familiar_workdir)
     created = await asyncio.to_thread(_create_files, parent_dir, identity)
     try:
-        project = await _register_locked(created.project_dir)
+        project = await _register_locked(
+            created.project_dir,
+            familiar=familiar,
+            in_development=_initial_development(familiar, in_development),
+        )
     except (ServerDomainError, PluginOperationBusy) as exc:
         # The project stays on disk; the user decides how to proceed.
         raise project_error(
@@ -367,6 +453,12 @@ def _view(record: store.ProjectRecord) -> AuthoringProject:
         "project_id": record.project_id,
         "source_dir": str(record.source_dir),
         "added_at": record.added_at,
+        "familiar_project": record.familiar_project,
+        "familiar_workdir": (
+            str(record.familiar_workdir) if record.familiar_workdir is not None else None
+        ),
+        "binding": familiar_binding(record),
+        "in_development": record.in_development,
     }
     empty = {
         **dict.fromkeys(
@@ -452,10 +544,49 @@ async def update_project_metadata(project_id: str, metadata: ProjectMetadata) ->
         raise _busy_error(exc) from exc
 
 
+def _installed_directory_owns_id(candidate: Path, plugin_id: str) -> bool:
+    """Whether an installed plugin directory already belongs to ``plugin_id``.
+
+    The directory name is matched with the same rule the loader uses (a kebab-case
+    directory may stand for a snake-case package, and the spelling can mix both,
+    e.g. ``foo-bar_baz``). The manifest decides: a directory that merely shares the
+    spelling but declares another id belongs to that other plugin, so it does not
+    reserve this one. An unreadable manifest fails closed and counts as an owner.
+    """
+    if not plugin_package_matches_directory(plugin_id, candidate.name):
+        return False
+    manifest = candidate / "plugin.toml"
+    if not manifest.is_file():
+        return False
+    try:
+        data = load_toml(manifest)
+    except (OSError, ValueError):
+        return True
+    section = data.get("plugin")
+    declared = section.get("id") if isinstance(section, dict) else None
+    if not isinstance(declared, str) or not declared.strip():
+        return True
+    return declared.strip() == plugin_id
+
+
+def _installed_root_owns_id(root: Path, plugin_id: str) -> bool:
+    """Scan one installed-plugin root for a directory that already owns the id."""
+    try:
+        children = list(root.iterdir())
+    except OSError:
+        return False
+    return any(
+        child.is_dir() and _installed_directory_owns_id(child, plugin_id)
+        for child in children
+    )
+
+
 def _require_available_plugin_id(plugin_id: str, source_dir: Path) -> None:
     """A plugin ID has one owner: an installed/built-in plugin or one project."""
+    # Scan the physical directories instead of guessing spellings: a cloned plugin
+    # may sit in `foo-bar_baz/` while its id is `foo_bar_baz` (#3724).
     for root in settings.PLUGIN_CONFIG_ROOTS:
-        if (Path(root) / plugin_id / "plugin.toml").is_file():
+        if _installed_root_owns_id(Path(root), plugin_id):
             raise project_error(
                 Code.PROJECT_PLUGIN_ID_CONFLICT,
                 f"Plugin ID '{plugin_id}' is already used by an installed plugin",
@@ -469,9 +600,12 @@ def _require_available_plugin_id(plugin_id: str, source_dir: Path) -> None:
             f"Plugin ID '{plugin_id}' is already used by an installed plugin",
             409,
         )
+    # Directory names are compared through the same rule the loader uses, so the
+    # same ID cannot be registered twice via `foo-bar/` and `foo_bar/` (#3724).
     owner = next(
         (item for item in store.list_records()
-         if item.source_dir.name == plugin_id and item.source_dir != source_dir),
+         if item.source_dir != source_dir
+         and plugin_package_matches_directory(plugin_id, item.source_dir.name)),
         None,
     )
     if owner is not None:
@@ -482,7 +616,9 @@ def _require_available_plugin_id(plugin_id: str, source_dir: Path) -> None:
         )
 
 
-def _add_sync(source_dir: str) -> tuple[store.ProjectRecord, str]:
+def _add_sync(
+    source_dir: str, familiar: Familiar | None = None, in_development: bool = False
+) -> tuple[store.ProjectRecord, str]:
     directory = _existing_directory(
         source_dir, Code.INVALID_PROJECT_DIRECTORY, "project directory"
     )
@@ -491,14 +627,22 @@ def _add_sync(source_dir: str) -> tuple[store.ProjectRecord, str]:
     except ValueError as exc:
         raise project_error(Code.INVALID_PROJECT_DIRECTORY, str(exc), 400) from exc
     _require_available_plugin_id(metadata.plugin_id, directory)
-    return store.add_record(directory), metadata.plugin_id
+    name, workdir = familiar if familiar is not None else (None, None)
+    record = store.add_record(
+        directory, familiar_project=name, familiar_workdir=workdir, in_development=in_development
+    )
+    return record, metadata.plugin_id
 
 
 @serialized_plugin_operation
-async def _register_locked(source_dir: str) -> AuthoringProject:
+async def _register_locked(
+    source_dir: str, *, familiar: Familiar | None, in_development: bool
+) -> AuthoringProject:
     from plugin.server.application.plugins.registry_service import PluginRegistryService
 
-    record, plugin_id = await asyncio.to_thread(_add_sync, source_dir)
+    record, plugin_id = await asyncio.to_thread(
+        _add_sync, source_dir, familiar, in_development
+    )
     try:
         await PluginRegistryService().refresh_plugin(plugin_id)
     except ServerDomainError as exc:
@@ -566,9 +710,127 @@ async def _remove_locked(project_id: str) -> None:
         revoke_hot_reload_recovery(forgotten)
 
 
-async def register_project(source_dir: str) -> AuthoringProject:
+async def register_project(
+    source_dir: str,
+    *,
+    familiar_project: str | None = None,
+    familiar_workdir: str | None = None,
+    in_development: bool | None = None,
+) -> AuthoringProject:
+    familiar = validate_familiar(familiar_project, familiar_workdir)
     try:
-        return await _register_locked(source_dir)
+        return await _register_locked(
+            source_dir,
+            familiar=familiar,
+            in_development=_initial_development(familiar, in_development),
+        )
+    except PluginOperationBusy as exc:
+        raise _busy_error(exc) from exc
+
+
+@serialized_plugin_operation
+async def _set_development_locked(project_id: str, in_development: bool) -> AuthoringProject:
+    from plugin.server.application.plugins.lifecycle_service import (
+        PluginLifecycleService,
+        plugin_is_running_sync,
+    )
+    from plugin.server.application.plugin_project_commands import require_project_available
+
+    current = next(
+        (item for item in await asyncio.to_thread(store.list_records) if item.project_id == project_id),
+        None,
+    )
+    if current is not None and current.in_development != in_development:
+        running_id = await asyncio.to_thread(_project_plugin_id_sync, project_id)
+        if running_id is not None and await asyncio.to_thread(plugin_is_running_sync, running_id):
+            # A build, check or dependency task holds the project: the reload
+            # below would be refused. Refuse the switch before saving it, so the
+            # running plugin is neither stopped nor left on the old state.
+            await asyncio.to_thread(require_project_available, project_id)
+
+    before, after = await asyncio.to_thread(
+        store.update_record, project_id, in_development=in_development
+    )
+    if before.in_development != after.in_development:
+        plugin_id = await asyncio.to_thread(_project_plugin_id_sync, project_id)
+        if plugin_id is not None and await asyncio.to_thread(plugin_is_running_sync, plugin_id):
+            # The main dialogue's tools are registered at start and the task
+            # brain reads the plugin list again on lifecycle events: a reload
+            # applies the new state to a running plugin at once.
+            lifecycle = PluginLifecycleService()
+            try:
+                await lifecycle.reload_plugin(plugin_id, only_if_running=True)
+            except Exception as exc:  # noqa: BLE001 - every failed reload takes the same recovery
+                if isinstance(exc, ServerDomainError) and exc.code == Code.PLUGIN_OPERATION_BUSY:
+                    # The project was taken after the check above (another
+                    # process): the running instance is healthy, so keep it and
+                    # put the record back; the caller retries once it is free.
+                    await asyncio.to_thread(
+                        store.update_record, project_id, in_development=before.in_development
+                    )
+                    raise
+                # Not only domain errors: a preflight can raise others (a .py
+                # link that loops raises RuntimeError on Python 3.11). A
+                # cancellation is no Exception and still propagates.
+                logger.warning(
+                    "development state saved but reload failed, stopping the plugin: "
+                    "plugin_id={}, error={}",
+                    plugin_id,
+                    getattr(exc, "message", None) or f"{type(exc).__name__}: {exc}",
+                )
+                # A reload refused before stopping (a source that does not
+                # compile, the usual state of a plugin being written) keeps the
+                # old instance and the tools it registered with the main
+                # dialogue. Stop it instead: the stopped plugin tells the caller
+                # the reload did not happen, and it starts with the saved state.
+                try:
+                    await _stop_after_failed_reload(lifecycle, plugin_id)
+                except Exception:  # noqa: BLE001 - any stop failure: the old instance may still run
+                    # Still running as before: put the record back so it says
+                    # what runs, and a retry changes the state and reloads again.
+                    await asyncio.to_thread(
+                        store.update_record, project_id, in_development=before.in_development
+                    )
+                    raise
+    return await asyncio.to_thread(_view, after)
+
+
+async def _stop_after_failed_reload(lifecycle, plugin_id: str) -> None:
+    from plugin.server.application.plugins.lifecycle_service import plugin_is_running_sync
+
+    if not await asyncio.to_thread(plugin_is_running_sync, plugin_id):
+        return
+    try:
+        result = await lifecycle.stop_plugin(plugin_id)
+    except ServerDomainError as exc:
+        raise project_error(Code.PROJECT_STOP_FAILED, exc.message, 409) from exc
+    if not result.get("success"):
+        raise project_error(Code.PROJECT_STOP_FAILED, f"Plugin '{plugin_id}' did not stop", 409)
+
+
+async def set_project_development(project_id: str, in_development: bool) -> AuthoringProject:
+    """Turn the development state on or off; a running plugin is reloaded once."""
+    try:
+        return await _set_development_locked(project_id, in_development)
+    except PluginOperationBusy as exc:
+        raise _busy_error(exc) from exc
+
+
+@serialized_plugin_operation
+async def _set_familiar_project_locked(
+    project_id: str, familiar: Familiar | None
+) -> AuthoringProject:
+    _before, after = await asyncio.to_thread(store.update_record, project_id, familiar=familiar)
+    return await asyncio.to_thread(_view, after)
+
+
+async def set_project_familiar_project(
+    project_id: str, familiar_project: str | None, familiar_workdir: str | None
+) -> AuthoringProject:
+    """Set or clear the familiar project; the development state is left as it is."""
+    familiar = validate_familiar(familiar_project, familiar_workdir)
+    try:
+        return await _set_familiar_project_locked(project_id, familiar)
     except PluginOperationBusy as exc:
         raise _busy_error(exc) from exc
 
@@ -576,7 +838,7 @@ async def register_project(source_dir: str) -> AuthoringProject:
 async def remove_project(project_id: str) -> None:
     """Stop and unload the project's plugin, then forget it. Files are kept."""
     try:
-        with project_operation(project_id, "remove"):
+        async with project_operation(project_id, "remove"):
             await _remove_locked(project_id)
     except PluginOperationBusy as exc:
         raise _busy_error(exc) from exc
@@ -608,29 +870,23 @@ async def precheck_project(project_id: str) -> dict[str, object]:
     the project, runs the CLI from the source checkout and returns its JSON
     report verbatim, so the workbench can never drift from CI.
     """
-    root = source_repo_root()
-    if root is None:
-        raise project_error(
-            Code.PRECHECK_UNAVAILABLE,
-            "Pre-release checks need a source checkout; they are unavailable in a packaged build.",
-            503,
-        )
-    record = next((item for item in store.list_records() if item.project_id == project_id), None)
-    if record is None:
-        raise project_error(Code.PROJECT_NOT_FOUND, f"unknown project: {project_id}", 404)
     budget = env_seconds("NEKO_PLUGIN_PRECHECK_BUDGET", 600.0)
-    argv = [
-        sys.executable,
-        "-m",
-        "plugin.neko_plugin_cli.cli",
-        "precheck",
-        str(record.source_dir),
-        "--json",
-    ]
     # ``sync --clean`` rewrites vendor/; never alongside a publish or create-repo.
-    with project_operation(project_id, "precheck"):
+    async with project_operation(project_id, "precheck"):
+        records = await asyncio.to_thread(store.list_records)
+        record = next((item for item in records if item.project_id == project_id), None)
+        if record is None:
+            raise project_error(Code.PROJECT_NOT_FOUND, f"unknown project: {project_id}", 404)
         try:
-            completed = await run_cli(argv, cwd=root, timeout=budget)
+            # Reads a few files: off the loop, as the publish gate does.
+            environment = await asyncio.to_thread(tool_environment)
+        except ToolEnvironmentError as exc:
+            raise project_error(Code.PRECHECK_UNAVAILABLE, str(exc), 503) from exc
+        argv = environment.command("precheck", str(record.source_dir), "--json")
+        try:
+            completed = await run_cli(
+                argv, cwd=environment.cwd, timeout=budget, env=environment.env, replace_env=True
+            )
         except subprocess.TimeoutExpired as exc:
             raise project_error(
                 Code.PRECHECK_FAILED_TO_RUN, f"precheck timed out after {budget:.0f} seconds", 504
@@ -654,3 +910,36 @@ async def precheck_project(project_id: str) -> dict[str, object]:
     if not isinstance(report, dict):
         raise project_error(Code.PRECHECK_FAILED_TO_RUN, "precheck report is not an object", 500)
     return report
+
+
+async def update_project_workflows(project_id: str, *, apply: bool) -> list[dict[str, str]]:
+    """Preview or apply the standard GitHub Actions files the CLI would write."""
+    from plugin.neko_plugin_cli.core.plugin_source import load_plugin_source
+    from plugin.neko_plugin_cli.repo_action_migration import migrate_github_actions
+    from plugin.neko_plugin_cli.templates.generator import PluginSpec
+
+    def update() -> list[dict[str, str]]:
+        record = next((item for item in store.list_records() if item.project_id == project_id), None)
+        if record is None:
+            raise project_error(Code.PROJECT_NOT_FOUND, f"unknown project: {project_id}", 404)
+        try:
+            # What `neko-plugin setup-repo --upgrade-github-actions` reads, so
+            # every project the precheck sends here can be updated.
+            source = load_plugin_source(record.source_dir)
+            changes = migrate_github_actions(
+                PluginSpec(plugin_id=source.plugin_id),
+                record.source_dir,
+                dry_run=not apply,
+            )
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            raise project_error(Code.PROJECT_IO_FAILED, str(exc), 400) from exc
+        return [
+            {"path": change.relative_path.as_posix(), "status": change.status.value}
+            for change in changes
+        ]
+
+    if not apply:
+        # A preview only reads .github/: no lease, so it works during a precheck.
+        return await asyncio.to_thread(update)
+    async with project_operation(project_id, "update-workflows"):
+        return await asyncio.to_thread(update)

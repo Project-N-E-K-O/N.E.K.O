@@ -827,7 +827,10 @@ async def test_scoped_synthesis_runs_when_legacy_synthesis_raises():
         if sleeps["n"] >= 2:
             raise asyncio.CancelledError()
 
-    with patch.object(refine_loops, "runtime", runtime, create=True),          patch.object(refine_loops.asyncio, "sleep", _sleep):
+    # The periodic-write gate re-reads the roster through review.runtime.
+    with patch.object(refine_loops, "runtime", runtime, create=True), \
+         patch.object(refine_loops.review, "runtime", runtime), \
+         patch.object(refine_loops.asyncio, "sleep", _sleep):
         with pytest.raises(asyncio.CancelledError):
             await refine_loops._periodic_reflection_synthesis_loop()
     scoped.assert_awaited_once()
@@ -1577,12 +1580,25 @@ async def test_extract_facts_fail_closed_raises_on_terminal_failure(tmp_path):
             await fs.extract_facts([msg], "Neko", fail_closed=True)
         assert await fs.extract_facts([msg], "Neko") == []
 
-        async def _malformed(prompt, lanlan_name, **kwargs):
+        # Exact empty wrapper {"facts": []} is an explicit no-facts reply and
+        # succeeds as [] even under fail_closed=True, whereas malformed wrapper
+        # shapes (blank-only entries or extra top-level keys) still fail closed.
+        async def _empty_wrapper(prompt, lanlan_name, **kwargs):
             return {"facts": []}
 
-        fs._allm_call_with_retries = _malformed
-        with pytest.raises(FactExtractionFailed):
-            await fs.extract_facts([msg], "Neko", fail_closed=True)
+        fs._allm_call_with_retries = _empty_wrapper
+        assert await fs.extract_facts([msg], "Neko", fail_closed=True) == []
+
+        for bad_wrapper in (
+            {"facts": [{"text": ""}]},
+            {"facts": [], "error": "partial"},
+        ):
+            async def _malformed(prompt, lanlan_name, _payload=bad_wrapper, **kwargs):
+                return _payload
+
+            fs._allm_call_with_retries = _malformed
+            with pytest.raises(FactExtractionFailed):
+                await fs.extract_facts([msg], "Neko", fail_closed=True)
 
         # A NON-EMPTY array of malformed elements (e.g. bare strings) would
         # be silently skipped by persist and read as a genuine empty
@@ -2362,10 +2378,13 @@ def test_persisted_fact_fields_matches_what_persist_actually_reads():
     not yet read slightly relaxes the guard without false failures."""  # noqa: DOCSTRING_CJK
     import ast
     import inspect
+    import textwrap
 
     import memory.facts as facts_module
 
-    tree = ast.parse(inspect.getsource(facts_module))
+    tree = ast.parse(textwrap.dedent(inspect.getsource(
+        facts_module.FactStore._apersist_new_facts_locked
+    )))
     target = next(
         node for node in ast.walk(tree)
         if isinstance(node, ast.AsyncFunctionDef)

@@ -27,12 +27,14 @@ from . import capture_router
 from . import characters_router
 from . import cloudsave_router
 from . import config_router
+from . import emote_template_router
 from . import jukebox_router
 from . import live2d_router
 from . import memory_router
 from . import mmd_router
 from . import music_router
 from . import pages_router
+from . import screenshot_router
 from . import storage_location_router
 from . import system_router
 from . import visit_router
@@ -48,12 +50,14 @@ __all__ = [
     'characters_router',
     'cloudsave_router',
     'config_router',
+    'emote_template_router',
     'jukebox_router',
     'live2d_router',
     'memory_router',
     'mmd_router',
     'music_router',
     'pages_router',
+    'screenshot_router',
     'storage_location_router',
     'system_router',
     'visit_router',

@@ -20,12 +20,13 @@ from __future__ import annotations
 
 
 
+import asyncio
 from datetime import datetime, timedelta
 
 
 
 from memory.evidence import evidence_score
-
+from memory.introspection import is_permanently_suppressed
 
 
 from utils.file_utils import (
@@ -34,6 +35,10 @@ from utils.file_utils import (
 
 
 from utils.token_tracker import set_call_type
+from utils.tokenize import (
+    count_tokens,
+    truncate_to_tokens,
+)
 
 from memory.persona import (
     SUPPRESS_COOLDOWN_HOURS,
@@ -72,6 +77,165 @@ from ._shared import (
 # surfaced.json or turned into evidence (app/memory_server/post_turn.py).
 # "engaged" = went on with the topic or let it stand, without saying yes.
 REFLECTION_FEEDBACK_KINDS = frozenset({'confirmed', 'engaged', 'denied', 'ignored'})
+# Verdicts accepted by periodic confirmed-reflection rebuttal checks.
+_REBUTTAL_FEEDBACK_KINDS = frozenset({'denied', 'ignored'})
+# Total token cap for user messages fed to feedback/rebuttal checks (each
+# message is first capped individually at RECENT_PER_MESSAGE_MAX_TOKENS).
+_FEEDBACK_MESSAGES_MAX_TOKENS = 4000
+
+
+def _build_reflection_chunks_within_token_budget(
+    items: list[dict],
+    *,
+    id_key: str,
+    text_max_tokens: int,
+    render_max_tokens: int,
+) -> list[tuple[list[str], list[str]]]:
+    """Build bounded reflection chunks sequentially within ``render_max_tokens``.
+
+    Each item is truncated and token-counted once; every chunk advances by at
+    least one item for forward progress and keeps its rendered lines within
+    ``render_max_tokens``.
+    """
+    separator_cost = count_tokens("\n")
+    chunks: list[tuple[list[str], list[str]]] = []
+    current_ids: list[str] = []
+    current_lines: list[str] = []
+    used = 0
+    for item in items:
+        rid = item[id_key]
+        prefix = f"- [{rid}] "
+        per_text_budget = text_max_tokens
+        if render_max_tokens > 0:
+            max_body = max(1, render_max_tokens - count_tokens(prefix))
+            per_text_budget = min(text_max_tokens, max_body)
+        line = (
+            f"{prefix}"
+            f"{truncate_to_tokens(str(item.get('text') or ''), per_text_budget)}"
+        )
+        line_cost = count_tokens(line)
+        added_cost = line_cost + (separator_cost if current_lines else 0)
+        if current_lines and used + added_cost > render_max_tokens:
+            chunks.append((current_ids, current_lines))
+            current_ids = [rid]
+            current_lines = [line]
+            used = line_cost
+        else:
+            current_ids.append(rid)
+            current_lines.append(line)
+            used += added_cost
+    if current_lines:
+        chunks.append((current_ids, current_lines))
+    return chunks
+
+
+def _select_latest_messages_within_token_budget(
+    user_messages: list[str],
+    *,
+    per_message_max_tokens: int,
+    messages_max_tokens: int,
+) -> str:
+    """Keep the newest user messages fitting within ``messages_max_tokens``.
+
+    Scans from the end so recent user turns are prioritized, stops encoding
+    older messages as soon as the budget boundary is reached, and restores
+    original chronological order.
+    """
+    separator_cost = count_tokens("\n")
+    effective_per_msg = (
+        min(per_message_max_tokens, messages_max_tokens)
+        if messages_max_tokens > 0 else per_message_max_tokens
+    )
+    kept_reversed: list[str] = []
+    used = 0
+    for raw_msg in reversed(user_messages):
+        capped = truncate_to_tokens(str(raw_msg or ''), effective_per_msg)
+        cost = count_tokens(capped) + (separator_cost if kept_reversed else 0)
+        if kept_reversed and used + cost > messages_max_tokens:
+            break
+        kept_reversed.append(capped)
+        used += cost
+    kept_reversed.reverse()
+    return "\n".join(kept_reversed)
+
+
+def _build_message_chunks_within_token_budget(
+    user_messages: list[str],
+    *,
+    per_message_max_tokens: int,
+    messages_max_tokens: int,
+) -> list[list[str]]:
+    """Partition all user messages into bounded chunks in a single pass."""
+    separator_cost = count_tokens("\n")
+    effective_per_msg = (
+        min(per_message_max_tokens, messages_max_tokens)
+        if messages_max_tokens > 0 else per_message_max_tokens
+    )
+    chunks: list[list[str]] = []
+    current: list[str] = []
+    used = 0
+    for raw_msg in user_messages:
+        capped = truncate_to_tokens(str(raw_msg or ''), effective_per_msg)
+        cost = count_tokens(capped)
+        added_cost = cost + (separator_cost if current else 0)
+        if current and used + added_cost > messages_max_tokens:
+            chunks.append(current)
+            current = [capped]
+            used = cost
+        else:
+            current.append(capped)
+            used += added_cost
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def _prepare_feedback_check_inputs(
+    pending_surfaced: list[dict],
+    user_messages: list[str],
+    *,
+    reflection_text_max_tokens: int,
+    reflection_render_max_tokens: int,
+    per_message_max_tokens: int,
+    messages_max_tokens: int,
+) -> tuple[list[tuple[list[str], list[str]]], str]:
+    """Prepare token-bounded reflection chunks and newest user messages."""
+    reflection_chunks = _build_reflection_chunks_within_token_budget(
+        pending_surfaced,
+        id_key='reflection_id',
+        text_max_tokens=reflection_text_max_tokens,
+        render_max_tokens=reflection_render_max_tokens,
+    )
+    messages_text = _select_latest_messages_within_token_budget(
+        user_messages,
+        per_message_max_tokens=per_message_max_tokens,
+        messages_max_tokens=messages_max_tokens,
+    )
+    return reflection_chunks, messages_text
+
+
+def _prepare_rebuttal_check_inputs(
+    eligible: list[dict],
+    user_messages: list[str],
+    *,
+    reflection_text_max_tokens: int,
+    reflection_render_max_tokens: int,
+    per_message_max_tokens: int,
+    messages_max_tokens: int,
+) -> tuple[list[tuple[list[str], list[str]]], list[list[str]]]:
+    """Prepare token-bounded reflection chunks and message chunks for rebuttal."""
+    reflection_chunks = _build_reflection_chunks_within_token_budget(
+        eligible,
+        id_key='id',
+        text_max_tokens=reflection_text_max_tokens,
+        render_max_tokens=reflection_render_max_tokens,
+    )
+    message_chunks = _build_message_chunks_within_token_budget(
+        user_messages,
+        per_message_max_tokens=per_message_max_tokens,
+        messages_max_tokens=messages_max_tokens,
+    )
+    return reflection_chunks, message_chunks
 
 
 class SurfacingMixin:
@@ -361,19 +525,41 @@ class SurfacingMixin:
                 await self.asave_reflections(lanlan_name, reflections)
             await self.asave_surfaced(lanlan_name, surfaced)
 
-    async def check_feedback(self, lanlan_name: str, user_messages: list[str]) -> list[dict] | None:
-        """Check if user's recent messages confirm/deny surfaced reflections.
+    async def _snapshot_pending_surfaced_locked(
+        self, lanlan_name: str,
+    ) -> tuple[list[dict], dict[str, object]]:
+        """Snapshot pending surfaced rows while holding the character lock."""
+        surfaced = await self.aload_surfaced(lanlan_name)
+        pending_surfaced = [
+            dict(s) for s in surfaced
+            if isinstance(s, dict)
+            and s.get('feedback') is None
+            and isinstance(s.get('reflection_id'), str)
+            and s.get('reflection_id')
+        ]
+        snapshot_surfaced_at = {
+            s['reflection_id']: s.get('surfaced_at')
+            for s in pending_surfaced
+        }
+        return pending_surfaced, snapshot_surfaced_at
 
-        Returns list of {reflection_id, feedback} dicts, or None on LLM/processing failure.
+    async def _run_feedback_check_llm(
+        self, pending_surfaced: list[dict], user_messages: list[str],
+    ) -> list[dict] | None:
+        """Invoke the feedback classification LLM with token-bounded prompt inputs.
 
-        P2.a.2: this method writes back surfaced.json (line 572), so it must be
-        serialized under the character lock with arecord_surfaced /
-        aconfirm_promotion / areject_promotion.
+        Token counting and truncation run in a worker thread. Keeps the newest
+        user messages fitting within ``_FEEDBACK_MESSAGES_MAX_TOKENS`` (in
+        chronological order) and partitions oversized ``pending_surfaced``
+        pools into bounded chunks so tail records are never starved. Normal
+        batches fit in a single chunk (1 LLM call).
         """
-        async with self._get_alock(lanlan_name):
-            return await self._check_feedback_locked(lanlan_name, user_messages)
-
-    async def _check_feedback_locked(self, lanlan_name: str, user_messages: list[str]) -> list[dict] | None:
+        from config import (
+            LLM_OUTPUT_GUARD_MAX_TOKENS,
+            RECENT_PER_MESSAGE_MAX_TOKENS,
+            REFLECTION_RENDER_MAX_TOKENS,
+            REFLECTION_TEXT_MAX_TOKENS,
+        )
         from config.prompts.prompts_memory import get_reflection_feedback_prompt
         from utils.language_utils import (
             detect_prompt_language_with_ascii_fallback,
@@ -381,32 +567,30 @@ class SurfacingMixin:
         )
         from utils.llm_client import create_chat_llm_async
 
-        surfaced = await self.aload_surfaced(lanlan_name)
-        pending_surfaced = [s for s in surfaced if s.get('feedback') is None]
-        if not pending_surfaced:
+        reflection_chunks, messages_text = await asyncio.to_thread(
+            _prepare_feedback_check_inputs,
+            pending_surfaced,
+            user_messages,
+            reflection_text_max_tokens=REFLECTION_TEXT_MAX_TOKENS,
+            reflection_render_max_tokens=REFLECTION_RENDER_MAX_TOKENS,
+            per_message_max_tokens=RECENT_PER_MESSAGE_MAX_TOKENS,
+            messages_max_tokens=_FEEDBACK_MESSAGES_MAX_TOKENS,
+        )
+        if not reflection_chunks:
             return []
 
-        reflections_text = "\n".join(
-            f"- [{s['reflection_id']}] {s['text']}" for s in pending_surfaced
-        )
-        messages_text = "\n".join(user_messages)
-
-        prompt = get_reflection_feedback_prompt(
+        prompt_template = get_reflection_feedback_prompt(
             detect_prompt_language_with_ascii_fallback(
                 messages_text,
                 ui_language=get_global_language_full(),
             )
-        ).format(
-            reflections=reflections_text,
-            messages=messages_text,
         )
 
         try:
             set_call_type("memory_feedback_check")
-            api_config = await self._config_manager.aget_model_api_config('summary')
+            api_config = await self._config_manager.aget_model_api_config('memory')
             # timeout=60: called within a background task; binary-classification prompts and output are small.
             # max_retries=0: disable SDK automatic retries.
-            from config import LLM_OUTPUT_GUARD_MAX_TOKENS
             llm = await create_chat_llm_async(
                 api_config['model'],
                 api_config['base_url'], api_config['api_key'],
@@ -414,43 +598,158 @@ class SurfacingMixin:
                 max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; generous so variable-length JSON isn't truncated
                 provider_type=api_config.get('provider_type'),
             )
+            from utils.prompt_fence import fence_safe
+
+            verdicts: dict[str, str] = {}
+            safe_messages_text = fence_safe(messages_text)
             try:
-                resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # prompt assembled from token-capped memory components (REFLECTION_*/RECALL_* budgets in the prompt builder).
+                for chunk_ids, chunk_lines in reflection_chunks:
+                    sent_ids = set(chunk_ids)
+                    reflections_text = fence_safe("\n".join(chunk_lines))
+                    prompt = prompt_template.format(
+                        reflections=reflections_text,
+                        messages=safe_messages_text,
+                    )
+                    resp = await llm.ainvoke(prompt)
+                    raw = resp.content.strip()
+                    if raw.startswith("```"):
+                        raw = raw.replace("```json", "").replace("```", "").strip()
+                    feedbacks = robust_json_loads(raw)
+                    if not isinstance(feedbacks, list):
+                        feedbacks = [feedbacks]
+                    for fb in feedbacks:
+                        if not isinstance(fb, dict):
+                            continue
+                        rid = fb.get('reflection_id')
+                        feedback = fb.get('feedback')
+                        if (
+                            isinstance(rid, str)
+                            and isinstance(feedback, str)
+                            and rid in sent_ids
+                            and feedback in REFLECTION_FEEDBACK_KINDS
+                            and rid not in verdicts
+                        ):
+                            verdicts[rid] = feedback
             finally:
                 await llm.aclose()
-            raw = resp.content.strip()
-            if raw.startswith("```"):
-                raw = raw.replace("```json", "").replace("```", "").strip()
-            feedbacks = robust_json_loads(raw)
-            if not isinstance(feedbacks, list):
-                feedbacks = [feedbacks]
+            return [
+                {'reflection_id': rid, 'feedback': feedback}
+                for rid, feedback in verdicts.items()
+            ]
         except Exception as e:
             logger.warning(f"[Reflection] 反馈检查失败: {e}")
             return None  # Unlike [] (no feedback), None means the call failed.
 
-        # Update surfaced records (whitelist valid feedback values)
-        _VALID_FEEDBACK = REFLECTION_FEEDBACK_KINDS
+    async def _apply_check_feedback_locked(
+        self,
+        lanlan_name: str,
+        snapshot_surfaced_at: dict[str, object],
+        feedbacks: list[dict],
+    ) -> list[dict]:
+        """Reload surfaced rows under lock and apply verdicts only to unchanged pending entries."""
+        surfaced = await self.aload_surfaced(lanlan_name)
+        applied: list[dict] = []
+        changed = False
         for fb in feedbacks:
             if not isinstance(fb, dict):
                 continue
             rid = fb.get('reflection_id')
             feedback = fb.get('feedback')
-            if rid and feedback in _VALID_FEEDBACK:
-                for s in surfaced:
-                    if s.get('reflection_id') == rid:
-                        s['feedback'] = feedback
-        await self.asave_surfaced(lanlan_name, surfaced)
+            if (
+                not isinstance(rid, str)
+                or not rid
+                or not isinstance(feedback, str)
+                or feedback not in REFLECTION_FEEDBACK_KINDS
+            ):
+                continue
+            if rid not in snapshot_surfaced_at:
+                continue
+            expected_surfaced_at = snapshot_surfaced_at[rid]
+            matched = False
+            for s in surfaced:
+                if (
+                    isinstance(s, dict)
+                    and s.get('reflection_id') == rid
+                    and s.get('feedback') is None
+                    and s.get('surfaced_at') == expected_surfaced_at
+                ):
+                    s['feedback'] = feedback
+                    changed = True
+                    matched = True
+            if matched:
+                applied.append({'reflection_id': rid, 'feedback': feedback})
+        if changed:
+            await self.asave_surfaced(lanlan_name, surfaced)
+        return applied
 
-        return feedbacks
+    async def check_feedback(self, lanlan_name: str, user_messages: list[str]) -> list[dict] | None:
+        """Check if user's recent messages confirm/deny surfaced reflections.
+
+        Returns list of applied {reflection_id, feedback} dicts, or None on
+        LLM/processing failure.
+
+        Three-phase lock discipline:
+          1. Under per-character lock: snapshot pending surfaced rows.
+          2. Outside lock: run the 60s LLM classification call so concurrent
+             arecord_surfaced / aconfirm_promotion / areject_promotion calls
+             are never blocked behind network I/O.
+          3. Under per-character lock: reload surfaced.json and apply valid
+             verdicts only when the entry is still pending with matching
+             ``surfaced_at`` (CAS against concurrent updates).
+        """
+        if not user_messages:
+            return []
+        async with self._get_alock(lanlan_name):
+            pending_surfaced, snapshot_surfaced_at = (
+                await self._snapshot_pending_surfaced_locked(lanlan_name)
+            )
+        if not pending_surfaced:
+            return []
+
+        feedbacks = await self._run_feedback_check_llm(pending_surfaced, user_messages)
+        if feedbacks is None:
+            return None
+
+        async with self._get_alock(lanlan_name):
+            return await self._apply_check_feedback_locked(
+                lanlan_name, snapshot_surfaced_at, feedbacks,
+            )
+
+    async def _check_feedback_locked(self, lanlan_name: str, user_messages: list[str]) -> list[dict] | None:
+        """Backwards-compatible inner helper for direct test callers without a lock."""
+        if not user_messages:
+            return []
+        pending_surfaced, snapshot_surfaced_at = (
+            await self._snapshot_pending_surfaced_locked(lanlan_name)
+        )
+        if not pending_surfaced:
+            return []
+        feedbacks = await self._run_feedback_check_llm(pending_surfaced, user_messages)
+        if feedbacks is None:
+            return None
+        return await self._apply_check_feedback_locked(
+            lanlan_name, snapshot_surfaced_at, feedbacks,
+        )
 
     async def check_feedback_for_confirmed(
         self, lanlan_name: str, confirmed: list[dict], user_messages: list[str],
     ) -> list[dict] | None:
         """Check if recent user messages rebut any confirmed reflections.
 
-        Used by periodic rebuttal check (every 5 min). Only returns 'denied' or 'ignored'.
-        Returns None on LLM/processing failure (same convention as check_feedback).
+        Used by periodic rebuttal check (every 3 min). Caps each reflection
+        line and user message individually and partitions oversized pools into
+        bounded chunks so every confirmed reflection and every user message in
+        the drain batch is checked without exceeding prompt budgets. Normal
+        batches fit in one chunk (1 LLM call). Filters results strictly to
+        whitelisted reflection IDs present in each chunk and feedback in
+        ``('denied', 'ignored')`` (with ``'denied'`` taking precedence).
+        Returns None if any chunk fails so callers do not advance the cursor.
         """
+        from config import (
+            RECENT_PER_MESSAGE_MAX_TOKENS,
+            REFLECTION_RENDER_MAX_TOKENS,
+            REFLECTION_TEXT_MAX_TOKENS,
+        )
         from config.prompts.prompts_memory import get_reflection_feedback_prompt
         from utils.language_utils import (
             detect_prompt_language_with_ascii_fallback,
@@ -460,24 +759,30 @@ class SurfacingMixin:
         if not confirmed or not user_messages:
             return []
 
-        reflections_text = "\n".join(
-            f"- [{r['id']}] {r['text']}" for r in confirmed
-        )
-        messages_text = "\n".join(user_messages)
+        eligible = [
+            r for r in confirmed
+            if isinstance(r, dict)
+            and isinstance(r.get('id'), str)
+            and r.get('id')
+        ]
+        if not eligible:
+            return []
 
-        prompt = get_reflection_feedback_prompt(
-            detect_prompt_language_with_ascii_fallback(
-                messages_text,
-                ui_language=get_global_language_full(),
-            )
-        ).format(
-            reflections=reflections_text,
-            messages=messages_text,
+        reflection_chunks, message_chunks = await asyncio.to_thread(
+            _prepare_rebuttal_check_inputs,
+            eligible,
+            user_messages,
+            reflection_text_max_tokens=REFLECTION_TEXT_MAX_TOKENS,
+            reflection_render_max_tokens=REFLECTION_RENDER_MAX_TOKENS,
+            per_message_max_tokens=RECENT_PER_MESSAGE_MAX_TOKENS,
+            messages_max_tokens=_FEEDBACK_MESSAGES_MAX_TOKENS,
         )
+        if not reflection_chunks or not message_chunks:
+            return []
 
         try:
             set_call_type("memory_rebuttal_check")
-            api_config = await self._config_manager.aget_model_api_config('summary')
+            api_config = await self._config_manager.aget_model_api_config('memory')
             # timeout=90: thinking determines which confirmed reflection the user's recent messages contradict;
             # drain mode handles up to 20 user messages per batch against multiple
             # confirmed reflections. Thinking reduces false negatives from sarcasm /
@@ -485,17 +790,58 @@ class SurfacingMixin:
             # No SDK retries: failures keep cursor unchanged for the next round. Enable thinking explicitly;
             # see memory.thinking_llm for budgets and fallbacks.
             from memory.thinking_llm import ainvoke_thinking
-            resp, _ = await ainvoke_thinking(  # noqa: LLM_INPUT_BUDGET  # prompt assembled from token-capped memory components (REFLECTION_*/RECALL_* budgets in the prompt builder).
-                api_config, prompt, timeout=90,
-                call_label="memory_rebuttal_check",
-            )
-            raw = resp.content.strip()
-            if raw.startswith("```"):
-                raw = raw.replace("```json", "").replace("```", "").strip()
-            feedbacks = robust_json_loads(raw)
-            if not isinstance(feedbacks, list):
-                feedbacks = [feedbacks]
-            return feedbacks
+
+            verdicts: dict[str, str] = {}
+            for chunk_ids, chunk_refl_lines in reflection_chunks:
+                active_pairs = list(zip(chunk_ids, chunk_refl_lines))
+                for msg_chunk in message_chunks:
+                    remaining_pairs = [
+                        (rid, line) for rid, line in active_pairs
+                        if verdicts.get(rid) != 'denied'
+                    ]
+                    if not remaining_pairs:
+                        break
+                    chunk_allowed_ids = {rid for rid, _ in remaining_pairs}
+                    from utils.prompt_fence import fence_safe
+
+                    reflections_text = fence_safe("\n".join(line for _, line in remaining_pairs))
+                    messages_text = "\n".join(msg_chunk)
+                    prompt = get_reflection_feedback_prompt(
+                        detect_prompt_language_with_ascii_fallback(
+                            messages_text,
+                            ui_language=get_global_language_full(),
+                        )
+                    ).format(
+                        reflections=reflections_text,
+                        messages=fence_safe(messages_text),
+                    )
+                    resp, _ = await ainvoke_thinking(
+                        api_config, prompt, timeout=90,
+                        call_label="memory_rebuttal_check",
+                    )
+                    raw = resp.content.strip()
+                    if raw.startswith("```"):
+                        raw = raw.replace("```json", "").replace("```", "").strip()
+                    chunk_feedbacks = robust_json_loads(raw)
+                    if not isinstance(chunk_feedbacks, list):
+                        chunk_feedbacks = [chunk_feedbacks]
+                    for fb in chunk_feedbacks:
+                        if not isinstance(fb, dict):
+                            continue
+                        rid = fb.get('reflection_id')
+                        feedback = fb.get('feedback')
+                        if (
+                            isinstance(rid, str)
+                            and isinstance(feedback, str)
+                            and rid in chunk_allowed_ids
+                            and feedback in _REBUTTAL_FEEDBACK_KINDS
+                            and verdicts.get(rid) != 'denied'
+                        ):
+                            verdicts[rid] = feedback
+            return [
+                {'reflection_id': rid, 'feedback': feedback}
+                for rid, feedback in verdicts.items()
+            ]
         except Exception as e:
             logger.warning(f"[Reflection] 反驳检查失败: {e}")
             return None
@@ -543,15 +889,39 @@ class SurfacingMixin:
         self.save_reflections(lanlan_name, reflections)
         self._mark_surfaced_handled(lanlan_name, reflection_id, 'denied')
 
-    async def areject_promotion(self, lanlan_name: str, reflection_id: str) -> None:
+    async def areject_promotion(self, lanlan_name: str, reflection_id: str) -> bool:
+        """Mark a reflection as denied under lock, skipping missing, protected, or retired rows.
+
+        Returns True when the reflection's status was actually transitioned to
+        ``'denied'`` and saved, or False when skipped.
+        """
         async with self._get_alock(lanlan_name):
             reflections = await self.aload_reflections(lanlan_name)
+            target = next(
+                (
+                    r for r in reflections
+                    if isinstance(r, dict) and r.get('id') == reflection_id
+                ),
+                None,
+            )
+            if target is None:
+                logger.debug(
+                    f"[Reflection] {lanlan_name}: 跳过不存在的反思拒绝 id={reflection_id}"
+                )
+                return False
+            if target.get('protected') or is_permanently_suppressed(target):
+                logger.debug(
+                    f"[Reflection] {lanlan_name}: 跳过受保护/已永久压制的反思拒绝 id={reflection_id}"
+                )
+                return False
             text = self._apply_promotion_status(reflections, reflection_id, 'denied')
-            if text is not None:
-                logger.info(f"[Reflection] {lanlan_name}: 反思被否定 id={reflection_id} len={len(text)}")
-                print(f"[Reflection] {lanlan_name}: 反思被否定: {text[:50]}...")
+            if text is None:
+                return False
+            logger.info(f"[Reflection] {lanlan_name}: 反思被否定 id={reflection_id} len={len(text)}")
+            print(f"[Reflection] {lanlan_name}: 反思被否定: {text[:50]}...")
             await self.asave_reflections(lanlan_name, reflections)
             await self._amark_surfaced_handled(lanlan_name, reflection_id, 'denied')
+            return True
 
     @staticmethod
     def _apply_mark_surfaced_handled(

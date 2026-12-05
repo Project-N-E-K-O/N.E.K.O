@@ -23,6 +23,8 @@ from plugin.server.application.model_gateway_service import (
     ModelGatewayService,
 )
 from plugin.server.domain.errors import ServerDomainError
+from plugin.server.domain.model_config import ModelSlot
+from plugin.server.infrastructure.host_model_slots import is_free_host_key, resolve_host_slot
 from plugin.server.infrastructure.model_config_store import ModelConfigStore
 from plugin.server.infrastructure.model_usage_store import ModelUsageRecorder
 from plugin.server.model_gateway.errors import ModelGatewayError
@@ -36,6 +38,7 @@ logger = get_logger("server.routes.model_gateway")
 _USAGE_ID = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _LIVENESS_INTERVAL = 0.25
 _ERROR_FLUSH_SECONDS = 0.1
+_POST_ACCOUNTING_SEND_GRACE_SECONDS = 0.1
 
 
 def _error_response(error: ModelGatewayError) -> JSONResponse:
@@ -88,7 +91,7 @@ def _resolve_call(plugin_id: str, usage_id: object) -> ResolvedModelCall:
         config = config_store.read()
         slot_id = config.bindings.get(plugin_id, {}).get(usage_id)
         slot = config.slots.get(slot_id) if slot_id else None
-        if slot is None:
+        if slot is None or slot_id is None:
             raise ModelGatewayError("model_usage_not_bound", "Bind a model slot to this plugin usage first", 403, "model")
         if not set(requirement.capabilities).issubset(slot.capabilities):
             raise ModelGatewayError("model_capability_mismatch", "Bound slot no longer meets plugin requirements", 409, "model")
@@ -96,13 +99,59 @@ def _resolve_call(plugin_id: str, usage_id: object) -> ResolvedModelCall:
         fallback = config.slots.get(fallback_id) if fallback_id else None
         return ResolvedModelCall(
             plugin_id=plugin_id, usage_id=usage_id, slot_id=slot_id,
-            slot=slot.model_copy(deep=True), fallback_slot_id=fallback_id,
+            slot=resolve_host_slot(slot).model_copy(deep=True),
+            fallback_slot_id=fallback_id,
+            # Keep a host-follow backup unresolved: the executor materializes it
+            # only when a fallback actually runs, so an unusable backup (e.g. a
+            # wss core) cannot reject a healthy primary before it executes.
             fallback_slot=fallback.model_copy(deep=True) if fallback is not None else None,
         )
     except ServerDomainError as exc:
         # Translate before crossing asynchronous/context-manager boundaries;
         # the shared domain exception is a frozen dataclass.
         raise ModelGatewayError(exc.code.lower(), exc.message, exc.status_code) from None
+
+
+def make_free_quota_hook(plugin_id: str, usage_id: str):
+    """Meter each attempt against the credentials it will actually send.
+
+    The executor invokes this with the resolved snapshot right before any
+    upstream request, covering the primary, a host-follow fallback and probes
+    alike. Only the built-in free credential is metered, whichever slot sends
+    it (a manual slot holding a copied free key counts too); other keys never
+    are. The decision uses the same snapshot as the request, so a provider
+    switch between resolution and execution cannot mis-meter.
+    """
+
+    async def before_attempt(_slot_id: str, slot: ModelSlot) -> None:
+        if not is_free_host_key(slot.api_key):
+            return
+        from utils.config_manager import get_config_manager
+
+        ok, _info = await get_config_manager().aconsume_free_daily_quota(
+            source=f"plugin:{plugin_id}:{usage_id}", units=1,
+        )
+        if not ok:
+            raise ModelGatewayError("agent_quota_exceeded", "Free agent daily quota exceeded", 429)
+
+    return before_attempt
+
+
+def make_free_token_usage_hook(plugin_id: str, usage_id: str):
+    """Record billable tokens after an attempt that actually sent built-in free credentials."""
+
+    async def after_attempt(_slot_id: str, slot: ModelSlot, usage: dict | None) -> None:
+        if not usage or not is_free_host_key(slot.api_key):
+            return
+        from utils.config_manager import get_config_manager
+
+        cm = get_config_manager()
+        record = getattr(cm, "arecord_free_daily_tokens", None)
+        if not callable(record):
+            return
+        await record(usage=usage, source=f"plugin:{plugin_id}:{usage_id}")
+
+    return after_attempt
 
 
 def _get_executor(request: Request) -> ModelExecutor:
@@ -117,12 +166,17 @@ def _get_executor(request: Request) -> ModelExecutor:
 
 async def close_model_executor(app) -> None:
     executor = getattr(app.state, "model_executor", None)
-    if executor is not None:
-        try:
-            await executor.aclose()
-        finally:
-            # Executor shutdown owns the bounded accounting drain and close.
-            app.state.model_executor = None
+    try:
+        if executor is not None:
+            try:
+                await executor.aclose()
+            finally:
+                # Executor shutdown owns the bounded accounting drain and close.
+                app.state.model_executor = None
+    finally:
+        close_gateway = getattr(gateway_service, "aclose", None)
+        if callable(close_gateway):
+            await close_gateway()
 
 
 class _RequestGuard:
@@ -183,7 +237,7 @@ def _deadline_sender(send, deadline: float | None | Callable[[], float | None]):
 
 
 class _ModelJSONResponse(JSONResponse):
-    def __init__(self, content: dict, deadline: float):
+    def __init__(self, content: dict, deadline: float | None | Callable[[], float | None]):
         super().__init__(content)
         self.deadline = deadline
 
@@ -192,7 +246,14 @@ class _ModelJSONResponse(JSONResponse):
 
 
 class _ModelStreamResponse(StreamingResponse):
-    def __init__(self, first: bytes, upstream, request: Request, token: str, deadline: float | None = None):
+    def __init__(
+        self,
+        first: bytes,
+        upstream,
+        request: Request,
+        token: str,
+        deadline: float | None | Callable[[], float | None] = None,
+    ):
         self.upstream = upstream
         self.request = request
         self.token = token
@@ -225,9 +286,10 @@ class _ModelStreamResponse(StreamingResponse):
                     # A timeout error is necessarily produced after its budget
                     # expires. Give only that control frame a bounded flush
                     # window; never extend model work or ordinary content sends.
-                    if self._sending_error and self.deadline is not None:
-                        return self.deadline + _ERROR_FLUSH_SECONDS
-                    return self.deadline
+                    base = self.deadline() if callable(self.deadline) else self.deadline
+                    if self._sending_error and base is not None:
+                        return base + _ERROR_FLUSH_SECONDS
+                    return base
 
                 await super().__call__(scope, receive, _deadline_sender(send, send_deadline))
         except ModelGatewayAccessError:
@@ -247,16 +309,51 @@ async def create_chat_completion(request: Request):
             guard.watch_disconnect = True
             call = await asyncio.to_thread(_resolve_call, plugin_id, body.get("model"))
             executor = _get_executor(request)
-            call = replace(call, deadline=asyncio.get_running_loop().time() + call.slot.timeout_seconds)
+            base_after_attempt = make_free_token_usage_hook(plugin_id, call.usage_id)
+            send_deadline_state = [call.deadline]
+            model_deadline = asyncio.get_running_loop().time() + call.slot.timeout_seconds
+            send_deadline_state[0] = model_deadline
+
+            async def timed_after_attempt(attempt_slot_id: str, attempt_slot: ModelSlot, usage: dict | None) -> None:
+                if not usage or not is_free_host_key(attempt_slot.api_key):
+                    return
+                loop = asyncio.get_running_loop()
+                t0 = loop.time()
+                try:
+                    await base_after_attempt(attempt_slot_id, attempt_slot, usage)
+                finally:
+                    # Quota accounting runs outside the model timeout; extend the
+                    # HTTP response send deadline by its duration (with a brief
+                    # flush window if accounting finished past the model deadline)
+                    # so a completed 200 response or terminal [DONE] is never
+                    # discarded after upstream succeeded.
+                    now = loop.time()
+                    elapsed = max(0.0, now - t0)
+                    current = send_deadline_state[0]
+                    if current is not None:
+                        shifted = current + elapsed
+                        if now >= current:
+                            shifted = max(shifted, now + _POST_ACCOUNTING_SEND_GRACE_SECONDS)
+                        send_deadline_state[0] = shifted
+
+            def current_send_deadline() -> float | None:
+                return send_deadline_state[0]
+
+            call = replace(
+                call,
+                deadline=model_deadline,
+                before_attempt=make_free_quota_hook(plugin_id, call.usage_id),
+                after_attempt=timed_after_attempt,
+            )
             if body.get("stream") is True:
                 upstream = executor.stream(call, body)
                 try:
                     first = await anext(upstream)
-                    return _ModelStreamResponse(first, upstream, request, token, call.deadline)
+                    return _ModelStreamResponse(first, upstream, request, token, current_send_deadline)
                 except BaseException:
                     await upstream.aclose()
                     raise
-            return _ModelJSONResponse(await executor.complete(call, body), call.deadline)
+            return _ModelJSONResponse(await executor.complete(call, body), current_send_deadline)
     except ModelGatewayAccessError:
         return _error_response(_access_error())
     except ModelGatewayError as exc:

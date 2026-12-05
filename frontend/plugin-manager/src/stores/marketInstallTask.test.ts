@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 
 import { fetchBridge } from '@/api/marketBridge'
+import * as i18nModule from '@/i18n'
 import { useMarketInstallTaskStore, type MarketInstallContext } from './marketInstallTask'
 
 vi.mock('@/api/marketBridge', () => ({
@@ -52,6 +53,38 @@ afterEach(async () => {
 })
 
 describe('market install task store — tracking', () => {
+  it('confirms only on request and does not reopen the preview on a late poll', async () => {
+    const preview = {
+      current_version: '0.1.6', target_version: '0.1.9', permission_changes: [],
+      lock_changed: false, python_version: '3.11.18', excluding_python_requirement: null,
+    }
+    const awaiting = {
+      task_id: 't', status: 'awaiting_confirmation', stage: 'verify', upgrade_preview: preview,
+    }
+    const request = vi.mocked(fetchBridge)
+    request.mockResolvedValueOnce(task(awaiting) as never)
+    const store = useMarketInstallTaskStore()
+    const pending = store.track('t', context(), 'float')
+    await tick()
+
+    expect(store.running).toBe(true)
+    expect(store.upgradePreview).toEqual(preview)
+    expect(request.mock.calls.map(([path]) => path)).toEqual(['/market/tasks/t'])
+    request.mockResolvedValueOnce(task({ status: 'verifying' }) as never)
+    await expect(store.confirmUpgrade()).resolves.toBe('ok')
+    expect(request).toHaveBeenLastCalledWith(
+      '/market/tasks/t/confirm-upgrade', { method: 'POST' }, { throwOnTransportError: true },
+    )
+
+    request.mockResolvedValueOnce(task(awaiting) as never)
+    await tick()
+    expect(store.upgradePreview).toBeNull()
+    await expect(store.confirmUpgrade()).resolves.toBe('unavailable')
+    request.mockResolvedValueOnce(task({ task_id: 't', status: 'completed', stage: 'completed' }) as never)
+    await tick()
+    await expect(pending).resolves.toEqual({ ok: true })
+  })
+
   it('preserves structured size failure metadata and known total without reporting a completed download', async () => {
     const details = { actual_bytes: 629145600, maximum_bytes: 524288000, size_source: 'content_length' }
     vi.mocked(fetchBridge).mockResolvedValueOnce(task({
@@ -62,7 +95,9 @@ describe('market install task store — tracking', () => {
     const store = useMarketInstallTaskStore()
     const pending = store.track('t', context(), 'panel')
     await tick()
-    await expect(pending).resolves.toEqual({ ok: false, errorKey: 'market.packageSizeExceeded' })
+    await expect(pending).resolves.toEqual({
+      ok: false, errorKey: 'market.packageSizeExceeded', errorCode: 'package_size_exceeded',
+    })
     expect(store.task?.error_details).toEqual(details)
     expect(store.task?.retryable).toBe(false)
     expect(store.transferText).toBe('0 B / 600.0 MiB')
@@ -107,6 +142,27 @@ describe('market install task store — tracking', () => {
 
     expect(store.warnings).toEqual(['lock unavailable', 'ledger not written'])
     expect(store.barStatus).toBe('warning')
+  })
+
+  it('uses the polled task error after a preview confirmation conflict', async () => {
+    const request = vi.mocked(fetchBridge)
+    request.mockResolvedValueOnce(task({
+      task_id: 't', status: 'awaiting_confirmation', stage: 'verify',
+      upgrade_preview: { current_version: '1.0.0', target_version: '2.0.0' },
+    }) as never)
+    const store = useMarketInstallTaskStore()
+    const pending = store.track('t', context(), 'float')
+    await tick()
+
+    request.mockResolvedValueOnce({ ok: false, status: 409 } as never)
+    await expect(store.confirmUpgrade()).resolves.toBe('conflict')
+    request.mockResolvedValueOnce(task({
+      task_id: 't', status: 'failed', stage: 'verify', error_code: 'plugin_upgrade_preview_expired',
+    }) as never)
+    await tick()
+    await expect(pending).resolves.toMatchObject({
+      ok: false, errorKey: 'pluginUpdates.previewExpired', errorCode: 'plugin_upgrade_preview_expired',
+    })
   })
 
   it('maps a failed task to its preserved stage and error key', async () => {
@@ -167,6 +223,27 @@ describe('market install task store — tracking', () => {
     await tick()
 
     await expect(p).resolves.toEqual({ ok: false, aborted: true })
+  })
+
+  it('reports a failure as aborted when the dialog closed while its words loaded', async () => {
+    vi.mocked(fetchBridge).mockResolvedValueOnce(task({
+      task_id: 't', status: 'failed', stage: 'install', progress: 0.5,
+      error_code: 'plugin_permissions_write_failed',
+    }) as never)
+    let release!: () => void
+    const ready = vi.spyOn(i18nModule, 'messageKeyReady').mockImplementation(
+      (key) => new Promise((resolve) => { release = () => resolve(key) }),
+    )
+
+    const store = useMarketInstallTaskStore()
+    const p = store.track('t', context(), 'panel')
+    await tick()
+    expect(ready).toHaveBeenCalledWith('pluginConsent.errors.writeFailed')
+
+    store.dismiss()
+    release()
+    await expect(p).resolves.toEqual({ ok: false, aborted: true })
+    ready.mockRestore()
   })
 
   it('leaves the task terminal after the 404 lockout so later installs still work', async () => {

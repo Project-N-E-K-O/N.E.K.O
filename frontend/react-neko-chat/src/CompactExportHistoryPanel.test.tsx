@@ -46,6 +46,21 @@ function renderPanel(overrides: Partial<Parameters<typeof CompactExportHistoryPa
 }
 
 describe('CompactExportHistoryPanel', () => {
+  it('marks message bubbles and the export preview for the character-vision capture mask (#3474)', () => {
+    // The compact history panel itself is transparent and overlaps the avatar,
+    // so only the visible content is marked, not the panel box.
+    const list = renderPanel({ previewOpen: false });
+    const anchor = list.container.querySelector('.compact-export-history-anchor');
+    expect(anchor).not.toHaveAttribute('data-neko-capture-mask');
+    const bubbles = list.container.querySelectorAll('.compact-export-history-bubble');
+    expect(bubbles.length).toBeGreaterThan(0);
+    bubbles.forEach((bubble) => expect(bubble).toHaveAttribute('data-neko-capture-mask', 'history'));
+    list.unmount();
+
+    const preview = renderPanel({ previewOpen: true });
+    expect(preview.container.querySelector('.compact-export-preview-region')).toHaveAttribute('data-neko-capture-mask', 'history');
+  });
+
   it('keeps visit peer messages visually distinct from both the user and the local assistant', () => {
     const visitPeerMessage = parseChatMessage({
       id: 'visit-peer-message',
@@ -760,5 +775,53 @@ describe('CompactExportHistoryPanel', () => {
     expect(row).not.toBeNull();
     expect(row?.getAttribute('data-focus-thinking')).toBe('true');
     expect(row?.querySelectorAll('.focus-thinking-dot').length).toBe(3);
+  });
+
+  it('does not intercept Enter or Space on inner task_outcome action buttons while keeping row keyboard selection', () => {
+    const onToggleMessage = vi.fn();
+    const outcomeMessage = parseChatMessage({
+      id: 'msg-outcome-kbd',
+      role: 'assistant',
+      author: 'Neko',
+      time: '12:10',
+      status: 'sent',
+      blocks: [
+        { type: 'text', text: 'Task failed.' },
+        {
+          type: 'task_outcome',
+          commissionId: 'c_kbd',
+          status: 'failed',
+          title: 'Run tests',
+          errorPreview: 'AssertionError: failed',
+          detailRef: { page: 'commission', commission: 'c_kbd', tab: 'trace' },
+        },
+      ],
+    });
+    const { container } = render(
+      <CompactExportHistoryPanel
+        {...createPanelProps({
+          messages: [outcomeMessage],
+          selectedIds: new Set(),
+          selectedCount: 0,
+          selectableCount: 1,
+          controlsOpen: true,
+          previewOpen: false,
+          visibilityState: 'open',
+          onToggleMessage,
+        })}
+      />,
+    );
+
+    const errorToggle = container.querySelector('[data-task-outcome-error-toggle]') as HTMLButtonElement;
+    expect(errorToggle).toBeTruthy();
+    const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    errorToggle.dispatchEvent(enterEvent);
+    expect(enterEvent.defaultPrevented).toBe(false);
+    expect(onToggleMessage).not.toHaveBeenCalled();
+
+    const bubble = container.querySelector('[data-compact-export-history-message-id="msg-outcome-kbd"] .compact-export-history-bubble') as HTMLElement;
+    expect(bubble).toBeTruthy();
+    fireEvent.keyDown(bubble, { key: 'Enter' });
+    expect(onToggleMessage).toHaveBeenCalledWith('msg-outcome-kbd');
   });
 });

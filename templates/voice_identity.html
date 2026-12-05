@@ -15,6 +15,7 @@
     <script src="/static/js/microphone-input.js?v={{ static_asset_version }}" defer></script>
     <script src="/static/js/voice-identity-readiness.js?v={{ static_asset_version }}-microphone-manual-close-v23" defer></script>
     <script src="/static/js/voice_identity.js?v={{ static_asset_version }}-resource-hints-v6" defer></script>
+    {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
 </head>
 <body class="voice-identity-page">
     <main class="voice-identity-shell container">

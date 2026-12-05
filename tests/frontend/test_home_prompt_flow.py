@@ -48,10 +48,7 @@ _PAGE_BOOTSTRAP_TEMPLATE = """
         return typeof fallback === 'string' ? fallback : key;
     };
     window.showStatusToast = function() {};
-    window.pageConfigReady = Promise.resolve({
-        success: true,
-        autostart_csrf_token: 'test-token',
-    });
+    window.pageConfigReady = Promise.resolve(true);
     window.universalTutorialManager = {
         currentPage: 'home',
         isTutorialRunning: false,
@@ -87,6 +84,9 @@ __SETUP_JS__
 
 __FETCH_JS__
 
+        if (new URL(requestUrl, window.location.href).pathname === '/api/config/page_config') {
+            return jsonResponse({ success: true, autostart_csrf_token: 'test-token' });
+        }
         throw new Error('Unexpected request: ' + method + ' ' + requestUrl);
     };
 }
@@ -497,6 +497,58 @@ def test_context_prompt_requeues_only_unresolved_decisions_during_tutorial(
     if not already_declined:
         mock_page.evaluate("document.querySelector('.modal-overlay').click()")
         mock_page.wait_for_selector(".modal-overlay", state="detached")
+
+
+@pytest.mark.frontend
+def test_context_prompt_dont_remind_turns_the_switch_off(mock_page: Page):
+    _bootstrap_page(
+        mock_page,
+        setup_js="""
+            window.appState = {
+                gameRouteActive: false,
+                proactiveChatEnabled: true,
+                proactiveVisionChatEnabled: true,
+            };
+            window.nekoTelemetryBranch = 'main';
+            window.__saves = 0;
+            window.saveNEKOSettings = function () { window.__saves += 1; };
+        """,
+        script_names=("common_dialogs.js", "app/app-context-prompt.js"),
+    )
+
+    mock_page.evaluate(
+        """
+        () => {
+            window.__contextPromptSettled = false;
+            window.appContextPrompt.handle('work').then(function () {
+                window.__contextPromptSettled = true;
+            });
+        }
+        """
+    )
+    mock_page.wait_for_selector(".modal-overlay .modal-btn")
+    buttons = mock_page.locator(".modal-overlay .modal-btn")
+    assert buttons.count() == 3
+    buttons.nth(0).click()
+
+    mock_page.wait_for_function(
+        "() => window.__contextPromptSettled && !document.querySelector('.modal-overlay')",
+        timeout=5000,
+    )
+    state = mock_page.evaluate(
+        """
+        async () => {
+            await window.appContextPrompt.handle('play');
+            return {
+                enabled: window.activityContextPromptEnabled,
+                saves: window.__saves,
+                visionChat: window.appState.proactiveVisionChatEnabled,
+                overlay: !!document.querySelector('.modal-overlay'),
+            };
+        }
+        """
+    )
+    assert state == {"enabled": False, "saves": 1, "visionChat": True, "overlay": False}
 
 
 @pytest.mark.frontend
@@ -1358,7 +1410,6 @@ def test_home_tutorial_feature_controller_restores_live_galgame_state(
                         computer_use_enabled: true,
                         browser_use_enabled: false,
                         user_plugin_enabled: false,
-                        openclaw_enabled: false,
                     },
                 });
             }
@@ -8935,6 +8986,99 @@ def test_plugin_dashboard_light_resistance_temporarily_reveals_system_cursor(
 
 
 @pytest.mark.frontend
+def test_plugin_dashboard_light_resistance_maps_screen_and_viewport_coordinates(
+    mock_page: Page,
+):
+    _bootstrap_page(
+        mock_page,
+        setup_js="window.history.pushState({}, '', '/');",
+        script_names=("tutorial/yui-guide/overlay.js", *_YUI_DIRECTOR_SCRIPTS),
+    )
+
+    result = mock_page.evaluate(
+        """
+        async () => {
+            const director = window.createYuiGuideDirector({ page: 'home' });
+            const calls = [];
+            director.dispatchDesktopPluginDashboardInterruptAck = () => {};
+            director.notifyPluginDashboardSystemCursorTemporaryReveal = () => {};
+            director.screenPointToLocalPoint = (point) => ({
+                x: point.x - 1000,
+                y: point.y - 600,
+            });
+            director.playLightResistance = async (x, y, options) => {
+                calls.push({ x, y, options });
+            };
+
+            await director.handlePluginDashboardInterruptRequest(null, {
+                windowRef: null,
+                targetOrigin: window.location.origin,
+            }, {
+                requestId: 'interrupt-screen-1',
+                sessionId: 'session-1',
+                detail: {
+                    kind: 'interrupt_resist_light',
+                    x: 40,
+                    y: 50,
+                    screenX: 1240,
+                    screenY: 850,
+                    viewportWidth: 800,
+                    viewportHeight: 600,
+                },
+            });
+
+            director.screenPointToLocalPoint = null;
+            await director.handlePluginDashboardInterruptRequest(null, {
+                windowRef: null,
+                targetOrigin: window.location.origin,
+            }, {
+                requestId: 'interrupt-viewport-2',
+                sessionId: 'session-1',
+                detail: {
+                    kind: 'interrupt_resist_light',
+                    x: 400,
+                    y: 300,
+                    viewportWidth: 800,
+                    viewportHeight: 600,
+                },
+            });
+
+            director.screenPointToLocalPoint = () => null;
+            await director.handlePluginDashboardInterruptRequest(null, {
+                windowRef: null,
+                targetOrigin: window.location.origin,
+            }, {
+                requestId: 'interrupt-screen-fallback-3',
+                sessionId: 'session-1',
+                detail: {
+                    kind: 'interrupt_resist_light',
+                    x: 200,
+                    y: 150,
+                    screenX: 1240,
+                    screenY: 850,
+                    viewportWidth: 800,
+                    viewportHeight: 600,
+                },
+            });
+            return {
+                calls,
+                innerWidth: window.innerWidth,
+                innerHeight: window.innerHeight,
+            };
+        }
+        """
+    )
+
+    assert len(result["calls"]) == 3
+    assert result["calls"][0]["x"] == 240
+    assert result["calls"][0]["y"] == 250
+    assert result["calls"][1]["x"] == pytest.approx(0.5 * result["innerWidth"])
+    assert result["calls"][1]["y"] == pytest.approx(0.5 * result["innerHeight"])
+    assert result["calls"][2]["x"] == pytest.approx(0.25 * result["innerWidth"])
+    assert result["calls"][2]["y"] == pytest.approx(0.25 * result["innerHeight"])
+
+
+@pytest.mark.frontend
 def test_avatar_floating_cursor_reaction_waits_for_meaningful_real_mouse_move(
     mock_page: Page,
 ):
@@ -15648,10 +15792,6 @@ def test_mutation_requests_refresh_csrf_token_once_after_validation_failure(
         mock_page,
         include_autostart_provider=True,
         setup_js="""
-            window.pageConfigReady = Promise.resolve({
-                success: true,
-                autostart_csrf_token: 'stale-token',
-            });
             window.__pageConfigFetchCount = 0;
             window.__mutationTokens = [];
             window.__autostartHeartbeatBodies = [];
@@ -15683,7 +15823,7 @@ def test_mutation_requests_refresh_csrf_token_once_after_validation_failure(
                     master_profile_name: '',
                     master_nickname: '',
                     master_display_name: '',
-                    autostart_csrf_token: 'fresh-token',
+                    autostart_csrf_token: window.__pageConfigFetchCount === 1 ? 'stale-token' : 'fresh-token',
                     model_path: '',
                     model_type: 'live2d',
                 });
@@ -15723,7 +15863,7 @@ def test_mutation_requests_refresh_csrf_token_once_after_validation_failure(
 
     mock_page.wait_for_function(
         """
-        () => window.__mutationTokens.length > 0
+        () => window.__autostartHeartbeatBodies.length > 0
         """,
         timeout=5000,
     )
@@ -15738,8 +15878,8 @@ def test_mutation_requests_refresh_csrf_token_once_after_validation_failure(
         """
     )
 
-    assert result["pageConfigFetchCount"] >= 1
-    assert "fresh-token" in result["mutationTokens"]
+    assert result["pageConfigFetchCount"] == 2
+    assert result["mutationTokens"] == ["stale-token", "fresh-token"]
     assert result["autostartHeartbeatBodies"]
 
 
@@ -15770,7 +15910,9 @@ def test_fire_and_forget_json_uses_cached_csrf_token_without_awaiting_during_unl
                 headers: headers,
                 body: body,
             });
-            return jsonResponse({ ok: true });
+            return requestUrl === '/api/config/page_config'
+                ? jsonResponse({ success: true, autostart_csrf_token: 'test-token' })
+                : jsonResponse({ ok: true });
         """,
         script_names=("app/app-prompt-shared.js",),
     )
@@ -15804,7 +15946,9 @@ def test_fire_and_forget_json_uses_cached_csrf_token_without_awaiting_during_unl
         """
     )
 
-    assert result["fetchCalls"] == []
+    assert result["fetchCalls"] == [
+        {"url": "/api/config/page_config", "method": "GET", "headers": {}, "body": None}
+    ]
     assert result["beacon"]["url"] == "/api/autostart-prompt/heartbeat"
     assert '"_csrf_token":"test-token"' in result["beacon"]["body"]
 

@@ -2392,3 +2392,209 @@ async def test_aresolve_keeps_the_queued_roles_unless_the_candidate_is_known_to_
         assert await resolver.aresolve("小天") == 1
     assert "[0] candidate: 主人喜欢喝咖啡 | existing: 主人现在不喝咖啡了（以前喜欢喝） |" in prompts[0]
     assert {fact["id"] for fact in await fs.aload_facts("小天")} == {"c1"}
+
+
+@pytest.mark.parametrize(
+    "bad_bytes",
+    [
+        b'{"not": "a list"}',
+        b'"just a string"',
+        b"null",
+        b"true",
+        b"42",
+        b"{not json",
+        b"\xff\xfe\xfd",
+    ],
+)
+def test_fact_store_fails_closed_on_corrupt_or_non_list_facts_file(tmp_path, bad_bytes):
+    """load_facts, _load_facts_locked, and save_facts must fail closed without caching [] or overwriting."""
+    import os
+
+    fs, _ = _install_resolver(str(tmp_path))
+    facts_path = fs._facts_path("小天")
+    os.makedirs(os.path.dirname(facts_path), exist_ok=True)
+    with open(facts_path, "wb") as handle:
+        handle.write(bad_bytes)
+
+    with pytest.raises(RuntimeError):
+        fs.load_facts("小天")
+    assert "小天" not in fs._facts
+
+    with fs._get_lock("小天"):
+        with pytest.raises(RuntimeError):
+            fs._load_facts_locked("小天")
+    assert "小天" not in fs._facts
+
+    fs._facts["小天"] = [_fact("f1", "new fact")]
+    with pytest.raises(RuntimeError):
+        fs.save_facts("小天")
+    assert "小天" not in fs._facts
+    with open(facts_path, "rb") as handle:
+        assert handle.read() == bad_bytes
+
+
+def test_fact_store_fails_closed_on_os_error(tmp_path, monkeypatch):
+    """Non-FileNotFoundError OSError must raise RuntimeError in loaders and refuse overwrite in save_facts."""
+    import os
+
+    fs, _ = _install_resolver(str(tmp_path))
+    facts_path = fs._facts_path("小天")
+    os.makedirs(os.path.dirname(facts_path), exist_ok=True)
+    original_bytes = b'[{"id": "keep", "text": "important fact"}]'
+    with open(facts_path, "wb") as handle:
+        handle.write(original_bytes)
+
+    real_open = open
+
+    def _deny_open(file, *args, **kwargs):
+        if os.fspath(file) == facts_path:
+            raise PermissionError("locked by sync client")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr("builtins.open", _deny_open)
+    with pytest.raises(RuntimeError):
+        fs.load_facts("小天")
+    assert "小天" not in fs._facts
+
+    fs._facts["小天"] = [_fact("f1", "new fact")]
+    with pytest.raises(RuntimeError):
+        fs.save_facts("小天")
+    assert "小天" not in fs._facts
+    monkeypatch.undo()
+    with open(facts_path, "rb") as handle:
+        assert handle.read() == original_bytes
+
+
+def test_load_facts_caches_migrated_v1_facts_when_writeback_os_error(tmp_path, monkeypatch):
+    """Best-effort v1->v2 migration writeback OSError must not fail readable facts or re-trigger on repeat reads."""
+    import os
+    from memory import facts as facts_mod
+
+    fs, _ = _install_resolver(str(tmp_path))
+    facts_path = fs._facts_path("小天")
+    os.makedirs(os.path.dirname(facts_path), exist_ok=True)
+    with open(facts_path, "w", encoding="utf-8") as handle:
+        json.dump([{"id": "v1-1", "entity": "user", "text": "likes tea"}], handle)
+
+    write_attempts = 0
+
+    def _fail_write(*_args, **_kwargs):
+        nonlocal write_attempts
+        write_attempts += 1
+        raise PermissionError("read-only directory")
+
+    monkeypatch.setattr(facts_mod, "atomic_write_json", _fail_write)
+
+    loaded_first = fs.load_facts("小天")
+    assert len(loaded_first) == 1
+    assert loaded_first[0]["entity"] == "master"
+    assert write_attempts == 1
+    assert "小天" in fs._facts
+
+    loaded_second = fs.load_facts("小天")
+    assert loaded_second == loaded_first
+    assert write_attempts == 1
+
+
+@pytest.mark.asyncio
+async def test_aforget_subject_handles_unhashable_and_falsey_ids(tmp_path):
+    """Unhashable list/dict IDs must not crash aforget_subject while 0/False/typed IDs still match."""
+    import json
+    from pathlib import Path
+    from memory import cold_store
+    from memory.scopes import MemorySubject
+
+    fs, resolver = _install_resolver(str(tmp_path))
+    target_subject = MemorySubject(kind="group_chat", subject_id="100", scope="group_chat:100")
+    other_subject = MemorySubject(kind="group_chat", subject_id="200", scope="group_chat:200")
+
+    def _scoped(fid, text, subj):
+        row = _fact("placeholder", text)
+        row["id"] = fid
+        row["hash"] = f"hash-{text}"
+        row["subject_kind"] = subj.kind
+        row["subject_id"] = subj.subject_id
+        row["scope"] = subj.scope
+        return row
+
+    # Seed active facts with unhashable list/dict IDs, falsey 0/False, and 1 vs "1".
+    await _seed_facts(
+        fs,
+        "小天",
+        [
+            _scoped(["bad-list"], "unhashable list fact", target_subject),
+            _scoped(0, "zero target fact", target_subject),
+            _scoped("1", "string one other fact", other_subject),
+        ],
+    )
+    # Seed archive facts with dict ID and False ID.
+    archive_path = fs._facts_archive_path("小天")
+    Path(archive_path).write_text(
+        json.dumps(
+            [
+                _scoped({"bad": "dict"}, "unhashable dict archive", target_subject),
+                _scoped(False, "false target archive", target_subject),
+            ]
+        ),
+        encoding="utf-8",
+    )
+    # Seed cold store with integer 1 on target subject (must not collide with "1" on other_subject).
+    cold_row = _scoped(1, "int one target cold", target_subject)
+    await cold_store.aappend(fs._character_dir("小天"), [cold_row])
+
+    pending_rows = [
+        {"candidate_id": 0, "existing_id": "keep-other"},
+        {"candidate_id": False, "existing_id": "keep-other"},
+        {"candidate_id": 1, "existing_id": "keep-other"},
+        {"candidate_id": ["bad-list"], "existing_id": {"bad": "dict"}},
+        {"candidate_id": "1", "existing_id": "other-unrelated"},
+    ]
+    await resolver._asave_pending("小天", pending_rows)
+
+    result = await resolver.aforget_subject("小天", target_subject)
+    assert result == {"pending_dedup": 3}
+
+    remaining = await resolver.aload_pending("小天")
+    assert len(remaining) == 2
+    assert remaining[0]["candidate_id"] == ["bad-list"]
+    assert remaining[1]["candidate_id"] == "1"
+
+
+@pytest.mark.asyncio
+async def test_aforget_subject_distinguishes_int_zero_from_bool_false_across_subjects(tmp_path):
+    """Deleting int ID 0 on target_subject must preserve bool ID False on another subject."""
+    from memory.scopes import MemorySubject
+
+    fs, resolver = _install_resolver(str(tmp_path))
+    target_subject = MemorySubject(kind="group_chat", subject_id="100", scope="group_chat:100")
+    other_subject = MemorySubject(kind="group_chat", subject_id="200", scope="group_chat:200")
+
+    def _scoped(fid, text, subj):
+        row = _fact("placeholder", text)
+        row["id"] = fid
+        row["hash"] = f"hash-{text}"
+        row["subject_kind"] = subj.kind
+        row["subject_id"] = subj.subject_id
+        row["scope"] = subj.scope
+        return row
+
+    await _seed_facts(
+        fs,
+        "小天",
+        [
+            _scoped(0, "zero target fact", target_subject),
+            _scoped(False, "false other fact", other_subject),
+        ],
+    )
+    pending_rows = [
+        {"candidate_id": 0, "existing_id": "keep-other"},
+        {"candidate_id": False, "existing_id": "keep-other"},
+    ]
+    await resolver._asave_pending("小天", pending_rows)
+
+    result = await resolver.aforget_subject("小天", target_subject)
+    assert result == {"pending_dedup": 1}
+
+    remaining = await resolver.aload_pending("小天")
+    assert len(remaining) == 1
+    assert remaining[0]["candidate_id"] is False

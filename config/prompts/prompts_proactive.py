@@ -1571,11 +1571,11 @@ def _normalize_startup_greeting_language(lang: str) -> str:
 def normalize_mini_game_invite_locale(lang: str) -> str:
     """Normalize a locale to a key of the mini-game invite dicts, which include zh-TW.
 
-    Public on purpose: the consumer lives in ``main_logic.proactive_chat`` and the
-    two tables it indexes (``MINI_GAME_INVITE_LINES_BY_GAME`` and
-    ``MINI_GAME_INVITE_OPTION_LABELS``) live here. Exporting the normalizer next to
-    the tables keeps "which key scheme does this dict use" answerable in one place —
-    ``config.prompts._locale`` itself stays package-private.
+    Public on purpose: the consumer lives in ``main_logic.proactive_chat`` and
+    the spoken invitation tables (``MINI_GAME_INVITE_LINES_BY_GAME`` and
+    ``THEATER_STORY_INVITE_LINES``) live here. Exporting the normalizer next to
+    the tables keeps "which key scheme does this dict use" answerable in one
+    place — ``config.prompts._locale`` itself stays package-private.
 
     ⚠️ This only pays off if the caller hands over a locale that still carries the
     script. ``zh-TW`` that was already collapsed to ``zh`` upstream cannot be
@@ -4043,11 +4043,35 @@ PROACTIVE_SOURCE_LABELS = {
 # proactive_chat shortcuts to game invitations, skipping Phase 1/2. Keep one lightweight sentence,
 # never presume acceptance; use actual master_name rather than objectifying owner labels. One-hour-plus-ten-chat
 # cooldown belongs to main_routers.system_router, independent of wording.
-#
+
+# Last-resort theater invite for packages without an author invitation, or for a
+# locale the author's line is not written in. It stays inside the fiction: no
+# "script", "act" or "theater" wording; the invite card says what accepting does.
+THEATER_STORY_INVITE_LINES: dict[str, str] = {
+    "zh": "{master_name}，有个叫《{story_title}》的故事在等我们……要不要跟我一起去看看？",
+    "zh-TW": "{master_name}，有個叫《{story_title}》的故事在等我們……要不要跟我一起去看看？",
+    "en": "{master_name}, there's a story called “{story_title}” waiting for us… want to step into it with me?",
+    "ja": "{master_name}、『{story_title}』っていうお話が私たちを待ってるよ……一緒に入ってみない？",
+    "ko": "{master_name}, ‘{story_title}’라는 이야기가 우리를 기다리고 있어… 같이 들어가 볼래?",
+    "ru": "{master_name}, нас ждёт история «{story_title}»… Заглянем в неё вместе?",
+    "es": "{master_name}, nos espera una historia llamada «{story_title}»… ¿Vamos a verla?",
+    "pt": "{master_name}, tem uma história chamada “{story_title}” esperando por nós… Vamos lá ver?",
+}
+
 # Multigame contract: outer game_type keys match config.MINI_GAME_INVITE_AVAILABLE_GAMES,
 # inner keys hold supported-locale lines. New games require another outer
 # key only, without shortcut-dispatch changes.
 MINI_GAME_INVITE_LINES_BY_GAME: dict[str, dict[str, str]] = {
+    "theater": {
+        "zh": "{master_name}，有个故事在等我们……要不要跟我一起去看看？",
+        "zh-TW": "{master_name}，有個故事在等我們……要不要跟我一起去看看？",
+        "en": "{master_name}, there's a story waiting for us… want to step into it with me?",
+        "ja": "{master_name}、私たちを待ってるお話があるの……一緒に入ってみない？",
+        "ko": "{master_name}, 우리를 기다리는 이야기가 있어… 같이 들어가 볼래?",
+        "ru": "{master_name}, нас ждёт одна история… Заглянем в неё вместе?",
+        "es": "{master_name}, nos espera una historia… ¿Vamos a verla?",
+        "pt": "{master_name}, tem uma história esperando por nós… Vamos lá ver?",
+    },
     "watch-together": {
         "zh": "{master_name}，要不要选个视频和我一起看？",
         "zh-TW": "{master_name}，要不要選個影片和我一起看？",
@@ -4098,70 +4122,6 @@ MINI_GAME_INVITE_LINES_BY_GAME: dict[str, dict[str, str]] = {
         "ru": "{master_name}, не хочешь сыграть со мной быстрый раунд в угадай рисунок?",
         "es": "{master_name}, ¿quieres jugar una ronda rápida de dibujo y adivinanzas conmigo?",
         "pt": "{master_name}, quer jogar uma rodada rápida de desenho e adivinhação comigo?",
-    },
-}
-
-# ---------- Three mini-game invitation buttons ----------
-# choice is a wire identifier (accept/decline/later), not UI text; render labels through
-# MINI_GAME_INVITE_OPTION_LABELS locales. Frontend ChoicePrompt displays
-# label and submits choice. Acceptance is enthusiastic but restrained,
-# refusal polite but warm, and later unhurried; meanings remain distinct.
-MINI_GAME_INVITE_OPTION_LABELS: dict[str, dict[str, str]] = {
-    "zh": {
-        "accept": "来一局！",
-        "decline": "现在不想玩",
-        "later": "等一会儿",
-    },
-    "zh-TW": {
-        "accept": "來一局！",
-        "decline": "現在不想玩",
-        # Taiwan colloquial wait-a-moment is 等一下 rather than 等一會兒.
-        "later": "等一下",
-    },
-    "en": {
-        "accept": "Let's play!",
-        "decline": "Not feeling it",
-        "later": "Maybe later",
-    },
-    "ja": {
-        "accept": "やろう！",
-        "decline": "今はパス",
-        "later": "あとでね",
-    },
-    "ko": {
-        "accept": "좋아, 가자!",
-        "decline": "지금은 됐어",
-        "later": "좀 이따",
-    },
-    "ru": {
-        "accept": "Давай сыграем!",
-        "decline": "Сейчас нет настроения",
-        "later": "Чуть позже",
-    },
-    "es": {
-        "accept": "¡Vamos a jugar!",
-        "decline": "No me apetece",
-        "later": "Quizá luego",
-    },
-    "pt": {
-        "accept": "Vamos jogar!",
-        "decline": "Não estou a fim",
-        "later": "Talvez depois",
-    },
-}
-
-# Per-game wording layered over MINI_GAME_INVITE_OPTION_LABELS for invitations that
-# are not a game round. Same locale keys; a missing option keeps the shared label.
-MINI_GAME_INVITE_OPTION_LABEL_OVERRIDES: dict[str, dict[str, dict[str, str]]] = {
-    "watch-together": {
-        "zh": {"accept": "一起看！", "decline": "现在不想看"},
-        "zh-TW": {"accept": "一起看！", "decline": "現在不想看"},
-        "en": {"accept": "Let's watch!", "decline": "Not in the mood"},
-        "ja": {"accept": "見よう！", "decline": "今はいいや"},
-        "ko": {"accept": "같이 보자!", "decline": "지금은 됐어"},
-        "ru": {"accept": "Давай посмотрим!", "decline": "Сейчас не хочется"},
-        "es": {"accept": "¡Vamos a verlo!", "decline": "Ahora no me apetece"},
-        "pt": {"accept": "Vamos assistir!", "decline": "Agora não estou a fim"},
     },
 }
 

@@ -145,7 +145,7 @@ async def test_embedding_close_waits_for_inflight_inference(
         return [[1.0]]
 
     svc._infer_blocking = _blocking_inference
-    embed_task = asyncio.create_task(svc.embed("hello"))
+    embed_task = asyncio.create_task(svc.embed("hello", purpose="document"))
     assert await asyncio.to_thread(inference_started.wait, 2.0)
     embed_task.cancel()
     await asyncio.sleep(0)

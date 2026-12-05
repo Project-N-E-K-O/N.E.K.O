@@ -31,7 +31,7 @@ from config.prompts.prompts_proactive import BEGIN_GENERATE
 from config.prompts.prompts_sys import _loc
 from main_logic.proactive_chat.state import (
     _proactive_feed_rejected_for_takeover,
-    _proactive_turn_still_owned,
+    _release_proactive_turn,
     _record_proactive_chat,
 )
 from memory.anti_repeat import get_anti_repeat_corpus
@@ -43,6 +43,7 @@ from memory.anti_repeat_effects import (
 )
 from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
 from utils.logger_config import get_module_logger
+from utils.prompt_fence import fence_safe
 from utils.tokenize import count_tokens
 
 logger = get_module_logger(__name__, "Main")
@@ -174,9 +175,11 @@ def _render_work_break_prompt(
         lang,
         WORK_BREAK_GENERIC_WORK_LABEL,
     )
+    # The name and the app label are outside text placed inside the notice
+    # block; fence_safe keeps them from closing it.
     rendered = template.format(
-        master=master_name or "",
-        app=app_label,
+        master=fence_safe(master_name),
+        app=fence_safe(app_label),
         minutes=pending.minutes,
         seed=seed,
     )
@@ -215,9 +218,9 @@ def _render_anti_slack_prompt(
         WORK_BREAK_GENERIC_LEISURE_LABEL,
     )
     return template.format(
-        master=master_name or "",
-        prev_app=prev_app_label,
-        new_app=new_app_label,
+        master=fence_safe(master_name),
+        prev_app=fence_safe(prev_app_label),
+        new_app=fence_safe(new_app_label),
         minutes=pending.minutes,
     )
 
@@ -228,6 +231,7 @@ def _render_work_break_game_invite_prompt(
     game_type: str,
     master_name: str,
     lang: str,
+    theater_story: dict[str, Any] | None = None,
 ) -> str | None:
     """Render the rest+game-invite combo prompt (50% branch).
 
@@ -245,15 +249,21 @@ def _render_work_break_game_invite_prompt(
     template = per_lang.get(lang, per_lang.get("en", per_lang.get("zh")))
     if not template:
         return None
+    if game_type == "theater" and not (theater_story or {}).get("title"):
+        return None
     app_label = _resolve_break_reminder_label(
         pending.app,
         lang,
         WORK_BREAK_GENERIC_WORK_LABEL,
     )
+    story = theater_story or {}
     return template.format(
-        master=master_name or "",
-        app=app_label,
+        master=fence_safe(master_name),
+        app=fence_safe(app_label),
         minutes=pending.minutes,
+        story_title=fence_safe(story.get("title", "")),
+        story_background=fence_safe(story.get("background", "")),
+        story_invitation=fence_safe(story.get("invitation", "")),
     )
 
 
@@ -293,14 +303,14 @@ async def _deliver_break_reminder_via_llm(
     # crashing the whole proactive_chat round, and the source pending stays
     # armed for the next attempt once config is fixed.
     try:
-        correction_config = await config_manager.aget_model_api_config("correction")
-        correction_model = correction_config.get("model")
-        correction_base_url = correction_config.get("base_url")
-        correction_api_key = correction_config.get("api_key")
-        correction_provider_type = correction_config.get("provider_type")
-        if not correction_model or not correction_api_key:
+        chat_config = await config_manager.aget_model_api_config("conversation")
+        chat_model = chat_config.get("model")
+        chat_base_url = chat_config.get("base_url")
+        chat_api_key = chat_config.get("api_key")
+        chat_provider_type = chat_config.get("provider_type")
+        if not chat_model or (not chat_api_key and chat_provider_type != 'chatgpt'):
             logger.warning(
-                "[%s] break reminder skipped: correction model misconfigured",
+                "[%s] break reminder skipped: conversation model misconfigured",
                 lanlan_name,
             )
             return BreakReminderDeliveryResult()
@@ -352,7 +362,7 @@ async def _deliver_break_reminder_via_llm(
 
     print(
         f"\n{'=' * 60}\n[BREAK-REMINDER] channel={channel} lang={lang} "
-        f"model={correction_model}\n{'=' * 60}\n{system_prompt}\n{'=' * 60}\n"
+        f"model={chat_model}\n{'=' * 60}\n{system_prompt}\n{'=' * 60}\n"
     )
 
     from utils.token_tracker import set_call_type
@@ -366,11 +376,10 @@ async def _deliver_break_reminder_via_llm(
     try:
         async with asyncio.timeout(timeout_seconds):
             async with await create_chat_llm_async(
-                correction_model,
-                correction_base_url,
-                correction_api_key,
-                provider_type=correction_provider_type,
-                temperature=1.0,
+                chat_model,
+                chat_base_url,
+                chat_api_key,
+                provider_type=chat_provider_type,
                 max_completion_tokens=PROACTIVE_PHASE2_GENERATE_MAX_TOKENS,
                 streaming=True,
                 timeout=timeout_seconds,
@@ -419,8 +428,7 @@ async def _deliver_break_reminder_via_llm(
         aborted = True
 
     if aborted or not full_text.strip():
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+        await _release_proactive_turn(mgr, proactive_sid)
         return BreakReminderDeliveryResult()
 
     text = full_text.strip()
@@ -433,8 +441,7 @@ async def _deliver_break_reminder_via_llm(
             "[%s] break reminder abandoned after user interaction during generation",
             lanlan_name,
         )
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+        await _release_proactive_turn(mgr, proactive_sid)
         return BreakReminderDeliveryResult()
 
     anti_repeat_corpus = None
@@ -500,11 +507,10 @@ async def _deliver_break_reminder_via_llm(
         try:
             async with asyncio.timeout(regen_timeout):
                 async with await create_chat_llm_async(
-                    correction_model,
-                    correction_base_url,
-                    correction_api_key,
-                    provider_type=correction_provider_type,
-                    temperature=1.0,
+                    chat_model,
+                    chat_base_url,
+                    chat_api_key,
+                    provider_type=chat_provider_type,
                     max_completion_tokens=PROACTIVE_PHASE2_GENERATE_MAX_TOKENS,
                     timeout=regen_timeout,
                 ) as regen_llm:
@@ -535,19 +541,16 @@ async def _deliver_break_reminder_via_llm(
                 "[%s] break reminder abandoned after user interaction during regen",
                 lanlan_name,
             )
-            if _proactive_turn_still_owned(mgr, proactive_sid):
-                await mgr.handle_new_message()
+            await _release_proactive_turn(mgr, proactive_sid)
             return BreakReminderDeliveryResult()
         cleaned = regen_text.strip()
         if "[PASS]" in cleaned.upper():
             record_break_repeat_effect("break_reminder_suppressed")
-            if _proactive_turn_still_owned(mgr, proactive_sid):
-                await mgr.handle_new_message()
+            await _release_proactive_turn(mgr, proactive_sid)
             return BreakReminderDeliveryResult(repeat_suppressed=True)
         if not cleaned or count_tokens(cleaned) > PHASE2_OUTPUT_MAX_TOKENS:
             record_break_repeat_effect("regen_failed")
-            if _proactive_turn_still_owned(mgr, proactive_sid):
-                await mgr.handle_new_message()
+            await _release_proactive_turn(mgr, proactive_sid)
             return BreakReminderDeliveryResult()
 
         regen_signal = _score_unanswered_break_reminder(
@@ -569,8 +572,7 @@ async def _deliver_break_reminder_via_llm(
                 "[%s] break reminder regen still repeats unanswered content; drop",
                 lanlan_name,
             )
-            if _proactive_turn_still_owned(mgr, proactive_sid):
-                await mgr.handle_new_message()
+            await _release_proactive_turn(mgr, proactive_sid)
             return BreakReminderDeliveryResult(repeat_suppressed=True)
         record_break_repeat_effect("regen_guard_passed")
         text = cleaned
@@ -599,8 +601,7 @@ async def _deliver_break_reminder_via_llm(
             type(exc).__name__,
             exc,
         )
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+        await _release_proactive_turn(mgr, proactive_sid)
         return BreakReminderDeliveryResult()
     if tts_accepted is False and _proactive_feed_rejected_for_takeover(
         mgr,
@@ -611,8 +612,7 @@ async def _deliver_break_reminder_via_llm(
             "[%s] break reminder TTS dropped after user interaction or takeover",
             lanlan_name,
         )
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            await mgr.handle_new_message()
+        await _release_proactive_turn(mgr, proactive_sid)
         return BreakReminderDeliveryResult()
     if tts_accepted is False:
         logger.warning(
@@ -628,10 +628,9 @@ async def _deliver_break_reminder_via_llm(
         **delivery_round,
     )
     if not committed:
-        if _proactive_turn_still_owned(mgr, proactive_sid):
-            # The guarded feed already queued this reminder. A UI interaction
-            # before commit must retract that stale TTS as well as skip display.
-            await mgr.handle_new_message()
+        # The guarded feed already queued this reminder. A UI interaction
+        # before commit must retract that stale TTS as well as skip display.
+        await _release_proactive_turn(mgr, proactive_sid)
         return BreakReminderDeliveryResult()
 
     _record_proactive_chat(lanlan_name, text, channel=channel)

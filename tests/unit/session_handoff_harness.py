@@ -121,13 +121,21 @@ async def make_full_manager(monkeypatch):
         return ""
 
     async def settings(*args, **kwargs):
-        return {"noiseReductionEnabled": False, "independentAsrEnabled": False}
+        return {
+            "noiseReductionEnabled": False,
+            "independentAsrEnabled": False,
+            "autoMemoryRecallEnabled": False,
+        }
 
     async def default_voice(*args, **kwargs):
         return None
 
     manager._build_initial_prompt = prompt
     manager._start_session_fetch_new_dialog = memory
+    # No memory server listens on memory_server_port in unit tests; without
+    # stubbing turn context, offline text turns hit an unbound localhost port
+    # and stall for the full turn-context budget on Windows.
+    manager._start_turn_context = lambda *args, **kwargs: None
     monkeypatch.setattr(lifecycle, "ensure_default_yui_voice_for_free_api", default_voice)
     monkeypatch.setattr(lifecycle._core_facade, "aload_global_conversation_settings", settings)
     return manager, created, clients

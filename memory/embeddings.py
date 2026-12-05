@@ -66,6 +66,7 @@ import os
 import platform
 import re
 import sys
+import threading
 import time
 from typing import Any
 
@@ -73,7 +74,11 @@ from ._embeddings import lifecycle as _service_lifecycle
 from ._embeddings import hardware as _hardware
 from ._embeddings import profiles as _profiles
 from ._embeddings.schema import (
+    EmbeddingPurpose,
+    apply_purpose_prefix as _apply_purpose_prefix,
+    build_memory_model_id,
     build_model_id,
+    coerce_purpose as _coerce_purpose,
     clear_embedding_fields,
     cosine_similarity as _cosine_similarity_impl,
     decode_embedding as _decode_embedding_impl,
@@ -1082,22 +1087,38 @@ class EmbeddingService:
     def disable_reason(self) -> str:
         return self._disable_reason.value
 
-    def model_id(self) -> str | None:
-        """Canonical id stamped into ``embedding_model_id`` cache fields.
-        Returns None when the service is permanently DISABLED — callers
-        should not write embedding rows in that case."""
+    def state_name(self) -> str:
+        """Lifecycle state as a short string (``init`` / ``loading`` /
+        ``ready`` / ``disabled`` / ``closed``), for diagnostics only."""
+        return self._state.value
+
+    def _id_parts(self) -> tuple[str, int, str, int] | None:
         if (
             self._state == EmbeddingState.DISABLED
             or self._dim is None
             or self._quantization not in ("int8", "fp32")
         ):
             return None
-        return build_model_id(
-            self._profile_id,
-            self._dim,
-            self._quantization,
-            DEFAULT_VECTORS_MAX_LENGTH,
-        )
+        return (self._profile_id, self._dim, self._quantization, DEFAULT_VECTORS_MAX_LENGTH)
+
+    def model_id(self) -> str | None:
+        """Canonical id stamped into memory's ``embedding_model_id`` cache fields.
+
+        Identifies vectors computed with the Query/Document prefixes
+        (``EmbeddingPurpose.QUERY`` / ``DOCUMENT``). Returns None when the
+        service is permanently DISABLED — callers should not write embedding
+        rows in that case."""
+        parts = self._id_parts()
+        return build_memory_model_id(*parts) if parts is not None else None
+
+    def knowledge_model_id(self) -> str | None:
+        """Id of the raw (unprefixed, ``EmbeddingPurpose.RAW``) algorithm.
+
+        Knowledge packs are published with this id and their format check
+        requires exactly ``<profile>-<dim>d-<quantization>-mlen<n>``, so only
+        the knowledge adapter uses it, and it must keep that shape."""
+        parts = self._id_parts()
+        return build_model_id(*parts) if parts is not None else None
 
     def dim(self) -> int | None:
         return self._dim
@@ -1174,14 +1195,22 @@ class EmbeddingService:
             self._tokenizer = None
             self._state = EmbeddingState.CLOSED
 
-    async def embed(self, text: str, *, sticky_failure: bool = True) -> list[float] | None:
+    async def embed(
+        self, text: str, *, purpose: EmbeddingPurpose, sticky_failure: bool = True,
+    ) -> list[float] | None:
         """Single-text embedding. Returns None when not READY — caller
         must treat this as a cache miss and skip the vector path for
         this query.
 
+        ``purpose`` (no default on purpose) picks the model's input prefix:
+        ``DOCUMENT`` for a stored entry, ``QUERY`` for a search text, ``RAW``
+        for the knowledge adapter's unprefixed algorithm. Memory's
+        ``model_id()`` only describes DOCUMENT / QUERY vectors.
+
         ``sticky_failure=False`` is for borrowers of the model (the public
         knowledge indexer): an inference error then only fails this call
         instead of disabling vectors for the whole process."""
+        purpose = _coerce_purpose(purpose)
         if not text:
             return None
         if not await self._begin_operation():
@@ -1190,7 +1219,9 @@ class EmbeddingService:
             if not self.is_available():
                 return None
             try:
-                vectors = await self._run_blocking(self._infer_blocking, [text])
+                vectors = await self._run_blocking(
+                    self._infer_blocking, _apply_purpose_prefix([text], purpose),
+                )
             except Exception as e:  # noqa: BLE001 — sticky inference failure
                 if not self._closing:
                     self._on_inference_error(e, sticky=sticky_failure)
@@ -1200,13 +1231,18 @@ class EmbeddingService:
             await self._end_operation()
 
     async def embed_batch(
-        self, texts: list[str], *, sticky_failure: bool = True
+        self,
+        texts: list[str],
+        *,
+        purpose: EmbeddingPurpose,
+        sticky_failure: bool = True,
     ) -> list[list[float] | None]:
         """Batch embedding. Empty / None inputs and not-ready service
         both produce a None at the corresponding output index — keeps
         callers' index alignment with the input list intact.
 
-        ``sticky_failure`` works as in ``embed``."""
+        ``purpose`` and ``sticky_failure`` work as in ``embed``."""
+        purpose = _coerce_purpose(purpose)
         if not texts:
             return []
         result: list[list[float] | None] = [None] * len(texts)
@@ -1226,7 +1262,9 @@ class EmbeddingService:
             if not active_texts:
                 return result
             try:
-                vectors = await self._run_blocking(self._infer_blocking, active_texts)
+                vectors = await self._run_blocking(
+                    self._infer_blocking, _apply_purpose_prefix(active_texts, purpose),
+                )
             except Exception as e:  # noqa: BLE001
                 if not self._closing:
                     self._on_inference_error(e, sticky=sticky_failure)
@@ -1529,18 +1567,37 @@ class _DisabledError(Exception):
 # ── module-level singleton accessor ──────────────────────────────────
 
 _SERVICE: EmbeddingService | None = None
+# Guards construction / teardown of ``_SERVICE``. At memory-server startup
+# the embedding warmup worker and the knowledge runtime each call
+# ``get_embedding_service()`` from their own ``asyncio.to_thread`` worker.
+# Without the lock both can see ``None`` and build separate instances; only
+# the worker's copy ever gets ``request_load()``, so if the other copy wins
+# the global slot, every reader sees a service stuck in INIT for the whole
+# process lifetime.
+_SERVICE_LOCK = threading.Lock()
 
 
 def get_embedding_service() -> EmbeddingService:
     """Return the process-wide singleton, lazily constructed.
 
-    Construction reads from ``config`` and the user's app-data dir. The
-    service ctor itself is cheap (no model load, no disk IO beyond psutil
-    sampling), so we don't bother short-circuiting on the lock outside.
+    Construction reads from ``config`` and the user's app-data dir (CPU
+    feature probes, RAM sampling, model-dir file checks). It is cheap but
+    not instant, and it may run on several threads at once, so creation is
+    serialized: a lock-free fast path for the common already-built case,
+    then a re-check under ``_SERVICE_LOCK`` before building.
+
+    A caller on the event-loop thread (e.g. hybrid_recall) that arrives while
+    another thread is building waits on the lock for the rest of that build.
+    That is the same short, one-time cost it would have paid building the
+    service itself before the lock existed, so it is accepted here.
     """
     global _SERVICE
-    _SERVICE = _service_lifecycle.get_or_create(_SERVICE, _build_default_service)
-    return _SERVICE
+    service = _SERVICE
+    if service is not None:
+        return service
+    with _SERVICE_LOCK:
+        _SERVICE = _service_lifecycle.get_or_create(_SERVICE, _build_default_service)
+        return _SERVICE
 
 
 def reset_embedding_service_for_tests() -> None:
@@ -1551,18 +1608,28 @@ def reset_embedding_service_for_tests() -> None:
     detection can verify the warning is emitted on its synthetic boot.
     """
     global _SERVICE, _VNNI_DECISION_LOGGED
-    _SERVICE = _service_lifecycle.reset_for_tests()
+    with _SERVICE_LOCK:
+        _SERVICE = _service_lifecycle.reset_for_tests()
     _VNNI_DECISION_LOGGED = False
 
 
 async def release_embedding_service() -> None:
     """Release the process singleton and its native session references."""
     global _SERVICE
-    service = _SERVICE
+    with _SERVICE_LOCK:
+        service = _SERVICE
     if service is not None:
+        # Awaited outside the (thread) lock. Until the clear below, callers
+        # racing with shutdown get the closing instance, whose operations
+        # already return None. After the clear, a late caller would lazily
+        # build a fresh, never-loaded instance; the process is exiting, so
+        # that is tolerated rather than guarded with a "released" flag.
         await service.close()
-    if _SERVICE is service:
-        _SERVICE = None
+    # Compare-and-clear under the same lock as construction, so we never
+    # drop an instance that another thread installed meanwhile.
+    with _SERVICE_LOCK:
+        if _SERVICE is service:
+            _SERVICE = None
 
 
 def _build_default_service() -> EmbeddingService:

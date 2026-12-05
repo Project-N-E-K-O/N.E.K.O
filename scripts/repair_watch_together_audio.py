@@ -9,7 +9,7 @@ import uuid
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from main_logic.watch_together.audio import write_speech_wav
 from main_logic.watch_together.engine import duration
-from main_logic.watch_together.library import Library
+from main_logic.watch_together.library import Library, is_disposable
 
 
 def repair(root):
@@ -52,6 +52,9 @@ def repair(root):
         staging = library.root / 'audio-repairs' / uuid.uuid4().hex
         folder = staging / row['job']
         for name in manifest:
+            if is_disposable(name):
+                # Analysis frames are deleted by library maintenance and never needed again.
+                continue
             target = folder / name
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(library.resource(row['job'], row['version'], name), target)

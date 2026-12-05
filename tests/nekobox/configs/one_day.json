@@ -1,0 +1,33 @@
+{
+  "_note": "一个模拟日：冒烟和量花费用。第 1 天必须是周一（人设日历的约定）。",
+  "name": "one_day",
+  "start": "2027-03-01T07:30:00",
+  "days": 1,
+  "seed": 20261203,
+  "persona": "xiaoman",
+  "greeting": true,
+  "simuser": {
+    "provider": "openai",
+    "key_source": {"file_section": "openai"},
+    "timeout": 90,
+    "_floor": "和冒烟档一样不设底线：一个模拟日量的是跑通和花费",
+    "floor_opens_per_day": 0,
+    "floor_messages_per_day": 0
+  },
+  "neko": {
+    "core_api": "free",
+    "assist_api": "free",
+    "character_name": "奈奈",
+    "language": "zh-CN",
+    "free_route": "mainland",
+    "content_region": "china"
+  },
+  "routine": {
+    "noon_probability": 1.0,
+    "late_night_probability": 1.0
+  },
+  "proactive": {
+    "_note": "和 18 天配置同一个上限，见那边的说明。",
+    "max_requests_per_linger": 12
+  }
+}

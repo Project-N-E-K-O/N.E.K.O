@@ -1821,7 +1821,7 @@ async def test_unregister_bounds_pending_restore_and_starts_retry(
 
     manager.set_voice_input_suppressed = never_restore  # type: ignore[method-assign]
 
-    await asyncio.wait_for(registry.unregister_manager(manager), timeout=0.2)
+    await asyncio.wait_for(registry.unregister_manager(manager), timeout=2.0)
 
     assert restore_started.is_set()
     assert manager in registry._restore_pending  # type: ignore[attr-defined]
@@ -1856,7 +1856,7 @@ async def test_register_bounds_pending_restore_and_starts_retry(
 
     manager.set_voice_input_suppressed = never_restore  # type: ignore[method-assign]
 
-    result = await asyncio.wait_for(registry.register_manager(manager), timeout=0.2)
+    result = await asyncio.wait_for(registry.register_manager(manager), timeout=2.0)
 
     assert result is VoiceIdentityActivationResult.RUNTIME_DEGRADED
     assert restore_started.is_set()

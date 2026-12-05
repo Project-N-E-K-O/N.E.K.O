@@ -16,7 +16,11 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import MessageList from './MessageList';
-import MiniGameInvitePrompt from './MiniGameInvitePrompt';
+import MiniGameInvitePrompt, { MiniGameInviteResolutionRow, MiniGameInviteRow } from './MiniGameInvitePrompt';
+import {
+  useMiniGameInviteResolutionRecorder,
+  useMiniGameInviteResolutions,
+} from './miniGameInviteResolutions';
 import CompactExportHistoryPanel, {
   COMPACT_EXPORT_SELECTION_LIMIT,
   isCompactExportMessageSelectable,
@@ -66,6 +70,8 @@ import {
 } from './message-schema';
 
 type ChatWindowProps = ChatWindowSchemaProps & {
+  audioMessageControl?: import('react').ReactNode;
+  audioMessageActive?: boolean;
   onMessageAction?: (message: ChatMessage, action: MessageAction) => void;
   onComposerImportImage?: () => void;
   onComposerScreenshot?: () => void;
@@ -301,6 +307,8 @@ function getMessageBlockPreviewText(message: ChatMessage): string {
         return [block.text];
       case 'link':
         return [block.title || block.description || block.url];
+      case 'audio_message':
+        return [i18n('chat.audioHistoryMessage', 'Voice message')];
       default:
         return [];
     }
@@ -437,6 +445,8 @@ function getCompactToolWheelDetentDisplayRatio(offsetRatio: number): number {
 }
 
 export default function FullChatSurface({
+  audioMessageControl,
+  audioMessageActive = false,
   title = i18n('chat.title', 'N.E.K.O Chat'),
   iconSrc = '/static/icons/chat_icon.png',
   messages = defaultMessages,
@@ -697,6 +707,9 @@ export default function FullChatSurface({
   const compactChoiceInteractionsAllowed = !composerHidden && !catLocalTextOnly;
   const choicePromptHasOptions = compactChoiceInteractionsAllowed
     && !!(choicePrompt && choicePrompt.options.length > 0);
+  const activeInvitePrompt = choicePromptHasOptions && choicePrompt.source === 'mini_game_invite' ? choicePrompt : null;
+  const inviteResolutions = useMiniGameInviteResolutions();
+  const recordInviteResolution = useMiniGameInviteResolutionRecorder(activeInvitePrompt ? activeInvitePrompt.sessionId || '' : null);
   const galgameOptionsVisible =
     compactChoiceInteractionsAllowed && galgameModeEnabled && !choicePromptHasOptions
     && (galgameOptionsLoading || galgameOptions.length > 0);
@@ -3008,6 +3021,7 @@ export default function FullChatSurface({
       {galgameOptionsVisible ? (
         <div
           className={`composer-galgame-slot${compactChoiceLayerOpen && galgameOptionsVisible ? ' is-open' : ''}`}
+          data-neko-capture-mask="choices"
           aria-hidden={!(compactChoiceLayerOpen && galgameOptionsVisible)}
         >
           <div
@@ -3060,6 +3074,7 @@ export default function FullChatSurface({
       {choicePromptHasOptions && choicePrompt.source !== 'mini_game_invite' ? (
         <div
           className={`composer-galgame-slot composer-choice-slot${compactChoiceLayerOpen ? ' is-open' : ''} is-${choicePrompt.source}`}
+          data-neko-capture-mask="choices"
           aria-hidden={compactChoiceLayerOpen ? 'false' : 'true'}
           data-choice-source={choicePrompt.source}
         >
@@ -3103,6 +3118,15 @@ export default function FullChatSurface({
     ? (typeof document !== 'undefined' ? createPortal(choiceLayerNode, document.body) : choiceLayerNode)
     : null;
 
+  // Answered invitations whose prompt the host has cleared; each one stays as a
+  // one-line trace right after the message the card followed.
+  const visibleInviteResolutions = inviteResolutions.filter(item => item.sessionId !== activeInvitePrompt?.sessionId);
+  const inviteResolutionsByAnchor = new Map<string, typeof visibleInviteResolutions>();
+  for (const item of visibleInviteResolutions) {
+    const bucket = inviteResolutionsByAnchor.get(item.anchorMessageId) || [];
+    bucket.push(item);
+    inviteResolutionsByAnchor.set(item.anchorMessageId, bucket);
+  }
   const messageListNode = (
     <MessageList
       messages={messages}
@@ -3110,18 +3134,26 @@ export default function FullChatSurface({
       failedStatusLabel={failedStatusLabel}
       thinking={focusThinking}
       onAction={onMessageAction}
-      footerKey={choicePromptHasOptions && choicePrompt.source === 'mini_game_invite' ? choicePrompt.sessionId || 'mini-game-invite' : undefined}
-      footer={choicePromptHasOptions && choicePrompt.source === 'mini_game_invite' ? (
-        <MiniGameInvitePrompt key={choicePrompt.sessionId} prompt={choicePrompt} presentation="card"
-          disabled={composerInteractionsDisabled} onSelect={(option) => {
-            if (submittingRef.current) return;
-            submittingRef.current = true;
-            try {
-              onChoiceSelect?.(option, 'mini_game_invite');
-            } finally {
-              requestAnimationFrame(() => { submittingRef.current = false; });
-            }
-          }} />
+      renderAfterMessage={inviteResolutionsByAnchor.size > 0 ? (message) => (
+        inviteResolutionsByAnchor.get(message.id)?.map(item => (
+          <MiniGameInviteResolutionRow key={`invite-resolution-${item.sessionId}`} resolution={item} />
+        ))
+      ) : undefined}
+      footerKey={activeInvitePrompt ? activeInvitePrompt.sessionId || 'mini-game-invite' : undefined}
+      footer={activeInvitePrompt ? (
+        <MiniGameInviteRow key={activeInvitePrompt.sessionId}>
+          <MiniGameInvitePrompt prompt={activeInvitePrompt} presentation="card"
+            disabled={composerInteractionsDisabled} onSelect={(option) => {
+              if (submittingRef.current) return;
+              submittingRef.current = true;
+              try {
+                recordInviteResolution({ prompt: activeInvitePrompt, option, messages, settled: false });
+                onChoiceSelect?.(option, 'mini_game_invite');
+              } finally {
+                requestAnimationFrame(() => { submittingRef.current = false; });
+              }
+            }} />
+        </MiniGameInviteRow>
       ) : null}
     />
   );
@@ -3574,9 +3606,14 @@ export default function FullChatSurface({
                     </div>
                   )}
                 </div> : null}
-                <button className="send-button-circle" type="submit" aria-label={sendButtonLabel} disabled={!canSubmit}>
-                  <img src="/static/icons/send_new_icon.png" alt="" aria-hidden="true" />
-                </button>
+                <div className="composer-send-actions">
+                  {audioMessageControl}
+                  {!audioMessageActive ? (
+                    <button className="send-button-circle" type="submit" aria-label={sendButtonLabel} disabled={!canSubmit}>
+                      <img src="/static/icons/send_new_icon.png" alt="" aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
               </div>
             </div>
             )}

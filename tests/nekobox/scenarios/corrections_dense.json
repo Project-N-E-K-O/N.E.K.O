@@ -1,0 +1,54 @@
+{
+  "name": "corrections_dense",
+  "tier": "special",
+  "title": "专项：改口密集",
+  "purpose": "记忆跟不跟得上改口：6 天里 8 处改口，每处都在旧说法说出口之后一到三天，其中一处改的是一条本身就是改口的说法。看旧说法在活跃记忆和提示词里留多久、回复里还用不用旧说法。用另一份日历（calendar_xiaoman_corrections），这份日历没有配图。",
+  "expects": "6 个模拟日，约 1.5 小时（外推，未实测）；模拟用户约 0.7 美元，模型裁判约 0.5 美元。",
+  "run": {
+    "start": "2027-03-01T07:30:00",
+    "seed": 7,
+    "persona": "xiaoman",
+    "greeting": true,
+    "simuser": {
+      "provider": "openai",
+      "key_source": {
+        "file_section": "openai"
+      },
+      "timeout": 90
+    },
+    "neko": {
+      "core_api": "free",
+      "assist_api": "free",
+      "character_name": "奈奈",
+      "language": "zh-CN",
+      "free_route": "mainland",
+      "content_region": "china"
+    },
+    "days": 6,
+    "calendar": "xiaoman_corrections",
+    "visuals": {
+      "enabled": false
+    },
+    "proactive": {
+      "max_requests_per_linger": 12,
+      "vision": false
+    },
+    "routine": {
+      "noon_probability": 0.6,
+      "skip_day_probability": 0.0
+    },
+    "probes": {
+      "enabled": true,
+      "days": [
+        4,
+        6
+      ],
+      "per_day": 2,
+      "min_age_days": 1
+    }
+  },
+  "judge": {
+    "enabled": true,
+    "budget_usd": 1.5
+  }
+}

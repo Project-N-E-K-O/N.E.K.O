@@ -19,6 +19,27 @@ def test_mobile_renderer_initializes_from_current_web_viewport():
     assert "height: initH" in init_block
 
 
+def test_desktop_default_and_reset_positions_clamp_model_to_viewport():
+    model_source = LIVE2D_MODEL.read_text(encoding="utf-8")
+    core_source = LIVE2D_CORE.read_text(encoding="utf-8")
+
+    assert "window.nekoDesktopLive2dDefaultPosition = function nekoDesktopLive2dDefaultPosition(model, renderer)" in core_source
+    assert "Math.min(rendererW, Number(window.innerWidth) || rendererW)" in core_source
+    assert "Math.min(rendererH, Number(window.innerHeight) || rendererH)" in core_source
+    assert "Math.max(anchorX * modelW, viewportW - (1 - anchorX) * modelW)" in core_source
+    assert "Math.max(anchorY * modelH, viewportH - (1 - anchorY) * modelH)" in core_source
+
+    helper_start = core_source.index("window.nekoDesktopLive2dDefaultPosition = function")
+    helper_end = core_source.index("\n};", helper_start)
+    helper = core_source[helper_start:helper_end]
+    assert "getLive2DNiriPetVirtualViewportSize()" in helper
+
+    # The reset path and both desktop applyModelSettings fallbacks share it and
+    # pass their own renderer.
+    assert core_source.count("window.nekoDesktopLive2dDefaultPosition(this.currentModel, this.pixi_app.renderer)") == 1
+    assert model_source.count("window.nekoDesktopLive2dDefaultPosition(model, this.pixi_app.renderer)") == 2
+
+
 def test_mobile_default_and_reset_positions_use_viewport_not_renderer_screen():
     model_source = LIVE2D_MODEL.read_text(encoding="utf-8")
     core_source = LIVE2D_CORE.read_text(encoding="utf-8")

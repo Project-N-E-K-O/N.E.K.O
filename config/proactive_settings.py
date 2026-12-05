@@ -59,11 +59,14 @@ MINI_GAME_INVITE_AVAILABLE_GAMES: tuple[str, ...] = (
     "drawing_guess",
     "air_basketball",
     "watch-together",
+    "theater",
 )
 """Available game_type list for mini-game invitations.
 - On a hit, select one via random.choice and retrieve its text from
   config.prompts.prompts_proactive.MINI_GAME_INVITE_LINES_BY_GAME[game_type].
-- Supports soccer, badminton, draw-and-guess, air basketball, and watch-together; new games require both invitation text and a page URL.
+- Supports soccer, badminton, draw-and-guess, air basketball, watch-together, and theater.
+- Theater uses its own user toggle; other entries share the mini-game toggle.
+- New entries require invitation text and a page URL.
 - Order is irrelevant (random.choice); use a tuple to prevent runtime mutation."""
 
 MINI_GAME_INVITE_COOLDOWN_CHATS = 10
@@ -81,6 +84,7 @@ MINI_GAME_INVITE_LATER_SUPPRESS_SECONDS = 5 * 60
 - Upstream: 'later' action at endpoint /api/mini_game/invite/respond."""
 
 MINI_GAME_LAUNCH_URL_BY_GAME: dict[str, str] = {
+    'theater': '/theater',
     'soccer': '/soccer_demo',
     'badminton': '/badminton_demo',
     'air_basketball': '/air_basketball',
@@ -124,10 +128,13 @@ PROACTIVE_SOURCE_FORGET_P = 0.05
 """Forget a source from decay history when p_skip falls below this threshold (naturally bounding file size).
 - With current parameters: forget music after ≈4.5d, web/image after ≈13d."""
 
-EMOTION_ANALYSIS_MAX_TOKENS = 64
+EMOTION_ANALYSIS_MAX_TOKENS = 256
 """Sentiment-analysis LLM max_completion_tokens.
 - Purpose: return sentiment labels, confidence, and optional emoji.
-- Upstream: LLM output (including possible Gemini markdown wrappers)."""
+- Upstream: LLM output (including possible Gemini markdown wrappers).
+- Room for models that always think: the cap covers reasoning + answer. At 64,
+  MiniMax-M3.1-Flash spent 63 tokens reasoning once in ten and returned no answer
+  (2026-12-04); the answer itself is about 20 tokens."""
 
 
 # Reuse the existing outward emotion decision; no additional inference.
@@ -138,3 +145,76 @@ MESSAGE_REACTION_EMOJIS_BY_EMOTION = {
     "surprised": ("😮", "😲", "👀", "❗"),
     "angry": ("😤", "😠", "💢", "😾"),
 }
+
+# ---- Messenger cat deep proactive chat (NekoPower ON) ----
+PROACTIVE_MESSENGER_TIMEOUT_SECONDS = 30.0
+"""Overall HTTP timeout in seconds for POST /nekopower/dialogue/proactive_turn.
+- Purpose: hard client-side deadline on main_logic/proactive_chat -> agent_server.
+  Exceeding this cancels the request and falls back seamlessly to legacy Phase 2.
+- Rationale: slightly higher than PROACTIVE_MESSENGER_TURN_TIMEOUT_SECONDS so the
+  agent server can return a structured fallback=True timeout before the socket drops."""
+
+PROACTIVE_MESSENGER_TURN_TIMEOUT_SECONDS = 25.0
+"""Per-turn execution timeout hint (seconds) passed to /nekopower/dialogue/proactive_turn.
+- Purpose: bounds the Messenger cat dialogue turn on the agent server side.
+- Upstream: matches the legacy Phase 2 25s latency envelope while leaving 5s margin
+  below PROACTIVE_MESSENGER_TIMEOUT_SECONDS for clean fallback framing."""
+
+PROACTIVE_MESSENGER_MAX_REQUESTS = 3
+"""Maximum model/tool request rounds per Messenger cat proactive turn.
+- Purpose: caps multi-step recall/inspection loops so proactive turns stay concise
+  and bounded in both latency and token cost."""
+
+PROACTIVE_MESSENGER_MAX_OUTPUT_TOKENS = 300
+"""Maximum output tokens requested for a Messenger cat proactive turn.
+- Purpose: matches PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS so proactive replies stay
+  short and conversational before local output guards run."""
+
+PROACTIVE_MESSENGER_SYSTEM_CONTEXT_MAX_TOKENS = 2000
+"""Token budget for stable persona system_context sent to /nekopower/dialogue/proactive_turn.
+- Purpose: bounds caller-supplied persona framing before wire serialization."""
+
+PROACTIVE_MESSENGER_PROMPT_MAX_TOKENS = 4000
+"""Token budget for per-turn dynamic prompt_text sent to /nekopower/dialogue/proactive_turn.
+- Purpose: bounds memory/source/activity/directive cues with head+tail truncation
+  so closing format instructions and [PASS] rules are preserved."""
+
+PROACTIVE_MESSENGER_MAX_IMAGE_BASE64_CHARS = 2 * 1024 * 1024
+"""Maximum base64 character length for one inbound desktop screenshot image.
+- Purpose: prevents oversized screenshots from bloating the HTTP payload or
+  runtime image budget; compressed 720p JPEG screenshots are typically 40-200KB."""
+
+PROACTIVE_FOR_OWNER_QUEUE_MAX_TOKENS = 200
+"""Token ceiling for the untrusted ``for_owner`` inbox block injected into proactive turns.
+- Purpose: bounds external channel summaries surfaced between ``rendered`` and ``trigger``
+  without touching ``system_context`` or bloating proactive prompt budgets."""
+
+# ---- Body-side silent side-answer (POST /internal/agent/side_answer) ----
+SIDE_ANSWER_NEW_DIALOG_TOTAL_MAX_TOKENS = 7_500
+"""Hard ceiling on the bounded ``/new_dialog`` snapshot fed into ``side_answer``.
+- Purpose: prevents 60,000-token ``recent.json`` files from blowing model context
+  while keeping persona, opening memo, and newest recent turns within <= 8,000 tokens."""
+
+SIDE_ANSWER_OPENING_MEMO_MAX_TOKENS = 800
+"""Token budget reserved for the opening compressed summary memo inside ``/new_dialog``."""
+
+SIDE_ANSWER_HISTORY_TAIL_MAX_TOKENS = 2_600
+"""Token budget reserved for the newest recent dialogue tail lines from ``/new_dialog``."""
+
+SIDE_ANSWER_LIVE_TAIL_MAX_TOKENS = 800
+"""Token budget for deduplicated unflushed live turns read from the main-process session manager."""
+
+SIDE_ANSWER_MEMORY_RECALL_MAX_TOKENS = 800
+"""Token budget for the single programmatic memory recall block in ``side_answer``."""
+
+SIDE_ANSWER_QUESTION_MAX_TOKENS = 400
+"""Token budget for the incoming cross-session question passed to ``side_answer``."""
+
+SIDE_ANSWER_OUTPUT_MAX_TOKENS = 600
+"""``max_completion_tokens`` cap for a body-side ``side_answer`` response."""
+
+SIDE_ANSWER_TIMEOUT_SECONDS = 30.0
+"""Overall LLM invocation timeout (seconds) for one body-side ``side_answer`` call."""
+
+SIDE_ANSWER_RECALL_BUDGET_MS = 800
+"""Programmatic recall latency budget (milliseconds) for ``side_answer`` memory lookup."""

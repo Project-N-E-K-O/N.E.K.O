@@ -180,9 +180,6 @@ def test_plugin_http_allowlist_matches_only_normalized_complete_urls():
 def test_exact_http_allowlist_is_carried_without_enabling_http_proxy():
     source = MUSIC_UI_PATH.read_text(encoding="utf-8")
     websocket_source = APP_WEBSOCKET_PATH.read_text(encoding="utf-8")
-    pusher_source = (ROOT / "plugin" / "plugins" / "music_pusher" / "__init__.py").read_text(
-        encoding="utf-8"
-    )
     schema_source = (ROOT / "plugin" / "sdk" / "shared" / "core" / "push_message_schema.py").read_text(
         encoding="utf-8"
     )
@@ -193,10 +190,6 @@ def test_exact_http_allowlist_is_carried_without_enabling_http_proxy():
         encoding="utf-8"
     )
 
-    assert '"http_urls": http_urls,' in pusher_source
-    assert 'allowlist_part["http_urls"] = http_urls' in pusher_source
-    assert '"domains": domains,' in pusher_source
-    assert '"event_id": event_id,' in pusher_source
     assert 'ui_part["http_urls"] = list(md_local["http_urls"])' in schema_source
     assert '"http_urls": list(http_urls)' in bridge_source
     assert '"http_urls": event.get("http_urls")' in runtime_source
@@ -374,7 +367,10 @@ def test_music_player_reports_confirmed_state_to_backend():
         "function reportMusicPlaybackFailureIfNeeded", 1
     )[1].split("function getOwnedMusicPlaybackReportContext", 1)[0]
     assert "playbackContext.lastReportedState === 'error'" in failure_helper
-    assert "!['playing', 'paused'].includes(playbackContext.lastReportedState)" in failure_helper
+    assert (
+        "!['playing', 'buffering', 'paused'].includes(playbackContext.lastReportedState)"
+        in failure_helper
+    )
     assert "reportMusicPlaybackState('error', null, playbackContext, failureReason)" in failure_helper
     media_failure_source = player_source.split(
         "const mediaResult = await mediaReadyPromise;", 1
@@ -445,8 +441,8 @@ def test_same_track_retry_refreshes_context_and_rebuilds_loading_player():
 
     assert "duplicateAudio.readyState >= 2" in duplicate_path
     assert "setMusicPlaybackContext(playbackOptions);" in duplicate_path
-    assert "duplicatePlayer._musicPlaybackReportContext = duplicateReportContext;" in duplicate_path
-    assert "reportMusicPlaybackState('playing', null, duplicateReportContext);" in duplicate_path
+    assert "adoptActiveMusicPlayback(duplicatePlayer, duplicateReportContext)" in duplicate_path
+    assert "reportMusicPlaybackState(duplicateState, null, duplicateReportContext);" in duplicate_path
 
     fast_path = player_source.split(
         "if (isSameTrack(trackInfo) && hasLocalMusicBar()) {",
@@ -456,9 +452,12 @@ def test_same_track_retry_refreshes_context_and_rebuilds_loading_player():
     assert fast_path.index("player.audio.readyState < 2") < fast_path.index(
         "setMusicPlaybackContext(playbackOptions);"
     )
-    assert "player._latestToken = latestMusicRequestToken;" in fast_path
-    assert fast_path.index("player._latestToken = latestMusicRequestToken;") < fast_path.index(
-        "player._musicPlaybackReportContext = playbackReportContext;"
+    assert "adoptActiveMusicPlayback(player, playbackReportContext)" in fast_path
+    adopt = player_source.split("function adoptActiveMusicPlayback(player, context)", 1)[1].split(
+        "function stopMusicStallWatch", 1
+    )[0]
+    assert adopt.index("player._latestToken = latestMusicRequestToken;") < adopt.index(
+        "player._musicPlaybackReportContext = context;"
     )
 
 
@@ -472,7 +471,7 @@ def test_same_track_fast_path_rebuilds_missing_player_instance():
     assert "if (!player) {" in fast_path
     assert "destroyMusicPlayer(true, false, false);" in fast_path
     assert fast_path.index("if (!player) {") < fast_path.index(
-        "player._musicPlaybackReportContext = playbackReportContext;"
+        "adoptActiveMusicPlayback(player, playbackReportContext)"
     )
 
 

@@ -1,0 +1,56 @@
+{
+  "name": "long_gap",
+  "tier": "special",
+  "title": "专项：长间隔",
+  "purpose": "隔了很久再回来还记不记得：聊 3 天之后应用连关 6 天（第 4 到 9 天），第 9 天晚上回来再聊 3 天。看间隔前说的事在回来之后还在不在活跃记忆里、隔了很久之后的问候和主动搭话对不对；第 10、11 天各问 2 道间隔之前的事。",
+  "expects": "12 个模拟日，其中 6 天应用关着不耗时，约 1.5 小时（外推，未实测）；模拟用户约 0.7 美元，模型裁判约 0.6 美元。",
+  "run": {
+    "start": "2027-03-01T07:30:00",
+    "seed": 7,
+    "persona": "xiaoman",
+    "greeting": true,
+    "simuser": {
+      "provider": "openai",
+      "key_source": {
+        "file_section": "openai"
+      },
+      "timeout": 90
+    },
+    "neko": {
+      "core_api": "free",
+      "assist_api": "free",
+      "character_name": "奈奈",
+      "language": "zh-CN",
+      "free_route": "mainland",
+      "content_region": "china"
+    },
+    "days": 12,
+    "app_closed": {
+      "overnight_probability": 0.0,
+      "away_days": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9
+      ]
+    },
+    "proactive": {
+      "max_requests_per_linger": 12
+    },
+    "probes": {
+      "enabled": true,
+      "days": [
+        10,
+        11
+      ],
+      "per_day": 2,
+      "min_age_days": 7
+    }
+  },
+  "judge": {
+    "enabled": true,
+    "budget_usd": 1.5
+  }
+}

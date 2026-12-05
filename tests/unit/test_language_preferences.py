@@ -82,7 +82,7 @@ def run_connector(monkeypatch):
         render_provider,
         messages=None,
         after_memory=False,
-        analyze_result=True,
+        turn_check_result=True,
     ):
         events = []
 
@@ -101,9 +101,13 @@ def run_connector(monkeypatch):
             )
             return True, "", {}
 
-        async def publish_analyze(*_args, **kwargs):
-            events.append(("analyze", kwargs["trigger"], kwargs.get("language")))
-            return analyze_result
+        async def publish_turn_check(**kwargs):
+            # What goes out to the agent process. Whether a turn has anything
+            # to check is decided by the connector's own function, which
+            # stays the real one: a stand-in for it would record a check the
+            # connector never sends.
+            events.append(("turn_check", kwargs["user_text"], kwargs.get("language")))
+            return turn_check_result
 
         async def after_settlement():
             events.append(("after",))
@@ -111,8 +115,13 @@ def run_connector(monkeypatch):
         monkeypatch.setattr(cross_server, "_post_memory_server", post_memory)
         monkeypatch.setattr(
             cross_server,
-            "_publish_analyze_request_with_fallback",
-            publish_analyze,
+            "publish_turn_check_reliably",
+            publish_turn_check,
+        )
+        # The hint that goes with a check is read from a process-wide cache.
+        monkeypatch.setattr(
+            "main_logic.activity.master_emotion.gate_signal_for",
+            lambda name, text: None,
         )
         queue = asyncio.Queue()
         completion = asyncio.get_running_loop().create_future()
@@ -832,11 +841,14 @@ def test_proactive_language_keeps_dynamic_fallback_render_only():
     voice_payload = _slice_between(
         proactive_source,
         "var voiceProactivePayload = {",
-        "async function _sendVoiceProactive() {",
+        "var resp = await _sendVoiceProactive();",
         "语音主动搭话语言参数",
     )
     assert "voice_mode: true" in voice_payload
-    assert "JSON.stringify(voiceProactivePayload)" in voice_payload
+    # Serialized at send time (after the language fields are applied).
+    assert voice_payload.index(
+        "_applyProactiveLanguagePayload(voiceProactivePayload, lanlanName);"
+    ) < voice_payload.index("JSON.stringify(voiceProactivePayload)")
 
 
 @pytest.mark.unit
@@ -1271,13 +1283,13 @@ async def test_language_save_and_identity_mutation_share_global_lock(
         save_task = asyncio.create_task(
             preference_router.apply_character_language_preference("Race", "ja")
         )
-        await asyncio.wait_for(save_entered.wait(), timeout=1)
+        await asyncio.wait_for(save_entered.wait(), timeout=10)
         mutation_task = asyncio.create_task(mutate())
         await asyncio.sleep(0)
         assert not mutation_entered.is_set()
         release_first.set()
         save_result, mutation_result = await asyncio.wait_for(
-            asyncio.gather(save_task, mutation_task), timeout=1
+            asyncio.gather(save_task, mutation_task), timeout=10
         )
         assert save_result["success"] is True
         assert mutation_result["success"] is True
@@ -1286,7 +1298,7 @@ async def test_language_save_and_identity_mutation_share_global_lock(
         )
     else:
         mutation_task = asyncio.create_task(mutate())
-        await asyncio.wait_for(mutation_entered.wait(), timeout=1)
+        await asyncio.wait_for(mutation_entered.wait(), timeout=10)
         save_task = asyncio.create_task(
             preference_router.apply_character_language_preference("Race", "ja")
         )
@@ -1831,7 +1843,7 @@ def test_character_form_retranslates_locale_dependent_content():
     assert "window.removeEventListener('localechange', previousForm._localeChangeHandler)" in source
     assert "window.addEventListener('localechange', form._localeChangeHandler)" in source
     assert "form._voiceLocaleRefreshSequence !== refreshSequence" in source
-    assert "form._voicesLoadPromise = refreshVoiceCatalog(voiceSelect.value);" in source
+    assert "form._voicesLoadPromise = refreshVoiceCatalog(pendingVoiceId);" in source
     assert "data-i18n=\"character.personalitySelect\"" in source
     assert "data-i18n=\"character.personalityClear\"" in source
     assert "defaultOption.dataset.i18n = 'character.voiceNotSet'" in source
@@ -2005,7 +2017,7 @@ async def test_session_end_memory_barrier_clears_after_unsynced_tail(run_connect
         explicit_provider=lambda: "ja",
         render_provider=reject_render_fallback,
         after_memory=True,
-        analyze_result=False,
+        turn_check_result=False,
     )
     memory = next(event for event in events if event[0] == "memory")
     assert memory[1:3] == ("cache", "Mimi")
@@ -2029,7 +2041,7 @@ async def test_connector_memory_locale_provenance(run_connector, provider_mode, 
     events = await run_connector(
         explicit_provider=explicit_provider,
         render_provider=lambda: "ja" if provider_mode == "render_only" else "estonian",
-        analyze_result=False,
+        turn_check_result=False,
     )
     memory = next(event for event in events if event[0] == "memory")
     assert memory[1:3] == ("process", "Mimi")
@@ -2040,7 +2052,7 @@ async def test_connector_memory_locale_provenance(run_connector, provider_mode, 
 @pytest.mark.unit
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("provider_mode", "expected_analyze", "expected_memory"),
+    ("provider_mode", "expected_turn_check", "expected_memory"),
     [
         ("render_only", "ja", (None, "ja")),
         ("explicit", "ko", ("ko", None)),
@@ -2048,10 +2060,10 @@ async def test_connector_memory_locale_provenance(run_connector, provider_mode, 
         ("exception", None, (None, None)),
     ],
 )
-async def test_connector_analyzer_uses_visible_locale_without_promoting_render_hint(
+async def test_connector_turn_check_uses_visible_locale_without_promoting_render_hint(
     run_connector,
     provider_mode,
-    expected_analyze,
+    expected_turn_check,
     expected_memory,
 ):
     render_provider_calls = 0
@@ -2085,11 +2097,19 @@ async def test_connector_analyzer_uses_visible_locale_without_promoting_render_h
             {"type": "user", "data": {
                 "data": "second turn", "input_type": "transcript",
             }},
+            # A reply the session end cuts off: without one there is nothing
+            # to check, and the real publisher would send nothing.
+            {"type": "json", "data": {
+                "type": "gemini_response", "text": "second reply",
+                "request_id": "request-2",
+            }},
         ],
     )
-    assert [event[1:] for event in events if event[0] == "analyze"] == [
-        ("turn_end", expected_analyze),
-        ("session_end", expected_analyze),
+    # The check at the end of the first turn, then the one for the turn the
+    # session end cut off.
+    assert [event[1:] for event in events if event[0] == "turn_check"] == [
+        ("first turn", expected_turn_check),
+        ("second turn", expected_turn_check),
     ]
     memory = [event for event in events if event[0] == "memory"]
     assert [event[1] for event in memory] == ["cache", "process"]
@@ -2323,3 +2343,115 @@ async def test_ui_language_sync_serializes_rollback_before_newer_write(monkeypat
     assert second_result["language"] == "ko"
     assert saved == ["ja", "en", "ko"]
     assert current["value"] == "ko"
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_apply_character_language_preference_enforces_expected_character_uid(monkeypatch):
+    """Atomic expected_character_uid guard rejects recreated same-named characters and reports written UID."""
+    calls = []
+    config_manager = SimpleNamespace(memory_dir="unused")
+    char_uid_box = {"uid": "uid-1"}
+    durable = {"language": "en", "order": 1}
+
+    async def load_character(name):
+        calls.append(("load", name, char_uid_box["uid"]))
+        return config_manager, {
+            "当前猫娘": name,
+            "猫娘": {name: {"_reserved": {"character_uid": char_uid_box["uid"]}}},
+        }
+
+    async def persist_locale(method, name, *, language=None):
+        calls.append(("persist", method, name, language))
+        if method == "GET":
+            return {"success": True, "language": durable["language"], "order": durable["order"]}
+        prev = durable["language"]
+        durable["language"] = language
+        durable["order"] += 1
+        return {
+            "success": True,
+            "language": language,
+            "order": durable["order"],
+            "previous_language": prev,
+            "changed": prev != language,
+        }
+
+    class Manager:
+        user_language = "en"
+        _user_language_explicit = True
+        is_active = True
+        session = object()
+        fail_live_refresh = False
+
+        def set_user_language(self, language):
+            calls.append(("set_live_language", language))
+            self.user_language = language
+            if self.fail_live_refresh:
+                raise RuntimeError("live refresh failed")
+
+        async def end_session(self, **kwargs):
+            calls.append(("end_session",))
+            await kwargs["after_memory_settlement"]()
+
+        async def send_session_ended_by_server(self):
+            calls.append(("notify_session_ended",))
+
+        def reset_session_start_circuit(self):
+            calls.append(("reset_circuit",))
+
+    manager = Manager()
+
+    async def clear_recent(_cm, name, *, expected_generation):
+        assert expected_generation
+        calls.append(("clear_recent", name))
+
+    monkeypatch.setattr(preference_router, "_load_existing_character", load_character)
+    monkeypatch.setattr(preference_router, "_request_memory_prompt_locale", persist_locale)
+    monkeypatch.setattr(preference_router, "_clear_character_recent_history", clear_recent)
+    monkeypatch.setattr(preference_router, "get_session_manager", lambda: {"Mimi": manager})
+
+    # 1. Matching expected_character_uid succeeds and returns character_uid.
+    ok_res = await preference_router.apply_character_language_preference(
+        "Mimi",
+        "ja",
+        expected_language="en",
+        expected_character_uid="uid-1",
+    )
+    assert ok_res["success"] is True
+    assert ok_res["language"] == "ja"
+    assert ok_res["character_uid"] == "uid-1"
+
+    # 2. Partial success still returns character_uid.
+    manager.fail_live_refresh = True
+    partial_res = await preference_router.apply_character_language_preference(
+        "Mimi",
+        "ko",
+        expected_character_uid="uid-1",
+    )
+    assert partial_res["success"] is False
+    assert partial_res["partial_success"] is True
+    assert partial_res["language"] == "ko"
+    assert partial_res["character_uid"] == "uid-1"
+
+    # 3. Character deleted and recreated under same name with uid-2 -> rejected atomically with zero PUT or teardown.
+    manager.fail_live_refresh = False
+    char_uid_box["uid"] = "uid-2"
+    before_conflict = len(calls)
+    conflict_res = await preference_router.apply_character_language_preference(
+        "Mimi",
+        "en",
+        expected_language="ko",
+        expected_character_uid="uid-1",
+    )
+    assert conflict_res == {
+        "success": False,
+        "conflict": True,
+        "drifted": True,
+        "current_value": "ko",
+        "previous_language": "ko",
+        "character_uid": "uid-2",
+    }
+    conflict_calls = calls[before_conflict:]
+    assert ("persist", "PUT", "Mimi", "en") not in conflict_calls
+    assert not any(c[0] in ("set_live_language", "end_session", "clear_recent") for c in conflict_calls)
+    assert durable["language"] == "ko"

@@ -89,14 +89,9 @@ DOCS_DIR = REPO_ROOT / "docs"
 SRC_EXCLUDE = {
     "README_en.md",
     "README_ja.md",
+    "README_ko.md",
     "README_ru.md",
     "README_zh-CN.md",
-    "zh-CN/guide/openclaw_guide.md",
-    "zh-CN/guide/openclaw_guide.en.md",
-    "zh-CN/guide/openclaw_guide.ja.md",
-    "zh-CN/guide/openclaw_guide.ko.md",
-    "zh-CN/guide/openclaw_guide.ru.md",
-    "zh-CN/guide/openclaw_guide.zh-TW.md",
 }
 
 # Any markdown inline link target.  Reference-style links (``[foo][bar]``) and

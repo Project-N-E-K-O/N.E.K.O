@@ -1,18 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 from dataclasses import asdict, dataclass, replace
 import hashlib
 import secrets
 import shutil
 import threading
+import time
 import tomllib
 import uuid
 import zipfile
+from concurrent.futures import CancelledError as BuildCancelled
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, BinaryIO, Literal
 
+from plugin.core.entry_points import plugin_package_matches_directory
 from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.core.package_limits import MAX_PLUGIN_PACKAGE_BYTES
 from plugin.logging_config import get_logger
@@ -62,7 +66,12 @@ from plugin.server.application.plugins.source_switch import (
     SourceSwitchRequest,
     switch_builtin_source,
 )
-from plugin.server.application.plugins.operation_lock import serialized_plugin_operation
+from plugin.server.application.plugins.operation_lock import PluginOperationBusy, serialized_plugin_operation
+from plugin.server.application.plugins.permission_service import (
+    bind_current_permission_source,
+    bind_entry_permission_source,
+    forget_plugin_grants,
+)
 from plugin.server.application.plugin_cli.source_resolver import (
     PluginSourceResolver,
     ResolvedPluginSource,
@@ -74,6 +83,7 @@ from plugin.settings import (
     USER_PLUGIN_CONFIG_ROOT,
     USER_PLUGIN_PACKAGES_ROOT,
 )
+from plugin.utils.asyncio_utils import await_cancellation_safe
 
 _PLUGIN_ROOT = Path(__file__).resolve().parents[3]
 # Deprecated compatibility anchors. Package-management code below resolves
@@ -88,9 +98,11 @@ _ALLOWED_UPLOAD_SUFFIXES = frozenset({".neko-plugin", ".neko-bundle"})
 # Maximum upload size (500 MiB)
 _UPLOAD_MAX_BYTES = MAX_PLUGIN_PACKAGE_BYTES
 _UPLOAD_COPY_CHUNK_BYTES = 1024 * 1024
+# Preparing uv (and, packaged, Python) on first use downloads tens of megabytes.
+_LOCK_CHECK_TOOLS_SECONDS = 30 * 60.0
 
 from plugin.server.application.plugins.capability_analysis_service import (
-    notify_install_committed,
+    notify_install_committed_async,
 )
 
 logger = get_logger("server.application.plugin_cli")
@@ -195,10 +207,52 @@ def _replacement_error_details(
     return details
 
 
+def _lock_check_tools(plugin_dirs: list[Path], cancelled: threading.Event) -> dict[str, object]:
+    """uv and the plugin Python for checking uv.lock files, when a plugin to pack needs them.
+
+    From the shared tool layer, as dependency installs get them (a packaged
+    server has no uv of its own, and its own executable is not a Python).
+    When the layer can not provide them, a source checkout falls back to the
+    builder's defaults (uv on PATH, this interpreter); a packaged server
+    refuses the locked plugins with the reason.
+    """
+    from plugin.neko_plugin_cli.core.lock_pack_checks import lock_installs_dependencies
+    from plugin.server.infrastructure.plugin_tool_runtime import (
+        ToolRuntimeError,
+        prepare_tool_runtime,
+        read_tool_runtime_status,
+    )
+
+    if not any(lock_installs_dependencies(Path(plugin_dir)) for plugin_dir in plugin_dirs):
+        return {}
+    try:
+        runtime = prepare_tool_runtime(cancel=cancelled, deadline=time.monotonic() + _LOCK_CHECK_TOOLS_SECONDS)
+    except ToolRuntimeError as exc:
+        logger.warning("plugin tools unavailable for checking uv.lock: {} {}", exc.code, exc.detail)
+        if not read_tool_runtime_status().packaged:
+            return {}
+        return {"lock_tools_error": f"the plugin tools (uv and Python) could not be prepared ({exc.code}); retry"}
+    # With the layer's environment, as every other child of it runs.
+    return {"uv_executable": runtime.uv, "python": runtime.python, "lock_env": runtime.env}
+
+
+def _log_build_warnings(result) -> None:
+    # Packaging facts (package names, versions, platforms), no user content.
+    for warning in result.warnings:
+        logger.warning("plugin build warning: {}", warning)
+
+
 @dataclass(frozen=True, slots=True)
 class _StagedBuiltinOverride:
     result: InstallResult
     plugin_dir: Path
+
+
+@dataclass
+class _BuildSources:
+    sources: list[ResolvedPluginSource]
+    failures: list[ProjectSourceFailure]
+    claimed_projects: list[str]
 
 
 def _require_within(path: Path, root: Path, *, field: str) -> Path:
@@ -245,27 +299,67 @@ class PluginCliService:
         package_description: str | None = None,
         version: str | None = None,
     ) -> dict[str, object]:
+        from plugin.server.application.plugin_project_commands import release_project
+
         cancelled = threading.Event()
+        prepared = _BuildSources([], [], [])
         try:
-            return await asyncio.to_thread(
-                self._build_sync,
-                mode=mode,
-                plugin=plugin,
-                plugins=plugins,
-                plugin_ref=plugin_ref,
-                plugin_refs=plugin_refs,
-                cancelled=cancelled,
-                out=out,
-                target_dir=target_dir,
-                keep_staging=keep_staging,
-                bundle_id=bundle_id,
-                package_name=package_name,
-                package_description=package_description,
-                version=version,
+            await self._prepare_build_sources(
+                prepared, mode=mode, plugin=plugin, plugins=plugins or [],
+                plugin_ref=plugin_ref, plugin_refs=plugin_refs or [],
             )
+        except BaseException as exc:
+            for project_id in prepared.claimed_projects:
+                release_project(project_id)
+            if isinstance(exc, PluginOperationBusy):
+                raise ServerDomainError(code="PLUGIN_OPERATION_BUSY", message=str(exc), status_code=409) from exc
+            raise
+        execution = asyncio.create_task(asyncio.to_thread(
+            self._build_sync,
+            prepared=prepared,
+            mode=mode,
+            cancelled=cancelled,
+            out=out,
+            target_dir=target_dir,
+            keep_staging=keep_staging,
+            bundle_id=bundle_id,
+            package_name=package_name,
+            package_description=package_description,
+            version=version,
+        ))
+        try:
+            return await asyncio.shield(execution)
         except asyncio.CancelledError:
             cancelled.set()
+            # The prepared leases now belong to the worker. Keep it alive even
+            # if cancellation arrived while its executor job was still queued.
+            try:
+                await await_cancellation_safe(execution)
+            except Exception:
+                pass
             raise
+
+    @serialized_plugin_operation
+    async def _prepare_build_sources(self, prepared: _BuildSources, **selection: Any) -> None:
+        await asyncio.to_thread(self._prepare_build_sources_sync, prepared, **selection)
+
+    def _prepare_build_sources_sync(self, prepared: _BuildSources, **selection: Any) -> None:
+        from plugin.server.application.plugin_project_commands import claim_project
+        from plugin.server.application.plugins.project_sources import same_source_directory
+        from plugin.server.infrastructure.authoring_project_store import list_records
+
+        try:
+            prepared.sources, prepared.failures = self._resolve_plugin_sources(**selection)
+            project_dirs = [source.plugin_dir for source in prepared.sources if source.root_id == "project"]
+            if project_dirs:
+                for record in list_records():
+                    # By identity, as the other project fences: a registered
+                    # path may reach the source through a symlink or case alias.
+                    if any(same_source_directory(record.source_dir, directory) for directory in project_dirs):
+                        claim_project(record.project_id, "build")
+                        prepared.claimed_projects.append(record.project_id)
+        except Exception as exc:
+            raise self._domain_error_from_exception(exc, action="build") from exc
 
     async def inspect(self, *, package: str) -> dict[str, object]:
         return await asyncio.to_thread(self._inspect_sync, package=package)
@@ -514,7 +608,7 @@ class PluginCliService:
                 source=install_source,
             )
             if _analyze_after_commit:
-                notify_install_committed(result)
+                await notify_install_committed_async(result)
             return result
 
         if action == "override_builtin":
@@ -583,6 +677,40 @@ class PluginCliService:
                 status_code=409,
                 details=asdict(plan),
             )
+
+        # Before anything changes, on the paths that record a new source (a
+        # requested install source, a manual takeover): a grant record without
+        # a source yet is bound to the plugin's current source, so the new
+        # package's source is a source change rather than a first binding. The
+        # source comes from the target directory's lock entry, loaded above,
+        # rather than from another registry lookup; only without an entry is
+        # it looked up. A failed save stops the replacement here, unchanged. A
+        # replacement that records no source keeps the current one, so it
+        # needs no binding.
+        current_entry: LockEntry | None = None
+        # The directory's exact lock row (also a soft-deleted one, or one
+        # naming another plugin id), put back if the replacement records a
+        # source and then rolls back; ``previous_lock_row_known`` tells "no
+        # row" apart from "could not be read".
+        previous_lock_row: LockEntry | None = None
+        previous_lock_row_known = False
+        if install_source is not None:
+            previous_lock_row, previous_lock_row_known = await asyncio.to_thread(
+                _lock_row_for_directory, install_source_manager, target_dir
+            )
+        if install_source is not None or plan.reason == "manual_takeover":
+            current_entry = await asyncio.to_thread(
+                _lock_entry_for_plugin,
+                install_source_manager,
+                target_dir,
+                plan.plugin_id,
+            )
+            if current_entry is not None:
+                await asyncio.to_thread(
+                    bind_entry_permission_source, plan.plugin_id, current_entry
+                )
+            else:
+                await asyncio.to_thread(bind_current_permission_source, plan.plugin_id)
 
         # If the target directory contains only config/data/cache and no plugin.toml, install_plan
         # chooses reinstall — but by definition that replacement path does not register pending approval. Yet no plugin code was previously installed there:
@@ -688,9 +816,16 @@ class PluginCliService:
                 )
 
         source_write_attempted = False
+        requested_source_attempted = False
+        grants_dropped = False
+        requested_source_written = False
+        requested_source_warning: str | None = None
+        source_restored = True
 
         async def install_new() -> dict[str, object]:
-            nonlocal source_write_attempted
+            nonlocal source_write_attempted, requested_source_attempted
+            nonlocal requested_source_written, requested_source_warning
+            nonlocal grants_dropped
             install_result = await asyncio.to_thread(
                 self._install_sync,
                 package=package,
@@ -707,7 +842,96 @@ class PluginCliService:
                     install_result=install_result,
                     package_path=package_path,
                 )
+            elif install_source is not None:
+                # Recorded here, before the replacement restarts the plugin,
+                # so the new code starts under its own source and never
+                # under the previous package's grants.
+                requested_source_attempted = True
+                warning = await self._requested_install_source_warning(
+                    install_result=install_result,
+                    package=package,
+                )
+                requested_source_written = warning is None
+                if warning is not None:
+                    # The source still reads as the previous package's, so
+                    # its grants would carry over: drop them before the
+                    # restart; the plugin is asked again. Only the replaced
+                    # plugin's grants: the package is not validated yet, and
+                    # a rollback restores only this plugin's snapshot.
+                    grants_dropped = True
+                    if not await asyncio.to_thread(
+                        forget_plugin_grants, (plan.plugin_id,)
+                    ):
+                        # The new code must not start with them: fail this
+                        # stage so the replacement rolls back.
+                        logger.error(
+                            "replacement stopped: previous grants could not be dropped plugin_id={}",
+                            plan.plugin_id,
+                        )
+                        raise RuntimeError(
+                            "permission grants of the previous package could not be cleared"
+                        )
+                requested_source_warning = warning
             return install_result
+
+        async def restore_source_before_restart() -> bool:
+            # Runs on rollback once the previous code is back, before the
+            # previous plugin restarts, so it starts under its own source.
+            # Restoring an entry that was not changed is a no-op, so any
+            # attempted write is undone. Returns whether the source is back.
+            nonlocal source_restored
+            if manual_entry is not None and source_write_attempted:
+                try:
+                    assert manual_manager is not None
+                    await asyncio.to_thread(
+                        manual_manager.restore_entry_for_rollback,
+                        manual_entry,
+                    )
+                except Exception as restore_exc:
+                    source_restored = False
+                    logger.error(
+                        "manual takeover source rollback failed plugin_id={} err_type={}",
+                        plan.plugin_id,
+                        type(restore_exc).__name__,
+                    )
+            if not requested_source_attempted:
+                return source_restored
+            if install_source_manager is None:
+                # Without a manager nothing was recorded.
+                return source_restored
+            try:
+                if previous_lock_row is not None:
+                    await asyncio.to_thread(
+                        install_source_manager.restore_entry_for_rollback,
+                        previous_lock_row,
+                    )
+                elif previous_lock_row_known:
+                    # The directory had no row (manifest-less state): the
+                    # recorded one is soft-deleted, which reads as no row.
+                    await asyncio.to_thread(
+                        functools.partial(
+                            install_source_manager.mark_removed,
+                            directory_path=target_dir,
+                            reason="replace_rollback",
+                        )
+                    )
+                elif requested_source_written:
+                    # The previous row could not be read, so a recorded
+                    # source cannot be undone.
+                    source_restored = False
+            except Exception as restore_exc:
+                source_restored = False
+                logger.error(
+                    "requested install source rollback failed plugin_id={} err_type={}",
+                    plan.plugin_id,
+                    type(restore_exc).__name__,
+                )
+            if not source_restored:
+                logger.error(
+                    "requested install source not restored after rollback plugin_id={}",
+                    plan.plugin_id,
+                )
+            return source_restored
 
         try:
             result = await replacement_transaction.replace_plugin(
@@ -715,6 +939,8 @@ class PluginCliService:
                 install_new=install_new,
                 preserve_targets=((target_dir,) if plan.manifestless_state else ()),
                 initialize_runtime_config=not plan.manifestless_state,
+                install_changed_permissions=lambda: grants_dropped,
+                restore_source_before_restart=restore_source_before_restart,
                 validate_backup=(
                     validate_manual_takeover_backup
                     if manual_manager is not None
@@ -749,21 +975,6 @@ class PluginCliService:
                     "auto-start preference for plugin_id={}",
                     plan.plugin_id,
                 )
-            source_restored = True
-            if manual_entry is not None and source_write_attempted:
-                try:
-                    assert manual_manager is not None
-                    await asyncio.to_thread(
-                        manual_manager.restore_entry_for_rollback,
-                        manual_entry,
-                    )
-                except Exception as restore_exc:
-                    source_restored = False
-                    logger.error(
-                        "manual takeover source rollback failed plugin_id={} err_type={}",
-                        plan.plugin_id,
-                        type(restore_exc).__name__,
-                    )
             details = _replacement_error_details(exc)
             if not source_restored:
                 details["rollback_status"] = "incomplete"
@@ -785,14 +996,10 @@ class PluginCliService:
             "restarted": result.restarted,
             "rollback_status": result.rollback_status,
         }
-        if manual_manager is None:
-            response = await self._record_requested_install_source(
-                install_result=response,
-                package=package,
-                source=install_source,
-            )
+        if requested_source_warning is not None:
+            response = {**response, "install_source_warning": requested_source_warning}
         if _analyze_after_commit:
-            notify_install_committed(response)
+            await notify_install_committed_async(response)
         return response
 
     @serialized_plugin_operation
@@ -1031,7 +1238,7 @@ class PluginCliService:
             }
         )
         if _analyze_after_commit:
-            notify_install_committed(staged_result)
+            await notify_install_committed_async(staged_result)
         return staged_result
 
     async def _install_market_builtin_replacement(
@@ -1134,7 +1341,22 @@ class PluginCliService:
     ) -> dict[str, object]:
         if source is None:
             return install_result
+        warning = await self._requested_install_source_warning(
+            install_result=install_result,
+            package=package,
+        )
+        if warning is None:
+            return install_result
+        return {**install_result, "install_source_warning": warning}
 
+    async def _requested_install_source_warning(
+        self,
+        *,
+        install_result: dict[str, object],
+        package: str,
+    ) -> str | None:
+        """Record ``package`` as the imported source; ``None`` on success,
+        otherwise the ``install_source_warning`` text. Never raises."""
         try:
             package_path = self._resolve_package_path(package)
             package_sha256 = await asyncio.to_thread(self._sha256_file, package_path)
@@ -1144,19 +1366,13 @@ class PluginCliService:
                 type(exc).__name__,
                 str(exc),
             )
-            return {
-                **install_result,
-                "install_source_warning": f"install_source_prepare_failed: {exc}",
-            }
-        warning = await self._record_install_source_best_effort(
+            return f"install_source_prepare_failed: {exc}"
+        return await self._record_install_source_best_effort(
             install_result=install_result,
             package_filename=package_path.name,
             package_sha256=package_sha256,
             override=None,
         )
-        if warning is None:
-            return install_result
-        return {**install_result, "install_source_warning": warning}
 
     async def _record_manual_takeover_source(
         self,
@@ -1259,10 +1475,10 @@ class PluginCliService:
         ```
 
         Returns a dict with ``upload`` / ``unpack`` / ``install`` keys; the
-        ``install`` dict mirrors :class:`SourceDetailMarket` fields. When
-        warnings accrue (e.g. mismatched sha256, missing market_detail
-        keys, fall back to imported channel) they are joined into an
-        ``install_source_warning`` string in the return value (Req 3.4 / R10.5).
+        ``install`` dict mirrors :class:`SourceDetailMarket` fields. A first
+        install can warn about a mismatched SHA-256 or missing Market metadata.
+        Warnings are joined into ``install_source_warning`` in the return value
+        (Req 3.4 / R10.5).
 
         Failure semantics (Req 3.6 / design §10.1):
 
@@ -1335,7 +1551,7 @@ class PluginCliService:
                 if warning is not None:
                     payload["install_source_warning"] = warning
                 if _analyze_after_commit:
-                    notify_install_committed(payload)
+                    await notify_install_committed_async(payload)
                 return payload
             except Exception:
                 self._cleanup_after_failure(
@@ -1351,6 +1567,10 @@ class PluginCliService:
                 f"unsupported install_source_override channel: {channel!r}"
             )
 
+        install_mode = install_source_override.get("mode") or "install"
+        is_replacement = install_mode in ("upgrade", "reinstall")
+        market_detail = dict(install_source_override.get("market_detail") or {})
+        expected_sha256 = str(market_detail.get("package_sha256") or "").lower()
         warnings: list[str] = []
         saved: dict[str, object] | None = None
         unpack_result: dict[str, object] | None = None
@@ -1365,25 +1585,27 @@ class PluginCliService:
                     filename=filename,
                     package_path=package_path,
                 )
-                actual_sha256 = await asyncio.to_thread(
-                    self._sha256_file,
-                    str(saved["path"]),
-                )
-                owns_saved_package = True
             else:
                 saved = await self.save_uploaded_package(
                     filename=filename,
                     content=content or b"",
                 )
-                owns_saved_package = True
+            owns_saved_package = True
+            saved_path = str(saved["path"])
+            if package_path is not None or is_replacement:
+                actual_sha256 = await asyncio.to_thread(self._sha256_file, saved_path)
+            else:
                 actual_sha256 = hashlib.sha256(content or b"").hexdigest().lower()
 
+            if is_replacement and expected_sha256 and actual_sha256 != expected_sha256:
+                raise ServerDomainError(
+                    code="package_hash_mismatch",
+                    message="Market SHA-256 does not match the saved upgrade package",
+                    status_code=409,
+                )
+
             # Step 2 — install/unpack into the user plugin root.
-            saved_path = str(saved["path"])
-            install_mode = install_source_override.get("mode") or "install"
             if install_mode == "override_builtin":
-                market_detail = dict(install_source_override.get("market_detail") or {})
-                expected_sha256 = str(market_detail.get("package_sha256") or "").lower()
                 if expected_sha256 != actual_sha256:
                     raise ValueError("builtin override Market SHA256 does not match the saved package")
                 unpack_result = await self.install_builtin_override(
@@ -1413,22 +1635,20 @@ class PluginCliService:
                     warnings=[str(warning)] if warning else [],
                 )
                 if _analyze_after_commit:
-                    notify_install_committed(result)
+                    await notify_install_committed_async(result)
                 return result
             forced_directory_name = install_source_override.get("directory_name")
             use_staging = install_mode == "install" or isinstance(
                 forced_directory_name,
                 str,
             )
-            market_detail_raw = install_source_override.get("market_detail") or {}
-            market_detail = dict(market_detail_raw)
             install_plan = await self.plan_install(
                 package=saved_path,
                 profiles_root=profiles_root,
                 _allow_external_profiles_root=_allow_external_profiles_root,
             )
             if (
-                install_mode in ("upgrade", "reinstall")
+                is_replacement
                 and install_plan.get("action") == "override_builtin"
                 and isinstance(forced_directory_name, str)
             ):
@@ -1499,7 +1719,7 @@ class PluginCliService:
                     warnings=warnings,
                 )
                 if _analyze_after_commit:
-                    notify_install_committed(result)
+                    await notify_install_committed_async(result)
                 return result
 
             # Step 4b — plugin identity consistency check.
@@ -1522,7 +1742,7 @@ class PluginCliService:
                     f"'{expected_toml_id}' but the package contains "
                     f"plugin id '{package_plugin_id}'"
                 )
-                if install_mode in ("upgrade", "reinstall"):
+                if is_replacement:
                     raise ValueError(message)
                 warnings.append(
                     f"{message}; install proceeds but please verify the "
@@ -1533,14 +1753,11 @@ class PluginCliService:
             # the lock entry's source_detail.
             market_detail.pop("expected_plugin_toml_id", None)
 
-            # Step 5 — overwrite hash fields with our own freshly-computed
-            # values. Mismatches are warnings, not failures (R3.5 says
-            # caller's value is informational; the bytes we hashed are what
-            # actually landed on disk).
-            caller_sha = (market_detail.get("package_sha256") or "").lower()
-            if caller_sha and caller_sha != actual_sha256:
+            # Step 5 — record the hashes computed from the saved package.
+            # A first install still warns on an informational hash mismatch (R3.5).
+            if expected_sha256 and expected_sha256 != actual_sha256:
                 warnings.append(
-                    f"package_sha256 mismatch: market={caller_sha!r}, "
+                    f"package_sha256 mismatch: market={expected_sha256!r}, "
                     f"actual={actual_sha256!r}; recording actual"
                 )
             market_detail["package_sha256"] = actual_sha256
@@ -1640,7 +1857,7 @@ class PluginCliService:
                 warnings=warnings,
             )
             if _analyze_after_commit:
-                notify_install_committed(result)
+                await notify_install_committed_async(result)
             return result
 
         except InstallSourceError:
@@ -1953,11 +2170,8 @@ class PluginCliService:
     def _build_sync(
         self,
         *,
+        prepared: _BuildSources,
         mode: str,
-        plugin: str | None,
-        plugins: list[str] | None,
-        plugin_ref: dict[str, Any] | None,
-        plugin_refs: list[dict[str, Any]] | None,
         out: str | None,
         target_dir: str | None,
         keep_staging: bool,
@@ -1965,27 +2179,27 @@ class PluginCliService:
         package_name: str | None,
         package_description: str | None,
         version: str | None,
-        cancelled: threading.Event | None = None,
+        cancelled: threading.Event,
     ) -> dict[str, object]:
         from plugin.neko_plugin_cli.core.build import PluginBuilder
+        from plugin.server.application.plugin_project_commands import release_project
 
+        claimed_projects = prepared.claimed_projects
         try:
+            if cancelled.is_set():
+                raise BuildCancelled("Plugin build canceled")
             policy = self._path_policy()
             target_root = policy.package_artifacts_root
-            sources, source_failures = self._resolve_plugin_sources(
-                mode=mode,
-                plugin=plugin,
-                plugins=plugins or [],
-                plugin_ref=plugin_ref,
-                plugin_refs=plugin_refs or [],
-            )
+            sources, source_failures = prepared.sources, prepared.failures
             plugin_dirs = [source.plugin_dir for source in sources]
             # Workbench projects live outside the plugin roots, so metadata probing
             # imports them from their own directory, as the runtime does.
             builder = PluginBuilder(
                 source_only_roots=tuple(
                     source.plugin_dir for source in sources if source.root_id == "project"
-                )
+                ),
+                cancelled=cancelled.is_set,
+                **_lock_check_tools(plugin_dirs, cancelled),
             )
             resolved_target_dir = Path(target_dir).expanduser().resolve() if target_dir else target_root
             _require_within(resolved_target_dir, target_root, field="target_dir")
@@ -2014,6 +2228,7 @@ class PluginCliService:
                     version=version or "0.1.0",
                     keep_staging=keep_staging,
                 )
+                _log_build_warnings(result)
                 built = [result.model_dump(mode="json")]
                 return {
                     "built": built,
@@ -2033,6 +2248,8 @@ class PluginCliService:
             ]
             output_stems = self._output_stems_for_sources(sources)
             for source, plugin_dir in zip(sources, plugin_dirs, strict=True):
+                if cancelled.is_set():
+                    raise BuildCancelled("Plugin build canceled")
                 output_path = (
                     _require_within(Path(out).expanduser().resolve(), target_root, field="out")
                     if out
@@ -2044,8 +2261,11 @@ class PluginCliService:
                         output_path,
                         keep_staging=keep_staging,
                     )
+                    _log_build_warnings(result)
                     built.append(result.model_dump(mode="json"))
                 except Exception as exc:
+                    if isinstance(exc, BuildCancelled):
+                        raise
                     failed.append({"plugin": f"{source.root_id}/{source.directory_name}", "error": str(exc)})
 
             return {
@@ -2055,8 +2275,13 @@ class PluginCliService:
                 "failed_count": len(failed),
                 "ok": not failed,
             }
+        except BuildCancelled:
+            raise
         except Exception as exc:
             raise self._domain_error_from_exception(exc, action="build") from exc
+        finally:
+            for project_id in claimed_projects:
+                release_project(project_id)
 
     def _inspect_sync(self, *, package: str) -> dict[str, object]:
         try:
@@ -2118,7 +2343,17 @@ class PluginCliService:
                 projects, failures = [], []
             conflicts = [item.source_dir for item in projects if item.plugin_id in incoming_ids]
             # Registered directories reserve their ID even while their source is invalid.
-            conflicts.extend(item.source_dir for item in failures if item.source_dir.name in incoming_ids)
+            # Their manifest is unreadable, so the directory name is all we have: match it
+            # with the loader's rule instead of an exact string compare, or a broken
+            # `foo-bar/` project would stop reserving `foo_bar` (#3724).
+            conflicts.extend(
+                item.source_dir
+                for item in failures
+                if any(
+                    plugin_package_matches_directory(incoming_id, item.source_dir.name)
+                    for incoming_id in incoming_ids
+                )
+            )
             if conflicts:
                 plan = replace(plan, action="blocked", confirmation_token="", reason="project_source_conflict")
                 result = asdict(plan)
@@ -2720,6 +2955,45 @@ class PluginCliService:
             status_code=status_code,
             details={"action": action, "error_type": type(exc).__name__},
         )
+
+
+def _lock_row_for_directory(
+    manager: InstallSourceManager | None, target_dir: Path
+) -> tuple[LockEntry | None, bool]:
+    """The lock row of ``target_dir`` (soft-deleted rows included) and
+    whether it could be read; ``(None, False)`` without a usable, trusted
+    lock."""
+    if manager is None or getattr(manager, "is_degraded", False):
+        return None, False
+    finder = getattr(manager, "entry_for_directory", None)
+    if not callable(finder):
+        return None, False
+    try:
+        return finder(target_dir, include_removed=True), True
+    except (InstallSourceError, ValueError):
+        return None, False
+
+
+def _lock_entry_for_plugin(
+    manager: InstallSourceManager | None, target_dir: Path, plugin_id: str
+) -> LockEntry | None:
+    """The install-source lock entry of ``target_dir`` when it belongs to
+    ``plugin_id``; ``None`` when there is none, it cannot be read, or the
+    lock is degraded (not trusted, as in ``current_source``). An entry with
+    an empty plugin id only means the metadata was unreadable when it was
+    written."""
+    if manager is None or getattr(manager, "is_degraded", False):
+        return None
+    finder = getattr(manager, "entry_for_directory", None)
+    if not callable(finder):
+        return None
+    try:
+        entry = finder(target_dir)
+    except (InstallSourceError, ValueError):
+        return None
+    if entry is None or getattr(entry, "plugin_id", None) not in ("", plugin_id):
+        return None
+    return entry
 
 
 def _plugin_directory_exists(plugins_root: Path, plugin_id: str) -> bool:

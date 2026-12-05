@@ -11,6 +11,42 @@ const source = fs.readFileSync(PAGE_CONTROLLER_JS, 'utf8');
 const CORE_JS = path.join(PROJECT_ROOT, 'static', 'pngtuber-core.js');
 const coreSource = fs.readFileSync(CORE_JS, 'utf8');
 
+test('a newer goodbye cancels PNG setup before it can reveal or publish the returning model', async () => {
+    let resolveSetup;
+    const setup = new Promise(resolve => { resolveSetup = resolve; });
+    let current = true;
+    let writes = 0;
+    const events = [];
+    const sandbox = {
+        pngtuberLoadSequence: 0,
+        normalizeConfig: config => config,
+        hideOtherAvatarRuntimesForPNGTuber: async () => {},
+        document: { body: { classList: { contains: () => false } } },
+        CustomEvent: class { constructor(type) { this.type = type; } },
+        window: { dispatchEvent: event => events.push(event) },
+    };
+    vm.createContext(sandbox);
+    const loadMethod = extractSlice('        async load(config, options = {}) {', '        stateToSrc(state)', coreSource);
+    const loader = extractSlice('    async function loadPNGTuberAvatar(', '    function playPNGTuberAnimation(', coreSource);
+    vm.runInContext(`globalThis.manager = new (class { constructor() { this._loadGeneration = 0; this._latestLifecycleLoadToken = 0; } ${loadMethod} })();\n${loader}`, sandbox);
+    const manager = sandbox.manager;
+    sandbox.window.pngtuberManager = manager;
+    manager.setupLayeredAdapter = () => setup;
+    for (const method of ['detachDragListeners', 'clearEmotion']) manager[method] = () => {};
+    for (const method of ['ensureContainer', 'preloadImages', 'attachSpeechListeners',
+        'attachDragListeners', 'setState', 'applyTransform', 'syncGlobalConfig', 'setupHTMLLockIcon', 'show']) {
+        manager[method] = () => { writes++; };
+    }
+    const loading = sandbox.loadPNGTuberAvatar({ idle_image: 'test.png' }, { isCurrent: () => current });
+    await new Promise(resolve => setImmediate(resolve));
+    current = false;
+    resolveSetup(true);
+    await loading;
+    assert.equal(writes, 0);
+    assert.equal(events.filter(event => event.type === 'pngtuber-model-loaded').length, 0);
+    assert.equal(events.filter(event => event.type === 'pngtuber-model-load-finished').length, 1);
+});
+
 function extractSlice(startMarker, endMarker, src = source) {
     const start = src.indexOf(startMarker);
     assert.ok(start >= 0, `找不到区块起点: ${startMarker}`);
@@ -118,6 +154,27 @@ test('对照组：全程停留在 pngtuber 时正常显示 PNG 容器', async ()
     assert.equal(sandbox.currentModelInfo.type, 'pngtuber');
     assert.equal(sandbox.currentModelInfo.name, 'demo');
     assert.equal(sandbox.currentModelInfo.pngtuber.idle_image, '/user_pngtuber/demo/idle.png');
+});
+
+test('loaded model name excludes progress captured before an asynchronous preview finishes', async () => {
+    const sandbox = makeSandbox({ typeDuringLoad: 'pngtuber' });
+    const option = {
+        value: 'installed-yui',
+        textContent: 'YUI (v1)（下载中 100%）',
+        dataset: { modelType: 'pngtuber', optionalUnavailable: 'false', optionalName: 'YUI (v1)' },
+        getAttribute: name => ({ 'data-pngtuber': '{"idle_image":"idle.png"}', 'data-folder': 'installed-yui' })[name] || null,
+    };
+    let finishLoad;
+    sandbox.window.loadPNGTuberAvatar = () => new Promise(resolve => { finishLoad = resolve; });
+    sandbox.rememberSelectedPNGTuberModel = () => {};
+    vm.runInContext(extractSlice('async function loadSelectedPNGTuberOption(', 'function findPNGTuberOptionByConfig('), sandbox);
+    const loading = sandbox.loadSelectedPNGTuberOption(option);
+    assert.equal(typeof finishLoad, 'function');
+    option.textContent = 'YUI (v1)';
+    finishLoad();
+    assert.equal(await loading, true);
+    assert.deepEqual(sandbox.statusMessages, ['已加载PNGTuber模型: YUI (v1)']);
+    assert.equal(sandbox.currentModelInfo.name, 'YUI (v1)');
 });
 
 test('加载中途切到 live2d：迟到的续体不得重新显示 PNG 容器/隐藏 live2d 容器', async () => {
@@ -356,7 +413,7 @@ test('离开 pngtuber：先作废在途预览（世代号+运行时 loadToken）
     // load() 的 isCurrentLoad 检查点必须先于 setState('idle')——作废生效的守卫位置
     const loadStart = coreSource.indexOf('async load(config, options = {}) {');
     const guardIdx = coreSource.indexOf('if (!isCurrentLoad()) return false;', loadStart);
-    const setStateIdx = coreSource.indexOf("this.setState('idle');", loadStart);
+    const setStateIdx = coreSource.indexOf("this.setState('idle'", loadStart);
     assert.ok(loadStart >= 0 && guardIdx > loadStart && setStateIdx > guardIdx);
     // 在途标记的生命周期（wehos 第 5 轮：load 只清自己这一代的标记——A 在途中
     // B 开始加载后，A 结束不得清掉 B 的标记）：进入即登记本代，唯一挂起点返回后
@@ -383,7 +440,7 @@ test('切换链世代号：旧链的列表 await 之后不得再发起预览（C
     // （此前用 indexOf('await ', captureIdx) 断言恒真，没有验证力——wehos 指出）
     assert.ok(!source.slice(start, captureIdx).includes('await '), '捕获前不得有 await');
 
-    const pngBranchStart = source.indexOf('await loadPNGTuberModels({ isStale: chainStale });', captureIdx);
+    const pngBranchStart = source.indexOf('void loadPNGTuberModels({ isStale: chainStale }).catch(() => {});', captureIdx);
     assert.ok(pngBranchStart > captureIdx, 'pngtuber 分支列表加载不存在');
     const previewCallIdx = source.indexOf('await selectAndPreviewFirstPNGTuberModelAfterModeSwitch(', pngBranchStart);
     assert.ok(previewCallIdx > pngBranchStart, 'pngtuber 分支预览调用不存在');
@@ -617,7 +674,7 @@ test('删除防护：已提交模型与加载中预览必须同时护住（Codex
     // TOCTOU 复查：确认框 await 期间异步流程（角色配置重载/跨窗口切换）可能登记新
     // pending 或提交新模型，删除循环必须在每个 DELETE 前用最新状态复查，
     // 不得沿用确认前的旧快照
-    const loopEndIdx = source.indexOf('await loadUserModels();', confirmIdx);
+    const loopEndIdx = source.indexOf('await loadUserModels(generation);', confirmIdx);
     assert.ok(loopEndIdx > confirmIdx, '删除循环区块不存在');
     const deleteLoopBlock = source.slice(confirmIdx, loopEndIdx);
     assert.ok(deleteLoopBlock.includes('if (isDeleteBoundModel(type, key)) {'));
@@ -626,7 +683,7 @@ test('删除防护：已提交模型与加载中预览必须同时护住（Codex
     // 中途取消/取消勾选（hideDeleteModelModal 会 clear()）要跳过未访问项（wehos 第 3 轮 🔴），
     // 中途新勾选的项没经过确认框、不得被访问并删除（wehos 第 4 轮更正）。
     // 纯活遍历会删掉新勾选项，纯副本会无视取消，两者都不合格。
-    assert.ok(deleteLoopBlock.includes('for (const modelId of [...selectedDeleteModels]) {'));
+    assert.ok(deleteLoopBlock.includes('for (const modelId of confirmedModels) {') && preCheckBlock.includes('const confirmedModels = [...selectedDeleteModels];'));
     assert.ok(deleteLoopBlock.includes('if (!selectedDeleteModels.has(modelId)) continue;'));
     // 结果弹窗必带跳过数量后，循环后的 2 秒状态条属于重复反馈，不得保留
     // （确认前过滤循环的同款提示在 confirmIdx 之前，不在本区块内）
@@ -670,7 +727,7 @@ test('live2d.deleteSkippedBound 在全部 8 个语言文件中就位', () => {
 test('hideOther：removeModel 挂起期间被取消/切走后，不得隐藏刚显示的 live2d（CodeRabbit Minor）', async () => {
     const slice = extractSlice(
         'async function hideOtherAvatarRuntimesForPNGTuber(options = {}) {',
-        'async function loadPNGTuberAvatar(config) {',
+        'async function loadPNGTuberAvatar(',
         coreSource);
 
     function makeHelperSandbox() {
@@ -764,14 +821,15 @@ test('角色自动加载链携带手动选择世代号：同模式手选使自�
     // 自增必须以「选项确为 pngtuber 模型」为门槛：类型切换过渡窗口里下拉可能仍是
     // 旧 live2d 选项，选中会被 loadSelectedPNGTuberOption 按 dataset 拒绝，
     // 被拒绝的选择不得作废角色自动加载链（Codex P2@6724）
-    assert.ok(pngBranchBlock.includes("selectedOption.dataset.modelType === 'pngtuber'"),
+    assert.ok(pngBranchBlock.includes("selectedOption?.dataset.modelType !== 'pngtuber') return;"),
         'pngtuber 分支自增必须先验证选项类型');
     // 配置有效性门槛：后端按 model_type 标记列目录、不做包校验，坏包（idle_image
     // 为空）会进下拉并被 previewPNGTuberConfig 入口拒绝，同样不得计数（Codex P2@6748）
     assert.ok(pngBranchBlock.includes("JSON.parse(selectedOption.getAttribute('data-pngtuber')"),
         'pngtuber 分支自增前必须解析选项配置');
-    const idleGateIdx = pngBranchBlock.indexOf('if (optionHasIdleImage) {');
-    const bumpIdxInBranch = pngBranchBlock.indexOf('userModelSelectionGeneration += 1;');
+    const idleGateIdx = pngBranchBlock.indexOf('if (!optionHasIdleImage) return;');
+    // Explicit optional-download choices have a separate intent-only guard; ordinary invalid packages still cannot advance it.
+    const bumpIdxInBranch = pngBranchBlock.indexOf('userModelSelectionGeneration += 1;', idleGateIdx);
     assert.ok(idleGateIdx > 0 && bumpIdxInBranch > idleGateIdx,
         '自增必须位于 idle_image 有效性门槛之内');
     // live2d 路径：自增必须在语音检查之后、且选择成功匹配到有效 Live2D 模型之后
@@ -786,7 +844,8 @@ test('角色自动加载链携带手动选择世代号：同模式手选使自�
     assert.ok(live2dBumpIdx > live2dNullCheckIdx,
         'live2d 自增必须落在语音检查与空匹配拒绝之后');
     // vrmModelSelect 同理：自增在语音检查之后，且以非 suppress 为门槛
-    const vrmHandler = source.indexOf("vrmModelSelect.addEventListener('change', async (e) => {");
+    const vrmHandler = source.indexOf('async function handleSelectedVrmModel(');
+    assert.ok(source.includes("vrmModelSelect.addEventListener('change', loadSelectedVrmModel)"));
     assert.ok(vrmHandler > 0);
     const vrmVoiceIdx = source.indexOf('const voiceStatus = await checkVoiceModeStatus();', vrmHandler);
     const vrmBumpIdx = source.indexOf('userModelSelectionGeneration += 1;', vrmHandler);
@@ -829,7 +888,9 @@ test('角色自动加载链携带手动选择世代号：同模式手选使自�
     // 链内合并判定：chainStale = 链世代号 || 调用方 isStale
     const chainStaleIdx = source.indexOf('const chainStale = () => switchGeneration !== modelDisplaySwitchGeneration');
     assert.ok(chainStaleIdx > 0, 'chainStale 定义不存在');
-    const chainStaleBlock = source.slice(chainStaleIdx, source.indexOf('await loadPNGTuberModels({ isStale: chainStale });', chainStaleIdx));
+    const chainStaleEndIdx = source.indexOf('void loadPNGTuberModels({ isStale: chainStale }).catch(() => {});', chainStaleIdx);
+    assert.ok(chainStaleEndIdx > chainStaleIdx, 'chainStale 块的结束锚点不存在');
+    const chainStaleBlock = source.slice(chainStaleIdx, chainStaleEndIdx);
     assert.ok(chainStaleBlock.includes('options.isStale'), 'chainStale 必须并入调用方注入的 isStale');
     // 末尾返回值同样计入 isStale
     const tailReturnIdx = source.indexOf('return switchGeneration === modelDisplaySwitchGeneration', chainStaleIdx);
@@ -914,8 +975,8 @@ test('上传流程：列表刷新过期时不得继续选中/兜底直载（Code
     const uploadBlock = source.slice(uploadIdx, source.indexOf('uploadBtn.disabled = false;', uploadIdx));
     // 刷新结果必须被消费：过期（false）时跳过「选中新模型/兜底 loadPNGTuberAvatar」，
     // 否则会后台替换运行时 config，切回时凭空出现导入头像甚至被保存
-    assert.ok(uploadBlock.includes('const refreshed = await loadPNGTuberModels();'));
-    assert.ok(uploadBlock.includes('if (refreshed !== false && result.folder && modelSelect) {'));
+    assert.ok(uploadBlock.includes('const refreshed = uploadCurrent() ? await loadPNGTuberModels({ isStale: () => !uploadCurrent() }) : false;'));
+    assert.ok(uploadBlock.includes('if (uploadCurrent() && result.folder && modelSelect) {'));
 });
 
 test('previewPNGTuberConfig 的时效判定收敛为单一 isCurrentPreview 闭包（wehos 第 12 轮可选3）', () => {

@@ -27,15 +27,28 @@ Pool composition
   archive commit leaves the row in both files (see ``_drop_archive_overlap``).
 
 - **Embedding pool**: facts (active) + reflections (active)
-  Excludes archive (cost + recency window) and *persona* (already rendered
-  into system prompt every turn — re-surfacing it via recall is redundant).
+  Excludes archive (cost + recency window).
+
+- **Persona** (tier ``persona``): in both pools, private scope only, and only
+  the non-protected entries the private render's selection leaves out (over
+  its budget; ``PersonaManager.arecall_residency``). That selection is
+  recomputed on each call after expired mention cooldowns are lifted, so it
+  can differ from the prompt the session started with: an entry counted as
+  kept may only reach the system prompt in the next session.
+
+- **Shared experiences** (``memory/experiences.py``, tier ``experience``):
+  in both pools when the caller passes ``experience_store``. Private scope
+  only; a card whose title or text holds a topic the user currently asked
+  not to hear about (``memory/user_directives.py``) is left out until that
+  request expires. Cold cards never enter either pool.
 
 Pipeline
 ========
 1. Hard filter — reuse ``MemoryRecallReranker._hard_filter`` to drop
    ``score<0`` / suppressed / terminal-status reflections / protected
-   persona (last one is a no-op since persona never enters the pool, kept
-   for defensive parity).
+   persona. The left-out persona entries go through the same filter, but
+   ``arecall_residency`` builds them from non-protected entries only, so the
+   protected check does not drop any of them on the normal path.
 2. BM25 path — tokenize query + each doc via ``memory.persona._extract_keywords``
    (2/3-gram for CJK, whitespace split for Latin — covers zh/ja/ko/en
    uniformly without per-language tokenizers), score with standard Okapi
@@ -107,6 +120,7 @@ from config import (
     HYBRID_RECALL_TOKEN_CACHE_MAX_BYTES,
     HYBRID_RECALL_VEC_CACHE_MAX_BYTES,
 )
+from memory._embeddings.schema import EmbeddingPurpose
 from memory.evidence import evidence_score
 from memory.script_fold import fold_script
 from utils.logger_config import get_module_logger
@@ -231,9 +245,9 @@ def _tokenize(text: str, stop_names: list[str] | None) -> list[str]:
 #
 # Same scan-aware admission as ``_VEC_CACHE`` (a scan never evicts what it
 # touched itself), bounded by ``HYBRID_RECALL_TOKEN_CACHE_MAX_BYTES``.
-# Unlike ``_VEC_CACHE`` this one takes a lock: the passive path scores in a
-# worker thread while ``recall_memory`` scores on the event loop. The lock
-# covers only the dict operations, never the tokenizing.
+# Like ``_VEC_CACHE`` it takes a lock: the passive path and ``hybrid_recall``
+# both run BM25 in worker threads, so two scans can tokenize concurrently.
+# The lock covers only the dict operations, never the tokenizing.
 _TOKEN_SEP = "\x00"
 _TOKEN_CACHE: OrderedDict[tuple[tuple[str, ...], str], tuple[str, int]] = OrderedDict()
 _TOKEN_CACHE_BYTES = 0
@@ -484,8 +498,14 @@ def _bm25_scores(
 # not "the cache costs more than it saves" — and it needs a corpus far past
 # the point where archive sharding (#2716) is the actual answer.
 #
-# No lock, same reasoning as ``_POOL_CACHE``: dict ops are atomic under the
-# GIL, and recall runs on the memory_server event loop.
+# ``_VEC_CACHE_LOCK`` guards the dict and the byte counter. Readers are no
+# longer confined to the event loop: the passive turn context builds its
+# matrix in a worker thread, and ``_cosine_rank`` / the recall reranker /
+# reflection scoring do their decode passes in worker threads too, so two
+# scans can interleave. Single dict ops are atomic under the GIL, but
+# "pop previous, evict, admit, add bytes" is a sequence that must not
+# interleave with another scan's. The lock covers only those dict operations,
+# never the decode — the same discipline as ``_TOKEN_CACHE_LOCK``.
 #
 # ⚠️ Same discipline as the pool cache: never hand out a stored vector that a
 # caller could mutate in place. Consumers only read (``vstack`` copies), and
@@ -494,6 +514,7 @@ def _bm25_scores(
 # entry = (model_id, text, text_stamp, embedding, vector, norm, nbytes)
 _VEC_CACHE: OrderedDict[str, tuple[str, str, Any, str, Any, float, int]] = OrderedDict()
 _VEC_CACHE_BYTES = 0
+_VEC_CACHE_LOCK = threading.Lock()
 
 # Per-entry bookkeeping that ``sys.getsizeof`` on the payload does not see:
 # the 7-tuple, the OrderedDict link node, the ndarray object header. Measured
@@ -527,20 +548,21 @@ def _cached_doc_vector(doc: dict, text, model_id: str, state: '_ScanState'):
     cacheable = isinstance(did, str) and bool(did) and isinstance(emb, str)
 
     if cacheable:
-        cached = _VEC_CACHE.get(did)
-        if (
-            cached is not None
-            and cached[0] == model_id
-            # Identity comparison, not equality: same str object implies same sha256,
-            # avoiding actual computation (delta argument point2 above).
-            and cached[1] is text
-            and doc.get('embedding_text_sha256') == cached[2]
-            and doc.get('embedding_model_id') == model_id
-            and cached[3] == emb
-        ):
-            _VEC_CACHE.move_to_end(did)
-            state.touched += 1
-            return cached[4], cached[5]
+        with _VEC_CACHE_LOCK:
+            cached = _VEC_CACHE.get(did)
+            if (
+                cached is not None
+                and cached[0] == model_id
+                # Identity comparison, not equality: same str object implies same sha256,
+                # avoiding actual computation (delta argument point2 above).
+                and cached[1] is text
+                and doc.get('embedding_text_sha256') == cached[2]
+                and doc.get('embedding_model_id') == model_id
+                and cached[3] == emb
+            ):
+                _VEC_CACHE.move_to_end(did)
+                state.touched += 1
+                return cached[4], cached[5]
 
     # Decode once to obtain vector instead of decoding in is_cached_embedding_valid for dimension check,
     # discarding it, then decoding again via decode_embedding. Two base64 decodes + two
@@ -563,23 +585,24 @@ def _cached_doc_vector(doc: dict, text, model_id: str, state: '_ScanState'):
         + _VEC_ENTRY_OVERHEAD_BYTES
     )
 
-    previous = _VEC_CACHE.pop(did, None)
-    if previous is not None:
-        _VEC_CACHE_BYTES -= previous[6]
-    while (
-        _VEC_CACHE
-        and _VEC_CACHE_BYTES + nbytes > HYBRID_RECALL_VEC_CACHE_MAX_BYTES
-        # Never evict entries touched by this scan itself, the mechanism of naive LRU self-destruction.
-        # Hits/admissions both move_to_end; all touched entries are at tail. Until the entire cache
-        # has been touched, head must be from a previous scan and is safely evictable.
-        and state.touched < len(_VEC_CACHE)
-    ):
-        _, evicted = _VEC_CACHE.popitem(last=False)
-        _VEC_CACHE_BYTES -= evicted[6]
-    if _VEC_CACHE_BYTES + nbytes <= HYBRID_RECALL_VEC_CACHE_MAX_BYTES:
-        _VEC_CACHE[did] = (model_id, text, stamp, emb, cvec, cnorm, nbytes)
-        _VEC_CACHE_BYTES += nbytes
-        state.touched += 1
+    with _VEC_CACHE_LOCK:
+        previous = _VEC_CACHE.pop(did, None)
+        if previous is not None:
+            _VEC_CACHE_BYTES -= previous[6]
+        while (
+            _VEC_CACHE
+            and _VEC_CACHE_BYTES + nbytes > HYBRID_RECALL_VEC_CACHE_MAX_BYTES
+            # Never evict entries touched by this scan itself, the mechanism of naive LRU self-destruction.
+            # Hits/admissions both move_to_end; all touched entries are at tail. Until the entire cache
+            # has been touched, head must be from a previous scan and is safely evictable.
+            and state.touched < len(_VEC_CACHE)
+        ):
+            _, evicted = _VEC_CACHE.popitem(last=False)
+            _VEC_CACHE_BYTES -= evicted[6]
+        if _VEC_CACHE_BYTES + nbytes <= HYBRID_RECALL_VEC_CACHE_MAX_BYTES:
+            _VEC_CACHE[did] = (model_id, text, stamp, emb, cvec, cnorm, nbytes)
+            _VEC_CACHE_BYTES += nbytes
+            state.touched += 1
     return cvec, cnorm
 
 
@@ -587,16 +610,147 @@ def _invalidate_vec_cache() -> None:
     """Drop every decoded vector. Tests and ``_invalidate_pool_cache`` only."""
     global _VEC_CACHE_BYTES
 
-    _VEC_CACHE.clear()
-    _VEC_CACHE_BYTES = 0
+    with _VEC_CACHE_LOCK:
+        _VEC_CACHE.clear()
+        _VEC_CACHE_BYTES = 0
+
+
+# The fields ``decode_valid_cached_embedding`` / ``_cached_doc_vector`` read.
+_EMBEDDING_VIEW_KEYS = (
+    'id', 'embedding', 'embedding_text_sha256', 'embedding_model_id',
+)
+
+
+def embedding_views(entries: list[dict], text_of) -> list[tuple[dict, object]]:
+    """Snapshot what a cached-vector decode reads, on the calling thread.
+
+    The decode pass runs in a worker thread while the event loop keeps
+    serving other coroutines, some of which re-stamp entries' embedding
+    fields. Copying just these fields here, in one synchronous step, means
+    the worker can never see a half-written embedding triple. ``text`` is
+    the caller's own string object, so ``_VEC_CACHE``'s identity check still
+    hits.
+    """
+    return [
+        ({key: entry.get(key) for key in _EMBEDDING_VIEW_KEYS}, text_of(entry))
+        for entry in entries
+    ]
+
+
+def decode_cached_vectors(
+    views: list[tuple[dict, object]],
+    model_id: str,
+    target_dim: int | None,
+) -> tuple[list, list[float], int | None]:
+    """Each view's validated cached vector (or None), its L2 norm, and the dim.
+
+    One decode per row at most, served from ``hybrid_recall._VEC_CACHE``
+    when the row is unchanged: the verdict is exactly
+    ``is_cached_embedding_valid`` and the vector exactly what
+    ``decode_embedding`` would return. A vector whose size differs from
+    ``target_dim`` comes back as None; when ``target_dim`` is None the first
+    valid vector fixes it. Runs in a worker thread.
+    """
+    state = _ScanState()
+    vectors: list = []
+    norms: list[float] = []
+    for view, text in views:
+        cvec, cnorm = _cached_doc_vector(view, text, model_id, state)
+        if cvec is not None:
+            if target_dim is None:
+                target_dim = int(cvec.size)
+            elif cvec.size != target_dim:
+                cvec, cnorm = None, 0.0
+        vectors.append(cvec)
+        norms.append(cnorm)
+    return vectors, norms, target_dim
+
+
+def _score_pool_cosine(
+    pool: list[dict],
+    model_id: str,
+    qarr,
+    qnorm: float,
+    target_dim: int,
+    limit: int | None,
+) -> tuple[list[tuple[dict, float]], int]:
+    """The CPU half of ``_cosine_rank``; runs in a worker thread.
+
+    Returns ``(ranking, scored)``: ``ranking`` is ``[(doc, cosine)]``
+    strongest first, ties in pool order (what a stable full sort gives),
+    cut to the top ``limit`` when given; ``scored`` counts every doc that
+    got a cosine, before the cut.
+    """
+    import numpy as np
+
+    from memory._embeddings.ranking import stable_top_indices
+
+    # ── Batch scoring: decode loop collects vectors; one matrix operation computes dot products ──
+    #
+    # Per-row ``np.linalg.norm`` + ``np.dot`` on 5000 documents cause ~30k
+    # Python↔numpy dispatches (~10µs fixed overhead each, dwarfing BLAS work).
+    # Collect (doc, vec, norm) during decode, vstack into (n, dim), then
+    # one matmul preserves semantics (skip cnorm<=0 and dimension mismatches).
+    #
+    # Norm comes with vector from ``_cached_doc_vector``; unchanged vectors necessarily have unchanged
+    # norms. Recomputing whole-pool ``norm(axis=1)`` wastes ~3ms at 5000 rows. Cache misses
+    # compute once during already-required decoding, where extra norm cost is negligible.
+    vecs: list = []
+    rows: list[dict] = []
+    row_norms: list[float] = []
+    state = _ScanState()
+    for doc in pool:
+        text = doc.get('text', '') or ''
+        cvec, cnorm = _cached_doc_vector(doc, text, model_id, state)
+        if cvec is None or cvec.size != target_dim:
+            continue
+        rows.append(doc)
+        vecs.append(cvec)
+        row_norms.append(cnorm)
+
+    if not rows:
+        return [], 0
+
+    mat = np.vstack(vecs).astype(np.float32, copy=False)
+    norms = np.asarray(row_norms, dtype=np.float32)
+    # Previous cnorm<=0 skipped rows; matrix version masks them too,
+    # substituting divisor1.0 so zero vectors produce0 rather than NaN before keep removes them.
+    keep = norms > 0
+    safe_norms = np.where(keep, norms, 1.0)
+    sims = (mat @ qarr) / (qnorm * safe_norms)
+
+    kept = np.flatnonzero(keep)
+    kept_sims = sims[kept]
+    # Only the head is ever read (``HYBRID_RECALL_BUDGET_EACH`` rows), so
+    # select it instead of sorting the whole pool. ``stable_top_indices``
+    # keeps the stable-sort tie order, so the head is the same rows in the
+    # same order the full ``sort(reverse=True)`` used to produce.
+    order = stable_top_indices(kept_sims, limit)
+    ranking = [
+        (rows[int(kept[i])], float(kept_sims[i]))
+        for i in order
+    ]
+    return ranking, int(kept.size)
 
 
 async def _cosine_rank(
     query: str,
     pool: list[dict],
+    *,
+    limit: int | None = None,
+    stats: dict | None = None,
 ) -> list[tuple[dict, float]]:
     """Embed query, compute cosine vs each doc with a valid cached
-    embedding. Returns ``[(doc, cosine)]`` sorted DESC.
+    embedding. Returns ``[(doc, cosine)]`` sorted DESC (ties in pool
+    order), cut to the first ``limit`` rows when ``limit`` is given.
+    ``stats['scored']`` receives the number of docs that got a cosine
+    before that cut (the log's "scored" count).
+
+    The decode + matrix product runs in a worker thread: on a cold cache
+    it decodes the whole pool, which must not stall the event loop. The
+    worker reads ``pool`` rows while the loop keeps running, so ``pool``
+    must hold rows private to this call (``hybrid_recall`` passes
+    ``_tag_tier``'s shallow copies), never live store entries.
 
     Skips docs with no / invalid cached embedding (no fallthrough — we
     don't have an LLM rerank to bail to). Returns ``[]`` when:
@@ -624,7 +778,7 @@ async def _cosine_rank(
     # BM25 results. If awaiting this task caused upstream ``hybrid_recall`` to drop BM25 on errors,
     # recall would become empty, defeating hybrid design.
     try:
-        query_vectors = await service.embed_batch([query])
+        query_vectors = await service.embed_batch([query], purpose=EmbeddingPurpose.QUERY)
         if not query_vectors or query_vectors[0] is None:
             return []
         qvec = query_vectors[0]
@@ -638,47 +792,13 @@ async def _cosine_rank(
 
         target_dim = parse_dim_from_model_id(model_id) or int(qarr.size)
 
-        # ── Batch scoring: decode loop collects vectors; one matrix operation computes dot products ──
-        #
-        # Per-row ``np.linalg.norm`` + ``np.dot`` on 5000 documents cause ~30k
-        # Python↔numpy dispatches (~10µs fixed overhead each, dwarfing BLAS work).
-        # Collect (doc, vec, norm) during decode, vstack into (n, dim), then
-        # one matmul preserves semantics (skip cnorm<=0 and dimension mismatches).
-        #
-        # Norm comes with vector from ``_cached_doc_vector``; unchanged vectors necessarily have unchanged
-        # norms. Recomputing whole-pool ``norm(axis=1)`` wastes ~3ms at 5000 rows. Cache misses
-        # compute once during already-required decoding, where extra norm cost is negligible.
-        vecs: list = []
-        rows: list[dict] = []
-        row_norms: list[float] = []
-        state = _ScanState()
-        for doc in pool:
-            text = doc.get('text', '') or ''
-            cvec, cnorm = _cached_doc_vector(doc, text, model_id, state)
-            if cvec is None or cvec.size != target_dim:
-                continue
-            rows.append(doc)
-            vecs.append(cvec)
-            row_norms.append(cnorm)
-
-        if not rows:
-            return []
-
-        mat = np.vstack(vecs).astype(np.float32, copy=False)
-        norms = np.asarray(row_norms, dtype=np.float32)
-        # Previous cnorm<=0 skipped rows; matrix version masks them too,
-        # substituting divisor1.0 so zero vectors produce0 rather than NaN before keep removes them.
-        keep = norms > 0
-        safe_norms = np.where(keep, norms, 1.0)
-        sims = (mat @ qarr) / (qnorm * safe_norms)
-
-        scored: list[tuple[dict, float]] = [
-            (doc, float(cos))
-            for doc, cos, ok in zip(rows, sims, keep)
-            if ok
-        ]
-
-        scored.sort(key=lambda p: p[1], reverse=True)
+        # The worker reads pool rows but never writes them; the shared
+        # ``_VEC_CACHE`` it fills is guarded by ``_VEC_CACHE_LOCK``.
+        scored, scored_count = await asyncio.to_thread(
+            _score_pool_cosine, pool, model_id, qarr, qnorm, target_dim, limit,
+        )
+        if stats is not None:
+            stats['scored'] = scored_count
         return scored
     except Exception as exc:
         logger.warning(
@@ -783,7 +903,12 @@ def _rrf_fuse(
 # A lock would serialize recalls across groups for no correctness gain.
 
 # OrderedDict, not dict: eviction needs move_to_end / popitem(last=False).
-_POOL_CACHE: OrderedDict[str, tuple[tuple[int, int], list[dict]]] = OrderedDict()
+_POOL_CACHE: OrderedDict[str, tuple[object, list[dict]]] = OrderedDict()
+# Per-character shard sub-cache keyed by the character's logical archive cache key.
+# Bounded 1:1 with entries resident in _POOL_CACHE so a character with hundreds of
+# daily fact_archive/ shards occupies only ONE slot in the 9-file LRU and appending
+# to today's shard never re-parses unchanged historical shards.
+_ARCHIVE_SHARD_CACHE: dict[str, dict[str, tuple[tuple[int, int], list[dict]]]] = {}
 
 
 def _file_identity(path) -> tuple[int, int] | None:
@@ -833,6 +958,7 @@ async def _aload_pool_cached(path, aload_fn) -> list[dict]:
     _POOL_CACHE.move_to_end(path)
     while len(_POOL_CACHE) > HYBRID_RECALL_POOL_CACHE_MAX_FILES:
         evicted, _ = _POOL_CACHE.popitem(last=False)
+        _ARCHIVE_SHARD_CACHE.pop(evicted, None)
         logger.debug(
             "[hybrid_recall] pool cache 淘汰最久未用条目: %s", evicted,
         )
@@ -854,8 +980,15 @@ def _invalidate_pool_cache(path: str | None = None) -> None:
     _invalidate_token_cache()
     if path is None:
         _POOL_CACHE.clear()
+        _ARCHIVE_SHARD_CACHE.clear()
     else:
         _POOL_CACHE.pop(path, None)
+        _ARCHIVE_SHARD_CACHE.pop(path, None)
+        parent = os.path.dirname(path)
+        if os.path.basename(parent) == "fact_archive":
+            char_key = os.path.join(os.path.dirname(parent), "facts_archive.json")
+            _POOL_CACHE.pop(char_key, None)
+            _ARCHIVE_SHARD_CACHE.pop(char_key, None)
 
 
 # Every key the recall path reads off an archived fact, and who reads it.
@@ -873,9 +1006,12 @@ def _invalidate_pool_cache(path: str | None = None) -> None:
 #   entity                               result rendering
 #   created_at / event_start_at /
 #     event_end_at                       _entry_event_window, rendering
+#   event_when_raw                       memory.turn_context._same_thing (a dated
+#                                        "following <title> lately" fact gives
+#                                        its slot to the card of that work)
 #
 # Deliberately NOT carried over: embedding (archive never enters the vector
-# pool), plus importance / hash / event_when_raw / schema_version / absorbed /
+# pool), plus importance / hash / schema_version / absorbed /
 # signal_processed / tags / source / speaker_id — all write-path or
 # reflection-synthesis concerns that no recall consumer touches.
 #
@@ -892,6 +1028,7 @@ _ARCHIVE_RECALL_KEYS = frozenset({
     'subject_kind', 'subject_id', 'scope',
     'entity',
     'created_at', 'event_start_at', 'event_end_at',
+    'event_when_raw',
 })
 
 
@@ -903,17 +1040,19 @@ def _project_archive_row(row: dict) -> dict:
 
 
 async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
-    """Load ``facts_archive.json`` directly. Returns ``[]`` on missing /
-    parse error — archive miss is non-fatal for recall.
+    """Load searchable archived facts (legacy ``facts_archive.json`` + ``fact_archive/`` shards).
 
-    Reaches into ``fact_store._facts_archive_path`` because there's no
-    public archive loader (the FactStore archives but never re-reads its
-    own archive in its hot path).
-
-    Parses are cached by file identity (see the module note above).
+    Returns ``[]`` on missing / parse error — archive miss is non-fatal for recall.
+    Stores one character-level composite entry in ``_POOL_CACHE`` (occupying a single
+    LRU slot regardless of shard count) backed by an incremental per-shard sub-cache
+    so warm recalls parse zero files and appending to today's shard only parses that
+    one shard without thrashing ``HYBRID_RECALL_POOL_CACHE_MAX_FILES``.
     """
+    from memory.archive_shards import fact_archive_file_paths
+    from memory.facts._shared import _fact_scoped_identity
+
     try:
-        path = fact_store._facts_archive_path(lanlan_name)
+        legacy_path = fact_store._facts_archive_path(lanlan_name)
     except Exception as exc:
         logger.warning(
             "[hybrid_recall] %s: 无法解析 facts_archive 路径: %s",
@@ -921,51 +1060,122 @@ async def _aload_archive_facts(fact_store, lanlan_name: str) -> list[dict]:
         )
         return []
 
-    def _read() -> list[dict]:
-        with open(path, encoding='utf-8') as f:
-            data = json.load(f)
-        if not isinstance(data, list):
-            return []
-        # Rows archived by subject time (subject_archived_at) stay outside recall:
-        # absorbed archives intentionally remain for BM25 long tail, but subject archives mean
-        # this group/member's entire memory leaves candidates. This is both recall paths'
-        # (hybrid_recall / recall_by_time) sole archive-pool assembly point,
-        # so one filter covers both. Restoration strips marker and naturally returns rows.
-        rows = [
-            row for row in data
-            if not (
-                isinstance(row, dict)
-                and (
-                    row.get('subject_archived_at')
-                    or row.get('arbitration_archived_at')
-                )
-            )
-        ]
-        # Project to fields recall actually reads (_ARCHIVE_RECALL_KEYS), also dropping vectors:
-        # archives explicitly bypass vector pool (module-top Pool composition); vector column occupies
-        # ~12/13 of file, otherwise parsed only to be ignored and retained in cache above.
-        # Disk remains unchanged: restoring rows to active needs cached vectors and
-        # all write-side fields, so strip only upon entering memory.
-        return [
-            _project_archive_row(row) if isinstance(row, dict) else row
-            for row in rows
-        ]
-
-    async def _aread() -> list[dict]:
-        return await asyncio.to_thread(_read)
-
+    char_dir = os.path.dirname(legacy_path)
     try:
-        return await _aload_pool_cached(path, _aread)
-    except FileNotFoundError:
-        # Missing archive is normal for new characters / no prior archival, previously handled
-        # by explicit os.path.exists. _file_identity's stat now provides
-        # same answer without extra disk probe, and must not become WARNING.
-        return []
-    except (json.JSONDecodeError, OSError) as exc:
+        paths = await asyncio.to_thread(
+            fact_archive_file_paths, char_dir, legacy_path=legacy_path,
+        )
+    except OSError as exc:
         logger.warning(
-            "[hybrid_recall] %s: 加载 facts_archive 失败: %s", lanlan_name, exc,
+            "[hybrid_recall] %s: 列举 facts_archive 分片失败: %s", lanlan_name, exc,
         )
         return []
+
+    cache_key = legacy_path if isinstance(legacy_path, str) and legacy_path else None
+    if not paths:
+        if cache_key is not None:
+            _POOL_CACHE.pop(cache_key, None)
+            _ARCHIVE_SHARD_CACHE.pop(cache_key, None)
+        return []
+
+    def _stat_all() -> list[tuple[str, tuple[int, int] | None]]:
+        return [(file_path, _file_identity(file_path)) for file_path in paths]
+
+    file_identities = await asyncio.to_thread(_stat_all)
+    composite_identity = tuple(
+        (file_path, ident) for file_path, ident in file_identities if ident is not None
+    )
+    if cache_key is not None and composite_identity:
+        cached_pool = _POOL_CACHE.get(cache_key)
+        if cached_pool is not None and cached_pool[0] == composite_identity:
+            _POOL_CACHE.move_to_end(cache_key)
+            return cached_pool[1]
+
+    def _make_reader(file_path: str):
+        def _read_one() -> list[tuple[object, dict | None]]:
+            with open(file_path, encoding='utf-8') as f:
+                data = json.load(f)
+            if not isinstance(data, list):
+                return []
+            # Rows archived by subject time (subject_archived_at) or arbitration/manual
+            # retirement (arbitration_archived_at) stay outside recall:
+            # emit lightweight ``(identity, None)`` tombstones here instead of dropping
+            # them before cross-shard identity deduplication, so a newer retired shard
+            # copy reliably shadows an older unmarked legacy/shard copy (matching
+            # ``load_facts_strict``) while still shedding heavy vectors and body text.
+            # Project surviving rows to fields recall actually reads (_ARCHIVE_RECALL_KEYS):
+            # archives explicitly bypass vector pool (module-top Pool composition); vector
+            # column occupies ~12/13 of file. Disk remains unchanged.
+            out: list[tuple[object, dict | None]] = []
+            for row in data:
+                if not isinstance(row, dict):
+                    out.append((None, row))
+                    continue
+                row_ident = _fact_scoped_identity(row)
+                if row.get('subject_archived_at') or row.get('arbitration_archived_at'):
+                    if row_ident is not None:
+                        out.append((row_ident, None))
+                    continue
+                out.append((row_ident, _project_archive_row(row)))
+            return out
+
+        async def _aread_one() -> list[tuple[object, dict | None]]:
+            return await asyncio.to_thread(_read_one)
+
+        return _aread_one
+
+    live_paths = set(paths)
+    shard_map = _ARCHIVE_SHARD_CACHE.setdefault(cache_key, {}) if cache_key is not None else {}
+    if cache_key is not None:
+        for stale_key in list(shard_map):
+            if stale_key not in live_paths:
+                shard_map.pop(stale_key, None)
+
+    chunks: list[list[tuple[object, dict | None]]] = []
+    for file_path, ident in file_identities:
+        if cache_key is not None and ident is not None:
+            cached_shard = shard_map.get(file_path)
+            if cached_shard is not None and cached_shard[0] == ident:
+                chunks.append(cached_shard[1])
+                continue
+        try:
+            chunk = await _make_reader(file_path)()
+        except FileNotFoundError:
+            shard_map.pop(file_path, None)
+            continue
+        except (json.JSONDecodeError, UnicodeDecodeError, OSError, RecursionError) as exc:
+            logger.warning(
+                "[hybrid_recall] %s: 加载 facts_archive 分片失败 (%s): %s",
+                lanlan_name, os.path.basename(file_path), exc,
+            )
+            shard_map.pop(file_path, None)
+            continue
+        if cache_key is not None and ident is not None:
+            shard_map[file_path] = (ident, chunk)
+        chunks.append(chunk)
+
+    merged: list[dict | None] = []
+    positions: dict[object, int] = {}
+    for chunk in chunks:
+        for row_ident, projected in chunk:
+            if row_ident is not None and row_ident in positions:
+                merged[positions[row_ident]] = projected
+                continue
+            if row_ident is not None:
+                positions[row_ident] = len(merged)
+            merged.append(projected)
+    combined = [row for row in merged if row is not None]
+
+    if cache_key is not None and composite_identity:
+        _POOL_CACHE[cache_key] = (composite_identity, combined)
+        _POOL_CACHE.move_to_end(cache_key)
+        while len(_POOL_CACHE) > HYBRID_RECALL_POOL_CACHE_MAX_FILES:
+            evicted, _ = _POOL_CACHE.popitem(last=False)
+            _ARCHIVE_SHARD_CACHE.pop(evicted, None)
+            logger.debug(
+                "[hybrid_recall] pool cache 淘汰最久未用条目: %s", evicted,
+            )
+    return combined
 
 
 async def _aload_reflections_for_recall(
@@ -991,6 +1201,75 @@ async def _aload_reflections_for_recall(
         return await _aload()
 
     return await _aload_pool_cached(path, _aload)
+
+
+def _muted_topic_terms(lanlan_name: str) -> list[str]:
+    """Topics the user currently asked not to hear about, casefolded.
+
+    These are the ban-topic directives (the user telling the character to
+    stop bringing something up) that also feed the system prompt and
+    proactive chat. They expire, and a card comes back when the directive
+    covering it does.
+    """
+    try:
+        from memory.user_directives import get_user_directives_manager
+
+        return [
+            term.casefold()
+            for term in get_user_directives_manager().get_active_terms(lanlan_name)
+            if isinstance(term, str) and term.strip()
+        ]
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("[hybrid_recall] %s: user directives unavailable: %s", lanlan_name, exc)
+        return []
+
+
+def _drop_muted_experiences(rows: list[dict], terms: list[str]) -> list[dict]:
+    """``rows`` minus the cards whose title or text holds one of ``terms``."""
+    if not terms:
+        return rows
+    kept = []
+    for row in rows:
+        haystack = f"{row.get('title') or ''}\n{row.get('text') or ''}".casefold()
+        if not any(term in haystack for term in terms):
+            kept.append(row)
+    return kept
+
+
+async def _aload_experiences(experience_store, lanlan_name: str) -> list[dict]:
+    """Shared-experience cards as recall rows; ``[]`` without a store.
+
+    Parses are cached by file identity like the other pools, so a card
+    written a moment ago is seen on the next call. A missing file is no
+    cards; an unreadable one is logged and read as none, since recall must
+    answer either way. The topic filter runs on every call: a directive can
+    change without the card file changing.
+    """
+    if experience_store is None:
+        return []
+    from memory.experiences import ExperienceStoreUnreadable, recall_view
+
+    async def _aread() -> list[dict]:
+        cards = await experience_store.aload_cards(lanlan_name)
+        return [
+            recall_view(card) for card in cards
+            if isinstance(card.get('text'), str) and card['text'].strip()
+        ]
+
+    try:
+        rows = await _aload_pool_cached(experience_store.path(lanlan_name), _aread)
+    except ExperienceStoreUnreadable as exc:
+        logger.warning("[hybrid_recall] %s: 加载共同经历失败: %s", lanlan_name, exc)
+        return []
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "[hybrid_recall] %s: 加载共同经历失败: %s", lanlan_name, type(exc).__name__,
+        )
+        return []
+    if not rows:
+        return []
+    terms = await asyncio.to_thread(_muted_topic_terms, lanlan_name)
+    return _drop_muted_experiences(rows, terms)
 
 
 def _render_reflection_split(reflections: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -1092,7 +1371,7 @@ def _tag_tier(
     # filtering entirely, so user-disputed negatively scored reflections still reach recall_memory
     # and inject original text into context against system-prompt bans.
     #
-    # Stage-2 signal pool (memory/facts.py:_aload_signal_targets) already does this
+    # Stage-2 signal pool (memory/facts/signals.py:_aload_signal_targets) already does this
     # (``'score': evidence_score(r, now)`` at assembly); filtering there always
     # worked. Align semantics here so both recall surfaces agree.
     #
@@ -1214,7 +1493,112 @@ def _overlaps_window(entry: dict, win_start, win_end) -> bool:
     return s < win_end and e >= win_start
 
 
+def _embedding_service_state() -> str:
+    """Short label for the embedding service state, for the recall log line.
+
+    ``ready`` / ``disabled:<reason>`` / ``not_ready:init`` /
+    ``not_ready:loading``. INIT ("load never requested yet") and LOADING
+    ("load in progress") are split on purpose: ``not_ready:init`` that
+    persists long after startup means nobody will ever load this instance.
+    Reading state does not load or throw (pure properties); failures degrade
+    to ``unknown(<exc>)`` without affecting recall.
+    """
+    try:
+        from memory.embeddings import get_embedding_service
+        svc = get_embedding_service()
+        if svc.is_available():
+            return "ready"
+        if svc.is_disabled():
+            return "disabled:%s" % svc.disable_reason()
+        state_name = getattr(svc, "state_name", None)
+        return "not_ready:%s" % state_name() if callable(state_name) else "not_ready"
+    except Exception as exc:  # noqa: BLE001
+        return "unknown(%s)" % type(exc).__name__
+
+
 # ── public entry ──────────────────────────────────────────────────────
+
+
+def _prepare_recall_pools(
+    active_facts: list[dict],
+    active_reflections: list[dict],
+    archive_facts: list[dict],
+    persona_left_out: list[dict],
+    *,
+    lanlan_name: str,
+    subjects,
+    include_legacy_private: bool | None,
+    time_window: tuple | None,
+    experiences: list[dict] | None = None,
+) -> tuple[list[dict], list[dict]]:
+    """Build ``(bm25_pool, embedding_pool)`` from the loaded rows.
+
+    Archive overlap removal, tier tagging (private shallow copies), scope
+    filtering, the optional time window and the hard filter — the same steps,
+    in the same order, ``hybrid_recall`` used to run inline.
+
+    Runs in a worker thread while the event loop keeps serving other
+    coroutines. The four lists must be snapshots the caller took on the
+    event loop, never the stores' own lists: writers reshape FactStore's
+    cached list in place (``facts[:] = ...``) from the loop, and iterating it
+    here would skip rows. The rows inside are still the stores' own dicts.
+    That is no new exposure: writers already mutate those rows from worker
+    threads (``amark_absorbed`` / ``asave_facts`` run under
+    ``asyncio.to_thread``), and under the GIL ``_tag_tier``'s single
+    ``dict(row)`` copies each one whole. The worst case is a field update on
+    one row landing between two other rows' copies; the path is read-only,
+    so nothing of that persists past the answer.
+    """
+    archive_facts = _drop_archive_overlap(archive_facts, active_facts, lanlan_name)
+
+    facts_tagged = _tag_tier(active_facts, 'fact')
+    refl_tagged = _tag_tier(active_reflections, 'reflection')
+    arch_tagged = _tag_tier(archive_facts, 'fact_archive')
+    persona_tagged = _tag_tier(persona_left_out, 'persona')
+    experience_tagged = _tag_tier(experiences or [], 'experience')
+
+    # Security boundary: scope filtering happens before any BM25/cosine/RRF
+    # scoring. A group caller never searches the private/global corpus and then
+    # hides results afterwards. With no subjects, missing scope keeps the legacy
+    # private behaviour; explicit subjects exclude legacy rows by default.
+    from memory.scopes import filter_entries_for_subjects
+    facts_tagged = filter_entries_for_subjects(
+        facts_tagged, subjects, include_legacy_private=include_legacy_private,
+    )
+    refl_tagged = filter_entries_for_subjects(
+        refl_tagged, subjects, include_legacy_private=include_legacy_private,
+    )
+    arch_tagged = filter_entries_for_subjects(
+        arch_tagged, subjects, include_legacy_private=include_legacy_private,
+    )
+    persona_tagged = filter_entries_for_subjects(
+        persona_tagged, subjects, include_legacy_private=include_legacy_private,
+    )
+    # Cards carry no subject fields: they pass only where the private corpus does.
+    experience_tagged = filter_entries_for_subjects(
+        experience_tagged, subjects, include_legacy_private=include_legacy_private,
+    )
+
+    # Joint semantic + time retrieval: given time_window, hard-filter candidate pool by event time
+    # before subsequent BM25/cosine scoring.
+    if time_window is not None:
+        ws, we = time_window
+        facts_tagged = [d for d in facts_tagged if _overlaps_window(d, ws, we)]
+        refl_tagged = [d for d in refl_tagged if _overlaps_window(d, ws, we)]
+        arch_tagged = [d for d in arch_tagged if _overlaps_window(d, ws, we)]
+        persona_tagged = [d for d in persona_tagged if _overlaps_window(d, ws, we)]
+        experience_tagged = [d for d in experience_tagged if _overlaps_window(d, ws, we)]
+
+    bm25_pool_raw = facts_tagged + refl_tagged + arch_tagged + persona_tagged + experience_tagged
+    embedding_pool_raw = facts_tagged + refl_tagged + persona_tagged + experience_tagged
+
+    # Hard filter (drop score<0 / suppressed / terminal reflection / protected).
+    # Imported lazily so a circular-import-safe boot path stays viable.
+    from memory.recall import MemoryRecallReranker
+    return (
+        MemoryRecallReranker._hard_filter(bm25_pool_raw),
+        MemoryRecallReranker._hard_filter(embedding_pool_raw),
+    )
 
 
 async def hybrid_recall(
@@ -1229,6 +1613,7 @@ async def hybrid_recall(
     include_legacy_private: bool | None = None,
     persona_manager=None,
     budget_ms: int | None = None,
+    experience_store=None,
 ) -> dict[str, Any]:
     """End-to-end hybrid recall — the function the ``/query_memory``
     HTTP endpoint should call.
@@ -1284,16 +1669,14 @@ async def hybrid_recall(
     # Load pools concurrently. facts is served from FactStore's own process
     # cache; the other two from the file-identity parse cache (#2550) — on a
     # steady-state corpus all three collapse to a stat() apiece.
-    active_facts, active_reflections, archive_facts = await asyncio.gather(
+    active_facts, active_reflections, archive_facts, experiences = await asyncio.gather(
         fact_store.aload_facts(lanlan_name),
         _aload_reflections_for_recall(reflection_engine, lanlan_name),
         _aload_archive_facts(fact_store, lanlan_name),
+        _aload_experiences(experience_store, lanlan_name),
     )
     active_facts = active_facts or []
     active_reflections = active_reflections or []
-    archive_facts = _drop_archive_overlap(
-        archive_facts or [], active_facts, lanlan_name,
-    )
     # Persona entries the private render leaves out of the system prompt
     # (over its budget) are recallable like any other memory; the ones it
     # keeps are already in front of the model.
@@ -1308,46 +1691,23 @@ async def hybrid_recall(
             logger.debug("[hybrid_recall] persona residency skipped: %s", exc)
             persona_left_out = []
 
-    facts_tagged = _tag_tier(active_facts, 'fact')
-    refl_tagged = _tag_tier(active_reflections, 'reflection')
-    arch_tagged = _tag_tier(archive_facts, 'fact_archive')
-    persona_tagged = _tag_tier(persona_left_out, 'persona')
-
-    # Security boundary: scope filtering happens before any BM25/cosine/RRF
-    # scoring. A group caller never searches the private/global corpus and then
-    # hides results afterwards. With no subjects, missing scope keeps the legacy
-    # private behaviour; explicit subjects exclude legacy rows by default.
-    from memory.scopes import filter_entries_for_subjects
-    facts_tagged = filter_entries_for_subjects(
-        facts_tagged, subjects, include_legacy_private=include_legacy_private,
+    # Everything between loading and scoring is synchronous and linear in the
+    # pool (archive included): ~1 ms on a 1k-row keyword pool, ~130 ms at
+    # 100k rows. It runs in a worker thread on list snapshots taken here, in
+    # one synchronous step: some writers shrink FactStore's cached list in
+    # place from the event loop (``facts[:] = ...``), and a worker iterating
+    # the live list would silently skip untouched rows. Copying the pointers
+    # costs well under a millisecond even at 100k rows.
+    bm25_pool, embedding_pool = await asyncio.to_thread(
+        _prepare_recall_pools,
+        list(active_facts), list(active_reflections),
+        list(archive_facts or []), list(persona_left_out),
+        lanlan_name=lanlan_name,
+        subjects=subjects,
+        include_legacy_private=include_legacy_private,
+        time_window=time_window,
+        experiences=list(experiences),
     )
-    refl_tagged = filter_entries_for_subjects(
-        refl_tagged, subjects, include_legacy_private=include_legacy_private,
-    )
-    arch_tagged = filter_entries_for_subjects(
-        arch_tagged, subjects, include_legacy_private=include_legacy_private,
-    )
-    persona_tagged = filter_entries_for_subjects(
-        persona_tagged, subjects, include_legacy_private=include_legacy_private,
-    )
-
-    # Joint semantic + time retrieval: given time_window, hard-filter candidate pool by event time
-    # before subsequent BM25/cosine scoring.
-    if time_window is not None:
-        ws, we = time_window
-        facts_tagged = [d for d in facts_tagged if _overlaps_window(d, ws, we)]
-        refl_tagged = [d for d in refl_tagged if _overlaps_window(d, ws, we)]
-        arch_tagged = [d for d in arch_tagged if _overlaps_window(d, ws, we)]
-        persona_tagged = [d for d in persona_tagged if _overlaps_window(d, ws, we)]
-
-    bm25_pool_raw = facts_tagged + refl_tagged + arch_tagged + persona_tagged
-    embedding_pool_raw = facts_tagged + refl_tagged + persona_tagged
-
-    # Hard filter (drop score<0 / suppressed / terminal reflection / protected).
-    # Imported lazily so a circular-import-safe boot path stays viable.
-    from memory.recall import MemoryRecallReranker
-    bm25_pool = MemoryRecallReranker._hard_filter(bm25_pool_raw)
-    embedding_pool = MemoryRecallReranker._hard_filter(embedding_pool_raw)
 
     # stop_names: strip master/neko nicknames so high-DF entity names do not
     # dominate BM25 IDF.
@@ -1358,11 +1718,31 @@ async def hybrid_recall(
         logger.debug("[hybrid_recall] collect_stop_names skipped: %s", exc)
         stop_names = []
 
-    # Score. BM25 is sync + cheap (≤ few-hundred docs, pure-Python loop);
-    # cosine is async (embed_batch). Run cosine first so the BM25 work
-    # can proceed while embedding model warms (if first call).
-    cosine_scored_task = asyncio.create_task(_cosine_rank(query, embedding_pool))
-    bm25_scored = _bm25_rank(query, bm25_pool, stop_names=stop_names)
+    # Score. Cosine is async (embed_batch, then scoring in a worker thread);
+    # start it first so it runs while BM25 does.
+    # Only the first HYBRID_RECALL_BUDGET_EACH cosine rows are ever read
+    # (threshold filter keeps a prefix of a DESC ranking, then [:BUDGET_EACH]).
+    cosine_stats: dict = {}
+    cosine_scored_task = asyncio.create_task(_cosine_rank(
+        query, embedding_pool, limit=HYBRID_RECALL_BUDGET_EACH, stats=cosine_stats,
+    ))
+    # BM25 is a pure-Python loop over the whole keyword pool (archive
+    # included): a few ms today, but ~0.2 s at 38k rows and over 1 s at 99k,
+    # so it runs in a worker thread like the passive path's ``_bm25_scores``
+    # does. The pool rows are ``_tag_tier``'s private copies and
+    # ``_TOKEN_CACHE`` is locked, so the worker shares nothing mutable.
+    # A thread cannot be interrupted: if this call is cancelled (only when the
+    # client goes away), the BM25 scan still runs to completion in the default
+    # executor and its result is dropped.
+    try:
+        bm25_scored = await asyncio.to_thread(
+            _bm25_rank, query, bm25_pool, stop_names=stop_names,
+        )
+    except BaseException:
+        # However this call leaves (cancelled, failed, interrupted), the cosine
+        # task is no longer awaited by anyone: stop it instead of orphaning it.
+        cosine_scored_task.cancel()
+        raise
     if budget_ms is None:
         cosine_scored = await cosine_scored_task
     else:
@@ -1418,14 +1798,7 @@ async def hybrid_recall(
     # vectors, requiring embeddings.py logs to distinguish,
     # historically absent from Memory log file. Reading service state does not load or
     # throw (pure properties); failures degrade to unknown without affecting recall.
-    try:
-        from memory.embeddings import get_embedding_service
-        _svc = get_embedding_service()
-        emb_state = "ready" if _svc.is_available() else (
-            "disabled:%s" % _svc.disable_reason() if _svc.is_disabled() else "not_ready"
-        )
-    except Exception as exc:  # noqa: BLE001
-        emb_state = "unknown(%s)" % type(exc).__name__
+    emb_state = _embedding_service_state()
     # union pool size for observability — bm25 pool is the superset.
     # `passed` = items surviving the per-side threshold; `thresh` is the
     # Cutoff constant. Previously log put `passed` count into `(>thresh %d)`,
@@ -1437,7 +1810,8 @@ async def hybrid_recall(
         lanlan_name,
         len(bm25_pool), len(embedding_pool),
         len(bm25_scored), len(bm25_top), HYBRID_RECALL_BM25_THRESHOLD,
-        len(cosine_scored), len(cosine_top), HYBRID_RECALL_COSINE_THRESHOLD,
+        cosine_stats.get('scored', len(cosine_scored)), len(cosine_top),
+        HYBRID_RECALL_COSINE_THRESHOLD,
         emb_state,
         len(results), elapsed_ms,
     )
@@ -1449,74 +1823,41 @@ async def hybrid_recall(
     }
 
 
-async def recall_by_time(
+def _rank_recall_by_time(
+    active_facts: list[dict],
+    active_reflections: list[dict],
+    archive_facts: list[dict],
+    persona_left_out: list[dict],
+    experiences: list[dict],
     *,
     lanlan_name: str,
-    time_spec: str,
-    fact_store,
-    reflection_engine,
+    win_start: datetime,
+    win_end: datetime,
     subjects=None,
     include_legacy_private: bool | None = None,
-) -> dict[str, Any]:
-    """Time-based recall — return the few entries (facts + reflections mixed)
-    whose event time is **closest to the ``time_spec`` window**.
+) -> tuple[list[dict], int, int]:
+    """Build and temporally rank the candidate pool off the event loop."""
+    from memory.recall import MemoryRecallReranker
+    from memory.scopes import filter_entries_for_subjects
 
-    This is the path taken by ``recall_memory(time=...)``: no BM25 / cosine
-    semantic scoring; sorted purely by event-time anchors, so the memories of
-    "that day / that week / that period" all get pulled up without being
-    dropped for not semantically matching a query — and no query is needed,
-    time alone suffices.
-
-    Sort semantics: take each entry's event window ``[event_start_at,
-    event_end_at]`` (missing start falls back to ``created_at``, missing end
-    falls back to start) and compute its time distance to the
-    ``[win_start, win_end)`` window resolved by ``parse_time_window`` —
-    distance 0 inside the window, otherwise seconds to the nearest window
-    boundary. Sort by (distance ASC, event start DESC) and take the first
-    ``HYBRID_RECALL_TIME_BUDGET`` entries. In-window entries (distance 0)
-    naturally rank first; with an empty window the result degrades to the
-    temporally nearest few.
-
-    Candidate pool = active facts + active reflections + archived facts
-    (archives matter when recalling old periods), then ``_hard_filter`` drops
-    score<0 / suppressed / terminal entries, consistent with
-    ``hybrid_recall``. Returns empty results when ``time_spec`` fails to parse.
-    """
-    from memory.temporal import parse_time_window
-    start_t = time.time()
-    window = parse_time_window(time_spec)
-    if window is None:
-        logger.info(
-            "[recall_by_time] %s: unparseable time=%r → empty", lanlan_name, time_spec,
-        )
-        return {
-            "results": [], "query": "", "time": time_spec or "",
-            "candidates_total": 0, "elapsed_ms": 0.0,
-        }
-    win_start, win_end = window
-
-    active_facts, active_reflections, archive_facts = await asyncio.gather(
-        fact_store.aload_facts(lanlan_name),
-        _aload_reflections_for_recall(reflection_engine, lanlan_name),
-        _aload_archive_facts(fact_store, lanlan_name),
-    )
-    active_facts = active_facts or []
     pool_raw = (
         _tag_tier(active_facts, 'fact')
-        + _tag_tier(active_reflections or [], 'reflection')
+        + _tag_tier(active_reflections, 'reflection')
         + _tag_tier(
-            _drop_archive_overlap(archive_facts or [], active_facts, lanlan_name),
+            _drop_archive_overlap(archive_facts, active_facts, lanlan_name),
             'fact_archive',
         )
+        + _tag_tier(persona_left_out, 'persona')
+        # A card is dated by the messages it was summarized from, so asking
+        # about last weekend finds the show watched then.
+        + _tag_tier(experiences, 'experience')
     )
-    from memory.scopes import filter_entries_for_subjects
     pool_raw = filter_entries_for_subjects(
         pool_raw, subjects, include_legacy_private=include_legacy_private,
     )
-    from memory.recall import MemoryRecallReranker
     pool = MemoryRecallReranker._hard_filter(pool_raw)
 
-    # (outside-window flag0/1, distance seconds, event start s, doc).
+    # (outside-window flag 0/1, distance seconds, event start s, doc).
     scored: list[tuple[int, float, datetime, dict]] = []
     for d in pool:
         win = _entry_event_window(d)
@@ -1532,8 +1873,8 @@ async def recall_by_time(
         else:                        # Entire event at/after right edge win_end.
             dist = (s - win_end).total_seconds()
         # Primary in_window key first: right-edge event (s==win_end, outside half-open window)
-        # also has dist0; distance alone ties actual in-window entries and secondary keys can
-        # rank it first. Primary0/1 guarantees in-window before outside (Codex).
+        # also has dist 0; distance alone ties actual in-window entries and secondary keys can
+        # rank it first. Primary 0/1 guarantees in-window before outside (Codex).
         scored.append((0 if in_window else 1, dist, s, d))
 
     # Secondary distance ascending; tertiary (win_start - s) timedelta ascending = s descending,
@@ -1541,6 +1882,7 @@ async def recall_by_time(
     # pre-1970 Windows OSError). Exclude doc from key to avoid dict comparison.
     scored.sort(key=lambda t: (t[0], t[1], win_start - t[2]))
     top = scored[:HYBRID_RECALL_TIME_BUDGET]
+    in_window_count = sum(1 for outside, _, _, _ in top if outside == 0)
     results = [
         {
             "id": d.get('id') or '',
@@ -1557,17 +1899,111 @@ async def recall_by_time(
         }
         for _, _, _, d in top
     ]
+    return results, len(pool), in_window_count
+
+
+async def recall_by_time(
+    *,
+    lanlan_name: str,
+    time_spec: str,
+    fact_store,
+    reflection_engine,
+    subjects=None,
+    include_legacy_private: bool | None = None,
+    persona_manager=None,
+    experience_store=None,
+) -> dict[str, Any]:
+    """Time-based recall — return the few entries (facts, reflections,
+    left-out persona, and shared experiences) whose event time is **closest
+    to the ``time_spec`` window**.
+
+    This is the path taken by ``recall_memory(time=...)``: no BM25 / cosine
+    semantic scoring; sorted purely by event-time anchors, so the memories of
+    "that day / that week / that period" all get pulled up without being
+    dropped for not semantically matching a query — and no query is needed,
+    time alone suffices.
+
+    Sort semantics: take each entry's event window ``[event_start_at,
+    event_end_at]`` (missing start falls back to ``created_at``, missing end
+    falls back to start) and compute its time distance to the
+    ``[win_start, win_end)`` window resolved by ``parse_time_window`` —
+    distance 0 inside the window, otherwise seconds to the nearest window
+    boundary. Sort by (distance ASC, event start DESC) and take the first
+    ``HYBRID_RECALL_TIME_BUDGET`` entries. In-window entries (distance 0)
+    naturally rank first; with an empty window the result degrades to the
+    temporally nearest few and sets ``fallback_nearest=True``.
+
+    Candidate pool = active facts + active reflections + archived facts
+    + private persona entries left out of the system prompt + shared
+    experiences, then ``_hard_filter`` drops score<0 / suppressed / terminal
+    entries, consistent with ``hybrid_recall``. Returns empty results when
+    ``time_spec`` fails to parse.
+    """
+    from memory.temporal import parse_time_window
+    start_t = time.time()
+    window = parse_time_window(time_spec)
+    if window is None:
+        logger.info(
+            "[recall_by_time] %s: unparseable time=%r → empty", lanlan_name, time_spec,
+        )
+        return {
+            "results": [], "query": "", "time": time_spec or "",
+            "candidates_total": 0, "in_window_count": 0,
+            "fallback_nearest": False, "elapsed_ms": 0.0,
+        }
+    win_start, win_end = window
+
+    active_facts, active_reflections, archive_facts, experiences = await asyncio.gather(
+        fact_store.aload_facts(lanlan_name),
+        _aload_reflections_for_recall(reflection_engine, lanlan_name),
+        _aload_archive_facts(fact_store, lanlan_name),
+        _aload_experiences(experience_store, lanlan_name),
+    )
+    facts_snap = list(active_facts or ())
+    reflections_snap = list(active_reflections or ())
+    archive_snap = list(archive_facts or ())
+    experiences_snap = list(experiences or ())
+
+    persona_left_out: list[dict] = []
+    if persona_manager is not None and not subjects:
+        try:
+            pending, confirmed = await asyncio.to_thread(
+                _render_reflection_split, reflections_snap,
+            )
+            persona_left_out, _resident = await persona_manager.arecall_residency(
+                lanlan_name, pending, confirmed,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("[recall_by_time] persona residency skipped: %s", exc)
+            persona_left_out = []
+
+    results, pool_size, in_window_count = await asyncio.to_thread(
+        _rank_recall_by_time,
+        facts_snap,
+        reflections_snap,
+        archive_snap,
+        list(persona_left_out or ()),
+        experiences_snap,
+        lanlan_name=lanlan_name,
+        win_start=win_start,
+        win_end=win_end,
+        subjects=subjects,
+        include_legacy_private=include_legacy_private,
+    )
+    fallback_nearest = bool(results) and in_window_count == 0
     elapsed_ms = (time.time() - start_t) * 1000.0
     logger.info(
-        "[recall_by_time] %s: time=%s window=[%s,%s) pool=%d returned=%d | %.0fms",
+        "[recall_by_time] %s: time=%s window=[%s,%s) pool=%d returned=%d in_window=%d | %.0fms",
         lanlan_name, time_spec,
         win_start.isoformat(), win_end.isoformat(),
-        len(pool), len(results), elapsed_ms,
+        pool_size, len(results), in_window_count, elapsed_ms,
     )
     return {
         "results": results,
         "query": "",
         "time": time_spec,
-        "candidates_total": len(pool),
+        "candidates_total": pool_size,
+        "in_window_count": in_window_count,
+        "fallback_nearest": fallback_nearest,
         "elapsed_ms": round(elapsed_ms, 1),
     }

@@ -15,6 +15,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import numpy as np
 import pytest
 
+from memory._embeddings.schema import EmbeddingPurpose
+
 import memory.embeddings as emb
 import memory.turn_context as mtc
 from memory._embeddings.schema import stamp_embedding_fields
@@ -72,7 +74,9 @@ def _vectors(query_vector, *, delay=0.0):
     service.is_available = MagicMock(return_value=True)
     service.model_id = MagicMock(return_value=MODEL_ID)
 
-    async def embed_batch(texts):
+    async def embed_batch(texts, *, purpose):
+        # The turn's query (and the calibration probes) are queries (#4489).
+        assert purpose is EmbeddingPurpose.QUERY
         if delay:
             await asyncio.sleep(delay)
         return [np.asarray(query_vector, dtype=np.float32) for _ in texts]
@@ -245,7 +249,7 @@ async def test_recall_memory_finds_persona_entries_the_prompt_left_out(tmp_path)
 async def test_recall_memory_answers_with_keywords_when_vectors_run_over_budget(tmp_path):
     fact_store, reflection_engine, _pm = _stores(tmp_path, facts=[_fact("f1", "用户最爱吃海底捞")])
 
-    async def slow_cosine(query, pool):
+    async def slow_cosine(query, pool, **_kwargs):
         await asyncio.sleep(5)
         return []
 
