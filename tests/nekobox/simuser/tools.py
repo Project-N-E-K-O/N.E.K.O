@@ -185,7 +185,7 @@ def read_wait(args: dict[str, Any]) -> tuple[float, str, bool]:
         minutes = float(args.get("minutes"))
     except (TypeError, ValueError):
         minutes = 5.0
-    if minutes != minutes:  # NaN
+    if math.isnan(minutes):
         minutes = 5.0
     minutes = min(max(minutes, MIN_WAIT_MINUTES), MAX_WAIT_MINUTES)
     at_screen = args.get("at_screen")
