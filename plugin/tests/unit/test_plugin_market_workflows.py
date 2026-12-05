@@ -71,12 +71,16 @@ def test_reusable_verify_workflow_owns_the_market_checks_and_small_evidence() ->
     assert (
         plugin_test_step_names.index("Download exact verify build output")
         < plugin_test_step_names.index("Restore verify vendor payload")
+        < plugin_test_step_names.index("Restore locked test dependencies")
         < plugin_test_step_names.index("Run plugin tests")
     )
 
     evidence = jobs["evidence"]
     assert evidence["needs"] == ["verify", "plugin-tests"]
     assert evidence["env"]["PLUGIN_TESTS_NEKO_COMMIT"] == "${{ needs.plugin-tests.outputs.neko-commit }}"
+    evidence_step_names = [s.get("name") for s in evidence["steps"]]
+    assert "Upload verification artifact" in evidence_step_names
+    assert evidence_step_names.index("Write Market evidence") < evidence_step_names.index("Upload verification artifact")
     evidence_script = _step(evidence, "Write Market evidence")["run"]
     assert "Actual package identity/version" in evidence_script
     assert "PLUGIN_TESTS_NEKO_COMMIT" in evidence_script

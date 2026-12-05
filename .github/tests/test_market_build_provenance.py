@@ -326,9 +326,12 @@ def test_retries_replace_only_the_published_evidence_artifact(
     assert upload['with']['overwrite'] is True
     if build_job == 'verify':
         verify_upload = next(
-            step for step in jobs[build_job]['steps'] if step['name'] == 'Upload verification artifact'
+            step for step in jobs['evidence']['steps'] if step['name'] == 'Upload verification artifact'
         )
         assert verify_upload['with']['overwrite'] is True
+        assert not any(
+            step.get('name') == 'Upload verification artifact' for step in jobs[build_job]['steps']
+        )
     assert sign['timeout-minutes'] >= 30
     # Overwriting the build or signing input would break a later attest retry by artifact id.
     assert all('overwrite' not in job['steps'][-1]['with'] for job in (jobs[build_job], jobs['evidence']))

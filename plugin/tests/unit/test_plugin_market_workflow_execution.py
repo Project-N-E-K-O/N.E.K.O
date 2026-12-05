@@ -196,7 +196,8 @@ def test_workflow_mount_build_and_evidence_use_actual_selected_plugin(tmp_path, 
     if mode == "release":
         assert attest[-1]["with"]["files"] == "signed-output/*"
     else:
-        assert any(step["name"] == "Upload verification artifact" for step in steps)
+        assert not any(step["name"] == "Upload verification artifact" for step in steps)
+        assert any(step["name"] == "Upload verification artifact" for step in steps_of(mode, "evidence"))
 
 
 @pytest.mark.parametrize("mode", ["release", "verify"])
@@ -642,3 +643,52 @@ def test_verify_workflow_restores_vendor_and_writes_evidence_on_branch_ref(tmp_p
     assert evidence["mode"] == "verify"
     assert "version" not in evidence
     assert "ref_name" not in evidence
+
+
+def test_verify_workflow_flags_uv_lock_sync_only_when_package_omits_vendor(tmp_path):
+    """Verify plugin-tests signals lock sync when a uv.lock package ships without vendor/."""
+    base_env = {
+        **environment(tmp_path, "verify"),
+        "GITHUB_REF_TYPE": "branch",
+        "GITHUB_REF_NAME": "main",
+    }
+    for case_name, with_lock, with_reqs, expect_sync in (
+        ("lock-only", True, False, "1"),
+        ("lock-with-reqs", True, True, "0"),
+        ("vendored-no-lock", False, False, "0"),
+    ):
+        case_dir = tmp_path / case_name
+        case_dir.mkdir()
+        env, plugin_dir, build_out = _build_release_fixture(
+            case_dir,
+            vendor_files=None if with_lock else {"demo_pkg/__init__.py": "V = 1\n"},
+        )
+        env = {
+            **base_env,
+            "MARKET_PACKAGE_NAME": env["MARKET_PACKAGE_NAME"],
+            "MARKET_PLUGIN_VERSION": "0.7.1",
+            "GITHUB_OUTPUT": str(case_dir / "github-output"),
+        }
+        verify_out = case_dir / "verify-build-output"
+        verify_out.mkdir()
+        pkg = verify_out / "voice_bridge.neko-plugin"
+        src_pkg = build_out / "voice_bridge.neko-plugin"
+        if with_lock:
+            with zipfile.ZipFile(src_pkg, "r") as src_zip, zipfile.ZipFile(pkg, "w") as dst_zip:
+                for item in src_zip.infolist():
+                    dst_zip.writestr(item, src_zip.read(item.filename))
+                dst_zip.writestr("payload/plugins/voice_bridge/uv.lock", b"version = 1\n")
+                if with_reqs:
+                    dst_zip.writestr("payload/plugins/voice_bridge/requirements.txt", b"requests==2.32.3\n")
+        else:
+            pkg.write_bytes(src_pkg.read_bytes())
+        report_text = (build_out / "voice_bridge.market-release-check.txt").read_text(encoding="utf-8")
+        new_sha = hashlib.sha256(pkg.read_bytes()).hexdigest()
+        report_text = re.sub(r"package_sha256=[0-9a-f]{64}", f"package_sha256={new_sha}", report_text)
+        (verify_out / "voice_bridge.check-release.txt").write_text(report_text, encoding="utf-8")
+
+        res = execute("verify", "Restore verify vendor payload", case_dir, env, "plugin-tests")
+        assert res.returncode == 0, res.stderr
+        outputs = dict(line.split("=", 1) for line in (case_dir / "github-output").read_text(encoding="utf-8").splitlines())
+        assert outputs["needs-lock-sync"] == expect_sync
+        assert (plugin_dir / "plugin.toml").is_file()

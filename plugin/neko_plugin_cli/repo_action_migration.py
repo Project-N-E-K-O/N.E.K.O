@@ -172,7 +172,7 @@ def _extract_preserved_workflow_inputs(
             if seen_dir:
                 return "", ""
             val = line.removeprefix("      plugin-directory: ").strip()
-            if not val or "\r" in val or "\n" in val:
+            if not val or "\r" in val or "\n" in val or val.startswith(("&", "*")):
                 return "", ""
             plugin_directory = val
             seen_dir = True
@@ -180,7 +180,7 @@ def _extract_preserved_workflow_inputs(
             if seen_pkg:
                 return "", ""
             val = line.removeprefix("      package-name: ").strip()
-            if not val or "\r" in val or "\n" in val:
+            if not val or "\r" in val or "\n" in val or val.startswith(("&", "*")):
                 return "", ""
             package_name = val
             seen_pkg = True
