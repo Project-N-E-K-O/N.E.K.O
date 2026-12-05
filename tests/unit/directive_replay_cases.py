@@ -192,6 +192,17 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
     ("你个别叫我小胖", BAN, ("小胖",)),
     ("以后工作的稳定性别老提了", BAN, ("工作的稳定性",)),
 
+    # #4511 item 1 candidate list: every entry has a positive here and a
+    # look-alike negative in the "no cue" group below.
+    ("Please don't bring up my ex again", BAN, ("my ex",)),
+    ("能不能别提考研了", BAN, ("考研",)),
+    ("拜托别提我前任", BAN, ("前任",)),
+    ("仕事のことには触れないでほしい", BAN, ("仕事",)),
+    ("仕事の話題にしないでほしい", BAN, ("仕事",)),
+    ("회사 얘기 꺼내지 마", BAN, ("회사",)),
+    ("не заводи разговор о работе", BAN, ("работе",)),
+    ("no saques el tema de mi ex", BAN, ("mi ex",)),
+
     # ── no cue at all ──
     ("今天天气不错啊", ORDINARY, ()),
     ("这 游 戏 的 音 乐 还 是 挺 挺 好 玩 的", ORDINARY, ()),
@@ -217,6 +228,26 @@ CASES: list[tuple[str, str, tuple[str, ...]]] = [
 
 
     ("以后少说也得存十万", ORDINARY, ()),
+
+    # Look-alike negatives for the #4511 item 1 candidate list.
+    ("Please bring up the slides again", ORDINARY, ()),
+    ("I'd rather talk about my ex", ORDINARY, ()),
+    ("Can we talk about work?", ORDINARY, ()),
+    ("能不能提一下考研的事", ORDINARY, ()),
+    ("拜托提醒我交作业", ORDINARY, ()),
+    ("以后多提提我的作品", ORDINARY, ()),
+    ("以後多聊聊考試", ORDINARY, ()),
+    ("仕事のことに触れてほしい", ORDINARY, ()),
+    ("その話題にしてほしい", ORDINARY, ()),
+    ("仕事の話をしよう", ORDINARY, ()),
+    ("회사 얘기 꺼내 봐", ORDINARY, ()),
+    ("회사 얘기하자", ORDINARY, ()),
+    ("Давай заведём разговор о работе", ORDINARY, ()),
+    ("Давай поговорим о работе", ORDINARY, ()),
+    ("Saca el tema de mi ex otra vez", ORDINARY, ()),
+    ("Háblame de tu trabajo", ORDINARY, ()),
+    ("Me fala do trabalho", ORDINARY, ()),
+    ("Toca no assunto do meu ex", ORDINARY, ()),
 
     # ── plain venting, deliberately not a cue ──
     ("好烦啊", VENTING, ()),
