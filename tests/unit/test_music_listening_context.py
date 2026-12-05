@@ -399,3 +399,14 @@ def test_the_session_gets_the_music_provider_and_the_reply_binds_its_packet():
     assert bind < send < reset
     # Only the text turn binds; nothing else in the module does.
     assert source.count("bind_listening_packet(") == 1
+
+
+def test_a_voice_session_keeps_receiving_routine_receipts_as_passive_background():
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+
+    manager = _Manager()
+    manager.session = OmniRealtimeClient.__new__(OmniRealtimeClient)
+    handle_music_playback_state(manager, _receipt("playing"))
+    assert len(manager.callbacks) == 1
+    assert manager.callbacks[0]["delivery_mode"] == "passive"
+    assert manager._music_confirmed_state["state"] == "playing"

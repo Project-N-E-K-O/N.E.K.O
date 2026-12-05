@@ -105,7 +105,7 @@ def handle_music_playback_state(
         owner_key=owner_key,
         websocket=websocket,
     )
-    if receipt_is_routine(state):
+    if receipt_is_routine(manager, state):
         return True
 
     if state == "error":

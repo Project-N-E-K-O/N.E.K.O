@@ -18,8 +18,10 @@
 ``main_logic.music_playback`` hands every accepted player receipt to
 :func:`record_music_playback`, which keeps the character's current track here
 (state, title, artist, NetEase id, playback identity, the player's connection).
-Routine receipts stop there: they no longer queue a callback that would bring
-the song into the next unrelated reply (:func:`receipt_is_routine`).
+In a text session routine receipts stop there: they no longer queue a callback
+that would bring the song into the next unrelated reply
+(:func:`receipt_is_routine`). A realtime session keeps receiving them as passive
+background, as before.
 
 While that record is live (:func:`music_context_state`: playing or buffering,
 or paused / ended / failed within ``MUSIC_CONTEXT_RECENT_SECONDS``, and the
@@ -80,9 +82,18 @@ def track_netease_id(event: dict) -> Optional[int]:
     return value if type(value) is int and value > 0 else None
 
 
-def receipt_is_routine(state: str) -> bool:
-    """A receipt that only updates the record and is not delivered to the model."""
-    return state in _ROUTINE_STATES
+def receipt_is_routine(manager: Any, state: str) -> bool:
+    """A receipt that only updates the record and is not delivered to the model.
+
+    Only text sessions read the record through the listening tools. A realtime
+    (voice) session has no such tools and keeps getting routine receipts as
+    passive background, folded into its next hot-swap prime as before.
+    """
+    if state not in _ROUTINE_STATES:
+        return False
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+
+    return not isinstance(getattr(manager, "session", None), OmniRealtimeClient)
 
 
 def record_music_playback(
