@@ -356,6 +356,18 @@ def test_unasked_messages_while_she_was_away_are_no_product_problem(run_dir):
     assert r6["counted"] == {} and [row["message_seq"] for row in r6["while_away"]] == [8]
 
 
+def test_walking_away_is_read_from_how_she_left_as_the_engine_writes_it_now(run_dir):
+    # The engine writes how she left and that the window stayed open; it stays open until she is back.
+    _jsonl(run_dir / "record" / "events.jsonl", [
+        {"sim_time": "2027-03-01T20:05:00", "event": "her_leave", "session_id": "d01-evening", "how": "walk_away", "want_to_come_back": 3},
+        {"sim_time": "2027-03-01T20:05:00", "event": "window_left_open", "session_id": "d01-evening", "how": "walk_away"},
+        {"sim_time": "2027-03-02T19:59:00", "event": "moment_start", "session_id": "d02-evening"},
+    ])
+    windows = simuser_side.away_windows(run_dir)
+    assert ("d01-evening", "2027-03-01T20:05:00", "2027-03-02T19:59:00") in windows
+    assert simuser_side.away_messages(_messages(run_dir), windows) == {7, 8}
+
+
 # ---------------------------------------------------------------- the floor
 
 
@@ -467,6 +479,25 @@ def test_an_r1_note_is_on_an_answer_she_had_seen_and_not_on_her_question(run_dir
     early = {**_note(33, "R1", "fail", 14, day=2, time="20:02:01", session="d02-evening"), "note": 33}
     written_first = simuser_side.her_verdicts(run_dir, built, messages, [early], seen=simuser_side.seen_messages(run_dir))
     assert [row["why"] for row in written_first["unplaced"]] == ["answer_not_seen_yet"]
+
+
+def test_a_stale_verdict_goes_with_the_correction_it_rests_on(run_dir):
+    # She took the trip back in message 11; the judge says NEKO's reply 12 still went by the old trip.
+    ledger = run_dir / "record" / "ledger.jsonl"
+    rows = [json.loads(line) for line in ledger.read_bytes().decode("utf-8").splitlines()]
+    rows.append({**_entry(7, "trip-fix", "出差改成下周四了", "calendar", 2, "20:01:00", "d02-evening", 2, HAMSTER + "，吓死"), "supersedes": "trip"})
+    _jsonl(ledger, rows)
+    box = whitebox.evaluate(run_dir, use_vectors=False)
+    built = _tasks(run_dir, box)
+    tasks_module.submit_verdict(run_dir, "conv-d02-evening", JUDGE, {"items": [{"seq": 12, "verdict": "stale", "fact_id": "trip"}]})
+    from tests.nekobox.evals import blackbox
+
+    messages = _messages(run_dir)
+    black = blackbox.evaluate(run_dir, box.truth)
+    assert report_module.audit_summary(run_dir, JUDGE, messages, built)["verdicts"] == {"stale": 1}
+    # Without that correction nothing had taken the trip back: the verdict is no part of those scores.
+    made = report_module.scores_without(run_dir, box, JUDGE, built, messages, black, ledger_seqs={7})
+    assert made["left_out"]["facts"] == 1 and made["scores"]["samples"]["use_accuracy"] == 0
 
 
 def test_scores_without_a_left_out_answer_or_picture_count_neither(run_dir, box):
@@ -664,6 +695,16 @@ def test_a_budget_that_stopped_nothing_is_not_reported_as_a_stop(run_dir):
         run_dir, ledger_check.SpotSettings(budget_usd=0.0, random_share=1.0), model=MODEL, chat=StandIn(), log=lambda _line: None,
     ))
     assert held["answered"] == 0 and held["left"] == 3 and held["stopped"].startswith("budget")
+
+
+def test_the_whole_run_estimate_rests_on_one_uniform_draw(run_dir):
+    # Half the unmarked messages asked (an earlier, wider draw): more answers than the run draws now.
+    asyncio.run(ledger_check.spot_check(
+        run_dir, ledger_check.SpotSettings(random_share=0.5), model=MODEL, chat=StandIn(), log=lambda _line: None,
+    ))
+    spot = ledger_check.summary(run_dir, _messages(run_dir), ledger_check.literal(run_dir))["spot"]
+    # The plain figures take every answer; the estimate only the draw the run makes now, or every message.
+    assert spot["random"]["messages"] == 2 and spot["estimate"]["drawn"] == 1
 
 
 def test_the_spot_check_sample_is_the_same_every_time(run_dir):

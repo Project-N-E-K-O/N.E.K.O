@@ -437,8 +437,11 @@ def agreement_with(
 def away_windows(run_dir: Path) -> list[tuple[str, str, str]]:
     """When she was away from the screen, as ``(session, from, until)`` in simulated ISO time.
 
-    She walked away with the window open (until the window was closed), or
-    she went to do something else away from the screen for a while. Ways of
+    She walked away with the window open, until she was back at the
+    computer (her next moment) or the window was closed for good; or she
+    went to do something else away from the screen for a while. Walking away
+    is read from how she left (``her_leave`` with ``how`` walk_away) and,
+    for runs written before that, from the ``walked_away`` event. Ways of
     being away this module does not know are not counted as away.
     """
     events = [row for row in records.iter_jsonl(records.record_dir(run_dir) / "events.jsonl") if isinstance(row, dict)]
@@ -447,11 +450,12 @@ def away_windows(run_dir: Path) -> list[tuple[str, str, str]]:
         name, session, start = row.get("event"), str(row.get("session_id") or ""), str(row.get("sim_time") or "")
         if not start:
             continue
-        if name == "walked_away":
+        if name == "walked_away" or (name == "her_leave" and row.get("how") == "walk_away"):
             end = next(
                 (str(events[at].get("sim_time") or "") for at in range(index + 1, len(events))
-                 if events[at].get("event") == "page_closed" and _closes_for_good(events, at)
-                 and str(events[at].get("session_id") or "") == session),
+                 if events[at].get("event") == "moment_start"
+                 or (events[at].get("event") == "page_closed" and _closes_for_good(events, at)
+                     and str(events[at].get("session_id") or "") == session)),
                 "9999",
             )
             windows.append((session, start, end))

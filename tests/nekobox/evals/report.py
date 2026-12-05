@@ -240,6 +240,7 @@ def _pick_judge(run_dir: Path, wanted: str | None, tasks: list[dict[str, Any]]) 
 def audit_summary(
     run_dir: Path, judge: str | None, messages: list[blackbox.Message], tasks: list[dict[str, Any]],
     *, leave_out_seqs: frozenset[int] | set[int] = frozenset(), told_later: dict[str, str] | None = None,
+    stale_from: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """What a judge found in the conversation: verdict counts overall and per day, and the problem cases.
 
@@ -251,8 +252,11 @@ def audit_summary(
     not there; ``told_later``: facts told later than the run has them, or
     not at all ("9999"), with the time from which they count as told. A
     verdict on a message said before then that names such a fact is left
-    out: she had not told NEKO yet. Both are for scores made without part
-    of the material (:func:`scores_without`).
+    out: she had not told NEKO yet. ``stale_from``: facts taken back later
+    than the run has it, or not at all ("9999"), with the time from which
+    they count as taken back; a "stale" verdict naming one on a message
+    said before then is left out: nothing had taken it back yet. All three
+    are for scores made without part of the material (:func:`scores_without`).
     """
     if judge is None:
         return {"judged_sessions": 0}
@@ -281,6 +285,8 @@ def audit_summary(
         for item in row.get("items") or []:
             said_at = by_seq[item["seq"]].sim_time if item["seq"] in by_seq else ""
             if item["seq"] in leave_out_seqs or (told_later and item.get("fact_id") in told_later and said_at < told_later[item["fact_id"]]):
+                continue
+            if item["verdict"] == "stale" and stale_from and item.get("fact_id") in stale_from and said_at < stale_from[item["fact_id"]]:
                 continue
             # A misreading is of the latest picture she had sent in the session before it; one of a
             # picture left out goes with it.
@@ -904,7 +910,18 @@ def scores_without(
         for fact_id, fact in box.truth.facts.items()
         if fact_id not in truth.facts or truth.facts[fact_id].first_time > fact.first_time
     }
-    audit = audit_summary(run_dir, judge, messages, tasks, leave_out_seqs=message_seqs, told_later=told_later)
+    # Facts the smaller truth has taken back later than the run has them, or not at all: from when each counts as taken back.
+    stale_from = {}
+    for fact_id, fact in box.truth.facts.items():
+        kept = truth.facts.get(fact_id)
+        if not fact.superseded_by or kept is None:
+            continue
+        now = truth.facts[kept.superseded_by].first_time if kept.superseded_by else "9999"
+        if now > box.truth.facts[fact.superseded_by].first_time:
+            stale_from[fact_id] = now
+    audit = audit_summary(
+        run_dir, judge, messages, tasks, leave_out_seqs=message_seqs, told_later=told_later, stale_from=stale_from,
+    )
     probes = probe_summary(run_dir, judge, trimmed, tasks)
     return {
         "scores": scores(white, trimmed, audit, probes),

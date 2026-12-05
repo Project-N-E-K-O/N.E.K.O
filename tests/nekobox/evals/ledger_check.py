@@ -470,7 +470,9 @@ def _rates(rows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _estimate(answered: list[dict[str, Any]], said: list[Said], checked: dict[str, Any]) -> dict[str, Any] | None:
+def _estimate(
+    answered: list[dict[str, Any]], said: list[Said], checked: dict[str, Any], drawn_now: set[int],
+) -> dict[str, Any] | None:
     """Over- and under-reporting for the whole run: marked messages as asked, the others from the random part.
 
     How many entries she reported is known for every message; what is not
@@ -480,10 +482,23 @@ def _estimate(answered: list[dict[str, Any]], said: list[Said], checked: dict[st
     entries is applied to all their entries, and its left-out facts per
     message to all of them. None while not every marked message has an
     answer, or no unmarked message was drawn.
+
+    The random part stands for the others only as a uniform draw:
+    ``drawn_now``, the draw the run makes now, all of it answered; or every
+    unmarked message, when all were asked. Answers left from earlier draws
+    (a run taken up again draws over more messages) count in the plain
+    figures, not here.
     """
     marked_seqs = {row["message_seq"] for row in checked["over"]} | {row["message_seq"] for row in checked["under"]}
     marked = [row for row in answered if row.get("why_sampled") == "marked"]
-    drawn = [row for row in answered if row.get("why_sampled") == "random"]
+    asked = {row["message_seq"]: row for row in answered if row.get("why_sampled") == "random"}
+    every = {item.seq for item in said if item.seq not in marked_seqs}
+    if every and every <= set(asked):
+        drawn = [asked[seq] for seq in sorted(every)]
+    elif drawn_now and drawn_now <= set(asked):
+        drawn = [asked[seq] for seq in sorted(drawn_now)]
+    else:
+        drawn = []
     if len(marked) < len(marked_seqs) or not drawn:
         return None
 
@@ -559,7 +574,9 @@ def summary(run_dir: Path, messages: list[blackbox.Message], checked: dict[str, 
         for row in plan if (row["item"].seq, row["digest"]) in stored
     ]
     said = her_messages(run_dir, messages, _ledger_rows(run_dir)) if plan else []
-    sampled = len(sample(run_dir, said, checked, RANDOM_SHARE)) if plan else 0
+    default_draw = sample(run_dir, said, checked, RANDOM_SHARE) if plan else []
+    sampled = len(default_draw)
+    drawn_now = {item.seq for item, why in default_draw if why == "random"}
     over_marks = [(row, fact) for row in answered for fact in row.get("over_marked") or []]
     under_marks = [(row, fact) for row in answered for fact in row.get("under_marked") or []]
     calls = [row for row in records.iter_jsonl(tasks_module.eval_dir(run_dir) / CALLS_FILE) if isinstance(row, dict)]
@@ -576,7 +593,7 @@ def summary(run_dir: Path, messages: list[blackbox.Message], checked: dict[str, 
             "all": _rates(answered),
             "random": _rates([row for row in answered if row.get("why_sampled") == "random"]),
             "marked": _rates([row for row in answered if row.get("why_sampled") == "marked"]),
-            "estimate": _estimate(answered, said, checked),
+            "estimate": _estimate(answered, said, checked, drawn_now),
             "first": _first_tellings(answered, said),
             "over_marks_confirmed": sum(1 for row, fact in over_marks if fact not in row["said"] and fact not in (row.get("partly") or [])),
             "over_marks_checked": len(over_marks),
