@@ -1598,6 +1598,7 @@
             "atlascloud": "Atlas Cloud（モデルアグリゲーター）",
             "standardcompute": "Standard Compute（モデルルーター）",
             "cheaperinference": "Cheaper Inference（モデルゲートウェイ）",
+            "martllm": "MartLLM（モデルゲートウェイ）",
             "vllm_omni": "vLLM-Omni（TTS）",
             "gptsovits": "GPT-SoVITS（セルフホスト）"
         },
@@ -1676,6 +1677,7 @@
             "atlascloud": "Atlas Cloud",
             "standardcompute": "Standard Compute",
             "cheaperinference": "Cheaper Inference",
+            "martllm": "MartLLM",
             "vllm_omni": "vLLM-Omni（TTS）"
         },
         "freeVersionNoApiKey": "無料版はAPIキー不要です",
