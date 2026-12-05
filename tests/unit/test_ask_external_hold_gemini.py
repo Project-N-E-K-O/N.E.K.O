@@ -83,8 +83,31 @@ def _tool_call(call_id: str, name: str, args: dict):
     )
 
 
+class _Clock:
+    """The real time, nudged so that no two readings are equal (a coarse clock may give the same twice).
+
+    Shared by the core modules, the Gemini handler and the test's own readings: what the hold
+    compares (speech heard after she asked, strictly) then follows the order things happen in.
+    """
+
+    last = 0.0
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def time(self) -> float:
+        _Clock.last = max(time.time(), _Clock.last + 1e-6)
+        return _Clock.last
+
+
 async def _setup(monkeypatch):
+    import main_logic.core.tool_calling as tool_calling_module
+    import main_logic.core.turn as turn_module
     import main_logic.omni_realtime_client._gemini_support as gemini_support
+
+    clock = _Clock()
+    for module in (tool_calling_module, turn_module, gemini_support):
+        monkeypatch.setattr(module, "time", clock)
 
     monkeypatch.setattr(
         gemini_support, "types", SimpleNamespace(FunctionResponse=SimpleNamespace)
@@ -139,11 +162,11 @@ async def _setup(monkeypatch):
 
     def user_speaks() -> None:
         # Local VAD heard the user (what _audio.py sets for speech above the threshold).
-        client._user_recent_activity_time = time.time()
+        client._user_recent_activity_time = clock.time()
 
     def quiet() -> None:
         # Long enough after the last AI frame for Gemini to take the next content as a new turn.
-        client._ai_recent_activity_time = time.time() - 10.0
+        client._ai_recent_activity_time = clock.time() - 10.0
 
     return manager, client, feed, user_speaks, quiet, sent, session
 
