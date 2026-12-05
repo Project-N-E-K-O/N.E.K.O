@@ -270,7 +270,7 @@ def test_late_reply_records_only_explicit_declines_after_future_is_gone(declined
 @pytest.mark.parametrize('waiting', [True, False])
 def test_screenshot_reply_correlation_precedes_all_side_effects(reply_id, declined, waiting):
     async def run():
-        from main_logic.core.proactive import _PendingScreenshot
+        from main_logic.core._shared import _PendingScreenshot
 
         future = asyncio.get_running_loop().create_future() if waiting else None
         original_position = {'x': 1}
@@ -376,7 +376,7 @@ def test_retired_screenshot_request_cannot_borrow_replacement_id(monkeypatch, wh
     from main_logic.core import proactive
 
     async def run():
-        from main_logic.core.proactive import _PendingScreenshot
+        from main_logic.core._shared import _PendingScreenshot
 
         waiting = asyncio.get_running_loop().create_future()
         manager = SimpleNamespace(
@@ -444,7 +444,7 @@ def test_old_screenshot_cleanup_cannot_clear_new_future_or_trigger_fallback(monk
         task = asyncio.create_task(LLMSessionManager.request_fresh_screenshot(
             manager, request_id='old', timeout=0.005,
         ))
-        from main_logic.core.proactive import _PendingScreenshot
+        from main_logic.core._shared import _PendingScreenshot
 
         await started.wait()
         old_future = manager._screenshot_requests['old'].future
@@ -689,7 +689,7 @@ def test_standalone_request_leaves_the_proactive_round_owned(monkeypatch):
 @pytest.mark.unit
 @pytest.mark.parametrize('with_round', [False, True])
 def test_legacy_reply_without_id_picks_the_round_or_a_lone_request(with_round):
-    from main_logic.core.proactive import _PendingScreenshot
+    from main_logic.core._shared import _PendingScreenshot
 
     async def run():
         loop = asyncio.get_running_loop()
@@ -715,7 +715,7 @@ def test_legacy_reply_without_id_picks_the_round_or_a_lone_request(with_round):
 
 @pytest.mark.unit
 def test_legacy_reply_without_id_is_dropped_when_ambiguous():
-    from main_logic.core.proactive import _PendingScreenshot
+    from main_logic.core._shared import _PendingScreenshot
 
     async def run():
         loop = asyncio.get_running_loop()

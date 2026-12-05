@@ -21,7 +21,6 @@ Method-only mixin: every instance attribute is assigned in
 
 import asyncio
 import time
-from dataclasses import dataclass
 from typing import Any, Optional
 from main_logic.omni_realtime_client import (
     MultimodalTurnDelivery,
@@ -63,6 +62,8 @@ from ._shared import (
     _proactive_turn_end_kind,
     _proactive_published_text_chunks,
     FreshScreenshot,
+    _PendingScreenshot,
+    _screenshot_requests,
 )
 from .callback_render import (
     _VOICE_OUTCOME_ATTACH_WAIT_S,
@@ -71,33 +72,6 @@ from .callback_render import (
     call_select_callbacks_within_token_budget,
     ws_supports_capability,
 )
-
-
-@dataclass(eq=False)
-class _PendingScreenshot:
-    """One frontend screenshot request awaiting its reply.
-
-    Each ``request_fresh_screenshot`` call owns its own record, keyed by its
-    request ID, so concurrent callers (a proactive round and a main-chat
-    capture) never resolve or clear each other's future or avatar position.
-
-    ``avatar_position`` is deliberately separate from ``_avatar_position``,
-    which every stream_data frame (screen-share frames, proactive single-frame
-    vision) overwrites: only ``resolve_screenshot_request`` writes it, and only
-    the paired request reads it.
-    """
-
-    future: asyncio.Future
-    avatar_position: dict | None = None
-
-
-def _screenshot_requests(manager) -> dict:
-    """The manager's pending screenshot requests by request ID (created lazily)."""
-    requests = getattr(manager, "_screenshot_requests", None)
-    if requests is None:
-        requests = {}
-        manager._screenshot_requests = requests
-    return requests
 
 
 class ProactiveMixin:
@@ -1427,13 +1401,13 @@ class ProactiveMixin:
         # Strategy 1: frontend WebSocket screenshot.
         if self.websocket:
             pending = None
-            requests = _screenshot_requests(self)
+            pending_requests = _screenshot_requests(self)
             try:
                 loop = asyncio.get_running_loop()
                 # One record per request: its future and the avatar position
                 # that arrives with its reply. Another request never shares it.
                 pending = _PendingScreenshot(future=loop.create_future())
-                requests[request_id] = pending
+                pending_requests[request_id] = pending
                 await self.websocket.send_json({
                     "type": "request_screenshot", "request_id": request_id,
                 })
@@ -1477,8 +1451,8 @@ class ProactiveMixin:
                 if pending is not None:
                     if not pending.future.done():
                         pending.future.cancel()
-                    if requests.get(request_id) is pending:
-                        del requests[request_id]
+                    if pending_requests.get(request_id) is pending:
+                        del pending_requests[request_id]
 
         # The initial request carries window constraints; frontend timeouts or disconnects must not expand capture to the desktop.
         if not still_owned():
@@ -1549,7 +1523,7 @@ class ProactiveMixin:
         share frame arriving between this call and the requester waking up would
         silently swap the coordinates.
         """
-        requests = getattr(self, "_screenshot_requests", None) or {}
+        pending_requests = getattr(self, "_screenshot_requests", None) or {}
         active_id = getattr(self, "_proactive_screenshot_request_id", None)
         if request_id is None:
             # Legacy browsers omit the ID. Keep their capture/fallback contract
@@ -1558,11 +1532,11 @@ class ProactiveMixin:
             # correlation until the frontend updates.
             if active_id is not None:
                 request_id = active_id
-            elif len(requests) == 1:
-                request_id = next(iter(requests))
+            elif len(pending_requests) == 1:
+                request_id = next(iter(pending_requests))
             else:
                 return
-        pending = requests.get(request_id)
+        pending = pending_requests.get(request_id)
         if pending is None and request_id != active_id:
             # A reply for a finished or unknown request has no side effects.
             return

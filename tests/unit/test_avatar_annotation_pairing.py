@@ -123,7 +123,7 @@ def test_interleaved_stream_frame_cannot_swap_the_paired_position():
 @pytest.mark.unit
 def test_another_requests_position_is_not_reused():
     """A position held by another request's record never answers this one."""
-    from main_logic.core.proactive import _PendingScreenshot
+    from main_logic.core._shared import _PendingScreenshot
 
     shot = _png_b64(640, 360)
 
