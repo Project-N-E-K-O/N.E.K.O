@@ -77,6 +77,8 @@ DETERMINISTIC_PARTS = ("no_duplicates", "proactive_variety")
 #: is closed or killed, what she is asked back. Not among them: the seed, the names, the models
 #: and routes (what a comparison is made to find out about), ports and waits.
 WORKLOAD_SECTIONS = ("start", "days", "persona", "calendar", "greeting", "routine", "proactive", "visuals", "app_closed", "probes")
+#: Settings of the ``speed`` section that are part of the task: what one message of hers takes.
+MESSAGE_TIMING_KEYS = ("turn_seconds", "type_seconds_per_char", "type_seconds_bounds")
 #: Per part, the list of ``open_to_unasked_entries`` that names what of it an entry no judge is asked about could decide.
 RESTS_ON_UNASKED = {
     "retention_active": "last_day_facts", "retention_anywhere": "last_day_facts",
@@ -154,6 +156,12 @@ def workload_of(config: dict[str, Any]) -> str:
         if isinstance(value, dict) and value.get("enabled") is False:
             value = None
         sections[name] = value or None
+    # How long each message of hers takes on the simulated clock decides how much fits in a moment and what
+    # a crash cuts off: part of the task. How fast the run itself goes is not.
+    speed = config.get("speed") if isinstance(config.get("speed"), dict) else {}
+    timing = {key: speed[key] for key in MESSAGE_TIMING_KEYS if key in speed}
+    if timing:
+        sections["message_timing"] = timing
     return tasks_module._digest_of(sections)
 
 

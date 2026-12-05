@@ -3108,6 +3108,12 @@ def test_runs_that_were_set_other_tasks_are_not_set_side_by_side(run_dir, box):
     drawn_again = json.loads(json.dumps(drawn_otherwise))
     drawn_again["config"]["plan_fingerprint"] = "0123456789abcdef"
     assert report_module.compare(drawn_again, drawn_now)["comparable"] is True
+    # What one message of hers takes on the simulated clock is part of the task; how fast the run goes is not.
+    base = {**config, "calendar": "", "probes": {"enabled": False}, "app_closed": {"crashes": 1}}
+    slow = report_module.workload_of({**base, "speed": {"turn_seconds": [[1.0, 480.0, 480.0]]}})
+    quick = report_module.workload_of({**base, "speed": {"turn_seconds": [[1.0, 20.0, 20.0]]}})
+    assert slow != quick
+    assert report_module.workload_of({**base, "speed": {"turn_seconds": [[1.0, 20.0, 20.0]], "advance_max_real_seconds": 9.0}}) == quick
 
 
 def test_what_a_run_s_reflections_had_on_file_is_read_from_its_last_snapshot(run_dir, box):
