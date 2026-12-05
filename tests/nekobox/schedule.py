@@ -243,9 +243,9 @@ def back_to_work(
     """The sessions, the lunch moment of each day she goes to work marked with how she leaves it.
 
     When the lunch break is over she goes back to work: some days she closes
-    the chat window as she goes, some days she leaves it open. One draw per
-    day, made whether that day has such a moment or not, from a generator of
-    its own: the same seed marks the same days, and nothing else moves.
+    the chat window as she goes, some days she leaves it open. Each day has
+    a generator of its own, from the seed and the day, that nothing else
+    draws from: the same seed marks the same days, and nothing else moves.
     """
     marked: list[PlannedSession] = []
     for session in sessions:

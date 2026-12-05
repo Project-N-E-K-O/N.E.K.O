@@ -1441,7 +1441,7 @@ class Engine:
         self._down_until = until
         self._down_kind = kind
         self._timer = None
-        label =f"{kind}:{how}" if how else kind
+        label = f"{kind}:{how}" if how else kind
         if tell_later:
             self._her["closed"].append(label)
         self._counts[f"app_closed:{label}"] += 1
