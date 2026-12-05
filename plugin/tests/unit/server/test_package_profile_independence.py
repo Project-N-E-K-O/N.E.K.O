@@ -21,7 +21,6 @@ from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.installation_transactions import (
     InstallTransactionError,
     transaction,
-    uninstall,
 )
 from plugin.server.application.plugins import operation_lock
 from plugin.server.application.plugins.operation_lock import plugin_operation_lock
@@ -166,7 +165,11 @@ async def test_install_uninstall_reinstall_preserves_state_and_ignores_package_p
                 directory_path=old, package_filename=package.name, package_sha256="a" * 64,
                 package_id=PLUGIN_ID, profile_dir=str(profile),
             )
-            env.manager.mark_removed(directory_path=old)
+            env.manager.host_state_store.mutate(
+                lambda draft: draft["installs"][f"user:{PLUGIN_ID}"].update(
+                    {"removed": True, "removed_at": "2026-01-01T00:00:00Z"}
+                )
+            )
             old.rmdir()
             if history == "legacy":
                 state_path = env.manager.host_state_store.path
@@ -209,7 +212,7 @@ async def test_install_uninstall_reinstall_preserves_state_and_ignores_package_p
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"user state")
     state_before = {p: p.read_bytes() for p in (layout.config_path, layout.data_dir / "journal.txt", layout.cache_dir / "derived.bin")}
-    removed = await uninstall.uninstall_plugin(PLUGIN_ID)
+    removed = await transaction.uninstall_plugin(PLUGIN_ID)
     assert removed.deleted_from_disk and removed.deleted_profile_dir is None
     assert not first_dir.exists()
     second = await install()
@@ -643,7 +646,6 @@ def test_failed_lock_save_keeps_the_previous_entries(environment, monkeypatch):
             directory_path=plugin_dir, plugin_market_id="market-demo", version="2.0.0",
             package_url="https://example.invalid/demo.neko-plugin",
         ),
-        "mark_removed": lambda: env.manager.mark_removed(directory_path=plugin_dir),
     }
     for name, write in writers.items():
         with pytest.raises(Exception):

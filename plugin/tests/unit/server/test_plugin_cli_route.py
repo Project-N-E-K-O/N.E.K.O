@@ -1203,13 +1203,12 @@ async def test_plugin_cli_install_records_uploaded_package_as_imported(
         set_global_manager(None)
 
     assert response.status_code == 200, response.text
-    installed_dir = user_root / plugin_id
-    source_view = manager.to_api_view(plugin_id, directory_path=installed_dir)
-    assert source_view["source"] == "imported"
-    assert source_view["source_detail"] == {
-        "package_filename": package_path.name,
-        "package_sha256": hashlib.sha256(package_bytes).hexdigest(),
-    }
+    entry = manager.find_active_user_entry(plugin_id)
+    assert entry is not None
+    assert entry.channel == "imported"
+    assert entry.source_detail is not None
+    assert entry.source_detail.package_filename == package_path.name
+    assert entry.source_detail.package_sha256 == hashlib.sha256(package_bytes).hexdigest()
 
 
 @pytest.mark.asyncio
@@ -1338,7 +1337,11 @@ async def test_fresh_install_leaves_verified_retained_profile_unclaimed(
         package_id=plugin_id,
         profile_dir=str(profile_dir),
     )
-    manager.mark_removed(directory_path=previous_target)
+    manager.host_state_store.mutate(
+        lambda draft: draft["installs"][f"user:{previous_target.name}"].update(
+            {"removed": True, "removed_at": "2026-01-01T00:00:00Z"}
+        )
+    )
     shutil.rmtree(previous_target)
     set_global_manager(manager)
     try:
@@ -1394,7 +1397,11 @@ async def test_fresh_install_ignores_profile_owned_by_another_plugin(
         package_id=incoming_id,
         profile_dir=str(profile_dir),
     )
-    manager.mark_removed(directory_path=previous_target)
+    manager.host_state_store.mutate(
+        lambda draft: draft["installs"][f"user:{previous_target.name}"].update(
+            {"removed": True, "removed_at": "2026-01-01T00:00:00Z"}
+        )
+    )
     shutil.rmtree(previous_target)
     set_global_manager(manager)
     try:
@@ -1519,7 +1526,11 @@ async def test_legacy_profile_survives_failure_after_code_promotion(
         package_id=plugin_id,
         profile_dir=str(profile_dir),
     )
-    manager.mark_removed(directory_path=previous_target)
+    manager.host_state_store.mutate(
+        lambda draft: draft["installs"][f"user:{previous_target.name}"].update(
+            {"removed": True, "removed_at": "2026-01-01T00:00:00Z"}
+        )
+    )
     shutil.rmtree(previous_target)
     set_global_manager(manager)
     monkeypatch.setattr(
@@ -1626,18 +1637,18 @@ async def test_market_record_failure_removes_new_code_but_preserves_legacy_profi
         package_id=plugin_id,
         profile_dir=str(profile_dir),
     )
-    owner_manager.mark_removed(directory_path=previous_target)
+    owner_manager.host_state_store.mutate(
+        lambda draft: draft["installs"][f"user:{previous_target.name}"].update(
+            {"removed": True, "removed_at": "2026-01-01T00:00:00Z"}
+        )
+    )
     shutil.rmtree(previous_target)
 
-    class _FailingManager:
-        def record_market_install(self, **_kwargs: object) -> None:
-            raise InstallSourceError("lock_write_failed", "injected source failure")
+    def _fail_mutate(*_args: object, **_kwargs: object) -> object:
+        raise InstallSourceError("lock_write_failed", "injected source failure")
 
+    monkeypatch.setattr(owner_manager.host_state_store, "mutate", _fail_mutate)
     service = PluginCliService()
-    failing_manager = _FailingManager()
-    failing_manager.builtin_root = tmp_path / "builtin"
-    failing_manager.user_root = user_root
-    monkeypatch.setattr(service, "_require_install_source_manager", lambda: failing_manager)
 
     set_global_manager(owner_manager)
     try:
@@ -1705,8 +1716,8 @@ async def test_market_fresh_install_refreshes_after_source_row_commit(
         assert installed_dir is not None
         assert installed_dir.name == plugin_id
         assert installed_dir.parent.parent == user_root / ".g"
-        source_view = manager.to_api_view(plugin_id, directory_path=installed_dir)
-        assert source_view["source"] == "market"
+        entry = manager.entry_for_directory(installed_dir)
+        assert entry is not None and entry.channel == "market"
         assert installed_dir.joinpath("plugin.toml").is_file()
         refresh_calls.append(requested_id)
         return {"success": True, "plugin": {"id": requested_id}}
@@ -1902,7 +1913,8 @@ async def test_market_fresh_refresh_failure_keeps_committed_install_and_warns(
     assert installed_dir.name == plugin_id
     assert installed_dir.parent.parent == user_root / ".g"
     assert installed_dir.joinpath("plugin.toml").is_file()
-    assert manager.to_api_view(plugin_id, directory_path=installed_dir)["source"] == "market"
+    entry = manager.entry_for_directory(installed_dir)
+    assert entry is not None and entry.channel == "market"
     assert "registry refresh" in str(result["install_source_warning"]).lower()
     assert "injected registry refresh failure" in str(result["install_source_warning"])
 
@@ -1945,10 +1957,8 @@ async def test_market_fresh_cancellation_waits_for_post_commit_refresh(
         )
         installed_dir = catalog.resolve_active_dir(plugin_id, include_projects=False)
         assert installed_dir is not None
-        assert manager.to_api_view(
-            plugin_id,
-            directory_path=installed_dir,
-        )["source"] == "market"
+        entry = manager.entry_for_directory(installed_dir)
+        assert entry is not None and entry.channel == "market"
         refresh_started.set()
         await release_refresh.wait()
         return {"success": True}

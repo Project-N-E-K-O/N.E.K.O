@@ -74,7 +74,6 @@ def test_install_source_manager_persists_to_host_state_without_absolute_paths(tm
         package_sha256="ab" * 32,
         profile_dir=str(tmp_path / "profiles" / "demo_plugin"),
     )
-    manager.record_legacy_layout_migrated_id("demo_plugin")
 
     assert manager.state_rev > rev0
     assert host_state_path.is_file()
@@ -82,7 +81,6 @@ def test_install_source_manager_persists_to_host_state_without_absolute_paths(tm
     install_rec = raw["installs"]["user:demo_plugin"]
     assert install_rec["rel_code_path"] == "demo_plugin"
     assert "profile_dir" not in install_rec
-    assert raw["legacy_layout_migrated_ids"] == ["demo_plugin"]
     assert str(tmp_path) not in host_state_path.read_text(encoding="utf-8")
 
 
@@ -155,13 +153,11 @@ def test_install_source_manager_reads_sync_and_writes_are_single_entry_scoped(tm
 
     store.mutate(_seed_alpha)
 
-    # All 6 read paths must observe alpha_plugin immediately via snapshot().
+    # Active read paths must observe alpha_plugin immediately via snapshot().
     assert manager.find_active_user_entry("alpha_plugin") is not None
     assert manager.find_active_market_entry("mkt-alpha") is not None
-    assert manager.to_api_view("alpha_plugin", directory_path=plugin_a)["source"] == "market"
+    assert manager.entry_for_directory(plugin_a) is not None
     assert manager.package_id_for_directory(plugin_a) == "pkg-alpha"
-    assert manager.profile_dir_for_directory(plugin_a) == ""
-    assert manager.current_updated_at == "2026-01-02T00:00:00.000000Z"
 
     # Writing beta_plugin must NOT wipe alpha_plugin's install record or vendor_key.
     manager.record_import(

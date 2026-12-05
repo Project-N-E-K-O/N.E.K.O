@@ -83,7 +83,7 @@ def test_replacement_callers_share_one_narrow_typed_transaction() -> None:
     }
 
     cli_builder_keywords = _call_keywords(
-        plugin_cli_service.PluginCliService._replace_with_generation_transaction,
+        plugin_cli_service.PluginCliService._run_generation_transaction,
         "build_installation_transaction",
     )
     market_builder_keywords = _call_keywords(
@@ -91,7 +91,7 @@ def test_replacement_callers_share_one_narrow_typed_transaction() -> None:
         "build_installation_transaction",
     )
     cli_tx_keywords = _call_keywords(
-        plugin_cli_service.PluginCliService._replace_with_generation_transaction,
+        plugin_cli_service.PluginCliService._run_generation_transaction,
         "install_or_replace",
     )
     market_tx_keywords = _call_keywords(

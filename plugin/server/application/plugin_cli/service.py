@@ -16,7 +16,7 @@ import zipfile
 from concurrent.futures import CancelledError as BuildCancelled
 from datetime import UTC, datetime, timezone
 from pathlib import Path
-from typing import Any, BinaryIO, Literal
+from typing import Any, Awaitable, BinaryIO, Callable, Literal
 
 from plugin.core.entry_points import plugin_package_matches_directory
 from plugin.core.plugin_layout import resolve_plugin_layout
@@ -899,6 +899,54 @@ class PluginCliService:
             await notify_install_committed_async(response)
         return response
 
+    async def _run_generation_transaction(
+        self,
+        *,
+        catalog: PluginCodeCatalog,
+        host_store: HostStateStore,
+        tx_request: InstallTransactionRequest,
+        package_path: Path,
+        target_root: Path,
+        expected_plugin_id: str | None,
+        expected_package_id: str | None,
+        forced_directory_name: str | None,
+        install_source_manager: InstallSourceManager | None,
+        post_stop_pre_commit: Callable[[Path], Awaitable[None]] | None = None,
+        unwrap_transaction_cause: bool = False,
+    ) -> InstallTransactionResult:
+        """Execute ``PluginInstallationTransaction.install_or_replace`` and sync manager."""
+
+        async def prepare_payload(new_plugin_dir: Path) -> dict[str, Any]:
+            return await asyncio.to_thread(
+                self._extract_single_plugin_into_dir_sync,
+                package=package_path,
+                dest_dir=new_plugin_dir,
+                plugins_root=target_root,
+                expected_plugin_id=expected_plugin_id,
+                expected_package_id=expected_package_id,
+                forced_directory_name=forced_directory_name,
+            )
+
+        tx = build_installation_transaction(
+            catalog=catalog,
+            host_state_store=host_store,
+        )
+        try:
+            return await tx.install_or_replace(
+                tx_request,
+                prepare_payload=prepare_payload,
+                post_stop_pre_commit=post_stop_pre_commit,
+            )
+        except InstallTransactionError as exc:
+            if unwrap_transaction_cause:
+                raise exc.cause from exc
+            raise
+        finally:
+            await asyncio.to_thread(
+                self._sync_install_source_manager_sync,
+                install_source_manager,
+            )
+
     async def _replace_with_generation_transaction(
         self,
         *,
@@ -949,14 +997,6 @@ class PluginCliService:
                     target_dir,
                 )
 
-        mock_manual_manager = (
-            manual_manager
-            if manual_manager is not None
-            and not isinstance(getattr(manual_manager, "host_state_store", None), HostStateStore)
-            else None
-        )
-        mock_manual_recorded = False
-
         autostart_approved_for_tx: bool = (
             False
             if plan.manifestless_state
@@ -976,17 +1016,6 @@ class PluginCliService:
             migrate_profiles=not plan.manifestless_state,
             displaced_rel_code_path=old_rel_code_path,
         )
-
-        async def prepare_payload(new_plugin_dir: Path) -> dict[str, Any]:
-            return await asyncio.to_thread(
-                self._extract_single_plugin_into_dir_sync,
-                package=package_path,
-                dest_dir=new_plugin_dir,
-                plugins_root=target_root,
-                expected_plugin_id=plan.plugin_id,
-                expected_package_id=plan.package_id,
-                forced_directory_name=forced_directory_name,
-            )
 
         async def post_stop_pre_commit(new_plugin_dir: Path) -> None:
             if manual_manager is not None:
@@ -1014,51 +1043,18 @@ class PluginCliService:
                         new_plugin_dir=new_plugin_dir,
                     )
 
-        async def post_commit_validate(new_plugin_dir: Path) -> None:
-            nonlocal mock_manual_recorded
-            if mock_manual_manager is not None:
-                mock_manual_recorded = True
-                await asyncio.to_thread(
-                    mock_manual_manager.record_import,
-                    directory_path=new_plugin_dir,
-                    package_filename=package_path.name,
-                    package_sha256=package_sha256,
-                    package_id=plan.package_id,
-                    profile_dir="",
-                )
-
-        tx = build_installation_transaction(
+        return await self._run_generation_transaction(
             catalog=catalog,
-            host_state_store=host_store,
+            host_store=host_store,
+            tx_request=tx_request,
+            package_path=package_path,
+            target_root=target_root,
+            expected_plugin_id=plan.plugin_id,
+            expected_package_id=plan.package_id,
+            forced_directory_name=forced_directory_name,
+            install_source_manager=install_source_manager,
+            post_stop_pre_commit=post_stop_pre_commit,
         )
-        try:
-            tx_result = await tx.install_or_replace(
-                tx_request,
-                prepare_payload=prepare_payload,
-                post_stop_pre_commit=post_stop_pre_commit,
-                post_commit_validate=post_commit_validate if mock_manual_manager is not None else None,
-            )
-        except InstallTransactionError as exc:
-            rollback_status = exc.rollback_status
-            if mock_manual_manager is not None and mock_manual_recorded and manual_entry is not None:
-                try:
-                    await asyncio.to_thread(
-                        mock_manual_manager.restore_entry_for_rollback,
-                        manual_entry,
-                    )
-                except Exception:
-                    rollback_status = "incomplete"
-            await asyncio.to_thread(self._sync_install_source_manager_sync, install_source_manager)
-            if rollback_status != exc.rollback_status:
-                raise InstallTransactionError(
-                    stage=exc.stage,
-                    rollback_status=rollback_status,
-                    cause=exc.cause,
-                ) from exc
-            raise
-
-        await asyncio.to_thread(self._sync_install_source_manager_sync, install_source_manager)
-        return tx_result
 
     async def _install_market_fresh_via_transaction(
         self,
@@ -1134,11 +1130,6 @@ class PluginCliService:
         catalog = self._code_catalog(user_exec_root=policy.user_plugins_root)
         host_store = self._host_state_store() or get_host_state_store()
         mgr = self._require_install_source_manager()
-        mock_market_manager = (
-            mgr
-            if not isinstance(getattr(mgr, "host_state_store", None), HostStateStore)
-            else None
-        )
 
         tx_request = InstallTransactionRequest(
             plugin_id=package_plugin_id,
@@ -1159,53 +1150,18 @@ class PluginCliService:
             migrate_profiles=True,
         )
 
-        async def prepare_payload(new_plugin_dir: Path) -> dict[str, Any]:
-            return await asyncio.to_thread(
-                self._extract_single_plugin_into_dir_sync,
-                package=package_path,
-                dest_dir=new_plugin_dir,
-                plugins_root=policy.user_plugins_root,
-                expected_plugin_id=package_plugin_id or None,
-                expected_package_id=expected_package_id or None,
-                forced_directory_name=forced_directory_name,
-            )
-
-        async def post_commit_validate(new_plugin_dir: Path) -> None:
-            if mock_market_manager is not None:
-                root_id, directory_name = await asyncio.to_thread(
-                    classify_plugin_path,
-                    new_plugin_dir,
-                    builtin_root=mock_market_manager.builtin_root,
-                    user_root=mock_market_manager.user_root,
-                )
-                await asyncio.to_thread(
-                    mock_market_manager.record_market_install,
-                    root_id=root_id,
-                    directory_name=directory_name,
-                    plugin_id=package_plugin_id,
-                    market_detail=market_detail_clean,
-                    package_id=expected_package_id,
-                    profile_dir="",
-                )
-
-        tx = build_installation_transaction(
+        tx_result = await self._run_generation_transaction(
             catalog=catalog,
-            host_state_store=host_store,
+            host_store=host_store,
+            tx_request=tx_request,
+            package_path=package_path,
+            target_root=policy.user_plugins_root,
+            expected_plugin_id=package_plugin_id or None,
+            expected_package_id=expected_package_id or None,
+            forced_directory_name=forced_directory_name,
+            install_source_manager=mgr,
+            unwrap_transaction_cause=True,
         )
-        try:
-            tx_result = await tx.install_or_replace(
-                tx_request,
-                prepare_payload=prepare_payload,
-                post_commit_validate=(
-                    post_commit_validate if mock_market_manager is not None else None
-                ),
-            )
-        except InstallTransactionError as exc:
-            if isinstance(exc.cause, InstallSourceError):
-                raise exc.cause from exc
-            raise exc.cause from exc
-
-        await asyncio.to_thread(self._sync_install_source_manager_sync, mgr)
         refresh_warning = await _refresh_committed_market_install(package_plugin_id)
         if refresh_warning is not None:
             warnings.append(refresh_warning)

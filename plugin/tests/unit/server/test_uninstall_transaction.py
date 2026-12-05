@@ -16,11 +16,9 @@ from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.gc import PluginGarbageCollector
 from plugin.server.application.plugins.installation_transactions.transaction import (
     PluginInstallationTransaction,
+    UninstallPluginError,
     UninstallTransactionError,
     UninstallTransactionResult,
-)
-from plugin.server.application.plugins.installation_transactions.uninstall import (
-    UninstallPluginError,
     uninstall_plugin,
 )
 from plugin.server.domain.errors import ServerDomainError

@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from plugin.server.application.install_source.manager import _execution_root_scope
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure import host_state_store as hss
 from plugin.server.infrastructure.host_state_store import (
@@ -108,11 +107,10 @@ def test_resolve_path_scoped_when_plugin_config_root_differs_from_default(monkey
     assert path_default == (data_root / HOST_STATE_FILENAME).resolve()
     assert scope_default == DEFAULT_EXEC_ROOT_SCOPE
 
-    # Explicit PLUGIN_CONFIG_ROOT differing from default -> 16-hex scoped filename
-    # matching install_source/manager.py:_execution_root_scope exactly.
+    # Explicit PLUGIN_CONFIG_ROOT differing from default -> 16-hex scoped filename.
     monkeypatch.setenv(ENV_PLUGIN_CONFIG_ROOT, str(custom_exec))
     path_scoped, scope_scoped = resolve_host_state_location(state_root=state_root)
-    expected_scope = _execution_root_scope(str(custom_exec))
+    expected_scope = compute_exec_root_scope(str(custom_exec))
     assert len(expected_scope) == 16
     assert scope_scoped == expected_scope
     assert path_scoped == (data_root / f"plugin_host_state.{expected_scope}.json").resolve()

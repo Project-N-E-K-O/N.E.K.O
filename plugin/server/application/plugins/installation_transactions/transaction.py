@@ -1233,6 +1233,50 @@ def build_installation_transaction(
     )
 
 
+UninstallPluginResult = UninstallTransactionResult
+UninstallPluginError = UninstallTransactionError
+
+
+def _resolve_config_path_via_lifecycle_sync(plugin_id: str) -> Path | None:
+    """Fallback resolution for callers whose runtime metadata precedes catalog indexing."""
+    try:
+        from plugin.server.application.plugins.lifecycle_service import (
+            _get_plugin_meta_sync,
+            _resolve_plugin_config_path_sync,
+        )
+
+        meta = _get_plugin_meta_sync(plugin_id)
+        if meta is None:
+            return None
+        return _resolve_plugin_config_path_sync(plugin_id, meta)
+    except Exception:
+        return None
+
+
+async def uninstall_plugin(plugin_id: str) -> UninstallPluginResult:
+    """Uninstall one managed user plugin via :class:`PluginInstallationTransaction`."""
+    catalog = PluginCodeCatalog()
+    active_dir = await asyncio.to_thread(
+        catalog.resolve_active_dir,
+        plugin_id,
+        include_projects=False,
+    )
+    config_path: Path | None = (
+        active_dir / "plugin.toml" if active_dir is not None else None
+    )
+    if config_path is None:
+        config_path = await asyncio.to_thread(
+            _resolve_config_path_via_lifecycle_sync,
+            plugin_id,
+        )
+    tx = PluginInstallationTransaction(catalog=catalog)
+    return await tx.uninstall(
+        plugin_id,
+        config_path=config_path,
+        verify_ownership=True,
+    )
+
+
 __all__ = [
     "FilesystemRollback",
     "InstallTransactionError",
@@ -1242,6 +1286,8 @@ __all__ = [
     "PreferenceAction",
     "RollbackStatus",
     "RuntimeRestart",
+    "UninstallPluginError",
+    "UninstallPluginResult",
     "UninstallTransactionError",
     "UninstallTransactionResult",
     "build_installation_transaction",
@@ -1250,5 +1296,6 @@ __all__ = [
     "revoke_hot_reload_recovery",
     "start_plugin",
     "stop_plugin",
+    "uninstall_plugin",
     "validate_generation_manifest",
 ]

@@ -26,7 +26,6 @@ Legacy ``plugins.lock.json`` parsing lives exclusively in
 from __future__ import annotations
 
 import copy
-import hashlib
 import os
 import threading
 import tomllib
@@ -61,6 +60,7 @@ from plugin.server.infrastructure._legacy_lock_parser import (
 )
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
+    compute_exec_root_scope,
     get_host_state_store,
     make_install_key,
     resolve_host_state_location,
@@ -110,40 +110,6 @@ def _maintenance_mode_error_types() -> tuple[type[BaseException], ...]:
     return (UserDataMaintenanceError,)
 
 
-def _filesystem_is_case_insensitive(path_str: str) -> bool:
-    """Return whether *path_str* sits on a case-insensitive filesystem."""
-    if os.name == "nt":
-        return True
-    probe = Path(os.path.abspath(os.path.expanduser(path_str)))
-    while not probe.exists() and probe.parent != probe:
-        probe = probe.parent
-    while probe.parent != probe:
-        name = probe.name
-        for idx, ch in enumerate(name):
-            swapped = ch.swapcase()
-            if swapped == ch:
-                continue
-            alt = probe.with_name(f"{name[:idx]}{swapped}{name[idx + 1:]}")
-            try:
-                return os.path.samefile(probe, alt)
-            except OSError:
-                return False
-        probe = probe.parent
-    return False
-
-
-def _execution_root_scope(config_root: str) -> str:
-    """Return stable 16-hex scope hash matching ``compute_exec_root_scope``."""
-    raw = os.path.abspath(os.path.expanduser(config_root))
-    if _filesystem_is_case_insensitive(raw):
-        comparable = os.path.normcase(raw)
-        if comparable == raw:
-            comparable = raw.casefold()
-    else:
-        comparable = os.path.normpath(raw)
-    return hashlib.sha256(comparable.encode("utf-8")).hexdigest()[:16]
-
-
 def _shared_state_lock_path(*, state_root: Path | None = None) -> Path:
     """Resolve the shared (unscoped) lock file path for operation locking."""
     override = os.environ.get("NEKO_PLUGIN_INSTALL_LOCK_PATH", "").strip()
@@ -170,7 +136,7 @@ def resolve_lock_path(*, state_root: Path | None = None) -> Path:
     base_lock = _shared_state_lock_path(state_root=state_root)
     execution_root = os.environ.get("PLUGIN_CONFIG_ROOT", "").strip()
     if execution_root:
-        scope = _execution_root_scope(execution_root)
+        scope = compute_exec_root_scope(execution_root)
         return base_lock.with_name(f"plugins.{scope}.lock.json").resolve(strict=False)
     return base_lock
 
@@ -565,25 +531,8 @@ class InstallSourceManager:
         err = self._host_store.corrupt_error
         return str(err) if err is not None else None
 
-    @property
-    def current_updated_at(self) -> str:
-        return self.snapshot().updated_at
-
     def list_legacy_layout_migrated_ids(self) -> list[str]:
         return self._host_store.list_legacy_layout_migrated_ids()
-
-    def record_legacy_layout_migrated_id(self, plugin_id: str) -> None:
-        cleaned = (plugin_id or "").strip()
-        if not cleaned:
-            return
-
-        def _append(draft: dict[str, Any]) -> None:
-            ids = draft.setdefault("legacy_layout_migrated_ids", [])
-            if isinstance(ids, list) and cleaned not in ids:
-                ids.append(cleaned)
-                ids.sort()
-
-        self._host_store.mutate(_append)
 
     def _enter_degraded_locked(self, reason: str) -> None:
         self._read_only = True
@@ -1262,78 +1211,6 @@ class InstallSourceManager:
         )
         return entry, list(warnings_box)
 
-    def mark_removed(
-        self,
-        *,
-        directory_path: Path,
-        reason: str | None = None,
-    ) -> LockEntry | None:
-        """Soft-delete the user entry at *directory_path*."""
-        _ = reason
-        root_id, directory_name = self._classify_writable_user_dir(
-            directory_path, action="mark_removed"
-        )
-        with self._lock:
-            self._require_writable_locked("mark_removed")
-            self._refresh_store_locked()
-            self._require_writable_locked("mark_removed")
-
-            install_key = make_install_key(root_id, directory_name)
-            now = self._now_iso()
-            doc = self._host_store.snapshot()
-            existing_raw = (doc.get("installs") or {}).get(install_key)
-            if not isinstance(existing_raw, dict):
-                self._profile_dirs.pop((root_id, directory_name), None)
-                return None
-
-            existing_entry = _install_record_to_entry(
-                existing_raw, now=now, profile_dirs=self._profile_dirs
-            )
-            if existing_entry is None:
-                return None
-            if existing_entry.removed:
-                return existing_entry
-
-            def _apply(draft: dict[str, Any]) -> None:
-                installs = draft.get("installs") or {}
-                target = installs.get(install_key)
-                if not isinstance(target, dict) or bool(target.get("removed", False)):
-                    return
-                target["removed"] = True
-                target["removed_at"] = now
-                target["updated_at"] = now
-                meta = draft.setdefault("install_source_meta", {})
-                if isinstance(meta, dict):
-                    meta["updated_at"] = now
-
-            self._host_store.mutate(_apply)
-            self._profile_dirs.pop((root_id, directory_name), None)
-            updated_doc = self._host_store.snapshot()
-            updated_raw = (updated_doc.get("installs") or {}).get(install_key)
-            if isinstance(updated_raw, dict):
-                return _install_record_to_entry(
-                    updated_raw, now=now, profile_dirs=self._profile_dirs
-                )
-            return None
-
-    def restore_entry_for_rollback(self, entry: LockEntry) -> None:
-        """Restore a pre-upgrade :class:`LockEntry` after a failed upgrade."""
-        if entry.root_id == "builtin":
-            raise InstallSourceError(
-                "BUILTIN_CHANNEL_LOCKED",
-                "InstallSourceManager.restore_entry_for_rollback: builtin channel is locked",
-            )
-
-        def _build(_existing: LockEntry | None, _now: str) -> _PreparedEntryUpdate:
-            return _PreparedEntryUpdate(entry=entry)
-
-        self._mutate_single_entry(
-            action="restore_entry_for_rollback",
-            root_id=entry.root_id,
-            directory_name=entry.directory_name,
-            builder=_build,
-        )
-
     def entry_for_directory(
         self,
         directory_path: Path,
@@ -1368,15 +1245,6 @@ class InstallSourceManager:
     ) -> str:
         entry = self.entry_for_directory(directory_path, include_removed=include_removed)
         return entry.package_id if entry is not None else ""
-
-    def profile_dir_for_directory(
-        self,
-        directory_path: Path,
-        *,
-        include_removed: bool = False,
-    ) -> str:
-        entry = self.entry_for_directory(directory_path, include_removed=include_removed)
-        return entry.profile_dir if entry is not None else ""
 
     def find_active_market_entry(self, plugin_ref: str) -> LockEntry | None:
         """Find the active user ``channel='market'`` entry for *plugin_ref*."""
@@ -1418,52 +1286,6 @@ class InstallSourceManager:
             return list(snap.entries)
         return [entry for entry in snap.entries if not entry.removed]
 
-    def to_api_view(
-        self,
-        plugin_id: str,
-        *,
-        directory_path: Path | None = None,
-    ) -> dict[str, Any]:
-        """Return the ``install_source`` API sub-object for a plugin."""
-        entries = self.snapshot().entries
-        matched: LockEntry | None = None
-
-        if directory_path is not None:
-            try:
-                root_id, directory_name = classify_plugin_path(
-                    directory_path,
-                    builtin_root=self.builtin_root,
-                    user_root=self.user_root,
-                )
-            except InstallSourceError:
-                root_id, directory_name = None, None  # type: ignore[assignment]
-            if root_id is not None:
-                for entry in entries:
-                    if not entry.removed and entry.root_id == root_id and entry.directory_name == directory_name:
-                        matched = entry
-                        break
-
-        if matched is None and plugin_id:
-            for root_priority in ("builtin", "user"):
-                for entry in entries:
-                    if not entry.removed and entry.root_id == root_priority and entry.plugin_id == plugin_id:
-                        matched = entry
-                        break
-                if matched is not None:
-                    break
-
-        if matched is None:
-            return dict(_DEFAULT_INSTALL_SOURCE)
-
-        return {
-            "channel": matched.channel,
-            "source": matched.channel,
-            "reason": matched.reason,
-            "installed_at": matched.installed_at,
-            "updated_at": matched.updated_at,
-            "source_detail": _serialize_source_detail_for_json(matched.source_detail),
-        }
-
 
 __all__ = [
     "_DEFAULT_INSTALL_SOURCE",
@@ -1472,8 +1294,6 @@ __all__ = [
     "_TS_FORMAT",
     "_UNSET",
     "_coerce_market_detail_dict",
-    "_execution_root_scope",
-    "_filesystem_is_case_insensitive",
     "_maintenance_mode_error_types",
     "_normalize_ts",
     "_parse_source_detail",

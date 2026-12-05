@@ -137,29 +137,6 @@ def test_market_install_single_write(tmp_path: Path) -> None:
     assert e.installed_at == e.updated_at
 
 
-def test_plugins_endpoint_injects_install_source(tmp_path: Path) -> None:
-    """to_api_view returns correct sub-object + default for unknown plugin_id."""
-    mgr, _, user_root, _ = _build_mgr(tmp_path)
-    target = user_root / "p"
-    target.mkdir()
-    mgr.record_import(
-        directory_path=target,
-        package_filename="p.neko-plugin",
-        package_sha256="e" * 64,
-    )
-    view = mgr.to_api_view("p", directory_path=target)
-    assert view["source"] == "imported"
-    assert view["source_detail"]["package_sha256"] == "e" * 64
-
-    view_miss = mgr.to_api_view("unknown")
-    assert view_miss == {
-        "source": "unknown",
-        "reason": None,
-        "installed_at": None,
-        "source_detail": None,
-    }
-
-
 def test_soft_delete_via_reconcile(tmp_path: Path) -> None:
     """Disk directory disappears -> reconcile soft-deletes the entry."""
     mgr, _, user_root, _ = _build_mgr(tmp_path)
@@ -254,8 +231,8 @@ def test_shared_state_keeps_explicit_execution_root_provenance_isolated(
     assert second_entry.removed is False
 
 
-def test_mark_removed_flips_and_preserves_audit(tmp_path: Path) -> None:
-    """mark_removed soft-deletes while preserving installed_at / source_detail."""
+def test_package_id_for_directory_after_reconcile_soft_delete(tmp_path: Path) -> None:
+    """Reconcile soft-deletes missing directory while preserving package_id audit."""
     mgr, _, user_root, _ = _build_mgr(tmp_path)
     target = user_root / "plugin_to_delete"
     target.mkdir()
@@ -266,7 +243,8 @@ def test_mark_removed_flips_and_preserves_audit(tmp_path: Path) -> None:
         package_id="deleted-package",
     )
     before = mgr.list_entries()[0]
-    mgr.mark_removed(directory_path=target)
+    target.rmdir()
+    mgr.reconcile()
 
     all_entries = mgr.list_entries(include_removed=True)
     assert len(all_entries) == 1
@@ -279,32 +257,6 @@ def test_mark_removed_flips_and_preserves_audit(tmp_path: Path) -> None:
     assert mgr.list_entries() == []
     assert mgr.package_id_for_directory(target) == ""
     assert mgr.package_id_for_directory(target, include_removed=True) == "deleted-package"
-
-
-def test_mark_removed_idempotent_and_builtin_locked(tmp_path: Path) -> None:
-    """mark_removed: repeat call is a no-op; builtin rejected."""
-    mgr, builtin_root, user_root, host_state_path = _build_mgr(tmp_path)
-    target = user_root / "p"
-    target.mkdir()
-    mgr.record_import(
-        directory_path=target,
-        package_filename="p.neko-plugin",
-        package_sha256="a" * 64,
-    )
-    mgr.mark_removed(directory_path=target)
-    rev1 = mgr.state_rev
-    removed_at1 = mgr.list_entries(include_removed=True)[0].removed_at
-    time.sleep(0.02)
-    mgr.mark_removed(directory_path=target)
-    assert mgr.state_rev == rev1
-    assert mgr.list_entries(include_removed=True)[0].removed_at == removed_at1
-    assert host_state_path.is_file()
-
-    builtin_target = builtin_root / "core"
-    builtin_target.mkdir()
-    with pytest.raises(InstallSourceError) as info:
-        mgr.mark_removed(directory_path=builtin_target)
-    assert info.value.code == "BUILTIN_CHANNEL_LOCKED"
 
 
 def test_record_market_captures_previous_version_on_upgrade(tmp_path: Path) -> None:

@@ -5,9 +5,9 @@ from pathlib import Path
 import pytest
 
 import plugin.settings as settings
-from plugin.server.application.install_source import manager as manager_module
 from plugin.server.application.install_source.manager import resolve_lock_path
 from plugin.server.application.plugin_cli.paths import PluginCliPathPolicy
+from plugin.server.infrastructure import host_state_store as host_state_module
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -17,23 +17,22 @@ def test_execution_root_scope_folds_case_only_on_case_insensitive_filesystems(
 ) -> None:
     upper = "C:/Users/Neko/Plugins"
     lower = "C:/Users/Neko/plugins"
-    monkeypatch.setattr(manager_module.os.path, "normcase", lambda value: value)
 
     monkeypatch.setattr(
-        manager_module,
+        host_state_module,
         "_filesystem_is_case_insensitive",
         lambda _path: True,
     )
-    assert manager_module._execution_root_scope(upper) == manager_module._execution_root_scope(
+    assert host_state_module.compute_exec_root_scope(upper) == host_state_module.compute_exec_root_scope(
         lower
     )
 
     monkeypatch.setattr(
-        manager_module,
+        host_state_module,
         "_filesystem_is_case_insensitive",
         lambda _path: False,
     )
-    assert manager_module._execution_root_scope(upper) != manager_module._execution_root_scope(
+    assert host_state_module.compute_exec_root_scope(upper) != host_state_module.compute_exec_root_scope(
         lower
     )
 
@@ -45,12 +44,12 @@ def test_execution_root_scope_preserves_unicode_distinctions_on_sensitive_filesy
     composed = tmp_path / "caf\N{LATIN SMALL LETTER E WITH ACUTE}"
     decomposed = tmp_path / "cafe\N{COMBINING ACUTE ACCENT}"
     monkeypatch.setattr(
-        manager_module,
+        host_state_module,
         "_filesystem_is_case_insensitive",
         lambda _path: False,
     )
 
-    assert manager_module._execution_root_scope(str(composed)) != manager_module._execution_root_scope(
+    assert host_state_module.compute_exec_root_scope(str(composed)) != host_state_module.compute_exec_root_scope(
         str(decomposed)
     )
 

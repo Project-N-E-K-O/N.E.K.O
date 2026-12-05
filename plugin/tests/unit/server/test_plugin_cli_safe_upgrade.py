@@ -42,35 +42,31 @@ def _default_replacement_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(replacement_transaction, "start_plugin", no_op)
 
 
-class _ManualTakeoverManager:
-    def __init__(self, entry: LockEntry) -> None:
-        self.entry = entry
-        self.is_degraded = False
-        self.restore_calls = 0
+def _build_manual_takeover_manager(
+    tmp_path: Path,
+    *,
+    plugins_root: Path,
+    builtin_root: Path | None = None,
+):
+    from plugin.server.application.install_source import (
+        InstallSourceManager,
+        PluginDirectoryScanner,
+    )
 
-    def entry_for_directory(
-        self,
-        _directory_path: Path,
-        *,
-        include_removed: bool = False,
-    ) -> LockEntry | None:
-        assert include_removed is False
-        return self.entry
-
-    def package_id_for_directory(self, _directory_path: Path) -> str:
-        return self.entry.package_id
-
-    def record_import(self, *, directory_path: Path, **_kwargs: object) -> None:
-        self.entry = replace(
-            self.entry,
-            directory_name=directory_path.name,
-            channel="imported",
-            updated_at="2026-08-29T00:00:01.000000Z",
-        )
-
-    def restore_entry_for_rollback(self, entry: LockEntry) -> None:
-        self.restore_calls += 1
-        self.entry = entry
+    resolved_builtin = builtin_root or (tmp_path / "builtin")
+    resolved_builtin.mkdir(parents=True, exist_ok=True)
+    plugins_root.mkdir(parents=True, exist_ok=True)
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    mgr = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=resolved_builtin,
+        user_root=plugins_root,
+        scanner=PluginDirectoryScanner(resolved_builtin, plugins_root, host_state_store=store),
+        host_state_store=store,
+    )
+    mgr.load()
+    mgr.reconcile()
+    return mgr
 
 
 def _manual_entry() -> LockEntry:
@@ -984,8 +980,9 @@ async def test_local_manual_takeover_fails_closed_when_install_source_is_degrade
     build_plugin(source, package_path)
     plugins_root = tmp_path / "plugins"
     _write_plugin(plugins_root, "demo", "1.0.0")
-    manager = _ManualTakeoverManager(_manual_entry())
-    manager.is_degraded = True
+    manager = _build_manual_takeover_manager(tmp_path, plugins_root=plugins_root)
+    manager._enter_degraded_locked("test_degraded")
+    manager.reconcile()
 
     import plugin.settings as plugin_settings
     import plugin.server.application.plugin_cli.service as service_module
@@ -1019,7 +1016,7 @@ async def test_local_package_manual_takeover_requires_bound_plan_and_records_imp
     manual_dir = _write_plugin(plugins_root, "demo", "1.0.0")
     (manual_dir / "manual.py").write_text("ORIGINAL = True\n", encoding="utf-8")
     profiles_root = tmp_path / "profiles"
-    manager = _ManualTakeoverManager(_manual_entry())
+    manager = _build_manual_takeover_manager(tmp_path, plugins_root=plugins_root)
 
     import plugin.settings as plugin_settings
     import plugin.server.application.plugin_cli.service as service_module
@@ -1050,7 +1047,8 @@ async def test_local_package_manual_takeover_requires_bound_plan_and_records_imp
     )
 
     assert result["operation"] == "upgrade"
-    assert manager.entry.channel == "imported"
+    entry = manager.find_active_user_entry("demo")
+    assert entry is not None and entry.channel == "imported"
     assert not (manual_dir / "manual.py").exists()
 
 
@@ -1068,15 +1066,19 @@ async def test_local_manual_takeover_reloads_ownership_inside_operation_lock(
     manual_dir = _write_plugin(plugins_root, "demo", "1.0.0")
     sentinel = manual_dir / "manual.py"
     sentinel.write_text("ORIGINAL = True\n", encoding="utf-8")
-    manager = _ManualTakeoverManager(_manual_entry())
+    manager = _build_manual_takeover_manager(tmp_path, plugins_root=plugins_root)
     load_calls = 0
 
     def reload_changed_owner() -> None:
         nonlocal load_calls
         load_calls += 1
-        manager.entry = _managed_entry()
+        manager.host_state_store.mutate(
+            lambda draft: draft["installs"][make_install_key("user", "demo")].update(
+                {"channel": "imported", "package_id": "demo"}
+            )
+        )
 
-    manager.load = reload_changed_owner  # type: ignore[attr-defined]
+    monkeypatch.setattr(manager, "load", reload_changed_owner)
 
     import plugin.settings as plugin_settings
     import plugin.server.application.plugin_cli.service as service_module
@@ -1117,7 +1119,7 @@ async def test_local_manual_takeover_leaves_unowned_package_profile_untouched(
     profile_dir.mkdir(parents=True)
     sentinel = profile_dir / "custom.toml"
     sentinel.write_text("belongs_to_user = true\n", encoding="utf-8")
-    manager = _ManualTakeoverManager(_manual_entry())
+    manager = _build_manual_takeover_manager(tmp_path, plugins_root=plugins_root)
 
     import plugin.settings as plugin_settings
     import plugin.server.application.plugin_cli.service as service_module
@@ -1145,7 +1147,8 @@ async def test_local_manual_takeover_leaves_unowned_package_profile_untouched(
         confirmation_token=str(plan["confirmation_token"]),
     )
     assert result["profile_dir"] is None
-    assert manager.entry.channel == "imported"
+    entry = manager.find_active_user_entry("demo")
+    assert entry is not None and entry.channel == "imported"
     assert sentinel.read_text(encoding="utf-8") == "belongs_to_user = true\n"
     installed_dir = Path(result["installed_plugins"][0]["target_dir"])
     assert installed_dir.is_dir()
@@ -1167,7 +1170,7 @@ async def test_local_manual_takeover_revalidates_backup_after_stop(
     manual_dir = _write_plugin(plugins_root, "demo", "1.0.0")
     sentinel = manual_dir / "manual.py"
     sentinel.write_text("confirmed = true\n", encoding="utf-8")
-    manager = _ManualTakeoverManager(_manual_entry())
+    manager = _build_manual_takeover_manager(tmp_path, plugins_root=plugins_root)
 
     import plugin.settings as plugin_settings
     import plugin.server.application.plugin_cli.service as service_module
@@ -1208,8 +1211,8 @@ async def test_local_manual_takeover_revalidates_backup_after_stop(
 
     assert exc_info.value.code == "PLUGIN_UPGRADE_ROLLED_BACK"
     assert sentinel.read_text(encoding="utf-8") == "edited_during_stop = true\n"
-    assert manager.entry.channel == "manual"
-    assert manager.restore_calls == 0
+    entry = manager.find_active_user_entry("demo")
+    assert entry is not None and entry.channel == "manual"
 
 
 @pytest.mark.asyncio
@@ -1227,7 +1230,11 @@ async def test_local_package_takes_over_exact_manual_slot_alongside_builtin(
     plugins_root = tmp_path / "plugins"
     manual_dir = _write_plugin(plugins_root, "demo", "1.0.0")
     (manual_dir / "manual.py").write_text("ORIGINAL = True\n", encoding="utf-8")
-    manager = _ManualTakeoverManager(_manual_entry())
+    manager = _build_manual_takeover_manager(
+        tmp_path,
+        plugins_root=plugins_root,
+        builtin_root=builtin_root,
+    )
 
     import plugin.settings as plugin_settings
     import plugin.server.application.plugin_cli.service as service_module
@@ -1254,7 +1261,8 @@ async def test_local_package_takes_over_exact_manual_slot_alongside_builtin(
     assert plan["action"] == "upgrade"
     assert plan["reason"] == "manual_takeover"
     assert result["operation"] == "upgrade"
-    assert manager.entry.channel == "imported"
+    entry = manager.find_active_user_entry("demo")
+    assert entry is not None and entry.channel == "imported"
     installed_dir = Path(result["installed_plugins"][0]["target_dir"])
     assert installed_dir.name == "demo"
     assert installed_dir.parent.parent == plugins_root / ".g"
@@ -1277,8 +1285,9 @@ async def test_failed_local_manual_takeover_restores_directory_and_lock_entry(
     sentinel = manual_dir / "manual.py"
     sentinel.write_text("ORIGINAL = True\n", encoding="utf-8")
     profiles_root = tmp_path / "profiles"
-    original_entry = _manual_entry()
-    manager = _ManualTakeoverManager(original_entry)
+    manager = _build_manual_takeover_manager(tmp_path, plugins_root=plugins_root)
+    original_entry = manager.find_active_user_entry("demo")
+    assert original_entry is not None
 
     import plugin.settings as plugin_settings
     import plugin.server.application.plugin_cli.service as service_module
@@ -1313,8 +1322,7 @@ async def test_failed_local_manual_takeover_restores_directory_and_lock_entry(
 
     assert exc_info.value.code == "PLUGIN_UPGRADE_ROLLED_BACK"
     assert sentinel.read_text(encoding="utf-8") == "ORIGINAL = True\n"
-    assert manager.entry == original_entry
-    assert manager.restore_calls == 1
+    assert manager.find_active_user_entry("demo") == original_entry
     assert not (profiles_root / "demo").exists()
 
 

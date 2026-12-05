@@ -768,7 +768,7 @@ def _uninstalled_plugin_cutoffs(manager) -> dict[str, datetime] | None:
             pending_gc_keys=pending_gc_keys,
         ):
             when = _parse_time(entry.removed_at)
-            # Builtins cannot be uninstalled (mark_removed rejects them); a
+            # Builtins cannot be uninstalled; a
             # builtin tombstone only means the directory vanished, e.g. on
             # a branch switch or an update, which is no uninstall.
             if not entry.plugin_id or when is None or entry.root_id == "builtin":

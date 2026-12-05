@@ -17,7 +17,6 @@ from plugin.server.application.plugins import query_service as query_module
 from plugin.server.application.plugins import lifecycle_service as module
 from plugin.server.application.plugins.metadata_scanner import IsolatedPluginMetadata
 from plugin.server.application.plugins import operation_lock as operation_lock_module
-import plugin.server.application.plugins.installation_transactions.uninstall as uninstall_module
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure import runtime_overrides as runtime_overrides_module
 from plugin.sdk.plugin.decorators import plugin_entry
@@ -215,12 +214,6 @@ class _FakeInstallSourceManager:
         del include_removed
         return self.package_id
 
-    def mark_removed(self, *, directory_path: Path) -> None:
-        self.marked_removed.append(directory_path)
-
-    def restore_entry_for_rollback(self, entry: object) -> None:
-        self.restored_entries.append(entry)
-
     def entry_for_directory(
         self,
         directory_path: Path,
@@ -238,15 +231,6 @@ class _FakeInstallSourceManager:
             directory_name=directory_path.name,
             removed=False,
         )
-
-    def profile_dir_for_directory(
-        self,
-        _directory_path: Path,
-        *,
-        include_removed: bool = False,
-    ) -> str:
-        del include_removed
-        return self.profile_dir
 
     def list_entries(self) -> list[SimpleNamespace]:
         if self.list_entries_error is not None:

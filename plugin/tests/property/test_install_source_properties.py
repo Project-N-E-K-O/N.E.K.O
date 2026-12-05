@@ -398,7 +398,7 @@ def test_property_10_record_market_captures_previous_version(tmp_path: Path) -> 
 
 
 def test_property_11_builtin_channel_locked(tmp_path: Path) -> None:
-    """record_import / record_market / mark_removed all refuse builtin paths."""
+    """record_import / record_market both refuse builtin paths."""
     mgr = _make_manager(tmp_path)
     builtin_target = mgr.builtin_root / "core"
     builtin_target.mkdir(parents=True, exist_ok=True)
@@ -417,30 +417,3 @@ def test_property_11_builtin_channel_locked(tmp_path: Path) -> None:
             package_url="url",
         )
     assert info.value.code == "BUILTIN_CHANNEL_LOCKED"
-    with pytest.raises(InstallSourceError) as info:
-        mgr.mark_removed(directory_path=builtin_target)
-    assert info.value.code == "BUILTIN_CHANNEL_LOCKED"
-
-
-def test_property_12_to_api_view_path_priority(tmp_path: Path) -> None:
-    """to_api_view: path match beats plugin_id match; miss returns default shape."""
-    mgr = _make_manager(tmp_path)
-    target = mgr.user_root / "my_plugin"
-    target.mkdir(parents=True, exist_ok=True)
-    mgr.record_import(
-        directory_path=target,
-        package_filename="my.neko-plugin",
-        package_sha256="c" * 64,
-    )
-    # Path matches even if plugin_id input is wrong
-    view = mgr.to_api_view("nonexistent", directory_path=target)
-    assert view["source"] == "imported"
-    # plugin_id fallback
-    view2 = mgr.to_api_view("my_plugin", directory_path=None)
-    assert view2["source"] == "imported"
-    # Miss returns default
-    view3 = mgr.to_api_view("unknown_plugin", directory_path=None)
-    assert view3 == {
-        "source": "unknown", "reason": None,
-        "installed_at": None, "source_detail": None,
-    }

@@ -19,6 +19,8 @@ from .transaction import (
     PreferenceAction,
     RollbackStatus,
     RuntimeRestart,
+    UninstallPluginError,
+    UninstallPluginResult,
     UninstallTransactionError,
     UninstallTransactionResult,
     build_installation_transaction,
@@ -27,12 +29,8 @@ from .transaction import (
     revoke_hot_reload_recovery,
     start_plugin,
     stop_plugin,
-    validate_generation_manifest,
-)
-from .uninstall import (
-    UninstallPluginError,
-    UninstallPluginResult,
     uninstall_plugin,
+    validate_generation_manifest,
 )
 
 __all__ = [
