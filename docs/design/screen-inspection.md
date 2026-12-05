@@ -23,9 +23,12 @@ Evidence instructions are short, appear once per result and preserve literal cod
 ## Lifetime and permission boundaries
 
 - Responses must match both the requesting WebSocket and request ID. A replaced session, speech turn, or connection cannot receive the old result.
-- Frontend capture checks the existing vision/tutorial and remembered-window gates before and after asynchronous native calls. Region reads revalidate the current shared scope before returning cached pixels.
+- Only a reply to the user's own input may read the screen. Agent-callback, greeting and other proactive replies also run the tool loop (`prompt_ephemeral`); a call from one returns `not_user_turn` without capturing. A call from an ended or replaced turn returns `superseded`.
+- Screen reads pass the same two gates as proactive screenshots: privacy mode (`proactiveVisionEnabled`, live and saved) and the Screen Share switch (`proactiveVisionChatEnabled`). The backend rechecks both at every permission check, including after image work and at each provider request; unreadable settings decline. The frontend checks consent on both sides (`isVisionConsentHeldNow`) and the switch in this window and in the latest saved setting.
+- Frontend capture checks those gates, the tutorial gate and the remembered-window gate before and after asynchronous native calls. Region reads revalidate the current shared scope before returning cached pixels.
+- Every captured frame (overview and window) goes through the proactive self-UI mask (#3474) before it is sent, so N.E.K.O's own chat history and option areas are painted over when their position is known. A frame the mask drops is a capture failure.
 - Native full-desktop sharing permits all enumerated native windows, including windows on other displays and possibly occluded/minimized windows when the platform exposes their pixels. It is not restricted to windows visible on the selected display. Selecting one shared window limits enumeration and capture to that window. A browser/window media stream cannot fall back to a desktop capture.
-- Native enumeration that may open a Linux portal is skipped. An already shared media stream can still supply an overview; absent capabilities fail explicitly.
+- Native enumeration that may open a Linux portal is skipped. An already shared media stream can still supply an overview. With nothing shared, no desktop-shell source and no remembered window, the overview falls back to the whole-desktop backend screenshot (`/api/screenshot`, loopback only), the same last resort proactive chat uses. Restricted scopes and window reads never fall back; other missing capabilities fail explicitly. Inspection still never opens a picker, remaps the selected source or acquires a new stream.
 - Cache limits are four images, 40 million aggregate pixels, and a 120-second expiry. Each decoded image is limited to 25 million pixels. The data URL ceiling is 12 MiB, below the WebSocket transport ceiling.
 - Decode, crop, and preview generation run in worker threads; ownership is checked after awaited image work before publication.
 - Screen tools may deliver four tool images per turn for overview/window/detail/re-check. Other tools keep their existing count limit, and the existing aggregate byte ceiling is unchanged. Offline tool iteration capacity is six; turns with no tool calls still finish in one provider response.
@@ -58,7 +61,7 @@ Historical three-tool revision (not the compact revision): fourteen live prompts
 ## Automated checks
 
 ```sh
-python -m pytest -q tests/unit/test_screen_inspection.py tests/unit/test_screen_inspection_streaming.py tests/frontend/test_screen_inspection_bridge.py
+uv run pytest -q tests/unit/test_screen_inspection.py tests/unit/test_screen_inspection_streaming.py tests/frontend/test_screen_inspection_bridge.py
 node tests/frontend/screen_inspection.mjs
 ```
 
