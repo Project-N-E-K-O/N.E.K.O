@@ -2,15 +2,14 @@
 
 Readiness is not "the port answers": the backend publishes a runtime record and
 every service answers ``/health`` with an application signature plus the shared
-instance id. A random process squatting on 48911 must not look like a success.
+instance id. A random process squatting on 48911 must not look like a success,
+and neither must a *different* N.E.K.O instance that happened to win the ports.
 """
 
 from __future__ import annotations
 
 import dataclasses
 import json
-import os
-import platform
 import subprocess
 import sys
 import threading
@@ -20,6 +19,8 @@ import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
+from utils.single_instance import legacy_state_dirs, record_path as official_record_path
+
 from .config import LauncherConfig
 from .logbus import LogBus
 
@@ -27,19 +28,19 @@ HEALTH_APP_SIGNATURE = "N.E.K.O"
 HEALTH_PATHS = ("/health",)
 SERVICE_PORTS = ("MAIN_SERVER_PORT", "MEMORY_SERVER_PORT", "TOOL_SERVER_PORT")
 
+#: Local probes must never go through a system/HTTP proxy.
+_HEALTH_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def runtime_record_candidates() -> list[Path]:
+    """Current record plus the legacy locations older builds may have written."""
+    paths = [official_record_path()]
+    paths.extend(directory / "launcher.json" for directory in legacy_state_dirs())
+    return paths
+
 
 def runtime_record_path() -> Path:
-    """Where the backend publishes its instance record (mirrors launcher_core)."""
-    override = os.environ.get("NEKO_RUNTIME_RECORD")
-    if override:
-        return Path(override).expanduser()
-    if sys.platform == "win32":
-        base = os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local")
-    elif sys.platform == "darwin":
-        base = Path.home() / "Library" / "Application Support"
-    else:
-        base = os.environ.get("XDG_STATE_HOME") or (Path.home() / ".local" / "state")
-    return Path(base) / "N.E.K.O.runtime" / "launcher.json"
+    return official_record_path()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -55,8 +56,7 @@ class RuntimeRecord:
         return self.state in {"ready", "running", "starting"}
 
 
-def read_runtime_record(path: Path | None = None) -> RuntimeRecord | None:
-    path = path or runtime_record_path()
+def _parse_record(path: Path) -> RuntimeRecord | None:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -81,11 +81,20 @@ def read_runtime_record(path: Path | None = None) -> RuntimeRecord | None:
     )
 
 
+def read_runtime_record(path: Path | None = None) -> RuntimeRecord | None:
+    candidates = [path] if path is not None else runtime_record_candidates()
+    for candidate in candidates:
+        record = _parse_record(candidate)
+        if record is not None:
+            return record
+    return None
+
+
 def http_health(port: int, *, timeout: float = 1.5) -> dict | None:
-    """GET /health and return the payload when it really is N.E.K.O."""
+    """GET /health directly (no proxy) and return it only when it really is N.E.K.O."""
     for path in HEALTH_PATHS:
         try:
-            with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=timeout) as response:
+            with _HEALTH_OPENER.open(f"http://127.0.0.1:{port}{path}", timeout=timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except (OSError, ValueError, urllib.error.URLError):
             continue
@@ -175,24 +184,28 @@ class Backend:
 
     # -- attach ---------------------------------------------------------- #
 
-    def try_attach(self) -> bool:
-        """Reuse a backend that is already running and healthy, never a stranger."""
+    def try_attach(self) -> HealthSnapshot | None:
+        """Reuse a backend that is already running and healthy, never a stranger.
+
+        Returns the verified snapshot so the caller does not have to probe a
+        second time (a service can vanish between two probes).
+        """
         if not self.config.startup.reuse_existing:
-            return False
+            return None
         record = read_runtime_record()
         if record is None or not record.alive_state:
-            return False
+            return None
         snapshot = probe_services(record.ports, timeout=1.0)
         if not snapshot.ready:
-            return False
+            return None
         if record.instance_id and snapshot.instance_id != record.instance_id:
             self.bus.write("运行记录与健康检查的实例标识不一致，不复用")
-            return False
+            return None
         self.attached = True
         self.instance_id = snapshot.instance_id
         self.ports = dict(record.ports)
         self.bus.write(f"复用已在运行的 N.E.K.O（实例 {self.instance_id[:8]}）")
-        return True
+        return snapshot
 
     # -- spawn ----------------------------------------------------------- #
 
@@ -241,22 +254,13 @@ class Backend:
                             if isinstance(value, (int, float))
                         }
                     )
-                ports = event.payload.get("selected") or event.payload.get("ports")
-                if event.name == "port_plan" and isinstance(ports, dict):
-                    self.ports.update(
-                        {
-                            str(key): int(value)
-                            for key, value in ports.items()
-                            if isinstance(value, (int, float))
-                        }
-                    )
 
     def healthy(self) -> HealthSnapshot:
         with self._lock:
             ports = dict(self.ports)
-        return probe_services(ports, timeout=1.0) if ports else HealthSnapshot(
-            ready=False, instance_id="", services={}, missing=SERVICE_PORTS
-        )
+        if not ports:
+            return HealthSnapshot(ready=False, instance_id="", services={}, missing=SERVICE_PORTS)
+        return probe_services(ports, timeout=1.0)
 
     def saw_ready_event(self) -> bool:
         with self._lock:
@@ -316,6 +320,7 @@ def wait_until_ready(
     base_deadline = started + config.startup.timeout_seconds
     hard_deadline = started + max(config.startup.timeout_seconds, config.startup.slow_seconds)
     deadline = base_deadline
+    identity_warned = False
 
     while True:
         if should_stop is not None and should_stop():
@@ -332,14 +337,27 @@ def wait_until_ready(
 
         snapshot = backend.healthy()
         if snapshot.ready:
-            if on_progress:
-                on_progress("三个服务已就绪，正在确认实例标识")
-            return ReadyResult(
-                ready=True,
-                reason="health",
-                instance_id=snapshot.instance_id,
-                ports=dict(backend.ports),
-            )
+            expected = backend.instance_id
+            if not expected or snapshot.instance_id == expected:
+                if on_progress:
+                    on_progress("三个服务已就绪，正在确认实例标识")
+                return ReadyResult(
+                    ready=True,
+                    reason="health",
+                    instance_id=snapshot.instance_id,
+                    ports=dict(backend.ports),
+                )
+            # Another launcher won the same ports; keep waiting for our instance.
+            if not identity_warned:
+                identity_warned = True
+                if on_progress:
+                    on_progress("端口上的实例标识与本进程不一致，继续等待")
+                bus = getattr(backend, "bus", None)
+                if bus is not None:
+                    bus.write(
+                        f"端口上运行的是实例 {snapshot.instance_id[:8]}，"
+                        f"本进程是 {expected[:8]}，继续等待"
+                    )
 
         if backend.saw_failure_event():
             return ReadyResult(ready=False, reason=backend.failure_message, exit_code=backend.exit_code)
@@ -353,7 +371,6 @@ def wait_until_ready(
 
         now = time.monotonic()
         if now >= deadline:
-            # A slow first start is normal; give it more time while it is alive.
             if deadline < hard_deadline and not backend.exited():
                 deadline = hard_deadline
                 if on_progress:
@@ -365,20 +382,3 @@ def wait_until_ready(
                     exit_code=backend.exit_code,
                 )
         time.sleep(0.25)
-
-
-def open_main_window(port: int, bus: LogBus) -> bool:
-    url = f"http://127.0.0.1:{port}"
-    try:
-        import webbrowser
-
-        webbrowser.open(url)
-        bus.write(f"已在浏览器打开 {url}")
-        return True
-    except Exception as exc:
-        bus.write(f"打开浏览器失败：{exc}（地址：{url}）")
-        return False
-
-
-def platform_name() -> str:
-    return platform.system() or "unknown"

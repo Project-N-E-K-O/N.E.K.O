@@ -1,12 +1,19 @@
-"""Dependency sync and frontend build/dev-server steps."""
+"""Dependency sync and frontend build / dev-server steps."""
 
 from __future__ import annotations
 
+import dataclasses
 import shutil
+import socket
 import subprocess
 import sys
+import threading
+import time
+from collections import deque
 from collections.abc import Sequence
 from pathlib import Path
+
+from scripts.maintain_local import BUILD_OUTPUTS
 
 from .config import DEFAULT_UV_SYNC_TIMEOUT_SECONDS, LauncherConfig
 from .logbus import LogBus
@@ -14,11 +21,10 @@ from .logbus import LogBus
 #: Files whose changes mean "dependencies may have moved".
 DEPENDENCY_FILES = ("pyproject.toml", "uv.lock", "requirements.txt")
 
-#: Frontend sources shipped by the repo's build_frontend script.
-FRONTEND_OUTPUTS = (
-    "frontend/plugin-manager/dist/index.html",
-    "static/react/neko-chat/neko-chat-window.iife.js",
-)
+#: Frontend projects that can run a dev server.
+NODE_PROJECTS = ("frontend/plugin-manager", "frontend/react-neko-chat")
+
+DEV_READY_TIMEOUT_SECONDS = 60.0
 
 
 def needs_dependency_sync(paths: Sequence[str]) -> bool:
@@ -37,7 +43,14 @@ def frontend_files_changed(paths: Sequence[str]) -> bool:
 
 
 def frontend_outputs_missing(repo: Path) -> bool:
-    return any(not (repo / relative).is_file() for relative in FRONTEND_OUTPUTS)
+    """True when one of ``maintain_local.BUILD_OUTPUTS`` is absent or empty."""
+    for relative in BUILD_OUTPUTS:
+        path = repo / relative
+        if not path.exists():
+            return True
+        if path.is_dir() and not any(path.iterdir()):
+            return True
+    return False
 
 
 def sync_dependencies(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> bool:
@@ -108,36 +121,152 @@ def build_frontend(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> boo
     return True
 
 
-def start_dev_servers(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> list[subprocess.Popen]:
-    """Start one vite dev server per configured frontend project (dev mode)."""
+# --------------------------------------------------------------------------- #
+# Dev servers
+# --------------------------------------------------------------------------- #
+
+
+def ensure_node_dependencies(directory: Path, bus: LogBus, *, timeout: float) -> bool:
+    """Install with the lockfile when ``node_modules`` is absent; skip otherwise."""
+    if (directory / "node_modules").is_dir():
+        return True
+    npm = shutil.which("npm")
+    if npm is None:
+        bus.write(f"找不到 npm，无法为 {directory.name} 安装前端依赖")
+        return False
+    command = [npm, "ci"] if (directory / "package-lock.json").is_file() else [npm, "install"]
+    bus.write(f"{directory.name} 缺少 node_modules，执行 {' '.join(command)} …")
+    try:
+        completed = subprocess.run(
+            command, cwd=str(directory), timeout=timeout, capture_output=True, text=True, encoding="utf-8"
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        bus.write(f"{directory.name} 前端依赖安装失败：{exc}")
+        return False
+    if completed.returncode != 0:
+        tail = (completed.stderr or completed.stdout or "").strip().splitlines()[-3:]
+        bus.write(f"{directory.name} 前端依赖安装失败（exit {completed.returncode}）：{' / '.join(tail)}")
+        return False
+    bus.write(f"{directory.name} 前端依赖已安装")
+    return True
+
+
+@dataclasses.dataclass
+class DevServer:
+    name: str
+    port: int
+    process: subprocess.Popen
+    output: deque[str]
+
+    def tail(self, count: int = 8) -> str:
+        return " / ".join(list(self.output)[-count:])
+
+
+def _port_open(port: int, timeout: float = 0.4) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _pipe(process: subprocess.Popen, output: deque[str]) -> None:
+    assert process.stdout is not None
+    try:
+        for line in iter(process.stdout.readline, ""):
+            if not line:
+                break
+            text = line.rstrip("\n")
+            output.append(text)
+            while len(output) > 200:
+                output.popleft()
+    finally:
+        try:
+            process.stdout.close()
+        except OSError:
+            pass
+
+
+def terminate_process_tree(process: subprocess.Popen, *, timeout: float = 15.0) -> None:
+    """Kill the dev server and everything it spawned."""
+    if process.poll() is not None:
+        return
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=timeout
+        )
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def start_dev_servers(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> list[DevServer]:
+    """Start one vite dev server per configured project and wait until it listens."""
     repo = config.repo.path
     npm = shutil.which("npm")
     if npm is None:
         bus.write("找不到 npm，跳过 dev server")
         return []
-    processes: list[subprocess.Popen] = []
+    servers: list[DevServer] = []
     port = config.frontend.dev_port
     for name in config.frontend.dev_servers:
-        directory = repo / "frontend" / name
+        directory = repo / name if "/" in name else repo / "frontend" / name
         if not (directory / "package.json").is_file():
             bus.write(f"跳过 dev server：{directory} 不存在")
             continue
         if dry_run:
-            bus.write(f"（模拟）在 {name} 启动 npm run dev（端口 {port}）")
+            bus.write(f"（模拟）在 {directory.name} 启动 npm run dev（端口 {port}）")
             port += 1
+            continue
+        if not ensure_node_dependencies(directory, bus, timeout=config.frontend.build_timeout_seconds):
             continue
         try:
             process = subprocess.Popen(
                 [npm, "run", "dev", "--", "--port", str(port), "--strictPort"],
                 cwd=str(directory),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
                 creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
             )
         except OSError as exc:
-            bus.write(f"dev server 启动失败（{name}）：{exc}")
+            bus.write(f"dev server 启动失败（{directory.name}）：{exc}")
+            port += 1
             continue
-        processes.append(process)
-        bus.write(f"dev server 已启动：{name} -> http://localhost:{port}（PID {process.pid}）")
+        output: deque[str] = deque(maxlen=200)
+        threading.Thread(target=_pipe, args=(process, output), daemon=True).start()
+
+        deadline = time.monotonic() + config.frontend.dev_start_timeout_seconds
+        while time.monotonic() < deadline:
+            if _port_open(port):
+                break
+            if process.poll() is not None:
+                break
+            time.sleep(0.3)
+
+        if process.poll() is not None or not _port_open(port):
+            reason = f"进程退出（exit {process.returncode}）" if process.poll() is not None else "端口未监听"
+            bus.write(f"dev server 未就绪（{directory.name}，{reason}）：{' / '.join(list(output)[-3:])}")
+            terminate_process_tree(process)
+            port += 1
+            continue
+
+        servers.append(DevServer(name=directory.name, port=port, process=process, output=output))
+        bus.write(f"dev server 已启动：{directory.name} -> http://localhost:{port}（PID {process.pid}）")
         port += 1
-    return processes
+    return servers
+
+
+def stop_dev_servers(servers: Sequence[DevServer], bus: LogBus | None = None) -> None:
+    for server in servers:
+        if server.process.poll() is not None:
+            continue
+        terminate_process_tree(server.process)
+        if bus is not None:
+            bus.write(f"已停止 dev server：{server.name}")

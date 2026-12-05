@@ -1,4 +1,9 @@
-"""Git steps: inspect the checkout, then fast-forward it (never merge, never reset)."""
+"""Git steps: inspect the checkout, then fast-forward it (never merge, never reset).
+
+The update is deliberately narrow: only the configured branch is fast-forwarded,
+only when the tree is clean, and only when ``origin`` is the official repository.
+Local integration branches belong to ``scripts/maintain_local.py``.
+"""
 
 from __future__ import annotations
 
@@ -8,6 +13,8 @@ import subprocess
 import urllib.parse
 from collections.abc import Iterable, Sequence
 from pathlib import Path
+
+from scripts.maintain_local import official_required
 
 from .config import LauncherConfig
 from .logbus import LogBus
@@ -76,7 +83,7 @@ def current_head(repo: Path) -> str:
 
 
 def workspace_is_dirty(repo: Path) -> bool:
-    result = run_git(repo, ["status", "--porcelain"], timeout=30)
+    result = run_git(repo, ["status", "--porcelain", "--untracked-files=all"], timeout=30)
     return bool(result.stdout.strip())
 
 
@@ -87,15 +94,28 @@ def changed_paths(repo: Path, before: str, after: str) -> list[str]:
     return [line.strip() for line in result.stdout.splitlines() if line.strip()] if result.ok else []
 
 
+def official_origin_problem(repo: Path) -> str | None:
+    """Return why ``origin`` is not the official repository, or None when it is."""
+    try:
+        official_required(repo)
+    except (ValueError, subprocess.CalledProcessError, OSError) as exc:
+        return str(exc)
+    return None
+
+
 def proxy_endpoint(proxy: str) -> tuple[str, int] | None:
     try:
         parsed = urllib.parse.urlsplit(proxy if "://" in proxy else f"http://{proxy}")
+        host = parsed.hostname
+        if not host or any(char.isspace() for char in host):
+            return None
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
     except ValueError:
+        # ``parsed.port`` raises for a non-numeric or out-of-range port.
         return None
-    host = parsed.hostname
-    if not host or any(char.isspace() for char in host):
+    if not 0 < port < 65536:
         return None
-    return host, parsed.port or (443 if parsed.scheme == "https" else 80)
+    return host, port
 
 
 def probe_tcp(host: str, port: int, *, timeout: float) -> bool:
@@ -123,37 +143,55 @@ def fastgithub_available(config, bus: LogBus) -> bool:
 
 @dataclasses.dataclass(frozen=True)
 class PullRoute:
+    """One fetch + fast-forward merge pair."""
+
     label: str
-    args: tuple[str, ...]
+    fetch_source: str
+    fetch_refspec: str
+    merge_ref: str
     extra_config: tuple[tuple[str, str], ...] = ()
 
 
 def build_pull_routes(
     branch: str, *, mirrors: Iterable[str], proxy: str | None, remote: str = "origin"
 ) -> list[PullRoute]:
+    """FastGithub proxy -> configured mirrors -> direct, in that order."""
+    official_ref = f"{remote}/{branch}"
+    official_refspec = f"+refs/heads/{branch}:refs/remotes/{official_ref}"
     routes: list[PullRoute] = []
     if proxy:
         routes.append(
             PullRoute(
                 label=f"FastGithub 代理 {proxy}",
-                args=("pull", "--ff-only", remote, branch),
+                fetch_source=remote,
+                fetch_refspec=official_refspec,
+                merge_ref=official_ref,
                 extra_config=(("http.proxy", proxy), ("https.proxy", proxy)),
             )
         )
     for mirror in mirrors:
-        routes.append(PullRoute(label=f"镜像 {mirror}", args=("pull", "--ff-only", mirror, branch)))
-    routes.append(PullRoute(label=f"直连 {remote}", args=("pull", "--ff-only", remote, branch)))
+        routes.append(
+            PullRoute(
+                label=f"镜像 {mirror}",
+                fetch_source=mirror,
+                fetch_refspec=f"+refs/heads/{branch}:refs/dev-launcher/mirror-{branch}",
+                merge_ref=f"refs/dev-launcher/mirror-{branch}",
+            )
+        )
+    routes.append(
+        PullRoute(
+            label=f"直连 {remote}",
+            fetch_source=remote,
+            fetch_refspec=official_refspec,
+            merge_ref=official_ref,
+        )
+    )
     return routes
 
 
 def _diverged(result: GitResult) -> bool:
     text = f"{result.stderr}\n{result.stdout}".lower()
     return "not possible to fast-forward" in text or "diverged" in text
-
-
-def _rejected(result: GitResult) -> bool:
-    text = f"{result.stderr}\n{result.stdout}".lower()
-    return "non-fast-forward" in text or "[rejected]" in text
 
 
 @dataclasses.dataclass
@@ -164,48 +202,48 @@ class UpdateOutcome:
     after: str = ""
     route: str = ""
     diverged: bool = False
-    stash_message: str = ""
-
-
-def _stash(repo: Path, bus: LogBus, timeout: float) -> str:
-    message = f"dev-launcher auto-stash {__import__('datetime').datetime.now():%Y-%m-%d %H:%M:%S}"
-    result = run_git(repo, ["stash", "push", "--include-untracked", "-m", message], timeout=timeout)
-    if not result.ok:
-        raise RuntimeError(f"git stash 失败：{result.summary()}")
-    bus.write("已 stash 本地改动")
-    return message
-
-
-def _pop_stash(repo: Path, bus: LogBus, timeout: float) -> bool:
-    result = run_git(repo, ["stash", "pop", "--index"], timeout=timeout)
-    if result.ok:
-        return True
-    fallback = run_git(repo, ["stash", "pop"], timeout=timeout)
-    if fallback.ok:
-        return True
-    bus.write(f"stash 恢复失败（改动仍在 git stash 里）：{fallback.summary()}")
-    return False
+    skipped: str = ""
 
 
 def update_checkout(
     config: LauncherConfig, bus: LogBus, *, dry_run: bool, on_progress=None
 ) -> UpdateOutcome:
-    """Pull fast-forward only. Any failure is reported and startup continues."""
+    """Fast-forward the configured branch. Any failure is reported and startup continues."""
     repo = config.repo.path
     branch = config.repo.branch
     outcome = UpdateOutcome(before=current_head(repo), after=current_head(repo))
 
     if not config.update.enabled:
         bus.write("配置里关闭了更新，直接使用本地版本")
+        outcome.skipped = "disabled"
         return outcome
 
-    if workspace_is_dirty(repo) and config.update.on_dirty == "skip":
-        bus.write("本地有未提交改动，本次不更新（on_dirty = skip）")
+    current = current_branch(repo)
+    if current in {"", "HEAD"}:
+        bus.write("当前是 detached HEAD，跳过自动更新")
+        outcome.skipped = "detached"
         return outcome
-    if workspace_is_dirty(repo) and not dry_run:
-        outcome.stash_message = _stash(repo, bus, config.update.timeout_seconds)
-    elif workspace_is_dirty(repo) and dry_run:
-        bus.write("（模拟）本地有未提交改动，将先 stash 再拉取")
+    if current != branch:
+        if current.startswith("local/"):
+            bus.write(
+                f"当前在本地集成分支 {current}，跳过自动更新；"
+                "如需跟进主线，请用 scripts/maintain_local.py 的 fetch / review / merge"
+            )
+        else:
+            bus.write(f"当前分支 {current} 不是配置的 {branch}，跳过自动更新")
+        outcome.skipped = "branch"
+        return outcome
+
+    if workspace_is_dirty(repo):
+        bus.write("本地有未提交改动，本次不更新；请先提交，或用 scripts/maintain_local.py 合并主线")
+        outcome.skipped = "dirty"
+        return outcome
+
+    problem = official_origin_problem(repo)
+    if problem is not None:
+        bus.write(f"origin 不是官方仓库，跳过自动更新：{problem.splitlines()[0]}")
+        outcome.skipped = "origin"
+        return outcome
 
     proxy = None
     if config.fastgithub.enabled:
@@ -225,29 +263,32 @@ def update_checkout(
         if dry_run:
             outcome.route = route.label
             continue
-        result = run_git(
+        fetched = run_git(
             repo,
-            route.args,
+            ["fetch", route.fetch_source, route.fetch_refspec],
             timeout=config.update.timeout_seconds,
             extra_config=route.extra_config,
         )
-        if result.ok:
+        if not fetched.ok:
+            bus.write(f"该路线失败：{fetched.summary()}")
+            continue
+        merged = run_git(
+            repo,
+            ["merge", "--ff-only", route.merge_ref],
+            timeout=config.update.timeout_seconds,
+        )
+        if merged.ok:
             outcome.route = route.label
             break
-        if _diverged(result) or _rejected(result):
+        if _diverged(merged):
             outcome.diverged = True
             outcome.route = route.label
             bus.write("分支已分叉，不会自动合并，请手动处理（本次仍用本地版本启动）")
             break
-        bus.write(f"该路线失败：{result.summary()}")
+        bus.write(f"合并失败：{merged.summary()}")
 
     outcome.after = current_head(repo)
     outcome.updated = outcome.after != outcome.before
-
-    if outcome.stash_message and not dry_run:
-        bus.write("恢复本地改动")
-        if not _pop_stash(repo, bus, config.update.timeout_seconds):
-            raise RuntimeError("stash 恢复冲突，已停止。改动仍保存在 `git stash list` 中。")
 
     if dry_run:
         bus.write(f"（模拟）将使用路线 {outcome.route or '无'}")
@@ -256,3 +297,4 @@ def update_checkout(
     elif not outcome.diverged:
         bus.write(f"已是最新：{outcome.after[:9]}")
     return outcome
+

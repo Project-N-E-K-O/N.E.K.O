@@ -7,6 +7,7 @@ Every table is optional; sensible defaults come from the dataclasses below.
 from __future__ import annotations
 
 import dataclasses
+import math
 import tomllib
 from pathlib import Path
 
@@ -32,7 +33,6 @@ class RepoConfig:
 @dataclasses.dataclass(frozen=True)
 class UpdateConfig:
     enabled: bool = True
-    on_dirty: str = "skip"
     timeout_seconds: float = DEFAULT_UPDATE_TIMEOUT_SECONDS
     mirrors: tuple[str, ...] = ()
     remote: str = "origin"
@@ -43,6 +43,7 @@ class FrontendConfig:
     mode: str = "build"
     dev_servers: tuple[str, ...] = ("plugin-manager",)
     dev_port: int = 5173
+    dev_start_timeout_seconds: float = 60.0
     build_script: str | None = None
     build_timeout_seconds: float = DEFAULT_BUILD_TIMEOUT_SECONDS
 
@@ -106,8 +107,8 @@ def _str(value: object, key: str) -> str:
 def _num(value: object, key: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ConfigError(f"'{key}' must be a number, got {value!r}")
-    if value <= 0:
-        raise ConfigError(f"'{key}' must be positive, got {value!r}")
+    if not math.isfinite(value) or value <= 0:
+        raise ConfigError(f"'{key}' must be a finite positive number, got {value!r}")
     return float(value)
 
 
@@ -143,11 +144,13 @@ def load_config(path: Path) -> LauncherConfig:
 
     update_raw = _table(raw, "update")
     on_dirty = update_raw.get("on_dirty", "skip")
-    if on_dirty not in {"skip", "stash"}:
-        raise ConfigError("'update.on_dirty' must be 'skip' or 'stash'")
+    if on_dirty != "skip":
+        raise ConfigError(
+            "'update.on_dirty' only supports 'skip'; a dirty tree is never stashed. "
+            "Use scripts/maintain_local.py to merge local changes."
+        )
     update = UpdateConfig(
         enabled=_bool(update_raw.get("enabled", True), "update.enabled"),
-        on_dirty=str(on_dirty),
         timeout_seconds=_num(update_raw.get("timeout_seconds", 30), "update.timeout_seconds"),
         mirrors=_str_list(update_raw.get("mirrors"), "update.mirrors"),
         remote=_str(update_raw.get("remote", "origin"), "update.remote"),
@@ -162,6 +165,9 @@ def load_config(path: Path) -> LauncherConfig:
         dev_servers=_str_list(frontend_raw.get("dev_servers"), "frontend.dev_servers")
         or FrontendConfig.dev_servers,
         dev_port=int(_num(frontend_raw.get("dev_port", 5173), "frontend.dev_port")),
+        dev_start_timeout_seconds=_num(
+            frontend_raw.get("dev_start_timeout_seconds", 60), "frontend.dev_start_timeout_seconds"
+        ),
         build_script=frontend_raw.get("build_script"),
         build_timeout_seconds=_num(
             frontend_raw.get("build_timeout_seconds", 1800), "frontend.build_timeout_seconds"
@@ -228,7 +234,6 @@ branch = "main"
 
 [update]
 enabled = true
-on_dirty = "skip"          # skip | stash
 timeout_seconds = 30
 mirrors = []               # 可选镜像，按顺序尝试
 remote = "origin"
@@ -237,6 +242,7 @@ remote = "origin"
 mode = "build"             # build | dev
 dev_servers = ["plugin-manager"]
 dev_port = 5173
+dev_start_timeout_seconds = 60
 
 [fastgithub]
 # 默认关闭。本工具不安装 FastGithub、不装根证书，只探测本机是否已有实例在监听。

@@ -25,7 +25,7 @@ if __package__ in (None, ""):
 from .config import ConfigError, LauncherConfig, example_toml, load_config
 from .errors import diagnostics_report
 from .logbus import LogBus
-from .pipeline import Pipeline
+from .pipeline import KIND_REPO, Pipeline
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_NAME = "dev_launcher.toml"
@@ -58,7 +58,8 @@ def apply_overrides(config: LauncherConfig, args: argparse.Namespace) -> Launche
 
 def run_once(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> int:
     """Run the pipeline; return once the backend is ready (or failed)."""
-    result = Pipeline(config, bus).run(dry_run=dry_run)
+    pipeline = Pipeline(config, bus)
+    result = pipeline.run(dry_run=dry_run)
     if not result.ok:
         failure = result.failure
         assert failure is not None
@@ -75,8 +76,11 @@ def run_once(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> int:
             ports=tuple(result.report.ports.values()),
         )
         print("\n" + report + "\n", flush=True)
-        return 1
+        # A bad repository path is a usage error, not a startup failure.
+        return 2 if result.kind == KIND_REPO else 1
     if result.backend is None or result.report.attached:
+        # Nothing in this process keeps the dev servers alive, so stop them.
+        pipeline.stop_dev_servers()
         return 0
     bus.write("后端在运行，按 Ctrl+C 停止")
     try:
@@ -84,8 +88,10 @@ def run_once(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> int:
         code = result.backend.process.wait()
     except KeyboardInterrupt:
         bus.write("收到 Ctrl+C")
-        result.backend.stop()
+        pipeline.stop_backend()
+        pipeline.stop_dev_servers()
         return 130
+    pipeline.stop_dev_servers()
     return code or 0
 
 

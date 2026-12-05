@@ -7,7 +7,6 @@ branch = "main"
 
 [update]
 enabled = true
-on_dirty = "skip"          # skip | stash
 timeout_seconds = 30
 mirrors = []               # 可选镜像，按顺序尝试
 remote = "origin"
@@ -16,6 +15,7 @@ remote = "origin"
 mode = "build"             # build | dev
 dev_servers = ["plugin-manager"]
 dev_port = 5173
+dev_start_timeout_seconds = 60
 
 [fastgithub]
 # 默认关闭。本工具不安装 FastGithub、不装根证书，只探测本机是否已有实例在监听。

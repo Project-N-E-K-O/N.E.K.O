@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from scripts.dev_launcher import backend as backend_mod
+from scripts.dev_launcher import frontend as frontend_mod
 from scripts.dev_launcher import gitops
 from scripts.dev_launcher.config import (
     ConfigError,
@@ -29,9 +30,10 @@ from scripts.dev_launcher.config import (
     example_toml,
     load_config,
 )
-from scripts.dev_launcher.errors import build_failure, diagnostics_report
+from scripts.dev_launcher.errors import build_failure, classify, diagnostics_report
 from scripts.dev_launcher.logbus import LogBus
-from scripts.dev_launcher.pipeline import Pipeline
+from scripts.dev_launcher.pipeline import KIND_REPO, Pipeline
+from scripts.dev_launcher.state import LaunchState
 
 
 # --------------------------------------------------------------------------- #
@@ -46,11 +48,12 @@ def test_example_config_round_trips(tmp_path: Path) -> None:
     config = load_config(path)
 
     assert config.repo.branch == "main"
-    assert config.update.on_dirty == "skip"
+    assert config.update.mirrors == ()
     assert config.frontend.mode == "build"
     assert config.fastgithub.enabled is False
     assert config.launch.command == ("uv", "run", "python", "launcher.py")
     assert "[ui]" not in example_toml()
+    assert "on_dirty" not in example_toml()
 
 
 def test_missing_repo_path_is_rejected(tmp_path: Path) -> None:
@@ -60,10 +63,9 @@ def test_missing_repo_path_is_rejected(tmp_path: Path) -> None:
         load_config(path)
 
 
-@pytest.mark.parametrize("value", ["merge", "reset", ""])
-def test_unknown_dirty_policy_is_rejected(tmp_path: Path, value: str) -> None:
+def test_stash_mode_is_rejected(tmp_path: Path) -> None:
     path = tmp_path / "bad.toml"
-    path.write_text(f'[repo]\npath = "x"\n[update]\non_dirty = "{value}"\n', encoding="utf-8")
+    path.write_text('[repo]\npath = "x"\n[update]\non_dirty = "stash"\n', encoding="utf-8")
     with pytest.raises(ConfigError, match="on_dirty"):
         load_config(path)
 
@@ -72,6 +74,14 @@ def test_unknown_frontend_mode_is_rejected(tmp_path: Path) -> None:
     path = tmp_path / "bad.toml"
     path.write_text('[repo]\npath = "x"\n[frontend]\nmode = "watch"\n', encoding="utf-8")
     with pytest.raises(ConfigError, match="frontend.mode"):
+        load_config(path)
+
+
+@pytest.mark.parametrize("value", ["nan", "inf", "-inf"])
+def test_non_finite_timeouts_are_rejected(tmp_path: Path, value: str) -> None:
+    path = tmp_path / "bad.toml"
+    path.write_text(f'[repo]\npath = "x"\n[startup]\ntimeout_seconds = {value}\n', encoding="utf-8")
+    with pytest.raises(ConfigError, match="finite"):
         load_config(path)
 
 
@@ -134,6 +144,13 @@ def _commit_all(repo: Path, message: str) -> None:
     _git(repo, "commit", "-m", message)
 
 
+@pytest.fixture
+def official_origin(monkeypatch):
+    """Temp repositories cannot carry a GitHub origin; the guard is tested separately."""
+    monkeypatch.setattr(gitops, "official_origin_problem", lambda repo: None)
+
+
+@pytest.mark.usefixtures("official_origin")
 def test_update_pulls_new_commits(tmp_path: Path) -> None:
     seed, work = _seed(tmp_path)
     (seed / "README.md").write_text("v2\n", encoding="utf-8")
@@ -146,7 +163,37 @@ def test_update_pulls_new_commits(tmp_path: Path) -> None:
     assert gitops.current_head(work) == gitops.current_head(seed)
 
 
-def test_dirty_worktree_is_left_alone_by_default(tmp_path: Path) -> None:
+@pytest.mark.usefixtures("official_origin")
+def test_update_uses_fetch_then_merge_and_tracks_origin(tmp_path: Path) -> None:
+    seed, work = _seed(tmp_path)
+    (seed / "README.md").write_text("v2\n", encoding="utf-8")
+    _commit_all(seed, "v2")
+    _git(seed, "push", "origin", "main")
+
+    gitops.update_checkout(_config(work), LogBus(), dry_run=False)
+
+    # The tracking ref maintain_local reads must move with the work tree.
+    assert _git(work, "rev-parse", "origin/main") == _git(seed, "rev-parse", "main")
+
+
+def test_non_official_origin_is_not_pulled(tmp_path: Path) -> None:
+    seed, work = _seed(tmp_path)
+    (seed / "README.md").write_text("v2\n", encoding="utf-8")
+    _commit_all(seed, "v2")
+    _git(seed, "push", "origin", "main")
+    before = gitops.current_head(work)
+    bus = LogBus()
+
+    outcome = gitops.update_checkout(_config(work), bus, dry_run=False)
+
+    assert outcome.attempted is False
+    assert outcome.skipped == "origin"
+    assert gitops.current_head(work) == before
+    assert any("官方仓库" in line for line in bus.tail(20))
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_dirty_worktree_is_never_stashed(tmp_path: Path) -> None:
     seed, work = _seed(tmp_path)
     (seed / "README.md").write_text("v2\n", encoding="utf-8")
     _commit_all(seed, "v2")
@@ -157,24 +204,47 @@ def test_dirty_worktree_is_left_alone_by_default(tmp_path: Path) -> None:
     outcome = gitops.update_checkout(_config(work), LogBus(), dry_run=False)
 
     assert outcome.attempted is False
+    assert outcome.skipped == "dirty"
     assert gitops.current_head(work) == before
     assert (work / "README.md").read_text(encoding="utf-8") == "local\n"
+    assert _git(work, "stash", "list") == ""
 
 
-def test_stash_policy_restores_local_work(tmp_path: Path) -> None:
-    seed, work = _seed(tmp_path)
-    (seed / "other.txt").write_text("remote\n", encoding="utf-8")
-    _commit_all(seed, "other")
-    _git(seed, "push", "origin", "main")
-    (work / "local.txt").write_text("mine\n", encoding="utf-8")
+@pytest.mark.usefixtures("official_origin")
+def test_feature_branch_is_not_updated(tmp_path: Path) -> None:
+    _seed_, work = _seed(tmp_path)
+    _git(work, "switch", "-c", "feature/x")
+    before = gitops.current_head(work)
 
-    config = _config(work, update=UpdateConfig(on_dirty="stash"))
-    outcome = gitops.update_checkout(config, LogBus(), dry_run=False)
+    outcome = gitops.update_checkout(_config(work), LogBus(), dry_run=False)
 
-    assert outcome.updated is True
-    assert (work / "local.txt").read_text(encoding="utf-8") == "mine\n"
+    assert outcome.skipped == "branch"
+    assert gitops.current_head(work) == before
 
 
+@pytest.mark.usefixtures("official_origin")
+def test_local_branch_points_at_maintain_local(tmp_path: Path) -> None:
+    _seed_, work = _seed(tmp_path)
+    _git(work, "switch", "-c", "local/neko")
+    bus = LogBus()
+
+    outcome = gitops.update_checkout(_config(work), bus, dry_run=False)
+
+    assert outcome.skipped == "branch"
+    assert any("maintain_local" in line for line in bus.tail(20))
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_detached_head_is_not_updated(tmp_path: Path) -> None:
+    _seed_, work = _seed(tmp_path)
+    _git(work, "checkout", "--detach", "HEAD")
+
+    outcome = gitops.update_checkout(_config(work), LogBus(), dry_run=False)
+
+    assert outcome.skipped == "detached"
+
+
+@pytest.mark.usefixtures("official_origin")
 def test_diverged_branch_is_reported_and_not_merged(tmp_path: Path) -> None:
     seed, work = _seed(tmp_path)
     (work / "local.txt").write_text("mine\n", encoding="utf-8")
@@ -201,6 +271,8 @@ def test_pull_routes_prefer_proxy_then_mirrors_then_direct() -> None:
         "直连 origin",
     ]
     assert routes[0].extra_config[0] == ("http.proxy", "http://127.0.0.1:38457")
+    assert routes[0].merge_ref == "origin/main"
+    assert routes[1].merge_ref.startswith("refs/dev-launcher/mirror-")
     assert routes[-1].extra_config == ()
 
 
@@ -211,6 +283,8 @@ def test_pull_routes_prefer_proxy_then_mirrors_then_direct() -> None:
         ("127.0.0.1:9050", ("127.0.0.1", 9050)),
         ("https://proxy.example", ("proxy.example", 443)),
         ("not a url", None),
+        ("http://127.0.0.1:bad", None),
+        ("http://127.0.0.1:99999", None),
     ],
 )
 def test_proxy_endpoint_parsing(proxy: str, expected) -> None:
@@ -230,33 +304,39 @@ def test_fastgithub_probe_only_sees_a_listening_port() -> None:
     assert gitops.probe_tcp("127.0.0.1", dead_port, timeout=0.5) is False
 
 
+def test_build_outputs_come_from_maintain_local() -> None:
+    from scripts.maintain_local import BUILD_OUTPUTS
+
+    assert frontend_mod.BUILD_OUTPUTS is BUILD_OUTPUTS
+
+
 # --------------------------------------------------------------------------- #
 # Pipeline
 # --------------------------------------------------------------------------- #
 
 
-def test_pipeline_reports_a_non_repository(tmp_path: Path) -> None:
+def test_pipeline_reports_a_non_repository_and_uses_the_usage_exit_kind(tmp_path: Path) -> None:
     result = Pipeline(_config(tmp_path), LogBus()).run(dry_run=True)
 
     assert result.ok is False
-    assert result.failure is not None
+    assert result.kind == KIND_REPO
 
 
-def test_pipeline_dry_run_changes_nothing(tmp_path: Path) -> None:
+def test_pipeline_dry_run_changes_nothing(tmp_path: Path, official_origin) -> None:
     seed, work = _seed(tmp_path)
     (seed / "README.md").write_text("v2\n", encoding="utf-8")
     _commit_all(seed, "v2")
     _git(seed, "push", "origin", "main")
     before = gitops.current_head(work)
 
-    result = Pipeline(_config(work), LogBus()).run(dry_run=True)
+    result = Pipeline(_config(work), LogBus(), state=LaunchState()).run(dry_run=True)
 
     assert result.ok is True
     assert result.report.updated is False
     assert gitops.current_head(work) == before
 
 
-def test_pipeline_hands_a_callable_stop_hook_to_the_wait_loop(tmp_path: Path, monkeypatch) -> None:
+def test_pipeline_hands_a_callable_stop_hook_to_the_wait_loop(tmp_path: Path, monkeypatch, official_origin) -> None:
     """Regression: passing ``self.cancelled`` (a bool) broke the first real launch."""
     _seed_, work = _seed(tmp_path)
     seen: dict[str, object] = {}
@@ -266,16 +346,109 @@ def test_pipeline_hands_a_callable_stop_hook_to_the_wait_loop(tmp_path: Path, mo
         assert should_stop() is False
         return backend_mod.ReadyResult(ready=True, instance_id="inst-x", ports={"MAIN_SERVER_PORT": 1})
 
-    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: False)
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
     monkeypatch.setattr(backend_mod.Backend, "spawn", lambda self: None)
     monkeypatch.setattr(backend_mod, "wait_until_ready", fake_wait)
 
     config = _config(work, launch=LaunchConfig(enabled=True, command=("noop",)))
-    result = Pipeline(config, LogBus()).run(dry_run=False)
+    result = Pipeline(config, LogBus(), state=LaunchState()).run(dry_run=False)
 
     assert seen["callable"] is True
     assert result.ok is True
     assert result.report.ready is True
+
+
+def test_pipeline_reuses_the_attach_snapshot(tmp_path: Path, monkeypatch, official_origin) -> None:
+    _seed_, work = _seed(tmp_path)
+    calls: list[str] = []
+
+    def attach(self):
+        calls.append("attach")
+        return backend_mod.HealthSnapshot(True, "inst-attached", {"MAIN_SERVER_PORT": "main"}, ())
+
+    def healthy(self):
+        calls.append("healthy")
+        return backend_mod.HealthSnapshot(False, "", {}, backend_mod.SERVICE_PORTS)
+
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", attach)
+    monkeypatch.setattr(backend_mod.Backend, "healthy", healthy)
+
+    config = _config(work, launch=LaunchConfig(enabled=True, command=("noop",)))
+    result = Pipeline(config, LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert result.ok is True
+    assert result.report.ready is True
+    assert result.report.instance_id == "inst-attached"
+    assert calls == ["attach"]
+
+
+def test_pipeline_stops_a_spawned_backend_when_startup_fails(tmp_path: Path, monkeypatch, official_origin) -> None:
+    _seed_, work = _seed(tmp_path)
+    stopped: list[bool] = []
+
+    class FakeBackend:
+        attached = False
+        process = None
+        ports: dict = {}
+
+        def __init__(self, config, bus):
+            pass
+
+        def try_attach(self):
+            return None
+
+        def spawn(self):
+            pass
+
+        def stop(self, **kwargs):
+            stopped.append(True)
+
+    def fake_wait(backend, config, *, on_progress=None, should_stop=None):
+        return backend_mod.ReadyResult(ready=False, reason="超时", exit_code=None)
+
+    monkeypatch.setattr(backend_mod, "Backend", FakeBackend)
+    monkeypatch.setattr(backend_mod, "wait_until_ready", fake_wait)
+
+    config = _config(work, launch=LaunchConfig(enabled=True, command=("noop",)))
+    result = Pipeline(config, LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert result.ok is False
+    assert stopped == [True]
+
+
+def test_pipeline_retries_a_pending_dependency_sync(tmp_path: Path, monkeypatch, official_origin) -> None:
+    seed, work = _seed(tmp_path)
+    calls: list[bool] = []
+
+    def fake_sync(config, bus, *, dry_run):
+        calls.append(True)
+        return True
+
+    monkeypatch.setattr(frontend_mod, "sync_dependencies", fake_sync)
+    config = _config(work)
+    state = LaunchState(deps_pending=True)
+
+    Pipeline(config, LogBus(), state=state).run(dry_run=False)
+
+    assert calls == [True]
+    assert state.deps_pending is False
+
+
+def test_pipeline_retries_a_pending_frontend_build(tmp_path: Path, monkeypatch, official_origin) -> None:
+    _seed_, work = _seed(tmp_path)
+    calls: list[bool] = []
+
+    def fake_build(config, bus, *, dry_run):
+        calls.append(True)
+        return True
+
+    monkeypatch.setattr(frontend_mod, "build_frontend", fake_build)
+    state = LaunchState(frontend_pending=True)
+
+    Pipeline(_config(work), LogBus(), state=state).run(dry_run=False)
+
+    assert calls == [True]
+    assert state.frontend_pending is False
 
 
 # --------------------------------------------------------------------------- #
@@ -296,6 +469,21 @@ def test_parse_event_line_reads_the_envelope() -> None:
 def test_parse_event_line_ignores_plain_output() -> None:
     assert backend_mod.parse_event_line("正在启动服务器...") is None
     assert backend_mod.parse_event_line("NEKO_EVENT not-json") is None
+
+
+def test_parse_event_matches_launcher_core_format(capsys) -> None:
+    """The real emitter is the contract; a format change must break this test."""
+    from launcher_core.runtime import emit_frontend_event
+
+    emit_frontend_event("startup_ready", {"instance_id": "abc", "selected": {"MAIN_SERVER_PORT": 48911}})
+    line = [line for line in capsys.readouterr().out.splitlines() if line.startswith("NEKO_EVENT ")][-1]
+
+    event = backend_mod.parse_event_line(line)
+
+    assert event is not None
+    assert event.name == "startup_ready"
+    assert event.payload["instance_id"] == "abc"
+    assert event.payload["selected"]["MAIN_SERVER_PORT"] == 48911
 
 
 def _serve(handler) -> tuple:
@@ -337,6 +525,18 @@ def test_health_requires_the_app_signature() -> None:
     server, port = _serve(_health_handler("something-else", "inst-1"))
     try:
         assert backend_mod.http_health(port, timeout=2) is None
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_health_probe_ignores_env_proxy(monkeypatch) -> None:
+    server, port = _serve(_health_handler("N.E.K.O", "inst-1"))
+    try:
+        # A dead proxy in the environment must not affect a localhost probe.
+        monkeypatch.setenv("HTTP_PROXY", "http://127.0.0.1:9")
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+        assert backend_mod.http_health(port, timeout=2) is not None
     finally:
         server.shutdown()
         server.server_close()
@@ -392,16 +592,20 @@ def test_wait_fails_fast_when_the_process_exits(tmp_path: Path) -> None:
     assert time.monotonic() - started < 5
 
 
-def test_wait_accepts_the_health_signal(tmp_path: Path) -> None:
-    class Healthy:
+def test_wait_waits_for_the_expected_instance(tmp_path: Path) -> None:
+    class Foreign:
+        """Ports answer, but they belong to another launcher's instance."""
+
         ports = {"MAIN_SERVER_PORT": 1, "MEMORY_SERVER_PORT": 2, "TOOL_SERVER_PORT": 3}
-        instance_id = ""
+        instance_id = "mine"
+        calls = 0
 
         def saw_ready_event(self) -> bool:
             return False
 
         def healthy(self):
-            return backend_mod.HealthSnapshot(True, "inst-9", {"MAIN_SERVER_PORT": "main"}, ())
+            type(self).calls += 1
+            return backend_mod.HealthSnapshot(True, "other", {"MAIN_SERVER_PORT": "main"}, ())
 
         def saw_failure_event(self) -> bool:
             return False
@@ -413,10 +617,14 @@ def test_wait_accepts_the_health_signal(tmp_path: Path) -> None:
         def exit_code(self):
             return None
 
-    result = backend_mod.wait_until_ready(Healthy(), _config(tmp_path))
+    backend = Foreign()
+    result = backend_mod.wait_until_ready(
+        backend,
+        _config(tmp_path, startup=StartupConfig(timeout_seconds=1, slow_seconds=1)),
+    )
 
-    assert result.ready is True
-    assert result.instance_id == "inst-9"
+    assert result.ready is False
+    assert backend.calls > 1
 
 
 def test_wait_stops_when_the_caller_cancels(tmp_path: Path) -> None:
@@ -472,6 +680,12 @@ def test_runtime_record_is_read_and_validated(tmp_path: Path) -> None:
     assert backend_mod.read_runtime_record(record) is None
 
 
+def test_runtime_record_path_matches_the_backend_writer() -> None:
+    from utils.single_instance import record_path
+
+    assert backend_mod.runtime_record_path() == record_path()
+
+
 # --------------------------------------------------------------------------- #
 # Failure diagnostics
 # --------------------------------------------------------------------------- #
@@ -488,8 +702,6 @@ def test_runtime_record_is_read_and_validated(tmp_path: Path) -> None:
     ],
 )
 def test_failure_classification(text: str, needle: str) -> None:
-    from scripts.dev_launcher.errors import classify
-
     assert needle in classify(text)
 
 
@@ -508,3 +720,17 @@ def test_diagnostics_report_contains_the_essentials(tmp_path: Path) -> None:
     assert "abc123def456" in report
     assert "boom" in report
     assert "[00:00:00] line" in report
+
+
+# --------------------------------------------------------------------------- #
+# CLI exit codes
+# --------------------------------------------------------------------------- #
+
+
+def test_cli_returns_2_for_a_bad_repository(tmp_path: Path, capsys) -> None:
+    from scripts.dev_launcher import __main__ as cli
+
+    config = _config(tmp_path)
+    bus = LogBus()
+
+    assert cli.run_once(config, bus, dry_run=True) == 2

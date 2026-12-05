@@ -1,13 +1,21 @@
 # 开发版启动器后端（developer mode）
 
-在启动源码版 N.E.K.O 之前自动同步、装依赖、构建前端的一套命令行工具。
-它是桌面启动壳的后端：不含任何窗口、不依赖 GUI 库，人和 Electron 外壳都能直接驱动它。
+启动源码版 N.E.K.O 之前，自动快进检出、按需装依赖、按需构建前端（或起 dev server），
+再以源码方式启动并做健康检查。它是桌面启动壳的后端：不含窗口、不依赖 GUI 库。
+
+**和 [`scripts/maintain_local.py`](../maintain_local.py) 的分工**：
+
+| 场景 | 用什么 |
+|---|---|
+| 只跟进官方主线、本地不产生提交 | 本工具（只做 fast-forward，不改历史） |
+| 有本地改动、需要备份 / 审查 / 合并主线 | `maintain_local.py`（`local/*` 分支） |
+
+两者不叠加：本工具只在配置的分支上更新，遇到 `local/*` 或其它分支会直接跳过并提示。
 
 ```
-定位仓库 → 脏检查 → 记录 HEAD → 拉取（FastGithub/镜像/直连）
-        → 依赖（uv sync，仅在锁文件变化时）
-        → 前端（build 或 dev server）
-        → 源码启动 → 健康检查
+定位仓库 → 分支/脏检查 → 记录 HEAD → 拉取（FastGithub / 镜像 / 直连）
+        → 依赖（uv sync，按需） → 前端（build 或 dev server）
+        → 源码启动 → 健康检查（实例标识）
 ```
 
 ## 快速开始
@@ -25,6 +33,8 @@ uv run python -m scripts.dev_launcher --config dev_launcher.toml
 
 `--no-update` 跳过 git 更新；`--no-launch` 只更新不启动。
 
+退出码：`0` 就绪或未启动；`1` 后端启动失败；`2` 配置 / 仓库问题；`130` 被 Ctrl+C 中断。
+
 ## 配置
 
 ```toml
@@ -34,15 +44,17 @@ branch = "main"
 
 [update]
 enabled = true
-on_dirty = "skip"          # skip | stash
 timeout_seconds = 30
-mirrors = []               # 可选镜像，按顺序尝试
+# 可选镜像，按顺序在直连之前尝试。
+# ⚠️ 配置镜像 = 完全信任它提供的代码：镜像内容不会与官方仓库做任何签名或哈希校验。
+mirrors = []
 remote = "origin"
 
 [frontend]
 mode = "build"             # build | dev
-dev_servers = ["plugin-manager", "react-neko-chat"]
+dev_servers = ["plugin-manager"]
 dev_port = 5173
+dev_start_timeout_seconds = 60
 
 [fastgithub]
 # 默认关闭。不安装 FastGithub、不装根证书，只探测本机是否已有实例在监听。
@@ -60,21 +72,29 @@ slow_seconds = 180
 
 ## 行为约定
 
-- **不写全局 git 配置**：需要代理时只用 `git -c http.proxy=...`。
-- **不丢改动**：`on_dirty = "skip"`（默认）遇到脏工作区直接跳过更新；`stash` 会 stash → 拉取 → pop，
-  pop 冲突时停下并保留 stash，不会自动解决。
-- **只做 fast-forward**：分叉时只提示，不合并。
+- **只更新配置的分支**：当前分支不是 `repo.branch`（或处于 detached HEAD）就跳过；
+  在 `local/*` 上会提示改用 `maintain_local.py`。
+- **origin 必须是官方仓库**：复用 `maintain_local.official_required()` 的校验（HTTPS / SSH / `insteadOf`
+  改写都支持，拒绝明文 http 和 git://）；不是官方仓库就不自动拉取。
+- **只做 fast-forward**：先 `git fetch <remote> refs/heads/<branch>:refs/remotes/<remote>/<branch>`，
+  再 `git merge --ff-only`；分叉时只提示，不合并。
+- **不写全局 git 配置**：需要代理时只用单条命令的 `git -c http.proxy=...`。
+- **不丢改动**：工作区有改动就跳过更新并提示（不 stash、不 reset）。
 - **拉取失败不阻止启动**：全部路线失败只打日志，用本地版本继续。
-- **依赖按需**：`pyproject.toml` / `uv.lock` / `requirements.txt` 有变化才 `uv sync`。
-- **前端按需**：`frontend/` 或构建脚本有变化（或产物缺失）才构建；`mode = "dev"` 时改为起 dev server。
+- **依赖按需**：`pyproject.toml` / `uv.lock` / `requirements.txt` 有变化才 `uv sync`；
+  失败会记下来，下次启动重试。
+- **前端按需**：`frontend/` 或构建脚本有变化、或 `maintain_local.BUILD_OUTPUTS` 缺失时才构建；
+  失败同样下次重试。`mode = "dev"` 时改为装依赖并起 `npm run dev`，等端口真正监听才算启动成功。
 - **就绪判定不只看端口**：三个服务的 `/health` 必须都返回 `app = "N.E.K.O"`、`status = ok`，
-  且 `instance_id` 一致；或者收到 `NEKO_EVENT startup_ready`。
+  且 `instance_id` 与本进程从 `port_event` / `port_plan` 拿到的实例标识一致。
+- **失败要清干净**：本次拉起的后端和 dev server 在失败、超时、取消时都会被停掉，
+  不会留下占端口的残留进程；成功启动后交给 CLI 管理（复用的已有实例不会被停）。
 
 ## 测试
 
 ```bash
-python -m pytest tests/unit/test_dev_launcher.py
+uv run python -m pytest tests/unit/test_dev_launcher.py
 ```
 
-覆盖配置解析、真实 git 仓库上的 pull/分叉/stash、健康检查的实例标识、事件解析与就绪等待、
-失败归类与诊断报告。
+覆盖配置解析、真实临时仓库上的 fetch/merge、分叉、分支守卫、健康检查的实例一致性、
+事件解析、就绪等待、失败清理、失败重试状态、失败归类与诊断报告。
