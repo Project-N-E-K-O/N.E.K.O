@@ -514,13 +514,15 @@ class Refuses(FakePage):
 async def test_a_page_that_will_not_open_again_after_a_crash_ends_the_session_and_not_the_run(tmp_path):
     engine = _engine(tmp_path, page=Refuses(refused={2}), turns=4)
     first, second = _session(), _session("d02-morning", day=2, hour=8, kind="morning")
-    engine.plan, engine.downtimes = [first, second], [_inside(first, "crash", at=1.0)]
+    # While she types her second message: a time of the simulated clock, not of how fast the machine runs the test.
+    at = engine.turn_seconds(first, 1, "m1") + 5.0
+    engine.plan, engine.downtimes = [first, second], [_inside(first, "crash", at=at)]
     # The application came back and the page did not: the session is a failed one, nothing is raised.
     assert await engine._run_session(first) is False
     assert engine.stack.lifecycle[0] == "kill" and engine.stack.lifecycle[1].startswith("start:")
     failed = _events(engine, "open_failed")
     assert [(event["session_id"], event["after"]) for event in failed] == [(first.session_id, "crash")]
-    assert "would not open" in failed[0]["error"]
+    assert "would not open" in failed[0]["error"] and engine.front.sent == ["m1"]
     assert not engine.front.connected and engine._page_session is None and engine._page_opening is False
     # The next session is a session like any other.
     sent = len(engine.front.sent)
