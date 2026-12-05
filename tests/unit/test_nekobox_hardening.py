@@ -22,11 +22,12 @@ import pytest
 from tests.nekobox import keys, mcp_server, records, runctl, snapshots
 from tests.nekobox.clock.sim_clock import SimClock
 from tests.nekobox.config import RunConfigError
-from tests.nekobox.engine import Engine, title_is_from
+from tests.nekobox.engine import Engine, _Moment, title_is_from
+from tests.nekobox.simuser.simulated_user import SimUserMessage
 from tests.nekobox.stack import instrument
 from tests.nekobox.visuals import generate, templates
 from tests.nekobox.visuals.library import Library, _read_manifest
-from tests.unit.test_nekobox_downtime import SilentOnce, Tells, _engine, _events, _session
+from tests.unit.test_nekobox_downtime import SilentOnce, _engine, _events, _session
 from tests.unit.test_nekobox_engine import START, FakePage
 from tests.unit.test_nekobox_visuals import FakeProvider, key_file, persona  # noqa: F401 - fixtures
 
@@ -34,6 +35,10 @@ CHAT_URL = "https://www.example.invalid/text/v1/chat/completions"
 
 
 # ------------------------------------------------------------------ the orchestrator
+
+
+def _moment() -> _Moment:
+    return _Moment(session=_session(), started=0.0, deadline=float("inf"))
 
 
 async def test_a_message_that_went_out_is_on_record_before_anything_else_is_waited_for(tmp_path):
@@ -54,7 +59,7 @@ async def test_a_message_that_went_out_is_on_record_before_anything_else_is_wait
 
     page.begin_text, engine.stack.desktop = begin_text, desktop
     with pytest.raises(asyncio.CancelledError):
-        await engine._user_turn(_session(), turn_index=1, planned_turns=2, trigger="open")
+        await engine._send(_session(), SimUserMessage(text="m1"), _moment())
     # The stack has the message; so does the record.
     rows = engine.recorder.read_stream("conversation")
     assert [(row["role"], row["text"]) for row in rows] == [("user", "m1")] and sent == ["m1"]
@@ -73,7 +78,7 @@ async def test_a_count_that_could_not_be_read_does_not_make_a_turn_look_rate_lim
         return await real_state()
 
     engine.stack.state = state
-    outcome = await engine._user_turn(_session(), turn_index=1, planned_turns=2, trigger="open")
+    outcome = await engine._send(_session(), SimUserMessage(text="m1"), _moment())
     # No reply, and nothing says a limit was met this time: the reading before the
     # send failed, and the 3 after it is not "3 more than nothing".
     assert outcome.replied is False and outcome.limited is False and len(reads) >= 2
@@ -88,7 +93,7 @@ async def test_a_count_that_could_not_be_read_does_not_make_a_turn_look_rate_lim
         return await real_reply(text, timeout=timeout)
 
     engine.front.reply_to = reply_to
-    assert (await engine._user_turn(_session(), turn_index=1, planned_turns=2, trigger="open")).limited is True
+    assert (await engine._send(_session(), SimUserMessage(text="m1"), _moment())).limited is True
 
 
 async def test_a_pause_that_outlasts_the_idle_window_sends_no_request_into_it(tmp_path):
@@ -106,7 +111,7 @@ async def test_a_pause_that_outlasts_the_idle_window_sends_no_request_into_it(tm
         engine._note_clock(engine.stack._clock())
 
     engine._control_point = paused_for_an_hour
-    await engine._linger(session)
+    await engine._idle(session, 300.0, attended=True, until=engine.sim_epoch() + 3 * 3600.0)
     assert page.log.count("proactive") == 0 and not _events(engine, "proactive_request")
 
 
@@ -866,7 +871,7 @@ def test_the_marks_of_a_cut_text_are_the_ones_the_recorders_leave():
     assert mcp_server._CUT_MARKS.search(mcp_server._shorten("y" * 30, 10))
     assert base64.b64encode(b"ok")  # the picture stand-ins of the other tests are importable here
     assert dt.datetime(2027, 3, 1) < START
-    assert Tells is not None
+    assert SimUserMessage is not None
 
 
 def test_a_launch_is_told_by_its_token_whatever_process_id_the_launcher_holds(tmp_path, monkeypatch):

@@ -1790,6 +1790,26 @@ def test_a_report_built_again_goes_by_the_run_as_it_is_now(run_dir, monkeypatch)
     assert tasks_module.task_by_id(run_dir, "probe-14")["digest"] != before
 
 
+def test_a_judge_preferred_for_a_report_built_again_gives_way_when_none_of_its_verdicts_stand(run_dir, monkeypatch):
+    monkeypatch.setattr(vectors, "load_embedder", lambda **_kwargs: (None, "not in this test"))
+    pipeline.evaluate_run(run_dir, use_vectors=False, log=lambda _line: None)
+    tasks_module.submit_verdict(run_dir, "probe-14", "mcp:me", {"verdict": "correct"})
+    assert pipeline.rebuild_report(run_dir, prefer="mcp:me")["judge_used"] == "mcp:me"
+    # The run was taken up again and she answered otherwise: what the agent judged is not what the run shows.
+    path = run_dir / "record" / "conversation.jsonl"
+    rows = [json.loads(line) for line in path.read_text("utf-8").splitlines()]
+    next(row for row in rows if row["seq"] == 15)["text"] = "下周三，去杭州出差"
+    _jsonl(path, rows)
+    assert pipeline.rebuild_report(run_dir)["judge_used"] is None
+    # The model judge judges the task as it is now; the agent's verdict stays on file and stands for nothing.
+    tasks_module.submit_verdict(run_dir, "probe-14", "model:m", {"verdict": "wrong"})
+    preferred = pipeline.rebuild_report(run_dir, prefer="mcp:me")
+    assert preferred["judge_used"] == "model:m" and preferred["scores"]["parts"]["probes"] == 0.0
+    # Asked for by name, the agent is still used, with nothing of its in the report.
+    named = pipeline.rebuild_report(run_dir, judge="mcp:me")
+    assert named["judge_used"] == "mcp:me" and named["scores"]["parts"]["probes"] is None
+
+
 def test_what_a_verdict_was_given_on_takes_in_the_pictures_and_what_she_had_told(run_dir, box):
     by_id = _prepared(run_dir, box)
     first = by_id["conv-d01-evening"]["digest"]
@@ -3038,6 +3058,34 @@ def test_runs_that_were_set_other_tasks_are_not_set_side_by_side(run_dir, box):
         assert result["comparable"] is False and result["regressions"] == [] and "不是同一套场景" in result["why_not_comparable"]
         assert all("不是同一套场景" in row["not_compared"] for row in result["parts"])
     assert report_module.workload_of({}) == ""
+    # Another way of writing her, or another model playing her, is another task: she sets the questions.
+    assert old["config"]["simuser"]["writing_version"] == 1, "a run that recorded no writing is version 1"
+    rewritten = built(calendar="", probes={"enabled": False, "every_days": 0}, app_closed={"crashes": 1},
+                      simuser_writing={"version": 2, "name": "tools-append-only"})
+    replayed = built(calendar="", probes={"enabled": False, "every_days": 0}, app_closed={"crashes": 1},
+                     simuser_model={"model": "someone-else"})
+    floored = built(calendar="", probes={"enabled": False, "every_days": 0}, app_closed={"crashes": 1},
+                    simuser={"floor_opens_per_day": 1, "floor_messages_per_day": 5, "floor_refusals": 3})
+    assert floored["config"]["simuser"]["floor"] == [1, 5, 3] and old["config"]["simuser"]["floor"] == [0, 0, 0]
+    for report, said in (
+        (rewritten, "写法不同（基线第 1 版，这次第 2 版）"), (replayed, "扮演用户的模型不同"), (floored, "底线设置不同"),
+    ):
+        assert report["config"]["workload"] == task
+        report["scores"]["samples"] = {name: 200 for name in report["scores"]["samples"]}
+        result = report_module.compare(report, old)
+        assert result["comparable"] is False and result["regressions"] == [] and said in result["why_not_comparable"]
+    # A run in which she said too little to go by is set against nothing, whichever side it is on.
+    thin = json.loads(json.dumps(same))
+    thin["cost_and_time"]["simuser"]["material_short"] = True
+    for pair, said in (((thin, old), "这次的运行材料太少"), ((old, thin), "基线的运行材料太少")):
+        result = report_module.compare(*pair)
+        assert result["comparable"] is False and result["regressions"] == [] and said in result["why_not_comparable"]
+        assert all(said in row["not_compared"] for row in result["parts"])
+    # A report built before who played her was kept: told from its cost section, as version 1.
+    kept_before = json.loads(json.dumps(same))
+    del kept_before["config"]["simuser"]
+    assert report_module.compare(kept_before, old)["comparable"] is True
+    assert "模拟用户：" in report_module.to_markdown(rewritten) and "写法第 2 版" in report_module.to_markdown(rewritten)
     # A report of another make (an earlier version of the evaluation wrote it) is not guessed at:
     # nothing is set side by side until it has been built again.
     for earlier in ({key: value for key, value in same.items() if key != "format"}, dict(same, format=report_module.REPORT_FORMAT + 1)):

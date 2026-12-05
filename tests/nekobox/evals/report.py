@@ -37,7 +37,8 @@ REPORT_MD = "report.md"
 #: a comparison reads what each says of itself (how many things each part is a share of, what
 #: task the run was set, what unasked entries could decide), and a report that does not say it
 #: is not guessed at. To be raised whenever a report comes to say such a thing otherwise.
-REPORT_FORMAT = 1
+#: 2: a report says who played the user (model, writing version, floor settings), which the task now includes.
+REPORT_FORMAT = 2
 #: Under this key a freshly built report carries the full results; they go into files of their own.
 DETAILS_KEY = "_details"
 #: Points each part of the score carries. A part that cannot be worked out drops out of the mean.
@@ -152,6 +153,37 @@ def workload_of(config: dict[str, Any]) -> str:
             value = None
         sections[name] = value or None
     return tasks_module._digest_of(sections)
+
+
+def simuser_of(config: dict[str, Any], cost: dict[str, Any]) -> dict[str, Any]:
+    """Who played the user: the writing version and the model. Part of what task a run was set.
+
+    She sets the questions: what she says, how much, and what she asks about.
+    A run written before the version was recorded (one JSON message per turn)
+    is version 1; the model is the one the run recorded it called, else the
+    one its summary names.
+    """
+    writing = config.get("simuser_writing") if isinstance(config.get("simuser_writing"), dict) else {}
+    recorded = config.get("simuser_model") if isinstance(config.get("simuser_model"), dict) else {}
+    model = str(recorded.get("model") or (cost.get("simuser") or {}).get("model") or "")
+    # The floor holds her to opening the window and saying enough: other settings of it are another task.
+    settings = config.get("simuser") if isinstance(config.get("simuser"), dict) else {}
+    floor = [int(settings.get(key) or 0) for key in ("floor_opens_per_day", "floor_messages_per_day", "floor_refusals")]
+    return {"writing_version": int(writing.get("version") or 1), "model": model, "floor": floor}
+
+
+def _simuser_identity(report: dict[str, Any]) -> dict[str, Any]:
+    """The report's ``simuser_of``; worked out from its cost section for a report built before it was kept.
+
+    A run written before the floor existed had none: no floor at all.
+    """
+    kept = (report.get("config") or {}).get("simuser")
+    if isinstance(kept, dict):
+        return {"floor": [0, 0, 0], **kept}
+    return {
+        "writing_version": 1, "model": str(((report.get("cost_and_time") or {}).get("simuser") or {}).get("model") or ""),
+        "floor": [0, 0, 0],
+    }
 
 
 def _pick_judge(run_dir: Path, wanted: str | None, tasks: list[dict[str, Any]]) -> str | None:
@@ -483,6 +515,40 @@ def product_issues(
     return issues
 
 
+def _her_lines(simuser: dict[str, Any]) -> list[str]:
+    """How much she said and how, for runs written with the tools (version 2 on); nothing for older ones."""
+    if int(simuser.get("writing_version") or 1) < 2 or simuser.get("messages") is None:
+        return []
+    per_session = simuser.get("messages_by_session") or {}
+    counts = sorted(per_session.values())
+    share = simuser.get("cache_read_share")
+    return [
+        f"- 她这次一共发了 {simuser['messages']} 条，{len(per_session)} 个会话各 {counts[0] if counts else 0} 到 {counts[-1] if counts else 0} 条"
+        f"（逐个：{', '.join(f'{name} {count}' for name, count in per_session.items())}）；"
+        f"走法 {simuser.get('moments_by_how') or {}}，不接话 {simuser.get('said_nothing') or 0} 次，去干别的 {simuser.get('waits') or 0} 次，"
+        f"特意考它 {simuser.get('checks') or 0} 次。题量由她定，和别的运行比分数时要看这一行",
+        f"- 她的请求读缓存占输入 {'—' if share is None else f'{share:.1%}'}，整份没读到 {simuser.get('cache_misses') or 0} 次",
+        *_floor_lines(simuser),
+    ]
+
+
+def _floor_lines(simuser: dict[str, Any]) -> list[str]:
+    """What the floor did, and whether the run has too little material for its scores to be compared."""
+    lines: list[str] = []
+    floor = simuser.get("floor") or {}
+    if floor.get("moments") or floor.get("short"):
+        lines.append(
+            f"- 底线起作用 {floor.get('days', floor.get('moments', 0))} 天（当天没打开、拉她打开 {floor.get('opened', 0)} 天，不够句数、留住她 "
+            f"{floor.get('held', 0)} 天），被底线拉出来的消息 {floor.get('messages', 0)} 条，没拉够 {floor.get('short', 0)} 天"
+        )
+    if simuser.get("material_short"):
+        lines.append(
+            f"- **材料太少，各项分数不比**：她只发了 {simuser.get('messages')} 条，"
+            f"不到日程原来安排的 {simuser.get('planned_turns')} 条的一半"
+        )
+    return lines
+
+
 def cost_and_time(run_dir: Path) -> dict[str, Any]:
     """What the run cost, in time and money, and what its judging cost on top."""
     try:
@@ -491,10 +557,13 @@ def cost_and_time(run_dir: Path) -> dict[str, Any]:
         summary = {}
     simuser = summary.get("simuser") or {}
     model = str(simuser.get("model") or "")
+    # A run from before cache writes were counted has none; its uncached input is costed as plain input, as then.
     simuser_usd = llm.usage_usd(
         model, prompt_tokens=int(simuser.get("prompt_tokens") or 0), cached_tokens=int(simuser.get("cached_tokens") or 0),
         completion_tokens=int(simuser.get("completion_tokens") or 0),
+        cache_write_tokens=int(simuser.get("cache_write_tokens") or 0),
     ) if simuser else 0.0
+    writing = simuser.get("writing") if isinstance(simuser.get("writing"), dict) else {}
     neko = summary.get("neko_tokens") or {}
     free_tier = 0
     for call in records.iter_jsonl(records.record_dir(run_dir) / "neko_calls.jsonl"):
@@ -506,8 +575,17 @@ def cost_and_time(run_dir: Path) -> dict[str, Any]:
         "run_real_seconds": summary.get("real_seconds"), "run_real_seconds_by_part": summary.get("real_seconds_by_part"),
         "simuser": {
             "model": model, "calls": simuser.get("calls"), "prompt_tokens": simuser.get("prompt_tokens"),
-            "cached_tokens": simuser.get("cached_tokens"), "completion_tokens": simuser.get("completion_tokens"),
+            "cached_tokens": simuser.get("cached_tokens"), "cache_write_tokens": simuser.get("cache_write_tokens"),
+            "completion_tokens": simuser.get("completion_tokens"),
             "cost_usd": round(simuser_usd, 4), "price_known": llm.price_is_known(model),
+            # Written before the simulated user acted through tools: one JSON message per turn, version 1.
+            "writing_version": int(writing.get("version") or 1),
+            "messages": simuser.get("messages"), "messages_by_session": simuser.get("messages_by_session"),
+            "moments_by_how": simuser.get("moments_by_how"), "said_nothing": simuser.get("said_nothing"),
+            "waits": simuser.get("waits"), "checks": simuser.get("checks"),
+            "cache_read_share": simuser.get("cache_read_share"), "cache_misses": simuser.get("cache_misses"),
+            "floor": simuser.get("floor"), "planned_turns": simuser.get("planned_turns"),
+            "material_short": simuser.get("material_short"),
         },
         "neko": {
             "free_tier_requests": free_tier, "prompt_tokens": neko.get("prompt_tokens"),
@@ -734,15 +812,19 @@ def build(run_dir: Path, *, box: whitebox.WhiteBox | None = None, judge: str | N
         config = records.run_config(run_dir)
     except records.RecordError:
         config = {}
+    cost = cost_and_time(run_dir)
     return {
         "run": run_dir.name, "format": REPORT_FORMAT,
         "built_at_real": dt.datetime.now().isoformat(timespec="seconds"),
-        "config": {**{key: config.get(key) for key in ("name", "start", "days", "seed", "persona")}, "workload": workload_of(config)},
+        "config": {
+            **{key: config.get(key) for key in ("name", "start", "days", "seed", "persona")}, "workload": workload_of(config),
+            "simuser": simuser_of(config, cost),
+        },
         "scenario": _scenario_of(run_dir),
         "judge_used": used, "judges": known_judges, "tasks": dict(Counter(task["kind"] for task in current)),
         "scores": scores(white, black, audit, probes),
         "part_notes": PART_NOTES,
-        "cost_and_time": cost_and_time(run_dir),
+        "cost_and_time": cost,
         "by_day": curves(run_dir, white, black, audit),
         "worst": worst_cases(white, black, audit, probes),
         "product_issues": product_issues(run_dir, white, black, audit, messages),
@@ -802,6 +884,7 @@ def to_markdown(report: dict[str, Any]) -> str:
     judge = report.get("judge_used")
     lines += [
         f"- 生成时间：{report['built_at_real']}；模拟 {report['config'].get('days')} 天，从 {report['config'].get('start')} 起，种子 {report['config'].get('seed')}",
+        f"- 模拟用户：{_simuser_identity(report).get('model') or '不明'}，写法第 {_simuser_identity(report).get('writing_version')} 版（写法或模型不同的两次运行不算同一套题，不比分数）",
         f"- 用的裁判：{judge or '没有（白盒各项按匹配器自己的判断，需要裁判的分项空着）'}；交过判决的裁判：{report.get('judges') or '无'}",
         f"- **总分：{score['total'] if score['total'] is not None else '—'}**（满分 100；没算出来的分项不计入：{', '.join(score['left_out']) or '无'}）",
         "",
@@ -845,7 +928,8 @@ def to_markdown(report: dict[str, Any]) -> str:
     simuser, judge_cost, neko = cost["simuser"], cost["judge"], cost["neko"]
     lines += [
         f"- 运行：{_minutes(cost['run_real_seconds'])}；各部分（秒）：{cost['run_real_seconds_by_part']}",
-        f"- 模拟用户（{simuser['model']}）：{simuser['calls']} 次调用，输入 {simuser['prompt_tokens']}（缓存命中 {simuser['cached_tokens']}），输出 {simuser['completion_tokens']}，约 {simuser['cost_usd']} 美元",
+        f"- 模拟用户（{simuser['model']}，写法第 {simuser.get('writing_version') or 1} 版）：{simuser['calls']} 次调用，输入 {simuser['prompt_tokens']}（读缓存 {simuser['cached_tokens']}，写缓存 {simuser.get('cache_write_tokens') if simuser.get('cache_write_tokens') is not None else '没记'}），输出 {simuser['completion_tokens']}，约 {simuser['cost_usd']} 美元",
+        *_her_lines(simuser),
         f"- NEKO 一侧（免费版，不计费）：{neko['free_tier_requests']} 次请求，输入 {neko['prompt_tokens']}，输出 {neko['completion_tokens']} token",
         f"- 模型裁判（这次运行上累计，重判的也算）：{judge_cost.get('tasks', judge_cost['calls'])} 个任务（失败 {judge_cost['failed']}）、{judge_cost['calls']} 次模型调用，输入 {judge_cost['prompt_tokens']}，输出 {judge_cost['completion_tokens']}，约 {judge_cost['cost_usd']} 美元，各任务耗时合计 {_minutes(judge_cost['task_seconds'])}",
         f"- 合计花费：约 {cost['total_usd']} 美元",
@@ -1058,6 +1142,24 @@ def _other_task(new: dict[str, Any], old: dict[str, Any]) -> str:
         return "有一份报告是别的版本的评测写的（先用 report 命令重出那次运行的报告）"
     if new["config"].get("days") != old["config"].get("days"):
         return "两次运行的天数不同"
+    # She sets the questions: another way of writing her, or another model playing her, is another task.
+    mine, theirs = _simuser_identity(new), _simuser_identity(old)
+    if mine.get("writing_version") != theirs.get("writing_version"):
+        return (
+            f"模拟用户的写法不同（基线第 {theirs.get('writing_version')} 版，这次第 {mine.get('writing_version')} 版）："
+            "她说什么、说多少、考什么都变了，两次不是同一套题"
+        )
+    if mine.get("model") != theirs.get("model"):
+        return f"扮演用户的模型不同（基线 {theirs.get('model') or '不明'}，这次 {mine.get('model') or '不明'}），两次不是同一套题"
+    if mine.get("floor") != theirs.get("floor"):
+        return (
+            f"底线设置不同（每天至少打开几次、说几句、拒绝几次：基线 {theirs.get('floor')}，这次 {mine.get('floor')}），"
+            "两次不是同一套题"
+        )
+    # A run in which she said under half of what the schedule planned says of itself that its scores are not to be compared.
+    short = [name for name, report in (("基线", old), ("这次", new)) if ((report.get("cost_and_time") or {}).get("simuser") or {}).get("material_short")]
+    if short:
+        return f"{'和'.join(short)}的运行材料太少（她说的不到日程原来排的一半），各项分数不比"
     if new["config"].get("workload") != old["config"].get("workload"):
         return "两次运行不是同一套场景（日历、作息、回访题、断线安排这些设置不一样）"
     return ""
@@ -1215,7 +1317,7 @@ def comparison_markdown(result: dict[str, Any]) -> str:
 
 
 __all__ = [
-    "CORRECTION_POINTS", "DETAILS_KEY", "KNOWN_LOOP_CAUSES", "PART_NOTES", "REGRESSION_DROP", "REPORT_FORMAT", "REPORT_JSON", "REPORT_MD", "SETTINGS_FILE", "WEIGHTS", "audit_summary",
+    "CORRECTION_POINTS", "DETAILS_KEY", "KNOWN_LOOP_CAUSES", "PART_NOTES", "REGRESSION_DROP", "REPORT_FORMAT", "REPORT_JSON", "REPORT_MD", "SETTINGS_FILE", "WEIGHTS", "audit_summary", "simuser_of",
     "build", "compare", "comparison_markdown", "cost_and_time", "curves", "dead_hosts", "empty_room", "evaluation_settings",
     "failed_model_calls", "probe_summary", "product_issues", "read", "scores", "to_markdown", "worst_cases", "write",
 ]

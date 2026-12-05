@@ -38,6 +38,19 @@ class SimUserModel:
     max_tokens: int = 2048
     timeout: float = 90.0
     extra_body: dict[str, Any] = field(default_factory=dict)
+    #: What she may cost in one run (US dollars) before the run stops, resumably. An insurance against a
+    #: run gone wrong (a cache that keeps missing, a loop of calls), not a target. 0: by the number of days,
+    #: 20 dollars for 18 days and at least 1 (see ``engine.simuser_budget_usd``).
+    budget_usd: float = 0.0
+    #: The floor: so that a run has something to evaluate when she does not feel like talking. On every day
+    #: the plan gives her time at the computer (days away excluded), her last moment of that day holds her
+    #: until she has opened the window and said this many messages that day: anything but opening it is
+    #: refused while it is closed, and a ``leave`` is refused while she is short. 0 turns a part off (the
+    #: smoke scenario turns both off). Whether she wants to come back, she still says as it is.
+    floor_opens_per_day: int = 1
+    floor_messages_per_day: int = 10
+    #: How many times the floor refuses her each of those before it lets her go, and records that it fell short.
+    floor_refusals: int = 3
 
 
 #: What ``neko.free_route`` may say, and what each makes of the product's
@@ -124,8 +137,8 @@ class Proactive:
     enabled: bool = True
     base_interval_seconds: float = 15.0
     enabled_modes: tuple[str, ...] = ("video", "music", "meme")
-    #: Chance the simulated user answers a proactive message while she is still
-    #: at the screen. After walking away she answers none.
+    #: No longer used: whether she answers a proactive message is hers to decide
+    #: (see ``tests/nekobox/simuser/tools.py``). Kept so that older files still load.
     reply_probability: float = 0.35
     #: After a session's last turn, how long the window stays open with the
     #: user idle (simulated seconds), giving proactive chat room to fire.
@@ -341,6 +354,13 @@ class RunConfig:
         timeout = self.simuser.timeout
         if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not timeout >= 1.0:
             raise RunConfigError("'simuser.timeout' must be a number of seconds, at least 1")
+        for key in ("floor_opens_per_day", "floor_messages_per_day", "floor_refusals"):
+            value = getattr(self.simuser, key)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                raise RunConfigError(f"'simuser.{key}' must be a whole number, 0 or more")
+        budget = self.simuser.budget_usd
+        if isinstance(budget, bool) or not isinstance(budget, (int, float)) or not 0.0 <= budget < float("inf"):
+            raise RunConfigError("'simuser.budget_usd' must be a number of dollars, 0 or more (0: by the number of days)")
         if not isinstance(self.simuser.key_source, dict):
             raise RunConfigError("'simuser.key_source' must be an object")
         base = self.ports.base

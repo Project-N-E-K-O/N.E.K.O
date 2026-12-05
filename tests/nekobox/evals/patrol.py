@@ -372,10 +372,15 @@ def _baseline_report(run_dir: Path, result: dict[str, Any], log: Callable[[str],
     if old.get("format") == report_module.REPORT_FORMAT:
         return old
     log(f"[nekobox patrol] the report of {run_dir.name} is of another version of the evaluation; building it again")
+    # With the judge it was made with: built by whoever judged most, it could change judge and leave the parts
+    # that need one not to be compared. A judge none of whose verdicts hold for the run now gives way to that.
+    wanted = old.get("judge_used")
     try:
-        pipeline.rebuild_report(run_dir)
+        built = pipeline.rebuild_report(run_dir, prefer=wanted)
     except Exception as exc:  # noqa: BLE001 - whatever keeps an old run from being read again, the patrol goes on without the comparison
         raise tasks_module.TaskError(f"the report of {run_dir.name} is of another version and could not be built again ({type(exc).__name__}: {exc})") from exc
+    if wanted and built.get("judge_used") != wanted:
+        log(f"[nekobox patrol] none of the verdicts of {wanted} hold for {run_dir.name} now; built with {built.get('judge_used') or 'no judge'}")
     result["baseline_report_rebuilt"] = run_dir.name
     return report_module.read(run_dir)
 
