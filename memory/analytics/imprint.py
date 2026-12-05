@@ -42,9 +42,9 @@ from utils.config_manager import get_config_manager
 from utils.logger_config import get_module_logger
 
 try:
-    from memory.embeddings import decode_embedding
+    from memory.embeddings import decode_embedding, get_embedding_service
 except ImportError:
-    from memory.embeddings_fallback import decode_embedding
+    from memory.embeddings_fallback import decode_embedding, get_embedding_service
 
 logger = get_module_logger(__name__, "Memory")
 
@@ -193,8 +193,27 @@ def _entry_subject_scope_key(entry: dict) -> tuple[str, str, str]:
     return (subject_kind, subject_id, scope)
 
 
-def _inspect_embeddings(items: list[tuple[str, dict]]) -> dict[str, Any]:
-    """Audit embedding coverage, staleness, corruption, and dimension splits."""
+def _current_memory_model_id() -> str | None:
+    """Memory's current vector id once the model is loaded, else None (no version check).
+
+    Never loads the model: before it is ready the audit cannot know which id
+    is current, so staleness falls back to the text fingerprint alone.
+    """
+    try:
+        service = get_embedding_service()
+        return service.model_id() if service.is_available() else None
+    except Exception:  # noqa: BLE001 - an analytics view must not fail on the vector service
+        return None
+
+
+def _inspect_embeddings(
+    items: list[tuple[str, dict]], current_model_id: str | None = None,
+) -> dict[str, Any]:
+    """Audit embedding coverage, staleness, corruption, and dimension splits.
+
+    With ``current_model_id``, a vector stamped with another id (e.g. before
+    the Query/Document prefixes, until the worker re-embeds it) is stale too.
+    """
     total = len(items)
     embedded = 0
     missing = 0
@@ -221,7 +240,10 @@ def _inspect_embeddings(items: list[tuple[str, dict]]) -> dict[str, Any]:
         emb_sha = entry.get("embedding_text_sha256")
         emb_legacy_hash = entry.get("embedding_text_hash")
         is_stale = False
-        if text:
+        if current_model_id is not None and entry.get("embedding_model_id") != current_model_id:
+            stale += 1
+            is_stale = True
+        elif text:
             full_sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
             if emb_sha:
                 if str(emb_sha).strip() != full_sha:
@@ -823,7 +845,7 @@ def build_memory_overview(
     )
 
     # ── Embedding & near-duplicate audit ───────────────────────────
-    emb_audit = _inspect_embeddings(embed_audit_pool)
+    emb_audit = _inspect_embeddings(embed_audit_pool, _current_memory_model_id())
     near_duplicates = _find_near_duplicates(
         emb_audit["_decoded"],
         dedup_fallback_pool,

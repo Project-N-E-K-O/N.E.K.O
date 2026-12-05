@@ -1403,32 +1403,38 @@ class ForgetArchiveMixin:
     def apply_archived_embeddings(
         self, name: str, vectors: dict, model_id: str, limit: int,
     ) -> int:
-        """Stamp archived facts whose current text was embedded; returns how many.
+        """Stamp archived facts whose current text was embedded; returns how many rows.
 
-        Reloads every archive file under the fact lock and stamps only rows
-        that still lack a valid vector and still carry an embedded text, at
-        most ``limit`` of them. A shard that cannot be read is left alone.
+        Reloads every archive file under the fact lock and stamps every row
+        that still lacks a valid vector and still carries an embedded text.
+        ``limit`` bounds the distinct texts used (the collect phase's share of
+        the budget, which is counted in distinct texts), not the rows: one
+        fact stored twice (legacy flat file and a shard) or many rows sharing a
+        wording all get the one vector in the same pass. A shard that cannot be
+        read is left alone.
         """
         from memory._embeddings.schema import is_cached_embedding_valid, stamp_embedding_fields
         from memory.archive_shards import rewrite_fact_archive_sync
         from memory.long_term_sync import consistent_view_read
 
         touched = 0
+        used: set[str] = set()
 
         def _stamp(rows: list) -> tuple[list, bool]:
             nonlocal touched
             changed = False
             for row in rows:
-                if touched >= limit:
-                    break
                 if not isinstance(row, dict) or _is_cold_row(row):
                     continue
                 text = row.get('text')
                 if not isinstance(text, str) or vectors.get(text) is None:
                     continue
+                if text not in used and len(used) >= limit:
+                    continue
                 if is_cached_embedding_valid(row, text, model_id):
                     continue
                 stamp_embedding_fields(row, vectors[text], text, model_id)
+                used.add(text)
                 touched += 1
                 changed = True
             return rows, changed

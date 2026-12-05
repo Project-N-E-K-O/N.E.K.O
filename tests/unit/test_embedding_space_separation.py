@@ -337,3 +337,49 @@ def test_nekobox_reads_the_product_prefix_marker():
 
     assert vectors.PREFIXED_MODEL_ID_SUFFIX == f"-{MEMORY_PREFIX_MARKER}"
     assert vectors.DOCUMENT_PREFIX == _PURPOSE_PREFIXES[EmbeddingPurpose.DOCUMENT]
+
+
+@pytest.mark.asyncio
+async def test_rows_sharing_a_text_are_all_stamped_in_one_pass(fact_store):
+    """The budget counts distinct texts: 64 rows worded A plus one B take one pass, not 33."""
+    from memory.archive_shards import append_fact_archive_sync, read_fact_archive_sync
+    from memory.embedding_worker import EmbeddingWarmupWorker
+
+    name = "猫"
+    char_dir = fact_store._character_dir(name)
+    rows = [{"id": f"a{i}", "entity": "master", "text": "同一句话", "archived_at": "2026-01-01T00:00:00"}
+            for i in range(64)]
+    rows.append({"id": "b", "entity": "master", "text": "另一句话", "archived_at": "2026-01-01T00:00:00"})
+    append_fact_archive_sync(char_dir, rows)
+    service = _Service(NEW_ID)
+    worker = EmbeddingWarmupWorker(
+        get_persona_manager=lambda: _EmptyOwner(),
+        get_reflection_engine=lambda: _EmptyOwner(),
+        get_fact_store=lambda: fact_store,
+        get_character_names=lambda: [name],
+        warmup_delay_seconds=0,
+    )
+    worker._service = service
+
+    assert await worker._sweep_once() == 65
+    assert [sorted(texts) for texts, _p in service.calls] == [["另一句话", "同一句话"]]
+    stored = read_fact_archive_sync(char_dir, strict=True)
+    assert all(is_cached_embedding_valid(row, row["text"], NEW_ID) for row in stored)
+    # The limit still bounds the distinct texts one apply may use.
+    assert await fact_store.aapply_archived_embeddings(name, {"x": [0.5] * 4}, NEW_ID, 0) == 0
+
+
+def test_imprint_counts_vectors_of_an_older_model_id_as_stale():
+    from memory.analytics.imprint import _inspect_embeddings
+
+    def _fact(fid, text, model_id):
+        return ("fact", {
+            "id": fid, "entity": "master", "text": text, "embedding": _vec([1.0, 0.0, 0.0, 0.0]),
+            "embedding_text_sha256": embedding_text_sha256(text), "embedding_model_id": model_id,
+        })
+
+    items = [_fact("a", "喜欢猫", NEW_ID), _fact("b", "养了狗", OLD_ID), _fact("c", "住海边", OLD_ID)]
+    audit = _inspect_embeddings(items, NEW_ID)
+    assert audit["stale"] == 2 and [row[2] for row in audit["_decoded"]] == ["a"]
+    # Before the model is ready the current id is unknown: text fingerprints only.
+    assert _inspect_embeddings(items)["stale"] == 0
