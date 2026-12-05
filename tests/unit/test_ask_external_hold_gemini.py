@@ -101,16 +101,12 @@ class _Clock:
 
 
 async def _setup(monkeypatch):
-    import main_logic.core.tool_calling as tool_calling_module
-    import main_logic.core.turn as turn_module
-    import main_logic.omni_realtime_client._gemini_support as gemini_support
-
     clock = _Clock()
-    for module in (tool_calling_module, turn_module, gemini_support):
-        monkeypatch.setattr(module, "time", clock)
+    for module in ("main_logic.core.tool_calling", "main_logic.core.turn", "main_logic.omni_realtime_client._gemini_support"):
+        monkeypatch.setattr(f"{module}.time", clock)
 
     monkeypatch.setattr(
-        gemini_support, "types", SimpleNamespace(FunctionResponse=SimpleNamespace)
+        "main_logic.omni_realtime_client._gemini_support.types", SimpleNamespace(FunctionResponse=SimpleNamespace)
     )
     manager = _manager()
     sent: list[str] = []

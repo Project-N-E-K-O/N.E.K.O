@@ -59,9 +59,6 @@ def _isolated(monkeypatch):
     # clock that never gives the same reading twice (the real time, nudged forward).
     import time as real_time
 
-    import main_logic.core.tool_calling as tool_calling_module
-    import main_logic.core.turn as turn_module
-
     class _Clock:
         last = 0.0
 
@@ -72,8 +69,8 @@ def _isolated(monkeypatch):
             _Clock.last = max(real_time.time(), _Clock.last + 1e-6)
             return _Clock.last
 
-    monkeypatch.setattr(tool_calling_module, "time", _Clock())
-    monkeypatch.setattr(turn_module, "time", _Clock())
+    monkeypatch.setattr("main_logic.core.tool_calling.time", _Clock())
+    monkeypatch.setattr("main_logic.core.turn.time", _Clock())
     public_knowledge.reset_for_tests()
     monkeypatch.setattr(public_knowledge, "_next_check_at", float("inf"))
     monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
