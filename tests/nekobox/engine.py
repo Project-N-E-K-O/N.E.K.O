@@ -1422,6 +1422,8 @@ class Engine:
                 self._page_session = None
                 self._page_opening = False
                 self._screen_scene = None
+                # The window went with the application: nothing is left to close for her.
+                self._window_close_at = None
         else:
             await self._close_window_with_app(kind, session)
             try:
@@ -1439,9 +1441,7 @@ class Engine:
         self._down_until = until
         self._down_kind = kind
         self._timer = None
-        # The window went with the application: nothing is left to close for her.
-        self._window_close_at = None
-        label = f"{kind}:{how}" if how else kind
+        label =f"{kind}:{how}" if how else kind
         if tell_later:
             self._her["closed"].append(label)
         self._counts[f"app_closed:{label}"] += 1

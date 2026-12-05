@@ -22,7 +22,7 @@ from tests.nekobox.frontend.headless import Turn
 from tests.nekobox.schedule import BACK_TO_WORK_HOWS, PlannedSession, back_to_work, build_plan, summarize
 from tests.nekobox.simuser.persona import load_persona
 from tests.nekobox.simuser.simulated_user import BACK_TO_WORK_TEXT
-from tests.unit.test_nekobox_downtime import _engine, _events, _night, _session
+from tests.unit.test_nekobox_downtime import _engine, _events, _inside, _night, _session
 from tests.unit.test_nekobox_engine import OPEN, FakePage, FakeStack, blocks, her, leave, say, wait
 
 
@@ -134,17 +134,16 @@ async def test_a_close_that_comes_after_the_day_ends_comes_after_its_end_and_a_r
     assert await first._run_session(late) is True
     close_at = _close_time(first, late)
     assert close_at > first.day_end(1).timestamp()
-    await first._reach(first.day_end(1), why="test")
-    # The day ended with the window open: its checkpoint keeps the window and when it is to be closed.
-    assert not _events(first, "window_closed_for_her") and first.front.connected
-    day, checkpoint = snapshots.latest_resumable(first.run_dir)
-    assert day == 1 and checkpoint["window_session"] == late.session_id
-    assert checkpoint["window_close_at"] == pytest.approx(close_at)
-    # Gone on, the day's end came first and then the close, at its time.
+    # One stretch past both: the day's end comes first, then the close, at its time.
     await first._reach(dt.datetime(2027, 3, 2, 6, 0), why="test")
     order = [event["event"] for event in _events(first, "day_end", "window_closed_for_her")]
     assert order == ["day_end", "window_closed_for_her"]
+    assert _events(first, "day_end")[0]["sim_time"] == "2027-03-02T04:00:00"
     assert _at(_events(first, "window_closed_for_her")[0]) == pytest.approx(close_at, abs=1.0)
+    # The day ended with the window open: its checkpoint keeps the window and when it is to be closed.
+    day, checkpoint = snapshots.latest_resumable(first.run_dir)
+    assert day == 1 and checkpoint["window_session"] == late.session_id
+    assert checkpoint["window_close_at"] == pytest.approx(close_at)
     closed_then = dict(first._her)
 
     # Resumed from that day's end: the window is put back and closed at the same time as before.
@@ -206,6 +205,22 @@ async def test_the_lid_or_the_shutdown_and_the_close_whichever_comes_first_count
             # It went with the application.
             assert found == "closed" and "夜里电脑关了机" in block
     assert ("夜里电脑合上了" if how == "lid" else "夜里电脑关了机") in block
+
+
+async def test_a_crash_with_nobody_there_before_the_close_takes_the_window_and_the_close_with_it(tmp_path):
+    engine = _engine(tmp_path, steps=[OPEN, say("m1"), leave("walk_away"), leave()])
+    first, second = _session(hour=19), _session("d01-late_night", hour=23, kind="late_night")
+    engine.plan, engine.downtimes = [first, second], [_inside(first, "crash", at=20 * 60.0)]
+    assert await engine._run_session(first) is True
+    close_at = _close_time(engine, first)
+    await engine._reach(first.start + dt.timedelta(minutes=25), why="test")
+    # Killed under it: the window went with the application, and nothing is left to close for her.
+    assert engine.stack.lifecycle == ["kill"] and not engine.front.connected
+    assert engine._window_close_at is None
+    assert await engine._run_session(second) is True
+    assert engine.sim_epoch() > close_at and not _events(engine, "window_closed_for_her")
+    block = blocks(engine)[1]
+    assert "这期间软件闪退过一次" in block and "关掉了" not in block
 
 
 # ------------------------------------------------------------------- the lunch break on a day at work
