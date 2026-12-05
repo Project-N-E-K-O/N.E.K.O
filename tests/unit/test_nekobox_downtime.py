@@ -765,6 +765,21 @@ async def test_the_screen_and_the_desktop_follow_what_she_is_doing(tmp_path):
     assert request["scene"] == "d01-farm-day"
 
 
+async def test_back_at_the_window_she_left_open_her_screen_is_what_she_does_now(tmp_path):
+    steps = [OPEN, say("m1"), leave("walk_away"), say("m2"), leave()]
+    engine = _engine(tmp_path, steps=steps, library=True)
+    morning, evening = _session("d01-morning", hour=8, kind="morning"), _session()
+    engine.plan = [morning, evening]
+    assert await engine._run_session(morning) is True
+    shown_in_the_morning = engine._screen_scene.id if engine._screen_scene else None
+    assert await engine._run_session(evening) is True
+    # She never opened the window again: it was open. What the stack saw when she wrote is the evening's screen.
+    expected = engine.library.screen_scene(sim_day=1, moment=evening.start, session_kind="evening")
+    assert expected is not None and expected.id != shown_in_the_morning
+    sent_evening = [desktop for desktop in engine.stack.desktops if desktop["touch"] and desktop["window_title"]][-1]
+    assert sent_evening["window_title"] == expected.screen.window_title and sent_evening["attended"] is True
+
+
 async def test_without_a_library_nothing_is_shown_and_nothing_is_sent(tmp_path):
     engine = _engine(tmp_path, steps=tells("p-hamster"))
     assert await engine._run_session(_session()) is True

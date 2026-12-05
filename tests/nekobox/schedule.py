@@ -132,21 +132,28 @@ def slots_of_day(routine: Routine, weekday: int, schedule: Any = None) -> list[t
 
 
 def _cut(window: tuple[dt.datetime, dt.datetime], busy: list[tuple[dt.datetime, dt.datetime]]) -> tuple[dt.datetime, dt.datetime] | None:
-    """What of a slot's window is left beside the busy stretches: the longer part each time; None when too little is."""
-    start, end = window
+    """What of a slot's window is left beside the busy stretches: the longest part; None when too little is.
+
+    Every busy stretch is taken out first and only then the longest part is
+    chosen, so the order the calendar lists its stretches in changes nothing.
+    """
+    parts = [window]
     for busy_start, busy_end in busy:
-        if busy_end <= start or busy_start >= end:
-            continue
-        before = (start, min(end, busy_start)) if busy_start > start else None
-        after = (max(start, busy_end), end) if busy_end < end else None
-        parts = [part for part in (before, after) if part is not None]
-        if not parts:
-            return None
-        # The later part on a tie: home after the thing that kept her.
-        start, end = max(parts, key=lambda part: (part[1] - part[0], part[0]))
-    if end - start < MIN_SLOT:
+        left: list[tuple[dt.datetime, dt.datetime]] = []
+        for start, end in parts:
+            if busy_end <= start or busy_start >= end:
+                left.append((start, end))
+                continue
+            if busy_start > start:
+                left.append((start, busy_start))
+            if busy_end < end:
+                left.append((busy_end, end))
+        parts = left
+    parts = [part for part in parts if part[1] - part[0] >= MIN_SLOT]
+    if not parts:
         return None
-    return start, end
+    # The later part on a tie: home after the thing that kept her.
+    return max(parts, key=lambda part: (part[1] - part[0], part[0]))
 
 
 def build_schedule(

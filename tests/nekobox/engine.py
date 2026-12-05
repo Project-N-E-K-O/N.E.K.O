@@ -491,6 +491,8 @@ class Engine:
         #: What a resumed run is to put back once its stack is up: the lid closed, a window open.
         self._resume_lid = False
         self._resume_window: str = ""
+        #: The proactive timer of that window and its stay, as the checkpoint kept them.
+        self._resume_timer: dict[str, Any] | None = None
         #: The lock that makes this process the one orchestrator of the run directory.
         self._owner: Any = None
         #: A planned closure whose session is over and whose stop has not happened yet.
@@ -1235,6 +1237,8 @@ class Engine:
         self._timed = [dict(item) for item in checkpoint.get("timed") or [] if isinstance(item, dict)]
         self._resume_lid = bool(checkpoint.get("lid_closed"))
         self._resume_window = str(checkpoint.get("window_session") or "")
+        timer = checkpoint.get("window_timer")
+        self._resume_timer = timer if isinstance(timer, dict) else None
         self._counts["resumes"] += 1
         self._event(
             "run_resumed", from_day=day, checkpoint_sim_time=checkpoint["sim_time"], next_session=self._next_session,
@@ -1306,6 +1310,8 @@ class Engine:
             # The window she left open, if one is: a resumed run opens it again (its stack is a new one).
             "window_session": self._page_session.session_id if self._page_session is not None and self.front is not None
             and self.front.connected else "",
+            # Its proactive timer and the stay it is in: the window goes on as it was, a stopped one stays stopped.
+            "window_timer": self._window_timer_state(),
             "simuser": self._her_checkpoint(),
         }
 
@@ -2194,6 +2200,9 @@ class Engine:
         self._fold_unseen()
         moment.found = self._found()
         moment.found_neko_stopped = bool(moment.found == "open" and self._timer is not None and self._timer.stopped)
+        if moment.found == "open":
+            # She is back at the window she left open: what is on her screen is what she does now.
+            await self._show_screen(session, attended=True, touch=True)
         self._counts[f"found:{moment.found}"] += 1
         if moment.found_neko_stopped:
             self._counts["found_neko_stopped"] += 1
@@ -3112,6 +3121,7 @@ class Engine:
             self._page_session = session
             try:
                 await self._open_page(session, greet=False, attended=False)
+                self._put_back_window_timer()
                 self._event("window_put_back", session_id=session.session_id)
             except (FrontendError, httpx.HTTPError, OSError) as exc:
                 self._event("open_failed", session_id=session.session_id, after="resume", error=f"{type(exc).__name__}: {exc}"[:300])
@@ -3120,6 +3130,27 @@ class Engine:
             self._note_awake()
             self._lid_virtual = self._lid_since = self.sim_epoch()
             self._event("lid_put_back")
+
+    def _window_timer_state(self) -> dict[str, Any] | None:
+        """The open window's proactive timer and its stay, for the checkpoint; None without a window or a timer."""
+        if self._timer is None or self.front is None or not self.front.connected:
+            return None
+        return {
+            "timer": self._timer.state(), "due": self._timer_due, "stop_recorded": self._timer_stop_recorded,
+            "stay_requests": self._stay_requests, "stay_cap_recorded": self._stay_cap_recorded,
+        }
+
+    def _put_back_window_timer(self) -> None:
+        """The window put back after a resume goes on with the timer and stay the checkpoint kept, not a fresh one."""
+        kept = self._resume_timer
+        if not kept or self._timer is None:
+            return
+        self._timer.restore(kept.get("timer") or {})
+        due = kept.get("due")
+        self._timer_due = float(due) if due is not None else None
+        self._timer_stop_recorded = bool(kept.get("stop_recorded"))
+        self._stay_requests = int(kept.get("stay_requests") or 0)
+        self._stay_cap_recorded = bool(kept.get("stay_cap_recorded"))
 
     def _neko_call_stats(self) -> dict[str, Any]:
         assert self.recorder is not None

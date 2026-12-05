@@ -1697,3 +1697,25 @@ async def test_a_window_the_server_drops_while_nobody_is_there_does_not_stop_tim
     # The timer stopped with the window; the rest of the way time went on all the same.
     assert page.log.count("proactive") == 1 and _events(engine, "page_lost_during_linger")
     assert engine.sim_epoch() >= (session.start + dt.timedelta(hours=3)).timestamp() - 1.0
+
+
+async def test_a_window_put_back_after_a_resume_goes_on_with_its_timer_a_stopped_one_stays_stopped(tmp_path):
+    page = _SpeakingPage()
+    engine = _engine(tmp_path, page=page, max_requests=0, steps=talk("m1", how="walk_away"))
+    session = _session()
+    await _away(engine, session, hours=2.0)
+    assert engine._timer.stopped and page.log.count("proactive") == 8
+    engine.layout = SimpleNamespace(record=engine.recorder.dir, root=tmp_path / "root")
+    (tmp_path / "root" / "logs").mkdir(parents=True)
+    checkpoint = engine._checkpoint(1)
+    assert checkpoint["window_timer"]["timer"]["stopped"] is True and checkpoint["window_timer"]["timer"]["unanswered"] == 8
+    # Taken up again: the same window, still waiting for her, asks nothing more until she writes.
+    second = _engine(tmp_path / "second", page=_SpeakingPage(), max_requests=0)
+    second.plan = [session]
+    second._resume_window, second._resume_timer = checkpoint["window_session"], checkpoint["window_timer"]
+    second.stack.sim_epoch = engine.stack.sim_epoch
+    second._note_clock(second.stack._clock())
+    await second._put_back_what_was_open()
+    assert second._timer.stopped and second._timer.unanswered == 8
+    await second._reach(session.start + dt.timedelta(hours=4), why="test")
+    assert second.front.log.count("proactive") == 0

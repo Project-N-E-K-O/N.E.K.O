@@ -315,3 +315,14 @@ def test_with_the_rule_off_the_timer_keeps_the_page_pace():
     assert timer.unanswered == 20 and timer.stopped is False
     assert timer.unanswered_multiplier() == 1
     assert timer.stop_due(10**9) is False
+
+
+def test_busy_stretches_cut_a_slot_the_same_whatever_order_the_calendar_lists_them_in():
+    routine = Routine(monday=(("evening", "20:00", "23:00", 1.0),), skip_day_probability=(0.0,) * 7)
+    one_way = {1: DaySchedule(busy=(("21:00", "21:30"), ("21:30", "23:00")))}
+    other_way = {1: DaySchedule(busy=(("21:30", "23:00"), ("21:00", "21:30")))}
+    sessions = [_plan(routine=routine, days=1, calendar=calendar) for calendar in (one_way, other_way)]
+    # The hour from 20:00 to 21:00 is left either way.
+    assert [[(_clock(item.start) >= "20:00", _clock(item.window_end)) for item in plan] for plan in sessions] == [
+        [(True, "21:00")], [(True, "21:00")],
+    ]
