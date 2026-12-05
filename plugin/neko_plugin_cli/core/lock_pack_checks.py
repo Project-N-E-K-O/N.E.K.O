@@ -164,15 +164,51 @@ def interpreter_version(python: str, run: Runner = subprocess.run) -> tuple[int,
 def python_excluded(
     lock: Mapping[str, object], version: tuple[int, int, int], pyproject_toml: Mapping[str, object] | None = None,
 ) -> str | None:
-    """Why the plugin can not run on Python ``version``; None if it can.
-
-    The project's requires-python (what uv checks the interpreter against)
-    and the lock's (what it was resolved for), whichever excludes it.
-    """
-    project = pyproject_toml.get("project") if isinstance(pyproject_toml, Mapping) else None
-    candidates = [project.get("requires-python") if isinstance(project, Mapping) else None, lock.get("requires-python")]
+    """Why the plugin can not run on Python ``version``; None if it can."""
+    exclusion = _first_excluding_python(lock, version, pyproject_toml)
+    if exclusion is None:
+        return None
+    where, requires_python, project_spec = exclusion
     text = ".".join(str(part) for part in version)
-    for where, requires_python in zip(("pyproject.toml", LOCK_FILE_NAME), candidates):
+    if where == "pyproject.toml":
+        fix = "Widen requires-python in pyproject.toml to include that version, run `uv lock`, and try again."
+    elif pyproject_toml is None:
+        fix = "Fix pyproject.toml so it can be read, run `uv lock`, and try again."
+    elif project_spec is None:
+        # Without one uv derives the bound from the developer's interpreter,
+        # so locking again would give the same range.
+        fix = (
+            f"Add a requires-python to pyproject.toml that includes Python {version[0]}.{version[1]}, "
+            "run `uv lock`, and try again."
+        )
+    elif _valid_specifier(project_spec):
+        fix = f"pyproject.toml does not exclude it, so {LOCK_FILE_NAME} is out of date: run `uv lock` and try again."
+    else:
+        fix = (
+            "requires-python in pyproject.toml is not a valid version specifier: "
+            "fix it, run `uv lock`, and try again."
+        )
+    return (
+        f"The plugin requires Python {requires_python} (requires-python in {where}), but N.E.K.O runs "
+        f"Python {text}, so its dependencies can not be installed for it. {fix}"
+    )
+
+
+def excluding_python_requirement(
+    lock: Mapping[str, object], version: tuple[int, int, int], pyproject_toml: Mapping[str, object] | None = None,
+) -> str | None:
+    """Return the first project or lock specifier that excludes the current Python."""
+    exclusion = _first_excluding_python(lock, version, pyproject_toml)
+    return None if exclusion is None else exclusion[1]
+
+
+def _first_excluding_python(
+    lock: Mapping[str, object], version: tuple[int, int, int], pyproject_toml: Mapping[str, object] | None,
+) -> tuple[str, str, object] | None:
+    project = pyproject_toml.get("project") if isinstance(pyproject_toml, Mapping) else None
+    project_spec = project.get("requires-python") if isinstance(project, Mapping) else None
+    text = ".".join(str(part) for part in version)
+    for where, requires_python in (("pyproject.toml", project_spec), (LOCK_FILE_NAME, lock.get("requires-python"))):
         if not isinstance(requires_python, str):
             continue
         try:
@@ -180,28 +216,7 @@ def python_excluded(
         except InvalidSpecifier:
             continue
         if not covered:
-            if where == "pyproject.toml":
-                fix = "Widen requires-python in pyproject.toml to include that version, run `uv lock`, and try again."
-            elif pyproject_toml is None:
-                fix = "Fix pyproject.toml so it can be read, run `uv lock`, and try again."
-            elif candidates[0] is None:
-                # Without one uv derives the bound from the developer's interpreter,
-                # so locking again would give the same range.
-                fix = (
-                    f"Add a requires-python to pyproject.toml that includes Python {version[0]}.{version[1]}, "
-                    "run `uv lock`, and try again."
-                )
-            elif _valid_specifier(candidates[0]):
-                fix = f"pyproject.toml does not exclude it, so {LOCK_FILE_NAME} is out of date: run `uv lock` and try again."
-            else:
-                fix = (
-                    "requires-python in pyproject.toml is not a valid version specifier: "
-                    "fix it, run `uv lock`, and try again."
-                )
-            return (
-                f"The plugin requires Python {requires_python} (requires-python in {where}), but N.E.K.O runs "
-                f"Python {text}, so its dependencies can not be installed for it. {fix}"
-            )
+            return where, requires_python, project_spec
     return None
 
 

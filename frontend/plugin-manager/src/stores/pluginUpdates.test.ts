@@ -96,9 +96,12 @@ function mockFetch(handler: (url: string, init?: RequestInit) => Route | undefin
   return fn
 }
 
-function installBodies(fetchMock: ReturnType<typeof mockFetch>): Array<Record<string, unknown>> {
+function installBodies(
+  fetchMock: ReturnType<typeof mockFetch>,
+  endpoint = '/market/install',
+): Array<Record<string, unknown>> {
   return fetchMock.mock.calls
-    .filter(([url]) => String(url).startsWith('/market/install'))
+    .filter(([url]) => String(url).startsWith(endpoint))
     .map(([, init]) => JSON.parse(String((init as RequestInit).body)))
 }
 
@@ -445,6 +448,23 @@ describe('plugin updates store — upgrade', () => {
     expect(installBodies(fetchMock)).toEqual([])
     expect(store.candidates).toEqual([])
     expect(fetchMarketPluginVersions).not.toHaveBeenCalled()
+  })
+
+  it.each([404, 200])('never falls back to direct installation when preview returns %s without a task', async (status) => {
+    vi.mocked(fetchMarketPluginVersions).mockResolvedValue([release('1.1.0')])
+    const fetchMock = mockFetch((url) => {
+      if (url.startsWith('/market/bridge-token')) return { status: 200, body: { bridge_token: 'tok' } }
+      if (url === '/market/upgrade-preview') return { status, body: {} }
+      return undefined
+    })
+    const store = await seedOneCandidate()
+    await expect(store.updateOne('alpha', { preview: true })).resolves.toBe(false)
+    const previewRequest = fetchMock.mock.calls.find(([url]) => String(url) === '/market/upgrade-preview')
+    expect(JSON.parse(String(previewRequest?.[1]?.body))).toMatchObject({
+      mode: 'upgrade', expected_current_version: '1.0.0', version: '1.1.0',
+    })
+    expect(installBodies(fetchMock)).toEqual([])
+    expect(store.candidates[0]?.errorKey).toBe('pluginUpdates.previewUnavailable')
   })
 
   it('installs the newest usable release, not a withdrawn or superseded one', async () => {
@@ -838,7 +858,7 @@ describe('plugin updates store — upgrade', () => {
     ))
     const fetchMock = mockFetch((url) => {
       if (url.startsWith('/market/bridge-token')) return { status: 200, body: { bridge_token: 'tok' } }
-      if (url.startsWith('/market/install')) return { status: 200, body: { task_id: 'batch-task' } }
+      if (url === '/market/upgrade-preview') return { status: 200, body: { task_id: 'batch-task' } }
       if (url.startsWith('/market/tasks/batch-task')) {
         return { status: 200, body: { status: 'completed', stage: 'completed', progress: 1 } }
       }
@@ -851,14 +871,63 @@ describe('plugin updates store — upgrade', () => {
 
     await store.updateAll()
 
-    expect(installBodies(fetchMock).map((body) => body.plugin_id)).toEqual([
-      '15',
-      '19',
+    expect(installBodies(fetchMock)).toEqual([])
+    expect(installBodies(fetchMock, '/market/upgrade-preview')).toMatchObject([
+      { plugin_id: '15', expected_current_version: '1.0.0' },
+      { plugin_id: '19', expected_current_version: '1.0.0' },
     ])
     expect(store.batchRunning).toBe(false)
     expect(store.batchTotal).toBe(3)
     expect(store.batchDone).toBe(3)
     expect(store.candidates.find((entry) => entry.pluginId === 'beta')?.status).toBe('failed')
+  })
+
+  it.each([false, true])('waits for each batch preview (popup closed: %s)', async (closePopup) => {
+    setPlugins([
+      plugin('alpha', marketSource('15', '1.0.0')),
+      plugin('beta', marketSource('18', '1.0.0')),
+    ])
+    vi.mocked(fetchMarketLatestVersions).mockResolvedValue(latestRows([[15, '1.1.0'], [18, '1.1.0']]))
+    vi.mocked(fetchMarketPluginVersions).mockImplementation(async (id) => [release('1.1.0', Number(id))])
+    const previews = new Map<string, string>()
+    const fetchMock = mockFetch((url, init) => {
+      if (url.startsWith('/market/bridge-token')) return { status: 200, body: { bridge_token: 'tok' } }
+      if (url === '/market/upgrade-preview') {
+        const id = JSON.parse(String(init?.body)).plugin_id as string
+        previews.set(id, 'awaiting_confirmation')
+        return { status: 200, body: { task_id: id } }
+      }
+      const [, id, action] = url.match(/^\/market\/tasks\/([^/]+)(?:\/(.*))?$/) ?? []
+      if (!id) return undefined
+      if (action === 'cancel') previews.set(id, 'canceled')
+      if (action === 'confirm-upgrade') previews.set(id, 'completed')
+      const status = previews.get(id)
+      return { status: 200, body: {
+        task_id: id, status, stage: status === 'awaiting_confirmation' ? 'verify' : status,
+        upgrade_preview: { current_version: '1.0.0', target_version: '1.1.0' },
+      } }
+    })
+
+    const store = usePluginUpdatesStore()
+    const task = useMarketInstallTaskStore()
+    store.popupOpen = true
+    await store.check()
+    const batch = store.updateAll()
+    await vi.waitFor(() => expect(task.upgradePreview).not.toBeNull(), { timeout: 1600 })
+    expect([...previews.keys()]).toEqual(['15'])
+    if (closePopup) store.closePopup()
+    await expect(task.cancel('float')).resolves.toBe('ok')
+    if (!closePopup) {
+      await vi.waitFor(() => {
+        expect(task.taskId).toBe('18')
+        expect(task.upgradePreview).not.toBeNull()
+      }, { timeout: 2500 })
+      await expect(task.confirmUpgrade()).resolves.toBe('ok')
+    }
+    await batch
+    expect(installBodies(fetchMock)).toEqual([])
+    expect([...previews]).toEqual(closePopup ? [['15', 'canceled']] : [['15', 'canceled'], ['18', 'completed']])
+    expect(store.candidates.find((entry) => entry.pluginId === 'alpha')?.status).toBe('idle')
   })
 
   it('refuses to POST while an update check is in flight', async () => {
@@ -894,6 +963,35 @@ describe('plugin updates store — upgrade', () => {
     await expect(store.updateOne('alpha')).resolves.toBe(false)
     expect(installBodies(fetchMock)).toEqual([])
     expect(store.candidates[0]!.status).toBe('idle')
+  })
+
+  it('sets aside a multi-plugin release until a different release is offered', async () => {
+    const fetchMock = mockFetch((url) => {
+      if (url.startsWith('/market/bridge-token')) return { status: 200, body: { bridge_token: 'tok' } }
+      if (url === '/market/upgrade-preview') return { status: 200, body: { task_id: 'bundle' } }
+      if (url === '/market/tasks/bundle') return {
+        status: 200,
+        body: { task_id: 'bundle', status: 'failed', stage: 'verify', error_code: 'market_bundle_upgrade_unsupported' },
+      }
+      return undefined
+    })
+    const store = await seedOneCandidate()
+    vi.mocked(fetchMarketPluginVersions).mockResolvedValue([release('1.1.0')])
+
+    await expect(store.updateOne('alpha', { preview: true })).resolves.toBe(false)
+    expect(useMarketInstallTaskStore().task).toBeNull()
+    await store.check({ force: true })
+    expect(store.candidates[0]).toMatchObject({
+      status: 'idle', needsManualUpgrade: true, errorKey: 'pluginUpdates.bundleUpgradeUnavailable',
+    })
+    await store.updateOne('alpha', { preview: true })
+    await store.updateAll()
+    expect(installBodies(fetchMock, '/market/upgrade-preview')).toHaveLength(1)
+    expect(installBodies(fetchMock)).toEqual([])
+
+    vi.mocked(fetchMarketLatestVersions).mockResolvedValue(latestRows([[15, '1.2.0']]))
+    await store.check({ force: true })
+    expect(store.candidates[0]).toMatchObject({ latestVersion: '1.2.0', needsManualUpgrade: false, errorKey: null })
   })
 
   it('ignores manual-only candidates when updating everything', async () => {
