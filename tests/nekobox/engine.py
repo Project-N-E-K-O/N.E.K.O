@@ -3066,20 +3066,20 @@ class Engine:
             if self._timer_due is None:
                 self._timer_due = self.sim_epoch() + timer.next_delay()
             fire_at = max(self._timer_due, earliest)
-            if fire_at >= end_epoch:
-                # The next firing is not in this stretch: whether it would be held back is decided when it comes.
-                break
-            # What the page does by itself before then comes first, at its own time: a song card's ten seconds,
-            # a held greeting (which, NEKO having spoken, may end the stretch).
-            if await self._page_moments_until(fire_at, session, until_it_speaks=until_it_speaks):
+            # What the page does by itself before then (or before the stretch's end) comes first, at its own
+            # time: a song card's ten seconds, a held greeting (which, NEKO having spoken, may end the stretch).
+            if await self._page_moments_until(min(fire_at, end_epoch), session, until_it_speaks=until_it_speaks):
                 delivered_total += 1
                 if until_it_speaks:
                     self._take_what_came(session)
                     return delivered_total
             if self._retime_for_a_changed_interval(session):
                 # The page's own moments looked at it and read a new interval: the firing worked out on the old
-                # one is not waited for, nor is a stop it would have met.
+                # one is not waited for, nor is a stop it would have met, nor is the stretch given up for it.
                 continue
+            if fire_at >= end_epoch:
+                # The next firing is not in this stretch: whether it would be held back is decided when it comes.
+                break
             # Before the sandbox cap: a stop that happens now is recorded.
             if await stopped_at(fire_at):
                 break

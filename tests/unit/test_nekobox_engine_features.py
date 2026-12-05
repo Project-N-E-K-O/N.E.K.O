@@ -9,6 +9,7 @@ conversation, when the greeting and proactive chat are held back.
 from __future__ import annotations
 
 import httpx
+import pytest
 
 from tests.nekobox.frontend.features import Features
 from tests.nekobox.frontend.headless import Turn
@@ -446,13 +447,16 @@ async def test_a_longer_interval_read_with_a_look_is_not_fired_on_the_old_one(tm
     assert len(page.proactive_bodies) == 1 and engine._timer.base == 1000.0
 
 
-async def test_a_new_interval_read_at_a_song_cards_countdown_is_taken_up_then(tmp_path):
+# Thirty minutes: the next firing on ten minutes would still come in the stretch. Fifteen: it would come after it.
+@pytest.mark.parametrize("minutes", [30, 15])
+async def test_a_new_interval_read_at_a_song_cards_countdown_is_taken_up_then(tmp_path, minutes):
     import datetime as dt
 
     backend = Backend()
     backend.onboarding = "completed"
     backend.settings = {"proactiveChatInterval": 600}
-    engine, page, _ = _with_features(tmp_path, [OPEN, wait(30), leave("walk_away")], backend=backend, max_requests=2)
+    engine, page, _ = _with_features(tmp_path, [OPEN, wait(minutes), leave("walk_away")], backend=backend,
+                                     max_requests=2)
     _done_with_the_icebreaker(engine)
     page.proactive_answer = {**ANSWER, "proactive_recommendations": []}
     original = page.proactive_chat
