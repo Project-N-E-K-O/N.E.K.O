@@ -1088,15 +1088,18 @@ async def test_a_pause_that_runs_past_the_thirty_minutes_stops_before_sending(tm
     original = engine._control_point
 
     async def pausing(where: str) -> None:
-        calls["n"] += 1
         await original(where)
-        if calls["n"] == 3 and where.startswith("lingering"):
-            # The run was paused; simulated time went on by 31 minutes meanwhile.
-            await engine._advance(by=31 * 60.0, why="paused")
+        if where.startswith("lingering"):
+            calls["n"] += 1
+            if calls["n"] == 3:
+                # The run was paused before the third request; simulated time went on by 31 minutes.
+                await engine._advance(by=31 * 60.0, why="paused")
 
     engine._control_point = pausing
     assert await engine._run_session(_session("walk_away", linger=3 * 3600.0)) is True
+    assert calls["n"] == 3
     requests = [event for event in engine.recorder.read_stream("events") if event["event"] == "proactive_request"]
+    assert len(requests) == 2
     first = dt.datetime.fromisoformat(requests[0]["sim_time"]).timestamp()
     assert all(dt.datetime.fromisoformat(event["sim_time"]).timestamp() - first < 30 * 60 for event in requests)
     assert len(_stops(engine)) == 1
