@@ -64,24 +64,18 @@ def market_install_environment(
     # Distinct durable stores let the assertions detect cache-only restoration,
     # unrelated-entry loss, and accidental materialization of an absent override.
     preference_store = {"unrelated": {"enabled": False, "auto_start": True}}
-    pending_store = {"unrelated_pending"}
 
     def save_preferences(value):
         preference_store.clear()
         preference_store.update(deepcopy(value))
 
-    def save_pending(value):
-        pending_store.clear()
-        pending_store.update(value)
-        return True
-
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(tmp_path / "plugin_host_state.json"))
     monkeypatch.setattr(runtime_overrides, "_cache", None)
     monkeypatch.setattr(runtime_overrides, "_cache_write_blocked_by_invalid_content", False)
     monkeypatch.setattr(runtime_overrides, "_load_from_disk", lambda: deepcopy(preference_store))
     monkeypatch.setattr(runtime_overrides, "_save_to_disk", save_preferences)
-    monkeypatch.setattr(autostart_approvals, "_cache", set(pending_store))
-    monkeypatch.setattr(autostart_approvals, "_load_failed", False)
-    monkeypatch.setattr(autostart_approvals, "_save_locked", save_pending)
+    autostart_approvals._reset_cache_for_testing()
+    assert autostart_approvals.mark_autostart_pending("unrelated_pending") is True
     # Keep the real user workbench out of discovery and install planning.
     monkeypatch.setattr(authoring_project_store, "list_records", lambda: [])
 
@@ -141,7 +135,6 @@ def market_install_environment(
         state_root=paths["PLUGIN_STATE_ROOT"],
         service=service,
         preference_store=preference_store,
-        pending_store=pending_store,
     )
 
 
@@ -179,10 +172,9 @@ async def test_market_replacement_preserves_autostart_state(
     if auto_start is not None:
         env.preference_store[PLUGIN_ID] = {"enabled": False, "auto_start": auto_start}
     if pending:
-        env.pending_store.add(PLUGIN_ID)
-        autostart_approvals._cache.add(PLUGIN_ID)
+        assert autostart_approvals.mark_autostart_pending(PLUGIN_ID) is True
     before_preferences = deepcopy(env.preference_store)
-    before_pending = frozenset(env.pending_store)
+    before_pending = autostart_approvals.get_autostart_pending_snapshot()
     target = _write_plugin(env.user_root, version="1.0.0", payload="old code")
     next_version = "2.0.0" if mode == "upgrade" else "1.0.0"
     validation_observations = []
@@ -250,9 +242,9 @@ async def test_market_replacement_preserves_autostart_state(
     assert manifest["plugin_runtime"]["auto_start"] is True
     # Drop the preference cache to verify durable state, not just this process.
     runtime_overrides.reset_cache_for_testing()
+    autostart_approvals._reset_cache_for_testing()
     assert runtime_overrides.load_runtime_overrides() == before_preferences
     assert env.preference_store == before_preferences
-    assert frozenset(env.pending_store) == before_pending
     assert autostart_approvals.get_autostart_pending_snapshot() == before_pending
 
 
@@ -273,8 +265,8 @@ async def test_market_first_install_still_disables_and_gates_autostart(
     override = runtime_overrides.get_runtime_override_entry(PLUGIN_ID)
     assert override["auto_start"] is False
     assert env.preference_store["unrelated"] == {"enabled": False, "auto_start": True}
-    assert env.pending_store == {"unrelated_pending", PLUGIN_ID}
-    assert autostart_approvals.get_autostart_pending_snapshot() == env.pending_store
+    autostart_approvals._reset_cache_for_testing()
+    assert autostart_approvals.get_autostart_pending_snapshot() == {"unrelated_pending", PLUGIN_ID}
 
 
 @pytest.mark.asyncio
@@ -306,13 +298,15 @@ async def test_first_install_persists_off_before_promotion_without_a_second_writ
         assert raised.value.code == "PLUGIN_RUNTIME_PREFERENCE_PERSIST_FAILED"
         assert not (env.user_root / PLUGIN_ID).exists()
         expected = before
-        assert env.pending_store == {"unrelated_pending"}
+        autostart_approvals._reset_cache_for_testing()
+        assert autostart_approvals.get_autostart_pending_snapshot() == {"unrelated_pending"}
     else:
         result = await _upload_market_package(env, mode="install", version="1.0.0")
         assert (env.user_root / PLUGIN_ID / "plugin.toml").is_file()
         assert not result.get("autostart_gate_warning")
         expected = {**before, PLUGIN_ID: {"auto_start": False}}
-        assert env.pending_store == {"unrelated_pending", PLUGIN_ID}
+        autostart_approvals._reset_cache_for_testing()
+        assert autostart_approvals.get_autostart_pending_snapshot() == {"unrelated_pending", PLUGIN_ID}
     assert len(writes) == 1
     runtime_overrides.reset_cache_for_testing()
     assert runtime_overrides.load_runtime_overrides() == expected

@@ -1696,3 +1696,16 @@ async def test_shutdown_closes_the_gate_so_a_late_start_cannot_orphan_a_plane(
     await service.ensure_delivery_path_started()
     assert starts == ["plane"]
     assert service._delivery_path_started is True
+
+
+def test_clear_static_ui_config_sync_pops_cached_ui_config(monkeypatch: pytest.MonkeyPatch) -> None:
+    from plugin.server.application.plugins import lifecycle_service
+
+    plugins_map = {"demo": {"id": "demo", "static_ui_config": {"panel": "stale"}}}
+    monkeypatch.setattr(lifecycle_service.state, "plugins", plugins_map)
+
+    lifecycle_service._clear_static_ui_config_sync("demo")
+    assert "static_ui_config" not in plugins_map["demo"]
+    # Idempotent when absent or unknown plugin_id
+    lifecycle_service._clear_static_ui_config_sync("demo")
+    lifecycle_service._clear_static_ui_config_sync("missing")

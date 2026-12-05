@@ -1,54 +1,68 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 import pytest
 import utils.config_manager as config_manager_module
 
+from plugin.server.infrastructure import host_state_store as hss
 from plugin.server.infrastructure import runtime_overrides as ro
 
 _ORIGINAL_LOAD_FROM_DISK = ro._load_from_disk
 _ORIGINAL_SAVE_TO_DISK = ro._save_to_disk
 
 
-def test_runtime_preferences_do_not_request_unrelated_application_migrations(monkeypatch):
+def test_runtime_preferences_do_not_request_unrelated_application_migrations(
+    monkeypatch, tmp_path: Path
+):
     requests = []
-    persisted = {"alpha": {"auto_start": False}}
 
     class Manager:
-        def load_json_config(self, name):
-            assert name == ro.OVERRIDES_FILENAME
-            return persisted
-
-        def save_json_config(self, name, data):
-            assert name == ro.OVERRIDES_FILENAME
-            persisted.clear()
-            persisted.update(data)
+        def assert_json_config_writable(self, _name):
+            return None
 
     def get_manager(*, migrate=True):
         requests.append(migrate)
         return Manager()
 
+    state_path = tmp_path / hss.HOST_STATE_FILENAME
+    monkeypatch.setenv(hss.ENV_HOST_STATE_PATH, str(state_path))
     monkeypatch.setattr(config_manager_module, "get_config_manager", get_manager)
+    hss.get_host_state_store().reset_cache()
+
+    _ORIGINAL_SAVE_TO_DISK({"alpha": {"auto_start": False}})
     assert _ORIGINAL_LOAD_FROM_DISK() == {"alpha": {"auto_start": False}}
     _ORIGINAL_SAVE_TO_DISK({"beta": True})
-    assert persisted == {"beta": True}
+    assert _ORIGINAL_LOAD_FROM_DISK() == {"beta": True}
+    saved = json.loads(state_path.read_text(encoding="utf-8"))
+    assert saved["plugins"]["beta"]["runtime"]["enabled"] is True
+    assert "alpha" not in saved["plugins"]
     assert requests == [False, False]
 
 
-def test_normal_configuration_consumer_still_migrates_after_runtime_preferences(monkeypatch):
+def test_normal_configuration_consumer_still_migrates_after_runtime_preferences(
+    monkeypatch, tmp_path: Path
+):
     migrations = []
 
     class Manager:
-        def load_json_config(self, _name):
-            return {"alpha": {"auto_start": False}}
+        def assert_json_config_writable(self, _name):
+            return None
 
         def __getattr__(self, name):
             if name.startswith("migrate_"):
                 return lambda: migrations.append(name)
             raise AttributeError(name)
 
+    state_path = tmp_path / hss.HOST_STATE_FILENAME
+    monkeypatch.setenv(hss.ENV_HOST_STATE_PATH, str(state_path))
     manager = Manager()
     monkeypatch.setattr(config_manager_module, "_config_manager", manager)
     monkeypatch.setattr(config_manager_module, "_config_manager_migrated", False)
+    hss.get_host_state_store().reset_cache()
+
+    _ORIGINAL_SAVE_TO_DISK({"alpha": {"auto_start": False}})
     assert _ORIGINAL_LOAD_FROM_DISK() == {"alpha": {"auto_start": False}}
     assert not migrations
     assert config_manager_module.get_config_manager() is manager
@@ -192,19 +206,26 @@ def test_set_runtime_override_holds_cache_lock_during_disk_write(
 
 
 @pytest.mark.plugin_unit
-def test_runtime_override_read_error_is_not_treated_as_empty_or_cached(monkeypatch):
-    class _ConfigManager:
-        def load_json_config(self, _filename):
-            raise ValueError("invalid json")
-
-    monkeypatch.setattr(config_manager_module, "get_config_manager", lambda **_kwargs: _ConfigManager())
+def test_runtime_override_read_error_is_not_treated_as_empty_or_cached(
+    monkeypatch, tmp_path: Path
+):
+    state_path = tmp_path / hss.HOST_STATE_FILENAME
+    state_path.write_text("{broken json", encoding="utf-8")
+    monkeypatch.setenv(hss.ENV_HOST_STATE_PATH, str(state_path))
     monkeypatch.setattr(ro, "_load_from_disk", _ORIGINAL_LOAD_FROM_DISK)
+    hss.get_host_state_store().reset_cache()
     ro.reset_cache_for_testing()
 
     with pytest.raises(ro.RuntimeOverrideReadError, match="Failed to load"):
         ro.load_runtime_overrides()
 
-    monkeypatch.setattr(ro, "_load_from_disk", lambda: {"recovered": True})
+    doc = hss.make_empty_host_state()
+    entry = hss.make_default_plugin_entry()
+    entry["runtime"]["enabled"] = True
+    doc["plugins"]["recovered"] = entry
+    state_path.write_text(json.dumps(doc), encoding="utf-8")
+    hss.get_host_state_store().refresh_if_changed(force=True)
+    ro.reset_cache_for_testing()
     assert ro.load_runtime_overrides() == {"recovered": True}
 
 
@@ -222,31 +243,40 @@ def test_runtime_override_getters_fall_back_when_file_is_unreadable(monkeypatch)
 
 
 @pytest.mark.plugin_unit
-def test_tolerated_invalid_entries_cannot_be_silently_overwritten(monkeypatch):
-    saved: list[dict[str, ro.RuntimeOverride]] = []
-
-    class _ConfigManager:
-        def load_json_config(self, _filename):
-            return {
-                "valid": True,
-                "invalid": "yes",
-                "partially_invalid": {"enabled": False, "auto_start": "yes"},
-            }
-
-        def save_json_config(self, _filename, overrides):
-            saved.append(dict(overrides))
-
-    monkeypatch.setattr(config_manager_module, "get_config_manager", lambda **_kwargs: _ConfigManager())
+def test_tolerated_invalid_entries_cannot_be_silently_overwritten(
+    monkeypatch, tmp_path: Path
+):
+    state_path = tmp_path / hss.HOST_STATE_FILENAME
+    corrupt_payload = json.dumps(
+        {
+            "schema_version": 1,
+            "state_rev": 1,
+            "exec_root_scope": "default",
+            "permission_switch": {"checks_disabled": False, "updated_at": None},
+            "plugins": {
+                "invalid": {
+                    "install": None,
+                    "runtime": {"enabled": "yes", "auto_start": None, "autostart_approved": False},
+                    "permissions": hss.make_default_permissions_entry(),
+                }
+            },
+            "vendor_refs": {},
+            "pending_gc": [],
+            "legacy_layout_migrated_ids": [],
+        }
+    )
+    state_path.write_text(corrupt_payload, encoding="utf-8")
+    monkeypatch.setenv(hss.ENV_HOST_STATE_PATH, str(state_path))
     monkeypatch.setattr(ro, "_load_from_disk", _ORIGINAL_LOAD_FROM_DISK)
+    monkeypatch.setattr(ro, "_save_to_disk", _ORIGINAL_SAVE_TO_DISK)
+    hss.get_host_state_store().reset_cache()
     ro.reset_cache_for_testing()
 
-    assert ro.get_runtime_override("valid") is True
     assert ro.get_runtime_override("invalid") is None
-    assert ro.get_runtime_override("partially_invalid") is None
-    assert ro.get_runtime_auto_start_override("partially_invalid") is None
-    with pytest.raises(ro.RuntimeOverrideWriteError, match="invalid content"):
+    assert ro.get_runtime_auto_start_override("invalid") is None
+    with pytest.raises(ro.RuntimeOverridePersistenceError):
         ro.set_runtime_override("valid", False)
-    assert saved == []
+    assert state_path.read_text(encoding="utf-8") == corrupt_payload
 
 
 @pytest.mark.plugin_unit

@@ -57,7 +57,6 @@ def source_revision(root: Path, version: str, *, stop: threading.Event | None = 
         source_stat = path.stat()
         sources.append((path.relative_to(root).as_posix(), source_stat.st_mtime_ns, source_stat.st_size))
     return {
-        "root": str(root),
         "version": version,
         "mtime_ns": stat.st_mtime_ns,
         "size": stat.st_size,
@@ -292,14 +291,12 @@ class CapabilityAnalysisService:
             report = copy.deepcopy(cached)
         if report is None:
             report = self._read_cached_report(plugin_id)
-        if (
-            report
-            and report.get("_source_root") == str(root)
-            and report.get("version") == version
-        ):
+        if report and report.get("version") == version:
             status = report.get("status")
             if status in ("queued", "running"):
-                return {**report, **analysis_scope}
+                if report.get("_source_root") == str(root):
+                    return {**report, **analysis_scope}
+                return _report("unavailable", **analysis_scope)
             if not verify_revision:
                 return report
             try:

@@ -1118,30 +1118,292 @@ def _serialize_lock(lock: LockFile) -> bytes:
 
 
 # ---------------------------------------------------------------------------
-# InstallSourceManager (design §4.4 / §6.4 / §6.5 / Fix 9)
+# HostStateStore projection helpers
+# ---------------------------------------------------------------------------
+
+
+def _resolve_host_store_for_lock_path(lock_path: Path):
+    """Return the :class:`HostStateStore` corresponding to ``lock_path``."""
+    from plugin.server.infrastructure.host_state_store import (
+        HOST_STATE_FILENAME,
+        HostStateStore,
+        compute_exec_root_scope,
+        get_host_state_store,
+    )
+
+    resolved_lock = lock_path.expanduser().resolve(strict=False)
+    canonical_lock = resolve_lock_path().expanduser().resolve(strict=False)
+    if resolved_lock == canonical_lock:
+        return get_host_state_store()
+
+    name = resolved_lock.name
+    if name == "plugins.lock.json":
+        state_path = resolved_lock.with_name(HOST_STATE_FILENAME)
+    elif name.startswith("plugins.") and name.endswith(".lock.json"):
+        scope = name[len("plugins.") : -len(".lock.json")]
+        state_path = resolved_lock.with_name(f"plugin_host_state.{scope}.json")
+    elif name.startswith("plugin_host_state") and name.endswith(".json"):
+        state_path = resolved_lock
+    else:
+        scope = compute_exec_root_scope(resolved_lock)
+        state_path = resolved_lock.with_name(f"plugin_host_state.{scope}.json")
+    return HostStateStore(path=state_path)
+
+
+def _host_install_dict_to_lock_entry(
+    inst: dict[str, Any],
+    *,
+    fallback_plugin_id: str,
+    now: str,
+    profile_dirs: dict[tuple[str, str], str],
+) -> LockEntry | None:
+    root_id_val = inst.get("root_id")
+    directory_name = inst.get("rel_code_path")
+    if (
+        not isinstance(root_id_val, str)
+        or root_id_val not in _LEGAL_ROOT_IDS
+        or not isinstance(directory_name, str)
+        or not directory_name
+    ):
+        return None
+    root_id: RootId = root_id_val  # type: ignore[assignment]
+    raw_channel = inst.get("channel")
+    channel: Channel = (
+        raw_channel
+        if isinstance(raw_channel, str) and raw_channel in _LEGAL_CHANNELS
+        else ("builtin" if root_id == "builtin" else "manual")
+    )  # type: ignore[assignment]
+    raw_reason = inst.get("reason")
+    reason: Reason = (
+        raw_reason
+        if isinstance(raw_reason, str) and raw_reason in _LEGAL_REASONS
+        else "user_requested"
+    )  # type: ignore[assignment]
+
+    if "plugin_id" in inst and isinstance(inst["plugin_id"], str):
+        plugin_id = inst["plugin_id"]
+    else:
+        plugin_id = fallback_plugin_id
+
+    installed_at = _normalize_ts(inst.get("installed_at"), now=now)
+    updated_at = _normalize_ts(inst.get("updated_at") or installed_at, now=now)
+    last_seen_at = _normalize_ts(inst.get("last_seen_at") or updated_at, now=now)
+    removed = bool(inst.get("removed", False))
+    raw_removed_at = inst.get("removed_at")
+    removed_at = (
+        _normalize_ts(raw_removed_at, now=now)
+        if removed and raw_removed_at is not None
+        else None
+    )
+    source_detail = _parse_source_detail(
+        channel,
+        inst.get("source_detail"),
+        key=(root_id, directory_name),
+        installed_at=installed_at,
+        now=now,
+    )
+    raw_package_id = inst.get("package_id", "")
+    package_id = raw_package_id.strip() if isinstance(raw_package_id, str) else ""
+    raw_profile_installed = inst.get("profile_installed")
+    profile_installed = (
+        raw_profile_installed if isinstance(raw_profile_installed, bool) else None
+    )
+    profile_dir = profile_dirs.get((root_id, directory_name), "")
+    return LockEntry(
+        root_id=root_id,
+        directory_name=directory_name,
+        plugin_id=plugin_id,
+        channel=channel,
+        reason=reason,
+        installed_at=installed_at,
+        updated_at=updated_at,
+        last_seen_at=last_seen_at,
+        removed=removed,
+        removed_at=removed_at,
+        source_detail=source_detail,
+        package_id=package_id,
+        profile_dir=profile_dir,
+        profile_installed=profile_installed,
+    )
+
+
+def _lock_entry_to_host_install_dict(
+    entry: LockEntry,
+    *,
+    existing_vendor_key: str | None = None,
+) -> dict[str, Any]:
+    from plugin.server.infrastructure.host_state_store import validate_relative_path
+
+    rel_code_path = validate_relative_path(
+        entry.directory_name,
+        field_name=f"plugins.{entry.plugin_id or entry.directory_name}.install.rel_code_path",
+    )
+    record: dict[str, Any] = {
+        "root_id": entry.root_id,
+        "rel_code_path": rel_code_path,
+        "channel": entry.channel,
+        "reason": entry.reason,
+        "source_detail": _serialize_source_detail_for_json(entry.source_detail),
+        "vendor_key": existing_vendor_key,
+        "installed_at": entry.installed_at,
+        "updated_at": entry.updated_at,
+        "last_seen_at": entry.last_seen_at,
+        "plugin_id": entry.plugin_id,
+        "removed": entry.removed,
+    }
+    if entry.removed:
+        record["removed_at"] = entry.removed_at
+    if entry.package_id:
+        record["package_id"] = entry.package_id
+    if entry.profile_installed is not None:
+        record["profile_installed"] = entry.profile_installed
+    return record
+
+
+def _lock_file_from_host_state(
+    snap: dict[str, Any],
+    *,
+    now: str,
+    profile_dirs: dict[tuple[str, str], str],
+) -> LockFile:
+    by_key: dict[tuple[str, str], LockEntry] = {}
+
+    def _add(entry: LockEntry | None) -> None:
+        if entry is None:
+            return
+        existing = by_key.get(entry.primary_key)
+        if existing is None or entry.last_seen_at >= existing.last_seen_at:
+            by_key[entry.primary_key] = entry
+
+    plugins = snap.get("plugins")
+    if isinstance(plugins, dict):
+        for pid, p_entry in plugins.items():
+            if not isinstance(pid, str) or not isinstance(p_entry, dict):
+                continue
+            inst = p_entry.get("install")
+            if isinstance(inst, dict):
+                _add(
+                    _host_install_dict_to_lock_entry(
+                        inst,
+                        fallback_plugin_id=pid,
+                        now=now,
+                        profile_dirs=profile_dirs,
+                    )
+                )
+
+    aux_entries = snap.get("install_source_aux_entries")
+    if isinstance(aux_entries, list):
+        for inst in aux_entries:
+            if isinstance(inst, dict):
+                _add(
+                    _host_install_dict_to_lock_entry(
+                        inst,
+                        fallback_plugin_id=str(inst.get("plugin_id") or ""),
+                        now=now,
+                        profile_dirs=profile_dirs,
+                    )
+                )
+
+    meta = snap.get("install_source_meta")
+    if isinstance(meta, dict):
+        updated_at = _normalize_ts(meta.get("updated_at"), now=now)
+        raw_created = meta.get("created_at")
+        created_at = _normalize_ts(raw_created, now=now) if raw_created is not None else None
+    else:
+        updated_at = now
+        created_at = None
+
+    return LockFile(
+        schema_version=2,
+        entries=tuple(by_key.values()),
+        updated_at=updated_at,
+        created_at=created_at,
+    )
+
+
+def _entry_priority(entry: LockEntry) -> tuple[int, int, str]:
+    """Preference order for selecting the primary ``plugins[pid].install`` record."""
+    return (
+        1 if not entry.removed else 0,
+        1 if entry.root_id == "user" else 0,
+        entry.updated_at,
+    )
+
+
+def _apply_lock_file_to_host_state(draft: dict[str, Any], lock: LockFile) -> None:
+    from plugin.server.infrastructure.host_state_store import (
+        make_default_permissions_entry,
+        make_default_plugin_entry,
+        make_default_runtime_entry,
+    )
+
+    plugins = draft["plugins"]
+    grouped: dict[str, list[LockEntry]] = {}
+    for entry in lock.entries:
+        key = (entry.plugin_id or entry.directory_name).strip()
+        if not key:
+            continue
+        grouped.setdefault(key, []).append(entry)
+
+    # Clear install records for plugins no longer present in the lock snapshot,
+    # preserving runtime & permissions state.
+    for pid in list(plugins.keys()):
+        if pid not in grouped:
+            p_entry = plugins[pid]
+            if isinstance(p_entry, dict) and p_entry.get("install") is not None:
+                p_entry["install"] = None
+                if (
+                    p_entry.get("runtime") == make_default_runtime_entry()
+                    and p_entry.get("permissions") == make_default_permissions_entry()
+                ):
+                    del plugins[pid]
+
+    aux_records: list[dict[str, Any]] = []
+    for pid, candidates in sorted(grouped.items()):
+        candidates_sorted = sorted(candidates, key=_entry_priority, reverse=True)
+        primary = candidates_sorted[0]
+        p_entry = plugins.setdefault(pid, make_default_plugin_entry())
+        existing_inst = p_entry.get("install")
+        existing_vendor_key = (
+            existing_inst.get("vendor_key")
+            if isinstance(existing_inst, dict)
+            and isinstance(existing_inst.get("vendor_key"), str)
+            else None
+        )
+        p_entry["install"] = _lock_entry_to_host_install_dict(
+            primary, existing_vendor_key=existing_vendor_key
+        )
+        for extra in candidates_sorted[1:]:
+            aux_records.append(_lock_entry_to_host_install_dict(extra))
+
+    if aux_records:
+        draft["install_source_aux_entries"] = aux_records
+    else:
+        draft.pop("install_source_aux_entries", None)
+
+    draft["install_source_meta"] = {
+        "updated_at": lock.updated_at,
+        "created_at": lock.created_at,
+    }
+
+
+# ---------------------------------------------------------------------------
+# InstallSourceManager (backed by HostStateStore)
 # ---------------------------------------------------------------------------
 
 
 class InstallSourceManager:
-    """In-memory owner of the ``plugins.lock.json`` snapshot.
+    """In-memory owner of the install-source snapshot backed by :class:`HostStateStore`.
 
     Concurrency: writers hold ``self._lock`` for the read-modify-publish
-    cycle and replace ``self._current`` with a freshly-built
-    :class:`LockFile` in a single attribute assignment. Readers
-    (``list_entries`` / ``to_api_view``) dereference ``self._current``
-    without the lock; because :class:`LockFile` is frozen and ``entries``
-    is a tuple, readers always see a fully consistent snapshot.
+    cycle, atomically persist via :meth:`HostStateStore.mutate`, and replace
+    ``self._current`` with a freshly-built :class:`LockFile` in a single
+    attribute assignment. Readers dereference ``self._current`` lock-free.
 
     Degrade:
-
-    * ``FileNotFoundError`` on first read → **First_Startup**: seed an
-      empty :class:`LockFile` with ``created_at`` set. The on-disk file
-      is created on the next ``save()``.
-    * ``PermissionError`` / ``OSError`` → **read-only degrade**: in-memory
-      snapshot is populated, but ``save()`` becomes a no-op until the
-      underlying issue is resolved and ``load()`` is re-run.
-    * ``LOCK_FILE_CORRUPT`` → rename the bad file to
-      ``plugins.lock.json.bak-<epoch>`` and rebuild via First_Startup.
+    * When :class:`HostStateStore` enters uniform fail-closed ``corrupt_locked``
+      mode, the manager enters read-only degrade and refuses all writes so
+      damaged host state is never overwritten.
     """
 
     def __init__(
@@ -1152,6 +1414,7 @@ class InstallSourceManager:
         user_root: Path,
         scanner: "PluginDirectoryScanner",
         clock: Callable[[], datetime] | None = None,
+        host_state_store: Any = None,
     ) -> None:
         self.lock_path: Path = lock_path
         # Normalise both roots up front so downstream callers can pass
@@ -1162,6 +1425,12 @@ class InstallSourceManager:
         self.user_root: Path = user_root.resolve(strict=False)
         self.scanner: "PluginDirectoryScanner" = scanner
         self._clock: Callable[[], datetime] = clock or (lambda: datetime.now(UTC))
+        self._host_store = (
+            host_state_store
+            if host_state_store is not None
+            else _resolve_host_store_for_lock_path(lock_path)
+        )
+        self._profile_dirs: dict[tuple[str, str], str] = {}
 
         self._lock: threading.RLock = threading.RLock()
         self._read_only: bool = False
@@ -1173,7 +1442,7 @@ class InstallSourceManager:
         # completes (or in tests that skip ``load``) see a consistent
         # object rather than ``None``. ``load()`` replaces this.
         self._current: LockFile = LockFile(
-            schema_version=1,
+            schema_version=2,
             entries=(),
             updated_at=self._now_iso(),
             created_at=None,
@@ -1222,16 +1491,63 @@ class InstallSourceManager:
     # ------------------------------------------------------------------
 
     @property
+    def host_state_store(self) -> Any:
+        """Return the backing :class:`HostStateStore` instance."""
+        return self._host_store
+
+    @property
+    def state_rev(self) -> int:
+        """O(1) hot read of the backing :class:`HostStateStore` state revision."""
+        return int(self._host_store.state_rev)
+
+    def list_legacy_layout_migrated_ids(self) -> list[str]:
+        """Return migrated legacy layout plugin IDs from :class:`HostStateStore`."""
+        return self._host_store.list_legacy_layout_migrated_ids()
+
+    def record_legacy_layout_migrated_id(self, plugin_id: str) -> None:
+        """Record a migrated legacy layout plugin ID atomically in :class:`HostStateStore`."""
+        normalized = str(plugin_id or "").strip()
+        if not normalized:
+            return
+
+        def _append(draft: dict[str, Any]) -> None:
+            ids = list(draft.get("legacy_layout_migrated_ids") or [])
+            if normalized not in ids:
+                ids.append(normalized)
+                ids.sort()
+                draft["legacy_layout_migrated_ids"] = ids
+
+        self._host_store.mutate(_append, skip_if_unchanged=True)
+
+    def _remember_profile_dirs(self, lock: LockFile) -> None:
+        for entry in lock.entries:
+            if entry.profile_dir:
+                self._profile_dirs[entry.primary_key] = entry.profile_dir
+            else:
+                self._profile_dirs.pop(entry.primary_key, None)
+
+    def _persist_lock_to_host_store(self, lock: LockFile) -> None:
+        self._remember_profile_dirs(lock)
+        self._host_store.mutate(
+            lambda draft: _apply_lock_file_to_host_state(draft, lock)
+        )
+
+    @property
     def is_degraded(self) -> bool:
         """``True`` iff the manager is in read-only degrade."""
 
-        return self._read_only
+        return self._read_only or bool(self._host_store.corrupt_locked)
 
     @property
     def degrade_reason(self) -> str | None:
         """Human-readable explanation for the current degrade, or ``None``."""
 
-        return self._degrade_reason
+        if self._degrade_reason:
+            return self._degrade_reason
+        if self._host_store.corrupt_locked:
+            err = self._host_store.corrupt_error
+            return err.code if err is not None else "corrupt_locked"
+        return None
 
     @property
     def current_updated_at(self) -> str:
@@ -1244,208 +1560,98 @@ class InstallSourceManager:
     # ------------------------------------------------------------------
 
     def load(self) -> None:
-        """Load the lock file from disk (design §6.4).
+        """Refresh the install-source snapshot from :class:`HostStateStore`.
 
-        Branches:
-
-        * Missing canonical file + explicit legacy ``PLUGIN_CONFIG_ROOT`` →
-          load the old sibling lock, then copy it atomically to the canonical
-          state-root location while retaining the old file as a fallback.
-        * ``FileNotFoundError`` → First_Startup. Seeds an empty
-          :class:`LockFile` with ``created_at`` set to the current
-          timestamp and clears any prior degrade. The on-disk file is
-          NOT created here; the reconciler writes it at the end of the
-          first successful reconcile.
-        * ``PermissionError`` / ``OSError`` → read-only degrade with an
-          empty in-memory snapshot (``created_at`` left as ``None`` so a
-          future successful read can still reconcile against the true
-          on-disk file without clobbering its original timestamp).
-        * ``LOCK_FILE_CORRUPT`` (raised by :func:`_parse_lock` for
-          invalid JSON / wrong top-level / non-list ``entries``) →
-          rename corrupt file to ``plugins.lock.json.bak-<epoch>`` and
-          fall through to the First_Startup seed path. WARN-level log
-          so operators can still find the backup.
-
-        Any other :class:`InstallSourceError` (there shouldn't be any
-        under normal conditions, but future parser extensions might add
-        more codes) is re-raised so the caller — typically
-        :class:`~plugin.server.application.install_source.reconciler.StartupReconciler`
-        — can decide what to do.
+        Called at startup and under ``plugin_operation_lock`` to pick up
+        cross-process writes via ``HostStateStore.refresh_if_changed()``.
+        When ``plugin_host_state.json`` is absent and a legacy lock file exists,
+        runs one-time fail-closed :func:`ensure_imported_or_load`.
         """
+        from plugin.server.domain.errors import ServerDomainError
+        from plugin.server.infrastructure.legacy_host_state_import import (
+            ensure_imported_or_load,
+        )
 
         with self._lock:
             now = self._now_iso()
-            read_path = self.lock_path
-            # Clean up any stale ``plugins.lock.json.<pid>.<uuid>.tmp``
-            # leftovers from a previous run that was hard-killed between
-            # tmp-write and atomic rename.
-            _sweep_stale_tmp_files(self.lock_path)
-            for _load_attempt in range(2):
-                try:
-                    raw = self.lock_path.read_bytes()
-                    read_path = self.lock_path
-                    break
-                except FileNotFoundError:
-                    if self._has_verified_snapshot:
-                        try:
-                            created = _atomic_create_if_missing(
-                                self.lock_path, _serialize_lock(self._current)
-                            )
-                        except OSError as exc:
-                            self._enter_read_only_degrade(
-                                reason=f"lock_file_missing: {self.lock_path} ({exc})",
-                                missing_lock=True,
-                            )
-                            return
-                        if not created:
-                            continue
-                        self._clear_degrade()
-                        self._has_verified_snapshot = True
-                        logger.warning(
-                            "InstallSourceManager: runtime lock file missing; self-healed from "
-                            "in-memory snapshot (%d entries) path=%s",
-                            len(self._current.entries),
-                            self.lock_path,
-                        )
-                        return
+            state_path = self._host_store.path
+            try:
+                if not state_path.exists() and self.lock_path.exists():
+                    ensure_imported_or_load(
+                        self._host_store,
+                        data_root=state_path.parent,
+                        lock_path=self.lock_path,
+                        user_exec_root=self.user_root,
+                    )
+                else:
+                    self._host_store.refresh_if_changed()
+            except (ServerDomainError, OSError) as exc:
+                self._has_verified_snapshot = False
+                self._enter_read_only_degrade(reason=f"host_state_load_failed: {exc}")
+                return
 
-                    legacy_path = _resolve_legacy_lock_path(self.lock_path)
-                    if legacy_path is not None:
-                        try:
-                            raw = legacy_path.read_bytes()
-                            read_path = legacy_path
-                            break
-                        except FileNotFoundError:
-                            legacy_path = None
-                        except (PermissionError, OSError) as exc:
-                            self._current = LockFile(
-                                schema_version=1,
-                                entries=(),
-                                updated_at=now,
-                                created_at=None,
-                            )
-                            self._has_verified_snapshot = False
-                            self._enter_read_only_degrade(
-                                reason=f"legacy_read_failed: {exc}"
-                            )
-                            return
-                    # First_Startup: empty snapshot with created_at stamped.
-                    self._current = LockFile(
-                        schema_version=1,
-                        entries=(),
-                        updated_at=now,
-                        created_at=now,
-                    )
-                    self._has_verified_snapshot = False
-                    self._clear_degrade()
-                    logger.info(
-                        "InstallSourceManager: First_Startup (lock file missing) path=%s",
-                        self.lock_path,
-                    )
-                    return
-                except (PermissionError, OSError) as exc:
-                    # Read failed — degrade with an empty snapshot. Do NOT
-                    # stamp created_at so a later recovery can reconcile
-                    # against the real on-disk file cleanly.
-                    self._current = LockFile(
-                        schema_version=1,
-                        entries=(),
-                        updated_at=now,
-                        created_at=None,
-                    )
-                    self._has_verified_snapshot = False
-                    self._enter_read_only_degrade(reason=f"read_failed: {exc}")
-                    return
-            else:
-                self._enter_read_only_degrade(
-                    reason=f"lock_file_missing: {self.lock_path}",
-                    missing_lock=True,
-                )
+            if self._host_store.corrupt_locked:
+                err = self._host_store.corrupt_error
+                reason = err.code if err is not None else "corrupt_locked"
+                self._has_verified_snapshot = False
+                self._enter_read_only_degrade(reason=f"host_state_corrupt_locked: {reason}")
                 return
 
             try:
-                self._current = _parse_lock(raw)
-                if read_path != self.lock_path:
+                snap = self._host_store.snapshot()
+            except (ServerDomainError, OSError) as exc:
+                self._has_verified_snapshot = False
+                self._enter_read_only_degrade(reason=f"host_state_snapshot_failed: {exc}")
+                return
+
+            if not state_path.exists():
+                if self._has_verified_snapshot:
+                    # Runtime host state file vanished after earlier load:
+                    # self-heal by persisting the current verified snapshot.
                     try:
-                        # Copy only after a successful parse, write atomically,
-                        # and retain the legacy file as a rollback source.
-                        _atomic_write(self.lock_path, raw)
-                    except OSError as exc:
-                        logger.warning(
-                            "InstallSourceManager: loaded legacy lock %s but could not "
-                            "migrate it to %s: %s",
-                            read_path,
-                            self.lock_path,
-                            exc,
-                        )
-                        # Keep serving the recovered metadata, but suppress
-                        # writes until a later load can complete migration.
-                        self._has_verified_snapshot = False
+                        self._persist_lock_to_host_store(self._current)
+                    except (ServerDomainError, OSError) as exc:
                         self._enter_read_only_degrade(
-                            reason=f"legacy_migration_failed: {exc}"
+                            reason=f"host_state_missing: {state_path} ({exc})",
+                            missing_lock=True,
                         )
                         return
-                    else:
-                        logger.info(
-                            "InstallSourceManager: migrated legacy lock %s to %s",
-                            read_path,
-                            self.lock_path,
-                        )
-                self._has_verified_snapshot = True
-                self._clear_degrade()
-                return
-            except InstallSourceError as exc:
-                if exc.code != "LOCK_FILE_CORRUPT":
-                    # Unexpected structured error — let the caller see it.
-                    raise
-                # Back up the corrupt file (best-effort) and rebuild via
-                # First_Startup. Use int(time.time()) so the suffix is a
-                # plain epoch seconds value that's easy to grep for.
-                epoch = int(time.time())
-                bak_path = read_path.with_name(f"{read_path.name}.bak-{epoch}")
-                try:
-                    read_path.rename(bak_path)
-                    logger.warning(
-                        "InstallSourceManager: corrupt lock backed up to %s (%s)",
-                        bak_path,
-                        exc,
-                    )
-                except OSError as rename_exc:
-                    # We can't back up the corrupt file — log and keep
-                    # going; the rebuild's save() will overwrite it.
-                    logger.error(
-                        "InstallSourceManager: failed to back up corrupt lock %s: %s",
-                        self.lock_path,
-                        rename_exc,
-                    )
-                # First_Startup rebuild.
+                    self._clear_degrade()
+                    self._has_verified_snapshot = True
+                    return
+
                 self._current = LockFile(
-                    schema_version=1,
+                    schema_version=2,
                     entries=(),
                     updated_at=now,
                     created_at=now,
                 )
                 self._has_verified_snapshot = False
                 self._clear_degrade()
+                logger.info(
+                    "InstallSourceManager: First_Startup (host state missing) path=%s",
+                    state_path,
+                )
+                return
+
+            self._current = _lock_file_from_host_state(
+                snap, now=now, profile_dirs=self._profile_dirs
+            )
+            self._has_verified_snapshot = True
+            self._clear_degrade()
 
     def save(self) -> None:
-        """Serialize the current snapshot and atomically write to disk.
+        """Persist the current snapshot atomically into :class:`HostStateStore`.
 
-        No-op when ``is_degraded`` is True (Req 14.2): a degraded manager
-        must not overwrite an on-disk file that might still be readable
-        by an administrator. The whole body is wrapped in
-        ``self._lock`` so that a concurrent writer can't mutate
-        ``_current`` mid-serialization — the serializer itself is a
-        pure function but we don't want to race against a ``reconcile``
-        that's about to publish a new snapshot.
+        No-op when ``is_degraded`` is True: a degraded manager must not
+        overwrite a damaged or locked host state file.
         """
 
         with self._lock:
-            if self._read_only:
+            if self.is_degraded:
                 logger.debug("InstallSourceManager: save skipped (degraded)")
                 return
-            payload = _serialize_lock(self._current)
-            _atomic_write(self.lock_path, payload)
+            self._persist_lock_to_host_store(self._current)
             self._has_verified_snapshot = True
 
     # ------------------------------------------------------------------
@@ -1496,7 +1702,7 @@ class InstallSourceManager:
 
         with self._lock:
             for attempt in range(2):
-                if self._missing_lock_degraded and self.lock_path.exists():
+                if self._missing_lock_degraded and self._host_store.path.exists():
                     self.load()
 
                 old_lock = self._current
@@ -1564,35 +1770,14 @@ class InstallSourceManager:
                     entries=tuple(new_entries.values()),
                     updated_at=now,
                 )
-                was_missing_lock_degraded = self._missing_lock_degraded
-                if was_missing_lock_degraded:
-                    created = _atomic_create_if_missing(
-                        self.lock_path, _serialize_lock(new_lock)
-                    )
-                    if not created:
-                        self._current = old_lock
-                        self.load()
-                        if attempt == 0 and not self.is_degraded:
-                            continue
-                        return
-                    self._clear_degrade()
-                    self._current = new_lock
-                    self._has_verified_snapshot = True
-                    logger.warning(
-                        "InstallSourceManager: self-healed missing lock during reconcile "
-                        "(%d entries) path=%s",
-                        len(new_lock.entries),
-                        self.lock_path,
-                    )
-                    return
-
-                if self._read_only:
-                    # Ordinary degrade (e.g. read_failed): still surface scanned
-                    # plugins in memory without touching the on-disk lock file.
+                if self.is_degraded:
+                    # Ordinary degrade (e.g. corrupt_locked / read_failed):
+                    # still surface scanned plugins in memory without touching
+                    # the on-disk host state file.
                     self._current = new_lock
                     return
 
-                _atomic_write(self.lock_path, _serialize_lock(new_lock))
+                self._persist_lock_to_host_store(new_lock)
                 self._current = new_lock
                 self._has_verified_snapshot = True
                 return
@@ -1602,32 +1787,11 @@ class InstallSourceManager:
     # ------------------------------------------------------------------
 
     def _publish_or_reload_locked(self, new_lock: LockFile) -> bool:
-        """Persist ``new_lock`` before publishing it to ``self._current``.
-
-        Callers hold ``self._lock``. Returns ``False`` when ``missing_lock``
-        degrade observes an externally restored lock file before exclusive
-        creation succeeds, signaling the caller to reload and retry on top of
-        the restored snapshot instead of silently dropping the mutation.
-        """
-
-        if self._missing_lock_degraded:
-            created = _atomic_create_if_missing(
-                self.lock_path, _serialize_lock(new_lock)
-            )
-            if not created:
-                self.load()
-                return False
-            self._clear_degrade()
-            self._has_verified_snapshot = True
-            logger.warning(
-                "InstallSourceManager: self-healed missing lock on write (%d entries) path=%s",
-                len(new_lock.entries),
-                self.lock_path,
-            )
-        elif self._read_only:
+        """Persist ``new_lock`` to :class:`HostStateStore` before publishing."""
+        if self.is_degraded:
             logger.debug("InstallSourceManager: save skipped (degraded)")
         else:
-            _atomic_write(self.lock_path, _serialize_lock(new_lock))
+            self._persist_lock_to_host_store(new_lock)
             self._has_verified_snapshot = True
         self._current = new_lock
         return True
@@ -1768,7 +1932,7 @@ class InstallSourceManager:
         # Step 4 + 5: build new entry under the lock and publish.
         with self._lock:
             for _attempt in range(2):
-                if self._missing_lock_degraded and self.lock_path.exists():
+                if self._missing_lock_degraded and self._host_store.path.exists():
                     self.load()
                 old_lock = self._current
                 now = self._now_iso()
@@ -1935,7 +2099,7 @@ class InstallSourceManager:
         # Step 5 + 6: upsert under the lock and publish.
         with self._lock:
             for _attempt in range(2):
-                if self._missing_lock_degraded and self.lock_path.exists():
+                if self._missing_lock_degraded and self._host_store.path.exists():
                     self.load()
                 old_lock = self._current
                 now = self._now_iso()
@@ -2115,9 +2279,9 @@ class InstallSourceManager:
             )
 
         with self._lock:
-            if self._missing_lock_degraded and self.lock_path.exists():
+            if self._missing_lock_degraded and self._host_store.path.exists():
                 self.load()
-            if self._read_only:
+            if self.is_degraded:
                 raise InstallSourceError(
                     "INSTALL_SOURCE_READ_ONLY",
                     "Market source metadata cannot be changed while the lock is degraded",
@@ -2125,7 +2289,7 @@ class InstallSourceManager:
                         "plugin_id": plugin_id,
                         "root_id": root_id,
                         "directory_name": directory_name,
-                        "reason": self._degrade_reason or "read_only_degrade",
+                        "reason": self.degrade_reason or "read_only_degrade",
                     },
                 )
             old_lock = self._current
@@ -2201,7 +2365,7 @@ class InstallSourceManager:
 
             try:
                 new_lock = self._replace_entry(old_lock, new_entry, updated_at=now)
-                _atomic_write(self.lock_path, _serialize_lock(new_lock))
+                self._persist_lock_to_host_store(new_lock)
                 self._current = new_lock
                 self._has_verified_snapshot = True
             except Exception as exc:
@@ -2323,7 +2487,7 @@ class InstallSourceManager:
 
         with self._lock:
             for _attempt in range(2):
-                if self._missing_lock_degraded and self.lock_path.exists():
+                if self._missing_lock_degraded and self._host_store.path.exists():
                     self.load()
                 old_lock = self._current
                 if self._find_entry(old_lock, entry.root_id, entry.directory_name) == entry:
@@ -2533,7 +2697,7 @@ class InstallSourceManager:
 
         with self._lock:
             for _attempt in range(2):
-                if self._missing_lock_degraded and self.lock_path.exists():
+                if self._missing_lock_degraded and self._host_store.path.exists():
                     self.load()
                 old_lock = self._current
                 existing = self._find_entry(old_lock, root_id, directory_name)
@@ -2739,5 +2903,6 @@ __all__ = [
     "_normalize_ts",
     "_parse_lock",
     "_serialize_lock",
+    "_serialize_source_detail_for_json",
     "_DEFAULT_INSTALL_SOURCE",
 ]

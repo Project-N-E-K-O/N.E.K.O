@@ -682,6 +682,18 @@ def _remove_event_handlers_sync(plugin_id: str) -> None:
         state.invalidate_snapshot_cache("handlers")
 
 
+def _clear_static_ui_config_sync(plugin_id: str) -> None:
+    """Clear dynamic ``static_ui_config`` from ``state.plugins[plugin_id]`` on stop/reload."""
+    removed = False
+    with state.acquire_plugins_write_lock():
+        raw_meta = state.plugins.get(plugin_id)
+        if isinstance(raw_meta, dict) and "static_ui_config" in raw_meta:
+            raw_meta.pop("static_ui_config", None)
+            removed = True
+    if removed:
+        state.invalidate_snapshot_cache("plugins")
+
+
 def _get_plugin_meta_sync(plugin_id: str) -> dict[str, object] | None:
     with state.acquire_plugins_read_lock():
         raw_meta = state.plugins.get(plugin_id)
@@ -1907,6 +1919,7 @@ class PluginLifecycleService:
                 )
             await asyncio.to_thread(_pop_plugin_host_sync, plugin_id)
             await asyncio.to_thread(_remove_event_handlers_sync, plugin_id)
+            await asyncio.to_thread(_clear_static_ui_config_sync, plugin_id)
             # Clear any LLM tools the plugin had registered with
             # ``main_server``. Best-effort: a transient HTTP failure
             # here shouldn't block the rest of plugin teardown — the
@@ -2179,6 +2192,7 @@ class PluginLifecycleService:
 
         # Manual reload persists runtime intent like Start; neither action
         # approves a pending plugin for future automatic launches.
+        await asyncio.to_thread(_clear_static_ui_config_sync, plugin_id)
         try:
             result = await self.start_plugin(plugin_id, persist_user_intent=not only_if_running)
         except BaseException:

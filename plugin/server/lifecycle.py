@@ -594,6 +594,21 @@ class ServerLifecycleService:
         record_coverage_start()
         # Keeps last uses past audit rotation and lost entries (usage_summary.json).
         start_summary_saver()
+        # Ensure plugin_host_state.json is imported from legacy files (or loaded)
+        # once before switch_store.load() and StartupReconciler run.
+        try:
+            from plugin.server.infrastructure.host_state_store import get_host_state_store
+            from plugin.server.infrastructure.legacy_host_state_import import (
+                ensure_imported_or_load,
+            )
+
+            await asyncio.to_thread(ensure_imported_or_load, get_host_state_store())
+        except Exception as exc:
+            logger.error(
+                "host state legacy import/load failed at startup: err_type={}, err={}",
+                type(exc).__name__,
+                str(exc),
+            )
         # Load the master switch's host setting before anything asks for it;
         # checks only ever read the cached value.
         from plugin.server.infrastructure.permission_switch import switch_store

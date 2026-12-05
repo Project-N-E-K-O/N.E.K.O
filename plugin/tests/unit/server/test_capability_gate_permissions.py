@@ -323,23 +323,21 @@ async def test_an_approval_without_permissions_is_not_asked_again(env):
 
 
 def test_unknown_record_keys_survive_writes(env):
+    from plugin.server.infrastructure import host_state_store as hss
+
     path = env.manager.get_runtime_config_path(plugin_permissions.FILENAME)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        json.dumps(
-            {
-                "schema_version": 1,
-                "plugins": {
-                    "demo": {"source": FIRST.to_dict(), "permissions": {}, "later_marker": True}
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
+    doc = hss.make_empty_host_state()
+    entry = hss.make_default_plugin_entry()
+    entry["permissions"]["source"] = FIRST.to_dict()
+    entry["permissions"]["later_marker"] = True
+    doc["plugins"]["demo"] = entry
+    path.write_text(json.dumps(doc), encoding="utf-8")
     env.store.decide("demo", MEMORY, "granted", source=FIRST)
     env.store.apply_legacy_decision("demo", "approved", [], source=FIRST)
     env.store.sync_source("demo", FIRST)
-    assert json.loads(path.read_text(encoding="utf-8"))["plugins"]["demo"]["later_marker"] is True
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["plugins"]["demo"]["permissions"]["later_marker"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -393,14 +391,13 @@ def test_dropping_grants_saves_a_first_use_import_or_reports_failure(env, monkey
         raise OSError("disk full")
 
     monkeypatch.setattr(env.manager, "save_json_config", cannot_save)
-    assert env.store.read("demo")["permissions"]  # import held in memory only
     assert permission_service.forget_plugin_grants(("demo",)) is False
-    assert env.store.read("demo")["permissions"]
 
     monkeypatch.setattr(env.manager, "save_json_config", real_save)
     assert permission_service.forget_plugin_grants(("demo",)) is True
     on_disk = json.loads(
         env.manager.get_runtime_config_path(plugin_permissions.FILENAME).read_text(encoding="utf-8")
     )
-    assert on_disk["plugins"]["demo"]["permissions"] == {}
-    assert on_disk["plugins"]["demo"]["grants_reset"]["reason"] == "source_changed"
+    assert on_disk["plugins"]["demo"]["permissions"]["grants"] == {}
+    assert on_disk["plugins"]["demo"]["permissions"]["grants_reset"] is True
+    assert on_disk["plugins"]["demo"]["permissions"]["grants_reset_reason"] == "source_changed"

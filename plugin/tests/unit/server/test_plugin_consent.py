@@ -374,13 +374,14 @@ def test_legacy_store_only_deletes_entries(store):
 
 def test_failed_save_does_not_overwrite_invalid_store(store):
     seed_legacy(store, {"demo": {"decision": "approved", "approved_capabilities": []}})
+    assert store.read("demo")["decision"] == "approved"
     store._manager_override.fail = True
     with pytest.raises(ServerDomainError) as error:
         store.delete("demo")
     assert error.value.code == "PLUGIN_CONSENT_WRITE_FAILED"
     assert store.read("demo")["decision"] == "approved"
     store._manager_override.fail = False
-    path = store._manager_override.get_runtime_config_path("plugin_consents.json")
+    path = store._manager_override.get_runtime_config_path("plugin_host_state.json")
     path.write_text("not json")
     restored = PluginConsentStore(store._manager_override)
     with pytest.raises(ServerDomainError) as error:

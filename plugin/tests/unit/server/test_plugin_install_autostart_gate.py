@@ -1751,30 +1751,21 @@ def test_a_failed_gate_move_refuses_to_register_the_rename(
     """
     from plugin.server.application.plugins import registry_service
     from plugin.server.domain.errors import ServerDomainError
-    from plugin.server.infrastructure import autostart_approvals
+    from plugin.server.infrastructure import autostart_approvals, host_state_store as hss
 
-    store: dict[str, object] = {}
+    sealed = {"value": False}
+    orig_write = hss.atomic_write_json
 
-    class _WriteOnceConfigManager:
-        def load_json_config(self, name):
-            if name not in store:
-                raise FileNotFoundError(name)
-            return store[name]
+    def _sealed_write(*args, **kwargs):
+        if sealed["value"]:
+            raise OSError("disk full")
+        return orig_write(*args, **kwargs)
 
-        def save_json_config(self, name, payload):
-            if store.get("_sealed"):
-                raise OSError("disk full")
-            store[name] = payload
-
-    import utils.config_manager as config_manager_module
-
-    monkeypatch.setattr(
-        config_manager_module, "get_config_manager", _WriteOnceConfigManager
-    )
+    monkeypatch.setattr(hss, "atomic_write_json", _sealed_write)
     autostart_approvals._reset_cache_for_testing()
     try:
         assert autostart_approvals.mark_autostart_pending("demo")
-        store["_sealed"] = True
+        sealed["value"] = True
 
         with pytest.raises(ServerDomainError) as excinfo:
             registry_service._move_autostart_gate_to_runtime_id("demo", "demo_1")
@@ -1925,45 +1916,40 @@ def test_a_failed_load_refuses_to_persist(monkeypatch: pytest.MonkeyPatch) -> No
 
     Mutation: drop the ``_reload_after_failure_locked`` guard from ``_save_locked``.
     """
-    from plugin.server.infrastructure import autostart_approvals
+    from plugin.server.infrastructure import autostart_approvals, host_state_store as hss
 
-    store: dict[str, object] = {"plugin_autostart_pending.json": {"pending": ["old"]}}
+    autostart_approvals._reset_cache_for_testing()
+    assert autostart_approvals.mark_autostart_pending("old")
+    state_path = hss.get_host_state_store().path
+    original_bytes = state_path.read_bytes()
+
     readable = {"value": False}
+    orig_read = hss.read_json_tolerating_replace
 
-    class _FlakyConfigManager:
-        def load_json_config(self, name):
-            if not readable["value"]:
-                raise OSError("transient read failure")
-            return store[name]
+    def _flaky_read(path, *args, **kwargs):
+        if not readable["value"]:
+            raise OSError("transient read failure")
+        return orig_read(path, *args, **kwargs)
 
-        def save_json_config(self, name, payload):
-            store[name] = payload
-
-    import utils.config_manager as config_manager_module
-
-    monkeypatch.setattr(
-        config_manager_module, "get_config_manager", _FlakyConfigManager
-    )
+    monkeypatch.setattr(hss, "read_json_tolerating_replace", _flaky_read)
     autostart_approvals._reset_cache_for_testing()
     try:
-        assert autostart_approvals.is_autostart_approved("anything"), (
-            "读侧应当照常 fail-open"
-        )
+        # Uniform fail-closed: unreadable host state blocks autostart AND refuses overwrites.
+        assert not autostart_approvals.is_autostart_approved("anything")
         assert not autostart_approvals.mark_autostart_pending("brand_new"), (
             "读盘失败之后仍然写了盘：那次写是整文件替换，会把盘上已有的记录全抹掉"
         )
-        assert store["plugin_autostart_pending.json"] == {"pending": ["old"]}, (
-            f"盘上的记录被覆盖了：{store}"
-        )
+        assert state_path.read_bytes() == original_bytes, "盘上的记录被覆盖了"
 
         readable["value"] = True
+        hss.get_host_state_store().refresh_if_changed(force=True)
         assert autostart_approvals.mark_autostart_pending("brand_new"), (
             "读盘恢复之后应该能正常写入"
         )
-        assert set(store["plugin_autostart_pending.json"]["pending"]) == {
+        assert autostart_approvals.get_autostart_pending_snapshot() == {
             "old",
             "brand_new",
-        }, f"重读之后没有把已有记录保留下来：{store}"
+        }
     finally:
         autostart_approvals._reset_cache_for_testing()
 

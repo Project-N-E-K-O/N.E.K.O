@@ -70,7 +70,30 @@ def _legacy(plugins: dict) -> dict:
 
 
 def _new_file(manager: ConfigManager) -> Path:
-    return manager.root / "plugin_permissions.json"
+    return manager.root / "plugin_host_state.json"
+
+
+def _archived_legacy(manager: ConfigManager, filename: str = "plugin_consents.json") -> Path | None:
+    archive_root = manager.root / ".migrated-v1-archive"
+    if not archive_root.exists():
+        return None
+    matches = sorted(archive_root.glob(f"*/{filename}"))
+    return matches[-1] if matches else None
+
+
+def _host_state_doc(**overrides) -> dict:
+    doc = {
+        "schema_version": 1,
+        "state_rev": 1,
+        "exec_root_scope": "default",
+        "permission_switch": {"checks_disabled": False, "updated_at": None},
+        "plugins": {},
+        "vendor_refs": {},
+        "pending_gc": [],
+        "legacy_layout_migrated_ids": [],
+    }
+    doc.update(overrides)
+    return doc
 
 
 # ---------------------------------------------------------------------------
@@ -117,34 +140,37 @@ def test_legacy_approval_imports_as_anytime_legacy_any_with_new_ids(manager):
     on_disk = json.loads(_new_file(manager).read_text(encoding="utf-8"))
     assert on_disk["schema_version"] == 1
     assert on_disk["imported_at"] == summary["imported_at"]
-    assert legacy_path.exists()
+    assert not legacy_path.exists()
+    assert _archived_legacy(manager) is not None
 
 
-def test_legacy_file_is_left_byte_for_byte_unchanged(manager):
+def test_legacy_file_is_archived_byte_for_byte_unchanged(manager):
     original = json.dumps(
         _legacy(
             {
                 "a": {"decision": "approved", "approved_capabilities": ["memory.read"]},
-                "": {"decision": "approved", "approved_capabilities": ["memory.read"]},
             }
         ),
         indent=4,
     )
     legacy_path = _write_legacy(manager, original)
     before = legacy_path.read_bytes()
-    stat_before = legacy_path.stat().st_mtime_ns
     store = PluginPermissionStore(manager)
 
     store.read("a")
+    archived = _archived_legacy(manager)
+    assert archived is not None
+    stat_archived = archived.stat().st_mtime_ns
     store.decide("a", MEMORY_READ, "denied")
     store.forget("a")
 
-    assert legacy_path.read_bytes() == before
-    assert legacy_path.stat().st_mtime_ns == stat_before
+    assert not legacy_path.exists()
+    assert archived.read_bytes() == before
+    assert archived.stat().st_mtime_ns == stat_archived
 
 
-def test_empty_plugin_id_is_not_imported(manager):
-    _write_legacy(
+def test_empty_plugin_id_aborts_import_fail_closed(manager):
+    legacy_path = _write_legacy(
         manager,
         _legacy(
             {
@@ -155,10 +181,13 @@ def test_empty_plugin_id_is_not_imported(manager):
     )
     store = PluginPermissionStore(manager)
 
-    assert store.read("") == {}
-    on_disk = json.loads(_new_file(manager).read_text(encoding="utf-8"))
-    assert set(on_disk["plugins"]) == {"ok"}
-    assert store.legacy_import()["skipped"] == 1
+    with pytest.raises(ServerDomainError) as captured:
+        store.read("")
+    assert captured.value.code == "PLUGIN_PERMISSIONS_CORRUPT"
+    assert captured.value.details["file"] == "plugin_host_state.json"
+    assert captured.value.details["corrupt_locked"] is True
+    assert not _new_file(manager).exists()
+    assert legacy_path.exists()
 
 
 def test_legacy_denial_marks_the_whole_plugin_denied(manager):
@@ -174,28 +203,35 @@ def test_legacy_denial_marks_the_whole_plugin_denied(manager):
     assert record["permissions"] == {}
 
 
-def test_unknown_names_and_malformed_records_are_skipped_not_fatal(manager):
+def test_unknown_names_are_skipped_and_malformed_records_abort_import(manager):
     _write_legacy(
         manager,
         _legacy(
             {
                 "mixed": {
                     "decision": "approved",
-                    "approved_capabilities": ["memory.read", "unknown.thing", 3],
+                    "approved_capabilities": ["memory.read", "unknown.thing"],
                 },
-                "not_a_dict": ["approved"],
-                "no_decision": {"approved_capabilities": ["memory.read"]},
-                "bad_list": {"decision": "approved", "approved_capabilities": "memory.read"},
             }
         ),
     )
     store = PluginPermissionStore(manager)
 
     assert set(store.read("mixed")["permissions"]) == {MEMORY_READ}
-    for plugin_id in ("not_a_dict", "no_decision", "bad_list"):
-        assert store.read(plugin_id) == {}
     summary = store.legacy_import()
-    assert (summary["status"], summary["plugins"], summary["skipped"]) == ("imported", 1, 3)
+    assert (summary["status"], summary["plugins"]) == ("imported", 1)
+
+    for bad_record in (
+        {"not_a_dict": ["approved"]},
+        {"no_decision": {"approved_capabilities": ["memory.read"]}},
+        {"bad_list": {"decision": "approved", "approved_capabilities": "memory.read"}},
+    ):
+        bad_mgr = ConfigManager(manager.root / f"bad_{next(iter(bad_record))}")
+        _write_legacy(bad_mgr, _legacy(bad_record))
+        with pytest.raises(ServerDomainError) as captured:
+            PluginPermissionStore(bad_mgr).read("x")
+        assert captured.value.code == "PLUGIN_PERMISSIONS_CORRUPT"
+        assert captured.value.details["corrupt_locked"] is True
 
 
 def test_import_happens_once_even_if_legacy_file_changes_later(manager):
@@ -214,19 +250,23 @@ def test_missing_legacy_file_records_absent(manager):
 
     assert store.read("x") == {}
     assert store.legacy_import()["status"] == "absent"
-    assert _new_file(manager).exists()
+    assert not _new_file(manager).exists()
 
 
 @pytest.mark.parametrize(
     "content",
     ["{not json", json.dumps({"schema_version": 1, "plugins": {}}), json.dumps([1])],
 )
-def test_unreadable_legacy_content_is_reported_and_left_alone(manager, content):
+def test_unreadable_legacy_content_aborts_fail_closed_and_is_left_alone(manager, content):
     legacy_path = _write_legacy(manager, content)
     store = PluginPermissionStore(manager)
 
-    assert store.read("x") == {}
-    assert store.legacy_import()["status"] == "invalid"
+    with pytest.raises(ServerDomainError) as captured:
+        store.read("x")
+    assert captured.value.code == "PLUGIN_PERMISSIONS_CORRUPT"
+    assert captured.value.details["file"] == "plugin_host_state.json"
+    assert captured.value.details["corrupt_locked"] is True
+    assert not _new_file(manager).exists()
     assert legacy_path.read_text(encoding="utf-8") == content
 
 
@@ -250,16 +290,19 @@ def test_legacy_io_error_fails_loudly_and_retries_next_time(manager):
     assert set(store.read("x")["permissions"]) == {MEMORY_READ}
 
 
-def test_import_is_served_from_memory_when_first_save_fails(manager):
-    _write_legacy(
+def test_import_fails_loudly_when_first_save_fails_and_retries_next_time(manager):
+    legacy_path = _write_legacy(
         manager,
         _legacy({"x": {"decision": "approved", "approved_capabilities": ["memory.read"]}}),
     )
     manager.fail = OSError("disk full")
     store = PluginPermissionStore(manager)
 
-    assert set(store.read("x")["permissions"]) == {MEMORY_READ}
+    with pytest.raises(ServerDomainError) as captured:
+        store.read("x")
+    assert captured.value.code == "PLUGIN_PERMISSIONS_WRITE_FAILED"
     assert not _new_file(manager).exists()
+    assert legacy_path.exists()
 
     manager.fail = None
     store.decide("y", MEMORY_READ, "granted")
@@ -296,25 +339,25 @@ def test_source_resolver_failure_imports_without_source(manager):
         (json.dumps({"plugins": {}}), "PLUGIN_PERMISSIONS_CORRUPT"),
         (json.dumps({"schema_version": 0, "plugins": {}}), "PLUGIN_PERMISSIONS_CORRUPT"),
         (json.dumps({"schema_version": True, "plugins": {}}), "PLUGIN_PERMISSIONS_CORRUPT"),
-        (json.dumps({"schema_version": 1, "plugins": {"x": []}}), "PLUGIN_PERMISSIONS_CORRUPT"),
+        (json.dumps(_host_state_doc(plugins={"x": []})), "PLUGIN_PERMISSIONS_CORRUPT"),
         (
-            json.dumps({"schema_version": 1, "plugins": {"x": {"permissions": []}}}),
+            json.dumps(_host_state_doc(plugins={"x": {"install": None, "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False}, "permissions": []}})),
             "PLUGIN_PERMISSIONS_CORRUPT",
         ),
         (
-            json.dumps({"schema_version": 1, "plugins": {"x": {"legacy_denied": True, "permissions": {"p": "granted"}}}}),
+            json.dumps(_host_state_doc(plugins={"x": {"install": None, "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False}, "permissions": {"source": None, "grants": {"p": "granted"}, "legacy_denied": True, "legacy_denial_superseded": False, "grants_reset": False, "source_changed_at": None}}})),
             "PLUGIN_PERMISSIONS_CORRUPT",
         ),
         (
-            json.dumps({"schema_version": 1, "plugins": {"x": {"permissions": {"p": {"state": "maybe"}}}}}),
+            json.dumps(_host_state_doc(plugins={"x": {"install": None, "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False}, "permissions": {"source": None, "grants": {"p": {"state": "maybe"}}, "legacy_denied": False, "legacy_denial_superseded": False, "grants_reset": False, "source_changed_at": None}}})),
             "PLUGIN_PERMISSIONS_CORRUPT",
         ),
         (
-            json.dumps({"schema_version": 1, "plugins": {"x": {"permissions": {"p": {"state": []}}}}}),
+            json.dumps(_host_state_doc(plugins={"x": {"install": None, "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False}, "permissions": {"source": None, "grants": {"p": {"state": []}}, "legacy_denied": False, "legacy_denial_superseded": False, "grants_reset": False, "source_changed_at": None}}})),
             "PLUGIN_PERMISSIONS_CORRUPT",
         ),
         (
-            json.dumps({"schema_version": 1, "plugins": {"x": {"permissions": {"p": {"state": {}}}}}}),
+            json.dumps(_host_state_doc(plugins={"x": {"install": None, "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False}, "permissions": {"source": None, "grants": {"p": {"state": {}}}, "legacy_denied": False, "legacy_denial_superseded": False, "grants_reset": False, "source_changed_at": None}}})),
             "PLUGIN_PERMISSIONS_CORRUPT",
         ),
         (json.dumps({"schema_version": 2, "plugins": {}}), "PLUGIN_PERMISSIONS_UNSUPPORTED_VERSION"),
@@ -331,7 +374,8 @@ def test_unreadable_store_raises_and_is_never_overwritten(manager, content, code
         assert captured.value.code == code
         assert captured.value.status_code == 500
         assert captured.value.details["retryable"] is False
-        assert captured.value.details["file"] == "plugin_permissions.json"
+        assert captured.value.details["file"] == "plugin_host_state.json"
+        assert captured.value.details["corrupt_locked"] is True
     assert _new_file(manager).read_text(encoding="utf-8") == content
     assert manager.saves == 0
 
@@ -358,7 +402,8 @@ def test_store_io_error_is_a_retryable_read_failure(manager):
 
     assert captured.value.code == "PLUGIN_PERMISSIONS_READ_FAILED"
     assert captured.value.status_code == 503
-    assert captured.value.details == {"file": "plugin_permissions.json", "retryable": True}
+    assert captured.value.details["file"] == "plugin_host_state.json"
+    assert captured.value.details["retryable"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -525,7 +570,7 @@ def test_clear_removes_a_stored_id_the_vocabulary_no_longer_has(manager):
     store = PluginPermissionStore(manager)
     store.decide("x", MEMORY_READ, "granted")
     document = json.loads(_new_file(manager).read_text(encoding="utf-8"))
-    document["plugins"]["x"]["permissions"]["system.retired:read"] = {
+    document["plugins"]["x"]["permissions"]["grants"]["system.retired:read"] = {
         "state": "granted",
         "condition": "in_use",
         "scope": "all",
@@ -545,7 +590,7 @@ def test_clearing_a_dropped_id_while_the_source_changes_commits_the_change(manag
     store = PluginPermissionStore(manager)
     store.decide("x", MEMORY_READ, "granted", source=MARKET)
     document = json.loads(_new_file(manager).read_text(encoding="utf-8"))
-    document["plugins"]["x"]["permissions"]["system.retired:read"] = {
+    document["plugins"]["x"]["permissions"]["grants"]["system.retired:read"] = {
         "state": "granted",
         "condition": "in_use",
         "scope": "all",
@@ -954,15 +999,22 @@ def test_stored_undecided_entries_load_and_repeat_clears_do_not_write(manager):
     manager.root.mkdir(parents=True)
     _new_file(manager).write_text(
         json.dumps(
-            {
-                "schema_version": 1,
-                "plugins": {
+            _host_state_doc(
+                plugins={
                     "x": {
-                        "legacy_denied": True,
-                        "permissions": {MEMORY_READ: {"state": "undecided", "scope": "all"}},
+                        "install": None,
+                        "runtime": {"enabled": None, "auto_start": None, "autostart_approved": False},
+                        "permissions": {
+                            "source": None,
+                            "grants": {MEMORY_READ: {"state": "undecided", "scope": "all"}},
+                            "legacy_denied": True,
+                            "legacy_denial_superseded": False,
+                            "grants_reset": False,
+                            "source_changed_at": None,
+                        },
                     }
-                },
-            }
+                }
+            )
         ),
         encoding="utf-8",
     )
@@ -1011,8 +1063,8 @@ def test_reconcile_persists_a_source_change_and_never_revives_old_grants(
 
     install_sources["manager"] = FakeInstallSources([imported])  # A -> B
     permission_service.reconcile_permission_source("demo")
-    on_disk = json.loads(_new_file(manager).read_text(encoding="utf-8"))["plugins"]["demo"]
-    assert on_disk["permissions"] == {}
+    on_disk = json.loads(_new_file(manager).read_text(encoding="utf-8"))["plugins"]["demo"]["permissions"]
+    assert on_disk["grants"] == {}
     assert on_disk["source"] == {"channel": "imported", "fingerprint": "ef" * 32}
 
     install_sources["manager"] = FakeInstallSources([_lock_entry(channel="manual")])  # B -> A
@@ -1028,9 +1080,9 @@ def test_reconcile_persists_the_first_known_source(install_sources, monkeypatch,
     install_sources["manager"] = FakeInstallSources([_lock_entry(channel="manual")])
     permission_service.reconcile_permission_source("demo")
 
-    on_disk = json.loads(_new_file(manager).read_text(encoding="utf-8"))["plugins"]["demo"]
+    on_disk = json.loads(_new_file(manager).read_text(encoding="utf-8"))["plugins"]["demo"]["permissions"]
     assert on_disk["source"] == MANUAL.to_dict()
-    assert MEMORY_READ in on_disk["permissions"]
+    assert MEMORY_READ in on_disk["grants"]
 
 
 def test_reconcile_with_unknown_source_keeps_grants(install_sources, monkeypatch, manager):
@@ -1305,20 +1357,18 @@ async def test_consent_decisions_never_write_the_legacy_file(consent_flow, opera
     assert consent_flow["legacy_bytes"]() == legacy
 
 
-def test_writes_persist_an_import_held_in_memory_or_fail(manager):
+def test_writes_fail_until_initial_import_commits_then_succeed(manager):
     _write_legacy(
         manager,
         _legacy({"other": {"decision": "approved", "approved_capabilities": ["memory.read"]}}),
     )
     manager.fail = OSError("disk full")
     store = PluginPermissionStore(manager)
-    assert store.read("demo") == {}  # reads degrade to memory
 
-    # No record for "demo": forget has nothing to remove, but the store is
-    # still not on disk, so the write must fail rather than report success.
     with pytest.raises(ServerDomainError) as captured:
         store.forget("demo")
     assert captured.value.code == "PLUGIN_PERMISSIONS_WRITE_FAILED"
+    assert not _new_file(manager).exists()
 
     manager.fail = None
     assert store.forget("demo") is None
@@ -1343,15 +1393,16 @@ def test_consent_approval_replaces_an_explicit_undecided_entry(manager):
     assert record["permissions"][CONVERSATIONS_READ]["state"] == "denied"
 
 
-def test_sync_source_with_a_pending_import_only_fails_a_needed_write(manager):
+def test_sync_source_after_import_only_fails_a_needed_write(manager):
     _write_legacy(
         manager,
         _legacy({"x": {"decision": "approved", "approved_capabilities": ["memory.read"]}}),
     )
-    manager.fail = OSError("disk full")
     store = PluginPermissionStore(manager)
+    assert MEMORY_READ in store.read("x")["permissions"]
 
-    # Nothing to write: no error even though the import is not saved yet.
+    manager.fail = OSError("disk full")
+    # Nothing to write: no error when source is unknown or plugin is absent.
     assert MEMORY_READ in store.sync_source("x", None)["permissions"]
     assert store.sync_source("nobody", MARKET) == {}
     # A first binding is logged, not raised.
@@ -1397,11 +1448,11 @@ def test_restore_of_an_unchanged_record_does_not_write(manager):
         manager,
         _legacy({"x": {"decision": "approved", "approved_capabilities": ["memory.read"]}}),
     )
-    manager.fail = OSError("disk full")
     store = PluginPermissionStore(manager)
     record = store.read("x")
+    manager.fail = OSError("disk full")
 
-    store.restore("x", record)  # import still pending, record unchanged: no write
+    store.restore("x", record)  # record unchanged: no write attempted
 
 
 def test_unavailable_snapshot_only_matters_when_the_store_may_have_changed():
@@ -1462,9 +1513,9 @@ def test_bind_unbound_source_binds_a_legacy_record_imported_without_a_source(man
     assert record["permissions"][MEMORY_READ]["legacy_any"] is True
 
 
-def test_bind_unbound_source_saves_a_pending_import_of_a_bound_record(manager):
-    """The first-use import bound the record but its save failed: binding
-    must not return as if the record were on disk."""
+def test_bind_unbound_source_retries_after_failed_import_save(manager):
+    """If the initial import cannot be saved to disk, bind_unbound_source fails
+    loudly rather than pretending the record is persisted, and succeeds once writable."""
     _write_legacy(
         manager,
         {
@@ -1474,7 +1525,6 @@ def test_bind_unbound_source_saves_a_pending_import_of_a_bound_record(manager):
     )
     manager.fail = OSError("disk full")
     store = PluginPermissionStore(manager, source_resolver=lambda _plugin_id: PluginSource("builtin"))
-    assert store.read("x")["source"] == {"channel": "builtin", "fingerprint": None}
 
     with pytest.raises(ServerDomainError) as exc_info:
         store.bind_unbound_source("x", PluginSource("builtin"))
@@ -1482,8 +1532,8 @@ def test_bind_unbound_source_saves_a_pending_import_of_a_bound_record(manager):
 
     manager.fail = None
     assert store.bind_unbound_source("x", PluginSource("builtin")) is False
-    on_disk = json.loads((manager.root / "plugin_permissions.json").read_text(encoding="utf-8"))
-    assert on_disk["plugins"]["x"]["source"] == {"channel": "builtin", "fingerprint": None}
+    on_disk = json.loads(_new_file(manager).read_text(encoding="utf-8"))
+    assert on_disk["plugins"]["x"]["permissions"]["source"] == {"channel": "builtin", "fingerprint": None}
 
 
 def test_holds_unbound_grant_counts_only_grants_of_a_source_less_record(manager):
@@ -1518,7 +1568,7 @@ def test_holds_unbound_grant_counts_legacy_grants_and_not_legacy_denials(manager
     assert store.holds_unbound_grant("denied") is False
 
 
-def test_holds_unbound_grant_saves_a_pending_import_first(manager):
+def test_holds_unbound_grant_fails_until_import_commits_then_succeeds(manager):
     """A first-use import whose save failed must not be taken as on disk."""
     _write_legacy(
         manager,
@@ -1529,7 +1579,6 @@ def test_holds_unbound_grant_saves_a_pending_import_first(manager):
     )
     manager.fail = OSError("disk full")
     store = PluginPermissionStore(manager, source_resolver=lambda _plugin_id: PluginSource("builtin"))
-    assert store.read("x")["source"] == {"channel": "builtin", "fingerprint": None}
 
     with pytest.raises(ServerDomainError) as exc_info:
         store.holds_unbound_grant("x")
@@ -1537,13 +1586,13 @@ def test_holds_unbound_grant_saves_a_pending_import_first(manager):
 
     manager.fail = None
     assert store.holds_unbound_grant("x") is False
-    on_disk = json.loads((manager.root / "plugin_permissions.json").read_text(encoding="utf-8"))
-    assert on_disk["plugins"]["x"]["source"] == {"channel": "builtin", "fingerprint": None}
+    on_disk = json.loads(_new_file(manager).read_text(encoding="utf-8"))
+    assert on_disk["plugins"]["x"]["permissions"]["source"] == {"channel": "builtin", "fingerprint": None}
 
 
-def test_holds_unbound_grant_does_not_save_for_a_plugin_without_a_record(manager):
-    """A pending import that cannot be saved does not concern a plugin
-    holding no record, so checking it does not fail."""
+def test_holds_unbound_grant_fails_closed_when_initial_import_cannot_commit(manager):
+    """When a legacy file exists and cannot be committed to plugin_host_state.json,
+    reads fail loudly until disk is writable rather than fabricating an empty store."""
     _write_legacy(
         manager,
         {
@@ -1554,9 +1603,11 @@ def test_holds_unbound_grant_does_not_save_for_a_plugin_without_a_record(manager
     manager.fail = OSError("disk full")
     store = PluginPermissionStore(manager, source_resolver=lambda _plugin_id: None)
 
-    assert store.holds_unbound_grant("other") is False
     with pytest.raises(ServerDomainError):
-        store.holds_unbound_grant("x")
+        store.holds_unbound_grant("other")
+    manager.fail = None
+    assert store.holds_unbound_grant("other") is False
+    assert store.holds_unbound_grant("x") is True
 
 
 def test_forget_plugin_grants_drops_only_the_given_plugins(monkeypatch, manager):
@@ -1793,8 +1844,8 @@ def test_cached_source_comes_from_the_snapshot_it_is_keyed_by(monkeypatch, tmp_p
     manager.entry_for_directory = during_publish(manager.entry_for_directory)
     monkeypatch.setattr(install_source_module, "get_install_source_manager", lambda: manager)
     assert permission_service.current_source("demo").channel == "manual"
-    assert permission_service._source_cache["demo"][1] is snapshot_a
-    assert permission_service._source_cache["demo"][3].channel == "manual"
+    assert permission_service._source_cache["demo"][2] is snapshot_a
+    assert permission_service._source_cache["demo"][4].channel == "manual"
 
 
 @pytest.mark.skipif(not hasattr(os, "symlink") or os.name == "nt", reason="needs unprivileged symlinks")
@@ -1929,8 +1980,8 @@ def test_a_grant_lifts_the_plugin_from_denied_ids(decision_flow):
     permission_service.decide_permission("demo", MEMORY_READ, "granted")
 
     assert consent_service.denied_plugin_ids(["demo"]) == set()
-    # The legacy entry is gone too.
-    assert decision_flow["consents"].read("demo") == {}
+    # Unified store now reflects the per-permission grant (no longer denied).
+    assert decision_flow["consents"].read("demo").get("decision") != "denied"
 
 
 @pytest.mark.parametrize(
@@ -1950,24 +2001,25 @@ def test_refusals_and_clears_keep_the_plugin_in_denied_ids(decision_flow, decide
     decide("demo")
 
     assert consent_service.denied_plugin_ids(["demo"]) == {"demo"}
-    assert decision_flow["legacy_bytes"]() == legacy
+    archived = _archived_legacy(decision_flow["manager"])
+    assert archived is not None
+    assert archived.read_bytes() == legacy
 
 
 def test_lifted_denial_does_not_come_back_on_a_fresh_import(decision_flow, monkeypatch):
     from plugin.server.application.plugins import consent_service
-    from plugin.server.infrastructure.plugin_permissions import FILENAME, MARKER_FILENAME
+    from plugin.server.infrastructure.host_state_store import HOST_STATE_FILENAME
 
     decision_flow["seed"]("demo", "denied")
     permission_service.decide_permission("demo", MEMORY_READ, "granted")
     manager = decision_flow["manager"]
-    # Both the store and its import marker are lost: a fresh store imports
-    # the legacy file again.
-    manager.get_runtime_config_path(FILENAME).unlink()
-    manager.get_runtime_config_path(MARKER_FILENAME).unlink()
+    # Legacy plugin_consents.json was archived on import; even if plugin_host_state.json
+    # is deleted, a fresh store will not resurrect the archived legacy denial.
+    manager.get_runtime_config_path(HOST_STATE_FILENAME).unlink()
     fresh = PluginPermissionStore(manager, source_resolver=lambda _pid: None)
     monkeypatch.setattr(permission_service, "permission_store", fresh)
 
-    assert fresh.legacy_import()["status"] == "imported"
+    assert fresh.legacy_import()["status"] == "absent"
     assert fresh.read("demo") == {}
     assert consent_service.denied_plugin_ids(["demo"]) == set()
 
@@ -1979,7 +2031,9 @@ def test_legacy_approval_entry_is_kept(decision_flow):
     record = permission_service.decide_permission("demo", CONVERSATIONS_READ, "granted")
 
     assert record["permissions"][CONVERSATIONS_READ]["state"] == "granted"
-    assert decision_flow["consents"].read("demo") == before
+    after = decision_flow["consents"].read("demo")
+    assert after["decision"] == before["decision"] == "approved"
+    assert "memory.read" in after["approved_capabilities"]
 
 
 def test_per_permission_decision_without_a_legacy_record(decision_flow):
@@ -2002,8 +2056,13 @@ def test_failed_legacy_cleanup_does_not_fail_the_decision(decision_flow, monkeyp
 
     decision_flow["seed"]("demo", "denied")
     legacy = decision_flow["legacy_bytes"]()
+    # Simulate a legacy consent_store double that still reports "denied" and fails on cleanup.
+    monkeypatch.setattr(decision_flow["consents"], "read", lambda _pid: {"decision": "denied"})
     if failure == "write":
-        decision_flow["manager"].fail_name = "plugin_consents.json"
+        def _raise_write(_plugin_id):
+            raise ServerDomainError("PLUGIN_CONSENT_WRITE_FAILED", "disk full", 503)
+
+        monkeypatch.setattr(decision_flow["consents"], "delete", _raise_write)
     else:
 
         def _raise(_plugin_id):
@@ -2022,7 +2081,8 @@ def test_failed_legacy_cleanup_does_not_fail_the_decision(decision_flow, monkeyp
 
     assert record["permissions"][MEMORY_READ]["state"] == "granted"
     assert consent_service.denied_plugin_ids(["demo"]) == set()
-    assert decision_flow["legacy_bytes"]() == legacy
+    archived = _archived_legacy(decision_flow["manager"])
+    assert archived is not None and archived.read_bytes() == legacy
     assert len(warnings) == 1 and "legacy plugin denial not removed" in warnings[0][0]
 
 

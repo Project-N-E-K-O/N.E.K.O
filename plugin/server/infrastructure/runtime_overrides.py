@@ -1,37 +1,43 @@
 """User-level persistence for per-plugin runtime toggles.
 
-Plugin manifests declare a default ``plugin_runtime.enabled`` value. The plugin
-manager UI lets users override that default at runtime via plugin start/stop and
-plugin enable/disable actions. Without persistence those toggles live only in
-:data:`plugin.core.state.state.plugins` and are lost on restart.
+Backed by :class:`HostStateStore` (``plugin_host_state.json``) under
+``plugins.<plugin_id>.runtime.{enabled, auto_start}``.
 
-This module persists the user-toggled subset to ``plugin_runtime_overrides.json``
-under the user's app config directory (``ConfigManager.config_dir``). On the
-next registry scan the override is layered on top of the manifest's default so
-the user's choice survives restarts.
+Only entries the user actually toggled are stored as non-null fields; untouched
+plugins inherit their manifest defaults. Legacy boolean representations remain
+accepted by the public API and represent an ``enabled`` override only.
 
-Only entries the user actually toggled are stored; the file is intentionally
-small and sparse so that re-installing or upgrading a plugin still inherits
-its manifest defaults unless the user already had an explicit preference.
-Legacy boolean entries remain valid and represent an ``enabled`` override only.
+When ``HostStateStore`` enters ``corrupt_locked`` mode, read getters fall back
+to ``None`` (manifest defaults) while writes fail closed with
+:class:`RuntimeOverrideWriteError` without modifying the damaged file on disk.
 """
 
 from __future__ import annotations
 
 import threading
-from typing import Iterable, Mapping
+from typing import Any, Iterable, Mapping
 
 from plugin.logging_config import get_logger
+from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure.host_state_store import (
+    HOST_STATE_FILENAME,
+    get_host_state_store,
+    make_default_permissions_entry,
+    make_default_plugin_entry,
+    make_default_runtime_entry,
+)
 
 logger = get_logger("server.infrastructure.runtime_overrides")
 
-OVERRIDES_FILENAME = "plugin_runtime_overrides.json"
+OVERRIDES_FILENAME = HOST_STATE_FILENAME
+LEGACY_OVERRIDES_FILENAME = "plugin_runtime_overrides.json"
 
 _cache_lock = threading.Lock()
 RuntimeOverride = bool | dict[str, bool]
 
 _cache: dict[str, RuntimeOverride] | None = None
 _cache_write_blocked_by_invalid_content = False
+_cache_store_key: tuple[object, int] | None = None
 
 
 class RuntimeOverridePersistenceError(OSError):
@@ -119,30 +125,70 @@ def _coerce_overrides(raw: object) -> dict[str, RuntimeOverride]:
     return result
 
 
-def _load_from_disk() -> dict[str, RuntimeOverride]:
-    global _cache_write_blocked_by_invalid_content
-    try:
-        from utils.config_manager import get_config_manager
+def _extract_overrides_from_snapshot(snap: Mapping[str, Any]) -> dict[str, RuntimeOverride]:
+    result: dict[str, RuntimeOverride] = {}
+    plugins = snap.get("plugins")
+    if not isinstance(plugins, Mapping):
+        return result
+    for plugin_id, entry in plugins.items():
+        if not isinstance(plugin_id, str) or not isinstance(entry, Mapping):
+            continue
+        runtime = entry.get("runtime")
+        if not isinstance(runtime, Mapping):
+            continue
+        enabled = runtime.get("enabled")
+        auto_start = runtime.get("auto_start")
+        has_enabled = isinstance(enabled, bool)
+        has_auto_start = isinstance(auto_start, bool)
+        if has_enabled and not has_auto_start:
+            result[plugin_id] = enabled
+        elif has_enabled or has_auto_start:
+            item: dict[str, bool] = {}
+            if has_enabled:
+                item["enabled"] = enabled
+            if has_auto_start:
+                item["auto_start"] = auto_start
+            result[plugin_id] = item
+    return result
 
-        # This sidecar needs storage paths, not main-application config/avatar/
-        # memory migration. Normal config consumers still request migration.
-        cm = get_config_manager(migrate=False)
-        raw = cm.load_json_config(OVERRIDES_FILENAME)
-    except FileNotFoundError:
-        _cache_write_blocked_by_invalid_content = False
-        return {}
+
+def _entry_is_empty(entry: Mapping[str, Any]) -> bool:
+    return (
+        entry.get("install") is None
+        and entry.get("runtime") == make_default_runtime_entry()
+        and entry.get("permissions") == make_default_permissions_entry()
+    )
+
+
+def _load_from_disk() -> dict[str, RuntimeOverride]:
+    global _cache_write_blocked_by_invalid_content, _cache_store_key
+    store = get_host_state_store()
+    try:
+        snap = store.snapshot()
+    except ServerDomainError as exc:
+        logger.error(
+            "Failed to load plugin runtime overrides from {}: {}",
+            HOST_STATE_FILENAME,
+            exc.code,
+        )
+        raise RuntimeOverrideReadError(
+            f"Failed to load plugin runtime overrides from {HOST_STATE_FILENAME}"
+        ) from exc
     except Exception as exc:
         logger.error(
             "Failed to load plugin runtime overrides from {}: {}",
-            OVERRIDES_FILENAME,
+            HOST_STATE_FILENAME,
             exc,
         )
         raise RuntimeOverrideReadError(
-            f"Failed to load plugin runtime overrides from {OVERRIDES_FILENAME}"
+            f"Failed to load plugin runtime overrides from {HOST_STATE_FILENAME}"
         ) from exc
-    overrides, invalid_content_found = _coerce_overrides_with_status(raw)
-    _cache_write_blocked_by_invalid_content = invalid_content_found
-    return overrides
+    _cache_write_blocked_by_invalid_content = False
+    _cache_store_key = (store.path, int(snap.get("state_rev", 0)))
+    return _extract_overrides_from_snapshot(snap)
+
+
+_DEFAULT_LOAD_FROM_DISK = _load_from_disk
 
 
 def _ensure_cache_can_be_written() -> None:
@@ -153,27 +199,62 @@ def _ensure_cache_can_be_written() -> None:
 
 
 def _save_to_disk(overrides: dict[str, RuntimeOverride]) -> None:
-    try:
-        from utils.config_manager import get_config_manager
+    global _cache_store_key
+    store = get_host_state_store()
 
-        cm = get_config_manager(migrate=False)
-        cm.save_json_config(OVERRIDES_FILENAME, dict(overrides))
+    def _apply(draft: dict[str, Any]) -> None:
+        plugins = draft["plugins"]
+        for plugin_id in list(plugins.keys()):
+            if plugin_id not in overrides:
+                entry = plugins[plugin_id]
+                entry["runtime"]["enabled"] = None
+                entry["runtime"]["auto_start"] = None
+                if _entry_is_empty(entry):
+                    del plugins[plugin_id]
+
+        for plugin_id, value in overrides.items():
+            entry = plugins.setdefault(plugin_id, make_default_plugin_entry())
+            if isinstance(value, bool):
+                entry["runtime"]["enabled"] = value
+                entry["runtime"]["auto_start"] = None
+            elif isinstance(value, Mapping):
+                enabled = value.get("enabled")
+                auto_start = value.get("auto_start")
+                entry["runtime"]["enabled"] = enabled if isinstance(enabled, bool) else None
+                entry["runtime"]["auto_start"] = (
+                    auto_start if isinstance(auto_start, bool) else None
+                )
+
+    try:
+        store.mutate(_apply)
+        _cache_store_key = (store.path, store.state_rev)
     except Exception as exc:
         logger.error(
             "Failed to persist plugin runtime overrides to {}: {}",
-            OVERRIDES_FILENAME,
+            HOST_STATE_FILENAME,
             exc,
         )
         raise RuntimeOverrideWriteError(
-            f"Failed to persist plugin runtime overrides to {OVERRIDES_FILENAME}"
+            f"Failed to persist plugin runtime overrides to {HOST_STATE_FILENAME}"
         ) from exc
+
+
+def _cache_is_stale() -> bool:
+    if _load_from_disk is not _DEFAULT_LOAD_FROM_DISK:
+        return False
+    if _cache is None or _cache_store_key is None:
+        return True
+    store = get_host_state_store()
+    if store.corrupt_locked:
+        return True
+    return (store.path, store.state_rev) != _cache_store_key
 
 
 def load_runtime_overrides() -> dict[str, RuntimeOverride]:
     """Return a snapshot of the persisted overrides; loads on first access."""
     global _cache
     with _cache_lock:
-        if _cache is None:
+        if _cache is None or _cache_is_stale():
             _cache = _load_from_disk()
         return {
             plugin_id: dict(override) if isinstance(override, Mapping) else override
@@ -236,16 +317,12 @@ def set_runtime_override(
     ``enabled`` is always updated. When ``auto_start`` is omitted, an existing
     auto-start preference is preserved; when provided, both fields are stored
     together.
-
-    The disk write happens while ``_cache_lock`` is still held so that two
-    concurrent toggles cannot race and overwrite each other with stale
-    snapshots (each writer would see only its own mutation).
     """
     if not plugin_id:
         return
     global _cache
     with _cache_lock:
-        if _cache is None:
+        if _cache is None or _cache_is_stale():
             _cache = _load_from_disk()
         new_value: RuntimeOverride
         if auto_start is None:
@@ -267,17 +344,12 @@ def set_runtime_override(
 
 
 def set_runtime_auto_start_override(plugin_id: str, auto_start: bool) -> None:
-    """Persist only the auto-start preference for ``plugin_id``.
-
-    An existing ``enabled`` preference (including a legacy boolean entry) is
-    preserved; when the user never toggled ``enabled`` the entry stores
-    ``auto_start`` alone so the manifest default for ``enabled`` still applies.
-    """
+    """Persist only the auto-start preference for ``plugin_id``."""
     if not plugin_id:
         return
     global _cache
     with _cache_lock:
-        if _cache is None:
+        if _cache is None or _cache_is_stale():
             _cache = _load_from_disk()
         existing = _cache.get(plugin_id)
         new_value: dict[str, bool]
@@ -304,12 +376,7 @@ def migrate_runtime_override(
     *,
     auto_start: bool | None = None,
 ) -> None:
-    """Migrate and update a preference after runtime plugin-ID resolution.
-
-    All stale-ID removals and the target update are committed in one disk write
-    while holding ``_cache_lock``. This covers multi-stage ID resolution, such as
-    a registry refresh followed by a load-time conflict rename.
-    """
+    """Migrate and update a preference after runtime plugin-ID resolution."""
     if not target_plugin_id:
         return
     stale_ids = tuple(
@@ -325,7 +392,7 @@ def migrate_runtime_override(
 
     global _cache
     with _cache_lock:
-        if _cache is None:
+        if _cache is None or _cache_is_stale():
             _cache = _load_from_disk()
 
         existing = next(
@@ -357,16 +424,12 @@ def migrate_runtime_override(
 
 
 def clear_runtime_override(plugin_id: str) -> None:
-    """Remove the override for ``plugin_id`` (e.g. when the plugin is deleted).
-
-    Holds ``_cache_lock`` across the disk write for the same race-avoidance
-    reason as :func:`set_runtime_override`.
-    """
+    """Remove the override for ``plugin_id`` (e.g. when the plugin is deleted)."""
     if not plugin_id:
         return
     global _cache
     with _cache_lock:
-        if _cache is None:
+        if _cache is None or _cache_is_stale():
             _cache = _load_from_disk()
         if plugin_id not in _cache:
             return
@@ -402,7 +465,7 @@ def restore_runtime_override(
 
     global _cache
     with _cache_lock:
-        if _cache is None:
+        if _cache is None or _cache_is_stale():
             _cache = _load_from_disk()
         if _cache.get(plugin_id) != expected_current:
             return False
@@ -421,7 +484,8 @@ def restore_runtime_override(
 
 def reset_cache_for_testing() -> None:
     """Reset in-memory cache; intended for tests that swap the underlying store."""
-    global _cache, _cache_write_blocked_by_invalid_content
+    global _cache, _cache_write_blocked_by_invalid_content, _cache_store_key
     with _cache_lock:
         _cache = None
         _cache_write_blocked_by_invalid_content = False
+        _cache_store_key = None

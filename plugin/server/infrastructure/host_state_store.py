@@ -767,6 +767,11 @@ class HostStateStore:
             self._corrupt_error = None
 
     def _ensure_loaded_locked(self) -> None:
+        if self._path_override is None and self._loaded_path is not None:
+            path, _scope = self._resolve_location()
+            if path != self._loaded_path:
+                self.refresh_if_changed()
+                return
         if self._snapshot is not None or self._corrupt_locked:
             return
         self.refresh_if_changed()
@@ -1049,13 +1054,14 @@ class HostStateStore:
 
             assert self._snapshot is not None
             path, scope = self._resolve_location()
-            self._assert_writable(path.name)
 
             draft = copy.deepcopy(self._snapshot)
             result = fn(draft)
 
             if skip_if_unchanged and draft == self._snapshot:
                 return result
+
+            self._assert_writable(path.name)
 
             # Enforce schema_version, scope, and strict monotonic state_rev.
             draft["schema_version"] = HOST_STATE_SCHEMA_VERSION
