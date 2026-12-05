@@ -8,26 +8,61 @@ import sys
 import pytest
 import yaml
 
-from plugin.neko_plugin_cli.templates.generator import PluginSpec, render_release_workflow
+from plugin.neko_plugin_cli.templates.generator import (
+    PluginSpec,
+    render_release_workflow,
+    render_verify_workflow,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 PINNED = re.compile(r'[^@\s]+@[a-f0-9]{40}')
 
+WORKFLOW_SPECS = [
+    pytest.param(
+        'plugin-market-release.yml',
+        'release',
+        'Market release check',
+        {'contents': 'write', 'id-token': 'write', 'attestations': 'write'},
+        'RELEASE_NEKO_COMMIT',
+        'market-build-123-1',
+        'market-signing-input-123-1',
+        id='release',
+    ),
+    pytest.param(
+        'plugin-market-verify.yml',
+        'verify',
+        'Market verify check',
+        {'contents': 'read', 'id-token': 'write', 'attestations': 'write'},
+        'VERIFY_NEKO_COMMIT',
+        'market-verify-build-123-1',
+        'market-verify-signing-input-123-1',
+        id='verify',
+    ),
+]
 
-def workflow():
-    return yaml.safe_load((ROOT / '.github/workflows/plugin-market-release.yml').read_text())
+
+def workflow(name: str = 'plugin-market-release.yml'):
+    return yaml.safe_load((ROOT / '.github/workflows' / name).read_text())
 
 
-def test_only_the_isolated_signing_job_can_request_an_identity():
-    jobs = workflow()['jobs']
-    build, plugin_tests, evidence, sign = jobs['release'], jobs['plugin-tests'], jobs['evidence'], jobs['attest']
+@pytest.mark.parametrize(
+    'filename,build_job,_check_step,sign_perms,_commit_env,_b,_s',
+    WORKFLOW_SPECS,
+)
+def test_only_the_isolated_signing_job_can_request_an_identity(
+    filename, build_job, _check_step, sign_perms, _commit_env, _b, _s
+):
+    jobs = workflow(filename)['jobs']
+    build, plugin_tests, evidence, sign = jobs[build_job], jobs['plugin-tests'], jobs['evidence'], jobs['attest']
     assert build['permissions'] == {'contents': 'read'}
     assert plugin_tests['permissions'] == {'contents': 'read'}
-    assert plugin_tests['needs'] == 'release'
+    assert plugin_tests['needs'] == build_job
     assert evidence['permissions'] == {'contents': 'read'}
-    assert sign['permissions'] == {'contents': 'write', 'id-token': 'write', 'attestations': 'write'}
-    assert evidence['needs'] == ['release', 'plugin-tests']
+    assert sign['permissions'] == sign_perms
+    assert evidence['needs'] == [build_job, 'plugin-tests']
     assert sign['needs'] == 'evidence'
+    if build_job == 'verify':
+        assert sign['if'] == "github.event_name == 'push' || github.event_name == 'workflow_dispatch'"
     assert all('run' not in step for step in sign['steps'])
     assert not any('upload-artifact' in step.get('uses', '') for step in plugin_tests['steps'])
     assert all(PINNED.fullmatch(step['uses']) for step in plugin_tests['steps'] if 'uses' in step)
@@ -36,51 +71,68 @@ def test_only_the_isolated_signing_job_can_request_an_identity():
         assert all(PINNED.fullmatch(step['uses']) for step in job['steps'] if 'uses' in step)
 
 
-def test_evidence_is_written_outside_the_job_that_runs_plugin_code():
-    jobs = workflow()['jobs']
-    build_steps = [step['name'] for step in jobs['release']['steps']]
+@pytest.mark.parametrize(
+    'filename,build_job,check_step,_sign_perms,commit_env,_b,_s',
+    WORKFLOW_SPECS,
+)
+def test_evidence_is_written_outside_the_job_that_runs_plugin_code(
+    filename, build_job, check_step, _sign_perms, commit_env, _b, _s
+):
+    jobs = workflow(filename)['jobs']
+    build_steps = [step['name'] for step in jobs[build_job]['steps']]
     test_steps = [step['name'] for step in jobs['plugin-tests']['steps']]
     assert 'Write Market evidence' not in build_steps
     assert 'Run plugin tests' not in build_steps
     assert 'Sync plugin dependencies' in build_steps
-    assert 'market-evidence.json' not in jobs['release']['steps'][-1]['with']['path']
-    release_check = next(s for s in jobs['release']['steps'] if s.get('name') == 'Market release check')
-    assert '--skip-tests' in release_check['run']
+    assert 'market-evidence.json' not in jobs[build_job]['steps'][-1]['with']['path']
+    check = next(s for s in jobs[build_job]['steps'] if s.get('name') == check_step)
+    assert '--skip-tests' in check['run']
     assert build_steps.index('Checkout N.E.K.O') < build_steps.index('Sync plugin dependencies')
     assert build_steps.index('Mount plugin into N.E.K.O tree') < build_steps.index('Sync plugin dependencies')
-    assert build_steps.index('Sync plugin dependencies') < build_steps.index('Market release check')
+    assert build_steps.index('Sync plugin dependencies') < build_steps.index(check_step)
     # Values handed to the evidence job are fixed before plugin code runs.
-    outputs = jobs['release']['outputs']
+    outputs = jobs[build_job]['outputs']
     assert outputs['neko-commit'] == '${{ steps.neko.outputs.commit }}'
     assert outputs['plugin-directory'] == '${{ steps.mount.outputs.plugin-directory }}'
     assert outputs['package-name'] == '${{ steps.mount.outputs.package-name }}'
     assert jobs['plugin-tests']['outputs']['neko-commit'] == '${{ steps.neko.outputs.commit }}'
-    assert jobs['plugin-tests']['env']['MARKET_PACKAGE_NAME'] == '${{ needs.release.outputs.package-name }}'
+    assert jobs['plugin-tests']['env']['MARKET_PACKAGE_NAME'] == f'${{{{ needs.{build_job}.outputs.package-name }}}}'
     assert 'Sync plugin dependencies' not in test_steps
-    download_release = next(
-        s for s in jobs['plugin-tests']['steps'] if s.get('name') == 'Download exact release build output'
+    download_step_name = (
+        'Download exact release build output' if build_job == 'release' else 'Download exact verify build output'
     )
-    assert download_release['with']['artifact-ids'] == '${{ needs.release.outputs.artifact-id }}'
-    assert 'name' not in download_release['with']
+    restore_step_name = (
+        'Restore release vendor payload' if build_job == 'release' else 'Restore verify vendor payload'
+    )
+    download_build = next(s for s in jobs['plugin-tests']['steps'] if s.get('name') == download_step_name)
+    assert download_build['with']['artifact-ids'] == f'${{{{ needs.{build_job}.outputs.artifact-id }}}}'
+    assert 'name' not in download_build['with']
     assert test_steps.index('Checkout N.E.K.O') < test_steps.index('Mount plugin into N.E.K.O tree')
     assert (
         test_steps.index('Mount plugin into N.E.K.O tree')
-        < test_steps.index('Download exact release build output')
-        < test_steps.index('Restore release vendor payload')
+        < test_steps.index(download_step_name)
+        < test_steps.index(restore_step_name)
         < test_steps.index('Run plugin tests')
     )
     env = jobs['evidence']['env']
-    assert env['NEKO_COMMIT'] == '${{ needs.release.outputs.neko-commit }}'
+    assert env['NEKO_COMMIT'] == f'${{{{ needs.{build_job}.outputs.neko-commit }}}}'
     assert env['PLUGIN_TESTS_NEKO_COMMIT'] == '${{ needs.plugin-tests.outputs.neko-commit }}'
-    assert env['MARKET_PACKAGE_NAME'] == '${{ needs.release.outputs.package-name }}'
+    assert env['MARKET_PACKAGE_NAME'] == f'${{{{ needs.{build_job}.outputs.package-name }}}}'
+    assert commit_env in jobs['plugin-tests']['env']
     steps = jobs['evidence']['steps']
-    assert steps[0]['with']['artifact-ids'] == '${{ needs.release.outputs.artifact-id }}'
+    assert steps[0]['with']['artifact-ids'] == f'${{{{ needs.{build_job}.outputs.artifact-id }}}}'
     assert [step['name'] for step in steps].index('Write Market evidence') == 1
 
 
-def test_release_workflow_restricts_neko_ref_to_main_or_semver_release_tags():
-    jobs = workflow()['jobs']
-    for job_name in ('release', 'plugin-tests'):
+@pytest.mark.parametrize(
+    'filename,build_job,_check_step,_sign_perms,commit_env,_b,_s',
+    WORKFLOW_SPECS,
+)
+def test_market_workflows_restrict_neko_ref_to_main_or_semver_release_tags(
+    filename, build_job, _check_step, _sign_perms, commit_env, _b, _s
+):
+    jobs = workflow(filename)['jobs']
+    for job_name in (build_job, 'plugin-tests'):
         steps = jobs[job_name]['steps']
         validate = next(s for s in steps if s.get('name') == 'Validate workflow inputs')
         checkout_neko = next(s for s in steps if s.get('name') == 'Checkout N.E.K.O')
@@ -92,8 +144,8 @@ def test_release_workflow_restricts_neko_ref_to_main_or_semver_release_tags():
         assert 'git -C neko rev-parse HEAD' in verify_neko['run']
         assert "git -C neko rev-parse 'FETCH_HEAD^{commit}'" in verify_neko['run']
         if job_name == 'plugin-tests':
-            assert 'CANONICAL_NEKO_REF="$RELEASE_NEKO_COMMIT"' in validate['run']
-            assert 'RELEASE_NEKO_COMMIT' in verify_neko['run']
+            assert f'CANONICAL_NEKO_REF="${commit_env}"' in validate['run']
+            assert commit_env in verify_neko['run']
 
 
 def _find_bash() -> str | None:
@@ -119,7 +171,13 @@ def _git(cwd: Path, *args: str) -> str:
     return result.stdout.strip()
 
 
-def test_verify_neko_checkout_ref_handles_annotated_tags_lightweight_tags_branches_and_mismatches(tmp_path):
+@pytest.mark.parametrize(
+    'filename,build_job,_check_step,_sign_perms,commit_env,_b,_s',
+    WORKFLOW_SPECS,
+)
+def test_verify_neko_checkout_ref_handles_annotated_tags_lightweight_tags_branches_and_mismatches(
+    tmp_path, filename, build_job, _check_step, _sign_perms, commit_env, _b, _s
+):
     bash_bin = _find_bash()
     if bash_bin is None or shutil.which('git') is None:
         pytest.skip('bash and git are required')
@@ -142,10 +200,10 @@ def test_verify_neko_checkout_ref_handles_annotated_tags_lightweight_tags_branch
     annotated_tag_obj = _git(upstream, 'rev-parse', 'v1.0.1')
     assert annotated_tag_obj != target_commit
 
-    jobs = workflow()['jobs']
+    jobs = workflow(filename)['jobs']
     verify_scripts = {
         job_name: next(s['run'] for s in jobs[job_name]['steps'] if s.get('name') == 'Verify N.E.K.O checkout ref')
-        for job_name in ('release', 'plugin-tests')
+        for job_name in (build_job, 'plugin-tests')
     }
 
     for idx, (canonical_ref, expect_tag_obj) in enumerate(
@@ -169,7 +227,7 @@ def test_verify_neko_checkout_ref_handles_annotated_tags_lightweight_tags_branch
                 'NEKO_COMMIT': target_commit,
             }
             if job_name == 'plugin-tests':
-                env['RELEASE_NEKO_COMMIT'] = target_commit
+                env[commit_env] = target_commit
             res = subprocess.run([bash_bin, '-c', script], cwd=workdir, env=env, capture_output=True, text=True)
             assert res.returncode == 0, f'{job_name} failed on {canonical_ref}: {res.stderr}'
 
@@ -181,12 +239,12 @@ def test_verify_neko_checkout_ref_handles_annotated_tags_lightweight_tags_branch
             assert 'HEAD mismatch' in bad_commit.stderr
 
             if job_name == 'plugin-tests':
-                bad_release_env = {**env, 'RELEASE_NEKO_COMMIT': first_commit}
-                bad_release = subprocess.run(
-                    [bash_bin, '-c', script], cwd=workdir, env=bad_release_env, capture_output=True, text=True
+                bad_build_env = {**env, commit_env: first_commit}
+                bad_build = subprocess.run(
+                    [bash_bin, '-c', script], cwd=workdir, env=bad_build_env, capture_output=True, text=True
                 )
-                assert bad_release.returncode != 0
-                assert 'does not match release commit' in bad_release.stderr
+                assert bad_build.returncode != 0
+                assert f'does not match {build_job} commit' in bad_build.stderr
 
         # Refetch another ref without moving HEAD so FETCH_HEAD diverges from HEAD.
         _git(neko_dir, 'fetch', '--no-tags', '--depth=1', upstream.as_uri(), '+refs/tags/v0.9.0:refs/tags/v0.9.0')
@@ -197,12 +255,12 @@ def test_verify_neko_checkout_ref_handles_annotated_tags_lightweight_tags_branch
                 'NEKO_COMMIT': target_commit,
             }
             if job_name == 'plugin-tests':
-                env['RELEASE_NEKO_COMMIT'] = target_commit
+                env[commit_env] = target_commit
             bad_fetch = subprocess.run([bash_bin, '-c', script], cwd=workdir, env=env, capture_output=True, text=True)
             assert bad_fetch.returncode != 0
             assert 'does not match FETCH_HEAD' in bad_fetch.stderr
 
-    # Simulate plugin-tests pinning main to RELEASE_NEKO_COMMIT via SHA checkout.
+    # Simulate plugin-tests pinning main to the build job commit via SHA checkout.
     sha_workdir = tmp_path / 'case-sha'
     sha_neko = sha_workdir / 'neko'
     sha_neko.mkdir(parents=True)
@@ -213,7 +271,7 @@ def test_verify_neko_checkout_ref_handles_annotated_tags_lightweight_tags_branch
         'PATH': os.environ.get('PATH', ''),
         'CANONICAL_NEKO_REF': target_commit,
         'NEKO_COMMIT': target_commit,
-        'RELEASE_NEKO_COMMIT': target_commit,
+        commit_env: target_commit,
     }
     sha_res = subprocess.run(
         [bash_bin, '-c', verify_scripts['plugin-tests']], cwd=sha_workdir, env=sha_env, capture_output=True, text=True
@@ -221,52 +279,81 @@ def test_verify_neko_checkout_ref_handles_annotated_tags_lightweight_tags_branch
     assert sha_res.returncode == 0, sha_res.stderr
 
 
-def test_signer_consumes_the_exact_immutable_evidence_artifact():
-    jobs = workflow()['jobs']
-    assert jobs['release']['outputs']['artifact-id'] == '${{ steps.build-output.outputs.artifact-id }}'
+@pytest.mark.parametrize(
+    'filename,build_job,_check_step,_sign_perms,_commit_env,_b,_s',
+    WORKFLOW_SPECS,
+)
+def test_signer_consumes_the_exact_immutable_evidence_artifact(
+    filename, build_job, _check_step, _sign_perms, _commit_env, _b, _s
+):
+    jobs = workflow(filename)['jobs']
+    assert jobs[build_job]['outputs']['artifact-id'] == '${{ steps.build-output.outputs.artifact-id }}'
     assert jobs['evidence']['outputs']['artifact-id'] == '${{ steps.signing-input.outputs.artifact-id }}'
     steps = jobs['attest']['steps']
     assert steps[0]['with']['artifact-ids'] == '${{ needs.evidence.outputs.artifact-id }}'
     assert 'name' not in steps[0]['with']
     attestation = next(step for step in steps if 'attest-build-provenance@' in step.get('uses', ''))
     assert 'signed-output/market-evidence.json' in attestation['with']['subject-path']
-    assert 'signed-output/*.neko-plugin' in attestation['with']['subject-path']
+    if build_job == 'release':
+        assert 'signed-output/*.neko-plugin' in attestation['with']['subject-path']
+    else:
+        assert attestation['with']['subject-path'] == 'signed-output/market-evidence.json'
 
 
 def test_generated_callers_allow_attestation_permissions():
-    for caller in (
-        render_release_workflow(PluginSpec(plugin_id='demo')),
-        (ROOT / 'plugin/plugins/lifekit/.github/workflows/release.yml').read_text(),
+    for caller, expected_contents in (
+        (render_release_workflow(PluginSpec(plugin_id='demo')), 'write'),
+        ((ROOT / 'plugin/plugins/lifekit/.github/workflows/release.yml').read_text(), 'write'),
+        (render_verify_workflow(PluginSpec(plugin_id='demo')), 'read'),
+        ((ROOT / 'plugin/plugins/lifekit/.github/workflows/verify.yml').read_text(), 'read'),
     ):
         permissions = yaml.safe_load(caller)['permissions']
+        assert permissions['contents'] == expected_contents
         assert permissions['id-token'] == 'write'
         assert permissions['attestations'] == 'write'
 
 
-def test_retries_replace_only_the_published_evidence_artifact():
-    jobs = workflow()['jobs']
+@pytest.mark.parametrize(
+    'filename,build_job,_check_step,_sign_perms,_commit_env,expected_build,expected_signing',
+    WORKFLOW_SPECS,
+)
+def test_retries_replace_only_the_published_evidence_artifact(
+    filename, build_job, _check_step, _sign_perms, _commit_env, expected_build, expected_signing
+):
+    jobs = workflow(filename)['jobs']
     sign = jobs['attest']
     upload = next(step for step in sign['steps'] if step['name'] == 'Upload Market evidence')
     assert upload['with']['overwrite'] is True
+    if build_job == 'verify':
+        verify_upload = next(
+            step for step in jobs[build_job]['steps'] if step['name'] == 'Upload verification artifact'
+        )
+        assert verify_upload['with']['overwrite'] is True
     assert sign['timeout-minutes'] >= 30
     # Overwriting the build or signing input would break a later attest retry by artifact id.
-    assert all('overwrite' not in job['steps'][-1]['with'] for job in (jobs['release'], jobs['evidence']))
+    assert all('overwrite' not in job['steps'][-1]['with'] for job in (jobs[build_job], jobs['evidence']))
     # Valid plugin ids never contain '-', so the first '-' of the evidence name ends the id and
     # the rest is fixed; the run-scoped names have a different fixed remainder for every id.
-    assert '[[ ! "$PLUGIN_ID" =~ ^[a-z][a-z0-9_]*$ ]]' in jobs['release']['steps'][0]['run']
+    assert '[[ ! "$PLUGIN_ID" =~ ^[a-z][a-z0-9_]*$ ]]' in jobs[build_job]['steps'][0]['run']
     context = {'github.run_id': '123', 'github.run_attempt': '1', 'inputs.plugin-id': 'a_plugin_id'}
-    remainders = {
-        resolve(jobs['release']['steps'][-1]['with']['name'], context).split('-', 1)[1],
-        resolve(jobs['evidence']['steps'][-1]['with']['name'], context).split('-', 1)[1],
-        resolve(upload['with']['name'], context).split('-', 1)[1],
-    }
-    assert remainders == {'build-123-1', 'signing-input-123-1', 'market-evidence'}
-    assert resolve(upload['with']['name'], context) == 'a_plugin_id-market-evidence'
+    build_name = resolve(jobs[build_job]['steps'][-1]['with']['name'], context)
+    signing_name = resolve(jobs['evidence']['steps'][-1]['with']['name'], context)
+    published_name = resolve(upload['with']['name'], context)
+    assert build_name == expected_build
+    assert signing_name == expected_signing
+    assert published_name == 'a_plugin_id-market-evidence'
+    assert len({build_name, signing_name, published_name}) == 3
 
 
-def test_checkouts_in_the_plugin_code_job_leave_no_credentials():
-    for job_name in ('release', 'plugin-tests'):
-        steps = workflow()['jobs'][job_name]['steps']
+@pytest.mark.parametrize(
+    'filename,build_job,_check_step,_sign_perms,_commit_env,_b,_s',
+    WORKFLOW_SPECS,
+)
+def test_checkouts_in_the_plugin_code_job_leave_no_credentials(
+    filename, build_job, _check_step, _sign_perms, _commit_env, _b, _s
+):
+    for job_name in (build_job, 'plugin-tests'):
+        steps = workflow(filename)['jobs'][job_name]['steps']
         checkouts = [step for step in steps if step.get('uses', '').startswith('actions/checkout@')]
         assert len(checkouts) == 2
         assert all(step['with']['persist-credentials'] is False for step in checkouts)

@@ -39,19 +39,60 @@ def test_reusable_verify_workflow_owns_the_market_checks_and_small_evidence() ->
     workflow = _load_workflow("plugin-market-verify.yml")
 
     assert _workflow_call(workflow)["inputs"]["neko-repository"] == _NEKO_REPOSITORY_INPUT
-    job = workflow["jobs"]["verify"]
-    assert job["env"]["NEKO_REPOSITORY"] == "${{ inputs.neko-repository }}"
-    assert _PLUGIN_ID_CHECK in _step(job, "Validate workflow inputs")["run"]
-    assert _step(job, "Ruff check")["run"].startswith("uvx ruff==0.12.4 check")
-    assert 'check -r "${PLUGIN_ID}"' in _step(job, "Release check")["run"]
+    jobs = workflow["jobs"]
 
-    evidence_script = _step(job, "Write Market evidence")["run"]
+    job = jobs["verify"]
+    assert job["env"]["NEKO_REPOSITORY"] == "${{ inputs.neko-repository }}"
+    validate = _step(job, "Validate workflow inputs")["run"]
+    assert _PLUGIN_ID_CHECK in validate
+    assert '[[ "${GITHUB_REF_TYPE}" != "tag" ]]' not in validate
+    assert "refs/heads/main" in validate
+    assert "neko-checkout-ref=" in validate
+    assert _step(job, "Checkout N.E.K.O")["with"]["ref"] == "${{ steps.validate.outputs.neko-checkout-ref }}"
+    assert _step(job, "Ruff check")["run"].startswith("uvx ruff==0.12.4 check")
+    assert '--skip-tests' in _step(job, "Market verify check")["run"]
+    assert 'check -r "${PLUGIN_ID}"' in _step(job, "Market verify check")["run"]
+
+    verify_step_names = [s.get("name") for s in job["steps"]]
+    assert "Sync plugin dependencies" in verify_step_names
+    assert verify_step_names.index("Sync plugin dependencies") < verify_step_names.index("Market verify check")
+    assert "Run plugin tests" not in verify_step_names
+
+    plugin_tests = jobs["plugin-tests"]
+    assert plugin_tests["needs"] == "verify"
+    assert plugin_tests["permissions"] == {"contents": "read"}
+    assert plugin_tests["outputs"]["neko-commit"] == "${{ steps.neko.outputs.commit }}"
+    assert plugin_tests["env"]["MARKET_PACKAGE_NAME"] == "${{ needs.verify.outputs.package-name }}"
+    assert plugin_tests["env"]["MARKET_PLUGIN_VERSION"] == "${{ needs.verify.outputs.plugin-version }}"
+    plugin_test_step_names = [s.get("name") for s in plugin_tests["steps"]]
+    assert "Sync plugin dependencies" not in plugin_test_step_names
+    download_verify = _step(plugin_tests, "Download exact verify build output")
+    assert download_verify["with"]["artifact-ids"] == "${{ needs.verify.outputs.artifact-id }}"
+    assert (
+        plugin_test_step_names.index("Download exact verify build output")
+        < plugin_test_step_names.index("Restore verify vendor payload")
+        < plugin_test_step_names.index("Run plugin tests")
+    )
+
+    evidence = jobs["evidence"]
+    assert evidence["needs"] == ["verify", "plugin-tests"]
+    assert evidence["env"]["PLUGIN_TESTS_NEKO_COMMIT"] == "${{ needs.plugin-tests.outputs.neko-commit }}"
+    evidence_script = _step(evidence, "Write Market evidence")["run"]
+    assert "Actual package identity/version" in evidence_script
+    assert "PLUGIN_TESTS_NEKO_COMMIT" in evidence_script
     assert _RUN_ATTEMPT_EVIDENCE in evidence_script
     assert "market-evidence.json" in evidence_script
 
-    upload = _step(job, "Upload Market evidence")
+    attest = jobs["attest"]
+    assert attest["if"] == "github.event_name == 'push' || github.event_name == 'workflow_dispatch'"
+    upload = _step(attest, "Upload Market evidence")
     assert upload["uses"].startswith("actions/upload-artifact@")
     assert upload["with"]["path"].endswith("/market-evidence.json")
+
+    for check_job in (job, plugin_tests):
+        verify_neko = _step(check_job, "Verify N.E.K.O checkout ref")["run"]
+        assert "git -C neko rev-parse HEAD" in verify_neko
+        assert "git -C neko rev-parse 'FETCH_HEAD^{commit}'" in verify_neko
 
 
 def test_reusable_release_workflow_publishes_package_digest_evidence() -> None:
