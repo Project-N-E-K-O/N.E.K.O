@@ -898,19 +898,100 @@ def test_renewal_counts_from_the_newest_mention_in_any_order(tmp_path):
 
 
 def test_clear_also_blocks_in_flight_writes(tmp_path):
-    import time
-
+    """A request started before a clear is not written back; one started after
+    is. Counter-based, so a coarse clock (Windows) cannot tie the two."""
     mgr = _build_manager(tmp_path)
     name = "Neko"
     mgr.record(name, locale="zh", kind="ban_topic", term="考研")
-    started = time.monotonic()
+    started = mgr.removal_mark()
     mgr.clear(name)
     assert mgr.record(
         name, locale="zh", kind="ban_topic", term="加班", unless_removed_since=started,
     ) == {}
-    # A request that started after the clear is unaffected.
-    later = time.monotonic()
+    # A request that started after the clear (no clock involved) is unaffected.
+    later = mgr.removal_mark()
     assert mgr.record(name, locale="zh", kind="ban_topic", term="加班", unless_removed_since=later)
+
+
+def test_a_removal_blocks_only_its_own_term(tmp_path):
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研")
+    started = mgr.removal_mark()
+    mgr.remove(name, "考研")
+    assert mgr.record(name, locale="zh", kind="ban_topic", term="考研", unless_removed_since=started) == {}
+    assert mgr.record(name, locale="zh", kind="ban_topic", term="加班", unless_removed_since=started)
+
+
+def test_clock_rollback_never_hides_a_write(tmp_path, monkeypatch):
+    """#4511 item 5: a clock moved back by an hour, then a writer restart. The
+    persisted write_mark keeps written_at increasing, so nothing is missed."""
+    clock = {"t": 1_800_000_000.0}
+    monkeypatch.setattr("memory.user_directives._now", lambda: clock["t"])
+    reader = _build_manager(tmp_path)
+    writer = _build_manager(tmp_path)
+    name = "Neko"
+    writer.record(name, locale="zh", kind="ban_topic", term="考研", source="llm")
+    assert reader.take_pending_injection(name, now=clock["t"]) is True
+    clock["t"] -= 3600
+    writer.record(name, locale="zh", kind="ban_topic", term="加班", source="llm")
+    assert reader.take_pending_injection(name, now=clock["t"]) is True
+    clock["t"] -= 3600
+    restarted = _build_manager(tmp_path)
+    restarted.record(name, locale="zh", kind="ban_topic", term="股票", source="llm")
+    assert reader.take_pending_injection(name, now=clock["t"]) is True
+
+
+def test_a_pending_turn_is_still_recognized_after_many_later_hits(tmp_path):
+    """An unfinished operation can be replayed after many later turns hit the
+    same term; its id must still be remembered then."""
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0, turn_id="op-old")
+    for i in range(20):
+        mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1001.0 + i, turn_id=f"op-{i}")
+    hits = mgr.get_active(name, now=1100.0)[0]["hit_count"]
+    reloaded = _build_manager(tmp_path)
+    reloaded.record(name, locale="zh", kind="ban_topic", term="考研", now=1100.0, turn_id="op-old")
+    assert reloaded.get_active(name, now=1101.0)[0]["hit_count"] == hits
+
+
+def test_a_failed_save_leaves_no_trace_in_the_cache(tmp_path, monkeypatch):
+    """If the write fails, the entry and its turn id must not linger in the
+    cache: a retry of the same turn has to be able to write it."""
+    from memory.user_directives import _SAVE_FAILED
+
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    monkeypatch.setattr(mgr, "_save_unlocked", lambda n, raise_on_error=False: _SAVE_FAILED)
+    assert mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0, turn_id="op-1") == {}
+    assert mgr.get_active_terms(name, now=1001.0) == []
+    monkeypatch.undo()
+    stored = mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0, turn_id="op-1")
+    assert stored and stored["hit_count"] == 1
+
+
+def test_a_duplicate_turn_is_reported_as_not_written(tmp_path):
+    import asyncio
+
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    first = asyncio.run(mgr.arecord(name, locale="zh", kind="ban_topic", term="考研", turn_id="op-1"))
+    assert first
+    assert mgr.take_pending_injection(name) is True
+    again = asyncio.run(mgr.arecord(name, locale="zh", kind="ban_topic", term="考研", turn_id="op-1"))
+    assert again == {}
+    # No new pending flag from the duplicate.
+    assert mgr.take_pending_injection(name) is False
+
+
+def test_turn_ids_survive_a_reload(tmp_path):
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0, turn_id="op-1")
+    reloaded = _build_manager(tmp_path)
+    reloaded.record(name, locale="zh", kind="ban_topic", term="考研", now=1001.0, turn_id="op-1")
+    assert reloaded.get_active(name, now=1002.0)[0]["hit_count"] == 1
 
 
 def test_reader_process_filters_but_never_rewrites(tmp_path, monkeypatch):
@@ -962,6 +1043,18 @@ def test_manual_add_of_an_extracted_term_relabels_it(tmp_path):
     (["US"], "Want us to pick a movie?", []),
     (["US"], "The US economy is wild.", ["US"]),
     (["遊戲"], "这个游戏真好玩", ["遊戲"]),
+    # Width folded on both sides, comparison only (#4511 item 2).
+    (["ＰＳ５"], "Want to play PS5 tonight?", ["ＰＳ５"]),
+    (["PS5"], "今晚玩ＰＳ５吗", ["PS5"]),
+    (["ｶﾀｶﾅ"], "カタカナの練習", ["ｶﾀｶﾅ"]),
+    # Same normalization order on both sides (Kangxi radical 車 in the text).
+    (["车站"], "去\u2f9e站接你", ["车站"]),
+    # Full-width referents and pronoun-shaped names keep their special rules.
+    (["ｔｈｉｓ"], "this is it", []),
+    (["ｍｅ"], "call me later", []),
+    (["ＵＳ"], "tell us about it", []),
+    (["ＵＳ"], "The US economy", ["ＵＳ"]),
+    (["Ｈｅｒ"], "her book", []),
     # Whitespace between Han characters is ignored on both sides (ASR).
     (["工 作"], "今天工作累吗", ["工 作"]),
     (["工作"], "今天 工 作 累吗", ["工作"]),
@@ -979,3 +1072,67 @@ def test_find_directive_term_hits(terms, text, expected):
     from memory.user_directives import find_directive_term_hits
 
     assert find_directive_term_hits(text, terms) == expected
+
+
+def test_full_and_half_width_forms_are_one_entry(tmp_path):
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="ＰＳ５", now=1000.0)
+    stored = mgr.record(name, locale="zh", kind="ban_topic", term="ps5", now=1001.0)
+    assert stored["hit_count"] == 2
+    assert len(mgr.get_active(name, now=1002.0)) == 1
+    # Removing either spelling removes the entry and blocks in-flight writes
+    # of the other spelling.
+    mark = mgr.removal_mark()
+    removed = mgr.remove(name, "PS5")
+    assert removed is True
+    assert mgr.get_active(name, now=1003.0) == []
+    assert mgr.record(
+        name, locale="zh", kind="ban_topic", term="ＰＳ５", now=1004.0,
+        unless_removed_since=mark,
+    ) == {}
+
+
+def test_failed_save_on_remove_and_clear_is_not_reported_as_done(tmp_path, monkeypatch):
+    from memory.user_directives import _SAVE_FAILED
+
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0)
+    monkeypatch.setattr(mgr, "_save_unlocked", lambda n, raise_on_error=False: _SAVE_FAILED)
+    removed = mgr.remove(name, "考研")
+    assert removed is False
+    assert mgr.get_active_terms(name, now=1001.0) == ["考研"]
+    mgr.clear(name)
+    monkeypatch.undo()
+    # The file was never cleared, so the entry is still there after the failure.
+    assert mgr.get_active_terms(name, now=1002.0) == ["考研"]
+
+
+def test_an_old_file_with_both_widths_merges_on_the_next_write(tmp_path):
+    """Files from before the width-folded key can hold both spellings."""
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研", now=1000.0)
+    path = tmp_path / name / "user_directives.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    base = dict(data["directives"][0])
+    data["directives"] = [
+        {**base, "term": "ＰＳ５", "hit_count": 1, "created_at": 900.0,
+         "last_seen_at": 900.0, "expire_at": 5000.0, "turn_ids": ["op-a"]},
+        {**base, "term": "ps5", "hit_count": 5, "created_at": 950.0,
+         "last_seen_at": 990.0, "expire_at": 9000.0, "turn_ids": ["op-b"]},
+    ]
+    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    fresh = _build_manager(tmp_path)
+    stored = fresh.record(name, locale="zh", kind="ban_topic", term="ps5", now=1000.0, turn_id="op-c")
+    assert stored["term"] == "ＰＳ５"
+    assert stored["hit_count"] == 7
+    assert stored["created_at"] == 900.0
+    assert stored["expire_at"] >= 9000.0
+    assert stored["turn_ids"] == ["op-a", "op-b", "op-c"]
+    assert len(fresh.get_active(name, now=1001.0)) == 1
+    # A replay of a turn counted under the other spelling is still a duplicate.
+    again = fresh.record(name, locale="zh", kind="ban_topic", term="ＰＳ５", now=1002.0, turn_id="op-b")
+    assert again == {}
