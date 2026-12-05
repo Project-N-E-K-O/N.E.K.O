@@ -242,7 +242,7 @@ const messages: PluginConsentMessages = {
     },
     memory_read: {
       title: '메모리 읽기',
-      description: '장기 메모리를 검색하거나 캐릭터 관련 메모리와 인격 정보를 읽을 수 있습니다.',
+      description: '장기 메모리를 검색하거나 캐릭터 관련 메모리와 페르소나 정보를 읽을 수 있습니다.',
     },
     messages_push: {
       title: 'N.E.K.O에 콘텐츠 보내기',

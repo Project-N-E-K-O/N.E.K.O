@@ -899,7 +899,7 @@ const messages: PowerMessages = {
       plugin_dependencies: '플러그인의 Python 패키지 설치',
       cron_schedule: '예약 작업 관리',
       self_setting: '자체 설정 변경',
-      self_persona: '내 프로필 또는 성격 프리셋 변경',
+      self_persona: '내 프로필 또는 페르소나 프리셋 변경',
     },
     facts: {
       permissions: '아직 정하지 않은 권한',
@@ -1261,7 +1261,7 @@ const messages: PowerMessages = {
     risk: {
       low: '낮은 위험',
       medium: '중간 위험',
-      persona: '프로필 / 성격',
+      persona: '프로필 / 페르소나',
     },
     via: {
       tool: '대화 도구',
@@ -1289,12 +1289,12 @@ const messages: PowerMessages = {
     warnings: {
       restartsSession: '이 변경을 적용하면 현재 음성/대화 세션이 종료되거나 재시작됩니다.',
       clearsRecentHistory: '이 변경을 적용하면 최근 대화 기록이 초기화되며, 나중에 되돌려도 복구할 수 없습니다.',
-      missingDiff: '프로필/성격 변경 비교 내역이 누락되었습니다. 안전을 위해 승인 버튼이 비활성화되었으니 거절해 주세요.',
+      missingDiff: '프로필/페르소나 변경 비교 내역이 누락되었습니다. 안전을 위해 승인 버튼이 비활성화되었으니 거절해 주세요.',
     },
     conflicts: {
       privacy_mode_blocks_vision: '현재 프라이버시 모드가 켜져 있어 시각 기반 먼저 말 걸기가 동작하지 않습니다. 「{location}」에서 조정해 주세요.',
       proactive_main_switch_off: '먼저 말 걸기 전체 스위치가 현재 꺼져 있습니다. 요청한 항목만 변경되며 전체 스위치는 꺼진 상태로 유지됩니다.',
-      custom_prompt_conflicts_with_preset: '이 캐릭터에 사용자 지정 시스템 프롬프트나 직접 입력한 설정이 있어 성격 프리셋과 겹치거나 충돌할 수 있습니다. 원본 카드는 「{location}」에서 편집할 수 있습니다.',
+      custom_prompt_conflicts_with_preset: '이 캐릭터에 사용자 지정 시스템 프롬프트나 직접 입력한 설정이 있어 페르소나 프리셋과 겹치거나 충돌할 수 있습니다. 원본 카드는 「{location}」에서 편집할 수 있습니다.',
       voice_incompatible_or_starting: '현재 회선에서 사용할 수 없는 음성이거나 음성 세션이 시작 중입니다. 「{location}」에서 회선 설정을 확인해 주세요.',
       independent_asr_disabled: '독립 음성 인식이 현재 꺼져 있어, 엔진 선호 설정은 독립 음성 인식을 켠 후에 적용됩니다.',
       guided: '이 설정은 대화로 직접 변경할 수 없습니다. 「{location}」에서 변경해 주세요.',
@@ -1347,12 +1347,12 @@ const messages: PowerMessages = {
       independentAsrProviderPreference: '독립 음성 인식 엔진',
       user_profile: '내 프로필',
       user_rename: '내 호칭',
-      character_persona_preset: '성격 프리셋',
+      character_persona_preset: '페르소나 프리셋',
     },
     fields: {
       voice_id: '음성',
       language_preference: '캐릭터 언어',
-      persona_preset: '성격 프리셋',
+      persona_preset: '페르소나 프리셋',
       display_name: '호칭',
       mode: '모드',
     },
@@ -1373,7 +1373,7 @@ const messages: PowerMessages = {
     },
     history: {
       title: '설정 변경 기록',
-      hint: '대화를 통해 변경된 설정, 내 프로필 및 성격 프리셋 내역이 기록되며 언제든 이전 값으로 되돌릴 수 있습니다.',
+      hint: '대화를 통해 변경된 설정, 내 프로필 및 페르소나 프리셋 내역이 기록되며 언제든 이전 값으로 되돌릴 수 있습니다.',
       refresh: '새로고침',
       empty: '기록된 설정 변경 내역이 아직 없습니다.',
       restore: '이전 값 복원',

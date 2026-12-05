@@ -49,7 +49,7 @@
             "storageChanged": "서버 데이터 디렉터리가 변경되었습니다. 아바타 편집기를 다시 연 후 저장하세요."
         }
     },
-    "chatSync": {"setupNeedsSave":"{{name}}의 동기화 설정을 확인한 후 캐릭터를 다시 저장하세요.","title":"채팅 동기화","close":"닫기","pending":"등록된 업로드 대기: {{originals}}개, 삭제 대기: {{deletions}}개.","working":"처리 중…","loginRequired":"커뮤니티 계정에 로그인한 후 다시 시도하세요.","unknownTime":"원래 시간 알 수 없음","userLabel":"나","profileConflict":"사용할 캐릭터 설정 선택","profileRenamePending":"캐릭터 이름 변경 확인","profileLocal":"이 기기의 설정","profileRemote":"클라우드 설정","profileUseLocal":"기기 설정 업로드","profileUseRemote":"클라우드 설정 사용","profileRenameConfirm":"{{oldName}}을(를) {{newName}}(으)로 바꾸고 클라우드 설정 전체를 사용할까요?","profileChanged":"설정이 바뀌었거나 동기화를 사용할 수 없습니다. 두 버전을 보관하고 다시 확인하세요.","profileUploadConfirm":"{{name}}의 저장한 설정을 업로드할까요?","profileUnsupported":"아직 동기화할 수 없는 항목이 있습니다. 기기에 저장한 내용은 유지됩니다.","profileSaveFailed":"설정 동기화를 완료하지 못했습니다. 저장한 내용과 두 버전은 유지됩니다.","profileName":"이름","profileNickname":"별명","profileSetting":"원본 설정","profileStyle":"말투","cloudImport":"클라우드에서 캐릭터 생성","cloudEmpty":"클라우드에 캐릭터가 없습니다.","cloudProfileEmpty":"이 캐릭터의 설정은 아직 게시되지 않았습니다.","cloudCreate":"이 기기에 생성","cloudExisting":"{{name}}이(가) 이미 있습니다. 현재 동기화 설정을 유지합니다.","cloudCreated":"{{name}}을(를) 생성하고 연결했습니다.","cloudNameConflict":"같은 이름의 캐릭터가 있습니다. 먼저 기기의 캐릭터 이름을 바꾸거나 가져오기를 취소하세요.","profileNeedsBinding":"캐릭터 편집 화면에서 동기화 스위치를 켜고 저장하여 캐릭터를 연결하세요.","writerRecoveryRequired":"이 설치의 확인이 필요하여 동기화가 일시 중지되었습니다. 로컬 채팅은 계속 사용할 수 있습니다.","recoverWriter":"확인 후 동기화 복구","recoveryChecked":"확인이 완료되었습니다. 캐릭터 편집 화면에서 동기화 스위치를 켜고 저장하면 캐릭터와 이전 채팅의 동기화를 계속할 수 있습니다.","recoveryCloudCopiesKept":"이 기기에서 이전에 삭제한 메시지 {{count}}개는 더 이상 클라우드에 삭제를 동기화할 수 없습니다. 클라우드에 사본이 있으면 그대로 유지됩니다.","moreOptions":"추가 설정","newRoleSync":"캐릭터 설정과 최근 기억","newSyncFailed":"캐릭터는 기기에 저장했습니다. 동기화 설정은 아직 완료되지 않았습니다. 나중에 다시 시도하세요.","syncChoiceSaved":"캐릭터를 저장하고 동기화 설정을 업데이트했습니다.","recoverWriterHelp":"동기화 확인 및 복구 안내","recoverWriterTooltip":"백업 복원, 동기화 데이터 복사 또는 쓰기 중단으로 이전 동기화 상태를 확인할 수 없을 때 사용합니다. 계정, 캐릭터 연결 및 클라우드 기록을 대조하여 중복 업로드나 삭제한 채팅의 복원을 방지합니다. 평소에는 조작할 필요가 없습니다.","recoveryNotRequired":"현재 확인이 필요하지 않습니다.","errorDetail":"{{message}} 오류 코드: {{code}}.","errorAccountMismatch":"현재 클라우드 ID가 이 캐릭터에 저장된 소유자와 다릅니다. 커뮤니티 계정을 확인하세요. 계속 같은 계정을 사용했다면 이전 연결을 조사하고 복구해야 하며, 반복 재시도로는 해결되지 않습니다. 로컬 채팅은 보존됩니다.","errorWriterRecovery":"이전 동기화 기록을 확인해야 합니다. 추가 설정에서 동기화 확인 및 복구를 실행하고, 성공하면 동기화를 켠 상태로 캐릭터를 다시 저장하세요.","errorSessionChanged":"작업 중 로그인 상태가 변경되었습니다. 현재 커뮤니티 계정을 확인하고 다시 시도하세요.","errorSessionUnavailable":"저장된 로그인 상태를 일시적으로 확인할 수 없습니다. 연결을 확인하고 다시 시도하세요. 계속 실패하면 계정 페이지에서 다시 로그인하세요.","errorRecentWriteUnconfirmed":"이 캐릭터의 최근 기억 동기화가 중지되었습니다. 마지막 쓰기가 완료되었는지 확인할 수 없습니다. 채팅과 로컬 기억에는 영향이 없습니다.","errorRecentFileUnreadable":"이 캐릭터의 최근 기억 파일이 손상되어 읽을 수 없으므로 최근 기억 동기화를 일시 중지했습니다. 파일을 다시 읽을 수 있게 되면 자동으로 재개됩니다.","errorNetwork":"동기화 서비스에 연결할 수 없거나 요청 시간이 초과되었습니다. 연결을 확인하고 다시 시도하세요. 로컬 채팅과 대기 작업은 보존됩니다.","errorRetryLater":"동기화 서비스가 요청을 제한하거나 재시도 대기 중입니다. 나중에 다시 시도하세요. 반복 클릭해도 대기 시간이 줄어들지 않습니다.","errorServiceRejected":"동기화 서비스가 요청을 거부했습니다. 나중에 다시 시도하고, 계속 실패하면 이 오류 코드를 알려 주세요.","errorBindingChanged":"캐릭터 또는 동기화 연결이 변경되었습니다. 편집기를 다시 열어 캐릭터와 동기화 스위치를 확인한 후 저장하세요.","errorProfileChanged":"저장된 캐릭터 설정이 변경되었습니다. 편집기를 다시 열어 설정을 확인하고 동기화 설정을 다시 저장하세요.","errorUnknown":"동기화를 완료하지 못했습니다. 추가 설정을 다시 열어 재시도해 주세요. 계속 실패하면 실패한 작업 단계를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","errorLongTermCapacity":"이번 장기 기억 스냅샷은 20,000개 항목을 초과하여 동기화되지 않았습니다. 로컬 기억은 모두 유지됩니다. 이후 기억이 업데이트되면 다시 시도합니다.","errorLongTermEvidenceCapacity":"장기 기억의 정정 기록 또는 확인 기록이 20,000개를 초과하여 이번에는 동기화되지 않았습니다. 로컬 기억은 모두 유지됩니다. 기억을 정리하는 기기가 가장 오래된 기록을 정리하고 그 내용이 동기화되면 자동으로 다시 진행됩니다.","noticeLongTermEvidenceTrimmed":"장기 기억의 정정 기록 또는 확인 기록이 너무 많아져 가장 오래된 기록을 자동으로 삭제했습니다. 별도의 조치는 필요하지 않습니다. 이 알림은 7일 동안 표시됩니다.","errorLongTermPending":"장기 기억 처리 대기 중: 아직 적용되지 않은 클라우드 스냅샷이 있습니다. 로컬 기억과 클라우드 근거는 보존됩니다. 기존 재시도를 계속하는 동안 업로드는 대기합니다.","errorArchiveSubject":"장기 기억 동기화가 일시 중지되었습니다. 오래된 프로필 보관 기록의 대상이 확인되지 않습니다. 로컬 기록은 보존됩니다. 대상 정보나 원본 이벤트가 포함된 백업을 복원한 후 다시 시도하세요.","errorUnavailable":"동기화를 일시적으로 사용할 수 없으며 원인은 아직 확인되지 않았습니다. 나중에 다시 시도하고 계속되면 오류 코드를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","errorInternal":"내부 오류로 이 항목의 동기화를 완료하지 못했습니다. 오류 코드와 실패한 작업 단계를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","channelRecent":"최근 채팅","channelLongTerm":"장기 기억","channelProfile":"캐릭터 정보","channelModel":"모델","channelStatus":"{{channel}}: {{status}}","channelSuccess":"최근 동기화 성공","channelWaiting":"동기화 대기 중","channelError":"확인 필요","channelDisabled":"동기화 꺼짐","channelPaused":"일시 중지됨"},
+    "chatSync": {"setupNeedsSave":"{{name}}의 동기화 설정을 확인한 후 캐릭터를 다시 저장하세요.","title":"채팅 동기화","close":"닫기","pending":"등록된 업로드 대기: {{originals}}개, 삭제 대기: {{deletions}}개.","working":"처리 중…","loginRequired":"커뮤니티 계정에 로그인한 후 다시 시도하세요.","unknownTime":"원래 시간 알 수 없음","userLabel":"나","profileConflict":"사용할 캐릭터 설정 선택","profileRenamePending":"캐릭터 이름 변경 확인","profileLocal":"이 기기의 설정","profileRemote":"클라우드 설정","profileUseLocal":"기기 설정 업로드","profileUseRemote":"클라우드 설정 사용","profileRenameConfirm":"{{oldName}}을(를) {{newName}}(으)로 바꾸고 클라우드 설정 전체를 사용할까요?","profileChanged":"설정이 바뀌었거나 동기화를 사용할 수 없습니다. 두 버전을 보관하고 다시 확인하세요.","profileUploadConfirm":"{{name}}의 저장한 설정을 업로드할까요?","profileUnsupported":"아직 동기화할 수 없는 항목이 있습니다. 기기에 저장한 내용은 유지됩니다.","profileSaveFailed":"설정 동기화를 완료하지 못했습니다. 저장한 내용과 두 버전은 유지됩니다.","profileName":"이름","profileNickname":"별명","profileSetting":"원본 설정","profileStyle":"말투","cloudImport":"클라우드에서 캐릭터 생성","cloudEmpty":"클라우드에 캐릭터가 없습니다.","cloudProfileEmpty":"이 캐릭터의 설정은 아직 게시되지 않았습니다.","cloudCreate":"이 기기에 생성","cloudExisting":"{{name}}이(가) 이미 있습니다. 현재 동기화 설정을 유지합니다.","cloudCreated":"{{name}}을(를) 생성하고 연결했습니다.","cloudNameConflict":"같은 이름의 캐릭터가 있습니다. 먼저 기기의 캐릭터 이름을 바꾸거나 가져오기를 취소하세요.","profileNeedsBinding":"캐릭터 편집 화면에서 동기화 스위치를 켜고 저장하여 캐릭터를 연결하세요.","writerRecoveryRequired":"이 설치의 확인이 필요하여 동기화가 일시 중지되었습니다. 로컬 채팅은 계속 사용할 수 있습니다.","recoverWriter":"확인 후 동기화 복구","recoveryChecked":"확인이 완료되었습니다. 캐릭터 편집 화면에서 동기화 스위치를 켜고 저장하면 캐릭터와 이전 채팅의 동기화를 계속할 수 있습니다.","recoveryCloudCopiesKept":"이 기기에서 이전에 삭제한 메시지 {{count}}개는 더 이상 클라우드에 삭제를 동기화할 수 없습니다. 클라우드에 사본이 있으면 그대로 유지됩니다.","moreOptions":"추가 설정","newRoleSync":"캐릭터 설정과 최근 기억","newSyncFailed":"캐릭터는 기기에 저장했습니다. 동기화 설정은 아직 완료되지 않았습니다. 나중에 다시 시도하세요.","syncChoiceSaved":"캐릭터를 저장하고 동기화 설정을 업데이트했습니다.","recoverWriterHelp":"동기화 확인 및 복구 안내","recoverWriterTooltip":"백업 복원, 동기화 데이터 복사 또는 쓰기 중단으로 이전 동기화 상태를 확인할 수 없을 때 사용합니다. 계정, 캐릭터 연결 및 클라우드 기록을 대조하여 중복 업로드나 삭제한 채팅의 복원을 방지합니다. 평소에는 조작할 필요가 없습니다.","recoveryNotRequired":"현재 확인이 필요하지 않습니다.","errorDetail":"{{message}} 오류 코드: {{code}}.","errorAccountMismatch":"현재 클라우드 ID가 이 캐릭터에 저장된 소유자와 다릅니다. 커뮤니티 계정을 확인하세요. 계속 같은 계정을 사용했다면 이전 연결을 조사하고 복구해야 하며, 반복 재시도로는 해결되지 않습니다. 로컬 채팅은 보존됩니다.","errorWriterRecovery":"이전 동기화 기록을 확인해야 합니다. 추가 설정에서 동기화 확인 및 복구를 실행하고, 성공하면 동기화를 켠 상태로 캐릭터를 다시 저장하세요.","errorSessionChanged":"작업 중 로그인 상태가 변경되었습니다. 현재 커뮤니티 계정을 확인하고 다시 시도하세요.","errorSessionUnavailable":"저장된 로그인 상태를 일시적으로 확인할 수 없습니다. 연결을 확인하고 다시 시도하세요. 계속 실패하면 계정 페이지에서 다시 로그인하세요.","errorRecentWriteUnconfirmed":"이 캐릭터의 최근 기억 동기화가 중지되었습니다. 마지막 쓰기가 완료되었는지 확인할 수 없습니다. 채팅과 로컬 기억에는 영향이 없습니다.","errorRecentFileUnreadable":"이 캐릭터의 최근 기억 파일이 손상되어 읽을 수 없으므로 최근 기억 동기화를 일시 중지했습니다. 파일을 다시 읽을 수 있게 되면 자동으로 재개됩니다.","errorNetwork":"동기화 서비스에 연결할 수 없거나 요청 시간이 초과되었습니다. 연결을 확인하고 다시 시도하세요. 로컬 채팅과 대기 작업은 보존됩니다.","errorRetryLater":"동기화 서비스가 요청을 제한하거나 재시도 대기 중입니다. 나중에 다시 시도하세요. 반복 클릭해도 대기 시간이 줄어들지 않습니다.","errorServiceRejected":"동기화 서비스가 요청을 거부했습니다. 나중에 다시 시도하고, 계속 실패하면 이 오류 코드를 알려 주세요.","errorBindingChanged":"캐릭터 또는 동기화 연결이 변경되었습니다. 편집기를 다시 열어 캐릭터와 동기화 스위치를 확인한 후 저장하세요.","errorProfileChanged":"저장된 캐릭터 설정이 변경되었습니다. 편집기를 다시 열어 설정을 확인하고 동기화 설정을 다시 저장하세요.","errorUnknown":"동기화를 완료하지 못했습니다. 추가 설정을 다시 열어 재시도해 주세요. 계속 실패하면 실패한 작업 단계를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","errorLongTermCapacity":"이번 장기 기억 스냅샷은 20,000개 항목을 초과하여 동기화되지 않았습니다. 로컬 기억은 모두 유지됩니다. 이후 기억이 업데이트되면 다시 시도합니다.","errorLongTermEvidenceCapacity":"장기 기억의 정정 기록 또는 확인 기록이 20,000개를 초과하여 이번에는 동기화되지 않았습니다. 로컬 기억은 모두 유지됩니다. 기억을 정리하는 기기가 가장 오래된 기록을 정리하고 그 내용이 동기화되면 자동으로 다시 진행됩니다.","noticeLongTermEvidenceTrimmed":"장기 기억의 정정 기록 또는 확인 기록이 너무 많아져 가장 오래된 기록을 자동으로 삭제했습니다. 별도의 조치는 필요하지 않습니다. 이 알림은 7일 동안 표시됩니다.","errorLongTermPending":"장기 기억 처리 대기 중: 아직 적용되지 않은 클라우드 스냅샷이 있습니다. 로컬 기억과 클라우드 근거는 보존됩니다. 기존 재시도를 계속하는 동안 업로드는 대기합니다.","errorArchiveSubject":"장기 기억 동기화가 일시 중지되었습니다. 오래된 페르소나 보관 기록의 대상이 확인되지 않습니다. 로컬 기록은 보존됩니다. 대상 정보나 원본 이벤트가 포함된 백업을 복원한 후 다시 시도하세요.","errorUnavailable":"동기화를 일시적으로 사용할 수 없으며 원인은 아직 확인되지 않았습니다. 나중에 다시 시도하고 계속되면 오류 코드를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","errorInternal":"내부 오류로 이 항목의 동기화를 완료하지 못했습니다. 오류 코드와 실패한 작업 단계를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","channelRecent":"최근 채팅","channelLongTerm":"장기 기억","channelProfile":"캐릭터 정보","channelModel":"모델","channelStatus":"{{channel}}: {{status}}","channelSuccess":"최근 동기화 성공","channelWaiting":"동기화 대기 중","channelError":"확인 필요","channelDisabled":"동기화 꺼짐","channelPaused":"일시 중지됨"},
     "instanceAccess": {"title":"NEKO 연결","description":"서버 소유자가 제공한 인스턴스 접근 키를 입력하세요. 이 기기는 연결을 30일 동안 기억합니다.","key":"인스턴스 접근 키","keyHelp":"N.E.K.O.를 실행하는 컴퓨터의 데스크톱 앱에 원격 접속 설정이 있는 경우, 해당 컴퓨터의 시스템 트레이에서 설정 → 고급 → 원격 접속을 열고 키 복사를 선택하세요.","connect":"연결","failed":"연결이 거부되었습니다. 키를 확인하고 다시 시도하세요.","httpsRequired":"HTTPS 또는 신뢰할 수 있는 HTTPS 터널로 연결하세요.","insecureWarning":"이 연결은 암호화되지 않았습니다(HTTP). 같은 네트워크 경로의 다른 사람이 키와 세션을 볼 수 있습니다. 가능하면 HTTPS를 사용하세요."},
     "common": {
         "load": "로드",
@@ -667,7 +667,7 @@
         "RELOAD_PAGE": "설정이 업데이트되었습니다. 페이지가 곧 새로고침됩니다",
         "RELOAD_PAGE_VOICE": "음성이 업데이트되었습니다. 페이지가 곧 새로고침됩니다",
         "RELOAD_PAGE_VOICE_STYLE": "음색이 업데이트되었습니다. 페이지가 곧 새로고침됩니다",
-        "RELOAD_PAGE_PERSONA": "인격 설정이 업데이트되었습니다. 페이지가 곧 새로고침됩니다",
+        "RELOAD_PAGE_PERSONA": "페르소나 설정이 업데이트되었습니다. 페이지가 곧 새로고침됩니다",
         "RELOAD_PAGE_CHARACTER_SETTINGS": "캐릭터 설정이 업데이트되었습니다. 페이지가 곧 새로고침됩니다",
         "RELOAD_PAGE_CLOUDSAVE_CHARACTER": "클라우드 저장 캐릭터가 업데이트되었습니다. 페이지가 곧 새로고침됩니다",
         "AGENT_SCREEN_SHARE_REQUIRED": "$t(agent.status.screenShareRequired)",
@@ -2560,15 +2560,15 @@
         "externalImportUnsupported": "Markdown 및 ZIP 파일만 지원합니다.",
         "externalImportReading": "외부 메모리 분석 중…",
         "externalImportFailed": "외부 메모리 가져오기에 실패했습니다.",
-        "externalImportConfirm": "{{persona}}개의 인격과 {{facts}}개의 사실을 {{character}}에 가져올까요? 의심 콘텐츠 경고: {{warnings}}개.",
+        "externalImportConfirm": "{{persona}}개의 페르소나와 {{facts}}개의 사실을 {{character}}에 가져올까요? 의심 콘텐츠 경고: {{warnings}}개.",
         "externalImportDailyNote": "일일 일기({{daily}}개)는 가져올 때 LLM이 사실로 추출합니다. 최종 사실 개수는 이 미리보기와 다를 수 있습니다.",
         "externalImportCancelled": "가져오기를 취소했습니다.",
         "externalImportWorking": "메모리 가져오는 중…",
         "externalImportDoNotClose": "기억을 융합하는 중입니다. 이 창을 닫거나 앱을 종료하지 마세요. 중단되면 가져오기가 실패합니다.",
         "externalImportEta": "예상 약 {{est}}초 (최대 8분) · {{elapsed}}초 경과.",
-        "externalImportSuccess": "인격 {{persona}}개와 사실 {{facts}}개를 가져오고 중복 {{duplicates}}개를 건너뛰었습니다.",
-        "externalImportPartial": "인격 {{persona}}개와 사실 {{facts}}개를 저장한 뒤 가져오기가 중단되었습니다. 다시 시도하면 계속 진행되며 중복 항목은 건너뜁니다.",
-        "externalImportContinue": "가져오기 일부가 완료되었습니다: 인격 {{persona}}개, 사실 {{facts}}개를 저장했고 일기 {{days}}일 분은 다음으로 넘겼습니다. 한 번 더 가져오면 이어서 가져오며, 이미 가져온 내용은 자동으로 건너뜁니다.",
+        "externalImportSuccess": "페르소나 {{persona}}개와 사실 {{facts}}개를 가져오고 중복 {{duplicates}}개를 건너뛰었습니다.",
+        "externalImportPartial": "페르소나 {{persona}}개와 사실 {{facts}}개를 저장한 뒤 가져오기가 중단되었습니다. 다시 시도하면 계속 진행되며 중복 항목은 건너뜁니다.",
+        "externalImportContinue": "가져오기 일부가 완료되었습니다: 페르소나 {{persona}}개, 사실 {{facts}}개를 저장했고 일기 {{days}}일 분은 다음으로 넘겼습니다. 한 번 더 가져오면 이어서 가져오며, 이미 가져온 내용은 자동으로 건너뜁니다.",
         "externalImportOversizedDaysNote": "그 밖에 {{count}}일 분의 일기는 하루만으로 1회 가져오기 한도를 넘습니다. 먼저 해당 날짜의 파일을 나눠 주세요.",
         "externalImportFailedDaysNote": "그중 {{count}}일 분의 일기는 추출에 실패했으며, 한 번 더 가져오면 다시 시도합니다.",
         "externalImportTooLargeToFuse": "가져올 기억이 너무 많아 한 번에 융합할 수 없습니다. 워크스페이스를 더 작은 파일로 나눠 개별적으로 가져오세요.",
@@ -3006,7 +3006,7 @@
         "finding_E4": "임베딩 차원 불일치 ({{count}})",
         "finding_ID-DUP": "중복 기본 ID {{count}}건",
         "finding_D1": "출처 사실 없는 리플렉션 {{count}}건",
-        "finding_D2": "source_id 누락 인격 {{count}}건",
+        "finding_D2": "source_id 누락 페르소나 {{count}}건",
         "finding_D4": "끊긴 사실 참조 {{count}}건",
         "finding_F2": "미흡수 사실 {{count}}건 대기",
         "finding_F3": "7일 이상 대기 중인 추측 {{count}}건",
@@ -3151,7 +3151,7 @@
         "dagLane_recent_memo": "최근 요약",
         "dagLane_fact": "추출 사실",
         "dagLane_reflection": "귀납 성찰",
-        "dagLane_persona_entry": "장기 인격"
+        "dagLane_persona_entry": "장기 페르소나"
     },
     "storage": {
         "bootstrapError": "저장소 초기화 정보를 불러오지 못했습니다. 다시 시도해 주세요.",
@@ -3283,7 +3283,7 @@
         "moliliAttachmentsNote": "첨부파일 {{count}}개와 원본 채팅은 기억으로 이전되지 않습니다. 필요하다면 미리 저장해 두세요",
         "moliliChatsNote": "원본 채팅 {{count}}개는 기억으로 이전되지 않습니다. 필요하다면 미리 저장해 두세요",
         "moliliOwnedItemsNote": "보유 아이템 {{count}}개는 이전되지 않습니다",
-        "moliliStageFusion": "인격 융합 중...",
+        "moliliStageFusion": "성격 융합 중...",
         "moliliStageDaily":  "기억 배치 정리 중 {{done}}/{{total}}...",
         "moliliMasterOverwrite": "위 신원으로 프로필 업데이트 (주의: 프로필은 모든 캐릭터가 공유하며 이 변경은 모두에게 영향을 줍니다)",
         "moliliParsing": "Molili 아카이브 분석 중...",
@@ -3307,12 +3307,12 @@
         "moliliImportFailed": "Molili 가져오기 실패: {{error}}",
         "moliliImportBusy": "Molili 가져오기가 이미 진행 중입니다. 완료된 후에 다른 아카이브를 선택해 주세요",
         "moliliArchiveTooLarge": "아카이브가 {{max}} MB를 초과하여 가져올 수 없습니다",
-        "moliliExtraAgentsNote": "아카이브에 캐릭터 {{count}}개의 인격이 더 있지만 가져오지 않습니다 (이번에는 첫 번째 캐릭터만 가져옵니다)",
-        "moliliImportPartial": "가져오기가 도중에 중단되었습니다: 인격 {{persona}}개, 사실 {{facts}}개가 저장되었습니다. 가져오기를 한 번 더 실행하면 나머지가 채워지며, 이미 가져온 내용은 자동으로 건너뜁니다.",
-        "moliliImportContinue": "가져오기 일부가 완료되었습니다: 인격 {{persona}}개, 사실 {{facts}}개를 저장했고 일상 기억 {{days}}일 분은 다음으로 넘겼습니다. 가져오기를 한 번 더 실행하면 이어서 가져오며, 이미 가져온 내용은 자동으로 건너뜁니다.",
+        "moliliExtraAgentsNote": "아카이브에 캐릭터 {{count}}개의 성격이 더 있지만 가져오지 않습니다 (이번에는 첫 번째 캐릭터만 가져옵니다)",
+        "moliliImportPartial": "가져오기가 도중에 중단되었습니다: 페르소나 {{persona}}개, 사실 {{facts}}개가 저장되었습니다. 가져오기를 한 번 더 실행하면 나머지가 채워지며, 이미 가져온 내용은 자동으로 건너뜁니다.",
+        "moliliImportContinue": "가져오기 일부가 완료되었습니다: 페르소나 {{persona}}개, 사실 {{facts}}개를 저장했고 일상 기억 {{days}}일 분은 다음으로 넘겼습니다. 가져오기를 한 번 더 실행하면 이어서 가져오며, 이미 가져온 내용은 자동으로 건너뜁니다.",
         "moliliOversizedDaysNote": "그 밖에 {{count}}일 분은 하루만으로 1회 가져오기 한도를 넘습니다. 먼저 해당 날짜의 내용을 나눠 주세요.",
         "moliliFailedDaysNote": "그중 {{count}}일 분은 추출에 실패했으며, 한 번 더 가져오면 다시 시도합니다.",
-        "moliliImportTooLarge": "일상 기억이 1회 가져오기 한도를 넘어 이 부분은 가져오지 못했습니다 (인격 {{persona}}개, 사실 {{facts}}개는 저장됨).",
+        "moliliImportTooLarge": "일상 기억이 1회 가져오기 한도를 넘어 이 부분은 가져오지 못했습니다 (페르소나 {{persona}}개, 사실 {{facts}}개는 저장됨).",
         "manager": "캐릭터 관리자",
         "name": "이름",
         "age": "나이",
@@ -4954,12 +4954,12 @@
                 "title": "설정 변경",
                 "categories": {
                     "self_setting": "자체 설정",
-                    "self_persona": "프로필 및 인격"
+                    "self_persona": "프로필 및 페르소나"
                 },
                 "risk": {
                     "low": "낮은 위험",
                     "medium": "중간 위험",
-                    "persona": "프로필 및 인격"
+                    "persona": "프로필 및 페르소나"
                 },
                 "before": "변경 전",
                 "after": "변경 후",
@@ -4975,7 +4975,7 @@
                 "conflicts": {
                     "privacy_mode_blocks_vision": "현재 프라이버시 모드가 켜져 있어 먼저 말 걸기의 화면 보기가 동작하지 않습니다. 끄려면 '{{location}}'에서 직접 변경하세요.",
                     "proactive_main_switch_off": "먼저 말 걸기 전체 스위치가 현재 꺼져 있어, 이 항목은 먼저 말 걸기를 켠 뒤에 적용됩니다(전체 스위치를 자동으로 켜지 않습니다).",
-                    "custom_prompt_conflicts_with_preset": "현재 캐릭터 카드에 사용자 지정 설정이 있어 인격 프리셋과 충돌하거나 일부 덮어쓸 수 있습니다. 원본 설정을 수정하려면 '{{location}}'으로 이동하세요.",
+                    "custom_prompt_conflicts_with_preset": "현재 캐릭터 카드에 사용자 지정 설정이 있어 페르소나 프리셋과 충돌하거나 일부 덮어쓸 수 있습니다. 원본 설정을 수정하려면 '{{location}}'으로 이동하세요.",
                     "voice_incompatible_or_starting": "이 음성은 현재 음성 경로와 호환되지 않거나 음성 세션이 시작 중입니다. '{{location}}'을(를) 확인하거나 잠시 후 다시 시도하세요.",
                     "independent_asr_disabled": "독립 ASR이 현재 꺼져 있어, 이 음성 인식 제공자 설정은 독립 ASR을 켠 뒤에 적용됩니다.",
                     "concurrent_drift": "확인을 기다리는 동안 다른 곳에서 이 설정이 변경되어 덮어쓰기를 방지하기 위해 취소했습니다."
@@ -5025,7 +5025,7 @@
                     "character": {
                         "voice_id": "캐릭터 음성",
                         "language_preference": "캐릭터 언어 설정",
-                        "persona_preset": "인격 프리셋"
+                        "persona_preset": "페르소나 프리셋"
                     },
                     "ui": {
                         "language": "인터페이스 언어"
@@ -5751,7 +5751,7 @@
             },
             "step9": {
                 "title": "📝 기억 정리 (대형 모델)",
-                "desc": "기억 정리 모델은 그녀의 기억을 관리합니다. 대화 기록 압축, 사실 추출, 회고, 인격과 기억 검토를 맡습니다. 별도의 API 서비스를 구성할 수 있습니다."
+                "desc": "기억 정리 모델은 그녀의 기억을 관리합니다. 대화 기록 압축, 사실 추출, 회고, 페르소나와 기억 검토를 맡습니다. 별도의 API 서비스를 구성할 수 있습니다."
             }
         },
         "voice_clone": {
@@ -7886,7 +7886,7 @@
             "body": "캐릭터가 먼저 말을 걸도록 설정해요. 현재 설정을 유지해도 돼요."
         },
         "privacy": {
-            "title": "개인정보 보호 모드",
+            "title": "프라이버시 모드",
             "body": "먼저 말 걸기가 화면을 볼지 여기서 정해요. 원하는 개인정보 설정을 유지하세요."
         },
         "memory": {
