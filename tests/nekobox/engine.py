@@ -310,6 +310,7 @@ def her_side_summary(
     totals: Counter[str] = Counter()
     tools: Counter[str] = Counter()
     floor_moments = floor_held = floor_opened = 0
+    floor_days: set[str] = set()
     for row in moments:
         # A moment she said nothing in is a session of hers too: it counts, with no messages.
         per_session[str(row.get("session_id") or "")] += 0
@@ -317,6 +318,7 @@ def her_side_summary(
         floor = row.get("floor") or {}
         if floor.get("need_open") or floor.get("leave_refusals"):
             floor_moments += 1
+            floor_days.add(str(row.get("day")))
         if floor.get("leave_refusals"):
             floor_held += 1
         if floor.get("need_open") and int(row.get("opened") or 0) > 0:
@@ -345,7 +347,8 @@ def her_side_summary(
             if row.get("want_to_come_back") is not None
         ],
         "floor": {
-            "moments": floor_moments, "opened": floor_opened,
+            # The floor is at work only in the last moment of a day: its moments are its days.
+            "days": len(floor_days), "moments": floor_moments, "opened": floor_opened,
             "held": floor_held, "messages": sum(pulled.values()), "messages_by_kind": dict(pulled),
             "short": sum(1 for row in moments if (row.get("floor") or {}).get("short")),
         },

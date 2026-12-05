@@ -154,6 +154,28 @@ def workload_of(config: dict[str, Any]) -> str:
     return tasks_module._digest_of(sections)
 
 
+def simuser_of(config: dict[str, Any], cost: dict[str, Any]) -> dict[str, Any]:
+    """Who played the user: the writing version and the model. Part of what task a run was set.
+
+    She sets the questions: what she says, how much, and what she asks about.
+    A run written before the version was recorded (one JSON message per turn)
+    is version 1; the model is the one the run recorded it called, else the
+    one its summary names.
+    """
+    writing = config.get("simuser_writing") if isinstance(config.get("simuser_writing"), dict) else {}
+    recorded = config.get("simuser_model") if isinstance(config.get("simuser_model"), dict) else {}
+    model = str(recorded.get("model") or (cost.get("simuser") or {}).get("model") or "")
+    return {"writing_version": int(writing.get("version") or 1), "model": model}
+
+
+def _simuser_identity(report: dict[str, Any]) -> dict[str, Any]:
+    """The report's ``simuser_of``; worked out from its cost section for a report built before it was kept."""
+    kept = (report.get("config") or {}).get("simuser")
+    if isinstance(kept, dict):
+        return kept
+    return {"writing_version": 1, "model": str(((report.get("cost_and_time") or {}).get("simuser") or {}).get("model") or "")}
+
+
 def _pick_judge(run_dir: Path, wanted: str | None, tasks: list[dict[str, Any]]) -> str | None:
     """The judge whose verdicts the report uses: the one asked for, else the model judge, else whoever judged most.
 
@@ -506,8 +528,8 @@ def _floor_lines(simuser: dict[str, Any]) -> list[str]:
     floor = simuser.get("floor") or {}
     if floor.get("moments") or floor.get("short"):
         lines.append(
-            f"- 底线起作用 {floor.get('moments', 0)} 次（当天没打开、拉她打开 {floor.get('opened', 0)} 次，不够句数、留住她 "
-            f"{floor.get('held', 0)} 次），被底线拉出来的消息 {floor.get('messages', 0)} 条，没拉够 {floor.get('short', 0)} 次"
+            f"- 底线起作用 {floor.get('days', floor.get('moments', 0))} 天（当天没打开、拉她打开 {floor.get('opened', 0)} 天，不够句数、留住她 "
+            f"{floor.get('held', 0)} 天），被底线拉出来的消息 {floor.get('messages', 0)} 条，没拉够 {floor.get('short', 0)} 天"
         )
     if simuser.get("material_short"):
         lines.append(
@@ -780,15 +802,19 @@ def build(run_dir: Path, *, box: whitebox.WhiteBox | None = None, judge: str | N
         config = records.run_config(run_dir)
     except records.RecordError:
         config = {}
+    cost = cost_and_time(run_dir)
     return {
         "run": run_dir.name, "format": REPORT_FORMAT,
         "built_at_real": dt.datetime.now().isoformat(timespec="seconds"),
-        "config": {**{key: config.get(key) for key in ("name", "start", "days", "seed", "persona")}, "workload": workload_of(config)},
+        "config": {
+            **{key: config.get(key) for key in ("name", "start", "days", "seed", "persona")}, "workload": workload_of(config),
+            "simuser": simuser_of(config, cost),
+        },
         "scenario": _scenario_of(run_dir),
         "judge_used": used, "judges": known_judges, "tasks": dict(Counter(task["kind"] for task in current)),
         "scores": scores(white, black, audit, probes),
         "part_notes": PART_NOTES,
-        "cost_and_time": cost_and_time(run_dir),
+        "cost_and_time": cost,
         "by_day": curves(run_dir, white, black, audit),
         "worst": worst_cases(white, black, audit, probes),
         "product_issues": product_issues(run_dir, white, black, audit, messages),
@@ -848,6 +874,7 @@ def to_markdown(report: dict[str, Any]) -> str:
     judge = report.get("judge_used")
     lines += [
         f"- 生成时间：{report['built_at_real']}；模拟 {report['config'].get('days')} 天，从 {report['config'].get('start')} 起，种子 {report['config'].get('seed')}",
+        f"- 模拟用户：{_simuser_identity(report).get('model') or '不明'}，写法第 {_simuser_identity(report).get('writing_version')} 版（写法或模型不同的两次运行不算同一套题，不比分数）",
         f"- 用的裁判：{judge or '没有（白盒各项按匹配器自己的判断，需要裁判的分项空着）'}；交过判决的裁判：{report.get('judges') or '无'}",
         f"- **总分：{score['total'] if score['total'] is not None else '—'}**（满分 100；没算出来的分项不计入：{', '.join(score['left_out']) or '无'}）",
         "",
@@ -1105,6 +1132,15 @@ def _other_task(new: dict[str, Any], old: dict[str, Any]) -> str:
         return "有一份报告是别的版本的评测写的（先用 report 命令重出那次运行的报告）"
     if new["config"].get("days") != old["config"].get("days"):
         return "两次运行的天数不同"
+    # She sets the questions: another way of writing her, or another model playing her, is another task.
+    mine, theirs = _simuser_identity(new), _simuser_identity(old)
+    if mine.get("writing_version") != theirs.get("writing_version"):
+        return (
+            f"模拟用户的写法不同（基线第 {theirs.get('writing_version')} 版，这次第 {mine.get('writing_version')} 版）："
+            "她说什么、说多少、考什么都变了，两次不是同一套题"
+        )
+    if mine.get("model") != theirs.get("model"):
+        return f"扮演用户的模型不同（基线 {theirs.get('model') or '不明'}，这次 {mine.get('model') or '不明'}），两次不是同一套题"
     if new["config"].get("workload") != old["config"].get("workload"):
         return "两次运行不是同一套场景（日历、作息、回访题、断线安排这些设置不一样）"
     return ""
@@ -1262,7 +1298,7 @@ def comparison_markdown(result: dict[str, Any]) -> str:
 
 
 __all__ = [
-    "CORRECTION_POINTS", "DETAILS_KEY", "KNOWN_LOOP_CAUSES", "PART_NOTES", "REGRESSION_DROP", "REPORT_FORMAT", "REPORT_JSON", "REPORT_MD", "SETTINGS_FILE", "WEIGHTS", "audit_summary",
+    "CORRECTION_POINTS", "DETAILS_KEY", "KNOWN_LOOP_CAUSES", "PART_NOTES", "REGRESSION_DROP", "REPORT_FORMAT", "REPORT_JSON", "REPORT_MD", "SETTINGS_FILE", "WEIGHTS", "audit_summary", "simuser_of",
     "build", "compare", "comparison_markdown", "cost_and_time", "curves", "dead_hosts", "empty_room", "evaluation_settings",
     "failed_model_calls", "probe_summary", "product_issues", "read", "scores", "to_markdown", "worst_cases", "write",
 ]

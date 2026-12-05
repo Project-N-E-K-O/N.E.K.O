@@ -3037,6 +3037,22 @@ def test_runs_that_were_set_other_tasks_are_not_set_side_by_side(run_dir, box):
         assert result["comparable"] is False and result["regressions"] == [] and "不是同一套场景" in result["why_not_comparable"]
         assert all("不是同一套场景" in row["not_compared"] for row in result["parts"])
     assert report_module.workload_of({}) == ""
+    # Another way of writing her, or another model playing her, is another task: she sets the questions.
+    assert old["config"]["simuser"]["writing_version"] == 1, "a run that recorded no writing is version 1"
+    rewritten = built(calendar="", probes={"enabled": False, "every_days": 0}, app_closed={"crashes": 1},
+                      simuser_writing={"version": 2, "name": "tools-append-only"})
+    replayed = built(calendar="", probes={"enabled": False, "every_days": 0}, app_closed={"crashes": 1},
+                     simuser_model={"model": "someone-else"})
+    for report, said in ((rewritten, "写法不同（基线第 1 版，这次第 2 版）"), (replayed, "扮演用户的模型不同")):
+        assert report["config"]["workload"] == task
+        report["scores"]["samples"] = {name: 200 for name in report["scores"]["samples"]}
+        result = report_module.compare(report, old)
+        assert result["comparable"] is False and result["regressions"] == [] and said in result["why_not_comparable"]
+    # A report built before who played her was kept: told from its cost section, as version 1.
+    kept_before = json.loads(json.dumps(same))
+    del kept_before["config"]["simuser"]
+    assert report_module.compare(kept_before, old)["comparable"] is True
+    assert "模拟用户：" in report_module.to_markdown(rewritten) and "写法第 2 版" in report_module.to_markdown(rewritten)
     # A report of another make (an earlier version of the evaluation wrote it) is not guessed at:
     # nothing is set side by side until it has been built again.
     for earlier in ({key: value for key, value in same.items() if key != "format"}, dict(same, format=report_module.REPORT_FORMAT + 1)):

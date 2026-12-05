@@ -1361,9 +1361,9 @@ def test_what_she_cost_before_a_resume_still_counts_against_the_budget(tmp_path)
 
 def test_the_summary_says_what_the_floor_did_and_when_there_is_too_little_to_compare():
     moments = [
-        {"session_id": "a", "how": "close_window", "messages": 2, "opened": 1, "floor": {"need_open": True, "leave_refusals": 0, "short": False}},
-        {"session_id": "b", "how": "close_window", "messages": 1, "opened": 1, "floor": {"need_open": False, "leave_refusals": 2, "short": True}},
-        {"session_id": "c", "how": "left", "messages": 0, "opened": 0, "floor": {"need_open": True, "leave_refusals": 0, "short": True}},
+        {"session_id": "a", "day": 1, "how": "close_window", "messages": 2, "opened": 1, "floor": {"need_open": True, "leave_refusals": 0, "short": False}},
+        {"session_id": "b", "day": 2, "how": "close_window", "messages": 1, "opened": 1, "floor": {"need_open": False, "leave_refusals": 2, "short": True}},
+        {"session_id": "c", "day": 3, "how": "left", "messages": 0, "opened": 0, "floor": {"need_open": True, "leave_refusals": 0, "short": True}},
     ]
     conversation = [
         {"role": "user", "kind": "message", "session_id": "a", "floor": "opened"},
@@ -1373,7 +1373,9 @@ def test_the_summary_says_what_the_floor_did_and_when_there_is_too_little_to_com
     ]
     summary = engine_module.her_side_summary([], moments, conversation, planned_turns=7)
     # A moment the floor asked to open and she never did is not counted as opened; it is counted short.
-    assert summary["floor"] == {"moments": 3, "opened": 1, "held": 1, "messages": 2, "messages_by_kind": {"opened": 1, "kept": 1}, "short": 2}
+    assert summary["floor"] == {
+        "days": 3, "moments": 3, "opened": 1, "held": 1, "messages": 2, "messages_by_kind": {"opened": 1, "kept": 1}, "short": 2,
+    }
     assert summary["messages"] == 3 and summary["material_short"] is True
     # A session she said nothing in is one of hers too.
     assert summary["messages_by_session"] == {"a": 2, "b": 1, "c": 0}
