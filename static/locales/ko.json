@@ -118,13 +118,13 @@
     "contextPrompt": {
         "play": {
             "title": "같이 화면 봐도 될까?",
-            "message": "게임 / 영상 보는 중이구나. 자발적 말걸기의 화면 공유를 켜면 지금 화면에 맞춰 같이 떠들고 태클도 걸 수 있어. 켤까?",
+            "message": "게임 / 영상 보는 중이구나. 먼저 말 걸기의 화면 공유를 켜면 지금 화면에 맞춰 같이 떠들고 태클도 걸 수 있어. 켤까?",
             "accept": "응, 켜줘",
             "decline": "지금은 됐어"
         },
         "work": {
             "title": "조용히 하고 화면도 안 볼까?",
-            "message": "집중해서 일하는 것 같네. 자발적 말걸기의 화면 공유 소스를 끌 수 있어. 방해도 안 되고 훔쳐보는 것처럼 보이지도 않게. 끌까?",
+            "message": "집중해서 일하는 것 같네. 먼저 말 걸기의 화면 공유 소스를 끌 수 있어. 방해도 안 되고 훔쳐보는 것처럼 보이지도 않게. 끌까?",
             "accept": "응, 화면 공유 꺼줘",
             "decline": "아니, 그대로 둬"
         },
@@ -337,8 +337,8 @@
         "contentFolderPlaceholder": "로컬 항목에서 얻은 콘텐츠 폴더 경로",
         "previewImagePath": "미리보기 이미지 경로 *",
         "previewImagePlaceholder": "미리보기 이미지를 선택하거나 로컬 아이템에서 자동 획득",
-        "previewImageSizeHint": "참고: Steam 미리보기 이미지 크기는 1MB 미만이어야 합니다. 워크숍 폴더 외부의 로컬 이미지는 '파일 선택'을 사용하세요.",
-        "uploadInstructions": "먼저 '로컬 항목 관리' 섹션에서 게시되지 않은 항목을 선택한 다음 '워크샵에 업로드' 버튼을 클릭하세요. 콘텐츠 폴더 경로와 미리보기 이미지 경로가 자동으로 채워집니다.",
+        "previewImageSizeHint": "참고: Steam 미리보기 이미지 크기는 1MB 미만이어야 합니다. 창작마당 폴더 외부의 로컬 이미지는 '파일 선택'을 사용하세요.",
+        "uploadInstructions": "먼저 '로컬 항목 관리' 섹션에서 게시되지 않은 항목을 선택한 다음 '창작마당에 업로드' 버튼을 클릭하세요. 콘텐츠 폴더 경로와 미리보기 이미지 경로가 자동으로 채워집니다.",
         "unnamedItem": "이름이 없는 항목",
         "unknownItem": "알 수 없는 항목",
         "unknownAuthor": "알 수 없는 작성자",
@@ -478,7 +478,7 @@
         "uploadTime": "업로드 시간",
         "workshopItemId": "아이템 ID",
         "viewSnapshot": "업로드된 버전 보기",
-        "updateToWorkshop": "워크샵 업데이트",
+        "updateToWorkshop": "창작마당 업데이트",
         "uploadedVersionSnapshot": "업로드된 버전 스냅샷",
         "snapshotDescription": "설명",
         "snapshotTags": "태그",
@@ -496,7 +496,7 @@
         "applySyncDataError": "동기화 데이터 적용 오류: {{error}}",
         "selectFolderFailed": "폴더를 선택하지 못했습니다: {{error}}",
         "findPreviewImageFailed": "미리보기 이미지를 찾지 못했습니다: {{error}}",
-        "workshopComparisonFailed": "워크샵 비교 실패: {{error}}",
+        "workshopComparisonFailed": "창작마당 비교 실패: {{error}}",
         "getWorkshopItemsFailed": "창작마당 아이템을 가져오지 못했습니다: {{error}}",
         "checkUploadMarkerFailed": "업로드 마커 파일을 확인하지 못했습니다: {{error}}",
         "prepareUploadFailed": "업로드 준비 실패: {{error}}",
@@ -523,7 +523,7 @@
         "loadCharacterCardsFromFolderFailed": "Character_cards 폴더에서 캐릭터 카드를 로드하지 못했습니다: {{error}}",
         "parseFileFailed": "{{file}} 파일을 구문 분석하지 못했습니다: {{error}}",
         "getModelFileListFailed": "{{modelName}} 모델의 파일 ​​목록을 가져오지 못했습니다: {{error}}",
-        "getWorkshopStatusFailed": "워크샵 상태를 가져오지 못했습니다: {{error}}",
+        "getWorkshopStatusFailed": "창작마당 상태를 가져오지 못했습니다: {{error}}",
         "characterCardLoaded": "캐릭터 카드 로드됨",
         "tempDirectoryDeleted": "임시 디렉터리가 삭제되었습니다.",
         "deleteTempDirectoryFailed": "임시 디렉터리를 삭제하지 못했습니다: {{error}}",
@@ -667,7 +667,7 @@
         "RELOAD_PAGE": "설정이 업데이트되었습니다. 페이지가 곧 새로고침됩니다",
         "RELOAD_PAGE_VOICE": "음성이 업데이트되었습니다. 페이지가 곧 새로고침됩니다",
         "RELOAD_PAGE_VOICE_STYLE": "음색이 업데이트되었습니다. 페이지가 곧 새로고침됩니다",
-        "RELOAD_PAGE_PERSONA": "페르소나 설정이 업데이트되었습니다. 페이지가 곧 새로고침됩니다",
+        "RELOAD_PAGE_PERSONA": "인격 설정이 업데이트되었습니다. 페이지가 곧 새로고침됩니다",
         "RELOAD_PAGE_CHARACTER_SETTINGS": "캐릭터 설정이 업데이트되었습니다. 페이지가 곧 새로고침됩니다",
         "RELOAD_PAGE_CLOUDSAVE_CHARACTER": "클라우드 저장 캐릭터가 업데이트되었습니다. 페이지가 곧 새로고침됩니다",
         "AGENT_SCREEN_SHARE_REQUIRED": "$t(agent.status.screenShareRequired)",
@@ -913,7 +913,7 @@
         "minimizedNewMessage": "새 메시지",
         "reactWindowRestore": "채팅 창 복원",
         "reactWindowRestoreShort": "복원",
-        "nekoPowerAskWaitingBadge": "NekoPower가 답변을 기다리고 있어요",
+        "nekoPowerAskWaitingBadge": "냥파워가 답변을 기다리고 있어요",
         "imagePreviewLabel": "[이미지]",
         "cardPreviewLabel": "[카드]",
         "copyCode": "복사",
@@ -2340,14 +2340,14 @@
         "nativePresetLabel": "{{provider}} 네이티브 음성",
         "nativePresetLabelGeneric": "네이티브 프리셋 음성",
         "nativePresetBadge": "네이티브",
-        "workshopSourceBadge": "워크숍 참조 음성",
-        "workshopSourceTitle": "워크숍 참조 음성",
-        "workshopSourceLoading": "워크숍 참조 음성을 불러오는 중...",
-        "workshopSourceUnavailable": "이 워크숍 아이템에는 사용할 수 있는 참조 음성이 없습니다.",
+        "workshopSourceBadge": "창작마당 참조 음성",
+        "workshopSourceTitle": "창작마당 참조 음성",
+        "workshopSourceLoading": "창작마당 참조 음성을 불러오는 중...",
+        "workshopSourceUnavailable": "이 창작마당 아이템에는 사용할 수 있는 참조 음성이 없습니다.",
         "workshopSourceMeta": "샘플: {{sample}} | 접두사: {{prefix}} | 언어: {{language}}",
         "workshopSourceReady": "참조 음성을 미리 불러왔습니다. 제출 시 파일 업로드 복제 흐름을 사용합니다.",
-        "workshopSourceLoadFailed": "워크숍 참조 음성을 불러오지 못했습니다",
-        "workshopPreloaded": " (워크숍 사전 로드)",
+        "workshopSourceLoadFailed": "창작마당 참조 음성을 불러오지 못했습니다",
+        "workshopPreloaded": " (창작마당 사전 로드)",
         "freeVoice": {
             "playfulGirl": "장난기 많은 소녀",
             "cuteGirl": "귀여운 소녀",
@@ -2560,14 +2560,14 @@
         "externalImportUnsupported": "Markdown 및 ZIP 파일만 지원합니다.",
         "externalImportReading": "외부 메모리 분석 중…",
         "externalImportFailed": "외부 메모리 가져오기에 실패했습니다.",
-        "externalImportConfirm": "{{persona}}개의 페르소나와 {{facts}}개의 사실을 {{character}}에 가져올까요? 의심 콘텐츠 경고: {{warnings}}개.",
+        "externalImportConfirm": "{{persona}}개의 인격과 {{facts}}개의 사실을 {{character}}에 가져올까요? 의심 콘텐츠 경고: {{warnings}}개.",
         "externalImportDailyNote": "일일 일기({{daily}}개)는 가져올 때 LLM이 사실로 추출합니다. 최종 사실 개수는 이 미리보기와 다를 수 있습니다.",
         "externalImportCancelled": "가져오기를 취소했습니다.",
         "externalImportWorking": "메모리 가져오는 중…",
         "externalImportDoNotClose": "기억을 융합하는 중입니다. 이 창을 닫거나 앱을 종료하지 마세요. 중단되면 가져오기가 실패합니다.",
         "externalImportEta": "예상 약 {{est}}초 (최대 8분) · {{elapsed}}초 경과.",
-        "externalImportSuccess": "페르소나 {{persona}}개와 사실 {{facts}}개를 가져오고 중복 {{duplicates}}개를 건너뛰었습니다.",
-        "externalImportPartial": "페르소나 {{persona}}개와 사실 {{facts}}개를 저장한 뒤 가져오기가 중단되었습니다. 다시 시도하면 계속 진행되며 중복 항목은 건너뜁니다.",
+        "externalImportSuccess": "인격 {{persona}}개와 사실 {{facts}}개를 가져오고 중복 {{duplicates}}개를 건너뛰었습니다.",
+        "externalImportPartial": "인격 {{persona}}개와 사실 {{facts}}개를 저장한 뒤 가져오기가 중단되었습니다. 다시 시도하면 계속 진행되며 중복 항목은 건너뜁니다.",
         "externalImportContinue": "가져오기 일부가 완료되었습니다: 인격 {{persona}}개, 사실 {{facts}}개를 저장했고 일기 {{days}}일 분은 다음으로 넘겼습니다. 한 번 더 가져오면 이어서 가져오며, 이미 가져온 내용은 자동으로 건너뜁니다.",
         "externalImportOversizedDaysNote": "그 밖에 {{count}}일 분의 일기는 하루만으로 1회 가져오기 한도를 넘습니다. 먼저 해당 날짜의 파일을 나눠 주세요.",
         "externalImportFailedDaysNote": "그중 {{count}}일 분의 일기는 추출에 실패했으며, 한 번 더 가져오면 다시 시도합니다.",
@@ -3006,7 +3006,7 @@
         "finding_E4": "임베딩 차원 불일치 ({{count}})",
         "finding_ID-DUP": "중복 기본 ID {{count}}건",
         "finding_D1": "출처 사실 없는 리플렉션 {{count}}건",
-        "finding_D2": "source_id 누락 페르소나 {{count}}건",
+        "finding_D2": "source_id 누락 인격 {{count}}건",
         "finding_D4": "끊긴 사실 참조 {{count}}건",
         "finding_F2": "미흡수 사실 {{count}}건 대기",
         "finding_F3": "7일 이상 대기 중인 추측 {{count}}건",
@@ -3151,7 +3151,7 @@
         "dagLane_recent_memo": "최근 요약",
         "dagLane_fact": "추출 사실",
         "dagLane_reflection": "귀납 성찰",
-        "dagLane_persona_entry": "장기 페르소나"
+        "dagLane_persona_entry": "장기 인격"
     },
     "storage": {
         "bootstrapError": "저장소 초기화 정보를 불러오지 못했습니다. 다시 시도해 주세요.",
@@ -3283,7 +3283,7 @@
         "moliliAttachmentsNote": "첨부파일 {{count}}개와 원본 채팅은 기억으로 이전되지 않습니다. 필요하다면 미리 저장해 두세요",
         "moliliChatsNote": "원본 채팅 {{count}}개는 기억으로 이전되지 않습니다. 필요하다면 미리 저장해 두세요",
         "moliliOwnedItemsNote": "보유 아이템 {{count}}개는 이전되지 않습니다",
-        "moliliStageFusion": "페르소나 융합 중...",
+        "moliliStageFusion": "인격 융합 중...",
         "moliliStageDaily":  "기억 배치 정리 중 {{done}}/{{total}}...",
         "moliliMasterOverwrite": "위 신원으로 프로필 업데이트 (주의: 프로필은 모든 캐릭터가 공유하며 이 변경은 모두에게 영향을 줍니다)",
         "moliliParsing": "Molili 아카이브 분석 중...",
@@ -4464,13 +4464,13 @@
             "yarnMass": "털실 공 무게",
             "catAudio": "고양이 효과음",
             "catAudioTooltip": "고양이 모드일 때 고양이 울음소리 등 효과음을 재생합니다",
-            "proactiveChat": "사전 예방적 채팅",
+            "proactiveChat": "먼저 말 걸기",
             "proactiveVision": "프라이버시 모드",
-            "proactiveVisionTooltip": "꺼짐: 네코는 활성 창 제목에 따라 활발함과 대화 모드를 조정합니다. 사전 예방적 채팅과 그 안의 '화면 공유'를 모두 켜면 말을 걸 때와 음성 통화 중에 화면을 봅니다.\n켜짐: 네코는 스스로 화면을 볼 수 없고 당신이 무엇을 하고 있는지 알 수 없습니다. 스크린샷 전송이나 수동 화면 공유는 계속 할 수 있습니다.",
+            "proactiveVisionTooltip": "꺼짐: 네코는 활성 창 제목에 따라 활발함과 대화 모드를 조정합니다. 먼저 말 걸기와 그 안의 '화면 공유'를 모두 켜면 말을 걸 때와 음성 통화 중에 화면을 봅니다.\n켜짐: 네코는 스스로 화면을 볼 수 없고 당신이 무엇을 하고 있는지 알 수 없습니다. 스크린샷 전송이나 수동 화면 공유는 계속 할 수 있습니다.",
             "activityContextPrompt": "화면 공유 제안",
             "activityContextPromptTooltip": "업무나 여가 활동을 시작하면 화면 공유를 변경할지 묻습니다. 꺼도 화면 공유와 먼저 말 걸기 설정은 유지됩니다.",
             "proactiveVisionChat": "화면 공유",
-            "proactiveVisionChatTooltip": "켜면 네코가 말을 걸 때와 음성 통화 중에 화면을 봅니다. 사전 예방적 채팅을 활성화하고 프라이버시 모드를 비활성화해야 합니다.",
+            "proactiveVisionChatTooltip": "켜면 네코가 말을 걸 때와 음성 통화 중에 화면을 봅니다. 먼저 말 걸기를 활성화하고 프라이버시 모드를 비활성화해야 합니다.",
             "proactiveNewsChat": "뉴스 웹사이트",
             "proactiveNewsChatTooltip": "Twitter/X 인기 주제, Google 트렌드, Steam 인기작으로 대화 (중국 본토에서는 웨이보·바이두 톄바·小黑盒)",
             "proactiveCommunityChat": "먀오 우주",
@@ -4904,7 +4904,7 @@
         },
         "contentFilterError": "냥파워가 탐색한 웹 페이지 내용이 AI 모델의 안전 필터에 의해 거부되어 작업이 중단되었습니다. 페이지에 민감한 주제가 포함된 경우 발생합니다. 다른 키워드나 웹사이트를 시도해 주세요.",
         "ask": {
-            "title": "NekoPower · 답변 대기",
+            "title": "냥파워 · 답변 대기",
             "always": "항상 허용",
             "session": "이 일에서는 허용",
             "once": "이번만",
@@ -4926,7 +4926,7 @@
             "failed": "전달되지 않았어요. 다시 시도해 주세요.",
             "unsure": "전달됐는지 아직 알 수 없어요. 잠시 후 다시 확인해 주세요.",
             "goneUnsure": "이 질문은 끝났어요. 이번 답이 반영됐는지는 알 수 없어요.",
-            "wideBlocked": "여기서는 전체 내용을 볼 수 없어요. \"항상 허용\" 같은 선택은 NekoPower 화면에서 해 주세요",
+            "wideBlocked": "여기서는 전체 내용을 볼 수 없어요. \"항상 허용\" 같은 선택은 냥파워 화면에서 해 주세요",
             "cwd": "디렉터리",
             "enableNekoPowerTitle": "냥파워 켜기",
             "enableNekoPowerQuestion": "{{name}}이(가) 냥파워를 켜서 컴퓨터에서 대신 일을 하고 싶어 합니다. 허락할까요?",
@@ -4954,12 +4954,12 @@
                 "title": "설정 변경",
                 "categories": {
                     "self_setting": "자체 설정",
-                    "self_persona": "프로필 및 페르소나"
+                    "self_persona": "프로필 및 인격"
                 },
                 "risk": {
                     "low": "낮은 위험",
                     "medium": "중간 위험",
-                    "persona": "프로필 및 페르소나"
+                    "persona": "프로필 및 인격"
                 },
                 "before": "변경 전",
                 "after": "변경 후",
@@ -4973,9 +4973,9 @@
                 "restartsSession": "이 변경으로 현재 음성 또는 채팅 세션이 종료됩니다.",
                 "clearsRecentHistory": "이 변경으로 최근 대화 기록이 삭제됩니다(되돌려도 삭제된 대화는 복구되지 않습니다).",
                 "conflicts": {
-                    "privacy_mode_blocks_vision": "현재 프라이버시 모드가 켜져 있어 시각 기반 사전 예방적 채팅이 동작하지 않습니다. 끄려면 '{{location}}'에서 직접 변경하세요.",
-                    "proactive_main_switch_off": "사전 예방적 채팅 전체 스위치가 현재 꺼져 있어, 이 항목은 사전 예방적 채팅을 켠 뒤에 적용됩니다(전체 스위치를 자동으로 켜지 않습니다).",
-                    "custom_prompt_conflicts_with_preset": "현재 캐릭터 카드에 사용자 지정 설정이 있어 페르소나 프리셋과 충돌하거나 일부 덮어쓸 수 있습니다. 원본 설정을 수정하려면 '{{location}}'으로 이동하세요.",
+                    "privacy_mode_blocks_vision": "현재 프라이버시 모드가 켜져 있어 먼저 말 걸기의 화면 보기가 동작하지 않습니다. 끄려면 '{{location}}'에서 직접 변경하세요.",
+                    "proactive_main_switch_off": "먼저 말 걸기 전체 스위치가 현재 꺼져 있어, 이 항목은 먼저 말 걸기를 켠 뒤에 적용됩니다(전체 스위치를 자동으로 켜지 않습니다).",
+                    "custom_prompt_conflicts_with_preset": "현재 캐릭터 카드에 사용자 지정 설정이 있어 인격 프리셋과 충돌하거나 일부 덮어쓸 수 있습니다. 원본 설정을 수정하려면 '{{location}}'으로 이동하세요.",
                     "voice_incompatible_or_starting": "이 음성은 현재 음성 경로와 호환되지 않거나 음성 세션이 시작 중입니다. '{{location}}'을(를) 확인하거나 잠시 후 다시 시도하세요.",
                     "independent_asr_disabled": "독립 ASR이 현재 꺼져 있어, 이 음성 인식 제공자 설정은 독립 ASR을 켠 뒤에 적용됩니다.",
                     "concurrent_drift": "확인을 기다리는 동안 다른 곳에서 이 설정이 변경되어 덮어쓰기를 방지하기 위해 취소했습니다."
@@ -4997,9 +4997,9 @@
                 },
                 "settingKeys": {
                     "proactive": {
-                        "mode": "사전 예방적 채팅 모드"
+                        "mode": "먼저 말 걸기 모드"
                     },
-                    "proactiveChatEnabled": "사전 예방적 채팅",
+                    "proactiveChatEnabled": "먼저 말 걸기",
                     "proactiveVisionChatEnabled": "화면 공유",
                     "proactiveNewsChatEnabled": "뉴스 웹사이트",
                     "proactiveCommunityChatEnabled": "먀오 우주",
@@ -5009,7 +5009,7 @@
                     "proactiveMemeEnabled": "밈 공유",
                     "proactiveMiniGameInviteEnabled": "미니게임 초대",
                     "proactiveTheaterInviteEnabled": "작은 극장",
-                    "proactiveChatInterval": "사전 예방적 채팅 간격",
+                    "proactiveChatInterval": "먼저 말 걸기 간격",
                     "proactiveVisionInterval": "화면 채팅 간격",
                     "subtitleEnabled": "실시간 자막",
                     "mergeMessagesEnabled": "메시지 병합",
@@ -5025,7 +5025,7 @@
                     "character": {
                         "voice_id": "캐릭터 음성",
                         "language_preference": "캐릭터 언어 설정",
-                        "persona_preset": "페르소나 프리셋"
+                        "persona_preset": "인격 프리셋"
                     },
                     "ui": {
                         "language": "인터페이스 언어"
@@ -5171,7 +5171,7 @@
                 "inspection": "작업은 끝났지만 감독 고양이의 검수를 {{rounds}}번 모두 통과하지 못해 변경 내용이 아직 반영되지 않았습니다.",
                 "ask": "작업이 끝났습니다. 변경 내용은 사본에 둔 채, 반영할지 말지 말씀해 주시기를 기다리고 있습니다.",
                 "stopped": "작업이 끝나기 전에 멈췄습니다. 그때까지의 변경 내용은 사본에 남아 있고 반영되지 않았습니다.",
-                "restart": "NekoPower가 다시 시작될 때 이 작업의 변경 내용이 아직 반영되지 않았습니다. 사본에 남아 있습니다.",
+                "restart": "냥파워가 다시 시작될 때 이 작업의 변경 내용이 아직 반영되지 않았습니다. 사본에 남아 있습니다.",
                 "where": " 변경 내용 위치: {{path}}",
                 "files": " 충돌한 파일: {{files}}",
                 "copies": " 프로젝트 폴더의 일부 파일을 원래대로 되돌리지 못했습니다. 원본은 여기에 있습니다: {{path}}",
@@ -5447,7 +5447,7 @@
             "desc": "설정 패널을 엽니다. 각 설정을 소개하겠습니다~"
         },
         "step13": {
-            "title": "💬 사전 예방적 채팅",
+            "title": "💬 먼저 말 걸기",
             "desc": "동반자는 주기적으로 대화를 시작합니다. 여기서 간격을 조정하세요~"
         },
         "step14": {
@@ -5681,11 +5681,11 @@
             },
             "step6": {
                 "title": "🐱 캐릭터 프로필",
-                "desc": "여러 컴패니언 캐릭터를 생성하고 관리합니다. 각각 독특한 개성과 Live2D의 외모, 목소리를 가지고 있습니다. 언제든지 전환할 수 있습니다."
+                "desc": "여러 동반자 캐릭터를 생성하고 관리합니다. 각각 독특한 개성과 Live2D의 외모, 목소리를 가지고 있습니다. 언제든지 전환할 수 있습니다."
             },
             "step7": {
                 "title": "➕ 새 캐릭터 추가",
-                "desc": "클릭하면 새로운 컴패니언 캐릭터를 생성할 수 있습니다. 이름, 성격, 외모, 목소리 등을 설정하세요. 각 캐릭터는 자신의 기억과 독립적입니다."
+                "desc": "클릭하면 새로운 동반자 캐릭터를 생성할 수 있습니다. 이름, 성격, 외모, 목소리 등을 설정하세요. 각 캐릭터는 자신의 기억과 독립적입니다."
             },
             "step8": {
                 "title": "📋 캐릭터 카드",
@@ -5751,7 +5751,7 @@
             },
             "step9": {
                 "title": "📝 기억 정리 (대형 모델)",
-                "desc": "기억 정리 모델은 그녀의 기억을 관리합니다. 대화 기록 압축, 사실 추출, 회고, 페르소나와 기억 검토를 맡습니다. 별도의 API 서비스를 구성할 수 있습니다."
+                "desc": "기억 정리 모델은 그녀의 기억을 관리합니다. 대화 기록 압축, 사실 추출, 회고, 인격과 기억 검토를 맡습니다. 별도의 API 서비스를 구성할 수 있습니다."
             }
         },
         "voice_clone": {
@@ -7887,7 +7887,7 @@
         },
         "privacy": {
             "title": "개인정보 보호 모드",
-            "body": "능동적인 시각 접근을 제어해요. 원하는 개인정보 설정을 유지하세요."
+            "body": "먼저 말 걸기가 화면을 볼지 여기서 정해요. 원하는 개인정보 설정을 유지하세요."
         },
         "memory": {
             "title": "기억 브라우저",
@@ -7967,7 +7967,7 @@
             "unavailable": "지금은 아직 나갈 수 없어요. 다시 시도해 주세요"
         },
         "socialHub": {
-            "windowTitle": "네코버스 놀러가기",
+            "windowTitle": "먀오 우주 놀러가기",
             "friendFallback": "친구",
             "selfFallback": "나",
             "avatarFallbackChar": "냥",

@@ -471,7 +471,7 @@ export default {
     },
     zones: {
       game: '게임',
-      companion: '컴패니언',
+      companion: '동반자',
       function: '기능',
       entertainment: '엔터테인먼트',
       tool: '도구'
@@ -1204,7 +1204,7 @@ export default {
   welcome: {
     about: {
       title: 'N.E.K.O. 소개',
-      description: 'N.E.K.O. (Networked Emotional Knowing Organism)는 당신과 함께 만들어가는 "살아있는" AI 컴패니언 메타버스입니다. 오픈소스 기반의 공익 지향 UGC 플랫폼으로, 현실 세계와 밀접하게 연결된 AI 네이티브 메타버스를 구축하는 것을 목표로 합니다.'
+      description: 'N.E.K.O. (Networked Emotional Knowing Organism)는 당신과 함께 만들어가는 "살아있는" AI 동반자 메타버스입니다. 오픈소스 기반의 공익 지향 UGC 플랫폼으로, 현실 세계와 밀접하게 연결된 AI 네이티브 메타버스를 구축하는 것을 목표로 합니다.'
     },
     pluginManagement: {
       title: '플러그인 관리',
