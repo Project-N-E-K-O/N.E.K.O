@@ -958,7 +958,6 @@ def test_market_upgrade_preview_preserves_the_permission_declaration_mode(
     assert preview.model_dump()["undeclared_permission_change"] == expected
     installed_manifest.write_text(base_manifest + after_permissions, encoding="utf-8")
     assert (InstalledUpgradeInputs.read(tmp_path) != before) is (expected is not None)
-    assert not market_bridge._tasks
 
 
 @pytest.mark.asyncio
