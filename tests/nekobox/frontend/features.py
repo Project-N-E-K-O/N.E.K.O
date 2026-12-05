@@ -911,7 +911,8 @@ class Features:
             return [Shown(UI, f"{stamp}：改好了（{change}）。", now, "settings")]
         if outcome == "declined":
             return [Shown(UI, f"{stamp}，没有改。", now, "settings")]
-        if outcome in ("stale", "drifted"):
+        if outcome in ("stale", "drifted") or status == 409:
+            # 409: answered, withdrawn or replaced meanwhile, or the setting changed elsewhere.
             return [Shown(UI, f"{stamp}，但这张卡片已经失效了，没有改。", now, "settings")]
         return [Shown(UI, f"{stamp}，但没改成（出错了）。", now, "settings")]
 

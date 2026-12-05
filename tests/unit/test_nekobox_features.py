@@ -121,6 +121,8 @@ class Backend:
         if path.startswith("/api/icebreaker/"):
             return self._icebreaker(path[len("/api/icebreaker"):], body or {}, request)
         if path.startswith("/api/agent/commissions/"):
+            if self.answer_outcome == "conflict":
+                return httpx.Response(409, json={"detail": {"code": "not_taken"}})
             return httpx.Response(200, json={"success": True, "outcome": self.answer_outcome})
         if path.startswith("/api/proactive/recommendations/") and path.endswith("/events"):
             recommendation_id = path.split("/")[4]
@@ -451,7 +453,9 @@ def test_a_settings_card_is_shown_pressed_and_withdrawn_the_page_way():
     assert [entry["what"] for entry in features.take_log()][-1] == "other_question"
 
 
-@pytest.mark.parametrize("outcome, says", [("declined", "没有改"), ("stale", "已经失效"), ("failed", "出错了")])
+@pytest.mark.parametrize(
+    "outcome, says", [("declined", "没有改"), ("stale", "已经失效"), ("conflict", "已经失效"), ("failed", "出错了")]
+)
 def test_what_she_sees_after_answering_follows_the_outcome(outcome, says):
     backend = Backend()
     backend.answer_outcome = outcome
