@@ -149,7 +149,7 @@ def migrate_github_actions(
 
 
 _PACKAGE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\.neko-plugin")
-_YAML_SPECIAL_PREFIXES = ("&", "*", "!", "[", "{", "|", ">", "%", "@", "`", "'", '"')
+_YAML_SPECIAL_PREFIXES = ("&", "*", "!", "[", "]", "{", "}", ",", "|", ">", "%", "@", "`", "'", '"')
 
 
 def _is_safe_plain_plugin_directory(value: str) -> bool:
@@ -158,6 +158,7 @@ def _is_safe_plain_plugin_directory(value: str) -> bool:
         or len(value) > 500
         or value.startswith("/")
         or value.startswith(_YAML_SPECIAL_PREFIXES)
+        or (value.startswith("-") and (len(value) == 1 or value[1].isspace()))
         or " #" in value
         or any(c in value for c in "\\:%?#")
         or any(ord(c) < 32 or ord(c) == 127 for c in value)
