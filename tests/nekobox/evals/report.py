@@ -1141,6 +1141,10 @@ def _other_task(new: dict[str, Any], old: dict[str, Any]) -> str:
         )
     if mine.get("model") != theirs.get("model"):
         return f"扮演用户的模型不同（基线 {theirs.get('model') or '不明'}，这次 {mine.get('model') or '不明'}），两次不是同一套题"
+    # A run in which she said under half of what the schedule planned says of itself that its scores are not to be compared.
+    short = [name for name, report in (("基线", old), ("这次", new)) if ((report.get("cost_and_time") or {}).get("simuser") or {}).get("material_short")]
+    if short:
+        return f"{'和'.join(short)}的运行材料太少（她说的不到日程原来排的一半），各项分数不比"
     if new["config"].get("workload") != old["config"].get("workload"):
         return "两次运行不是同一套场景（日历、作息、回访题、断线安排这些设置不一样）"
     return ""

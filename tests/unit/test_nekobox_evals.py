@@ -3048,6 +3048,13 @@ def test_runs_that_were_set_other_tasks_are_not_set_side_by_side(run_dir, box):
         report["scores"]["samples"] = {name: 200 for name in report["scores"]["samples"]}
         result = report_module.compare(report, old)
         assert result["comparable"] is False and result["regressions"] == [] and said in result["why_not_comparable"]
+    # A run in which she said too little to go by is set against nothing, whichever side it is on.
+    thin = json.loads(json.dumps(same))
+    thin["cost_and_time"]["simuser"]["material_short"] = True
+    for pair, said in (((thin, old), "这次的运行材料太少"), ((old, thin), "基线的运行材料太少")):
+        result = report_module.compare(*pair)
+        assert result["comparable"] is False and result["regressions"] == [] and said in result["why_not_comparable"]
+        assert all(said in row["not_compared"] for row in result["parts"])
     # A report built before who played her was kept: told from its cost section, as version 1.
     kept_before = json.loads(json.dumps(same))
     del kept_before["config"]["simuser"]
