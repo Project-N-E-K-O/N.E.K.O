@@ -898,19 +898,29 @@ def test_renewal_counts_from_the_newest_mention_in_any_order(tmp_path):
 
 
 def test_clear_also_blocks_in_flight_writes(tmp_path):
-    import time
-
+    """A request started before a clear is not written back; one started after
+    is. Counter-based, so a coarse clock (Windows) cannot tie the two."""
     mgr = _build_manager(tmp_path)
     name = "Neko"
     mgr.record(name, locale="zh", kind="ban_topic", term="考研")
-    started = time.monotonic()
+    started = mgr.removal_mark()
     mgr.clear(name)
     assert mgr.record(
         name, locale="zh", kind="ban_topic", term="加班", unless_removed_since=started,
     ) == {}
-    # A request that started after the clear is unaffected.
-    later = time.monotonic()
+    # A request that started after the clear (no clock involved) is unaffected.
+    later = mgr.removal_mark()
     assert mgr.record(name, locale="zh", kind="ban_topic", term="加班", unless_removed_since=later)
+
+
+def test_a_removal_blocks_only_its_own_term(tmp_path):
+    mgr = _build_manager(tmp_path)
+    name = "Neko"
+    mgr.record(name, locale="zh", kind="ban_topic", term="考研")
+    started = mgr.removal_mark()
+    mgr.remove(name, "考研")
+    assert mgr.record(name, locale="zh", kind="ban_topic", term="考研", unless_removed_since=started) == {}
+    assert mgr.record(name, locale="zh", kind="ban_topic", term="加班", unless_removed_since=started)
 
 
 def test_clock_rollback_never_hides_a_write(tmp_path, monkeypatch):

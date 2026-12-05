@@ -481,9 +481,11 @@ class UserDirectivesManager:
         self._cache_read_at: Dict[str, float] = {}
         # Per-file ``write_mark``: the highest ``written_at`` handed out so far.
         self._write_mark: Dict[str, float] = {}
-        # Monotonic time of recent removals per character (term casefold, or
-        # None for a clear); see ``record(unless_removed_since=...)``.
-        self._removed_at: Dict[str, Dict[Optional[str], float]] = {}
+        # Removal counter value of recent removals per character (term
+        # casefold, or None for a clear); see ``record(unless_removed_since=...)``.
+        self._removed_at: Dict[str, Dict[Optional[str], int]] = {}
+        # Increments on every removal / clear (see ``removal_mark``).
+        self._removal_seq = 0
         self._locks: Dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         # Process-local flags for characters with newly persisted directives not yet injected into live sessions.
@@ -581,18 +583,30 @@ class UserDirectivesManager:
         protects (background confirmations started before the removal) do not
         outlive the process either.
         """
+        with self._pending_guard:
+            self._removal_seq += 1
+            seq = self._removal_seq
         stamps = self._removed_at.setdefault(name, {})
-        stamps[term_folded] = time.monotonic()
+        stamps[term_folded] = seq
         if len(stamps) > _REMOVED_AT_MAX:
             for key in sorted(stamps, key=stamps.get)[: len(stamps) - _REMOVED_AT_MAX]:
                 stamps.pop(key, None)
 
+    def removal_mark(self) -> int:
+        """The current removal counter; pass it later as ``unless_removed_since``.
+
+        A counter, not a clock: a clock with coarse ticks (Windows, ~15.6 ms)
+        can give a removal and a request started right after it the same
+        stamp. Every removal takes the next number, so "removed after the
+        request started" is exact.
+        """
+        with self._pending_guard:
+            return self._removal_seq
+
     def _removed_since(self, name: str, key: tuple, since: float) -> bool:
-        """Whether ``key``'s term, or the whole list, was removed after ``since``."""
+        """Whether ``key``'s term, or the whole list, was removed after mark ``since``."""
         stamps = self._removed_at.get(name) or {}
-        return any(
-            stamps.get(k, float("-inf")) >= since for k in (key[1], None)
-        )
+        return any(stamps.get(k, 0) > since for k in (key[1], None))
 
     def invalidate_cache(self, name: str) -> None:
         """Drop cached directives for ``name`` so the next read reloads from disk."""

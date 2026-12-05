@@ -625,7 +625,8 @@ def test_confirmed_term_is_stored_as_llm_source(monkeypatch):
     )
     assert stored == 1
     kwargs = dict(manager.arecord.await_args.kwargs)
-    assert isinstance(kwargs.pop("unless_removed_since"), float)
+    # The stand-in manager has no removal counter, so no removal guard is passed.
+    assert "unless_removed_since" not in kwargs
     assert kwargs == {"locale": "zh", "kind": "ban_topic", "term": "mc", "source": "llm"}
     assert manager.arecord.await_args.args == ("Neko",)
 

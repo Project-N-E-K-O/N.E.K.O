@@ -514,9 +514,13 @@ async def aextract_and_record_directives(
         ][-USER_DIRECTIVE_EXTRACTION_MAX_MESSAGES:]
         if not judged_indexes:
             return 0
+        if manager is None:
+            from memory.user_directives import get_user_directives_manager
+            manager = get_user_directives_manager()
         # Removals by the user after this point (memory browser) win over
         # whatever the confirmation below returns.
-        requested_at = time.monotonic()
+        mark = getattr(manager, "removal_mark", None)
+        removal_mark = mark() if callable(mark) else None
         terms: List[str] = []
         seen: set[str] = set()
         for index in judged_indexes:
@@ -539,9 +543,6 @@ async def aextract_and_record_directives(
                 lanlan_name, len(judged_indexes),
             )
             return 0
-        if manager is None:
-            from memory.user_directives import get_user_directives_manager
-            manager = get_user_directives_manager()
         locale = _short_locale(lang)
         stamp = _timestamp(conversation_at)
         stored = 0
@@ -549,7 +550,7 @@ async def aextract_and_record_directives(
             try:
                 written = await manager.arecord(
                     lanlan_name, locale=locale, kind=_KIND, term=term, source="llm",
-                    unless_removed_since=requested_at,
+                    **({"unless_removed_since": removal_mark} if removal_mark is not None else {}),
                     **({"turn_id": turn_id} if turn_id else {}),
                     **({"said_at": stamp} if stamp is not None else {}),
                 )
