@@ -21,6 +21,7 @@ import os
 import re
 import secrets
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 from config import EVIDENCE_EXTRACT_FACTS_MODEL_TIER, SCOPED_BATCH_SEGMENT_NONCE_BYTES
 from memory.scopes import SUBJECT_GROUP_CHAT, coerce_subject
 from utils.file_utils import robust_json_loads
@@ -200,7 +201,12 @@ class ExtractionMixin:
         character's own messages; the model also marks each fact's
         ``source`` (``ai_disclosure`` for the character's words), which
         persistence honours. Without it every fact counts as the others'
-        words."""
+        words.
+
+        The prompt states the current time ({NOW}) and each line carries when
+        it was said: event_when offsets are resolved against the time the
+        fact is written, and without both the model dated an untimed event
+        (a dinner it was told about) a day early."""
         _, _, _, _, name_mapping, _, _, _, _ = await self._config_manager.aget_character_data()
         name_mapping = dict(name_mapping or {})
         name_mapping['ai'] = lanlan_name
@@ -219,7 +225,9 @@ class ExtractionMixin:
         else:
             master_name = str(name_mapping.get('human') or '').strip() or get_neutral_human_label(prompt_lang)
         name_mapping['human'] = master_name
+        from config.prompts.prompts_memory import render_prompt_now
         from memory.long_term_sync import retirement_source_prompt
+        now = datetime.now()
         conversation_text, source_instruction = retirement_source_prompt(
             os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None,
             messages,
@@ -228,6 +236,7 @@ class ExtractionMixin:
             lang=prompt_lang,
             per_message_max_tokens=per_message_max_tokens,
             total_max_tokens=conversation_max_tokens,
+            now=now,
         )
 
         template = _facts_facade.get_fact_extraction_prompt(prompt_lang)
@@ -248,6 +257,7 @@ class ExtractionMixin:
                 'CONVERSATION': fence_safe(conversation_text),
                 'LANLAN_NAME': lanlan_name,
                 'MASTER_NAME': master_name,
+                'NOW': render_prompt_now(now, prompt_lang),
             },
         )
 
@@ -317,6 +327,7 @@ class ExtractionMixin:
             nonce=nonce,
             ui_lang=ui_lang,
         )
+        from config.prompts.prompts_memory import render_prompt_now
         from utils.prompt_fence import fence_safe, render_prompt_template
 
         prompt = render_prompt_template(
@@ -325,6 +336,8 @@ class ExtractionMixin:
                 'LANLAN_NAME': lanlan_name,
                 'SEGMENT_NONCE': nonce,
                 'SEGMENTS': fence_safe(rendered_segments),
+                # The segments carry no per-message time; the clock offsets count from.
+                'NOW': render_prompt_now(datetime.now(), lang),
             },
         )
         extracted = await self._allm_call_with_retries(

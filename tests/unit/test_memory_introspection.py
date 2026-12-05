@@ -20,7 +20,7 @@ import pytest
 from utils.tokenize import count_tokens
 
 NAME = "小天"
-_TAG_RE = re.compile(r'(?m)^- \[\d+(?: RO)?\] ')
+_TAG_RE = re.compile(r'(?m)^- \[\d+(?: RO)?(?: · [0-9-]+)?\] ')
 
 
 def _character_data(card: dict | None):
@@ -106,7 +106,7 @@ async def _reflection_row(engine, rid: str) -> dict | None:
 
 
 def _number(prompt: str, text: str) -> int:
-    match = re.search(r'\[(\d+)(?: RO)?\] (?:\[[^\]]*\] )?' + re.escape(text), prompt)
+    match = re.search(r'\[(\d+)(?: RO)?(?: · [0-9-]+)?\] (?:\[[^\]]*\] )?' + re.escape(text), prompt)
     assert match, f"{text!r} not numbered in the prompt"
     return int(match.group(1))
 
@@ -210,7 +210,7 @@ async def test_annotated_render_matches_injected_render(tmp_path):
     bullets = [line for line in injected.splitlines() if line.startswith('- ')]
     assert len(annotator.lines) == len(bullets), "每条注入的记忆都必须有编号，且只有一个"
     for line in annotated.splitlines():
-        match = re.match(r'^- \[(\d+)( RO)?\] (.*)$', line)
+        match = re.match(r'^- \[(\d+)( RO)?(?: · [0-9-]+)?\] (.*)$', line)
         if not match:
             continue
         info = annotator.lines[int(match.group(1))]
@@ -2049,3 +2049,126 @@ def test_prompt_has_all_locales_with_paired_delimiters():
         assert template.count('======以上为当前注入的记忆======') == 1, lang
         for placeholder in ('{AI_NAME}', '{MASTER_NAME}', '{MEMORY}', '{MAX_ACTIONS}'):
             assert placeholder in template, (lang, placeholder)
+
+
+# ── line dates: relative words count from the day a line was written ──
+
+
+def test_tag_carries_the_day_the_wording_dates_from():
+    """A line's relative words ("next Wednesday") were said on the day it was
+    written. A merge keeps the earliest source's event start but is stamped
+    with the merge time, and an upcoming event starts after it was noted, so
+    the earlier of the two is the day. Pinned lines print their own date."""
+    from datetime import date
+
+    from memory.introspection import KIND_PERSONA, KIND_PINNED, KIND_REFLECTION, RenderAnnotator
+
+    annotator = RenderAnnotator(today=date(2027, 3, 15))
+    untimed = {'id': 'm1', 'text': '小满怕冷'}
+    card = {'id': 'm2', 'text': '性格: 傲娇', 'protected': True, 'created_at': '2027-03-01T09:00:00'}
+    annotator.bind_persona({'master': {'facts': [untimed, card]}})
+
+    tags = [
+        annotator.tag(KIND_REFLECTION, {
+            'id': 'r1', 'text': '小满下周三要去杭州出差', 'entity': 'master',
+            'created_at': '2027-03-02T12:33:41', 'event_start_at': '2027-03-02T12:33:41',
+        }),
+        annotator.tag(KIND_REFLECTION, {
+            'id': 'r2', 'text': '小满打算拜托阿宁照顾汤圆', 'entity': 'master',
+            'created_at': '2027-03-15T07:37:12', 'event_start_at': '2027-03-02T12:33:41',
+        }),
+        annotator.tag(KIND_REFLECTION, {
+            'id': 'r3', 'text': '小满下周三去杭州见供应商', 'entity': 'master',
+            'created_at': '2027-03-02T12:33:41', 'event_start_at': '2027-03-09T12:33:41',
+        }),
+        annotator.tag(KIND_REFLECTION, {
+            'id': 'r4', 'text': '小满去年冬天搬了家', 'entity': 'master',
+            'created_at': '2026-11-20T08:00:00',
+        }),
+        annotator.tag(KIND_PERSONA, untimed),
+        annotator.tag(KIND_PERSONA, card),
+        annotator.tag(KIND_PINNED, {'id': 'pf_1', 'text': '小满下周三考试', 'created_at': 1803860558.0}),
+        annotator.tag(KIND_REFLECTION, {
+            'id': 'r5', 'text': '小满常熬夜', 'entity': 'master', 'created_at': 'yesterday',
+        }),
+    ]
+
+    assert tags == [
+        '[1 · 03-02] ',
+        '[2 · 03-02] ',  # merged on 03-15 from lines noted on 03-02
+        '[3 · 03-02] ',  # noted on 03-02 about the week after
+        '[4 · 2026-11-20] ',
+        '[5] ',
+        '[6 RO · 03-01] ',
+        '[7 RO] ',
+        '[8] ',
+    ]
+
+    scoped = RenderAnnotator(mark_persona=True, today=date(2027, 3, 15))
+    group_line = {'id': 'g1', 'text': '群里周五一起打游戏', 'event_start_at': '2027-03-05T20:00:00'}
+    scoped.bind_persona({'group': {'facts': [group_line]}})
+    assert scoped.tag(KIND_PERSONA, group_line) == '[1 P · 03-05] '
+
+
+def test_shown_lines_read_dated_tags():
+    from memory.introspection import KIND_PERSONA, KIND_REFLECTION, AnnotatedLine, _shown_lines
+
+    lines = {
+        1: AnnotatedLine(1, KIND_REFLECTION, 'r1', 'master', '小满下周三要去杭州出差', False),
+        2: AnnotatedLine(2, KIND_PERSONA, 'm2', 'master', '性格: 傲娇', True),
+        3: AnnotatedLine(3, KIND_REFLECTION, 'r3', 'master', '小满去年搬过家', False),
+        4: AnnotatedLine(4, KIND_PERSONA, 'g1', 'group', '群里周五一起打游戏', False),
+    }
+    text = (
+        "- [1 · 03-02] 小满下周三要去杭州出差\n"
+        "- [2 RO · 2026-11-20] 性格: 傲娇\n"
+        "- [3 · 03-01] [2 周前] 小满去年搬过家\n"
+        "- [4 P · 03-05] 群里周五一起打游戏"
+    )
+
+    assert set(_shown_lines(text, lines)) == {1, 2, 3, 4}
+
+
+@pytest.mark.asyncio
+async def test_review_prompt_dates_each_line_and_explains_the_date(tmp_path):
+    """The weekly review once turned a week-old "next Wednesday" into a date
+    counted from the review day: the line showed no date and the prompt's
+    only date was today."""
+    from memory.temporal import prompt_date
+
+    env = _install(str(tmp_path))
+    written = datetime.now() - timedelta(days=13)
+    stamp = written.isoformat(timespec='seconds')
+    await _seed_reflections(env.engine, [
+        _reflection('t1', '小满下周三要去杭州出差', created_at=stamp, event_start_at=stamp),
+        # Merged today from lines noted 13 days ago.
+        _reflection('t2', '小满打算拜托阿宁照顾汤圆', event_start_at=stamp),
+    ])
+    fake = _FakeThinking('[]')
+
+    await _run(env, fake)
+
+    prompt = fake.prompts[0]
+    day = re.escape(prompt_date(written, today=datetime.now().date()))
+    assert re.search(r'- \[\d+ · ' + day + r'\] 小满下周三要去杭州出差', prompt)
+    assert re.search(r'- \[\d+ · ' + day + r'\] 小满打算拜托阿宁照顾汤圆', prompt)
+    assert '[5 · 03-02]' in prompt, "提示词要说明编号后的日期是什么"
+
+
+def test_both_review_prompts_count_relative_words_from_the_line_date():
+    from config.prompts.prompts_memory import (
+        MEMORY_INTROSPECTION_PROMPT,
+        MEMORY_INTROSPECTION_SCOPED_PROMPT,
+    )
+
+    from_line_date = {
+        'zh': '按这一行的日期', 'zh-TW': '按這一行的日期', 'en': "counted from the line's date",
+        'ja': 'その行の日付から数え', 'ko': '그 줄의 날짜부터', 'ru': 'от даты строки',
+        'es': 'desde la fecha de la línea', 'pt': 'a partir da data da linha',
+    }
+    for table in (MEMORY_INTROSPECTION_PROMPT, MEMORY_INTROSPECTION_SCOPED_PROMPT):
+        assert set(table) == set(from_line_date)
+        for lang, template in table.items():
+            assert template.count('[5 · 03-02]') == 1, lang
+            stale = next(line for line in template.splitlines() if line.endswith('[stale]'))
+            assert from_line_date[lang] in stale, lang

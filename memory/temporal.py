@@ -48,7 +48,7 @@ from __future__ import annotations
 
 import math
 import random
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 
 ALLOWED_UNITS = frozenset({'minute', 'hour', 'day', 'week', 'month', 'year'})
@@ -461,6 +461,42 @@ def time_since_label(
     if days < 30:
         return table['week'].format(n=days // 7)
     return table['month'].format(n=days // 30)
+
+
+# ── Dates printed into model prompts ──────────────────────────────────────────
+
+def prompt_date(at: datetime, *, today: date) -> str:
+    """``MM-DD`` for a day in ``today``'s year, ``YYYY-MM-DD`` otherwise.
+
+    The short form keeps the per-line cost low; the prompt states today's full
+    date, which supplies the year.
+    """
+    return at.strftime('%m-%d') if at.year == today.year else at.strftime('%Y-%m-%d')
+
+
+def prompt_clock(at: datetime, *, today: date) -> str:
+    """``prompt_date`` followed by ``HH:MM``."""
+    return f"{prompt_date(at, today=today)} {at.strftime('%H:%M')}"
+
+
+def entry_written_at(entry: dict) -> datetime | None:
+    """When a memory line's wording dates from, or None when nothing parses.
+
+    The earlier of ``event_start_at`` and ``created_at`` (``added_at`` on
+    legacy rows). A merge stamps ``created_at`` with the merge time but keeps
+    the earliest source's event start; an upcoming event ("next Wednesday")
+    has its start after the day it was written down. Either way the relative
+    words in the text were said on the earlier of the two.
+    """
+    if not isinstance(entry, dict):
+        return None
+    times = [
+        to_naive_local(_parse_iso_safe(entry.get(key)))
+        for key in ('event_start_at', 'created_at', 'added_at')
+        if isinstance(entry.get(key), str)
+    ]
+    times = [at for at in times if at is not None]
+    return min(times) if times else None
 
 
 # ── Time-window parsing (recall_memory time parameter / historical reflection lookup) ────────

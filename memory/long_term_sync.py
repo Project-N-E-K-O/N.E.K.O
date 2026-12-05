@@ -961,7 +961,15 @@ def retirement_source_prompt(
     lang=None,
     per_message_max_tokens: int | None = None,
     total_max_tokens: int | None = None,
+    now: datetime | None = None,
 ):
+    """The numbered conversation for a fact prompt and its source instruction.
+
+    ``now``: the clock the prompt states; each line whose time is known then
+    carries when it was said (``[MM-DD HH:MM]``, the year too when it is not
+    ``now``'s), so a line said before midnight is not read as today's. Without
+    it no line is timed.
+    """
     if not messages:
         return formatted, ''
     from config.prompts.prompts_memory import (
@@ -970,6 +978,16 @@ def retirement_source_prompt(
     )
     from memory.facts import FactStore
     from memory.message_sources import message_line_context, message_playing_game
+    from memory.temporal import prompt_clock
+
+    def said_at(message):
+        if now is None:
+            return ''
+        _identity, at = trusted_message_source(message)
+        stamp = iso(at) if at is not None else None
+        if stamp is None:
+            return ''
+        return f"[{prompt_clock(datetime.fromisoformat(stamp), today=now.date())}]"
 
     def mark(message):
         # A line said while the screen was shared, or a reply relaying a system
@@ -989,7 +1007,7 @@ def retirement_source_prompt(
             if playing_game is not None
             else ''
         )
-        combined = f'{context_tag}{game_tag}'
+        combined = ' '.join(part for part in (said_at(message), f'{context_tag}{game_tag}') if part)
         return f' {combined}' if combined else ''
 
     # Exactly one source position per stored message, including multiline bodies;
