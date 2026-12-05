@@ -809,6 +809,7 @@ class _GeminiMixin:
         self._rnnoise_vad_active = False
         self._user_recent_activity_time = 0.0
         self._ai_recent_activity_time = 0.0
+        self._gemini_tool_call_time = 0.0
 
         # Reset audio processor state.
         if self._audio_processor is not None:
@@ -975,6 +976,10 @@ class _GeminiMixin:
             if hasattr(response, 'tool_call') and response.tool_call:
                 fcs = list(getattr(response.tool_call, 'function_calls', []) or [])
                 if fcs:
+                    # Model output, though no AI-content frame: what the user said before it is
+                    # not speech after the AI for the turn that opens next (turn_opened_without_user).
+                    # Kept apart from _ai_recent_activity_time, which also decides bubble merging.
+                    self._gemini_tool_call_time = time.time()
                     calls = []
                     for fc in fcs:
                         args = dict(getattr(fc, 'args', None) or {})
@@ -1147,7 +1152,12 @@ class _GeminiMixin:
                             # model going on after a slow tool result) is not a user input,
                             # even when it brings a late transcript along: the host reads
                             # this while opening the turn (TurnMixin._opened_for_the_user).
-                            self.turn_opened_without_user = not _user_spoke_after_ai
+                            # Speech counts only when it came after the model's last output: an
+                            # AI-content frame, or a tool call it sent before any words.
+                            self.turn_opened_without_user = not (
+                                self._user_recent_activity_time
+                                > max(self._ai_recent_activity_time, float(getattr(self, "_gemini_tool_call_time", 0.0)))
+                            )
                             try:
                                 await self.on_new_message()
                             finally:

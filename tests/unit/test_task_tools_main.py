@@ -720,8 +720,8 @@ def test_gemini_says_so_while_it_opens_a_turn_with_no_user_speech():
     from main_logic.omni_realtime_client import _gemini_support
 
     source = inspect.getsource(_gemini_support)
-    assert "self.turn_opened_without_user = not _user_spoke_after_ai" in source
-    assert source.index("self.turn_opened_without_user = not _user_spoke_after_ai") < source.index(
+    assert "self.turn_opened_without_user = not (" in source
+    assert source.index("self.turn_opened_without_user = not (") < source.index(
         "await self.on_new_message()"
     ) < source.index("self.turn_opened_without_user = False")
 
