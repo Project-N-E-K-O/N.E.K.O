@@ -81,6 +81,9 @@ CONTENT_CATEGORIES = frozenset({
 RECOMMENDATION_CATEGORY_TEXT = {
     "video": "视频", "news": "新闻", "community": "社区", "personal": "动态", "web": "网页", "meme": "表情包",
 }
+#: Codes of a store that is full for now: a refusal with one of them is not for good (``request`` in
+#: ``static/app/app-recommendations.js``).
+FEEDBACK_CAPACITY_CODES = frozenset({"feedback_capacity_reached", "feedback_upload_capacity_reached"})
 #: Sources of a proactive message whose song the page offers (``source_mode`` in ``app-proactive.js``).
 MUSIC_SOURCE_MODES = frozenset({"music", "both"})
 #: What the page takes for an icebreaker route that is no longer this session's
@@ -179,6 +182,12 @@ class Pressables:
         """A resumed run: labels go on from where they were. The window is new, so nothing is up."""
         self._next = max(1, int(data.get("next") or 1))
         self._buttons.clear()
+
+
+def refused_for_good(status: int | None, answer: dict[str, Any]) -> bool:
+    """A card's event the server will never take (``error.permanent`` on the page): 409 or 422, unless the store is
+    only full for now. The card is then no longer valid; any other failure leaves it up to be answered again."""
+    return status in (409, 422) and str(answer.get("error_code") or "") not in FEEDBACK_CAPACITY_CODES
 
 
 def content_url(value: Any) -> str:
@@ -778,21 +787,6 @@ class Features:
         }
         return await self._post_icebreaker("/context", body, now)
 
-    async def _speak(self, line: str, voice_key: str, now: float) -> None:
-        """The page has the line spoken and does not wait for it; speech is off in a run, so it says nothing."""
-        session = self._icebreaker
-        assert session is not None
-        suffix = "".join(self._rng.choice("0123456789abcdefghijklmnopqrstuvwxyz") for _ in range(6))
-        body = {
-            "lanlan_name": self.page.character_name, "line": line,
-            "request_id": f"icebreaker-tts-{int(time.time() * 1000)}-{suffix}", "session_id": session.session_id,
-            "mirror_text": False, "emit_turn_end": True, "interrupt_audio": True,
-            "event": {"kind": "icebreaker-line", "source": ICEBREAKER_SOURCE, "voice_key": voice_key},
-        }
-        answer = await self._post_icebreaker("/speak", body, now)
-        if not answer.get("ok"):
-            self._note("icebreaker_speak_failed", now, reason=str(answer.get("reason") or ""))
-
     async def _abandon(self, now: float, *, step: str, answer: dict[str, Any]) -> list[Shown]:
         """Give the icebreaker up after a step failed; its route, still open on the server, is ended with it."""
         session = self._icebreaker
@@ -855,7 +849,8 @@ class Features:
         self.storage.mark_day(
             session.day, started=True, completed=False, session_id=session.session_id, node_id=node_id, updated_at=now,
         )
-        await self._speak(line, str(node.get("voiceKey") or ""), now)
+        # Not spoken: the page has every line read aloud (``/api/icebreaker/speak``), but the owner turned speech
+        # off for the sandbox, so no line is sent to be read (unlike the page, by the owner's decision of 12-06).
         self._note("icebreaker_line", now, day=session.day, node=node_id)
         return [Shown(NEKO_LINE, line, now, "icebreaker"), self._options_shown(now)]
 
@@ -906,7 +901,6 @@ class Features:
             if self._context_failed(answer, now, step="finish"):
                 return await self._abandon(now, step="context", answer=answer)
             shown.append(Shown(NEKO_LINE, line, now, "icebreaker"))
-            await self._speak(line, voice_key, now)
         self.pressables.withdraw("icebreaker")
         reason = "icebreaker_handoff" if how == "handoff" else "icebreaker_free_text_release"
         end_body = {
@@ -1016,7 +1010,6 @@ class Features:
         if self._context_failed(answer, now, step="reply"):
             return await self._abandon(now, step="context", answer=answer)
         session.derail[node_id] = 1 if decision["topic_state"] == "soft_derail" else 0
-        await self._speak(line, "", now)
         return [Shown(NEKO_LINE, line, now, "icebreaker"), self._options_shown(now)]
 
     # ------------------------------------------------------------- settings cards
@@ -1083,6 +1076,37 @@ class Features:
             if str(row.get("task_id") or "").startswith(SETTINGS_TASK_PREFIX):
                 if str(row["task_id"]) not in self._settings_cards:
                     shown.extend(await self._settings_card(row, now))
+        return shown
+
+    async def on_reconnect(self, now: float) -> list[Shown]:
+        """The socket came back (``NekoPowerAsk.sync`` on the page): what waits for an answer is read once more.
+
+        A settings card whose question waits no more, or waits as another
+        question, is taken down; one that came while the socket was gone is
+        put up; the rest stay as they are. A card whose answer's fate is not
+        known is left to the look that settles it.
+        """
+        rows = await self._waiting_rows()
+        if rows is None:
+            return []
+        waiting = {
+            str(row.get("task_id")): row for row in rows
+            if str(row.get("task_id") or "").startswith(SETTINGS_TASK_PREFIX) and isinstance(row.get("question"), dict)
+        }
+        shown: list[Shown] = []
+        for task_id, card in list(self._settings_cards.items()):
+            if card.get("unsure"):
+                continue
+            row = waiting.get(task_id)
+            if row is None or str(row["question"].get("id") or "") != str(card.get("question_id") or ""):
+                had = self.pressables.withdraw(f"settings:{task_id}")
+                self._settings_cards.pop(task_id, None)
+                self._note("settings_withdrawn", now, task_id=task_id, was_up=had, on="reconnect")
+                if had:
+                    shown.append(Shown(UI, f"[{_clock(now)}] 「调整设置」卡片（{card['name']}）收起了。", now, "settings"))
+        for task_id, row in waiting.items():
+            if task_id not in self._settings_cards:
+                shown.extend(await self._settings_card(row, now))
         return shown
 
     async def _still_waits(self, task_id: str, question_id: str) -> bool | None:
@@ -1240,12 +1264,13 @@ class Features:
         self._note("recommendation_decision", now, id=recommendation_id, decision=decision, status=status,
                    applied=answer.get("applied"), action_grant=answer.get("action_grant"))
         stamp = f"[{_clock(now)}] 你点了「{button.text}」"
-        if status not in (200, 409):
+        gone = refused_for_good(status, answer)
+        if status != 200 and not gone:
             # The page keeps the card and says so; the same decision goes out with the same event id next time.
             return [Shown(UI, f"{stamp}，但选择保存失败，请重试（卡片还在）。", now, "recommendation")]
         self._recommendations.pop(recommendation_id, None)
         self.pressables.withdraw(f"rec:{recommendation_id}")
-        if status == 409:
+        if gone:
             return [Shown(UI, f"{stamp}，但{self._gone_text(answer)}。", now, "recommendation")]
         if decision == "accepted" and answer.get("action_grant") is True:
             # The page opens the link only when the server grants it; here nothing is opened at all.
@@ -1286,7 +1311,7 @@ class Features:
                 "lanlan_name": self.page.character_name, "recommendation_id": recommendation_id, "decision": decision,
             })
         status, answer = await self._event(recommendation_id, decision, now, body=body)
-        result = "saved" if status == 200 else "gone" if status == 409 else "failed"
+        result = "saved" if status == 200 else "gone" if refused_for_good(status, answer) else "failed"
         # What the server keeps: the first decision on the card wins, so a later one may come back as the other.
         stored = str(answer.get("state") or decision) if result == "saved" else ""
         if result == "saved" and stored in ("accepted", "skipped") and stored != decision:
@@ -1379,9 +1404,10 @@ class Features:
             query = f"{command['name']} {command['artist']}".strip()
             status, body = await self.page.call("GET", "/api/music/search", params={"query": query})
             if status is None or not isinstance(body, dict):
-                # A search that throws (no answer, or none the page can read) ends the page's loop, and says nothing.
+                # A search that throws (no answer, or none the page can read) is caught for this song alone: nothing
+                # is said, and the page goes on to the next one.
                 self._note("music_command", now, query=query, status=status, failed=True, played=False)
-                break
+                continue
             if body.get("success") is not True:
                 message = str(body.get("message") or body.get("error") or "音乐搜索失败")
                 self._note("music_command", now, query=query, status=status, failed=True, played=False)
@@ -1395,6 +1421,8 @@ class Features:
             if chosen is None:
                 shown.append(Shown(UI, f"[{_clock(now)}] 提示：找不到歌曲: {command['name']}", now, "music"))
                 continue
+            # The page plays it (``dispatchMusicPlay``): nothing plays here, but the player counts as busy.
+            self._song_taken_until = max(self._song_taken_until, now + MUSIC_ASSUMED_PLAY_SECONDS)
             song = f"《{chosen.get('name') or command['name']}》" + (f"— {chosen.get('artist')}" if chosen.get("artist") else "")
             shown.append(Shown(UI, f"[{_clock(now)}] 它给你选了一首{song}要放（这台电脑一直静音，歌其实没有放出来）。", now, "music"))
         return strip_music_commands(text), shown

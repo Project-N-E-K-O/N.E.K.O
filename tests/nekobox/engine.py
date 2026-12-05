@@ -1881,8 +1881,13 @@ class Engine:
         if self.features is not None and not reconnect:
             # What the page does as it loads, before any greeting: the tour, the icebreaker, cards still waiting.
             self._show_features(await self.features.on_page_load(self.sim_epoch()), session)
-        # A new window has a timer of its own, from the shortest interval of the settings it has just read.
-        self._new_timer()
+        elif self.features is not None:
+            # Connected again: what waits for an answer is read once more, the rest goes on as it was.
+            self._show_features(await self.features.on_reconnect(self.sim_epoch()), session)
+        if not reconnect:
+            # A new window has a timer of its own, from the shortest interval of the settings it has just read; a
+            # reconnected one goes on with its own, the stay's requests and its stop included.
+            self._new_timer()
         if not self.config.greeting or not greet:
             return
         await self._greet(session)
@@ -2325,6 +2330,10 @@ class Engine:
         """The server dropped the socket: the page reconnects, its features as they were; a reconnect that fails
         leaves no page, and they finish with it."""
         assert self.front is not None
+        if self.features is not None:
+            # What came over the socket before it dropped, the page handled as it came: taken before the socket
+            # goes, shown with what she sees next (a reload asked for is carried out once it is back).
+            self._show_features(await self.features.take_frames(self.sim_epoch()), session)
         leftover = await self.front.close() or []
         for turn in leftover:
             self._record_unsolicited(turn, session, kind="proactive", taken_at="drop")

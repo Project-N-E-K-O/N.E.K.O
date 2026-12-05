@@ -160,7 +160,10 @@ async def test_pressing_through_the_icebreaker_lets_the_greeting_come_and_proact
     # Once it was over, the page sent its greeting.
     assert "greeting_check" in page.log and ("assistant", "greeting", "早呀") in conversation
     assert engine.features.storage.icebreaker_days["1"]["completed"] is True
-    assert [event["what"] for event in _events(engine, "feature")].count("icebreaker_choice") == 2
+    whats = [event["what"] for event in _events(engine, "feature")]
+    assert whats.count("icebreaker_choice") == 2
+    # Speech is off in the sandbox (the owner's decision): no line went to be spoken, none failed to be.
+    assert not backend.sent("/api/icebreaker/speak") and "icebreaker_speak_failed" not in whats
 
 
 async def test_what_she_types_during_the_icebreaker_goes_to_it_and_not_to_the_conversation(tmp_path):
@@ -714,7 +717,7 @@ async def test_a_song_named_in_a_proactive_message_is_taken_out_and_not_searched
     assert not [event for event in _events(engine, "feature") if event["what"] == "music_command"]
 
 
-def _drop_after_the_first_open(engine, page) -> None:
+def _drop_after_the_first_open(engine, page, backend) -> None:
     original = engine._tool_open_app
     opened = {"times": 0}
 
@@ -722,27 +725,32 @@ def _drop_after_the_first_open(engine, page) -> None:
         result = await original(call, moment)
         opened["times"] += 1
         if opened["times"] == 1:
-            # The server drops the socket: the page stays loaded and connects again when she looks.
+            # The server drops the socket: the page stays loaded and connects again when she looks. The server
+            # ends the icebreaker's route with the socket (``finalize_icebreaker_route``, websocket_disconnect).
             page.connected, page.dropped, page.closed_by_server = False, True, "1006"
+            backend.route = None
         return result
 
     engine._tool_open_app = open_app
 
 
-async def test_a_dropped_socket_reconnects_with_the_icebreaker_and_cards_as_they_were(tmp_path):
+async def test_a_dropped_socket_reconnects_as_on_the_page_and_the_server_ended_route_shows_after(tmp_path):
     backend = Backend()
     backend.interpretations = [{"action": "respond_and_keep_options", "reply": "嘿嘿", "topic_state": "on_topic"}]
     engine, page, _ = _with_features(tmp_path, [OPEN, OPEN, say("你好呀"), leave("walk_away")], backend=backend)
-    _drop_after_the_first_open(engine, page)
+    _drop_after_the_first_open(engine, page, backend)
     await engine._run_session(_session())
     assert _events(engine, "page_reconnecting") and "聊天窗口重新打开了" in results(engine)[1]
-    # Not a page load: nothing of the icebreaker ended, nothing shown twice, and what she typed still went to it.
-    assert not backend.sent("/api/icebreaker/route/end")[:1] or all(
-        item["body"]["reason"] != "icebreaker_page_exit" for item in backend.sent("/api/icebreaker/route/end"))
+    # Not a page load: nothing shown twice, and the page did not end the icebreaker itself.
+    assert all(item["body"]["reason"] != "icebreaker_page_exit" for item in backend.sent("/api/icebreaker/route/end"))
     whats = [event["what"] for event in _events(engine, "feature")]
     assert whats.count("persona_offered") == 1 and whats.count("icebreaker_started") == 1 and "icebreaker_left" not in whats
-    hers = [row for row in engine.recorder.read_stream("conversation") if row["role"] == "user" and row["kind"] == "message"]
-    assert hers and hers[0]["to"] == "icebreaker"
+    # The server ended its route with the socket: what she types next is asked about to no avail, and the page
+    # drops the icebreaker (route_not_active); what she typed went nowhere.
+    failed = [event for event in _events(engine, "feature") if event["what"] == "icebreaker_failed"]
+    assert failed and failed[0]["reason"] == "route_not_active" and not engine.features.icebreaker_active
+    assert _events(engine, "send_failed")
+    assert not [row for row in engine.recorder.read_stream("conversation") if row["role"] == "user" and row["kind"] == "message"]
 
 
 async def test_a_reconnect_that_fails_ends_the_icebreaker_with_the_page(tmp_path):
@@ -750,7 +758,7 @@ async def test_a_reconnect_that_fails_ends_the_icebreaker_with_the_page(tmp_path
 
     backend = Backend()
     engine, page, _ = _with_features(tmp_path, [OPEN, OPEN, leave("walk_away")], backend=backend)
-    _drop_after_the_first_open(engine, page)
+    _drop_after_the_first_open(engine, page, backend)
     original_open = page.open
     opens = {"n": 0}
 
@@ -764,3 +772,43 @@ async def test_a_reconnect_that_fails_ends_the_icebreaker_with_the_page(tmp_path
     await engine._run_session(_session())
     assert not engine.features.icebreaker_active
     assert any(item["body"]["reason"] == "icebreaker_page_exit" for item in backend.sent("/api/icebreaker/route/end"))
+
+
+async def test_what_came_over_the_socket_before_it_dropped_is_not_lost(tmp_path):
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [], backend=backend)
+    _done_with_the_icebreaker(engine)
+    session = _session()
+    await engine._open_page(session)
+    assert engine.features.base_interval_seconds == 15.0
+    # The settings changed and the page was told; the socket dropped before anything looked at the page again
+    # (a send that failed on the drop goes straight to the reconnect).
+    backend.settings = {"proactiveChatInterval": 20}
+    page._ui_frames.append({"type": "conversation_settings_changed", "revision": 2, "changed_keys": ["proactiveChatInterval"]})
+    page.connected, page.dropped, page.closed_by_server = False, True, "1006"
+    assert await engine._reopen_after_drop(session)
+    assert engine.features.base_interval_seconds == 20.0, "the page had read the new settings as they came"
+
+
+async def test_a_reconnected_window_goes_on_with_its_timer_and_reads_what_waits_again(tmp_path):
+    from tests.unit.test_nekobox_features import _card
+
+    backend = Backend()
+    backend.onboarding = "completed"
+    engine, page, _ = _with_features(tmp_path, [], backend=backend)
+    _done_with_the_icebreaker(engine)
+    session = _session()
+    await engine._open_page(session)
+    page._ui_frames.append(_card("self-settings:Nana:old"))
+    await engine._feature_news(session)
+    assert "self-settings:Nana:old" in engine.features._settings_cards
+    timer = engine._timer
+    engine._stay_requests = 2
+    # While the socket was gone the old card expired and a new one came.
+    backend.questions = [{**_card("self-settings:Nana:new"), "title": "调整设置"}]
+    page.connected, page.dropped, page.closed_by_server = False, True, "1006"
+    assert await engine._reopen_after_drop(session)
+    assert engine._timer is timer and engine._stay_requests == 2, "the same window, the same timer"
+    cards = engine.features._settings_cards
+    assert "self-settings:Nana:old" not in cards and "self-settings:Nana:new" in cards

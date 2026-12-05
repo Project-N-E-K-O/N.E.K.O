@@ -279,9 +279,10 @@ def test_the_first_page_load_plays_the_tour_offers_presets_and_starts_the_icebre
     assert f"{CHARACTER}：第1天的开场白" in text and "（也可以不点，直接打字回它）" in text
     labels = _labels(shown)
     assert set(labels) >= {"病弱妹妹", "知心姐姐", "先跳过喵", "选甲", "选乙"}
-    # The icebreaker went the page's way: route, then the line into the context, then spoken.
+    # The icebreaker went the page's way: route, then the line into the context. Not sent to be spoken (the owner
+    # turned speech off for the sandbox).
     order = [path for path in backend.paths() if path.startswith("/api/icebreaker")]
-    assert order == ["/api/icebreaker/route/start", "/api/icebreaker/context", "/api/icebreaker/speak"]
+    assert order == ["/api/icebreaker/route/start", "/api/icebreaker/context"]
     start = backend.sent("/api/icebreaker/route/start")[0]
     assert start["body"]["source"] == "new_user_icebreaker" and start["body"]["lanlan_name"] == CHARACTER
     assert start["body"]["session_id"].startswith("icebreaker-day1-")
@@ -289,8 +290,6 @@ def test_the_first_page_load_plays_the_tour_offers_presets_and_starts_the_icebre
     context = backend.sent("/api/icebreaker/context")[0]["body"]
     assert context["role"] == "assistant" and context["text"] == "第1天的开场白"
     assert context["event"]["kind"] == "icebreaker-context" and context["event"]["day"] == "1"
-    speak = backend.sent("/api/icebreaker/speak")[0]["body"]
-    assert speak["request_id"].startswith("icebreaker-tts-") and speak["mirror_text"] is False
     # While it runs: no greeting, no proactive chat, her typing goes to it.
     assert features.icebreaker_active and features.takes_text
     assert not features.greeting_allowed(DAY1_MORNING) and not features.proactive_allowed(DAY1_MORNING)
@@ -1312,14 +1311,52 @@ def test_a_song_search_that_fails_says_what_the_page_says():
     assert "netease down" in shown[0].text and "找不到歌曲" not in shown[0].text
 
     tried = []
+    backend.search_results = [{"name": "稻香", "artist": "周杰伦", "url": TRACK_URL}]
 
-    def thrown(request):
+    def first_throws(request):
         if request.url.path == "/api/music/search":
             tried.append(request.url.params.get("query"))
-            raise httpx.ConnectError("gone")
+            if len(tried) == 1:
+                raise httpx.ConnectError("gone")
         return original(request)
 
-    features.page._http = httpx.AsyncClient(base_url=features.page.main_url, transport=httpx.MockTransport(thrown))
+    features.page._http = httpx.AsyncClient(base_url=features.page.main_url, transport=httpx.MockTransport(first_throws))
     _text, shown = _run(features.on_reply('[play_music: {"name": "晴天"}] [play_music: {"name": "稻香"}]', DAY1_MORNING))
-    # A search that throws ends the page's loop, and nothing is said.
-    assert shown == [] and tried == ["晴天"]
+    # A search that throws is caught for that song alone: nothing is said of it, and the next one is searched for.
+    assert tried == ["晴天", "稻香"] and len(shown) == 1 and "稻香" in shown[0].text
+
+
+def test_a_song_a_reply_names_and_the_page_finds_takes_the_music():
+    backend = Backend()
+    backend.search_results = [{"name": "晴天", "artist": "周杰伦", "url": TRACK_URL}]
+    features = _features(backend)
+    assert not features.music_taken(DAY1_MORNING)
+    _run(features.on_reply('[play_music: {"name": "晴天", "artist": "周杰伦"}]', DAY1_MORNING))
+    # The page plays it: the next request leaves the music out, as while a card's song plays.
+    assert features.music_taken(DAY1_MORNING + 5) and features.proactive_request(DAY1_MORNING + 5)["is_music_occupied"]
+    assert not features.music_taken(DAY1_MORNING + ft.MUSIC_ASSUMED_PLAY_SECONDS + 1)
+
+
+def test_a_card_refused_while_the_store_is_full_stays_up_and_one_refused_for_good_goes():
+    assert ft.refused_for_good(409, {"error_code": "recommendation_expired"})
+    assert ft.refused_for_good(422, {"error_code": "invalid_event"})
+    assert not ft.refused_for_good(409, {"error_code": "feedback_capacity_reached"})
+    assert not ft.refused_for_good(409, {"error_code": "feedback_upload_capacity_reached"})
+    assert not ft.refused_for_good(503, {"error_code": "feedback_unavailable"})
+    backend = Backend()
+    features = _features(backend)
+    original = backend.__call__
+    full = {"on": True}
+
+    def store_full(request):
+        if full["on"] and request.url.path.endswith("/events") and b'"shown"' not in request.content:
+            return httpx.Response(409, json={"success": False, "error_code": "feedback_capacity_reached"})
+        return original(request)
+
+    features.page._http = httpx.AsyncClient(base_url=features.page.main_url, transport=httpx.MockTransport(store_full))
+    shown = _run(features.on_proactive_answer(ANSWER, DAY1_MORNING))
+    pressed = _run(features.press(_labels(shown)["查看"], DAY1_MORNING + 2))
+    # Full for now: the card stays, to be answered again.
+    assert "保存失败" in pressed[0].text and "r-video" in features._recommendations
+    song = _run(features.press(_labels(shown)["听听看"], DAY1_MORNING + 3))
+    assert "保存失败" in song[0].text and features.music_occupied
