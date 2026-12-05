@@ -1,0 +1,115 @@
+# TEMPORARY — remove before merge.
+# Runs the plugin-manager vitest suite repeatedly on this branch, once with the
+# old ConfigValueEditor.test.ts from main ("before") and once with the fix
+# ("after"), to compare how often the unhandled
+# `ReferenceError: requestAnimationFrame is not defined` shows up.
+name: TMP plugin-manager vitest flake A/B
+
+on:
+  push:
+    branches: [fix/pm-vitest-elmessage-raf]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tmp-pm-vitest-flake-ab
+  cancel-in-progress: true
+
+env:
+  BEFORE_SHA: 8131c0726e3af314931efc07751e1840d6e5942e
+  TEST_FILE: frontend/plugin-manager/src/components/plugin/ConfigValueEditor.test.ts
+
+jobs:
+  ab:
+    name: ${{ matrix.variant }} ${{ matrix.rep }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        # rep first so before/after jobs interleave under max-parallel.
+        rep: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+        variant: [before, after]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Use the old test file
+        if: matrix.variant == 'before'
+        run: |
+          git fetch --depth=1 origin "$BEFORE_SHA"
+          git checkout "$BEFORE_SHA" -- "$TEST_FILE"
+          git diff --stat HEAD -- "$TEST_FILE"
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/plugin-manager/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend/plugin-manager
+        run: npm ci
+
+      - name: Run plugin-manager unit suite
+        working-directory: frontend/plugin-manager
+        run: |
+          set +e
+          npm run test:unit > vitest.out 2>&1
+          rc=$?
+          set -e
+          tail -n 60 vitest.out
+          raf=$(grep -c 'requestAnimationFrame is not defined' vitest.out || true)
+          echo "RESULT variant=${{ matrix.variant }} rep=${{ matrix.rep }} rc=$rc raf=$raf"
+          echo "RESULT variant=${{ matrix.variant }} rep=${{ matrix.rep }} rc=$rc raf=$raf" >> "$GITHUB_STEP_SUMMARY"
+          exit $rc
+
+  probe:
+    # Which test files still have an Element Plus toast on the page when they end.
+    name: probe leftover toasts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/plugin-manager/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend/plugin-manager
+        run: npm ci
+
+      - name: Run with a probe after each file (fixed and old test file)
+        working-directory: frontend/plugin-manager
+        run: |
+          cat > probe-setup.ts <<'EOF'
+          import { afterAll } from 'vitest'
+          afterAll(() => {
+            if (typeof document === 'undefined') return
+            const n = document.querySelectorAll('.el-message, .el-notification').length
+            const file = (globalThis as any).__vitest_worker__?.filepath ?? '?'
+            if (n) console.log(`[probe] leftover toasts=${n} file=${file}`)
+          })
+          EOF
+          cat > vitest.probe.config.ts <<'EOF'
+          import { mergeConfig } from 'vite'
+          import base from './vite.config'
+          export default mergeConfig(base, { test: { setupFiles: ['./probe-setup.ts'] } })
+          EOF
+          set +e
+          npx vitest run src --exclude "src/components/plugin/hosted/e2e/**" --config vitest.probe.config.ts > probe-after.out 2>&1
+          echo "after rc=$?"
+          git fetch --depth=1 origin "$BEFORE_SHA"
+          git checkout "$BEFORE_SHA" -- "$GITHUB_WORKSPACE/$TEST_FILE"
+          npx vitest run src/components/plugin/ConfigValueEditor.test.ts --config vitest.probe.config.ts > probe-before.out 2>&1
+          echo "before rc=$?"
+          set -e
+          echo "== fixed tree, whole suite"
+          grep -h '\[probe\]' probe-after.out | sort | uniq -c || true
+          echo "== old ConfigValueEditor.test.ts alone"
+          grep -h '\[probe\]' probe-before.out | sort | uniq -c || true
+          tail -n 15 probe-after.out
