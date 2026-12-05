@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import os
 import signal
 import sys
 from collections.abc import Callable, Sequence
@@ -27,6 +28,7 @@ from .config import ConfigError, LauncherConfig, example_toml, load_config
 from .errors import diagnostics_report
 from .logbus import LogBus
 from .pipeline import KIND_REPO, Pipeline
+from .state import repo_scoped_path, state_path
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG_NAME = "dev_launcher.toml"
@@ -43,11 +45,18 @@ def resolve_config(explicit: str | None) -> Path:
     )
 
 
+def _same_path(left: Path, right: Path) -> bool:
+    return os.path.normcase(str(left.resolve())) == os.path.normcase(str(right.resolve()))
+
+
 def apply_overrides(config: LauncherConfig, args: argparse.Namespace) -> LauncherConfig:
     if args.repo:
-        config = dataclasses.replace(
-            config, repo=dataclasses.replace(config.repo, path=Path(args.repo).expanduser().resolve())
-        )
+        repo = Path(args.repo).expanduser().resolve()
+        shared = state_path(config)
+        if shared is not None and not _same_path(repo, config.repo.path):
+            # Another checkout borrowing this config keeps its own retry record.
+            config = dataclasses.replace(config, state_path=repo_scoped_path(shared, repo))
+        config = dataclasses.replace(config, repo=dataclasses.replace(config.repo, path=repo))
     if args.branch:
         config = dataclasses.replace(config, repo=dataclasses.replace(config.repo, branch=args.branch))
     if args.no_update:

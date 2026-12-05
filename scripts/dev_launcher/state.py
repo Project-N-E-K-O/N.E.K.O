@@ -13,7 +13,9 @@ update.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
+import os
 from pathlib import Path
 
 from .config import LauncherConfig
@@ -66,3 +68,15 @@ def state_path(config: LauncherConfig) -> Path | None:
     if config.config_path is None:
         return None
     return config.config_path.with_name(config.config_path.stem + ".state.json")
+
+
+def repo_scoped_path(path: Path, repo: Path) -> Path:
+    """A sibling of ``path`` reserved for one checkout: ``<stem>.<repo hash><suffix>``.
+
+    One config reused through ``--repo`` would otherwise point every checkout at the
+    same record, and a build that succeeds in one checkout would clear the pending
+    build another checkout still owes.
+    """
+    key = os.path.normcase(str(repo.expanduser().resolve()))
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:12]
+    return path.with_name(f"{path.stem}.{digest}{path.suffix}")

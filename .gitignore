@@ -301,3 +301,6 @@ plugin/plugins/data/user_profile_cache.json
 /dev_launcher.toml
 /dev_launcher.state.json
 /dev_launcher.state.json.tmp
+# Per-checkout records written when the config is reused through --repo.
+/dev_launcher.state.*.json
+/dev_launcher.state.*.json.tmp

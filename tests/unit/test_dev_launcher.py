@@ -2214,3 +2214,72 @@ def test_dev_servers_start_after_the_backend_negotiated_its_ports(
 
     assert result.ok is True
     assert order == ["spawn", "ready", ("dev", 48990)]
+
+
+# --------------------------------------------------------------------------- #
+# Retry state is scoped to the checkout chosen by --repo (round-9 item 4)
+# --------------------------------------------------------------------------- #
+
+
+def _overrides(repo: Path | None):
+    from scripts.dev_launcher import __main__ as cli
+
+    return cli.build_parser().parse_args(["--repo", str(repo)] if repo else [])
+
+
+def test_repo_override_gets_its_own_state_file(tmp_path: Path) -> None:
+    from scripts.dev_launcher import __main__ as cli
+    from scripts.dev_launcher.state import state_path
+
+    home, other_a, other_b = (tmp_path / name for name in ("home", "a", "b"))
+    for directory in (home, other_a, other_b):
+        directory.mkdir()
+    config = _config(home, config_path=home / "dev_launcher.toml")
+    shared = state_path(config)
+
+    own = state_path(cli.apply_overrides(config, _overrides(None)))
+    same = state_path(cli.apply_overrides(config, _overrides(home)))
+    first = state_path(cli.apply_overrides(config, _overrides(other_a)))
+    second = state_path(cli.apply_overrides(config, _overrides(other_b)))
+
+    # The config's own checkout keeps the existing file; each borrower gets its own.
+    assert own == shared
+    assert same == shared
+    assert first != shared and second != shared and first != second
+    assert first.parent == shared.parent
+    assert first.name.startswith("dev_launcher.state.") and first.suffix == ".json"
+
+
+def test_one_checkout_cannot_clear_another_checkouts_pending_build(tmp_path: Path) -> None:
+    from scripts.dev_launcher import __main__ as cli
+    from scripts.dev_launcher.state import state_path
+
+    home, other = tmp_path / "home", tmp_path / "other"
+    home.mkdir()
+    other.mkdir()
+    config = _config(home, config_path=home / "dev_launcher.toml")
+
+    LaunchState(frontend_pending=True).save(state_path(config))
+    LaunchState(frontend_pending=False).save(
+        state_path(cli.apply_overrides(config, _overrides(other)))
+    )
+
+    assert LaunchState.load(state_path(config)).frontend_pending is True
+
+
+def test_repo_scoped_state_file_does_not_dirty_the_checkout(tmp_path: Path) -> None:
+    from scripts.dev_launcher.state import repo_scoped_path, state_path
+
+    _seed_, work = _seed(tmp_path)
+    lines = [
+        line
+        for line in (PROJECT_ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+        if line.startswith("/dev_launcher.")
+    ]
+    (work / ".gitignore").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _commit_all(work, "ignore launcher state")
+    config = _config(work, config_path=work / "dev_launcher.toml")
+
+    LaunchState(deps_pending=True).save(repo_scoped_path(state_path(config), tmp_path / "x"))
+
+    assert gitops.workspace_is_dirty(work) is False
