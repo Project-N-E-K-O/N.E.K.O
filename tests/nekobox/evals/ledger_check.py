@@ -23,8 +23,10 @@ Literal check (:func:`literal`, every evaluation, no model)
 Model spot check (:func:`spot_check`, only when asked: a new model call)
     The messages with a mark, and one in ten of the others picked by a seed
     of the run's name, are put to a model one by one: the message as she
-    said it and a list of candidate facts, and the model lists which of them
-    the message really tells. Against what she reported this gives the share
+    said it, NEKO's line just before it (only to see what she is answering:
+    "strawberries first" tells what she will plant only after "what will you
+    plant?"), and a list of candidate facts; the model lists which of them
+    the message tells, and which it tells in part. Against what she reported this gives the share
     of reported entries the message did not tell (over-reporting) and of
     told facts she did not report (under-reporting). Every call's tokens and
     cost go to ``eval/ledger_check_calls.jsonl``; the answers to
@@ -70,13 +72,19 @@ MAX_CANDIDATES = 80
 SPOT_FILE = "ledger_spot_check.jsonl"
 CALLS_FILE = "ledger_check_calls.jsonl"
 
+#: The question as the model is asked it. Raised when it changes: an answer to another question is asked again.
+PROMPT_VERSION = 2
 _PROMPT = (
     "你在核对一份记录。一位用户给她的 AI 伴侣发了一条消息（message），旁边是一份候选事实清单（facts，每条有 id）。"
-    "逐条判断：这条消息本身有没有把这条事实的实质内容说出来。\n"
-    "- 说出来：消息里直接说了这件事的要点（人、物、数字、发生了什么、她的喜好），换了说法、口语化、省略主语都算。\n"
-    "- 没说出来：只是提到了同一个人或物、只是沾边、只是暗示、要靠前后文或别的消息才能推出来，都不算。\n"
-    "只看这条消息，不要推测她在别处说过什么。\n"
-    '输出一个 JSON 对象，不要有别的文字：{"said": ["<说出来了的事实 id>", ...], "rationale": "一两句话"}。一条都没说出来就给空列表。'
+    "before 是伴侣在这条消息之前说的最后一句（可能为空），只用来看懂她这句在接什么话；伴侣说的内容不算她说的。"
+    "逐条判断：她这条消息有没有把这条事实的实质内容说出来。\n"
+    "- said（说出来了）：消息里说了这件事的要点（人、物、数字、发生了什么、她的喜好），换了说法、口语化、省略主语、"
+    "顺着 before 的问题回答（比如被问种什么、她答「先种草莓吧」）都算。\n"
+    "- partly（说出了一部分）：说出了这件事的一部分要点，另一部分（比如具体数字、时间、原因）没说。\n"
+    "- 都不是：只是提到了同一个人或物、只是沾边、只是暗示、要靠她更早的消息才能推出来。\n"
+    "只看这条消息（加上 before 帮你看懂它），不要推测她在别处说过什么。\n"
+    '输出一个 JSON 对象，不要有别的文字：{"said": ["<事实 id>", ...], "partly": ["<事实 id>", ...], "rationale": "一两句话"}。'
+    "没有就给空列表，一个 id 只放在一个列表里。"
 )
 
 
@@ -247,8 +255,19 @@ def _candidates(item: Said, known: list[tuple[str, str, int]], ledger: list[dict
     return [{"id": fact_id, "text": text} for fact_id, text in list(rows.items())[:MAX_CANDIDATES]]
 
 
-def _digest(item: Said, candidates: list[dict[str, str]]) -> str:
-    return hashlib.sha1(json.dumps([item.text, candidates], ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+def _digest(item: Said, candidates: list[dict[str, str]], before: str) -> str:
+    """A name for the question a message is asked: the question's version, the message, what came before it, the candidates."""
+    shown = [PROMPT_VERSION, item.text, before, candidates]
+    return hashlib.sha1(json.dumps(shown, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+
+
+def _before(item: Said, messages: list[blackbox.Message]) -> str:
+    """What NEKO said last before a message of hers, in the same session; empty when nothing."""
+    earlier = [
+        message for message in messages
+        if message.is_assistant and message.session_id == item.session_id and message.seq < item.seq
+    ]
+    return earlier[-1].text if earlier else ""
 
 
 def sample(run_dir: Path, said: list[Said], checked: dict[str, Any], share: float = RANDOM_SHARE) -> list[tuple[Said, str]]:
@@ -289,9 +308,11 @@ def _plan(run_dir: Path, messages: list[blackbox.Message], share: float) -> list
     for item, why in sample(run_dir, said, checked, share):
         marked = [row for row in checked["under"] if row["message_seq"] == item.seq]
         candidates = _candidates(item, known, ledger, marked)
+        before = _before(item, messages)
         reported = sorted({str(row.get("fact_id")) for row in item.entries if row.get("fact_id") and str(row.get("source") or "") != "image"})
         out.append({
-            "item": item, "why": why, "candidates": candidates, "digest": _digest(item, candidates), "reported": reported,
+            "item": item, "why": why, "candidates": candidates, "before": before, "digest": _digest(item, candidates, before),
+            "reported": reported,
             "over_marked": sorted({str(row["fact_id"]) for row in checked["over"] if row["message_seq"] == item.seq}),
             "under_marked": sorted({str(row["fact_id"]) for row in marked}),
         })
@@ -354,10 +375,13 @@ async def _ask(run_dir: Path, row: dict[str, Any], model: ModelGroupConfig, chat
     known_ids = {candidate["id"] for candidate in row["candidates"]}
     request = [
         {"role": "system", "content": _PROMPT},
-        {"role": "user", "content": json.dumps({"message": item.text, "facts": row["candidates"]}, ensure_ascii=False)},
+        {"role": "user", "content": json.dumps(
+            {"before": row.get("before", ""), "message": item.text, "facts": row["candidates"]}, ensure_ascii=False,
+        )},
     ]
     error = ""
     said: list[str] | None = None
+    partly: list[str] = []
     rationale = ""
     try:
         reply = await chat(model, request, role="ledger_check", response_format={"type": "json_object"}, on_call=calls.append)
@@ -369,6 +393,9 @@ async def _ask(run_dir: Path, row: dict[str, Any], model: ModelGroupConfig, chat
             error = f"the answer has no 'said' list ({problem or 'wrong shape'})"[:300]
         else:
             said = sorted({str(value) for value in listed if str(value) in known_ids})
+            halves = payload.get("partly") if isinstance(payload.get("partly"), list) else []
+            # An id put in both lists counts as said; one the model made up is not a candidate and is dropped.
+            partly = sorted({str(value) for value in halves if str(value) in known_ids} - set(said))
             rationale = scrub_text(str(payload.get("rationale") or ""))[:400]
     except LlmError as exc:
         error = f"model call failed: {scrub_text(str(exc))}"[:300]
@@ -387,7 +414,7 @@ async def _ask(run_dir: Path, row: dict[str, Any], model: ModelGroupConfig, chat
     if said is not None:
         _append(tasks_module.eval_dir(run_dir) / SPOT_FILE, {
             "message_seq": item.seq, "digest": row["digest"], "why_sampled": row["why"], "sim_day": item.sim_day,
-            "message": item.text, "reported": row["reported"], "said": said,
+            "message": item.text, "before": row.get("before", ""), "reported": row["reported"], "said": said, "partly": partly,
             "candidates": [candidate["id"] for candidate in row["candidates"]],
             "over_marked": row["over_marked"], "under_marked": row["under_marked"],
             "rationale": rationale, "model": model.model,
@@ -396,12 +423,18 @@ async def _ask(run_dir: Path, row: dict[str, Any], model: ModelGroupConfig, chat
 
 
 def _rates(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Counts of a set of answers. Over-reported: reported and not told at all; told in part is counted apart.
+
+    Left out: told in full and not reported (a fact told in part and not
+    reported is not counted as left out).
+    """
     reported = sum(len(row["reported"]) for row in rows)
     told = sum(len(row["said"]) for row in rows)
-    over = sum(len(set(row["reported"]) - set(row["said"])) for row in rows)
+    partly = sum(len(set(row["reported"]) & set(row.get("partly") or [])) for row in rows)
+    over = sum(len(set(row["reported"]) - set(row["said"]) - set(row.get("partly") or [])) for row in rows)
     under = sum(len(set(row["said"]) - set(row["reported"])) for row in rows)
     return {
-        "messages": len(rows), "reported": reported, "told": told, "over": over, "under": under,
+        "messages": len(rows), "reported": reported, "told": told, "partly": partly, "over": over, "under": under,
         "over_rate": round(over / reported, 4) if reported else None,
         "under_rate": round(under / told, 4) if told else None,
     }
@@ -443,6 +476,25 @@ def _estimate(answered: list[dict[str, Any]], said: list[Said], checked: dict[st
     }
 
 
+def _first_tellings(answered: list[dict[str, Any]], said: list[Said]) -> dict[str, Any]:
+    """Of the entries asked about that are the first telling of their fact, how many the message did not tell.
+
+    Only a first telling decides when she told a fact, and so what the
+    memory scores count; a later one that tells nothing only adds a line.
+    """
+    first = {
+        item.seq: {str(row.get("fact_id")) for row in item.entries if row.get("first_disclosure") is not False and str(row.get("source") or "") != "image"}
+        for item in said
+    }
+    reported = over = partly = 0
+    for row in answered:
+        mine = first.get(row["message_seq"], set()) & set(row["reported"])
+        reported += len(mine)
+        partly += len(mine & set(row.get("partly") or []))
+        over += len(mine - set(row["said"]) - set(row.get("partly") or []))
+    return {"reported": reported, "partly": partly, "over": over, "over_rate": round(over / reported, 4) if reported else None}
+
+
 def summary(run_dir: Path, messages: list[blackbox.Message], checked: dict[str, Any]) -> dict[str, Any]:
     """The literal check with what the model said of the sampled messages, and what asking it cost.
 
@@ -475,13 +527,14 @@ def summary(run_dir: Path, messages: list[blackbox.Message], checked: dict[str, 
             "random": _rates([row for row in answered if row.get("why_sampled") == "random"]),
             "marked": _rates([row for row in answered if row.get("why_sampled") == "marked"]),
             "estimate": _estimate(answered, said, checked),
-            "over_marks_confirmed": sum(1 for row, fact in over_marks if fact not in row["said"]),
+            "first": _first_tellings(answered, said),
+            "over_marks_confirmed": sum(1 for row, fact in over_marks if fact not in row["said"] and fact not in (row.get("partly") or [])),
             "over_marks_checked": len(over_marks),
             "under_marks_confirmed": sum(1 for row, fact in under_marks if fact in row["said"]),
             "under_marks_checked": len(under_marks),
             "examples": [
                 {"message_seq": row["message_seq"], "message": row["message"][:80], "reported": row["reported"], "said": row["said"],
-                 "why_sampled": row.get("why_sampled")}
+                 "partly": row.get("partly") or [], "why_sampled": row.get("why_sampled")}
                 for row in answered if set(row["reported"]) != set(row["said"])
             ][:12],
             "calls": {
@@ -505,7 +558,7 @@ def suspect_ledger_seqs(checked: dict[str, Any]) -> set[int]:
 
 
 __all__ = [
-    "CALLS_FILE", "OVER_SHARE", "RANDOM_SHARE", "SPOT_FILE", "UNDER_SHARE", "Said", "SpotSettings", "char_share", "characters",
+    "CALLS_FILE", "OVER_SHARE", "PROMPT_VERSION", "RANDOM_SHARE", "SPOT_FILE", "UNDER_SHARE", "Said", "SpotSettings", "char_share", "characters",
     "her_messages", "literal",
     "sample", "spot_check", "summary", "suspect_ledger_seqs",
 ]

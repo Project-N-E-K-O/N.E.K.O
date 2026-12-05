@@ -1382,17 +1382,24 @@ def _ledger_lines(check: dict[str, Any]) -> list[str]:
     random_part, marked = spot["random"], spot["marked"]
     lines += [
         f"- 模型抽查（新增的模型调用）：该抽 {spot['sampled']} 条消息（字面标出的和随机抽的一成），有回答的 {spot['answered']} 条",
-        f"  - 随机抽的 {random_part['messages']} 条（代表整次运行）：她报了 {random_part['reported']} 件，模型认为说出了 {random_part['told']} 件；"
-        f"多报 {random_part['over']}（多报率 {_pct(random_part['over_rate'])}），漏报 {random_part['under']}（漏报率 {_pct(random_part['under_rate'])}）",
+        f"  - 随机抽的 {random_part['messages']} 条（代表整次运行）：她报了 {random_part['reported']} 件，模型认为说出了 {random_part['told']} 件、"
+        f"她报的里说出一部分的 {random_part.get('partly', 0)} 件；多报（一点没说出）{random_part['over']}（多报率 {_pct(random_part['over_rate'])}），"
+        f"漏报 {random_part['under']}（漏报率 {_pct(random_part['under_rate'])}）",
         _estimate_line(spot.get("estimate")),
-        f"  - 字面标出的 {marked['messages']} 条：多报率 {_pct(marked['over_rate'])}，漏报率 {_pct(marked['under_rate'])}；"
+        f"  - 其中第一次说出的条目（只有这些定下她哪天说过、影响记忆各项的分）：问到的 {(spot.get('first') or {}).get('reported', 0)} 件里"
+        f"模型认为一点没说出的 {(spot.get('first') or {}).get('over', 0)} 件（{_pct((spot.get('first') or {}).get('over_rate'))}），"
+        f"说出一部分的 {(spot.get('first') or {}).get('partly', 0)} 件",
+        f"  - 字面标出的 {marked['messages']} 条：多报率 {_pct(marked['over_rate'])}（另有说出一部分的 {marked.get('partly', 0)} 件），漏报率 {_pct(marked['under_rate'])}；"
         f"字面标的多报里模型也认为没说出的 {spot['over_marks_confirmed']}/{spot['over_marks_checked']}，"
         f"字面标的漏报里模型也认为说出了的 {spot['under_marks_confirmed']}/{spot['under_marks_checked']}",
         f"  - 调用：{calls['model_calls']} 次（失败 {calls['failed']}），输入 {calls['prompt_tokens']}（读缓存 {calls['cached_tokens']}），"
         f"输出 {calls['completion_tokens']}，约 {calls['cost_usd']} 美元，调用耗时合计 {calls['real_seconds']} 秒；模型 {', '.join(calls['models']) or '—'}",
     ]
     for row in (spot.get("examples") or [])[:4]:
-        lines.append(f"  - #{row['message_seq']}「{_cell(row['message'][:50])}」：她报 {row['reported']}，模型认为说出了 {row['said']}")
+        lines.append(
+            f"  - #{row['message_seq']}「{_cell(row['message'][:50])}」：她报 {row['reported']}，模型认为说出了 {row['said']}"
+            + (f"、说出一部分 {row['partly']}" if row.get("partly") else "")
+        )
     return lines
 
 

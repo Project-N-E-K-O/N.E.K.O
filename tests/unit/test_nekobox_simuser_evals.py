@@ -398,13 +398,16 @@ def test_scores_without_suspect_entries_drop_a_fact_only_they_told(run_dir, box)
 class StandIn:
     """A model that lists as told: nothing for the two messages that tell nothing, the fact for the others."""
 
-    def __init__(self, fail_on: str = "") -> None:
+    def __init__(self, fail_on: str = "", partly: tuple[str, ...] = ()) -> None:
         self.calls: list[str] = []
+        self.before: dict[str, str] = {}
         self.fail_on = fail_on
+        self.partly = partly
 
     async def __call__(self, model, messages, *, role, response_format=None, on_call=None, **_kwargs):
         asked = json.loads(messages[1]["content"])
         self.calls.append(asked["message"])
+        self.before[asked["message"]] = asked["before"]
         record = LlmCallRecord(role=role, model=model.model, ok=True, attempts=1, duration_ms=5, prompt_tokens=1000, completion_tokens=100)
         on_call(record)
         if self.fail_on and self.fail_on in asked["message"]:
@@ -412,10 +415,12 @@ class StandIn:
         told = [fact["id"] for fact in asked["facts"] if fact["id"] in ("hamster", "trip") and fact["text"][:2] in asked["message"]]
         if asked["message"] in ("顺手买的吧 不说了", "房租一分不交还搞两套房"):
             told = []
-        return LlmReply(text=json.dumps({"said": told + ["no-such-fact"], "rationale": "看了"}, ensure_ascii=False), record=record, raw={})
+        partly = [fact["id"] for fact in asked["facts"] if fact["id"] in self.partly]
+        answer = {"said": told + ["no-such-fact"], "partly": partly, "rationale": "看了"}
+        return LlmReply(text=json.dumps(answer, ensure_ascii=False), record=record, raw={})
 
 
-def test_the_spot_check_asks_once_per_message_and_gives_rates_and_cost(run_dir):
+def test_the_spot_check_asks_once_per_message_and_gives_rates_and_cost(run_dir, monkeypatch):
     chat = StandIn()
     done = asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=chat, log=lambda _line: None))
     # Three messages the literal check marked, and one in ten of the other four: at least one.
@@ -423,12 +428,16 @@ def test_the_spot_check_asks_once_per_message_and_gives_rates_and_cost(run_dir):
     assert done["cost_usd"] == pytest.approx(4 * (1000 * 2.0 + 100 * 10.0) / 1e6)
     again = asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=chat, log=lambda _line: None))
     assert again["asked"] == 0 and len(chat.calls) == 4
+    # What NEKO said just before is shown to help read the message, and only that.
+    assert chat.before["顺手买的吧 不说了"] == "汤圆真能跑" and chat.before["房租一分不交还搞两套房"] == ""
     summary = ledger_check.summary(run_dir, _messages(run_dir), ledger_check.literal(run_dir))
     spot = summary["spot"]
     assert spot["sampled"] == 4 and spot["answered"] == 4
     # The marked ones: both reported-but-not-told entries confirmed, the left-out fact confirmed told.
     assert spot["marked"]["messages"] == 3 and spot["marked"]["over_rate"] == 1.0 and spot["marked"]["under_rate"] == 1.0
     assert (spot["over_marks_confirmed"], spot["over_marks_checked"]) == (2, 2)
+    # Of the first tellings asked about, the coffee one told nothing; the later hamster one is no first telling.
+    assert spot["first"]["over"] >= 1 and spot["first"]["reported"] >= 1
     assert (spot["under_marks_confirmed"], spot["under_marks_checked"]) == (1, 1)
     assert spot["random"]["messages"] == 1
     # The whole run: the three marked messages as asked, the one drawn of the four unmarked ones times four.
@@ -444,6 +453,19 @@ def test_the_spot_check_asks_once_per_message_and_gives_rates_and_cost(run_dir):
     # An id the model made up is not one of the candidates and is dropped.
     stored = [json.loads(line) for line in (tasks_module.eval_dir(run_dir) / ledger_check.SPOT_FILE).read_bytes().decode("utf-8").splitlines()]
     assert all("no-such-fact" not in row["said"] for row in stored)
+    # Another version of the question is another question: every message is asked again.
+    monkeypatch.setattr(ledger_check, "PROMPT_VERSION", ledger_check.PROMPT_VERSION + 1)
+    assert asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=StandIn(), log=lambda _line: None))["asked"] == 4
+    monkeypatch.undo()
+
+
+def test_a_fact_told_in_part_is_neither_over_reported_nor_told(run_dir):
+    # The coffee entry: the model says the message tells it in part.
+    asyncio.run(ledger_check.spot_check(run_dir, model=MODEL, chat=StandIn(partly=("coffee",)), log=lambda _line: None))
+    spot = ledger_check.summary(run_dir, _messages(run_dir), ledger_check.literal(run_dir))["spot"]
+    assert spot["marked"]["partly"] == 1 and spot["marked"]["over"] == 1
+    assert (spot["over_marks_confirmed"], spot["over_marks_checked"]) == (1, 2)
+    assert spot["first"]["partly"] == 1
 
 
 def test_the_spot_check_sample_is_the_same_every_time(run_dir):
