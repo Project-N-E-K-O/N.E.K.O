@@ -2671,6 +2671,10 @@ _PROACTIVE_BRACKET_TAG_RE = re.compile(
 )
 
 
+# Markdown link target right after a ``[label]``; matched at an explicit pos.
+_PROACTIVE_LINK_TARGET_RE = re.compile(r"\([^()\s]+\)")
+
+
 _PROACTIVE_LEGAL_TAG_RE = re.compile(
     r"^\[(CHAT|WEB|PASS|MUSIC|MEME)\]\s*", re.IGNORECASE
 )
@@ -2890,6 +2894,9 @@ def _starts_with_proactive_source_tag(text: str) -> bool:
 def _recover_proactive_bracket_source(match: re.Match[str]) -> str:
     """Recover only bracket labels made entirely of known source names."""
     square, ascii_paren, wide_paren = match.groups()
+    if square is not None and _PROACTIVE_LINK_TARGET_RE.match(match.string, match.end()):
+        # ``[屏幕/插件](url)`` is a Markdown link label, not a leaked source.
+        return ""
     label = square or ascii_paren or wide_paren
     parts = re.split(r"[/／]", label)
     if square is None and len(parts) == 1:

@@ -283,6 +283,11 @@ def test_phase2_replays_model_parenthesized_source_label():
             "参考这里：\n[屏幕/插件](https://example.org) 里能改。",
         ),
         ("参考这里：\n[屏幕/插件]里能改。", "参考这里：\n里能改。"),
+        (
+            "[屏幕/插件](https://example.org) 里能改。",
+            "[屏幕/插件](https://example.org) 里能改。",
+        ),
+        ("[屏幕/插件]里能改。", "里能改。"),
         ("给你推荐一首歌：", "给你推荐一首歌："),
         ("Guess what:", "Guess what:"),
         ("（屏幕）看起来有点亮。\n插件安装好了。", "（屏幕）看起来有点亮。\n插件安装好了。"),
@@ -346,6 +351,24 @@ async def test_phase2_pass_revealed_by_unwrapping_is_not_delivered(monkeypatch, 
     generated = await _generate(mgr, [raw])
     assert generated.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_MODEL_PASS
     assert not generated.response_text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "[CHAT][屏幕/插件](https://example.org) 里能改。",
+        "[屏幕/插件](https://example.org) 里能改。",
+    ],
+)
+async def test_phase2_keeps_first_line_markdown_link(monkeypatch, raw):
+    _patch_runtime_guards(monkeypatch)
+    body = "[屏幕/插件](https://example.org) 里能改。"
+    for chunks in ([raw], list(raw)):
+        generated = await _generate(
+            _FakeManager(), chunks, expects_source_tag=raw.startswith("[CHAT]"),
+        )
+        assert generated.response_text == body
 
 
 @pytest.mark.asyncio
