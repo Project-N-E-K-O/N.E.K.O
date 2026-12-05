@@ -59,7 +59,14 @@ def apply_overrides(config: LauncherConfig, args: argparse.Namespace) -> Launche
 def run_once(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> int:
     """Run the pipeline; return once the backend is ready (or failed)."""
     pipeline = Pipeline(config, bus)
-    result = pipeline.run(dry_run=dry_run)
+    try:
+        result = pipeline.run(dry_run=dry_run)
+    except KeyboardInterrupt:
+        # Ctrl+C during update/build/dev-server/readiness: stop what this run started.
+        bus.write("收到 Ctrl+C")
+        pipeline.stop_backend()
+        pipeline.stop_dev_servers()
+        return 130
     if not result.ok:
         failure = result.failure
         assert failure is not None
@@ -78,6 +85,8 @@ def run_once(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> int:
         print("\n" + report + "\n", flush=True)
         # A bad repository path is a usage error, not a startup failure.
         return 2 if result.kind == KIND_REPO else 1
+    if result.report.frontend_degraded:
+        bus.write("警告：前端产物缺失，页面可能不可用（下次启动会重试构建）")
     if result.backend is None or result.report.attached:
         # Nothing in this process keeps the dev servers alive, so stop them.
         pipeline.stop_dev_servers()

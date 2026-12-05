@@ -33,6 +33,7 @@ class RunReport:
     diverged: bool = False
     deps_synced: bool = False
     frontend_action: str = ""
+    frontend_degraded: bool = False
     attached: bool = False
     ready: bool = False
     instance_id: str = ""
@@ -102,6 +103,14 @@ class Pipeline:
 
     def _save_state(self) -> None:
         self._state.save(self._state_file)
+
+    def _record_deps_result(self, project: str, installed: bool) -> None:
+        """Persist the retry flag for one frontend project as soon as it is known."""
+        if installed:
+            self._state.node_deps_pending.pop(project, None)
+        else:
+            self._state.node_deps_pending[project] = True
+        self._save_state()
 
     def _fail(
         self,
@@ -174,11 +183,17 @@ class Pipeline:
 
         if config.frontend.mode == "dev":
             report.frontend_action = "dev-server"
-            self.state("启动前端 dev server", "热更新模式")
-            self.dev_servers = frontend_mod.start_dev_servers(config, self.bus, dry_run=dry_run)
-            if not self.dev_servers and not dry_run:
-                self.bus.write("没有 dev server 成功启动，前端可能不可用")
-                report.frontend_action = "dev-server-failed"
+            # The backend still serves the packaged frontends, so a fresh checkout
+            # (or a previous failed build) needs one build before the dev server.
+            if frontend_mod.frontend_outputs_missing(repo) or self._state.frontend_pending:
+                self.state("构建前端", "dev 模式缺少产物，先构建一次")
+                built = frontend_mod.build_frontend(config, self.bus, dry_run=dry_run)
+                if not dry_run:
+                    self._state.frontend_pending = not built
+                    self._save_state()
+                report.frontend_degraded = not built and frontend_mod.frontend_outputs_missing(repo)
+                if report.frontend_degraded:
+                    self.bus.write("前端产物缺失，页面可能不可用（下次启动会重试构建）")
         else:
             frontend_needed = (
                 frontend_mod.frontend_files_changed(paths)
@@ -194,6 +209,9 @@ class Pipeline:
                 if not dry_run:
                     self._state.frontend_pending = not built
                     self._save_state()
+                report.frontend_degraded = not built and frontend_mod.frontend_outputs_missing(repo)
+                if report.frontend_degraded:
+                    self.bus.write("前端产物缺失，页面可能不可用（下次启动会重试构建）")
             else:
                 report.frontend_action = "skipped"
                 self.bus.write("前端源码无变化，跳过构建")
@@ -204,10 +222,7 @@ class Pipeline:
 
         if not config.launch.enabled:
             self.bus.write("配置里关闭了启动")
-            self.stop_dev_servers()
-            return PipelineResult(
-                ok=True, report=report, dev_servers=[], kind=""
-            )
+            return PipelineResult(ok=True, report=report, dev_servers=[], kind="")
 
         backend = backend_mod.Backend(config, self.bus)
         self.backend = backend
@@ -228,11 +243,27 @@ class Pipeline:
             report.instance_id = snapshot.instance_id
             report.ports = dict(backend.ports)
             if snapshot.ready:
+                self.bus.write("复用已在运行的后端，本次不启动前端 dev server")
                 self.state("已就绪", f"复用实例 {snapshot.instance_id[:8]}")
                 return PipelineResult(
-                    ok=True, report=report, backend=backend, dev_servers=list(self.dev_servers)
+                    ok=True, report=report, backend=backend, dev_servers=[]
                 )
             self.bus.write("复用实例在确认前失联，改为自行启动")
+
+        if config.frontend.mode == "dev":
+            self.state("启动前端 dev server", "热更新模式")
+            self.dev_servers = frontend_mod.start_dev_servers(
+                config,
+                self.bus,
+                dry_run=dry_run,
+                changed_paths=paths,
+                pending=self._state.node_deps_pending,
+                on_started=self.dev_servers.append,
+                on_deps_result=self._record_deps_result,
+            )
+            if not self.dev_servers and not dry_run:
+                self.bus.write("没有 dev server 成功启动，前端可能不可用")
+                report.frontend_action = "dev-server-failed"
 
         try:
             backend.spawn()

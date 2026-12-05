@@ -315,49 +315,57 @@ def wait_until_ready(
     on_progress: Callable[[str], None] | None = None,
     should_stop: Callable[[], bool] | None = None,
 ) -> ReadyResult:
-    """Race the structured event against health checks; extend while the child lives."""
+    """Wait for one readiness contract: healthy services, one expected instance.
+
+    ``startup_ready`` is a hint, not a substitute: the health probe must agree,
+    exactly like the pure-health path. A launcher that only trusts the event would
+    accept a backend whose services already died between the event and the probe.
+    """
     started = time.monotonic()
     base_deadline = started + config.startup.timeout_seconds
     hard_deadline = started + max(config.startup.timeout_seconds, config.startup.slow_seconds)
     deadline = base_deadline
     identity_warned = False
+    event_warned = False
 
     while True:
         if should_stop is not None and should_stop():
             return ReadyResult(ready=False, reason="用户取消了启动")
 
-        if backend.saw_ready_event():
-            snapshot = backend.healthy()
+        snapshot = backend.healthy()
+        event_ready = backend.saw_ready_event()
+        expected = getattr(backend, "instance_id", "")
+        expected_matches = not expected or snapshot.instance_id == expected
+
+        if snapshot.ready and expected_matches:
+            if on_progress and not event_ready:
+                on_progress("三个服务已就绪，正在确认实例标识")
             return ReadyResult(
                 ready=True,
-                reason="startup_ready",
-                instance_id=backend.instance_id or snapshot.instance_id,
+                reason="startup_ready" if event_ready else "health",
+                instance_id=snapshot.instance_id,
                 ports=dict(backend.ports),
             )
 
-        snapshot = backend.healthy()
-        if snapshot.ready:
-            expected = backend.instance_id
-            if not expected or snapshot.instance_id == expected:
-                if on_progress:
-                    on_progress("三个服务已就绪，正在确认实例标识")
-                return ReadyResult(
-                    ready=True,
-                    reason="health",
-                    instance_id=snapshot.instance_id,
-                    ports=dict(backend.ports),
-                )
+        if event_ready and not snapshot.ready and not event_warned:
+            event_warned = True
+            if on_progress:
+                on_progress("已收到启动完成事件，等待健康检查确认")
+            bus = getattr(backend, "bus", None)
+            if bus is not None:
+                bus.write("收到 startup_ready，但 /health 尚未全部就绪，继续等待")
+
+        if snapshot.ready and not expected_matches and not identity_warned:
             # Another launcher won the same ports; keep waiting for our instance.
-            if not identity_warned:
-                identity_warned = True
-                if on_progress:
-                    on_progress("端口上的实例标识与本进程不一致，继续等待")
-                bus = getattr(backend, "bus", None)
-                if bus is not None:
-                    bus.write(
-                        f"端口上运行的是实例 {snapshot.instance_id[:8]}，"
-                        f"本进程是 {expected[:8]}，继续等待"
-                    )
+            identity_warned = True
+            if on_progress:
+                on_progress("端口上的实例标识与本进程不一致，继续等待")
+            bus = getattr(backend, "bus", None)
+            if bus is not None:
+                bus.write(
+                    f"端口上运行的是实例 {snapshot.instance_id[:8]}，"
+                    f"本进程是 {expected[:8]}，继续等待"
+                )
 
         if backend.saw_failure_event():
             return ReadyResult(ready=False, reason=backend.failure_message, exit_code=backend.exit_code)

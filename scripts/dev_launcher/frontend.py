@@ -10,7 +10,7 @@ import sys
 import threading
 import time
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from scripts.maintain_local import BUILD_OUTPUTS
@@ -126,16 +126,22 @@ def build_frontend(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> boo
 # --------------------------------------------------------------------------- #
 
 
-def ensure_node_dependencies(directory: Path, bus: LogBus, *, timeout: float) -> bool:
-    """Install with the lockfile when ``node_modules`` is absent; skip otherwise."""
-    if (directory / "node_modules").is_dir():
+#: Per-project files whose change means ``node_modules`` may be stale.
+NODE_DEPENDENCY_FILES = ("package.json", "package-lock.json")
+
+
+def ensure_node_dependencies(
+    directory: Path, bus: LogBus, *, timeout: float, reinstall: bool = False
+) -> bool:
+    """Install with the lockfile when needed; skip a complete, up-to-date tree."""
+    if not reinstall and (directory / "node_modules").is_dir():
         return True
     npm = shutil.which("npm")
     if npm is None:
         bus.write(f"找不到 npm，无法为 {directory.name} 安装前端依赖")
         return False
     command = [npm, "ci"] if (directory / "package-lock.json").is_file() else [npm, "install"]
-    bus.write(f"{directory.name} 缺少 node_modules，执行 {' '.join(command)} …")
+    bus.write(f"{directory.name} 需要安装前端依赖，执行 {' '.join(command)} …")
     try:
         completed = subprocess.run(
             command, cwd=str(directory), timeout=timeout, capture_output=True, text=True, encoding="utf-8"
@@ -149,6 +155,17 @@ def ensure_node_dependencies(directory: Path, bus: LogBus, *, timeout: float) ->
         return False
     bus.write(f"{directory.name} 前端依赖已安装")
     return True
+
+
+def project_directory(repo: Path, name: str) -> Path:
+    """Accept both ``plugin-manager`` and ``frontend/plugin-manager``."""
+    return repo / name if "/" in name else repo / "frontend" / name
+
+
+def node_dependencies_stale(paths: Sequence[str], project_relative: str) -> bool:
+    """True when this project's ``package.json`` / lockfile changed in the update."""
+    prefix = project_relative.rstrip("/")
+    return any(path in {f"{prefix}/{name}" for name in NODE_DEPENDENCY_FILES} for path in paths)
 
 
 @dataclasses.dataclass
@@ -204,17 +221,33 @@ def terminate_process_tree(process: subprocess.Popen, *, timeout: float = 15.0) 
         process.wait()
 
 
-def start_dev_servers(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> list[DevServer]:
-    """Start one vite dev server per configured project and wait until it listens."""
+def start_dev_servers(
+    config: LauncherConfig,
+    bus: LogBus,
+    *,
+    dry_run: bool,
+    changed_paths: Sequence[str] = (),
+    pending: dict[str, bool] | None = None,
+    on_started: Callable[[DevServer], None] | None = None,
+    on_deps_result: Callable[[str, bool], None] | None = None,
+) -> list[DevServer]:
+    """Start one vite dev server per configured project and wait until it listens.
+
+    ``on_started`` runs as soon as each server is ready, so an interruption while a
+    later project is still starting can still stop the earlier ones. ``on_deps_result``
+    reports every install attempt so the caller can persist a retry flag.
+    """
     repo = config.repo.path
     npm = shutil.which("npm")
     if npm is None:
         bus.write("找不到 npm，跳过 dev server")
         return []
     servers: list[DevServer] = []
+    pending_flags = pending if pending is not None else {}
     port = config.frontend.dev_port
     for name in config.frontend.dev_servers:
-        directory = repo / name if "/" in name else repo / "frontend" / name
+        directory = project_directory(repo, name)
+        relative = directory.relative_to(repo).as_posix()
         if not (directory / "package.json").is_file():
             bus.write(f"跳过 dev server：{directory} 不存在")
             continue
@@ -222,8 +255,17 @@ def start_dev_servers(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> 
             bus.write(f"（模拟）在 {directory.name} 启动 npm run dev（端口 {port}）")
             port += 1
             continue
-        if not ensure_node_dependencies(directory, bus, timeout=config.frontend.build_timeout_seconds):
+        reinstall = node_dependencies_stale(changed_paths, relative) or bool(pending_flags.get(relative))
+        installed = ensure_node_dependencies(
+            directory, bus, timeout=config.frontend.build_timeout_seconds, reinstall=reinstall
+        )
+        if on_deps_result is not None:
+            on_deps_result(relative, installed)
+        if not installed:
+            pending_flags[relative] = True
+            port += 1
             continue
+        pending_flags.pop(relative, None)
         try:
             process = subprocess.Popen(
                 [npm, "run", "dev", "--", "--port", str(port), "--strictPort"],
@@ -242,22 +284,34 @@ def start_dev_servers(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> 
         output: deque[str] = deque(maxlen=200)
         threading.Thread(target=_pipe, args=(process, output), daemon=True).start()
 
-        deadline = time.monotonic() + config.frontend.dev_start_timeout_seconds
-        while time.monotonic() < deadline:
-            if _port_open(port):
-                break
-            if process.poll() is not None:
-                break
-            time.sleep(0.3)
+        try:
+            deadline = time.monotonic() + config.frontend.dev_start_timeout_seconds
+            while time.monotonic() < deadline:
+                if _port_open(port):
+                    break
+                if process.poll() is not None:
+                    break
+                time.sleep(0.3)
 
-        if process.poll() is not None or not _port_open(port):
-            reason = f"进程退出（exit {process.returncode}）" if process.poll() is not None else "端口未监听"
-            bus.write(f"dev server 未就绪（{directory.name}，{reason}）：{' / '.join(list(output)[-3:])}")
+            if process.poll() is not None or not _port_open(port):
+                reason = (
+                    f"进程退出（exit {process.returncode}）"
+                    if process.poll() is not None
+                    else "端口未监听"
+                )
+                bus.write(f"dev server 未就绪（{directory.name}，{reason}）：{' / '.join(list(output)[-3:])}")
+                terminate_process_tree(process)
+                port += 1
+                continue
+        except BaseException:
+            # Ctrl+C (or any failure) while this server was starting: do not leak it.
             terminate_process_tree(process)
-            port += 1
-            continue
+            raise
 
-        servers.append(DevServer(name=directory.name, port=port, process=process, output=output))
+        server = DevServer(name=directory.name, port=port, process=process, output=output)
+        servers.append(server)
+        if on_started is not None:
+            on_started(server)
         bus.write(f"dev server 已启动：{directory.name} -> http://localhost:{port}（PID {process.pid}）")
         port += 1
     return servers

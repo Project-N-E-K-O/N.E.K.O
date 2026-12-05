@@ -1,9 +1,13 @@
 """Persist what a previous run could not finish.
 
-A failed ``uv sync`` or frontend build must be retried on the next launch even
-though the checkout already moved to the new commit (a plain diff would be empty
-and the step would look unnecessary). The record lives next to the config file,
-never inside the checkout.
+A failed ``uv sync``, frontend build, or ``npm ci`` must be retried on the next
+launch even though the checkout already moved to the new commit (a plain diff
+would be empty and the step would look unnecessary).
+
+The record lives outside the checkout by default, or wherever ``[state].path``
+points; when the config sits in the repository root the default file name is
+ignored by ``.gitignore`` so the launcher never dirties the tree it is about to
+update.
 """
 
 from __future__ import annotations
@@ -19,6 +23,8 @@ from .config import LauncherConfig
 class LaunchState:
     deps_pending: bool = False
     frontend_pending: bool = False
+    #: Per frontend project: an install still has to be (re)done.
+    node_deps_pending: dict[str, bool] = dataclasses.field(default_factory=dict)
 
     @classmethod
     def load(cls, path: Path | None) -> LaunchState:
@@ -30,9 +36,16 @@ class LaunchState:
             return cls()
         if not isinstance(raw, dict):
             return cls()
+        node_pending = raw.get("node_deps_pending")
+        if not isinstance(node_pending, dict):
+            # Older state files have no such field; treat it as empty.
+            node_pending = {}
         return cls(
             deps_pending=bool(raw.get("deps_pending")),
             frontend_pending=bool(raw.get("frontend_pending")),
+            node_deps_pending={
+                str(key): bool(value) for key, value in node_pending.items() if isinstance(key, str)
+            },
         )
 
     def save(self, path: Path | None) -> None:
@@ -47,7 +60,9 @@ class LaunchState:
 
 
 def state_path(config: LauncherConfig) -> Path | None:
-    """``dev_launcher.toml`` -> ``dev_launcher.state.json``; None without a config file."""
+    """``[state].path`` when configured, else ``<config>.state.json`` next to the config."""
+    if config.state_path is not None:
+        return config.state_path
     if config.config_path is None:
         return None
     return config.config_path.with_name(config.config_path.stem + ".state.json")

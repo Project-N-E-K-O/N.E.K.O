@@ -48,6 +48,7 @@ timeout_seconds = 30
 # 可选镜像，按顺序在直连之前尝试。
 # ⚠️ 配置镜像 = 完全信任它提供的代码：镜像内容不会与官方仓库做任何签名或哈希校验。
 mirrors = []
+# 只能是 origin：官方仓库校验只覆盖 origin，其它值会在启动前报错。
 remote = "origin"
 
 [frontend]
@@ -68,6 +69,11 @@ command = ["uv", "run", "python", "launcher.py"]
 [startup]
 timeout_seconds = 45       # 进程还活着就延长到 slow_seconds
 slow_seconds = 180
+
+[state]
+# 记录「依赖 / 前端构建 / npm 安装」未完成状态的文件；默认写在配置文件旁边，
+# 仓库根目录下的 dev_launcher.state.json 已被 .gitignore 忽略，不会弄脏工作区。
+# path = "D:/somewhere/dev_launcher.state.json"
 ```
 
 ## 行为约定
@@ -84,11 +90,16 @@ slow_seconds = 180
 - **依赖按需**：`pyproject.toml` / `uv.lock` / `requirements.txt` 有变化才 `uv sync`；
   失败会记下来，下次启动重试。
 - **前端按需**：`frontend/` 或构建脚本有变化、或 `maintain_local.BUILD_OUTPUTS` 缺失时才构建；
-  失败同样下次重试。`mode = "dev"` 时改为装依赖并起 `npm run dev`，等端口真正监听才算启动成功。
+  失败同样下次重试。构建失败且产物仍缺失时只降级警告（页面可能不可用），不阻止启动。
+- **dev 模式**：产物缺失或上次构建失败时先构建一次，再启动 `npm run dev`；项目的
+  `package.json` / `package-lock.json` 有变化、上次安装失败、或 `node_modules` 缺失时才会重装，
+  安装成功后清除重试标记。等端口真正监听才算启动成功。
+- **复用已有后端时**：不启动前端 dev server（避免白起 vite 又被立刻关掉），日志会说明跳过。
 - **就绪判定不只看端口**：三个服务的 `/health` 必须都返回 `app = "N.E.K.O"`、`status = ok`，
   且 `instance_id` 与本进程从 `port_event` / `port_plan` 拿到的实例标识一致。
-- **失败要清干净**：本次拉起的后端和 dev server 在失败、超时、取消时都会被停掉，
-  不会留下占端口的残留进程；成功启动后交给 CLI 管理（复用的已有实例不会被停）。
+- **失败要清干净**：本次拉起的后端和 dev server 在失败、超时、取消（含启动过程中的
+  Ctrl+C）时都会被停掉，不会留下占端口的残留进程；成功启动后交给 CLI 管理
+  （复用的已有实例不会被停）。
 
 ## 测试
 

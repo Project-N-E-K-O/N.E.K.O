@@ -299,3 +299,5 @@ plugin/plugins/data/user_profile_cache.json
 
 # Developer-mode launcher (scripts/dev_launcher) local config
 /dev_launcher.toml
+/dev_launcher.state.json
+/dev_launcher.state.json.tmp

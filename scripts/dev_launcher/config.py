@@ -112,6 +112,17 @@ def _num(value: object, key: str) -> float:
     return float(value)
 
 
+def _remote(value: object) -> str:
+    """Reject any remote other than ``origin``: only origin gets the official check."""
+    remote = _str(value, "update.remote")
+    if remote != "origin":
+        raise ConfigError(
+            "'update.remote' must be 'origin'; the official-repository check only covers origin. "
+            "Use 'update.mirrors' for an alternative mirror."
+        )
+    return remote
+
+
 def _str_list(value: object, key: str) -> tuple[str, ...]:
     if value is None:
         return ()
@@ -153,7 +164,7 @@ def load_config(path: Path) -> LauncherConfig:
         enabled=_bool(update_raw.get("enabled", True), "update.enabled"),
         timeout_seconds=_num(update_raw.get("timeout_seconds", 30), "update.timeout_seconds"),
         mirrors=_str_list(update_raw.get("mirrors"), "update.mirrors"),
-        remote=_str(update_raw.get("remote", "origin"), "update.remote"),
+        remote=_remote(update_raw.get("remote", "origin")),
     )
 
     frontend_raw = _table(raw, "frontend")
@@ -235,7 +246,10 @@ branch = "main"
 [update]
 enabled = true
 timeout_seconds = 30
-mirrors = []               # 可选镜像，按顺序尝试
+# 可选镜像，在直连之前按顺序尝试。
+# 配置镜像 = 完全信任它提供的代码：不会与官方仓库做任何签名或哈希校验。
+mirrors = []
+# 只能是 origin：官方仓库校验只覆盖 origin，其它值会在启动前报错。
 remote = "origin"
 
 [frontend]
@@ -260,4 +274,9 @@ timeout_seconds = 45       # 起过后端仍存活时自动延长到 slow_second
 slow_seconds = 180
 show_elapsed_after_seconds = 12
 
+[state]
+# 记录「依赖 / 前端构建 / npm 安装」未完成状态的文件。
+# 默认写在配置文件旁边（dev_launcher.toml -> dev_launcher.state.json）；
+# 仓库根目录下的该文件名已被 .gitignore 忽略，不会把工作区弄脏。
+# path = "D:/somewhere/dev_launcher.state.json"
 """
