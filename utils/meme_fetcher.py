@@ -172,6 +172,11 @@ class _MemeSourceBreaker:
     The first search after that is a probe (other searches keep skipping
     while it runs): success puts the source back in normal use, failure skips
     it for another cooldown. Nothing is persisted.
+
+    The breaker only gates new searches. A search already under way when it
+    opens finishes its own retries (at most max_retries requests), and if it
+    then gets a page that success closes the breaker: a page fetched just now
+    is newer evidence than the failures that opened it.
     """
 
     def __init__(self, label: str) -> None:
@@ -357,6 +362,11 @@ class _TlsFallbackMemeSource(_MemeSourceFetcher):
                 logger.error(f"{label}发生非预期异常: {e}")
                 last_exception = e
 
+            # Mark only once the whole attempt, SECLEVEL=1 retry included, has
+            # failed. Fabiaoqing fails the default handshake on every search and
+            # gets its page from the downgraded request; when Doutupk answers
+            # first, Fabiaoqing is cancelled during that request. Counting the
+            # first handshake failure would bench a working source.
             ticket.attempt_failed = True
             # Exponential-backoff sleep
             if attempt < max_retries - 1:

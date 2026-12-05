@@ -406,6 +406,32 @@ async def test_search_cancelled_before_any_attempt_failed_counts_nothing(net):
     assert net.count() == MEME_SOURCE_FAILURE_THRESHOLD + 2
 
 
+async def test_race_loser_cancelled_during_downgrade_counts_nothing(net):
+    """Fabiaoqing today: default handshake fails, the SECLEVEL=1 request works.
+    When Doutupk answers first, Fabiaoqing is cancelled while that request is
+    in flight. That is not a failure, or a working source would be skipped."""
+    never = asyncio.Event()
+
+    async def respond(request, downgraded):
+        if not downgraded:
+            raise _cipher_handshake_failure(request)
+        await never.wait()
+
+    net.respond = respond
+    rounds = MEME_SOURCE_FAILURE_THRESHOLD + 2
+    for i in range(rounds):
+        sent_before = net.count()
+        task = asyncio.create_task(_search(FabiaoqingFetcher))
+        await _until(lambda: net.count(downgraded=True) > i)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert net.count() == sent_before + 2
+
+    net.respond = lambda request, downgraded: httpx.Response(200, text=FABIAOQING_HTML)
+    assert len(await _search(FabiaoqingFetcher)) == 1
+
+
 async def test_cancelled_probe_frees_the_probe_slot(net):
     def fail(request, downgraded):
         raise _expired_certificate(request)
