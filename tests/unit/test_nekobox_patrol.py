@@ -626,15 +626,19 @@ def test_a_baseline_whose_report_an_earlier_version_wrote_is_read_again_before_i
     earlier = {key: value for key, value in json.loads(path.read_bytes()).items() if key != "format"}
     path.write_bytes(json.dumps(earlier).encode("utf-8"))
     rebuilt = []
+    judges = []
 
-    def rebuild_report(run_dir, **_kwargs):
+    def rebuild_report(run_dir, **kwargs):
         rebuilt.append(run_dir.name)
+        judges.append(kwargs.get("judge"))
         path.write_bytes(json.dumps({**earlier, "format": report_module.REPORT_FORMAT}).encode("utf-8"))
 
     monkeypatch.setattr(patrol.pipeline, "rebuild_report", rebuild_report, raising=False)
     second = _go(patrolled, 60.0, {"retention_active": 0.5})
     # Built again with what is on file, then compared like any other.
     assert rebuilt == ["smoke-run1"] and second["baseline_report_rebuilt"] == "smoke-run1"
+    # With the judge the report was made with, not whoever judged most.
+    assert judges == [earlier.get("judge_used") or "auto"]
     assert second["comparison"]["regressions"] == ["retention_active"] and second["exit_code"] == patrol.EXIT_REGRESSION
     third = _go(patrolled, 80.0, {"retention_active": 0.8})
     assert rebuilt == ["smoke-run1"] and "baseline_report_rebuilt" not in third, "a report of this make is read as it is"
@@ -654,3 +658,24 @@ def test_a_baseline_whose_report_an_earlier_version_wrote_is_read_again_before_i
     # A run that failed keeps the code that says so.
     patrolled["next"]["failure"] = "stack died"
     assert _go(patrolled, 10.0, {"retention_active": 0.1})["exit_code"] == patrol.EXIT_RUN_FAILED
+
+
+def test_a_baseline_built_again_keeps_its_judge_and_falls_back_when_that_judge_has_nothing_left(tmp_path, monkeypatch):
+    run_dir = tmp_path / "smoke-old"
+    report_path = tasks_module.eval_dir(run_dir) / report_module.REPORT_JSON
+    report_path.parent.mkdir(parents=True)
+    report_path.write_bytes(json.dumps({"run": run_dir.name, "format": 1, "judge_used": "mcp:claude"}).encode("utf-8"))
+    asked = []
+
+    def rebuild_report(run_dir, *, judge="auto"):
+        asked.append(judge)
+        if judge == "mcp:claude":
+            raise tasks_module.TaskError("no verdicts by 'mcp:claude'")
+        report_path.write_bytes(json.dumps({"run": run_dir.name, "format": report_module.REPORT_FORMAT, "judge_used": "model:m"}).encode("utf-8"))
+
+    monkeypatch.setattr(patrol.pipeline, "rebuild_report", rebuild_report)
+    said = []
+    result = {}
+    rebuilt = patrol._baseline_report(run_dir, result, said.append)
+    assert asked == ["mcp:claude", "auto"] and rebuilt["judge_used"] == "model:m"
+    assert result["baseline_report_rebuilt"] == run_dir.name and any("mcp:claude" in line for line in said)
