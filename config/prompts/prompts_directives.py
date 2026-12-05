@@ -591,10 +591,12 @@ _CUE_SPACELESS, _CUE_JA_SHARED, _CUE_SPACED_RE = _build_cue_matchers()
 #     else ("别提了", "别老提", "别问我", "别叫我", "别提 谢谢") keeps the cue.
 _BIE_WORD_HEADS = "特分区區个個性级級类類识識"
 _BIE_WORD_RE = re.compile(rf"(?<=[{_BIE_WORD_HEADS}])[别別]")
+# Only words that cannot also open a request: 提到 / 提起 / 提前 are left out
+# on purpose, because "别提到…" / "别提起…" are themselves ways to say it.
 _BIE_ORDINARY_NEXT = re.compile(
-    r"(?:说明|說明|说法|說法|说一|說一|提醒|提升|提高|提出|提供|提示|提前|提到|提起来"
+    r"(?:说明|說明|说法|說法|说一|說一|提醒|提升|提高|提供|提示"
     r"|推荐|推薦|推广|推廣|推出|谈话|談話|谈判|談判|问题|問題|问候|問候"
-    r"|讲究|講究|讲话|講話|讨论会|討論會|聊天)"
+    r"|讲究|講究|讨论会|討論會)"
 )
 # Characters before the head that make the head end another word, so the 别
 # that follows starts the request. Arabic digits included (full-width ones
