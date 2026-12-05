@@ -371,7 +371,7 @@ def test_the_block_of_a_moment_says_where_things_stand_and_nothing_of_the_future
     assert block.startswith("———— 第1天 周一 21:05，晚上")
     assert "你上次离开是 12 小时 45 分钟前（第1天 08:20），你没关窗口就走开了。" in block
     assert "这期间电脑关过机" in block
-    assert "你走开之后它又发来 1 条（你现在才看到）：\n[08:25 #7] Neko：still there?" in block
+    assert "你走开之后它发来 1 条（你现在才看到），最后一条是 08:25，之后它没有再发：\n[08:25 #7] Neko：still there?" in block
     assert "[d1-e-1] trip next Wednesday（今天的事；很想说；这几天找机会提一句）" in block
     assert "trip moved to Friday" not in block  # tomorrow has not happened
     assert set(new) == {"d1-m-1", "d1-e-1"} and block.endswith("聊天窗口现在是关着的。")
@@ -383,6 +383,24 @@ def test_the_block_of_a_moment_says_where_things_stand_and_nothing_of_the_future
         session_kind="morning", sim_now=dt.datetime(2027, 3, 1, 8, 0), sim_day=1, character_name="Neko", window_open=True,
     ), shown=set())
     assert "上次" not in first and first.endswith("聊天窗口开着。")
+    # Back at the window she left open, at a window the server dropped, at an application that is not running.
+    def tail(**fields):
+        view = su.MomentView(session_kind="noon", sim_now=dt.datetime(2027, 3, 1, 12, 30), sim_day=1, character_name="Neko", **fields)
+        return su.build_moment_block(persona, ledger, view, shown=set())[0].splitlines()[-1]
+
+    assert tail(window_open=True, same_window=True) == "聊天窗口一直开着，还是你走开时那个。"
+    assert tail(window_dropped=True) == "聊天窗口还开着，但和它断开了连接，要用先 open_app 重新连上。"
+    assert tail(app_running=False, app_down="quit") == "软件现在没在运行，要用先 open_app（会先启动软件）。"
+    # What happened to the computer meanwhile, and where she is that day.
+    lid = su.MomentView(session_kind="noon", sim_now=dt.datetime(2027, 3, 1, 12, 30), sim_day=1, character_name="Neko",
+                        last_left=dt.datetime(2027, 3, 1, 8, 20), last_left_day=1, last_how="close_window", closed=["work:lid", "restart"])
+    text = su.build_moment_block(persona, ledger, lid, shown=set())[0]
+    # The lid says what closing it does, and does not say that nothing restarted since.
+    assert "出门上班时你合上电脑带走了，现在才打开（合盖不会关软件）" in text and "电脑自己重启过一次（装更新）" in text
+    assert "没有重开过" not in text
+    assert "中午，在公司午休的时候" in text
+    at_home = su.MomentView(session_kind="noon", sim_now=dt.datetime(2027, 3, 6, 12, 30), sim_day=6, character_name="Neko", home_day=True)
+    assert "中午，在家" in su.build_moment_block(persona, ledger, at_home, shown=set())[0]
 
 
 def test_how_long_ago_reads_like_a_person_says_it():
@@ -413,7 +431,8 @@ def test_the_tools_are_the_six_she_acts_through_and_their_arguments_are_read_len
     assert all(tool["type"] == "function" and tool["parameters"]["additionalProperties"] is False for tool in tools.TOOLS)
     leave = next(tool for tool in tools.TOOLS if tool["name"] == "leave")
     # Leaving the window open is how she leaves as a rule; closing it is for going off to work (owner, 12-05).
-    assert leave["parameters"]["properties"]["how"]["enum"] == ["walk_away", "close_window"]
+    # Closing the lid, quitting the application and shutting the computer down are hers too.
+    assert leave["parameters"]["properties"]["how"]["enum"] == ["walk_away", "close_window", "close_lid", "quit_app", "shutdown"]
     assert "只有出门去上班" in leave["parameters"]["properties"]["how"]["description"]
     output = [
         {"type": "reasoning", "id": "rs_1", "encrypted_content": "sealed"},

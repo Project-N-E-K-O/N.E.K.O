@@ -31,7 +31,10 @@ entry so a later pass can audit it.
 Version 1 of this module was one model call per turn returning one JSON
 message, with a window of the recent conversation rebuilt every time; runs
 written with it say nothing about the writing (``run_config.json`` has no
-``simuser_writing``) and count as version 1.
+``simuser_writing``) and count as version 1. Version 2 was the first with
+tools; version 3 lets her quit the application, shut the computer down and
+close the lid of her laptop, and tells her how she finds things when she
+sits down (the window as she left it, the application restarted or not).
 """
 from __future__ import annotations
 
@@ -52,7 +55,7 @@ from tests.nekobox.simuser.tools import TOOLS, Checking, ToolCall, function_call
 
 #: How she is written. Raised whenever what she is shown or can do changes: the system prompt, the tools,
 #: the blocks. Goes into ``run_config.json`` and the report; a resumed run refuses another version.
-WRITING_VERSION = 2
+WRITING_VERSION = 3
 WRITING_NAME = "tools-append-only"
 
 WEEKDAYS = ("周一", "周二", "周三", "周四", "周五", "周六", "周日")
@@ -61,10 +64,19 @@ DAY_ROLLOVER_HOUR = 4
 #: How many days an undisclosed fact stays on her list.
 RECALL_DAYS = {"event": 2, "feeling": 2, "fact": 4, "preference": 4, "plan": 6, "correction": 6}
 SESSION_KIND_TEXT = {
-    "morning": "早上，刚起床或者在通勤路上，时间不多",
-    "noon": "中午，午休的时候",
+    "morning": "早上，出门上班前，时间不多",
+    "late_morning": "上午，在家",
+    "noon": "中午，在公司午休的时候",
+    "afternoon": "下午，在家",
     "evening": "晚上，下班回到家，比较放松",
     "late_night": "深夜，本来该睡了，睡不着",
+}
+#: The same, on a day she does not go to work (the weekend, a day the calendar keeps her at home).
+SESSION_KIND_TEXT_AT_HOME = {
+    **SESSION_KIND_TEXT,
+    "morning": "早上，在家",
+    "noon": "中午，在家",
+    "evening": "晚上，在家",
 }
 #: Longest message she may send. A longer one is not sent and she is told to write it again, never
 #: cut: she reports which facts her message disclosed, and a cut message with the report of the whole
@@ -77,15 +89,25 @@ LEFT_HOW_TEXT = {
     "close_window": "你关了聊天窗口",
     "walk_away": "你没关窗口就走开了",
     "left": "你走开了，聊天窗口没开着",
+    "close_lid": "你合上了电脑",
+    "quit_app": "你退出了软件",
+    "shutdown": "你关了机",
     "capped": "你到点不得不走了，聊天窗口关了",
     "interrupted": "你那次是被打断走开的，聊天窗口关了",
     "gave_up": "那次它一直没反应，你关了聊天窗口",
 }
-#: What the application being closed meanwhile looks like to her, by the kind of closure.
+#: What happened to the computer meanwhile, as she finds it, by what happened (``kind`` or ``kind:how``).
 CLOSED_TEXT = {
     "overnight": "电脑关过机，软件是开机后重新启动的",
+    "overnight:shutdown": "夜里电脑关了机，你坐下来才开的机，软件跟着开机启动了",
+    "overnight:lid": "夜里电脑合上了，你刚打开（合盖不会关软件）",
+    "work:shutdown": "出门上班前电脑关了机，你坐下来才开的机，软件跟着开机启动了",
+    "work:lid": "出门上班时你合上电脑带走了，现在才打开（合盖不会关软件）",
     "away": "你出门在外没带电脑，电脑一直关着，软件是刚重新启动的",
-    "crash": "软件闪退过一次，后来重新打开了",
+    "away:shutdown": "你出门在外没带电脑，电脑一直关着，软件是刚重新启动的",
+    "quit": "软件中途被退出了，电脑一直开着",
+    "restart": "电脑自己重启过一次（装更新），软件跟着开机重新启动了",
+    "crash": "软件闪退过一次",
 }
 
 RUBRIC = (
@@ -208,7 +230,8 @@ def build_system_prompt(persona: Persona, *, character_name: str) -> str:
         "它说的话你不一定要接：无聊、不好接、没心情，就 say_nothing，或者直接说你自己想说的。"
         "它问的问题你可以答，也可以不答、岔开、敷衍。它说得不对、记错了你的事，照你的脾气来。"
         "想去干别的就 wait，聊够了、烦了、有事了就 leave。走开时聊天窗口一般开着不关（walk_away），"
-        "休息一下、去忙别的、去睡觉都是这样；只有出门去上班才关掉聊天窗口（close_window）。\n"
+        "休息一下、去忙别的、去睡觉都是这样；只有出门去上班才关掉聊天窗口（close_window）。"
+        "笔记本也可以合上（close_lid），软件可以退出（quit_app），电脑可以关机（shutdown），照你自己的习惯来。\n"
         "它发来的每条消息前面有时间和编号，比如 [20:15 #37]。\n\n"
         f"{RUBRIC}\n\n"
         "# 几条规矩\n"
@@ -268,8 +291,17 @@ class MomentView:
     closed: list[str] = field(default_factory=list)
     #: What NEKO sent that she has not seen: (simulated time, conversation seq, text).
     unseen: list[tuple[dt.datetime, int, str]] = field(default_factory=list)
-    #: Whether the chat window is open as she sits down.
+    #: Whether the chat window is open as she sits down ...
     window_open: bool = False
+    #: ... still the one she walked away from ...
+    same_window: bool = False
+    #: ... or open but dropped by the server (it reconnects when she opens it).
+    window_dropped: bool = False
+    #: Whether the application is running at all; when it is not, why (a key of ``CLOSED_TEXT``'s kinds).
+    app_running: bool = True
+    app_down: str = ""
+    #: A day she does not go to work: the weekend, or a day the calendar keeps her at home.
+    home_day: bool = False
 
 
 def build_moment_block(
@@ -282,16 +314,20 @@ def build_moment_block(
     """
     now = view.sim_now
     weekday = WEEKDAYS[now.weekday()]
-    lines = [f"———— 第{view.sim_day}天 {weekday} {clock(now)}，{SESSION_KIND_TEXT.get(view.session_kind, '')} ————"]
+    kinds = SESSION_KIND_TEXT_AT_HOME if view.home_day else SESSION_KIND_TEXT
+    lines = [f"———— 第{view.sim_day}天 {weekday} {clock(now)}，{kinds.get(view.session_kind, '')} ————"]
     if view.last_left is not None:
         how = LEFT_HOW_TEXT.get(view.last_how, "你离开了")
         lines.append(
             f"你上次离开是 {gap_text((now - view.last_left).total_seconds())}前（第{view.last_left_day}天 {clock(view.last_left)}），{how}。"
         )
     for kind in dict.fromkeys(view.closed):
-        lines.append(f"这期间{CLOSED_TEXT.get(kind, '软件关过')}。")
+        lines.append(f"这期间{CLOSED_TEXT.get(kind, CLOSED_TEXT.get(kind.split(':', 1)[0], '软件关过'))}。")
     if view.unseen:
-        lines.append(f"你走开之后它又发来 {len(view.unseen)} 条（你现在才看到）：")
+        last = view.unseen[-1][0]
+        lines.append(
+            f"你走开之后它发来 {len(view.unseen)} 条（你现在才看到），最后一条是 {clock(last)}，之后它没有再发："
+        )
         lines.extend(neko_line(moment, seq, text, character_name=view.character_name) for moment, seq, text in view.unseen)
     offered = facts_on_her_mind(persona, ledger, sim_day=view.sim_day, hour=now.hour, minute=now.minute, pictures=pictures)
     new = [(fact, note) for fact, note in offered if fact.id not in shown]
@@ -309,7 +345,14 @@ def build_moment_block(
     mood = mood_now(today, hour=now.hour, minute=now.minute) if today else ""
     if mood:
         lines.append(f"现在生活里的心情：{mood}。")
-    lines.append("聊天窗口开着。" if view.window_open else "聊天窗口现在是关着的。")
+    if not view.app_running:
+        lines.append("软件现在没在运行，要用先 open_app（会先启动软件）。")
+    elif view.window_open:
+        lines.append("聊天窗口一直开着，还是你走开时那个。" if view.same_window else "聊天窗口开着。")
+    elif view.window_dropped:
+        lines.append("聊天窗口还开着，但和它断开了连接，要用先 open_app 重新连上。")
+    else:
+        lines.append("聊天窗口现在是关着的。")
     return "\n".join(lines), [fact.id for fact, _note in new]
 
 

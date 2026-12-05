@@ -8,7 +8,7 @@ no route to, and reads no state of, the product apps.
 Routes (all under ``/nekobox``):
 
 - ``GET  /state``       -- simulated and real time, readiness, what is in flight
-- ``POST /advance``     -- fast-forward to a simulated time, wake point by wake point
+- ``POST /advance``     -- fast-forward to a simulated time, wake point by wake point (or in one jump)
 - ``POST /wait_quiet``  -- wait in real time until nothing is in flight
 - ``GET  /timers``      -- pending timers with who scheduled them (diagnostics)
 - ``GET  /calls``       -- outbound calls finished since a cursor
@@ -63,6 +63,8 @@ class AdvanceRequest(BaseModel):
     to_epoch: float | None = None
     by_seconds: float | None = None
     max_real_seconds: float | None = None
+    #: One jump, waking nobody on the way (the lid of the laptop closed): see SimEventLoop.advance_to.
+    at_once: bool = False
 
 
 class WaitQuietRequest(BaseModel):
@@ -115,7 +117,9 @@ def build_control_app(state: ChildState) -> FastAPI:
             # Simulated time never goes back; say so instead of silently doing nothing.
             return {"stats": {"reached": True, "already_past_seconds": now - target}, "clock": state.clock.snapshot()}
         try:
-            stats = await state.loop.advance_to(target, max_real_seconds=request.max_real_seconds)
+            stats = await state.loop.advance_to(
+                target, max_real_seconds=request.max_real_seconds, at_once=request.at_once
+            )
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"stats": stats.to_dict(), "clock": state.clock.snapshot()}

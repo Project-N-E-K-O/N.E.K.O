@@ -2926,8 +2926,8 @@ class TurnMixin:
                     transcript, is_voice_source=True, ts=_transcript_arrival_ts,
                 )
 
-                # Mirror text _process_stream_data_internal: dispatch synchronously extracted/persisted
-                # banned-topic directives. New directives update next-session caches,
+                # Mirror text _process_stream_data_internal: directives the memory server
+                # confirmed since this process last looked update next-session caches,
                 # reaching hot switches already warming.
                 # ⚠ **Never** alter current sessions, especially realtime: fallback prime_context
                 # creates another user turn on Gemini, swallowing all current audio/transcription.

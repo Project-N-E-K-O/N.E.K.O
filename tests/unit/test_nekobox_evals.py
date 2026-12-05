@@ -88,6 +88,7 @@ def run_dir(tmp_path, monkeypatch):
     run = data / "runs" / RUN
     record = run / "record"
     _json(record / "run_config.json", {"name": "evals", "start": "2027-03-01T07:30:00", "days": 3, "seed": 7, "persona": "xiaoman", "neko": {"character_name": CHARACTER}})
+    _json(record / "plan.json", {"fingerprint": "0123456789abcdef", "sessions": [], "app_closed": []})
     _jsonl(record / "ledger.jsonl", [
         _fact(1, "hamster-age", "汤圆今年一岁", 1, "20:00:00", "汤圆今年一岁啦"),
         _fact(2, "trip", "下周三要去杭州出差", 1, "20:05:00", "下周三要去杭州出差，烦"),
@@ -3093,6 +3094,38 @@ def test_runs_that_were_set_other_tasks_are_not_set_side_by_side(run_dir, box):
             result = report_module.compare(*pair)
             assert result["comparable"] is False and result["regressions"] == [] and "别的版本" in result["why_not_comparable"]
     assert old["format"] == report_module.REPORT_FORMAT
+    # The same settings drawn into another plan (the code that draws it changed) are another task too.
+    plan_path = run_dir / "record" / "plan.json"
+    plan = json.loads(plan_path.read_bytes().decode("utf-8")) if plan_path.exists() else {}
+    _json(plan_path, {**plan, "fingerprint": "0123456789abcdef"})
+    drawn_now = built(calendar="", probes={"enabled": False, "every_days": 0}, app_closed={"crashes": 1})
+    _json(plan_path, {**plan, "fingerprint": "fedcba9876543210"})
+    drawn_otherwise = built(calendar="", probes={"enabled": False, "every_days": 0}, app_closed={"crashes": 1})
+    assert drawn_now["config"]["plan_fingerprint"] == "0123456789abcdef"
+    assert drawn_now["config"]["workload"] == drawn_otherwise["config"]["workload"]
+    drawn_otherwise["scores"]["samples"] = {name: 200 for name in drawn_otherwise["scores"]["samples"]}
+    result = report_module.compare(drawn_otherwise, drawn_now)
+    assert result["comparable"] is False and "不是同一份日程" in result["why_not_comparable"]
+    drawn_again = json.loads(json.dumps(drawn_otherwise))
+    drawn_again["config"]["plan_fingerprint"] = "0123456789abcdef"
+    assert report_module.compare(drawn_again, drawn_now)["comparable"] is True
+    # A plan file that cannot be read is no plan on record.
+    plan_path.unlink()
+    plan_path.mkdir()
+    assert report_module.plan_fingerprint_of(run_dir) == ""
+    plan_path.rmdir()
+    # A run with no plan on record is not taken to have walked the same one: neither side may be unknown.
+    unknown = json.loads(json.dumps(drawn_again))
+    unknown["config"]["plan_fingerprint"] = ""
+    for pair in ((unknown, drawn_now), (drawn_now, unknown)):
+        result = report_module.compare(*pair)
+        assert result["comparable"] is False and "没有日程记录" in result["why_not_comparable"]
+    # What one message of hers takes on the simulated clock is part of the task; how fast the run goes is not.
+    base = {**config, "calendar": "", "probes": {"enabled": False}, "app_closed": {"crashes": 1}}
+    slow = report_module.workload_of({**base, "speed": {"turn_seconds": [[1.0, 480.0, 480.0]]}})
+    quick = report_module.workload_of({**base, "speed": {"turn_seconds": [[1.0, 20.0, 20.0]]}})
+    assert slow != quick
+    assert report_module.workload_of({**base, "speed": {"turn_seconds": [[1.0, 20.0, 20.0]], "advance_max_real_seconds": 9.0}}) == quick
 
 
 def test_what_a_run_s_reflections_had_on_file_is_read_from_its_last_snapshot(run_dir, box):

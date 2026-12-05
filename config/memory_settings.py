@@ -1457,6 +1457,45 @@ NEGATIVE_KEYWORD_CHECK_CONTEXT_ITEMS = 3
   user messages as LLM context.
 - Upstream: conversation stream."""
 
+# Ban-topic directive confirmation (memory/directive_extraction.py). Runs only
+# for user messages that hit prompts_directives.has_explicit_ban_cue (~0.6% of
+# messages), in the memory server's post-turn background task.
+USER_DIRECTIVE_EXTRACTION_MODEL_TIER = "recognition"
+"""Tier for the directive confirmation call: short, latency-tolerant, cheap."""
+
+USER_DIRECTIVE_EXTRACTION_FALLBACK_MODEL_TIER = "conversation"
+"""Tier tried when the recognition tier is unusable (no model / no key, e.g.
+a local deployment that leaves recognition empty) or its call fails.
+When both fail the turn records nothing (fail-open)."""
+
+USER_DIRECTIVE_EXTRACTION_MAX_MESSAGES = 3
+"""Most user messages judged in one call (the latest cue hits of the turn)."""
+
+USER_DIRECTIVE_EXTRACTION_MESSAGE_MAX_TOKENS = 200
+"""Token cap for each judged user message.
+- Upstream: raw user text (typed or ASR); a ban request is one short sentence,
+  so this only bites on pasted walls of text."""
+
+USER_DIRECTIVE_EXTRACTION_CONTEXT_LINES = 4
+"""Most recent conversation lines (both speakers) shown as context, so the model
+can tell a joke or idiom from a request and resolve "别提这个了"."""
+
+USER_DIRECTIVE_EXTRACTION_CONTEXT_LINE_MAX_TOKENS = 120
+"""Token cap for each context line (character replies can be long)."""
+
+USER_DIRECTIVE_EXTRACTION_CONTEXT_MAX_TOKENS = 400
+"""Token cap for the whole context block; the newest lines are kept."""
+
+USER_DIRECTIVE_EXTRACTION_MAX_OUTPUT_TOKENS = 128
+"""Output cap: at most three short terms in a tiny JSON object."""
+
+USER_DIRECTIVE_EXTRACTION_TIMEOUT_SECONDS = 15.0
+"""Per-tier timeout. Background work, never on the reply path; a slow tier is
+abandoned and the fallback tier tried within the same post-turn task."""
+
+USER_DIRECTIVE_EXTRACTION_MAX_TERMS = 3
+"""Most terms stored from one call; extra entries in the model output are ignored."""
+
 # §3.9 merge-on-promote throttling (used by PR-3).
 EVIDENCE_PROMOTE_RETRY_BACKOFF_MINUTES = 30      # Consecutive failure throttling window.
 EVIDENCE_PROMOTE_MAX_RETRIES = 5                 # Dead-letter threshold.

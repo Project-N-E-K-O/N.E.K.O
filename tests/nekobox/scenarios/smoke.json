@@ -29,19 +29,9 @@
     },
     "days": 1,
     "routine": {
-      "evening_probability": 1.0,
-      "evening_turns": [
-        6,
-        8
-      ],
-      "late_night_probability": 0.0,
-      "walk_away_probability": 0.0
-    },
-    "proactive": {
-      "max_requests_per_linger": 4,
-      "linger_seconds": [
-        120,
-        240
+      "_note": "周一一个晚上，一定有空",
+      "monday": [
+        ["evening", "20:00", "22:10", 1.0]
       ]
     }
   },
