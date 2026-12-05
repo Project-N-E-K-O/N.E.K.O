@@ -1604,10 +1604,13 @@ test('mirror snapshot follows the owner and stops being audible when the owner g
     player.emit('playing');
     await follower.advance(20);
     assert.equal(follower.w.isMusicAudible(), true);
-    // An owner that stops heartbeating (crashed window) is not audible any more.
+    // An owner that stops heartbeating (crashed window) is not audible any more,
+    // and readers that only listen for the change event hear about it.
     owner.timers.clear();
+    const beforeExpiry = changes;
     await follower.advance(31000);
     assert.equal(follower.w.isMusicAudible(), false);
+    assert.equal(changes, beforeExpiry + 1, 'heartbeat expiry is announced once');
 });
 
 test('listening-context mirror messages reach their own event, not the chat host', async t => {
@@ -1621,4 +1624,73 @@ test('listening-context mirror messages reach their own event, not the chat host
     await follower.advance(20);
     assert.deepEqual(seen, ['listening_context_request', 'listening_context_response']);
     assert.equal(appended, 0);
+});
+
+// --- Review follow-ups ---
+
+test('a stall failure stays a failure when the pause event arrives late and no receipt could be sent', async t => {
+    const r = receiptSurface(t);
+    const player = await r.play();
+    // Real media elements fire 'pause' asynchronously.
+    player.audio.pause = () => {
+        if (player.audio.paused) return;
+        player.audio.paused = true;
+        r.s.w.setTimeout(() => player.emit('pause'), 0);
+    };
+    r.disconnect();
+    r.starve(player);
+    await r.s.advance(15001);
+    await r.s.advance(10);
+    assert.ok(r.s.bar().classList.contains('is-error'), 'the late pause does not turn the failure into a user pause');
+    await r.s.advance(3400);
+    assert.equal(r.s.bar(), null, 'the failure cleanup is not replaced by the long pause timer');
+});
+
+test('a same-track request while playing keeps stall detection alive', async t => {
+    const r = receiptSurface(t);
+    const player = await r.play();
+    await r.s.w.sendMusicMessageDetailed({ name: 'Song', artist: 'Band', url: 'https://music.163.com/test.mp3' }, true);
+    assert.equal(r.s.players.length, 1, 'the duplicate request reused the sounding player');
+    r.events.length = 0;
+    r.starve(player);
+    assert.deepEqual(r.states(), ['buffering']);
+    await r.s.advance(15001);
+    assert.equal(r.events.at(-1).reason, 'load_timeout');
+});
+
+test('a same-track request while buffering re-confirms buffering, not playing', async t => {
+    const r = receiptSurface(t);
+    const player = await r.play();
+    r.starve(player);
+    r.events.length = 0;
+    await r.s.w.sendMusicMessageDetailed({ name: 'Song', artist: 'Band', url: 'https://music.163.com/test.mp3' }, true);
+    assert.equal(r.s.players.length, 1);
+    assert.ok(r.events.length >= 1);
+    assert.ok(r.states().every(state => state === 'buffering'), JSON.stringify(r.states()));
+});
+
+test('a stall that times out after a character switch is silenced without reporting to the new character', async t => {
+    const r = receiptSurface(t);
+    const player = await r.play();
+    r.starve(player);
+    r.s.w.lanlan_config = { lanlan_name: 'Other' };
+    r.events.length = 0;
+    await r.s.advance(15001);
+    assert.deepEqual(r.events, [], 'no receipt about the old playback reaches the new character');
+    assert.equal(player.audio.paused, true);
+    assert.ok(r.s.bar().classList.contains('is-error'));
+});
+
+test('reconnecting after the data came back confirms playing and stops the stall timeout', async t => {
+    const r = receiptSurface(t);
+    const player = await r.play();
+    r.starve(player);
+    r.disconnect();
+    player.audio.readyState = 4;  // refilled while offline; 'playing' not dispatched yet
+    r.events.length = 0;
+    r.reconnect();
+    assert.deepEqual(r.states(), ['playing']);
+    assert.equal(player._musicBuffering, false);
+    assert.equal(player._musicStallTimer, null);
+    assert.equal(r.s.w.isMusicAudible(), true);
 });

@@ -441,8 +441,8 @@ def test_same_track_retry_refreshes_context_and_rebuilds_loading_player():
 
     assert "duplicateAudio.readyState >= 2" in duplicate_path
     assert "setMusicPlaybackContext(playbackOptions);" in duplicate_path
-    assert "duplicatePlayer._musicPlaybackReportContext = duplicateReportContext;" in duplicate_path
-    assert "reportMusicPlaybackState('playing', null, duplicateReportContext);" in duplicate_path
+    assert "adoptActiveMusicPlayback(duplicatePlayer, duplicateReportContext)" in duplicate_path
+    assert "reportMusicPlaybackState(duplicateState, null, duplicateReportContext);" in duplicate_path
 
     fast_path = player_source.split(
         "if (isSameTrack(trackInfo) && hasLocalMusicBar()) {",
@@ -452,9 +452,12 @@ def test_same_track_retry_refreshes_context_and_rebuilds_loading_player():
     assert fast_path.index("player.audio.readyState < 2") < fast_path.index(
         "setMusicPlaybackContext(playbackOptions);"
     )
-    assert "player._latestToken = latestMusicRequestToken;" in fast_path
-    assert fast_path.index("player._latestToken = latestMusicRequestToken;") < fast_path.index(
-        "player._musicPlaybackReportContext = playbackReportContext;"
+    assert "adoptActiveMusicPlayback(player, playbackReportContext)" in fast_path
+    adopt = player_source.split("function adoptActiveMusicPlayback(player, context)", 1)[1].split(
+        "function stopMusicStallWatch", 1
+    )[0]
+    assert adopt.index("player._latestToken = latestMusicRequestToken;") < adopt.index(
+        "player._musicPlaybackReportContext = context;"
     )
 
 
@@ -468,7 +471,7 @@ def test_same_track_fast_path_rebuilds_missing_player_instance():
     assert "if (!player) {" in fast_path
     assert "destroyMusicPlayer(true, false, false);" in fast_path
     assert fast_path.index("if (!player) {") < fast_path.index(
-        "player._musicPlaybackReportContext = playbackReportContext;"
+        "adoptActiveMusicPlayback(player, playbackReportContext)"
     )
 
 

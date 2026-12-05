@@ -339,7 +339,7 @@
             && previousContext.url === String(track.url || '');
         return {
             playbackId: playbackId || '',
-            characterName: String((window.lanlan_config && window.lanlan_config.lanlan_name) || ''),
+            characterName: currentMusicCharacterName(),
             neteaseId: resolveNeteaseTrackId(track),
             token: token,
             lifecycleStartedAt: getMusicLifecycleTimestamp(),
@@ -405,9 +405,16 @@
         }
     }
 
+    function currentMusicCharacterName() {
+        return String((window.lanlan_config && window.lanlan_config.lanlan_name) || '');
+    }
+
     function reportMusicPlaybackState(state, track, playbackContext, failureReason) {
         reportRecommendationPlaybackState(state, playbackContext, failureReason);
         try {
+            // After a character switch the old playback's receipts must not reach
+            // the new character's socket. Local playback handling is unaffected.
+            if (playbackContext && playbackContext.characterName !== currentMusicCharacterName()) return;
             const appState = window.appState;
             const socket = appState && appState.socket;
             if (!socket || typeof socket.send !== 'function') return;
@@ -473,6 +480,19 @@
     // 计时挂在播放器实例上，只认 _musicBuffering：回执没送达、重连补报都不会
     // 让它失效；暂停、结束、出错、销毁都会把它清掉。
     const MEDIA_HAVE_FUTURE_DATA = 3;
+
+    // A same-track request reuses the sounding player and gets a fresh report
+    // context. That player never sees another 'play', so carry over whether
+    // playback started, and report buffering rather than playing while starved.
+    function adoptActiveMusicPlayback(player, context) {
+        const previous = player._musicPlaybackReportContext;
+        context.mediaReady = true;
+        context.playbackStarted = !!(previous && previous.playbackStarted)
+            || !!(player.audio && !player.audio.paused);
+        player._latestToken = latestMusicRequestToken;
+        player._musicPlaybackReportContext = context;
+        return player._musicBuffering ? 'buffering' : 'playing';
+    }
 
     function stopMusicStallWatch(player) {
         if (!player) return;
@@ -564,9 +584,12 @@
         const audio = player.audio;
         if (!context || !audio || !context.playbackStarted || player._loadError || player._destroying) return;
         if (context.lastReportedState === 'error') return;
-        // A socket for another character must not inherit this playback.
-        if (context.characterName !== String((window.lanlan_config && window.lanlan_config.lanlan_name) || '')) return;
         if (enterMusicBuffering(player, true)) return;
+        // Data came back while the socket was down and 'playing' has not fired yet.
+        if (player._musicBuffering && !audio.paused && !audio.ended) {
+            leaveMusicBuffering(player);
+            return;
+        }
         const state = audio.ended ? 'ended' : audio.paused ? 'paused' : 'playing';
         if (getOwnedMusicPlaybackReportContext(player, state) === context) {
             reportMusicPlaybackState(state, null, context);
@@ -1028,8 +1051,17 @@
 
     // Fires only when something a reader cares about changes, not on every progress tick.
     let lastMusicPlaybackSignature = '';
+    let mirrorOwnerExpiryTimer = null;
     function notifyMusicPlaybackChange() {
         const snapshot = getMusicPlaybackSnapshot();
+        // Heartbeat expiry has no event of its own: re-check when it would lapse.
+        if (mirrorOwnerExpiryTimer) clearTimeout(mirrorOwnerExpiryTimer);
+        mirrorOwnerExpiryTimer = null;
+        if (snapshot.source === 'mirror' && snapshot.audible) {
+            const expiresAt = remoteMusicSenders.get(mirrorBarLeaderSender) || 0;
+            mirrorOwnerExpiryTimer = setTimeout(notifyMusicPlaybackChange,
+                Math.max(0, expiresAt - Date.now()) + 1);
+        }
         const signature = JSON.stringify([snapshot.source, snapshot.playbackId, snapshot.track,
             snapshot.paused, snapshot.ended, snapshot.buffering, snapshot.audible]);
         if (signature === lastMusicPlaybackSignature) return;
@@ -3136,7 +3168,9 @@
                     const playbackState = boundPlayer.audio && boundPlayer.audio.ended ? 'ended' : 'paused';
                     const reportContext = getOwnedMusicPlaybackReportContext(boundPlayer, playbackState);
                     if (!reportContext) return;
-                    if (reportContext.lastReportedState === 'error') return;
+                    // A failed playback is silenced by its own failure handling; the
+                    // (possibly asynchronous) pause must not turn it into a user pause.
+                    if (boundPlayer._loadError || reportContext.lastReportedState === 'error') return;
                     if (!reportContext.mediaReady && reportContext.hasNextCandidate) return;
                     updatePlayBtnState(false);
                     const tokenAtEvent = boundPlayer._latestToken;
@@ -3753,10 +3787,8 @@
                     trackInfo,
                     latestMusicRequestToken
                 );
-                duplicateReportContext.mediaReady = true;
-                duplicatePlayer._latestToken = latestMusicRequestToken;
-                duplicatePlayer._musicPlaybackReportContext = duplicateReportContext;
-                reportMusicPlaybackState('playing', null, duplicateReportContext);
+                const duplicateState = adoptActiveMusicPlayback(duplicatePlayer, duplicateReportContext);
+                reportMusicPlaybackState(duplicateState, null, duplicateReportContext);
                 console.log('[Music UI] 5秒内相同音乐且已在播放中，跳过播发请求:', trackInfo.name);
                 releasePending();
                 return musicPlayResult(true, 'duplicate');
@@ -3790,16 +3822,14 @@
                     trackInfo,
                     latestMusicRequestToken
                 );
-                playbackReportContext.mediaReady = true;
-                player._latestToken = latestMusicRequestToken;
-                player._musicPlaybackReportContext = playbackReportContext;
+                const activeState = adoptActiveMusicPlayback(player, playbackReportContext);
                 if (shouldAutoPlay && player && player.audio && player.audio.paused) {
                     if (typeof window.setMusicUserDriven === 'function')
                         window.setMusicUserDriven();
                     player.play();
                     showNowPlayingToast(trackInfo.name);
                 } else if (player && player.audio && !player.audio.paused) {
-                    reportMusicPlaybackState('playing', null, playbackReportContext);
+                    reportMusicPlaybackState(activeState, null, playbackReportContext);
                 }
                 releasePending();
                 return musicPlayResult(true, 'already_playing');
