@@ -19,6 +19,12 @@ from __future__ import annotations
 import math
 from typing import Any
 
+from main_logic.music_context import (
+    adopt_music_playback_connection,
+    music_context_state,
+    receipt_is_routine,
+    record_music_playback,
+)
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
@@ -56,8 +62,15 @@ def _clean_netease_id(value: Any) -> int | None:
     return value
 
 
-def handle_music_playback_state(manager: Any, event: dict[str, Any]) -> bool:
-    """Store a player-confirmed state without waking the LLM immediately."""
+def handle_music_playback_state(
+    manager: Any, event: dict[str, Any], *, websocket: Any = None,
+) -> bool:
+    """Store a player-confirmed state without waking the LLM immediately.
+
+    In a text session routine states only update the character's listening
+    record (``main_logic.music_context``), which the reply reads on demand; a
+    failure is also queued for the conversation.
+    """
     state = _clean_playback_text(event.get("state"), 16).lower()
     if state not in _PLAYBACK_STATES:
         return False
@@ -95,8 +108,23 @@ def handle_music_playback_state(manager: Any, event: dict[str, Any]) -> bool:
 
     event_key = (playback_id, state, playback_started_at)
     if getattr(manager, "_music_playback_event_key", None) == event_key:
+        # The player re-reported on a new connection before the old one closed.
+        adopt_music_playback_connection(manager, websocket)
         return False
     manager._music_playback_event_key = event_key
+
+    record_music_playback(
+        manager,
+        state=state,
+        name=name,
+        artist=artist,
+        netease_id=netease_id,
+        owner_key=owner_key,
+        started_at=playback_started_at,
+        websocket=websocket,
+    )
+    if receipt_is_routine(manager, state):
+        return True
 
     if state == "error":
         logger.warning(
@@ -104,7 +132,57 @@ def handle_music_playback_state(manager: Any, event: dict[str, Any]) -> bool:
             getattr(manager, "lanlan_name", "") or "unknown",
             failure_reason,
         )
+    return _enqueue_playback_callback(
+        manager,
+        state=state,
+        name=name,
+        artist=artist,
+        playback_id=playback_id,
+        playback_window_id=playback_window_id,
+        playback_started_at=playback_started_at,
+        failure_reason=failure_reason,
+        netease_id=netease_id,
+    )
 
+
+def queue_live_record_for_voice(manager: Any) -> bool:
+    """Hand a new realtime session the track its character is playing.
+
+    Text sessions read the listening record through their tools, so routine
+    receipts that arrived before a voice session existed were not queued.
+    The voice session reads the record as passive background instead, on the
+    same hot-swap prime a queued receipt would have used.
+    """
+    record = music_context_state(manager)
+    if record is None or record.get("state") == "error":
+        # Errors were queued when they arrived.
+        return False
+    started_at = record.get("playback_started_at")
+    return _enqueue_playback_callback(
+        manager,
+        state=record["state"],
+        name=record.get("name") or "",
+        artist=record.get("artist") or "",
+        playback_id=record.get("playback_id") or "",
+        playback_window_id=record.get("playback_window_id") or "",
+        playback_started_at=started_at if isinstance(started_at, float) else 0.0,
+        failure_reason="",
+        netease_id=record.get("netease_id"),
+    )
+
+
+def _enqueue_playback_callback(
+    manager: Any,
+    *,
+    state: str,
+    name: str,
+    artist: str,
+    playback_id: str,
+    playback_window_id: str,
+    playback_started_at: float,
+    failure_reason: str,
+    netease_id: int | None,
+) -> bool:
     title = f"《{name}》" if name else "所选歌曲"
     by_artist = f"（{artist}）" if artist else ""
     facts = {

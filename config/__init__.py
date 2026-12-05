@@ -1436,3 +1436,14 @@ __all__ = [
     'VISIT_REPORT_STALE_S',
     'VISIT_ACCOUNTS_FILENAME',
 ]
+
+# Whole-track mood classification budget (see config/music_settings.py).
+from .music_settings import (  # noqa: E402,F401
+    MUSIC_MOOD_INPUT_MAX_TOKENS,
+    MUSIC_MOOD_OUTPUT_MAX_TOKENS,
+)
+
+__all__ += [
+    'MUSIC_MOOD_INPUT_MAX_TOKENS',
+    'MUSIC_MOOD_OUTPUT_MAX_TOKENS',
+]

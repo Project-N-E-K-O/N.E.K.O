@@ -8,11 +8,17 @@ from unittest.mock import MagicMock
 import pytest
 
 from main_logic import music_playback
+from main_logic.omni_realtime_client import OmniRealtimeClient
 
 
 def _manager() -> SimpleNamespace:
+    # A voice session: there routine receipts are still queued as passive
+    # background, so the callback carries everything checked below. A text
+    # session reads them through the listening tools instead
+    # (tests/unit/test_music_listening_context.py).
     return SimpleNamespace(
         lanlan_name="YUI",
+        session=OmniRealtimeClient.__new__(OmniRealtimeClient),
         submit_proactive_callback=MagicMock(),
         enqueue_agent_callback=MagicMock(),
     )

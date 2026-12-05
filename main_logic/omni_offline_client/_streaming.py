@@ -1555,6 +1555,9 @@ class _StreamingMixin:
             # releasing in its inner finally would replace pixels with placeholders after a retryable failure,
             # yet retries reuse the same history.
             _turn_tool_image_slots: list = []
+            # This reply's context tools (fixed for every attempt); their
+            # results expire in the finally below.
+            _turn_context_tools = self._open_context_tool_turn(response_generation)
             # Same rationale for the other half: staged tool frames awaiting bus copies must survive attempts,
             # otherwise a successful retry lets the model see images that plugins cannot read.
             _turn_tool_bus_frames: list = []
@@ -2877,6 +2880,7 @@ class _StreamingMixin:
             response_cancelled = self._active_response_generation != response_generation
             interrupter_owned = self._take_interrupter_ownership(response_generation)
             self._release_tool_image_slots(_turn_tool_image_slots)
+            self._close_context_tool_turn(_turn_context_tools)
             self._finish_response_generation(response_generation)
             # Do not retain resident blocks without provider response: request unsent, interrupted
             # before text, or displaced by a newer message. A tool round proves provider response.
