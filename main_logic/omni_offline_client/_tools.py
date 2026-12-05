@@ -459,9 +459,11 @@ class _ToolingMixin(_TurnContextMixin):
 
     async def _astream_declining_tools(
         self,
-        messages,
+        build_messages,
         overrides: dict,
         response_generation: Optional[int] = None,
+        *,
+        before_retry=None,
     ):
         """``self.llm.astream`` that survives an endpoint rejecting ``tools``.
 
@@ -473,11 +475,16 @@ class _ToolingMixin(_TurnContextMixin):
         tools; a refusal tied to this request leaves later turns alone. Any
         other failure, or one after a chunk was already received, propagates
         unchanged.
+
+        ``build_messages`` builds the request view; it is called again for the
+        retry, after ``before_retry`` (screen consent revalidation) ran, so a
+        capture released while the refused request was pending is not resent.
         """
         generation_is_active = _generation_check(self, response_generation)
 
         if not generation_is_active():
             return
+        messages = build_messages()
         received_any = False
         try:
             async for chunk in self.llm.astream(messages, **overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
@@ -508,7 +515,11 @@ class _ToolingMixin(_TurnContextMixin):
         overrides.pop("tool_choice", None)
         if not generation_is_active():
             return
-        async for chunk in self.llm.astream(messages, **overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
+        if before_retry is not None:
+            await before_retry()
+            if not generation_is_active():
+                return
+        async for chunk in self.llm.astream(build_messages(), **overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
             # Same rule as the first attempt: the caller publishes what this
             # request delivered on its first chunk, then checks.
             yield chunk
@@ -637,6 +648,29 @@ class _ToolingMixin(_TurnContextMixin):
         )
         return executed
 
+    async def _screen_capture_owners_valid(self, tool_image_slots) -> bool:
+        """Whether every screen capture owner held in ``tool_image_slots`` is still valid.
+
+        Each distinct owner is checked once (one settings read), so a turn
+        with several screen images does not multiply the reads. A failing
+        check counts as revoked.
+        """
+        callback = getattr(self, "screen_capture_still_valid", None)
+        if not callable(callback) or not tool_image_slots:
+            return True
+        checked = []
+        for slot in tuple(tool_image_slots):
+            if len(slot) < 5 or slot[4] is None or any(slot[4] == owner for owner in checked):
+                continue
+            checked.append(slot[4])
+            try:
+                if not await callback(slot[4]):
+                    return False
+            except Exception:
+                logger.warning("Screen capture consent revalidation failed; dropping evidence", exc_info=True)
+                return False
+        return True
+
     async def _revalidate_screen_capture_slots(self, tool_image_slots, tool_bus_frames=None) -> bool:
         """Recheck screen consent at every provider-request boundary.
 
@@ -645,25 +679,7 @@ class _ToolingMixin(_TurnContextMixin):
         check only inside _run_tool_round is not sufficient for the next model
         request. Keep this check immediately before request construction too.
         """
-        callback = getattr(self, "screen_capture_still_valid", None)
-        if not callable(callback) or not tool_image_slots:
-            return True
-        invalid = False
-        for slot in tuple(tool_image_slots):
-            if len(slot) < 5 or slot[4] is None:
-                continue
-            try:
-                if not await callback(slot[4]):
-                    invalid = True
-                    break
-            except Exception:
-                logger.warning(
-                    "Screen capture consent revalidation failed before provider request",
-                    exc_info=True,
-                )
-                invalid = True
-                break
-        if not invalid:
+        if await self._screen_capture_owners_valid(tool_image_slots):
             return True
         revoked = []
         retained = []
@@ -726,19 +742,7 @@ class _ToolingMixin(_TurnContextMixin):
         round_complete = False
 
         async def screen_capture_slots_valid() -> bool:
-            callback = getattr(self, "screen_capture_still_valid", None)
-            if not callable(callback) or tool_image_slots is None:
-                return True
-            for slot in tool_image_slots:
-                if len(slot) < 5 or slot[4] is None:
-                    continue
-                try:
-                    if not await callback(slot[4]):
-                        return False
-                except Exception:
-                    logger.warning("Screen capture consent revalidation failed; dropping evidence", exc_info=True)
-                    return False
-            return True
+            return await self._screen_capture_owners_valid(tool_image_slots)
 
         def revoke_screen_evidence() -> None:
             if tool_image_slots is None:
@@ -1522,12 +1526,15 @@ class _ToolingMixin(_TurnContextMixin):
             # Tool images injected last round are confirmed delivered only this round.
             tool_frames_published = False
             async for chunk in self._astream_declining_tools(
-                # Built here rather than inside the helper so both the first
-                # attempt and the retry-after-tools-refusal get the same view
-                # (screen-projected, tool rounds repaired).
-                request_view(messages),
+                # Rebuilt for the retry-after-tools-refusal too, after a fresh
+                # consent check: a screen capture released while the refused
+                # request was pending must not ride the retry.
+                lambda: request_view(messages),
                 overrides,
                 response_generation=response_generation,
+                before_retry=lambda: self._revalidate_screen_capture_slots(
+                    tool_image_slots, tool_bus_frames
+                ),
             ):
                 if not tool_frames_published:
                     # Any chunk counts, not only content-bearing chunks: astream is lazy,
@@ -1748,6 +1755,11 @@ class _ToolingMixin(_TurnContextMixin):
         # finally, so it is a real delivery/copy point too. Omitting it produces model-saw/plugin-missed
         # images exactly when tool rounds hit their limits.
         tool_frames_published = False
+        # The last tool round's sentinel yielded to the outer consumer; consent
+        # may have been revoked meanwhile. Same check as every loop round.
+        await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
+        if not generation_is_active():
+            return
         async for chunk in self.llm.astream(request_view(messages), **final_overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
             if not tool_frames_published:
                 tool_frames_published = True

@@ -559,3 +559,110 @@ async def test_cancellation_during_image_route_never_sends_capture(provider, mon
         if not task.done():
             task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("reenable", [False, True])
+async def test_forced_finalization_rechecks_screen_consent(provider, reenable, monkeypatch):
+    """With the tool budget spent, the tool-less final request is a send boundary too."""
+    from main_logic.core.proactive import ProactiveMixin
+
+    manager, client, captures, requests = _screen_routing_client(provider, monkeypatch)
+    client.max_tool_iterations = 1
+    client.prepare_for_tool_images = AsyncMock(return_value=True)
+    client.switch_model = AsyncMock(return_value=None)
+    original_revalidate = client._revalidate_screen_capture_slots
+    revoked = False
+    captured_snapshot_id = None
+
+    async def revoke_before_final_request(slots, bus_frames):
+        nonlocal revoked, captured_snapshot_id
+        if not revoked and any(len(slot) >= 5 and slot[4] is not None for slot in slots):
+            # Only the forced finalization sees a capture slot when the
+            # budget is one round: the revocation lands right before it.
+            captured_snapshot_id = next(iter(manager._screen_inspection_state["images"]))
+            ProactiveMixin.update_proactive_vision_consent(manager, False)
+            if reenable:
+                ProactiveMixin.update_proactive_vision_consent(manager, True)
+            revoked = True
+        return await original_revalidate(slots, bus_frames)
+
+    client._revalidate_screen_capture_slots = revoke_before_final_request
+    task = asyncio.create_task(client.stream_text("Read the current screen"))
+    try:
+        await asyncio.wait_for(task, 5)
+        assert revoked
+        assert len(captures) == 1
+        assert len(requests) == 2
+        images, outputs, text = _screen_routing_request(requests[-1], provider)
+        assert images == []
+        assert "Test APP" not in text and captured_snapshot_id not in text
+        assert len(outputs) == 1 and outputs[0]["status"] == "released"
+        assert manager._screen_inspection_state["images"] == {}
+        assert not client._publish_provider_frames.call_args_list
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("reenable", [False, True])
+async def test_tools_refusal_retry_rebuilds_request_after_consent_check(reenable, monkeypatch):
+    """A retry without tools must not resend a capture revoked while the refused request was pending."""
+    from main_logic.core.proactive import ProactiveMixin
+    from tests.unit.test_offline_turn_cancellation_e2e import _text
+
+    manager, client, captures, requests = _screen_routing_client("openai", monkeypatch)
+    client.max_tool_iterations = 3
+    client.prepare_for_tool_images = AsyncMock(return_value=True)
+    client.switch_model = AsyncMock(return_value=None)
+    snapshot = {}
+
+    async def revoke_then_refuse():
+        snapshot["id"] = next(iter(manager._screen_inspection_state["images"]))
+        ProactiveMixin.update_proactive_vision_consent(manager, False)
+        if reenable:
+            ProactiveMixin.update_proactive_vision_consent(manager, True)
+        raise RuntimeError("400: tool use is not supported with images")
+
+    client.script = [
+        client.script[0],
+        [revoke_then_refuse],
+        [_text("I cannot look at it now."), _text("", "stop")],
+    ]
+    task = asyncio.create_task(client.stream_text("Read the current screen"))
+    try:
+        await asyncio.wait_for(task, 5)
+        assert len(captures) == 1
+        assert len(requests) == 3
+        refused_images, _, refused_text = _screen_routing_request(requests[1], "openai")
+        assert refused_images and "Test APP" in refused_text
+        images, outputs, text = _screen_routing_request(requests[2], "openai")
+        assert images == []
+        assert "Test APP" not in text and snapshot["id"] not in text
+        assert len(outputs) == 1 and outputs[0]["status"] == "released"
+        assert manager._screen_inspection_state["images"] == {}
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_each_screen_capture_owner_is_checked_once():
+    from types import SimpleNamespace
+    from main_logic.omni_offline_client._tools import _ToolingMixin
+
+    seen = []
+
+    async def still_valid(owner):
+        seen.append(owner)
+        return owner != "revoked"
+
+    client = SimpleNamespace(screen_capture_still_valid=still_valid)
+    slots = [(None, 0, {}, "r", "turn"), (None, 1, {}, "r", "turn"), (None, 2, {}, "r", None)]
+    assert await _ToolingMixin._screen_capture_owners_valid(client, slots)
+    assert seen == ["turn"]
+    seen.clear()
+    slots.append((None, 3, {}, "r", "revoked"))
+    assert not await _ToolingMixin._screen_capture_owners_valid(client, slots)
+    assert seen == ["turn", "revoked"]

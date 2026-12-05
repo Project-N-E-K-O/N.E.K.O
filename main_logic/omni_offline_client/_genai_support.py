@@ -982,6 +982,11 @@ class _GenaiMixin:
         # Converting failures to warnings disguises them as empty replies, potentially
         # restoring postcap silence for weak models, contrary to this fallback's purpose.
         # Loop-exit checks already cover cancellation; only synchronous logging intervenes.
+        # Same consent check as every loop round, before the final request is built:
+        # consent may have been revoked while the last round's sentinel was consumed.
+        await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
+        if not generation_is_active():
+            return
         final_cfg_kw = {k: v for k, v in gen_config_kw.items() if k != "tools"}
         final_system_instruction, final_contents = _genai_messages_to_contents(
             _slop_reduced_for_genai(request_view(messages))
