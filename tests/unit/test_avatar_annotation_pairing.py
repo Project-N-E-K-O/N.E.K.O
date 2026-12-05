@@ -44,8 +44,6 @@ def _png_b64(width: int, height: int) -> str:
 
 def _fake_manager() -> SimpleNamespace:
     return SimpleNamespace(
-        _screenshot_future=None,
-        _pending_screenshot_avatar_position=None,
         _avatar_position=None,
         lanlan_name="桃奈",
         websocket=None,
@@ -101,8 +99,8 @@ def test_ws_reply_without_position_stays_none():
 def test_interleaved_stream_frame_cannot_swap_the_paired_position():
     """A stream_data frame landing mid-flight must not rewrite this image's position.
 
-    This is why the pairing uses its own one-shot slot instead of the broadcast
-    ``_avatar_position`` field, which every stream_data frame overwrites.
+    This is why each request record keeps its own position instead of the
+    broadcast ``_avatar_position`` field, which every stream_data frame overwrites.
     """
     shot = _png_b64(640, 360)
 
@@ -123,17 +121,23 @@ def test_interleaved_stream_frame_cannot_swap_the_paired_position():
 
 
 @pytest.mark.unit
-def test_stale_slot_is_cleared_before_the_next_request():
-    """A position left by an earlier request must not be reused by the next one."""
+def test_another_requests_position_is_not_reused():
+    """A position held by another request's record never answers this one."""
+    from main_logic.core.proactive import _PendingScreenshot
+
     shot = _png_b64(640, 360)
 
     async def _run() -> FreshScreenshot:
         fake = _fake_manager()
-        # Residue from a previous round.
-        fake._pending_screenshot_avatar_position = POS_B
+        # Another request still waiting with its own resolved position.
+        other = _PendingScreenshot(future=asyncio.get_running_loop().create_future(),
+                                   avatar_position=POS_B)
+        fake._screenshot_requests = {"other": other}
 
-        async def _send_json(_payload):
-            LLMSessionManager.resolve_screenshot_request(fake, shot, None)
+        async def _send_json(payload):
+            LLMSessionManager.resolve_screenshot_request(
+                fake, shot, None, request_id=payload["request_id"],
+            )
 
         fake.websocket = SimpleNamespace(send_json=_send_json)
         return await LLMSessionManager.request_fresh_screenshot(fake, timeout=3.0)
