@@ -785,10 +785,11 @@ def test_feedback_the_store_cannot_take_leaves_the_card_up_and_is_sent_again_the
     assert "浏览器打开了「猫猫合集」" in second[0].text and "选了《晴天》" in song_again[0].text
     video = [item["body"] for item in backend.sent("/api/proactive/recommendations/r-video/events")
              if item["body"]["kind"] == "accepted"]
-    assert len(video) == 2 and video[0]["event_id"] == video[1]["event_id"]
+    # Sent again exactly as it first went: the same id and the same time, not the time of the second press.
+    assert len(video) == 2 and video[0] == video[1] and video[0]["occurred_at"] == DAY1_MORNING + 3
     song_events = [item["body"] for item in backend.sent("/api/proactive/recommendations/m-1/events")
                    if item["body"]["kind"] == "accepted"]
-    assert len(song_events) == 2 and song_events[0]["event_id"] == song_events[1]["event_id"]
+    assert len(song_events) == 2 and song_events[0] == song_events[1] and song_events[0]["occurred_at"] == DAY1_MORNING + 4
 
 
 def test_a_link_is_opened_only_when_the_server_grants_it():
@@ -837,3 +838,40 @@ def test_a_spoken_line_ending_while_a_reply_comes_in_does_not_end_the_reply():
     page._on_message({"type": "system", "data": "turn end", "request_id": "req-1"})
     (turn,) = page.take_unsolicited()
     assert turn.text == "我在这里" and turn.request_id == "req-1"
+
+
+def test_a_choice_by_hand_that_did_not_save_stops_the_countdown_as_on_the_page():
+    backend = Backend()
+    backend.unavailable = {"m-1"}
+    features = _features(backend)
+
+    async def scenario():
+        shown = await features.on_proactive_answer({**ANSWER, "proactive_recommendations": []}, DAY1_MORNING)
+        refused = await features.press(_labels(shown)["这次不听"], DAY1_MORNING + 3)
+        backend.unavailable = set()
+        ticked = await features.tick(DAY1_MORNING + 60)
+        return refused, ticked
+
+    refused, ticked = _run(scenario())
+    assert "保存失败" in refused[0].text and ticked == []
+    kinds = [item["body"]["kind"] for item in backend.sent("/api/proactive/recommendations/m-1/events")]
+    assert kinds == ["shown", "skipped"], "no accept the page would not have sent"
+
+
+def test_a_song_accepted_by_hand_after_the_countdown_failed_sends_the_countdowns_event_again():
+    backend = Backend()
+    backend.unavailable = {"m-1"}
+    features = _features(backend)
+
+    async def scenario():
+        shown = await features.on_proactive_answer({**ANSWER, "proactive_recommendations": []}, DAY1_MORNING)
+        await features.tick(DAY1_MORNING + 20)
+        backend.unavailable = set()
+        return await features.press(_labels(shown)["听听看"], DAY1_MORNING + 30)
+
+    pressed = _run(scenario())
+    accepted = [item["body"] for item in backend.sent("/api/proactive/recommendations/m-1/events")
+                if item["body"]["kind"] == "accepted"]
+    assert len(accepted) == 2 and accepted[0] == accepted[1]
+    assert accepted[0]["reason"] == "countdown_elapsed" and accepted[0]["occurred_at"] == DAY1_MORNING + 10
+    assert "选了《晴天》" in pressed[0].text

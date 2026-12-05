@@ -955,18 +955,28 @@ class Features:
     # -------------------------------------------------------- recommendations
 
     async def _event(
-        self, recommendation_id: str, kind: str, now: float, *, event_id: str = "", **extra: Any,
+        self, recommendation_id: str, kind: str, now: float, *, body: dict[str, Any] | None = None, **extra: Any,
     ) -> tuple[int | None, dict[str, Any]]:
-        body = {"event_id": event_id or uuid.uuid4().hex, "kind": kind, "occurred_at": float(now), **extra}
+        """Send one event of a card; ``body`` is a decision's own event, sent again exactly as it first went."""
+        if body is None:
+            body = {"event_id": uuid.uuid4().hex, "kind": kind, "occurred_at": float(now), **extra}
         status, answer = await self.page.call(
             "POST", f"/api/proactive/recommendations/{quote(recommendation_id, safe='')}/events", json_body=body,
         )
         return status, answer if isinstance(answer, dict) else {}
 
     @staticmethod
-    def _event_id_for(card: dict[str, Any], decision: str) -> str:
-        """The id of one decision on a card: kept, so trying the same decision again sends the same event."""
-        return card.setdefault("event_ids", {}).setdefault(decision, uuid.uuid4().hex)
+    def _decision_event(card: dict[str, Any], kind: str, now: float, **extra: Any) -> dict[str, Any]:
+        """The event of one decision on a card, made the first time and sent again as it is (``decisionIds`` on the page).
+
+        Keyed by the decision alone, as on the page: a song accepted by the
+        countdown and, after that failed, accepted by hand sends the
+        countdown's event again.
+        """
+        events = card.setdefault("events", {})
+        if kind not in events:
+            events[kind] = {"event_id": uuid.uuid4().hex, "kind": kind, "occurred_at": float(now), **extra}
+        return events[kind]
 
     @staticmethod
     def _gone_text(answer: dict[str, Any]) -> str:
@@ -1021,7 +1031,7 @@ class Features:
             self.pressables.withdraw(button.group)
             return [Shown(UI, f"（[{button.label}] 已经不能点了。）", now, "recommendation")]
         status, answer = await self._event(
-            recommendation_id, decision, now, event_id=self._event_id_for(card, decision),
+            recommendation_id, decision, now, body=self._decision_event(card, decision, now),
         )
         self._note("recommendation_decision", now, id=recommendation_id, decision=decision, status=status,
                    applied=answer.get("applied"), action_grant=answer.get("action_grant"))
@@ -1057,21 +1067,21 @@ class Features:
     async def _decide_song(self, recommendation_id: str, decision: str, now: float, *, by: str) -> tuple[str, dict[str, Any]]:
         """Report a decision on a song card: ``("saved" | "gone" | "failed", the song)``. A failed one leaves the card up."""
         song = self._songs[recommendation_id]
-        event_id = self._event_id_for(song, f"{decision}:{by}")
+        extra = {"reason": "countdown_elapsed"} if by == "countdown" else {}
+        body = self._decision_event(song, decision, now, **extra)
         if by == "press":
             await self.page.call("POST", "/api/proactive/music_card_decision", json_body={
                 "lanlan_name": self.page.character_name, "recommendation_id": recommendation_id, "decision": decision,
             })
-            status, answer = await self._event(recommendation_id, decision, now, event_id=event_id)
-        else:
-            status, answer = await self._event(recommendation_id, "accepted", now, event_id=event_id, reason="countdown_elapsed")
+        status, answer = await self._event(recommendation_id, decision, now, body=body)
         result = "saved" if status == 200 else "gone" if status == 409 else "failed"
         # Whatever the answer grants, nothing is played: no audio is fetched and no playback is reported.
         self._note("song_decision", now, id=recommendation_id, name=song["name"], decision=decision, by=by, status=status,
                    result=result, playback_grant=answer.get("playback_grant"), played=False)
         if result == "failed":
-            if by == "countdown":
-                song["countdown_done"] = True
+            # The card shows the error, which stops its countdown for good (``cancelMusicCountdown`` on the page),
+            # whoever decided: a choice by hand that did not save is not turned into an automatic accept.
+            song["countdown_done"] = True
             return result, song
         self._songs.pop(recommendation_id, None)
         self.pressables.withdraw(f"music:{recommendation_id}")
