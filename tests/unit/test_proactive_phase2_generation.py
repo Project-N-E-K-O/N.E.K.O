@@ -272,6 +272,8 @@ def test_phase2_replays_model_parenthesized_source_label():
         ("source: screen/plugin\ntext: 要休息吗？", "要休息吗？"),
         ("[1分钟前·屏幕/插件] 要休息吗？", "要休息吗？"),
         ("（我猜）是调试卡住了吧？", "（我猜）是调试卡住了吧？"),
+        ("（看到你回来真开心）今天过得怎么样？", "（看到你回来真开心）今天过得怎么样？"),
+        ("（看到你在整理照片）要帮忙分类吗？", "要帮忙分类吗？"),
         ("（屏幕）看起来有点亮。\n插件安装好了。", "（屏幕）看起来有点亮。\n插件安装好了。"),
         ('{"source":"插件"}', ""),
         ('{"text":', ""),
@@ -308,7 +310,7 @@ async def test_phase2_retries_provider_truncation_even_without_terminal_punctuat
 
     async def truncated_stream(_self, _messages):
         yield SimpleNamespace(content="[CHAT]想问一下你现在")
-        yield SimpleNamespace(content="", response_metadata={"finish_reason": "length"})
+        yield SimpleNamespace(content="", finish_reason="length")
 
     retry = AsyncMock(return_value=SimpleNamespace(content="[CHAT]你现在有空吗？"))
     monkeypatch.setattr(_FakeStreamingLLM, "astream", truncated_stream)
@@ -316,6 +318,16 @@ async def test_phase2_retries_provider_truncation_even_without_terminal_punctuat
     generated = await _generate(_FakeManager(), [])
     retry.assert_awaited_once()
     assert generated.response_text == "你现在有空吗？"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw", ['[CHAT]{"text":"PASS"}', '[CHAT]{"text":"[PASS]"}'])
+async def test_phase2_pass_revealed_by_unwrapping_is_not_delivered(monkeypatch, raw):
+    _patch_runtime_guards(monkeypatch)
+    mgr = _FakeManager()
+    generated = await _generate(mgr, [raw])
+    assert generated.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_MODEL_PASS
+    assert not generated.response_text
 
 
 @pytest.mark.asyncio

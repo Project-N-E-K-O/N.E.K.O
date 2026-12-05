@@ -1489,8 +1489,12 @@ async def _generate_phase2_stream(
             ) as llm:
                 async with aclosing(llm.astream(messages)) as stream:
                     async for chunk in stream:
-                        metadata = getattr(chunk, "response_metadata", None) or {}
-                        truncated |= metadata.get("finish_reason") in {"length", "max_tokens"}
+                        # LLMStreamChunk carries the stop reason on the chunk
+                        # itself; response_metadata only holds token usage.
+                        truncated |= getattr(chunk, "finish_reason", None) in {
+                            "length",
+                            "max_tokens",
+                        }
                         if on_model_reply is not None:
                             on_model_reply()
                             on_model_reply = None
@@ -1722,6 +1726,18 @@ async def _generate_phase2_stream(
     if leak_tag and not source_tag:
         source_tag = leak_tag
     response_text = _clean_proactive_reply(full_text)
+    if _text_is_pass_sentinel(response_text):
+        # An envelope such as ``{"text":"PASS"}`` only reveals the sentinel
+        # after unwrapping, so the in-stream PASS probes never saw it.
+        await _release_proactive_turn(mgr, proactive_sid)
+        return Phase2Generation(
+            result=ProactiveChatResult(
+                body=_proactive_pass_body(
+                    PROACTIVE_REASON_PASS_MODEL_PASS,
+                    message="Phase 2 清理后为 PASS",
+                )
+            )
+        )
     if not response_text:
         if not await _release_proactive_turn(mgr, proactive_sid):
             active_logger.info(
@@ -2202,6 +2218,7 @@ async def _guard_phase2_output(
             or (expects_source_tag and not regen_source_tag)
             or not cleaned.strip()
             or "[PASS]" in cleaned.upper()
+            or _text_is_pass_sentinel(cleaned)
         ):
             record_regen_effect("regen_failed")
             active_logger.info(
@@ -3207,7 +3224,7 @@ def _strip_proactive_known_prefix_tag_leak(text: str) -> tuple[str, str]:
 
 
 def _strip_proactive_screen_tag_leak(text: str) -> tuple[str, str]:
-    """Strip mistakenly emitted source labels (e.g. ``[屏幕/插件]``) from Phase 2 text.
+    """Strip mistakenly emitted source labels (e.g. ``[Screen/Plugin]``) from Phase 2 text.
 
     In proactive screen-only scenarios the model occasionally spits the screen
     source out as a leading tag. Semantically such a tag just means "chatting
@@ -3282,7 +3299,7 @@ _PROACTIVE_ANNOTATION_RE = re.compile(
 )
 _PROACTIVE_OBSERVATION_RE = re.compile(
     r"^(?:(?:从|從)?(?:屏幕|螢幕)(?:感知|观察|觀察|画面读取|畫面讀取|上的)"
-    r"|观察到|觀察到|(?:看见|看見|看到)你|(?:画面中|畫面中)用户|(?:画面中|畫面中)用戶"
+    r"|观察到|觀察到|(?:看见|看見|看到)你(?:正在|在)|(?:画面中|畫面中)用户|(?:画面中|畫面中)用戶"
     r"|(?:代码编辑器|程式碼編輯器)\s+(?:看见|看見|看到))"
 )
 _PROACTIVE_STATUS_LABEL_RE = re.compile(
