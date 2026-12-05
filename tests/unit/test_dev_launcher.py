@@ -7,8 +7,10 @@ display, without network access, and without touching the real checkout.
 from __future__ import annotations
 
 import json
+import os
 import socket
 import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -1149,3 +1151,314 @@ def test_disabled_launch_does_not_start_dev_servers(tmp_path: Path, monkeypatch,
 
     assert result.ok is True
     assert starts == []
+
+
+# --------------------------------------------------------------------------- #
+# Work owed by an update is recorded before the step can be skipped
+# (round-4 review item 1, round-5 review item 3)
+# --------------------------------------------------------------------------- #
+
+
+def _ready_backend_stubs(monkeypatch) -> None:
+    """Make the pipeline reach the dev-server step without a real backend."""
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
+    monkeypatch.setattr(backend_mod.Backend, "spawn", lambda self: None)
+    monkeypatch.setattr(
+        backend_mod,
+        "wait_until_ready",
+        lambda *a, **k: backend_mod.ReadyResult(
+            ready=True, instance_id="x", ports={"MAIN_SERVER_PORT": 1}
+        ),
+    )
+
+
+def test_static_frontend_change_ignores_the_dev_server_projects() -> None:
+    projects = ("frontend/plugin-manager",)
+
+    assert frontend_mod.static_frontend_changed(["frontend/react-neko-chat/src/a.tsx"], projects) is True
+    assert frontend_mod.static_frontend_changed(["frontend/plugin-manager/src/a.ts"], projects) is False
+    assert frontend_mod.static_frontend_changed(["frontend/plugin-manager/package-lock.json"], projects) is False
+    assert frontend_mod.static_frontend_changed(["templates/index.html"], projects) is False
+    assert frontend_mod.static_frontend_changed(["build_frontend.bat"], projects) is True
+    assert frontend_mod.static_frontend_changed([], projects) is False
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_lockfile_pulled_while_reusing_the_backend_is_still_reinstalled(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Regression: reusing the backend returned before any retry flag was written."""
+    seed, work = _seed(tmp_path)
+    project = seed / "frontend" / "plugin-manager"
+    project.mkdir(parents=True)
+    (project / "package.json").write_text("{}", encoding="utf-8")
+    (project / "package-lock.json").write_text("{}", encoding="utf-8")
+    _commit_all(seed, "add plugin-manager")
+    _git(seed, "push", "origin", "main")
+
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend_mod, "start_dev_servers", lambda *a, **k: [])
+    monkeypatch.setattr(
+        backend_mod.Backend,
+        "try_attach",
+        lambda self: backend_mod.HealthSnapshot(True, "inst", {"MAIN_SERVER_PORT": "main"}, ()),
+    )
+    state_file = tmp_path / "launcher.state.json"
+    config = _config(
+        work,
+        frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",)),
+        launch=LaunchConfig(enabled=True, command=("noop",)),
+        state_path=state_file,
+    )
+
+    first = Pipeline(config, LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert first.report.attached is True
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert saved["node_deps_pending"] == {"frontend/plugin-manager": True}
+
+    # The next launch pulls nothing, so only the saved flag can still force npm ci.
+    seen: dict[str, object] = {}
+
+    def fake_start(config, bus, *, dry_run, changed_paths=(), pending=None, on_started=None, on_deps_result=None):
+        seen["changed"] = list(changed_paths)
+        seen["pending"] = dict(pending or {})
+        return []
+
+    monkeypatch.setattr(frontend_mod, "start_dev_servers", fake_start)
+    _ready_backend_stubs(monkeypatch)
+
+    Pipeline(config, LogBus(), state=LaunchState.load(state_file)).run(dry_run=False)
+
+    assert seen["changed"] == []
+    assert seen["pending"] == {"frontend/plugin-manager": True}
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_dependency_sync_is_recorded_before_uv_sync_runs(tmp_path: Path, monkeypatch) -> None:
+    """Regression: Ctrl+C during uv sync used to leave no retry flag behind."""
+    seed, work = _seed(tmp_path)
+    (seed / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
+    _commit_all(seed, "add pyproject")
+    _git(seed, "push", "origin", "main")
+
+    state_file = tmp_path / "launcher.state.json"
+    config = _config(work, state_path=state_file)
+
+    def interrupted(config, bus, *, dry_run):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(frontend_mod, "sync_dependencies", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        Pipeline(config, LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert json.loads(state_file.read_text(encoding="utf-8"))["deps_pending"] is True
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_frontend_build_is_recorded_before_it_runs(tmp_path: Path, monkeypatch) -> None:
+    seed, work = _seed(tmp_path)
+    chat = seed / "frontend" / "react-neko-chat" / "src"
+    chat.mkdir(parents=True)
+    (chat / "window.tsx").write_text("// v2\n", encoding="utf-8")
+    _commit_all(seed, "chat change")
+    _git(seed, "push", "origin", "main")
+
+    state_file = tmp_path / "launcher.state.json"
+    config = _config(work, state_path=state_file)
+
+    def interrupted(config, bus, *, dry_run):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend_mod, "build_frontend", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        Pipeline(config, LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert json.loads(state_file.read_text(encoding="utf-8"))["frontend_pending"] is True
+
+
+# --------------------------------------------------------------------------- #
+# dev mode rebuilds the frontends it does not serve (round-4 review item 2)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_dev_mode_rebuilds_a_changed_static_frontend(tmp_path: Path, monkeypatch) -> None:
+    seed, work = _seed(tmp_path)
+    chat = seed / "frontend" / "react-neko-chat" / "src"
+    chat.mkdir(parents=True)
+    (chat / "window.tsx").write_text("// v2\n", encoding="utf-8")
+    _commit_all(seed, "chat change")
+    _git(seed, "push", "origin", "main")
+
+    builds: list[bool] = []
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(
+        frontend_mod, "build_frontend", lambda config, bus, *, dry_run: builds.append(True) or True
+    )
+    monkeypatch.setattr(frontend_mod, "start_dev_servers", lambda *a, **k: [])
+    _ready_backend_stubs(monkeypatch)
+
+    Pipeline(_dev_config(work), LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert builds == [True]
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_dev_mode_does_not_rebuild_for_a_dev_server_project_change(tmp_path: Path, monkeypatch) -> None:
+    seed, work = _seed(tmp_path)
+    project = seed / "frontend" / "plugin-manager"
+    (project / "src").mkdir(parents=True)
+    (project / "package.json").write_text("{}", encoding="utf-8")
+    (project / "src" / "main.ts").write_text("// v2\n", encoding="utf-8")
+    _commit_all(seed, "plugin-manager change")
+    _git(seed, "push", "origin", "main")
+
+    builds: list[bool] = []
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(
+        frontend_mod, "build_frontend", lambda config, bus, *, dry_run: builds.append(True) or True
+    )
+    monkeypatch.setattr(frontend_mod, "start_dev_servers", lambda *a, **k: [])
+    _ready_backend_stubs(monkeypatch)
+
+    Pipeline(_dev_config(work), LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert builds == []
+
+
+# --------------------------------------------------------------------------- #
+# dev server process lifetime (round-5 review items 1 and 2)
+# --------------------------------------------------------------------------- #
+
+
+def _npm_project(repo: Path) -> Path:
+    project = repo / "frontend" / "plugin-manager"
+    (project / "node_modules").mkdir(parents=True)
+    (project / "package.json").write_text("{}", encoding="utf-8")
+    return project
+
+
+def test_occupied_port_is_not_accepted_as_a_ready_dev_server(tmp_path: Path, monkeypatch) -> None:
+    """Regression: any listener satisfied the wait loop, so an occupied port "succeeded"."""
+    _npm_project(tmp_path)
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen(1)
+    port = int(listener.getsockname()[1])
+
+    def explode(*_args, **_kwargs):
+        raise AssertionError("npm must not be spawned on a port someone else owns")
+
+    monkeypatch.setattr(frontend_mod.shutil, "which", lambda name: "npm")
+    monkeypatch.setattr(frontend_mod.subprocess, "Popen", explode)
+    config = _config(
+        tmp_path,
+        frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",), dev_port=port),
+    )
+    try:
+        servers = frontend_mod.start_dev_servers(config, LogBus(), dry_run=False)
+    finally:
+        listener.close()
+
+    assert servers == []
+
+
+def test_a_failure_after_spawn_still_stops_the_process(tmp_path: Path, monkeypatch) -> None:
+    """Regression: the output thread started outside the cleanup boundary."""
+    _npm_project(tmp_path)
+    terminated: list[int] = []
+
+    class FakeProcess:
+        pid = 4321
+        returncode = None
+
+        def poll(self):
+            return None
+
+    class ExplodingThread:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            raise RuntimeError("cannot start a new thread")
+
+    monkeypatch.setattr(frontend_mod.shutil, "which", lambda name: "npm")
+    monkeypatch.setattr(frontend_mod.subprocess, "Popen", lambda *a, **k: FakeProcess())
+    monkeypatch.setattr(frontend_mod.threading, "Thread", ExplodingThread)
+    monkeypatch.setattr(frontend_mod, "_port_open", lambda port, timeout=0.4: False)
+    monkeypatch.setattr(
+        frontend_mod, "terminate_process_tree", lambda process, **k: terminated.append(process.pid)
+    )
+    config = _config(
+        tmp_path, frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",))
+    )
+
+    with pytest.raises(RuntimeError, match="cannot start a new thread"):
+        frontend_mod.start_dev_servers(config, LogBus(), dry_run=False)
+
+    assert terminated == [4321]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX only")
+def test_terminate_stops_the_whole_process_group(tmp_path: Path) -> None:
+    """npm runs the script through a shell; the listener is a grandchild of our process."""
+    script = tmp_path / "spawner.py"
+    script.write_text(
+        "import subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "print(child.pid, flush=True)\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    process = subprocess.Popen(
+        [sys.executable, str(script)],
+        stdout=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        start_new_session=True,
+    )
+    assert process.stdout is not None
+    grandchild = int(process.stdout.readline().strip())
+    try:
+        frontend_mod.terminate_process_tree(process, timeout=10)
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and _pid_alive(grandchild):
+            time.sleep(0.1)
+        assert _pid_alive(grandchild) is False
+    finally:
+        process.stdout.close()
+        if _pid_alive(grandchild):
+            os.kill(grandchild, 9)
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+# --------------------------------------------------------------------------- #
+# cleanup covers every exit, not just Ctrl+C (round-4 CodeRabbit follow-up)
+# --------------------------------------------------------------------------- #
+
+
+def test_run_once_stops_everything_on_a_plain_failure(tmp_path: Path, monkeypatch) -> None:
+    from scripts.dev_launcher import __main__ as cli
+
+    calls: list[str] = []
+
+    def exploding(self, *, dry_run=False):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(Pipeline, "run", exploding)
+    monkeypatch.setattr(Pipeline, "stop_backend", lambda self: calls.append("backend"))
+    monkeypatch.setattr(Pipeline, "stop_dev_servers", lambda self: calls.append("servers"))
+
+    with pytest.raises(RuntimeError, match="boom"):
+        cli.run_once(_config(tmp_path), LogBus(), dry_run=False)
+
+    assert calls == ["backend", "servers"]

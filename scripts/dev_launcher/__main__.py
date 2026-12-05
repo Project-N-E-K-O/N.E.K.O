@@ -64,9 +64,13 @@ def run_once(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> int:
     except KeyboardInterrupt:
         # Ctrl+C during update/build/dev-server/readiness: stop what this run started.
         bus.write("收到 Ctrl+C")
-        pipeline.stop_backend()
-        pipeline.stop_dev_servers()
+        pipeline.stop_all()
         return 130
+    except BaseException:
+        # Any other failure (a later step raising, e.g. while saving state) must not
+        # leave the backend or dev servers this run already started behind.
+        pipeline.stop_all()
+        raise
     if not result.ok:
         failure = result.failure
         assert failure is not None

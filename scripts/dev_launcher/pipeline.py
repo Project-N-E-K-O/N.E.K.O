@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from . import backend as backend_mod
 from . import frontend as frontend_mod
@@ -48,6 +48,15 @@ class PipelineResult:
     backend: backend_mod.Backend | None = None
     dev_servers: list[frontend_mod.DevServer] = dataclasses.field(default_factory=list)
     kind: str = ""
+
+
+@dataclasses.dataclass
+class WorkPlan:
+    """What this update owes, decided from the diff before any of it is attempted."""
+
+    deps: bool = False
+    frontend: bool = False
+    node_projects: tuple[str, ...] = ()
 
 
 class Pipeline:
@@ -112,6 +121,50 @@ class Pipeline:
             self._state.node_deps_pending[project] = True
         self._save_state()
 
+    def _plan_work(self, paths: Sequence[str]) -> WorkPlan:
+        """Decide what the update owes, from the diff alone.
+
+        Every step below can be skipped (a reused backend, ``--no-launch``) or
+        interrupted (Ctrl+C during ``uv sync`` or a build). Recording the obligation
+        up front means the next launch retries it instead of trusting an environment
+        it has no way to tell is stale.
+        """
+        config = self.config
+        projects = frontend_mod.dev_server_projects(
+            config.repo.path, config.frontend.dev_servers
+        )
+        if config.frontend.mode == "dev":
+            # The projects with a dev server serve their own sources; everything else
+            # is only refreshed by a real build.
+            frontend = frontend_mod.static_frontend_changed(paths, projects)
+        else:
+            frontend = frontend_mod.frontend_files_changed(paths)
+        return WorkPlan(
+            deps=frontend_mod.needs_dependency_sync(paths),
+            frontend=frontend,
+            node_projects=tuple(
+                project
+                for project in projects
+                if frontend_mod.node_dependencies_stale(paths, project)
+            ),
+        )
+
+    def _record_plan(self, plan: WorkPlan) -> None:
+        """Persist the plan before the first step runs; ``save`` is a no-op without a path."""
+        changed = False
+        if plan.deps and not self._state.deps_pending:
+            self._state.deps_pending = True
+            changed = True
+        if plan.frontend and not self._state.frontend_pending:
+            self._state.frontend_pending = True
+            changed = True
+        for project in plan.node_projects:
+            if not self._state.node_deps_pending.get(project):
+                self._state.node_deps_pending[project] = True
+                changed = True
+        if changed:
+            self._save_state()
+
     def _fail(
         self,
         report: RunReport,
@@ -170,8 +223,14 @@ class Pipeline:
         # A failed sync/build from the previous run must be retried even though
         # this run has no new commits to diff against.
         paths = gitops.changed_paths(repo, outcome.before, outcome.after)
-        if frontend_mod.needs_dependency_sync(paths) or self._state.deps_pending:
-            if self._state.deps_pending and not frontend_mod.needs_dependency_sync(paths):
+        plan = self._plan_work(paths)
+        if not dry_run:
+            # Written before the first step runs: whatever comes next may never happen
+            # (reused backend, --no-launch, Ctrl+C), and a lost flag is never retried.
+            self._record_plan(plan)
+
+        if plan.deps or self._state.deps_pending:
+            if self._state.deps_pending and not plan.deps:
                 self.bus.write("上次依赖同步未完成，本次重试")
             self.state("同步依赖", "检测到 pyproject.toml / uv.lock 变化")
             report.deps_synced = frontend_mod.sync_dependencies(config, self.bus, dry_run=dry_run)
@@ -183,10 +242,15 @@ class Pipeline:
 
         if config.frontend.mode == "dev":
             report.frontend_action = "dev-server"
-            # The backend still serves the packaged frontends, so a fresh checkout
-            # (or a previous failed build) needs one build before the dev server.
-            if frontend_mod.frontend_outputs_missing(repo) or self._state.frontend_pending:
-                self.state("构建前端", "dev 模式缺少产物，先构建一次")
+            # The backend still serves the packaged frontends, so a fresh checkout, a
+            # previous failed build, or a change outside the dev-server projects needs
+            # one build before the dev server.
+            if (
+                plan.frontend
+                or frontend_mod.frontend_outputs_missing(repo)
+                or self._state.frontend_pending
+            ):
+                self.state("构建前端", "dev 模式需要一份静态产物，先构建一次")
                 built = frontend_mod.build_frontend(config, self.bus, dry_run=dry_run)
                 if not dry_run:
                     self._state.frontend_pending = not built
@@ -196,12 +260,12 @@ class Pipeline:
                     self.bus.write("前端产物缺失，页面可能不可用（下次启动会重试构建）")
         else:
             frontend_needed = (
-                frontend_mod.frontend_files_changed(paths)
+                plan.frontend
                 or frontend_mod.frontend_outputs_missing(repo)
                 or self._state.frontend_pending
             )
             if frontend_needed:
-                if self._state.frontend_pending and not frontend_mod.frontend_files_changed(paths):
+                if self._state.frontend_pending and not plan.frontend:
                     self.bus.write("上次前端构建未完成，本次重试")
                 report.frontend_action = "build"
                 self.state("构建前端", "前端源码有变化")

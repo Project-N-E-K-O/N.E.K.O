@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -168,6 +170,35 @@ def node_dependencies_stale(paths: Sequence[str], project_relative: str) -> bool
     return any(path in {f"{prefix}/{name}" for name in NODE_DEPENDENCY_FILES} for path in paths)
 
 
+def dev_server_projects(repo: Path, names: Sequence[str]) -> tuple[str, ...]:
+    """Relative paths of the configured dev-server projects that really exist."""
+    projects: list[str] = []
+    for name in names:
+        directory = project_directory(repo, name)
+        if not (directory / "package.json").is_file():
+            continue
+        projects.append(directory.relative_to(repo).as_posix())
+    return tuple(projects)
+
+
+def static_frontend_changed(paths: Sequence[str], dev_projects: Sequence[str]) -> bool:
+    """True when a frontend change lands outside every project that runs a dev server.
+
+    Those projects are rebuilt by vite while the launcher runs, so their edits need no
+    build. Everything else (the packaged chat window, the PNGtuber unpack, the build
+    scripts themselves) is only refreshed by ``build_frontend``: the backend keeps
+    serving the old files until one runs.
+    """
+    prefixes = tuple(f"{project.rstrip('/')}/" for project in dev_projects)
+    for path in paths:
+        if not frontend_files_changed((path,)):
+            continue
+        if any(path.startswith(prefix) for prefix in prefixes):
+            continue
+        return True
+    return False
+
+
 @dataclasses.dataclass
 class DevServer:
     name: str
@@ -205,19 +236,36 @@ def _pipe(process: subprocess.Popen, output: deque[str]) -> None:
 
 
 def terminate_process_tree(process: subprocess.Popen, *, timeout: float = 15.0) -> None:
-    """Kill the dev server and everything it spawned."""
-    if process.poll() is not None:
-        return
+    """Kill the dev server and everything it spawned.
+
+    ``npm run`` executes the script through a shell, so the process we track is the npm
+    wrapper and the listener is a grandchild. ``start_dev_servers`` gives each server its
+    own session on POSIX, which lets the whole group be signalled here; on Windows
+    ``taskkill /T`` walks the tree instead.
+    """
     if sys.platform == "win32":
-        subprocess.run(
-            ["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, timeout=timeout
-        )
+        if process.poll() is None:
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+                capture_output=True,
+                timeout=timeout,
+            )
         return
-    process.terminate()
+    # Signal the group even when the wrapper already exited: the server it started may
+    # still be listening, and a missing group simply raises ProcessLookupError.
+    try:
+        os.killpg(process.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        process.terminate()
     try:
         process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
-        process.kill()
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            process.kill()
         process.wait()
 
 
@@ -255,6 +303,15 @@ def start_dev_servers(
             bus.write(f"（模拟）在 {directory.name} 启动 npm run dev（端口 {port}）")
             port += 1
             continue
+        if _port_open(port):
+            # Something else already listens there. Accepting it as our own server would
+            # report success while vite dies on EADDRINUSE, and no later step watches it.
+            bus.write(
+                f"dev server 跳过（{directory.name}）：端口 {port} 已被占用"
+                "（可能是上次残留的 dev server，先结束它再启动）"
+            )
+            port += 1
+            continue
         reinstall = node_dependencies_stale(changed_paths, relative) or bool(pending_flags.get(relative))
         installed = ensure_node_dependencies(
             directory, bus, timeout=config.frontend.build_timeout_seconds, reinstall=reinstall
@@ -266,6 +323,13 @@ def start_dev_servers(
             port += 1
             continue
         pending_flags.pop(relative, None)
+        popen_kwargs: dict[str, object] = {}
+        if sys.platform == "win32":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        else:
+            # Own session, so terminate_process_tree can signal the whole group: npm runs
+            # the script through a shell, and the listener is that shell's child.
+            popen_kwargs["start_new_session"] = True
         try:
             process = subprocess.Popen(
                 [npm, "run", "dev", "--", "--port", str(port), "--strictPort"],
@@ -275,16 +339,18 @@ def start_dev_servers(
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                **popen_kwargs,
             )
         except OSError as exc:
             bus.write(f"dev server 启动失败（{directory.name}）：{exc}")
             port += 1
             continue
         output: deque[str] = deque(maxlen=200)
-        threading.Thread(target=_pipe, args=(process, output), daemon=True).start()
-
         try:
+            # The process belongs to us from here on: a failure while the output thread
+            # starts, or Ctrl+C, must stop it rather than leave it holding the port.
+            threading.Thread(target=_pipe, args=(process, output), daemon=True).start()
+
             deadline = time.monotonic() + config.frontend.dev_start_timeout_seconds
             while time.monotonic() < deadline:
                 if _port_open(port):
@@ -319,7 +385,9 @@ def start_dev_servers(
 
 def stop_dev_servers(servers: Sequence[DevServer], bus: LogBus | None = None) -> None:
     for server in servers:
-        if server.process.poll() is not None:
+        # Never skip a server whose npm wrapper already exited: on POSIX the session it
+        # led can still be listening, and only the group signal reaches it.
+        if server.process.poll() is not None and sys.platform == "win32":
             continue
         terminate_process_tree(server.process)
         if bus is not None:
