@@ -309,11 +309,15 @@ PROACTIVE_PHASE1_FETCH_PER_SOURCE = 10
 - Upstream: external web/news/video results."""
 
 MEME_SOURCE_FAILURE_THRESHOLD = 3
-"""Consecutive failed searches after which a meme source is skipped.
+"""Failed searches since the last successful one after which a meme source is skipped.
 - Purpose: utils/meme_fetcher.py keeps an in-process failure count per meme
   source (Doutupk, Fabiaoqing, Imgflip, ...). A search counts as failed when
   it ends without a usable page, or is cancelled after at least one of its
-  attempts failed. Any successful search resets the count to zero.
+  attempts failed. Any successful search resets the count to zero. A search
+  cancelled before any attempt finished (e.g. it lost the race to another
+  source) leaves the count as it is, so failures spread over a long time can
+  add up; the count has no time-based expiry on purpose, or a source searched
+  less often than once per cooldown would never be skipped.
 - Effect: once the count reaches this value the source sends no requests for
   MEME_SOURCE_COOLDOWN_SECONDS; searches against it return no results.
 - Rationale: 3 keeps a single flaky search from benching a working source,

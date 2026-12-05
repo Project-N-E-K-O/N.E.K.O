@@ -173,6 +173,19 @@ async def test_expired_certificate_behind_downgrade_stops_retrying(net):
     assert net.count(downgraded=True) == 1
 
 
+def test_module_loads_without_config_package(monkeypatch):
+    """`python utils/meme_fetcher.py` runs without the repo root on sys.path."""
+    import importlib.util
+    import sys
+
+    monkeypatch.setitem(sys.modules, 'config', None)  # makes `import config` fail
+    spec = importlib.util.spec_from_file_location('_meme_fetcher_standalone', meme_fetcher.__file__)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    assert module.MEME_SOURCE_FAILURE_THRESHOLD == MEME_SOURCE_FAILURE_THRESHOLD
+    assert module.MEME_SOURCE_COOLDOWN_SECONDS == MEME_SOURCE_COOLDOWN_SECONDS
+
+
 def test_certificate_failure_detection():
     request = httpx.Request('GET', 'https://www.doutupk.com/search')
     assert meme_fetcher._is_certificate_verify_failure(_expired_certificate(request))

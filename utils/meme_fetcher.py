@@ -25,7 +25,13 @@ import os
 import jmespath
 from urllib.parse import quote, quote_plus, urljoin, urlparse
 
-from config import MEME_SOURCE_COOLDOWN_SECONDS, MEME_SOURCE_FAILURE_THRESHOLD
+try:
+    from config import MEME_SOURCE_COOLDOWN_SECONDS, MEME_SOURCE_FAILURE_THRESHOLD
+except ImportError:
+    # Running this file directly (manual test entry at the bottom) leaves the
+    # repo root off sys.path; keep in sync with config/session_settings.py.
+    MEME_SOURCE_FAILURE_THRESHOLD = 3
+    MEME_SOURCE_COOLDOWN_SECONDS = 600.0
 
 # Global meme-image source allowlist registry, maintained by scrapers and referenced by other modules
 MEME_ALLOWED_HOSTS = [
