@@ -400,6 +400,7 @@ def test_shapes_without_a_trailing_decoration_behave_as_before(text, title, expe
         ("x" + chr(0x2192), "x" + chr(0x2192)),             # arrow
         ("x" + chr(0x2776), "x" + chr(0x2776)),             # a dingbat digit is a digit
         ("x" + chr(0x2768) + chr(0x2769), "x" + chr(0x2768) + chr(0x2769)),  # dingbat brackets
+        ("x" + chr(0x2B30), "x" + chr(0x2B30)),             # a math arrow among the emoji
     ],
 )
 def test_only_tildes_and_emoji_after_a_word_are_dropped(value, expected):
