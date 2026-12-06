@@ -61,7 +61,10 @@ from ._shared import (
 from main_logic.agent_event_bus import conversation_reply_observation, schedule_conversation_fact_observed_best_effort
 from main_logic.provider_failure_signals import (
     CODES_REQUIRING_MSG_DETAIL,
+    _is_safety_violation_signal,
     classify_provider_failure_text,
+    clean_safety_reason_token,
+    extract_safety_violation_error_code,
 )
 from utils.tts.providers.openai import normalize_openai_tts_voice
 from ._protocol_capabilities import (
@@ -184,6 +187,51 @@ def _classify_peer_close(received_code, received_reason) -> tuple[str, dict[str,
         # code, which is ours to disclose and is what a bug report needs.
         return code, {"msg": _peer_close_descriptor(received_code)}
     return code, None
+
+
+def _extract_realtime_response_safety_details(response: Any) -> dict[str, Any] | None:
+    """Return structured safety-filter details if ``response.done`` ended via policy filter."""
+    if not isinstance(response, dict):
+        return None
+    status = str(response.get("status") or "").strip().lower()
+    if status not in ("failed", "incomplete"):
+        return None
+    status_details = response.get("status_details")
+    details_reason = status_details.get("reason") if isinstance(status_details, dict) else None
+    details_err = status_details.get("error") if isinstance(status_details, dict) else None
+    details_err_code = (
+        (details_err.get("code") or details_err.get("type"))
+        if isinstance(details_err, dict)
+        else None
+    )
+    finish_reason = response.get("finish_reason")
+    block_reason = response.get("block_reason")
+    enum_signal = _is_safety_violation_signal(
+        details_reason,
+        details_err_code,
+        finish_reason,
+        block_reason,
+    )
+    err_signal_code = None
+    if details_err is not None:
+        err_signal_code = extract_safety_violation_error_code(
+            _error_classification_text(details_err)
+        )
+    if not enum_signal and not err_signal_code:
+        return None
+    reason_token = (
+        clean_safety_reason_token(details_reason)
+        or clean_safety_reason_token(finish_reason)
+        or clean_safety_reason_token(details_err_code)
+        or err_signal_code
+    )
+    block_token = clean_safety_reason_token(block_reason)
+    out: dict[str, Any] = {}
+    if reason_token:
+        out["finish_reason"] = reason_token
+    if block_token:
+        out["block_reason"] = block_token
+    return out
 
 
 class RealtimeImagePayloadTooLargeError(RuntimeError):
@@ -1041,6 +1089,25 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                                 return
                         await self.close()
                         return
+                    if (
+                        extract_safety_violation_error_code(classify_text) is not None
+                        or _is_safety_violation_signal(err_obj.get("code"), err_obj.get("type"))
+                    ):
+                        if self.on_status_message:
+                            err_code_token = (
+                                clean_safety_reason_token(err_obj.get("code"))
+                                or clean_safety_reason_token(err_obj.get("type"))
+                                or extract_safety_violation_error_code(classify_text)
+                            )
+                            details = {"model": getattr(self, "model", None)}
+                            if err_code_token:
+                                details["finish_reason"] = err_code_token
+                            await self.on_status_message(json.dumps({
+                                "code": "API_POLICY_VIOLATION",
+                                "details": details,
+                            }))
+                            if await retire_if_replaced():
+                                return
                     continue
 
                 if event_type == "session.updated":
@@ -1329,10 +1396,20 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         self._cancelled_voice_successor_has_input = False
                         self._cancelled_voice_early_output = None
                     self._clear_turn_response_state()
-                    # On response completion, check repetition.
-                    await self._record_response_repetition(
-                        self._take_response_transcript()
+                    transcript = self._take_response_transcript()
+                    had_turn_output = bool(
+                        self._audio_delta_count > 0
+                        or transcript
+                        or self._output_transcript_buffer
+                        or getattr(self, "_turn_emitted_output", False)
                     )
+                    safety_details = (
+                        _extract_realtime_response_safety_details(response)
+                        if (not self._skip_until_next_response and not self._interrupted)
+                        else None
+                    )
+                    # On response completion, check repetition.
+                    await self._record_response_repetition(transcript)
                     if await retire_if_replaced():
                         return
                     # Audio-without-text fallback: some providers, e.g. lanlan.app Gemini voice proxy, emit only
@@ -1355,6 +1432,21 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                         )
                     if await retire_if_replaced():
                         return
+                    if safety_details is not None and self.on_status_message:
+                        policy_code = (
+                            "API_POLICY_VIOLATION_PARTIAL"
+                            if had_turn_output
+                            else "API_POLICY_VIOLATION"
+                        )
+                        await self.on_status_message(json.dumps({
+                            "code": policy_code,
+                            "details": {
+                                **safety_details,
+                                "model": getattr(self, "model", None),
+                            },
+                        }))
+                        if await retire_if_replaced():
+                            return
                     self._close_realtime_conversation_observation(response_status)
                     self._reset_per_turn_output_state()
                     await self._notify_turn_finished(
@@ -1543,6 +1635,8 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
 
                 if not self._skip_until_next_response and not self._interrupted:
                     if event_type in ["response.text.delta", "response.output_text.delta"]:
+                        if event.get("delta"):
+                            self._turn_emitted_output = True
                         if self.on_text_delta:
                             if self._resolved_realtime_dialect() != "glm":
                                 self._ai_recent_activity_time = time.time()
@@ -1590,8 +1684,10 @@ class _TransportMixin(_TransportIngressMixin, _TransportMediaMixin, _TransportLi
                                     return
                                 self._is_first_transcript_chunk = False
                     elif event_type in ["response.audio_transcript.delta", "response.output_audio_transcript.delta"]:
+                        delta = event.get("delta", "")
+                        if delta:
+                            self._turn_emitted_output = True
                         if self.on_output_transcript:
-                            delta = event.get("delta", "")
                             # Accumulate response transcripts for repetition detection.
                             self._current_response_transcript += delta
                             if not self._print_input_transcript:

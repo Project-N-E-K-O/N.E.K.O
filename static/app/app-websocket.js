@@ -3954,11 +3954,15 @@
                     //                                must NOT rollback the input here.
                     var _isResponseTooLong = false;
                     var _isLengthTruncated = false;
+                    var _discardErrorCode = '';
                     if (!response.will_retry && response.message) {
                         try {
                             var _pdm = typeof response.message === 'string' ? JSON.parse(response.message) : response.message;
-                            if (_pdm && _pdm.code === 'RESPONSE_TOO_LONG') _isResponseTooLong = true;
-                            else if (_pdm && _pdm.code === 'RESPONSE_LENGTH_TRUNCATED') _isLengthTruncated = true;
+                            if (_pdm && typeof _pdm.code === 'string') {
+                                _discardErrorCode = _pdm.code;
+                                if (_pdm.code === 'RESPONSE_TOO_LONG') _isResponseTooLong = true;
+                                else if (_pdm.code === 'RESPONSE_LENGTH_TRUNCATED') _isLengthTruncated = true;
+                            }
                         } catch (_) { /* ignore */ }
                     }
 
@@ -3996,14 +4000,25 @@
                                 window._lastSubmittedRequestId = '';
                             }
                         }
-                        var retryMsg = window.t ? window.t('console.aiRetrying') : '猫娘链接出现异常，校准中…';
-                        var failMsg = window.t ? window.t('console.aiFailed') : '猫娘链接出现异常';
-                        if (typeof window.showStatusToast === 'function') {
-                            window.showStatusToast(response.will_retry ? retryMsg : failMsg, 2500);
+                        var translatedDiscardMsg = (!response.will_retry && response.message && window.translateStatusMessage)
+                            ? window.translateStatusMessage(response.message)
+                            : response.message;
+                        var _isPolicyDiscard = _discardErrorCode === 'API_POLICY_VIOLATION'
+                            || _discardErrorCode === 'API_POLICY_VIOLATION_PARTIAL';
+                        if (_isPolicyDiscard && translatedDiscardMsg) {
+                            if (typeof window.hideVoicePreparingToast === 'function') window.hideVoicePreparingToast();
+                            if (typeof window.showStatusToast === 'function') {
+                                window.showStatusToast(translatedDiscardMsg, 8000, { important: true });
+                            }
+                        } else {
+                            var retryMsg = window.t ? window.t('console.aiRetrying') : '猫娘链接出现异常，校准中…';
+                            var failMsg = window.t ? window.t('console.aiFailed') : '猫娘链接出现异常';
+                            if (typeof window.showStatusToast === 'function') {
+                                window.showStatusToast(response.will_retry ? retryMsg : failMsg, 2500);
+                            }
                         }
 
                         if (!response.will_retry && response.message) {
-                            var translatedDiscardMsg = window.translateStatusMessage ? window.translateStatusMessage(response.message) : response.message;
                             appendAssistantStatusMessage(translatedDiscardMsg);
                         } else {
                             var cc3 = chatContainer();
@@ -4906,7 +4921,7 @@
                         return;
                     }
 
-                    var criticalErrorCodes = ['SESSION_START_CRITICAL', 'MEMORY_SERVER_CRASHED', 'API_KEY_REJECTED', 'API_RATE_LIMIT_SESSION', 'ERROR_1007_ARREARS', 'AGENT_QUOTA_EXCEEDED', 'RESPONSE_TIMEOUT', 'CONNECTION_TIMEOUT'];
+                    var criticalErrorCodes = ['SESSION_START_CRITICAL', 'MEMORY_SERVER_CRASHED', 'API_KEY_REJECTED', 'API_RATE_LIMIT_SESSION', 'ERROR_1007_ARREARS', 'AGENT_QUOTA_EXCEEDED', 'RESPONSE_TIMEOUT', 'CONNECTION_TIMEOUT', 'API_POLICY_VIOLATION', 'API_POLICY_VIOLATION_PARTIAL'];
                     var isCriticalError = statusCode && criticalErrorCodes.indexOf(statusCode) !== -1;
                     if (isCriticalError) {
                         console.log(window.t('console.seriousErrorHidePreparing'));
@@ -4915,6 +4930,8 @@
 
                     var translatedMessage = window.translateStatusMessage ? window.translateStatusMessage(response.message) : response.message;
 
+                    var policyViolationCodes = ['API_POLICY_VIOLATION', 'API_POLICY_VIOLATION_PARTIAL'];
+                    var isPolicyViolation = statusCode && policyViolationCodes.indexOf(statusCode) !== -1;
                     // TTS 水印提示需要更长显示时间和更高优先级，避免被后续消息覆盖
                     var stickyInfoCodes = ['TTS_WATERMARK_DETECTED'];
                     var isStickyInfo = statusCode && stickyInfoCodes.indexOf(statusCode) !== -1;
@@ -4926,9 +4943,17 @@
 
                     if (typeof window.showStatusToast === 'function') window.showStatusToast(
                         translatedMessage,
-                        isStickyInfo ? 8000 : (isHighPriorityInfo ? 7000 : 4000),
+                        (isPolicyViolation || isStickyInfo) ? 8000 : (isHighPriorityInfo ? 7000 : 4000),
                         { important: isCriticalError, priority: isStickyInfo ? 50 : (isHighPriorityInfo ? 80 : undefined) }
                     );
+
+                    if (isPolicyViolation && translatedMessage) {
+                        if (statusCode === 'API_POLICY_VIOLATION') {
+                            S.pendingTextTurnSubmitAt = 0;
+                            clearPendingRollbackForRequest(response.request_id);
+                        }
+                        appendAssistantStatusMessage(translatedMessage);
+                    }
 
                     if (statusCode === 'CHARACTER_DISCONNECTED') {
                         if (S.isRecording === false && !S.isTextSessionActive) {

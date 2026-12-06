@@ -50,6 +50,8 @@ from ._shared import (
     _SUMMARY_LATE_FINISH_SLACK,
     _UNLIMITED_BUDGET,
     _budget_to_max_tokens,
+    _clean_safety_reason_token,
+    _extract_safety_violation_error_code,
     _find_summary_terminator,
     _is_api_key_rejected_error,
     _is_gibberish_response,
@@ -1667,6 +1669,9 @@ class _StreamingMixin:
                     status_reported = True
                     break
                 try:
+                    self._last_finish_reason = None
+                    self._last_block_reason = None
+                    self._last_prompt_tokens = None
                     assistant_message = ""
                     assistant_message_total = ""
                     guard_attempt = 0
@@ -1676,6 +1681,8 @@ class _StreamingMixin:
                     _ttft_start = time.time()
                     _ttft_recorded = False
                     while guard_attempt <= self.max_response_rerolls:
+                        self._last_finish_reason = None
+                        self._last_block_reason = None
                         if not self._resume_response_generation(response_generation):
                             status_reported = True
                             break
@@ -2677,17 +2684,25 @@ class _StreamingMixin:
                     # max_tool_iterations exhausted after persisting pre-tool text without a final reply.
                     if assistant_message_total:
                         break
+                    if _is_safety_violation_signal(
+                        getattr(self, "_last_finish_reason", None),
+                        getattr(self, "_last_block_reason", None),
+                    ):
+                        observation_failed = True
+                        break
 
                 except _llm_retry_error_types() as e:
                     # Synchronously, before any await below: a retry resends
                     # this turn's message. Not when this error ends the turn
-                    # (last attempt, arrears, rejected key; same tests as below).
+                    # (last attempt, arrears, rejected key, safety block; same tests as below).
                     _resend_error_lower = str(e).lower()
+                    _safety_code = _extract_safety_violation_error_code(e)
                     if (
                         attempt < max_retries - 1
                         and '欠费' not in _resend_error_lower
                         and 'standing' not in _resend_error_lower
                         and not _is_api_key_rejected_error(e)
+                        and _safety_code is None
                     ):
                         _hold_in_flight_for_resend()
                     else:
@@ -2727,7 +2742,7 @@ class _StreamingMixin:
                             # Best-effort telemetry must never affect error reporting / retry flow.
                             pass
 
-                    # Report billing/API-key errors immediately and terminate; report quota errors but keep retrying.
+                    # Report billing/API-key/safety errors immediately and terminate; report quota errors but keep retrying.
                     if '欠费' in error_str_lower or 'standing' in error_str_lower:
                         logger.error(f"OmniOfflineClient: 检测到欠费错误，直接上报: {e}")
                         _count_llm_error()
@@ -2740,6 +2755,40 @@ class _StreamingMixin:
                         _count_llm_error(api_key_rejected=True)
                         if self.on_status_message:
                             await self.on_status_message(json.dumps({"code": "API_KEY_REJECTED"}))
+                            status_reported = True
+                        break
+                    elif _safety_code is not None:
+                        logger.warning(
+                            "OmniOfflineClient: upstream safety policy blocked request (%s): %s",
+                            _safety_code, error_type,
+                        )
+                        _count_llm_error()
+                        safety_payload = {
+                            "code": "API_POLICY_VIOLATION",
+                            "details": {
+                                "finish_reason": _safety_code,
+                                "error_type": error_type,
+                                "model": getattr(self, "model", None),
+                            },
+                        }
+                        if assistant_message_total and discard_callback:
+                            try:
+                                await self._notify_response_discarded(
+                                    f"safety_filter:{error_type}",
+                                    attempt + 1,
+                                    max_retries,
+                                    will_retry=False,
+                                    message=json.dumps(safety_payload),
+                                    callback=discard_callback,
+                                )
+                                status_reported = True
+                            except Exception as _notify_err:
+                                logger.warning(
+                                    "通知 response_discarded(safety) 失败: %s",
+                                    _notify_err,
+                                )
+                        if not status_reported and self.on_status_message:
+                            await self.on_status_message(json.dumps(safety_payload))
                             status_reported = True
                         break
                     elif 'quota' in error_str_lower or 'time limit' in error_str_lower:
@@ -2807,6 +2856,20 @@ class _StreamingMixin:
                         status_error_payload = {"code": "API_KEY_REJECTED"}
                         discard_error_payload = status_error_payload
                         error_msg = f"💥 文本生成异常: 检测到 API Key 被拒绝: {type(e).__name__}: {e}"
+                    elif (safety_code := _extract_safety_violation_error_code(e)) is not None:
+                        status_error_payload = {
+                            "code": "API_POLICY_VIOLATION",
+                            "details": {
+                                "finish_reason": safety_code,
+                                "error_type": type(e).__name__,
+                                "model": getattr(self, "model", None),
+                            },
+                        }
+                        discard_error_payload = status_error_payload
+                        error_msg = (
+                            f"🛡️ 文本生成被上游安全策略拦截 ({safety_code}): "
+                            f"{type(e).__name__}: {e}"
+                        )
                     elif is_image_unsupported_error(e) and not (
                         getattr(self, "vision_model", "")
                         and self.model == self.vision_model
@@ -2976,18 +3039,54 @@ class _StreamingMixin:
                         prompt_tokens = getattr(self, "_last_prompt_tokens", None)
                         model = getattr(self, "model", None)
                         if _is_safety_violation_signal(finish_reason, block_reason):
+                            cleaned_finish = _clean_safety_reason_token(finish_reason)
+                            cleaned_block = _clean_safety_reason_token(block_reason)
                             await self.on_status_message(json.dumps({
                                 "code": "API_POLICY_VIOLATION",
                                 "details": {
-                                    "msg": "LLM completion was blocked by upstream safety policy.",
-                                    "finish_reason": finish_reason,
-                                    "block_reason": block_reason,
+                                    "finish_reason": cleaned_finish if cleaned_finish is not None else finish_reason,
+                                    "block_reason": cleaned_block if cleaned_block is not None else block_reason,
                                     "prompt_tokens": prompt_tokens,
                                     "model": model,
                                 },
                             }))
                         else:
                             await self.on_status_message(json.dumps({"code": "LLM_NO_RESPONSE"}))
+                elif (
+                    not response_cancelled
+                    and not task_cancelled
+                    and bool(assistant_message_total)
+                    and not guard_exhausted
+                    and not status_reported
+                    and _is_safety_violation_signal(
+                        getattr(self, "_last_finish_reason", None),
+                        getattr(self, "_last_block_reason", None),
+                    )
+                ):
+                    finish_reason = getattr(self, "_last_finish_reason", None)
+                    block_reason = getattr(self, "_last_block_reason", None)
+                    prompt_tokens = getattr(self, "_last_prompt_tokens", None)
+                    model = getattr(self, "model", None)
+                    logger.warning(
+                        "OmniOfflineClient.stream_text: 回复在流式输出途中触发安全过滤截断 "
+                        "(finish_reason=%s block_reason=%s prompt_tokens=%s model=%s)",
+                        finish_reason,
+                        block_reason,
+                        prompt_tokens,
+                        model,
+                    )
+                    if self.on_status_message:
+                        cleaned_finish = _clean_safety_reason_token(finish_reason)
+                        cleaned_block = _clean_safety_reason_token(block_reason)
+                        await self.on_status_message(json.dumps({
+                            "code": "API_POLICY_VIOLATION_PARTIAL",
+                            "details": {
+                                "finish_reason": cleaned_finish if cleaned_finish is not None else finish_reason,
+                                "block_reason": cleaned_block if cleaned_block is not None else block_reason,
+                                "prompt_tokens": prompt_tokens,
+                                "model": model,
+                            },
+                        }))
             finally:
                 completion_taken_over = not self._take_completion(response_generation)
 

@@ -45,7 +45,7 @@ from utils.frontend_utils import (
     tts_chunk_trailing_minus,
     tts_compact_symbol_run,
 )
-from main_logic.omni_offline_client import _is_safety_violation_signal
+from main_logic.omni_offline_client import _extract_safety_violation_error_code, _is_safety_violation_signal
 from main_logic.tts_client import (
     dummy_tts_worker,
     TTS_SHUTDOWN_SENTINEL,
@@ -2946,7 +2946,12 @@ class TtsRuntimeMixin:
                             pass
 
                         if _parsed_code:
-                            user_msg = json.dumps({"code": _parsed_code, "details": {"msg": _display_msg}})
+                            _details = {"msg": _display_msg}
+                            if _parsed_code == 'API_POLICY_VIOLATION':
+                                _safety_code = _extract_safety_violation_error_code(_keyword_target)
+                                if _safety_code:
+                                    _details["finish_reason"] = _safety_code
+                            user_msg = json.dumps({"code": _parsed_code, "details": _details})
                             self._last_tts_error_code = _parsed_code
                         else:
                             # Fall back to keyword matching only on message, excluding UUID/timestamp metadata.
@@ -2961,7 +2966,11 @@ class TtsRuntimeMixin:
                                 user_msg = json.dumps({"code": "API_RATE_LIMIT"})
                                 self._last_tts_error_code = 'API_RATE_LIMIT'
                             elif _is_safety_violation_signal(error_msg_lower):
-                                user_msg = json.dumps({"code": "API_POLICY_VIOLATION", "details": {"msg": _display_msg}})
+                                _safety_code = _extract_safety_violation_error_code(error_msg_lower)
+                                _details = {"msg": _display_msg}
+                                if _safety_code:
+                                    _details["finish_reason"] = _safety_code
+                                user_msg = json.dumps({"code": "API_POLICY_VIOLATION", "details": _details})
                                 self._last_tts_error_code = 'API_POLICY_VIOLATION'
                             elif '1008' in error_msg_lower:
                                 user_msg = json.dumps({"code": "API_1008_FALLBACK", "details": {"msg": _display_msg}})

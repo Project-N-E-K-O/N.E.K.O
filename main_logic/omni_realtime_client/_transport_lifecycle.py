@@ -94,6 +94,7 @@ class _TransportLifecycleMixin:
         """
 
         self._audio_delta_count = 0
+        self._turn_emitted_output = False
         # Ensure buffer clearing.
         self._output_transcript_buffer = ""
         self._print_input_transcript = False

@@ -39,6 +39,16 @@ _genai_types = None
 
 _GENAI_AVAILABLE: bool | None = None  # None = import not yet attempted
 
+def _genai_reason_str(value: Any) -> Optional[str]:
+    """Extract readable enum value/name from google-genai FinishReason/BlockedReason."""
+    if value is None:
+        return None
+    enum_val = getattr(value, "value", None)
+    if isinstance(enum_val, str) and enum_val.strip():
+        return enum_val.strip()
+    return str(value)
+
+
 def _ensure_genai() -> bool:
     """Import google-genai on first call and cache the result (success or failure).
 
@@ -696,7 +706,7 @@ class _GenaiMixin:
                     if pf is not None:
                         br = getattr(pf, "block_reason", None)
                         if br:
-                            iter_block_reason = str(br)
+                            iter_block_reason = _genai_reason_str(br)
                     usage_meta = getattr(chunk, "usage_metadata", None)
                     if usage_meta is not None:
                         last_usage_meta = usage_meta
@@ -706,7 +716,7 @@ class _GenaiMixin:
                     cand = candidates[0]
                     fr = getattr(cand, "finish_reason", None)
                     if fr:
-                        iter_finish_reason = str(fr)
+                        iter_finish_reason = _genai_reason_str(fr)
                     cand_content = getattr(cand, "content", None)
                     parts = getattr(cand_content, "parts", None) or []
                     for part in parts:
@@ -1098,7 +1108,7 @@ class _GenaiMixin:
                 if pf is not None:
                     br = getattr(pf, "block_reason", None)
                     if br:
-                        final_block_reason = str(br)
+                        final_block_reason = _genai_reason_str(br)
                 usage_meta = getattr(chunk, "usage_metadata", None)
                 if usage_meta is not None:
                     final_last_usage_meta = usage_meta
@@ -1111,7 +1121,7 @@ class _GenaiMixin:
                 cand = candidates[0]
                 fr = getattr(cand, "finish_reason", None)
                 if fr:
-                    final_finish_reason = str(fr)
+                    final_finish_reason = _genai_reason_str(fr)
                 cand_content = getattr(cand, "content", None)
                 for part in (getattr(cand_content, "parts", None) or []):
                     if not generation_is_active():

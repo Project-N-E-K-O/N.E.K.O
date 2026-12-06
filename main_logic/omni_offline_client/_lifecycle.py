@@ -40,6 +40,10 @@ from utils.llm_client import (
 )
 from utils.slop_filter import resolve_dialog_slop_lang
 
+from ._shared import (
+    _extract_safety_violation_error_code,
+    _is_safety_violation_signal,
+)
 from ._media import _FRAME_SOURCE_PROACTIVE
 
 # Callers that already record anti-repeat themselves using published-chunk text
@@ -1038,6 +1042,8 @@ class _LifecycleMixin:
             await self._run_displaced_followup()
             set_call_type("proactive")
             for attempt in range(max_retries):
+                self._last_finish_reason = None
+                self._last_block_reason = None
                 # Reset streaming state on every attempt: assistant_message / prefix /
                 # is_first_chunk all reset.
                 assistant_message = ""
@@ -1176,6 +1182,15 @@ class _LifecycleMixin:
 
                     observation_completed = self._response_generation_is_active(response_generation)
                     observation_failed = False
+                    if (
+                        not assistant_message_total
+                        and _is_safety_violation_signal(
+                            getattr(self, "_last_finish_reason", None),
+                            getattr(self, "_last_block_reason", None),
+                        )
+                    ):
+                        observation_failed = True
+                        break
                     break  # Stream ended normally; leave retry loop.
 
                 except _llm_retry_error_types() as e:
@@ -1199,6 +1214,12 @@ class _LifecycleMixin:
                             await self.on_status_message(json.dumps({"code": "API_KEY_REJECTED"}))
                         assistant_message = ""
                         assistant_message_total = ""
+                        break
+                    elif _extract_safety_violation_error_code(e) is not None:
+                        logger.warning(f"prompt_ephemeral: 检测到安全策略拦截，终止重试: {e}")
+                        if not emitted_any:
+                            assistant_message = ""
+                            assistant_message_total = ""
                         break
                     elif 'quota' in error_str_lower or 'time limit' in error_str_lower:
                         logger.warning(f"prompt_ephemeral: 检测到配额错误，上报前端: {e}")
