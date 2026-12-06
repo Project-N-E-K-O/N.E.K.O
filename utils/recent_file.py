@@ -141,12 +141,14 @@ def _current_token_sid() -> str | None:
     """
     try:
         import ctypes
-        from ctypes import wintypes
 
         advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
         kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
-    except (ImportError, AttributeError, OSError):
+        # Older Pythons raise ValueError importing it outside Windows.
+        import ctypes.wintypes
+    except (ImportError, AttributeError, OSError, ValueError):
         return None  # Not Windows.
+    wintypes = ctypes.wintypes
     try:
         # Own WinDLL instances: these prototypes never leak into ctypes.windll users.
         kernel32.GetCurrentProcess.argtypes = []
@@ -216,11 +218,10 @@ def _lock_account() -> str:
     if hasattr(os, 'getuid'):
         return str(os.getuid())
     global _WINDOWS_ACCOUNT
-    account = _WINDOWS_ACCOUNT
-    if account is None:
+    if _WINDOWS_ACCOUNT is None:
         # One lookup per process: a racing second lookup yields the same value.
-        account = _WINDOWS_ACCOUNT = _windows_account()
-    return account
+        _WINDOWS_ACCOUNT = _windows_account()
+    return _WINDOWS_ACCOUNT
 
 
 def _lock_account_tag() -> str:
