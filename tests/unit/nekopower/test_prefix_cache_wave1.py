@@ -289,6 +289,51 @@ async def test_summary_keeps_pictures_only_while_the_cache_is_known_to_work(
         await session.close()
 
 
+class _HttpError(Exception):
+    def __init__(self, status_code: int, message: str) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+async def test_summary_sent_to_the_fallback_after_the_primary_failed_carries_no_pictures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from nekopower.runtime.host import NoHost
+
+    async def _fast_sleep(_delay: float, _signal: Any) -> None:
+        return None
+
+    monkeypatch.setattr("nekopower.runtime.model._sleep_cancellable", _fast_sleep)
+    primary = ScriptedLLM([[_HttpError(500, "Internal Server Error")]])
+    fallback = ScriptedLLM([[say("<summary>## Current Work\n- ok</summary>"), finish()]])
+
+    async def _primary() -> ScriptedLLM:
+        return primary
+
+    async def _fallback() -> ScriptedLLM:
+        return fallback
+
+    model = ModelConfig(
+        model="primary-model",
+        api_key="k",
+        supports_images=True,
+        fallback_model=ModelConfig(model="fallback-model", api_key="k2", supports_images=True),
+    )
+    spec = make_spec(tmp_path, model=model)
+    provider = LLMClientProvider(spec.model, client_factory=_primary, fallback_client_factory=_fallback)
+    session = await TaskAgentSession.open(spec, NoHost(), Recorder(), model=provider)
+    try:
+        # The primary's cache works and is warm: on the primary, pictures would stay.
+        session._cache_observed = True
+        await session._summarize(_history_with_picture(), 512)
+        assert len(primary.requests) == 1 and _carries_picture(primary.requests[0])
+        assert len(fallback.requests) == 1
+        assert not _carries_picture(fallback.requests[0])
+        assert "[image omitted" in json.dumps(fallback.requests[0], ensure_ascii=False)
+    finally:
+        await session.close()
+
+
 # ---------------------------------------------------------------------------
 # A5: cache_supported for the messenger's specs
 # ---------------------------------------------------------------------------

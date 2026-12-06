@@ -4223,14 +4223,18 @@ class TaskAgentSession(SessionInbox):
             complete_extra["use_fallback"] = True
         if isinstance(self._model, LLMClientProvider):
             complete_extra["used_fallback_out"] = fallback_flag
+            # The fallback model's cache was never warmed by this session,
+            # whether the summary is sent there on purpose or the provider
+            # turns to it after the primary failed: no pictures there.
+            complete_extra["strip_images_on_fallback"] = True
         # Pictures stay in the request while the provider's cache is known to
         # work for this session and is likely still warm: dropping them would
         # change the request from the first picture on, so everything after it
         # would be read at the full price. The size the request is cut to
         # (``_shrink_for_summary``) already counts each picture. Without a cache
-        # seen, on the fallback model (whose cache this session never warmed),
-        # or in a session opened to be summed up after it went idle (later than
-        # the cache keeps), they are left out as before.
+        # seen, on the fallback model (see above), or in a session opened to be
+        # summed up after it went idle (later than the cache keeps), they are
+        # left out as before.
         strip_images = (
             not self._cache_observed
             or self._summarize_with_fallback

@@ -2067,11 +2067,16 @@ class LLMClientProvider:
         signal: CancellationToken | None = None,
         skip_cache_write: bool = False,
         strip_images: bool = False,
+        strip_images_on_fallback: bool = False,
         tool_choice: str | None = None,
         use_fallback: bool = False,
         used_fallback_out: list[bool] | None = None,
     ) -> AssistantMessage:
         """Run one request to completion and return the assistant message.
+
+        ``strip_images_on_fallback``: leave pictures out whenever the request
+        goes to the fallback model, asked for (``use_fallback``) or taken after
+        the primary failed, while ``strip_images`` is False.
 
         Raises ``ContextOverflowError`` or ``ModelRequestError`` on failure.
         """
@@ -2088,6 +2093,7 @@ class LLMClientProvider:
                 max_tokens,
                 skip_cache_write=skip_cache_write,
                 strip_images=strip_images,
+                strip_images_on_fallback=strip_images_on_fallback,
                 tool_choice=tool_choice,
                 use_fallback=use_fallback,
                 allow_session_compact=False,
@@ -2127,6 +2133,7 @@ class LLMClientProvider:
         *,
         skip_cache_write: bool = False,
         strip_images: bool = False,
+        strip_images_on_fallback: bool = False,
         tool_choice: str | None = None,
         use_fallback: bool = False,
         allow_session_compact: bool = False,
@@ -2233,6 +2240,7 @@ class LLMClientProvider:
                 eff_supports_images = (
                     (self._fallback_supports_images if target_used_fallback else self._supports_images)
                     and not strip_images
+                    and not (target_used_fallback and strip_images_on_fallback)
                 )
                 withheld_set = self._fallback_withheld if target_used_fallback else self._withheld
                 # The pictures this request carries, oldest first, as far as they are sent at all.
