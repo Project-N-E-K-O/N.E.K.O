@@ -1065,6 +1065,8 @@ function buildProviderSelectDropdownMenu(select) {
             syncProviderSelectDropdowns(select);
             select.dispatchEvent(new Event('change', { bubbles: true }));
             closeProviderSelectDropdown(wrapper);
+            // Keep keyboard focus on the dropdown instead of losing it with the hidden menu.
+            wrapper.querySelector('.api-provider-dropdown-trigger')?.focus();
         });
 
         menuScroll.appendChild(item);
@@ -1758,8 +1760,11 @@ function ensureApiProtocolRow(modelType) {
 
     const label = document.createElement('label');
     label.setAttribute('for', `${modelType}ModelApiProtocol`);
-    label.setAttribute('data-i18n', 'api.apiProtocolLabel');
-    label.textContent = translateOr('api.apiProtocolLabel', 'API protocol');
+    // Text in a span like the provider labels, so the enhanced dropdown names its button after it.
+    const labelText = document.createElement('span');
+    labelText.setAttribute('data-i18n', 'api.apiProtocolLabel');
+    labelText.textContent = translateOr('api.apiProtocolLabel', 'API protocol');
+    label.appendChild(labelText);
     row.appendChild(label);
 
     const sel = document.createElement('select');
