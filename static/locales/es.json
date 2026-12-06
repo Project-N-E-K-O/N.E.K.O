@@ -1652,6 +1652,11 @@
         "apiProtocolLabel": "Protocolo de API",
         "apiProtocolOpenAI": "Compatible con OpenAI (predeterminado, sin reescritura)",
         "apiProtocolChatTemplate": "llama.cpp / vLLM / SGLang (interruptor de razonamiento en chat_template_kwargs)",
+        "apiProtocolAnthropic": "Anthropic Messages",
+        "apiProtocolGemini": "Google Gemini (nativo)",
+        "apiProtocolDashscope": "Alibaba Cloud Bailian (DashScope)",
+        "apiProtocolMigrationNotice": "Este espacio se trataba como {{provider}} por su dirección. Para conservar los ajustes propios de {{provider}}, elige \"{{provider}}\" en la lista de proveedores.",
+        "apiProtocolMigrationDismiss": "Entendido",
         "apiProtocolHint": "Si usas la dirección oficial de un proveedor, elígelo directamente en la lista de proveedores; \"API personalizada\" es solo para retransmisores, servicios autoalojados y motores de inferencia locales",
         "keyAutoFilledFromModel": "La clave sigue la configuración del modelo seleccionado",
         "keyBook": {
