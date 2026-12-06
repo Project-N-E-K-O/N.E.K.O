@@ -540,6 +540,60 @@ async def test_handover_waits_for_the_turn_and_blocks_new_input(monkeypatch) -> 
     await _close((a, a_task), (b, b_task))
 
 
+async def _proactive_round(manager: _Manager, *, speaking: bool):
+    from main_logic.session_state import SessionEvent, SessionStateMachine
+
+    manager.state = SessionStateMachine(lanlan_name="Lan")
+    await manager.state.fire(SessionEvent.PROACTIVE_START, round_id="r1")
+    if speaking:
+        await manager.state.fire(SessionEvent.PROACTIVE_PHASE2, round_id="r1")
+    return manager.state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["request", "take_now"])
+async def test_handover_cancels_a_proactive_round_still_preparing(monkeypatch, op) -> None:
+    # Opening a page starts a greeting round that may spend a minute fetching
+    # before it says anything; typed input would cancel it, so does a handover.
+    manager = _Manager()
+    state = await _proactive_round(manager, speaking=False)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+    assert not state.is_proactive_preempted()
+
+    _request(b, op)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: len(a.control("check")) == 2)
+    assert a.control("check")[-1]["phase"] == "final"
+    assert state.is_proactive_preempted()  # it aborts at its next checkpoint
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: manager.websocket is b)
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_handover_waits_for_a_proactive_round_already_speaking(monkeypatch) -> None:
+    from main_logic.session_state import SessionEvent
+
+    manager = _Manager()
+    state = await _proactive_round(manager, speaking=True)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch, manager)
+
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+    await asyncio.sleep(0.05)
+    assert len(a.control("check")) == 1  # waits for it to finish speaking
+    assert not state.is_proactive_preempted()
+
+    await state.fire(SessionEvent.PROACTIVE_DONE, round_id="r1")
+    await _until(lambda: len(a.control("check")) == 2)
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: manager.websocket is b)
+    await _close((a, a_task), (b, b_task))
+
+
 @pytest.mark.asyncio
 async def test_send_opened_before_the_request_is_finished_before_handing_over(monkeypatch) -> None:
     # A typed send with no session running: start_session goes out first and

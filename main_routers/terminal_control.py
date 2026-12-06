@@ -1067,8 +1067,11 @@ def _holder_idle(roster: _Roster) -> bool:
     except Exception:
         pass
     try:
-        phase = manager.state.phase
-        if getattr(phase, "name", "IDLE") != "IDLE":
+        state = manager.state
+        phase = getattr(state.phase, "name", "IDLE")
+        # A round still preparing that was cancelled says nothing more (see
+        # _cancel_proactive_preparation): not worth waiting for.
+        if phase != "IDLE" and not (phase == "PHASE1" and _proactive_cancelled(state)):
             return False
     except Exception:
         pass
@@ -1079,6 +1082,31 @@ def _holder_idle(roster: _Roster) -> bool:
     except Exception:
         pass
     return True
+
+
+def _proactive_cancelled(state: Any) -> bool:
+    is_preempted = getattr(state, "is_proactive_preempted", None)
+    return callable(is_preempted) and is_preempted() is True
+
+
+def _cancel_proactive_preparation(roster: _Roster) -> None:
+    """Cancel a proactive round that is still preparing, as typed input would.
+
+    Only while someone waits for control. A round in PHASE1 is still
+    fetching and thinking and has said nothing yet, which can take a minute;
+    a user's input cancels it at its next checkpoint, so a handover does too
+    instead of waiting for it to speak. Once it speaks (PHASE2 on) the
+    handover waits as before. Uses the state machine's own flag, as input does.
+    """
+    manager = roster.manager()
+    try:
+        state = manager.state
+        if getattr(state.phase, "name", "") != "PHASE1" or _proactive_cancelled(state):
+            return
+        state.mark_user_input_preempt()
+        logger.info("[%s] proactive round still preparing cancelled for a handover", roster.lanlan_name)
+    except Exception as exc:
+        logger.debug("[%s] cancelling a preparing proactive round failed: %s", roster.lanlan_name, exc)
 
 
 def _start_check(roster: _Roster, phase: str) -> None:
@@ -1250,6 +1278,7 @@ async def _poll_idle(roster: _Roster) -> None:
 async def _maybe_hand_over(roster: _Roster) -> None:
     if not roster.approved or roster.check is not None or not roster.waiting or roster.switching:
         return
+    _cancel_proactive_preparation(roster)
     if _holder_idle(roster) or time.monotonic() - roster.cycle_started >= HANDOVER_CAP_S:
         await _final_phase(roster)
 
@@ -1262,6 +1291,9 @@ async def _final_phase(roster: _Roster) -> None:
     if reason is not None:
         _deny_all(roster, reason)
         return
+    # "Take now" comes here without waiting: the new controller must not hear
+    # a round prepared from this page's screen either.
+    _cancel_proactive_preparation(roster)
     _start_check(roster, "final")
 
 
