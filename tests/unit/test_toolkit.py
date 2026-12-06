@@ -932,6 +932,13 @@ def test_a_long_handed_name_matches_the_players_truncated_report():
     # music_ui slices the raw name to 120 UTF-16 units, the server then collapses spaces.
     reported = long_name.encode("utf-16-le")[:240].decode("utf-16-le", errors="ignore")
     assert music_context._same_track_name(long_name, reported)
+    # A JavaScript slice can leave half of an emoji, which JSON carries as a lone surrogate.
+    assert music_context._same_track_name("x" * 119 + "🎵", "x" * 119 + "\ud83c")
+    # Whitespace runs inside the cut: the player cuts first, the server collapses after.
+    spaced = "A   " * 40
+    assert music_context._same_track_name(spaced, " ".join(spaced[:120].split()))
+    assert not music_context._same_track_name("a" * 60 + "X", "a" * 60 + "Y")
+    assert not music_context._same_track_name("A" * 60 + " (Live)", "A" * 60)
     assert not music_context._same_track_name("晴天 (Live)", "晴天")
     assert not music_context._same_track_name("晴天", "")
 

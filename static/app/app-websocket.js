@@ -1118,6 +1118,15 @@
             url: response.url,
             cover: response.cover || undefined
         };
+        // music_ui only manages its own player: a jukebox song on the
+        // jukebox's own player or window would play on alongside. Stopped
+        // before the hand-over, not after: the jukebox stops through
+        // getPlayer(), which prefers music_ui's player once it exists, and
+        // would then pause the requested song instead of its own. A voided
+        // play (checked above) leaves the jukebox alone.
+        if (playOptions.source === 'toolkit' && isJukeboxPlaying()) {
+            handleJukeboxControlResponse({ type: 'jukebox_control', command: { action: 'stop' } });
+        }
         var dispatchResult;
         try {
             dispatchResult = await window.dispatchMusicPlay(track, {
