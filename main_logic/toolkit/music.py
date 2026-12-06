@@ -39,9 +39,6 @@ from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Main")
 
-# A play handed over this recently may not have a receipt yet; a stop must
-# still reach the player then.
-_PENDING_PLAY_SECONDS = 30.0
 _TRACK_FIELD_LIMIT = 4096
 
 
@@ -161,7 +158,9 @@ async def stop(manager: Any, params: dict, is_stale: Callable[[], bool]) -> Acti
     state = music_context_state(manager)
     live = isinstance(state, dict) and state.get("state") in ("playing", "buffering", "paused")
     handed_at = getattr(manager, "_toolkit_music_handed_at", None)
-    pending = isinstance(handed_at, float) and 0 <= time.monotonic() - handed_at <= _PENDING_PLAY_SECONDS
+    # A play handed over and never stopped since: what the stop ends, even
+    # when the page never sent a receipt for it.
+    pending = isinstance(handed_at, float)
     connections = _player_connections(manager, include_playback=True)
     if not connections:
         return ActionOutcome("no_player")

@@ -467,6 +467,8 @@ def test_confirmed_music_playback_stays_passive() -> None:
         lanlan_name="YUI",
         submit_proactive_callback=MagicMock(),
         enqueue_agent_callback=MagicMock(),
+        # Text session with the built-in toolkit: routine receipts stay in the record.
+        _toolkit_is_builtin=lambda: True,
     )
     event = {
         "state": "playing",
@@ -560,6 +562,8 @@ def test_music_playback_keeps_current_owner_until_track_finishes() -> None:
         lanlan_name="YUI",
         submit_proactive_callback=MagicMock(),
         enqueue_agent_callback=MagicMock(),
+        # Text session with the built-in toolkit: routine receipts stay in the record.
+        _toolkit_is_builtin=lambda: True,
     )
     event = {
         "state": "playing",

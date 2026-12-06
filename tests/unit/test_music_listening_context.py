@@ -30,6 +30,10 @@ class _Manager:
     def enqueue_agent_callback(self, callback):
         self.callbacks.append(callback)
 
+    def _toolkit_is_builtin(self):
+        # A text session with the built-in toolkit: music.status reads the record.
+        return True
+
 
 def _receipt(state="playing", *, playback_id="pb-1", started_at=1000.0, netease_id=186016, **track):
     return {

@@ -889,6 +889,35 @@ def test_a_carried_reply_keeps_a_play_still_looking_up_its_song(monkeypatch):
     assert _call(mgr, {"component": "music", "action": "play", "song": "晴天"}).output["status"] == "handed_to_player"
 
 
+def test_a_stop_after_a_handed_play_without_receipt_reports_stopped(monkeypatch):
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr._toolkit_music_handed_at = 1.0  # long ago, no receipt ever came
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "stopped"
+
+
+def test_an_optional_parameter_of_the_wrong_type_is_dropped(monkeypatch):
+    _resolved(monkeypatch)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    result = _call(mgr, {"component": "music", "action": "play", "song": "晴天", "artist": ["周杰伦"]})
+    assert result.output["status"] == "handed_to_player"
+    # A required one of the wrong type still makes the call invalid.
+    assert _call(mgr, {"component": "music", "action": "play", "song": ["晴天"]}).output["status"] == "invalid_request"
+
+
+def test_routine_receipts_go_to_the_model_without_the_builtin_toolkit(monkeypatch):
+    from main_logic.music_context import receipt_is_routine
+
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    assert receipt_is_routine(mgr, "playing") is True
+    _plugin_toolkit(mgr)
+    assert receipt_is_routine(mgr, "playing") is False
+    bare = _manager()  # NEKO_DISABLE_BUILTIN_TOOLS: nothing registered
+    assert receipt_is_routine(bare, "playing") is False
+
+
 def test_every_turn_she_starts_records_its_speech_id():
     sources = {
         "proactive.py": ("async def prepare_proactive_delivery(", "async def _deliver_agent_callbacks_text("),

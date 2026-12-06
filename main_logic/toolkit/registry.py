@@ -214,8 +214,14 @@ def resolve_call(arguments: dict, manager: Any = None) -> tuple[Optional[Compone
     }
     if any(name not in params for name in action.required):
         return component, None, {}
-    if not all(_matches_type(schemas.get(name, {}), value) for name, value in params.items()):
+    if not all(_matches_type(schemas.get(name, {}), params[name]) for name in action.required):
         return component, None, {}
+    # An optional parameter of the wrong type is dropped, not fatal.
+    params = {
+        name: value
+        for name, value in params.items()
+        if name in action.required or _matches_type(schemas.get(name, {}), value)
+    }
     return component, action, params
 
 

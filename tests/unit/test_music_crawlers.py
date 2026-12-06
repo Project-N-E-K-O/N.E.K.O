@@ -2274,3 +2274,25 @@ def test_requested_title_matches(requested, candidate, ok):
     from utils.music_crawlers import requested_title_matches
 
     assert requested_title_matches(requested, candidate) is ok
+
+
+@pytest.mark.unit
+def test_strict_title_decides_the_title_alone_and_still_checks_the_artist():
+    from utils.music_crawlers import _filter_requested_music_results
+
+    rows = [
+        {'name': 'One More Time', 'artist': 'Oasis'},
+        {'name': 'Don’t (Live)', 'artist': 'Oasis'},
+        {'name': "Don't", 'artist': 'Someone Else'},
+    ]
+    picked = _filter_requested_music_results(rows, requested_song="Don't", requested_artist='Oasis', strict_title=True)
+    assert [r['name'] for r in picked] == ['Don’t (Live)']
+    assert _filter_requested_music_results(
+        [{'name': 'One More Time', 'artist': 'Daft Punk'}],
+        requested_song='One', requested_artist='Daft Punk', strict_title=True,
+    ) == []
+    # The default mode keeps its own heuristics.
+    assert _filter_requested_music_results(
+        [{'name': 'One More Time', 'artist': 'Daft Punk'}],
+        requested_song='One', requested_artist='Daft Punk',
+    )[0]['name'] == 'One More Time'

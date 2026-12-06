@@ -3044,7 +3044,15 @@ def _select_requested_song(
     song_name: str,
     song_artist: str,
     search_results: List[Dict[str, Any]],
+    *,
+    strict_title: bool = False,
 ) -> Dict[str, Any] | None:
+    """Pick the search result that is the requested song.
+
+    ``strict_title`` decides the title by ``requested_title_matches`` alone
+    (instead of the looser prefix / typo heuristics); the artist is checked
+    the same way either way.
+    """
     target_name = _normalize_song_match_text(song_name)
     target_artist = _normalize_song_match_text(song_artist)
     if not target_name:
@@ -3067,7 +3075,11 @@ def _select_requested_song(
             and title_ratio >= 0.8
         )
         fuzzy_title = len(target_name) >= 4 and title_ratio >= 0.88
-        if not (exact or boundary_prefix or single_typo or fuzzy_title):
+        if strict_title:
+            if not requested_title_matches(song_name, str(item.get('name') or '')):
+                continue
+            exact = True
+        elif not (exact or boundary_prefix or single_typo or fuzzy_title):
             continue
 
         artist_score = 1.0
@@ -3144,16 +3156,12 @@ def _filter_requested_music_results(
     requested_artist: str,
     strict_title: bool = False,
 ) -> List[Dict[str, Any]]:
-    if requested_song and strict_title:
-        search_results = [
-            item for item in search_results
-            if requested_title_matches(requested_song, str(item.get("name") or ""))
-        ]
     if requested_song:
         match = _select_requested_song(
             requested_song,
             requested_artist,
             search_results,
+            strict_title=strict_title,
         )
         return [match] if match else []
     if requested_artist:

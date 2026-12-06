@@ -38,6 +38,9 @@ class _Manager:
     def enqueue_agent_callback(self, callback):
         raise AssertionError("a routine receipt must not be queued")
 
+    def _toolkit_is_builtin(self):
+        return True
+
 
 def _playing_manager():
     manager = _Manager()

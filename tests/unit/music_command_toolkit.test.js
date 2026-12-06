@@ -32,7 +32,7 @@ function commandHarness({ player = null } = {}) {
         console,
         handleMusicPlayUrlResponse: (response, options) => calls.plays.push({ response, options }),
     });
-    const handle = vm.runInContext(`(function(){ ${source}\n return handleMusicCommandResponse; })()`, ctx);
+    const handle = vm.runInContext(`(function(){ var _jukeboxSupersedeGeneration = 0; ${source}\n return handleMusicCommandResponse; })()`, ctx);
     return { handle, calls, win };
 }
 
@@ -114,7 +114,7 @@ function jukeboxHarness(win) {
         handleMusicPlayUrlResponse: () => {},
         handleJukeboxControlResponse: (msg) => forwarded.push(msg),
     });
-    const handle = vm.runInContext(`(function(){ ${source}\n return handleMusicCommandResponse; })()`, ctx);
+    const handle = vm.runInContext(`(function(){ var _jukeboxSupersedeGeneration = 0; ${source}\n return handleMusicCommandResponse; })()`, ctx);
     return { handle, forwarded };
 }
 
@@ -132,4 +132,20 @@ test('a stop reaches a jukebox that has its own player or a standalone owner win
     const none = jukeboxHarness({ __nekoJukeboxLoader: { hasControlOwner: () => false } });
     none.handle({ op: 'stop' });
     assert.equal(none.forwarded.length, 0);
+});
+
+test('a stop voids a jukebox play still waiting for its shards without loading them', () => {
+    const forwarded = [];
+    const source = slice('    var _musicCommandStopGeneration = 0;', '    // 多窗口分发形态下同一条 WS 消息会被');
+    const ctx = vm.createContext({
+        window: { __nekoJukeboxLoader: { hasControlOwner: () => false } },
+        console,
+        handleMusicPlayUrlResponse: () => {},
+        handleJukeboxControlResponse: (msg) => forwarded.push(msg),
+    });
+    const api = vm.runInContext(`(function(){ var _jukeboxSupersedeGeneration = 0; ${source}
+        return { handle: handleMusicCommandResponse, generation: function () { return _jukeboxSupersedeGeneration; } }; })()`, ctx);
+    api.handle({ op: 'stop' });
+    assert.equal(api.generation(), 1);
+    assert.equal(forwarded.length, 0);
 });
