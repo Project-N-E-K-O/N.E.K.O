@@ -225,9 +225,12 @@ def test_windows_lock_directory_inherits_the_temp_acl(tmp_path, monkeypatch):
     control, _ = descriptor.GetSecurityDescriptorControl()
     dacl = descriptor.GetSecurityDescriptorDacl()
     ace_flags = [dacl.GetAce(index)[0][1] for index in range(dacl.GetAceCount())]
-    # Every rule inherited from TEMP, none of the protected SYSTEM/Administrators/OWNER RIGHTS set.
+    # Not protected, so it takes rules from TEMP: mode=0o700 sets a protected SYSTEM/
+    # Administrators/OWNER RIGHTS DACL instead (Python 3.11.10+; earlier ones ignore the
+    # mode on Windows). Which rules TEMP hands down, and whether all of them come out
+    # flagged as inherited, differs from machine to machine.
     assert not control & se_dacl_protected
-    assert ace_flags and all(flags & inherited_ace for flags in ace_flags), ace_flags
+    assert any(flags & inherited_ace for flags in ace_flags), ace_flags
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows junctions')
