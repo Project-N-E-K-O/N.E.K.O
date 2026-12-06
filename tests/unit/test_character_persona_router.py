@@ -1746,3 +1746,111 @@ async def test_clear_without_override_refreshes_when_rollback_rebuild_failed():
             init_one_catgirl.reset_mock()
             await router_module.clear_character_persona_selection(name)
             init_one_catgirl.assert_not_awaited()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_same_preset_reselect_takes_full_path_while_self_settings_change_is_pending(tmp_path):
+    from main_logic.self_settings import ledger as ledger_mod
+
+    config_manager = _make_config_manager(tmp_path / "cfg")
+    test_ledger = ledger_mod.SelfSettingsLedger(tmp_path / "ledger.sqlite3")
+    ledger_mod.set_default_ledger(test_ledger)
+    try:
+        with patch("utils.config_manager._config_manager", config_manager):
+            router_module, init_one_catgirl, name, recent_path = await _setup_persona_recent_case(config_manager)
+            same_request = {"preset_id": "frail_younger_sister", "source": "settings", "i18n_language": "zh-CN"}
+            await router_module.update_character_persona_selection(name, _DummyRequest(same_request))
+
+            # A pending row for another character does not block the shortcut.
+            await test_ledger.begin_change(
+                lanlan_name="someone_else", setting_key="persona_preset", target_scope="character:someone_else",
+                risk="high", via="test", old_value=None, new_value="frail_younger_sister",
+                pending_recent_clear=True,
+            )
+            _seed_recent(recent_path)
+            init_one_catgirl.reset_mock()
+            await router_module.update_character_persona_selection(name, _DummyRequest(same_request))
+            init_one_catgirl.assert_not_awaited()
+            assert json.loads(recent_path.read_text(encoding="utf-8")) == _SYNTHETIC_RECENT
+
+            # A revert for this character still owes a recent clear: take the full path.
+            await test_ledger.begin_change(
+                lanlan_name=name, setting_key="persona_preset", target_scope=f"character:{name}",
+                risk="high", via="test", old_value="empathetic_older_sister", new_value="frail_younger_sister",
+                pending_recent_clear=True,
+            )
+            await router_module.update_character_persona_selection(name, _DummyRequest(same_request))
+            init_one_catgirl.assert_awaited_once_with(name, is_new=False)
+            assert json.loads(recent_path.read_text(encoding="utf-8")) == []
+    finally:
+        ledger_mod.set_default_ledger(None)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_same_preset_reselect_takes_full_path_when_ledger_read_fails():
+    with TemporaryDirectory() as td:
+        config_manager = _make_config_manager(Path(td))
+        with patch("utils.config_manager._config_manager", config_manager):
+            router_module, init_one_catgirl, name, recent_path = await _setup_persona_recent_case(config_manager)
+            same_request = {"preset_id": "frail_younger_sister", "source": "settings", "i18n_language": "zh-CN"}
+            await router_module.update_character_persona_selection(name, _DummyRequest(same_request))
+            _seed_recent(recent_path)
+
+            broken = Mock()
+            broken.list_pending_reconciliation = AsyncMock(side_effect=RuntimeError("db locked"))
+            with patch("main_logic.self_settings.ledger.get_default_ledger", return_value=broken):
+                await router_module.update_character_persona_selection(name, _DummyRequest(same_request))
+
+            assert json.loads(recent_path.read_text(encoding="utf-8")) == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_same_preset_reselect_refreshes_until_manager_is_recreated():
+    with TemporaryDirectory() as td:
+        config_manager = _make_config_manager(Path(td))
+        with patch("utils.config_manager._config_manager", config_manager):
+            bootstrap_local_cloudsave_environment(config_manager)
+            name = config_manager.load_characters()["当前猫娘"]
+            # A session that is still starting: init keeps this manager and skips the hot update.
+            starting_mgr = SimpleNamespace(is_active=False, is_starting=True, websocket=None, session=None)
+            rs = SimpleNamespace(session_manager=starting_mgr)
+            recreate = {"on": False}
+
+            async def _init(char_name, is_new=False):
+                if recreate["on"]:
+                    rs.session_manager = SimpleNamespace(
+                        is_active=False, is_starting=False, websocket=None, session=None
+                    )
+
+            init_one_catgirl = AsyncMock(side_effect=_init)
+
+            async def _noop(*args, **kwargs):
+                return None
+
+            init_shared_state(
+                role_state={name: rs},
+                steamworks=None,
+                templates=None,
+                config_manager=config_manager,
+                initialize_character_data=_noop,
+                switch_current_catgirl_fast=_noop,
+                init_one_catgirl=init_one_catgirl,
+                remove_one_catgirl=_noop,
+            )
+            _crud, _cards, _notify, router_module = _reload_persona_modules()
+            same_request = {"preset_id": "frail_younger_sister", "source": "settings", "i18n_language": "zh-CN"}
+
+            await router_module.update_character_persona_selection(name, _DummyRequest(same_request))
+            assert init_one_catgirl.await_count == 1
+
+            # The manager was kept, so the same choice must not be short-circuited yet.
+            recreate["on"] = True
+            await router_module.update_character_persona_selection(name, _DummyRequest(same_request))
+            assert init_one_catgirl.await_count == 2
+
+            # The manager has now been rebuilt from config: the shortcut applies.
+            await router_module.update_character_persona_selection(name, _DummyRequest(same_request))
+            assert init_one_catgirl.await_count == 2

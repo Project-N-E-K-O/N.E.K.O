@@ -136,12 +136,16 @@ _PERSONA_SELECTION_BOOKKEEPING_KEYS = ("selected_at", "source")
 #   re-selection changes what the model sees.
 # - self_settings: the AI-initiated switch clears recent history later, only
 #   while the override hash is unchanged; touching selected_at in that window
-#   would cancel the pending clear without clearing anything here.
+#   would cancel the pending clear without clearing anything here. Reverts
+#   restore older sources, so the ledger is checked as well
+#   (``_has_pending_self_settings_change``).
 _PERSONA_SOURCES_WITHOUT_SHORTCUT = frozenset({"chat_sync", "self_settings"})
 
-# Characters whose live session may not match the saved persona because a
-# rollback could not rebuild it. Same-value shortcuts are disabled for them
-# until a refresh succeeds. In-process only: a restart rebuilds from config.
+# Characters whose live session may not match the saved persona: a rollback
+# could not rebuild it, or the manager was kept instead of recreated (session
+# still starting, or ending it failed). Same-value shortcuts are disabled for
+# them until a refresh recreates the manager. In-process only: a restart
+# rebuilds from config.
 _PERSONA_RUNTIME_UNSYNCED: set[str] = set()
 
 
@@ -180,6 +184,23 @@ def _is_same_persona_reselection(
     return _content(existing_override) == _content(new_override)
 
 
+async def _has_pending_self_settings_change(name: str) -> bool:
+    """Return True if a self_settings change for ``name`` is unfinished or still owes a recent clear.
+
+    That flow clears recent history later, only while the stored override is
+    unchanged, so a same-value write in between would cancel the clear. Read
+    failures count as pending, which falls back to the full (clearing) path.
+    """
+    try:
+        from main_logic.self_settings.ledger import get_default_ledger
+
+        rows = await get_default_ledger().list_pending_reconciliation()
+    except Exception as e:
+        logger.warning(f"读取 self_settings 待处理记录失败，人格重选按完整路径处理: {e}")
+        return True
+    return any(str(row.get("lanlan_name") or "") == name for row in rows)
+
+
 def _clear_stale_generated_persona_prompt(character_payload: dict) -> None:
     if not isinstance(character_payload, dict):
         return
@@ -212,15 +233,19 @@ async def _rollback_character_persona_selection_change(
     # leave the runtime out of sync with the saved settings.
     _PERSONA_RUNTIME_UNSYNCED.add(name)
     try:
-        await _refresh_character_session_after_persona_change(name, previous_characters)
+        await _refresh_session_and_track_runtime_sync(name, previous_characters)
     except Exception as e:
         logger.error(f"回滚人格设定后重建会话失败: {e}")
-    else:
-        _PERSONA_RUNTIME_UNSYNCED.discard(name)
 
 
-async def _refresh_character_session_after_persona_change(name: str, characters: dict) -> None:
-    """Restart the active session and recreate the manager without inheriting a dying reload WS."""
+async def _refresh_character_session_after_persona_change(name: str, characters: dict) -> bool:
+    """Restart the active session and recreate the manager without inheriting a dying reload WS.
+
+    Returns True when the runtime is known to follow the saved config: the
+    manager was recreated, or there is none. A retained manager (session still
+    starting, or still active because ending it failed) only gets a best-effort
+    hot update, so it is reported as not confirmed.
+    """
     session_manager = get_session_manager()
     is_current_catgirl = (name == characters.get('当前猫娘', ''))
     mgr = session_manager[name] if is_current_catgirl and name in session_manager else None
@@ -244,7 +269,10 @@ async def _refresh_character_session_after_persona_change(name: str, characters:
             logger.error(f"结束 session 时出错: {e}")
 
     initialize_one_character = get_init_one_catgirl()
+    manager_before_init = session_manager.get(name)
     await initialize_one_character(name, is_new=False)
+    manager_after_init = session_manager.get(name)
+    runtime_confirmed = manager_after_init is None or manager_after_init is not manager_before_init
     if reload_sent:
         refreshed_mgr = session_manager.get(name)
         if refreshed_mgr is not None:
@@ -262,6 +290,15 @@ async def _refresh_character_session_after_persona_change(name: str, characters:
                     refreshed_mgr._reload_generation = max(
                         getattr(refreshed_mgr, "_reload_generation", 0), 1
                     )
+    return runtime_confirmed
+
+
+async def _refresh_session_and_track_runtime_sync(name: str, characters: dict) -> None:
+    """Refresh the session and record whether the runtime now follows the saved config."""
+    if await _refresh_character_session_after_persona_change(name, characters):
+        _PERSONA_RUNTIME_UNSYNCED.discard(name)
+    else:
+        _PERSONA_RUNTIME_UNSYNCED.add(name)
 
 
 @router.get('/persona-presets')
@@ -406,7 +443,10 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
 
     previous_characters = copy.deepcopy(characters)
     existing_override = get_reserved(character_payload, "persona_override", default=None)
-    if _is_same_persona_reselection(name, existing_override, override_payload, source, character_payload):
+    if (
+        _is_same_persona_reselection(name, existing_override, override_payload, source, character_payload)
+        and not await _has_pending_self_settings_change(name)
+    ):
         # Re-confirming the preset that is already active changes nothing the
         # model sees, so keep recent history and the live session; only record
         # the new selection time. ``source`` intentionally keeps how the preset
@@ -436,8 +476,7 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
         await config_manager.asave_characters(characters)
         await _clear_character_recent_history(config_manager, name)
         runtime_touched = True
-        await _refresh_character_session_after_persona_change(name, characters)
-        _PERSONA_RUNTIME_UNSYNCED.discard(name)
+        await _refresh_session_and_track_runtime_sync(name, characters)
         if source == "manual_reselect":
             await asyncio.to_thread(
                 clear_manual_personality_reselect,
@@ -498,8 +537,7 @@ async def _clear_character_persona_selection_serialized(name: str):
         await config_manager.asave_characters(characters)
         await _clear_character_recent_history(config_manager, name)
         runtime_touched = True
-        await _refresh_character_session_after_persona_change(name, characters)
-        _PERSONA_RUNTIME_UNSYNCED.discard(name)
+        await _refresh_session_and_track_runtime_sync(name, characters)
     except Exception:
         await _rollback_character_persona_selection_change(
             config_manager,
