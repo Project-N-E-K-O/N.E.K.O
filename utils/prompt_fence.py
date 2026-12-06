@@ -29,6 +29,7 @@ inside a fenced block:
 from __future__ import annotations
 
 from collections.abc import Mapping
+import json
 import re
 import unicodedata
 
@@ -106,6 +107,17 @@ def neutralize_fence(value: str) -> str:
 def fence_safe(value: object) -> str:
     """Both helpers in the order a fenced block needs them."""
     return neutralize_fence(strip_chat_markup(str(value or "")))
+
+
+def fenced_json_string(value: object) -> str:
+    """``value`` made fence-safe, then quoted as one JSON string literal.
+
+    In this order a line break of any kind -- including U+2028 / U+2029 /
+    U+0085, which ``json.dumps`` leaves raw and ``fence_safe`` turns into a
+    real newline -- ends up escaped inside the quotes, so the value always
+    stays on the one prompt line it was placed on.
+    """
+    return json.dumps(fence_safe(value), ensure_ascii=False)
 
 
 def render_prompt_template(

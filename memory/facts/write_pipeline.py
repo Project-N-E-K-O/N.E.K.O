@@ -42,13 +42,17 @@ _EVENT_WHEN_KEYS = frozenset({'start', 'end', 'offset', 'unit'})
 
 
 def _says_no_time(raw) -> bool:
-    """An event_when that means "no time" (null, empty, all-null bounds) rather than a broken one."""
+    """An event_when that means "no time" (null, empty, null bounds) rather than a broken one.
+
+    A unit beside null bounds (``{"start": null, "end": null, "unit": "day"}``)
+    still says nothing about when.
+    """
     if raw is None or raw == [] or raw == {}:
         return True
     if isinstance(raw, str):
         return raw.strip().lower() in ('', 'null', 'none')
     if isinstance(raw, dict):
-        return all(value is None for value in raw.values())
+        return all(value is None for key, value in raw.items() if key != 'unit')
     return False
 
 
