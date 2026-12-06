@@ -480,6 +480,9 @@ class _Session:
     # having allowed no more to be used: how many model requests it has left
     # for that. None while it works as usual.
     wind_up_left: int | None = None
+    # Whether this runtime session has already checked the ledger for a
+    # persisted ``wind_up_left`` from an earlier run of the same round.
+    wind_up_hydrated: bool = False
     # The run it was told in is over. What the runtime was told goes with
     # the run it was told for, so it is said again before the next request,
     # should the session be given more of the same round.
