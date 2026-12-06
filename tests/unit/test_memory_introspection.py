@@ -816,8 +816,10 @@ async def test_reflection_merge_keeps_full_evidence_state(tmp_path):
     assert merged['disputation'] == 1.25
     assert merged['rein_last_signal_at'] == recent
     assert merged['disp_last_signal_at'] == recent
-    assert merged['sub_zero_days'] == 3
-    assert merged['sub_zero_last_increment_date'] == recent[:10]
+    # The archive countdown follows the liveliest source (0 vs 3), and so
+    # does its debounce date (c1 has none).
+    assert merged['sub_zero_days'] == 0
+    assert merged['sub_zero_last_increment_date'] is None
     assert merged['user_fact_reinforce_count'] == 2
 
 

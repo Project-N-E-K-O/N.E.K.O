@@ -525,6 +525,8 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
     them are kept untouched, and its evidence replaces the local evidence
     instead of being joined with it.
     """
+    from memory.facts.recheck_manual import SYNTHESIS_CARRIED_KEY
+
     incoming = coldened(document(incoming))
     previous_state = existing.get('sync') or {}
     validate_retirement_subjects(previous_state.get('evidence', {}).get('retirements', []),
@@ -735,6 +737,10 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                     native.setdefault('schema_version', previous['schema_version'])
             if previous.get('text') == native['text'] and previous.get('extraction_path'):
                 native['extraction_path'] = previous['extraction_path']
+            if previous.get('text') == native['text'] and previous.get(SYNTHESIS_CARRIED_KEY):
+                # This device already showed the same wording to one synthesis
+                # batch; a rebuilt row must not count as unseen and start another.
+                native[SYNTHESIS_CARRIED_KEY] = previous[SYNTHESIS_CARRIED_KEY]
             if previous.get('text') == native['text'] and previous.get('external_import'):
                 native['external_import'] = deepcopy(previous['external_import'])
                 if previous.get('hash'):
