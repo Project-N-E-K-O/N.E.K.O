@@ -1404,3 +1404,35 @@ async def test_a_resumed_claim_whose_first_message_expired_is_still_recognised(t
         assert (await message_state(host.ledger, b))["outcome"] == "replied"
     finally:
         await host.shutdown()
+
+
+
+@pytest.mark.asyncio
+async def test_no_host_raise_card_is_opened_when_the_window_ends_while_the_request_waits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The window ends between reading the rule and the card's transaction: no card, none announced."""
+    window_end = _period_window_end("daily", _START)
+    now = [window_end - 30.0]
+    host = await _open_host(tmp_path / "host", now, _Turns())
+    try:
+        rule = await host.governance.upsert_budget_rule(
+            scope_kind="channel", scope_value=_DM_SLUG, dimension="tokens", period="daily", limit_value=100.0,
+            created_by="desktop_ui",
+        )
+        real_run = host.ledger.run
+
+        async def _slow_ledger(work: Any, *args: Any, **kwargs: Any) -> Any:
+            if "create_approval" in getattr(work, "__qualname__", ""):
+                now[0] = window_end + 5.0
+            return await real_run(work, *args, **kwargs)
+
+        monkeypatch.setattr(host.ledger, "run", _slow_ledger)
+        card = await host.governance.request_host_budget_raise(
+            budget_rule_id=str(rule["id"]), budget_scope_key=_DM_SLUG, channel_slug=_DM_SLUG,
+            lanlan_name="Xiao8", blocked_usage={"tokens": 150.0},
+        )
+        assert card is None
+        assert await _host_raise_cards(host) == []
+    finally:
+        await host.shutdown()

@@ -630,7 +630,7 @@ class EvidenceResult:
 
 
 class _HostRaisePendingError(RuntimeError):
-    """Another host raise card for the same budget rule is already pending (rolls the new card back)."""
+    """No host raise card for this rule now (one is pending or denied, or the window ended); rolls the card back."""
 
 
 class ApprovalValidationConflictError(RuntimeError):
@@ -3480,8 +3480,11 @@ class GovernanceEngine:
         win_start = _period_window_start(period, now)
 
         def one_card_per_rule_window(conn: sqlite3.Connection, card: dict[str, Any]) -> None:
-            # Checked again in the card's own transaction: another channel blocked by the same
-            # rule may have opened its host card meanwhile, and the owner may have denied it.
+            # Checked again in the card's own transaction: the window may have ended while the
+            # request waited for the ledger, another channel blocked by the same rule may have
+            # opened its host card meanwhile, and the owner may have denied it.
+            if self._clock() >= window_end:
+                raise _HostRaisePendingError(clean_rule)
             others = conn.execute(
                 "SELECT status, expires_at, payload_json FROM approval_requests WHERE kind = 'limit_raise' "
                 "AND id != ? AND (status = 'pending' OR (status = 'denied' AND COALESCE(decided_at, created_at) >= ?))",
