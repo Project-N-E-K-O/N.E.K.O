@@ -4834,7 +4834,7 @@
         "wardrobeMarkImageFailed": "Não foi possível carregar a imagem. Verifique a referência ou selecione a peça novamente.",
         "wardrobeInvalidMarks": "As caixas de recorte são inválidas. Verifique o tamanho e a quantidade.",
         "wardrobeClose": "Fechar",
-        "templateLibraryEmpty": "Este é o único modelo por enquanto - os novos aparecerão aqui lado a lado.",
+        "templateLibraryEmpty": "Ainda não há modelos - os que importar aparecerão aqui.",
         "templateInUse": "Em uso",
         "removeTemplate": "Remover",
         "templateSwitched": "Modelo alterado",

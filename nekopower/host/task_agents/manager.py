@@ -3101,6 +3101,26 @@ class TaskAgentManager(
                             config = {**config, "fallback_model": fb_model}
         return ModelConfig(**config)
 
+    async def model_cache_supported(self, model: Any) -> bool:
+        """Whether prompt caching has been seen working for ``model`` (a ``ModelConfig``), for ``TaskAgentSpec.cache_supported``.
+
+        False when nothing is known, and when looking it up fails: it is a hint
+        to the session and must not keep one from opening.
+        """
+        if self._model_capabilities is None or not getattr(model, "model", None):
+            return False
+        try:
+            ttl_info = await self._model_capabilities.cache_ttl_info(
+                getattr(model, "base_url", None),
+                model.model,
+                dialect=getattr(model, "api_protocol", None),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - optional hint must not block opening
+            return False
+        return ttl_info.get("cache_supported") is True
+
     async def _spec(
         self, commission: Commission, kept: Session, model: Any, *, workdir: str, session_dir: str, gateway: Any,
         idle_compaction: bool = False, template: Any = None, head_of: str = "",
@@ -3198,19 +3218,7 @@ class TaskAgentManager(
                 space_root = str(self._paths.space().root)
             except Exception:  # noqa: BLE001 - optional hint must not block opening
                 space_root = None
-        cache_supported = False
-        if self._model_capabilities is not None and getattr(model, "model", None):
-            try:
-                ttl_info = await self._model_capabilities.cache_ttl_info(
-                    getattr(model, "base_url", None),
-                    model.model,
-                    dialect=getattr(model, "api_protocol", None),
-                )
-                cache_supported = ttl_info.get("cache_supported") is True
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - optional hint must not block opening
-                cache_supported = False
+        cache_supported = await self.model_cache_supported(model)
         return TaskAgentSpec(
             session_id=kept.id,
             workdir=workdir,

@@ -203,6 +203,34 @@ test('F0051: addTag constructs DOM nodes safely without HTML/attribute injection
   assert.equal(container.children[0].innerHTML, '');
 });
 
+test('cookies login submit label names the platform once in every locale', () => {
+  // 按钮常态文案只由 submitButtonLabel 拼：平台切换和提交结束后各拼一份时，修一处漏一处
+  assert.equal(cookiesLoginSource.split("'cookiesLogin.twitchAuth.start'").length - 1, 1);
+  const lookup = (bundle, key) => key.split('.').reduce((node, part) => node?.[part], bundle);
+  const context = {};
+  vm.runInNewContext(
+    `${extractFunction(cookiesLoginSource, 'function submitButtonLabel(', '\nfunction twitchClientId(')}
+     this.submitButtonLabel = submitButtonLabel;`,
+    Object.assign(context, { safeT: (key, fallback) => context.translate(key) || fallback }),
+  );
+
+  const localeDir = path.join(repoRoot, 'static/locales');
+  for (const file of fs.readdirSync(localeDir).filter((name) => name.endsWith('.json'))) {
+    const bundle = JSON.parse(fs.readFileSync(path.join(localeDir, file), 'utf8'));
+    context.translate = (key) => lookup(bundle, key);
+
+    const deviceLabel = context.submitButtonLabel({ name: 'Twitch', authMode: 'deviceCode' });
+    assert.equal(deviceLabel, lookup(bundle, 'cookiesLogin.twitchAuth.start'), file);
+    assert.equal(deviceLabel.split('Twitch').length - 1, 1, `${file}: ${deviceLabel}`);
+
+    assert.equal(
+      context.submitButtonLabel({ name: 'Bilibili' }),
+      `Bilibili ${lookup(bundle, 'cookiesLogin.saveConfig')}`,
+      file,
+    );
+  }
+});
+
 test('F0450: requestQR renders upstream error detail via DOM textContent without XSS', async () => {
   const { document } = createFakeDom();
   const qrLoginBox = document.registerElement('QRLogin', document.createElement('div'));

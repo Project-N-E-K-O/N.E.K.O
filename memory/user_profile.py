@@ -81,6 +81,7 @@ from config import (
     USER_PROFILE_WEEKLY_INTERVAL_DAYS,
 )
 from config.prompts.prompts_user_profile import (
+    format_user_profile_today,
     get_user_profile_group_label,
     get_user_profile_incremental_prompt,
     get_user_profile_rhythm_period_label,
@@ -105,6 +106,7 @@ from utils.tokenize import (
     count_tokens,
     take_lines_within_token_budget,
     truncate_to_tokens,
+    truncate_to_tokens_at_boundary,
 )
 
 logger = get_module_logger(__name__, "Memory")
@@ -224,14 +226,34 @@ def _clamp(val: float, low: float, high: float) -> float:
     return max(low, min(high, val))
 
 
-def _clean_item_text(raw: Any, max_tokens: int = USER_PROFILE_ITEM_TEXT_MAX_TOKENS) -> str:
+def _collapse_text(raw: Any) -> str:
     if not isinstance(raw, str):
         return ""
     cleaned = " ".join(raw.split())
-    if not cleaned:
-        return ""
-    cleaned = fence_safe(cleaned)
-    return truncate_to_tokens(cleaned, max_tokens).strip()
+    return fence_safe(cleaned) if cleaned else ""
+
+
+def _clean_item_text(raw: Any, max_tokens: int = USER_PROFILE_ITEM_TEXT_MAX_TOKENS) -> str:
+    """Normalize one synthesized profile string and cap it at ``max_tokens``.
+
+    The stored text goes into dialog and proactive prompts verbatim, so an
+    over-long one is shortened at a sentence or clause boundary and marked,
+    never left as half a sentence.
+    """
+    cleaned = _collapse_text(raw)
+    return truncate_to_tokens_at_boundary(cleaned, max_tokens).strip() if cleaned else ""
+
+
+def _clean_evidence_text(raw: Any, max_tokens: int) -> str:
+    """Normalize one evidence string with a plain cut at ``max_tokens``.
+
+    The result is hashed into the evidence ``source_key`` that profile
+    entries cite as provenance, so its form must not change between
+    versions: a different cut would orphan every entry resting on a long
+    fact until the next synthesis rebuilt it.
+    """
+    cleaned = _collapse_text(raw)
+    return truncate_to_tokens(cleaned, max_tokens).strip() if cleaned else ""
 
 
 def _has_clinical_label(text: str) -> bool:
@@ -1049,11 +1071,11 @@ class UserProfileStore:
                                             continue
                                         if entry.get("protected") or is_permanently_suppressed(entry):
                                             continue
-                                        text = _clean_item_text(entry.get("text"), max_tokens=60)
+                                        text = _clean_evidence_text(entry.get("text"), max_tokens=60)
                                         entry_id = str(entry.get("id") or "").strip()
                                         timing, timing_key = _extract_entry_timing(entry)
                                     elif isinstance(entry, str):
-                                        text = _clean_item_text(entry, max_tokens=60)
+                                        text = _clean_evidence_text(entry, max_tokens=60)
                                         entry_id = ""
                                         timing, timing_key = "", ("", "")
                                     else:
@@ -1103,7 +1125,7 @@ class UserProfileStore:
                                     entity = str(fact.get("entity") or "master").strip()
                                     if entity not in _PRIVATE_EVIDENCE_ENTITIES:
                                         continue
-                                    text = _clean_item_text(fact.get("text"), max_tokens=60)
+                                    text = _clean_evidence_text(fact.get("text"), max_tokens=60)
                                     entry_id = str(fact.get("id") or "").strip()
                                     timing, timing_key = _extract_entry_timing(fact)
                                     if text:
@@ -1975,7 +1997,7 @@ class UserProfileStore:
                 {
                     "CURRENT_PROFILE": fence_safe(current_block),
                     "NEW_EVIDENCE": fence_safe(evidence_block),
-                    "TODAY": datetime.fromtimestamp(ts).strftime("%Y-%m-%d"),
+                    "TODAY": format_user_profile_today(datetime.fromtimestamp(ts).date(), lang),
                 },
             )
             prompt_skeys: set[str] = {
@@ -2268,7 +2290,7 @@ class UserProfileStore:
                 {
                     "CURRENT_PROFILE": fence_safe(current_block),
                     "NEW_EVIDENCE": fence_safe(evidence_block or "(none)"),
-                    "TODAY": datetime.fromtimestamp(ts).strftime("%Y-%m-%d"),
+                    "TODAY": format_user_profile_today(datetime.fromtimestamp(ts).date(), lang),
                 },
             )
             prompt_skeys: set[str] = {
@@ -2536,7 +2558,7 @@ class UserProfileStore:
                     prefix_overhead = count_tokens(f"\n- {label}: ")
                     avail = max_tokens - count_tokens(base_without) - prefix_overhead
                     if avail >= 6:
-                        shortened = truncate_to_tokens(entry, avail).strip()
+                        shortened = truncate_to_tokens_at_boundary(entry, avail).strip()
                         if shortened:
                             trial_short = [list(p) for p in selected]
                             trial_short[idx].append(shortened)
@@ -2687,7 +2709,7 @@ class UserProfileStore:
         master_card: Mapping[str, Any] | None = None,
         now: float | None = None,
     ) -> str:
-        """Render the main-dialog ``/new_dialog`` slice (<= 250 tokens)."""
+        """Render the main-dialog ``/new_dialog`` slice (``USER_PROFILE_DIALOG_RENDER_MAX_TOKENS``)."""
         chars = characters_data if characters_data is not None else self._load_characters_readonly()
         if chars is None or (character_name and not is_character_profile_shared(chars, character_name)):
             return ""

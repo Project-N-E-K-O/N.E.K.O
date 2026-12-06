@@ -414,6 +414,9 @@ UPSTREAM_REASONING_FLOOR: dict[str, str] = {
     "gemini-3.8-flash": "low",
     "gpt-5-nano": "minimal",
     "minimax-m3.1-flash": "low",
+    # MiniMax M4 requires adaptive thinking and shares the Flash effort range.
+    # https://platform.minimax.cn/docs/api-reference/text-openai-api
+    "minimax-m4": "low",
 }
 UPSTREAM_REASONING_FLOOR_PREFIXES: tuple[tuple[str, str], ...] = (
     ("claude-", "low"),

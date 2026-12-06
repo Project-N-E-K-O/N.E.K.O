@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from main_logic.core._shared import OpeningPromptParts
 from main_logic.omni_offline_client import OmniOfflineClient
 from tests.unit.test_hot_swap_cancellation import (
     _FakeSession,
@@ -58,7 +59,9 @@ def _manager(monkeypatch):
     mgr._register_builtin_tools = MagicMock()
     mgr.tool_registry = SimpleNamespace(all=lambda: [])
     mgr._get_text_guard_max_length = MagicMock(return_value=1024)
-    mgr._build_initial_prompt = AsyncMock(return_value="SYSTEM\n")
+    mgr._build_initial_prompt_parts = AsyncMock(
+        return_value=OpeningPromptParts(head="SYSTEM\n", volatile="")
+    )
     mgr._make_tool_call_handler = MagicMock(return_value=None)
     mgr._bind_session_lifecycle_callbacks = MagicMock()
     mgr._new_dialog_request_kwargs = lambda **_kwargs: {}

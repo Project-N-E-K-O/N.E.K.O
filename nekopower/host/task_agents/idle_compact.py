@@ -625,6 +625,9 @@ class IdleCompactMixin:
                     "disabled_tools": sorted(template.withheld() | baseline_withheld | {"report"}),
                     "gateway": gateway_spec,
                     "limits": RuntimeLimits(max_turns=1),
+                    # As ``_spec`` does for a task agent: compaction and pruning
+                    # keep the head of the request where caching is known to work.
+                    "cache_supported": await self.model_cache_supported(model),
                 }
                 if "prompt_profile" in getattr(TaskAgentSpec, "model_fields", {}) and "dialogue" in PROMPT_PROFILES:
                     spec_kwargs["prompt_profile"] = "dialogue"
