@@ -32,7 +32,7 @@
         <el-button size="small" data-testid="colony-tidy" @click="tidy += 1">{{ t('power.colony.tidy') }}</el-button>
       </div>
 
-      <div class="field" data-testid="colony-field">
+      <div class="field" data-testid="colony-field" :style="{ paddingTop: `${askSpace.top}px`, paddingBottom: `${askSpace.bottom}px` }">
         <ColonyTerritory
           v-for="land in lands"
           :key="land.key"
@@ -45,6 +45,7 @@
           :host-positions="hostLayoutLoaded ? hostPositions : undefined"
           :opened-ask="openedAsk"
           @open-ask="openedAsk = $event"
+          @ask-space="reserveAskSpace"
           @open="open(land, $event)"
           @answer="answerAbove"
           @ask="asking = $event"
@@ -144,6 +145,11 @@ let layoutSaveTimer: ReturnType<typeof setTimeout> | null = null
 let waitsTurn = 0
 const asking = ref('')
 const openedAsk = ref('')
+const askSpace = ref({ top: 18, bottom: 18 })
+watch(openedAsk, () => { askSpace.value = { top: 18, bottom: 18 } })
+function reserveAskSpace(id: string, top: number, bottom: number) {
+  if (id === openedAsk.value) askSpace.value = { top, bottom }
+}
 const parting = ref('')
 const busy = ref('')
 const actionError = ref('')

@@ -459,20 +459,22 @@ describe('where the cards are shown', () => {
     expect(container.querySelectorAll('[data-testid="ask-label"]')).toHaveLength(1)
   })
 
-  it('opens the existing whole-question flow on explicit request when a card would cover another familiar', async () => {
+  it('opens the existing whole-question flow on explicit request when the complete card is too tall', async () => {
     const more: string[] = []
-    const members = [member({ ask: permission(), commission: 'c1' }), member({ id: 's2', look: 'working' })]
-    const { container } = await mount(ColonyTerritory, {
-      territory: { key: 'project:crowded', name: 'crowded', loose: false, members },
-      hostPositions: { s1: { x: 0.5, y: 0.5 }, s2: { x: 0.5, y: 0.75 } },
-      onAsk: (id: string) => more.push(id),
-    })
-    expect(more).toEqual([])
-    await press(container.querySelector('[data-testid="ask-label"]'))
-    await vi.dynamicImportSettled()
-    await flush()
-    expect(more).toEqual(['s1'])
-    expect(container.querySelector('[data-ask-bubble]')).toBeNull()
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.hasAttribute('data-ask-bubble') ? 500 : 20 })
+    try {
+      const members = [member({ ask: permission(), commission: 'c1' })]
+      const { container } = await mount(ColonyTerritory, {
+        territory: { key: 'project:crowded', name: 'crowded', loose: false, members },
+        onAsk: (id: string) => more.push(id),
+      })
+      expect(more).toEqual([])
+      await press(container.querySelector('[data-testid="ask-label"]'))
+      await vi.dynamicImportSettled()
+      await flush()
+      expect(more).toEqual(['s1'])
+      expect(container.querySelector('[data-ask-bubble]')).toBeNull()
+    } finally { height.mockRestore() }
   })
 
   it('keeps a crowded question reachable through its own territory fallback button', async () => {

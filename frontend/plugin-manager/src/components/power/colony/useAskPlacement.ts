@@ -34,13 +34,18 @@ export function placeAsk(
   anchor: Anchor,
   box: Bounds,
   bounds: Bounds,
-  blockers: AskRect[]
+  blockers: AskRect[],
+  verticalOverflow = 0
 ): AskSpot | null {
   const clamp = (x: number) => Math.max(2, Math.min(bounds.width - box.width - 2, x))
   const base = clamp(anchor.x - box.width / 2)
   for (const below of anchor.y < 150 ? [true, false] : [false, true]) {
     const top = below ? anchor.y + 40 : anchor.y - (anchor.leader ? 52 : 44) - box.height
-    if (top < 32 || top + box.height > bounds.height - 4) continue
+    if (
+      top < (verticalOverflow ? -verticalOverflow : 32) ||
+      top + box.height > bounds.height - 4 + verticalOverflow
+    )
+      continue
     for (const shift of [0, -32, 32, -64, 64, -96, 96]) {
       const left = clamp(base + shift)
       if (anchor.x - left < 10 || anchor.x - left > box.width - 10) continue
@@ -150,9 +155,35 @@ export function useAskPlacement(options: {
               .filter(([other]) => other !== id)
               .map(([, box]) => box)
           )
-        const spot = placeAsk(anchor, { width, height: node.offsetHeight || 80 }, bounds, blockers)
+        const field = host.closest('[data-testid="colony-field"]')
+        const title = host.querySelector<HTMLElement>('.land-name')
+        if (title?.offsetWidth) blockers.push(local(title, rect))
+        for (const other of field?.querySelectorAll<HTMLElement>(
+          '[data-cat], [data-ask-label], [data-ask-fallback], .land-name'
+        ) ?? []) {
+          if (
+            other.closest('[data-territory]') !== host &&
+            other.offsetWidth &&
+            getComputedStyle(other).visibility !== 'hidden'
+          )
+            blockers.push(local(other, rect))
+        }
+        const height = node.offsetHeight || 80
+        const spot =
+          placeAsk(anchor, { width, height }, bounds, blockers) ??
+          placeAsk(anchor, { width, height }, bounds, blockers, 128)
         if (spot) card = { id, spot, width, anchor: anchor.x }
-        else options.noRoom(id)
+        else if (placement.value.card?.id === id) {
+          // Keep the mounted reply and draft when a later obstruction prevents a new placement.
+          const previous = placement.value.card.spot
+          const left = Math.max(2, Math.min(bounds.width - width - 2, previous.left))
+          card = {
+            id,
+            width,
+            anchor: anchor.x,
+            spot: { ...previous, left, right: left + width, bottom: previous.top + height },
+          }
+        } else options.noRoom(id)
       }
     }
     const next = { labels, fallbacks, card }

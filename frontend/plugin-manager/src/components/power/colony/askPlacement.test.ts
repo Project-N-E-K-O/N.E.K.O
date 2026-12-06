@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { overlaps, placeAsk } from './useAskPlacement'
 
 describe('question placement', () => {
+  it('allows explicit card overflow at the default single-familiar position without relaxing label bounds', () => {
+    const anchor = { x: 160, y: 130, leader: false }
+    const card = { width: 216, height: 110 }
+    const bounds = { width: 320, height: 250 }
+    expect(placeAsk(anchor, card, bounds, [])).toBeNull()
+    const expanded = placeAsk(anchor, card, bounds, [], 128)!
+    expect(expanded).not.toBeNull()
+    expect(expanded.bottom).toBeGreaterThan(bounds.height)
+  })
   it('keeps edge cards inside the territory and their pointer over the familiar', () => {
     for (const width of [200, 390, 760]) {
       for (const x of [30, width - 30]) {

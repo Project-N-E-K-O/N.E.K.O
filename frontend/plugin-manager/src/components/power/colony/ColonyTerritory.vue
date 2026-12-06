@@ -88,13 +88,13 @@ import { useI18n } from 'vue-i18n'
 import type { BoardAsk } from '@/api/console'
 import type { GivenAnswer } from '../ask'
 import type { CatLook } from './activity'
-import FamiliarFigure from './figure/FamiliarFigure.vue'
 import { defaultSpots, intoTerritory, inTerritory, keepSpots, keptSpots, territorySize } from './layout'
 import type { Spot } from './layout'
 import { useAskPlacement } from './useAskPlacement'
 
 // Loaded when the first familiar asks something: what the card is drawn with is not part of the first page.
 const AskBubble = defineAsyncComponent(() => import('./AskBubble.vue'))
+const FamiliarFigure = defineAsyncComponent(() => import('./figure/FamiliarFigure.vue'))
 
 /** One familiar as the colony draws it. */
 export interface ColonyMember {
@@ -142,6 +142,7 @@ const emit = defineEmits<{
   /** A question was answered above a familiar's head; or the whole of it is asked for. */
   answer: [id: string, given: GivenAnswer]; ask: [id: string]
   openAsk: [id: string]
+  askSpace: [id: string, top: number, bottom: number]
   /** Emitted whenever user drags, nudges, or tidies this territory so the host can persist coordinates. */
   layoutChanged: [territory: string, spots: Record<string, Spot>, present: string[], cleared: boolean, changedIds: string[]]
 }>()
@@ -265,6 +266,9 @@ const { placement: askPlacement, measure: measureAsks, style: askStyle } = useAs
   noRoom: showQuestion,
 })
 const fallbackAsks = computed(() => asking.value.filter(member => askPlacement.value.fallbacks.includes(member.id) && askPlacement.value.card?.id !== member.id))
+watch(() => askPlacement.value.card, card => {
+  if (card) emit('askSpace', card.id, Math.max(18, Math.ceil(8 - card.spot.top)), Math.max(18, Math.ceil(card.spot.bottom - size.value.height + 8)))
+})
 function showQuestion(id: string) { opened.value = ''; emit('ask', id) }
 async function openCard(id: string) {
   opened.value = id

@@ -108,6 +108,12 @@ test('registered artwork keeps the original hit boxes, shows distinct work actio
         .evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight }))
       expect(innerSize).toEqual(size)
     }
+    const rendered = await figure.locator('[data-layer="base"]').evaluate((el) => {
+      const box = el.getBoundingClientRect()
+      return { width: box.width, height: box.height }
+    })
+    expect(rendered.width).toBeGreaterThan(0)
+    expect(rendered.height).toBeGreaterThan(0)
     expect(
       await figure
         .locator('.visual-stack')
@@ -298,4 +304,120 @@ test('an oversized question opens the existing full dialog only after a label cl
   await page.locator('[data-ask-label="one"]').click()
   await expect(page.getByRole('dialog')).toBeVisible()
   await expect(page.locator('[data-ask-bubble]')).toHaveCount(0)
+})
+
+test('one familiar at its default position opens short, long and permission questions inline', async ({
+  page,
+}) => {
+  await setup(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const asks = [
+    { id: 'short', kind: 'confirmation', question: 'Continue with this change?' },
+    {
+      id: 'long',
+      kind: 'confirmation',
+      question:
+        'Please check the complete result and confirm whether this change should be applied to the current project.',
+    },
+    {
+      id: 'permission',
+      kind: 'permission',
+      category: 'run_command',
+      options: ['once', 'deny'],
+      detail: { command: 'npm run build', cwd: 'D:/workspace/project' },
+    },
+  ]
+  let current = asks[0]!
+  await page.route('**/console/board*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        revision: current.id,
+        projects: [
+          project('Default', [
+            {
+              ...askCard('one'),
+              avatar: 'worker',
+              preset: 'worker',
+              leader: false,
+              commission: { ...askCard('one').commission, ask: current },
+            },
+          ]),
+        ],
+        loose: [],
+      },
+    })
+  )
+  for (const ask of asks) {
+    current = ask
+    await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+    await expect(page.locator('[data-cat="one"] .figure')).toBeVisible()
+    await expect
+      .poll(() => page.locator('[data-cat="one"]').evaluate((el) => (el as HTMLElement).style.top))
+      .toBe('52%')
+    await page.locator('[data-ask-label="one"]').click()
+    await expect(page.locator('[data-ask-bubble]'), ask.id).toBeVisible()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+    const insideField = await page.locator('[data-ask-bubble]').evaluate((el) => {
+      const box = el.getBoundingClientRect(),
+        field = el.closest('[data-testid="colony-field"]')!.getBoundingClientRect()
+      return (
+        box.top >= field.top &&
+        box.bottom <= field.bottom &&
+        box.left >= field.left &&
+        box.right <= field.right
+      )
+    })
+    expect(insideField, ask.id).toBe(true)
+  }
+})
+
+test('an open reply survives later obstruction without replacing it with a dialog', async ({
+  page,
+}) => {
+  await setup(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.route('**/console/board*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        revision: 'draft',
+        projects: [project('Draft', [askCard('one'), card('a', 'worker'), card('b', 'general')])],
+        loose: [],
+      },
+    })
+  )
+  await page.route('**/console/colony/layout*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        positions: { one: { x: 50, y: 85 }, a: { x: 20, y: 20 }, b: { x: 80, y: 20 } },
+      },
+    })
+  )
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await expect(page.locator('[data-cat="one"] .figure')).toBeVisible()
+  await page.locator('[data-ask-label="one"]').click()
+  await page.getByTestId('bubble-say').click()
+  const input = page.getByTestId('bubble-reply')
+  await input.fill('Keep this unfinished reply')
+  await page.evaluate(() => {
+    const a = document.querySelector<HTMLElement>('[data-cat="a"]')!,
+      b = document.querySelector<HTMLElement>('[data-cat="b"]')!
+    a.style.left = '50%'
+    a.style.top = '50%'
+    b.style.left = '50%'
+    b.style.top = '100%'
+  })
+  // Wait for the bounded placement sampler to observe the obstruction.
+  await expect
+    .poll(() => page.locator('[data-cat="a"]').evaluate((el) => (el as HTMLElement).style.top))
+    .toBe('50%')
+  await page.waitForTimeout(250)
+  await expect(input).toHaveValue('Keep this unfinished reply')
+  await expect(input).toBeFocused()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(input).toHaveValue('Keep this unfinished reply')
+  await expect(page.getByRole('dialog')).toHaveCount(0)
 })
