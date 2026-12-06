@@ -343,11 +343,23 @@ def test_task_agent_manual_slot_carries_the_protocol():
 
 @pytest.fixture()
 def config_manager(clean_user_data_dir):
-    from utils.config_manager import get_config_manager
+    # The manager and its directory are shared by the whole session: put
+    # core_config.json back so a protocol written here never leaks into later tests.
+    from utils.config_manager import get_config_manager, read_cache
 
     cm = get_config_manager('N.E.K.O')
     cm.config_dir.mkdir(parents=True, exist_ok=True)
-    yield cm
+    path = cm.config_dir / 'core_config.json'
+    saved = path.read_bytes() if path.exists() else None
+    try:
+        yield cm
+    finally:
+        if saved is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(saved)
+        cm._core_config_cache = None
+        read_cache.invalidate()
 
 
 def _write_core_config(cm, data: dict):
