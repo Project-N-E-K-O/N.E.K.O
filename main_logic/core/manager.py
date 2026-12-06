@@ -331,6 +331,17 @@ class LLMSessionManager(
         self._assistant_turn_speech_id = None
         # When the toolkit last handed a track to the player (monotonic).
         self._toolkit_music_handed_at = None
+        # Counts the user's turns (TurnMixin._note_user_turn): a post-turn
+        # follow-up is good only while no newer user turn came.
+        self._user_turn_serial = 0
+        # ("component.action", status) of each toolkit call in the current
+        # turn; moved to _last_closed_turn_toolkit (serial, calls) when the
+        # turn closes, for the builtin post-turn check.
+        self._turn_toolkit_outcomes = []
+        self._last_closed_turn_toolkit = None
+        # (user turn serial, monotonic expiry) while a builtin follow-up may
+        # use the toolkit in a turn she starts (main_logic.toolkit.turn_check).
+        self._toolkit_followup_grant = None
         # The user's own words of the current turn (text input or transcript).
         self._latest_user_utterance = ''
         

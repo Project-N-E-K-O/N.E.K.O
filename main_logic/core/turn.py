@@ -759,6 +759,7 @@ class TurnMixin:
             dispatcher.set_language(language)
 
     def _note_user_turn(self, *, text: str | None = None, now: float | None = None) -> None:
+        self._user_turn_serial = getattr(self, "_user_turn_serial", 0) + 1
         # Master emotion profile: asynchronously analyze this user turn; tracker owns throttles/switches.
         # Shared voice-transcription/text-input choke point. Fire-and-forget, best-effort,
         # never blocking turn records or propagating analysis failures.
@@ -1350,6 +1351,7 @@ class TurnMixin:
         proof = getattr(self, '_chat_original_turns', {}).get(str(speech_id or ''))
         if proof:
             turn_end_msg['chat_original_id'] = proof['recordId']
+        self._note_turn_toolkit_state(turn_end_msg)
         if self._close_turn_tool_state():
             # She called a tool that acts in this turn; its result was the
             # one judgement of the turn, so nothing checks her words afterwards.
@@ -1368,6 +1370,15 @@ class TurnMixin:
         """
         acted = bool(getattr(self, "_turn_acted_through_tools", False))
         self._turn_acted_through_tools = False
+        # What the turn's toolkit calls did stays readable for its post-turn check.
+        serial = getattr(self, "_user_turn_serial", 0)
+        outcomes = tuple(getattr(self, "_turn_toolkit_outcomes", None) or ())
+        previous = getattr(self, "_last_closed_turn_toolkit", None)
+        # A turn she starts without calling the toolkit (a report, a greeting)
+        # does not wipe out the record of the user turn before it.
+        if outcomes or not (isinstance(previous, tuple) and previous[0] == serial):
+            self._last_closed_turn_toolkit = (serial, outcomes)
+        self._turn_toolkit_outcomes = []
         self._turn_has_spoken = False
         # The user's words belong to the turn they started. A later turn she
         # starts herself (a report, a greeting) must not hand them on with a
@@ -1375,6 +1386,12 @@ class TurnMixin:
         self._latest_user_utterance = ''
         self._drop_tool_wait_bubble()
         return acted
+
+    def _note_turn_toolkit_state(self, message: dict) -> None:
+        """Tell the post-turn check which user turn this is and whether she called the toolkit in it."""
+        message['user_turn_serial'] = getattr(self, "_user_turn_serial", 0)
+        if getattr(self, "_turn_toolkit_outcomes", None):
+            message['toolkit_called'] = True
 
     def _drop_tool_wait_bubble(self) -> None:
         """Drop the "…" bubble a tool call lit, if it is still up."""
@@ -1394,6 +1411,7 @@ class TurnMixin:
         is not dispatched a second time.
         """
         message: dict = {'type': 'system', 'data': 'session end'}
+        self._note_turn_toolkit_state(message)
         if self._close_turn_tool_state():
             message['acted_through_tools'] = True
         return message
@@ -3690,8 +3708,10 @@ class TurnMixin:
         # Whether she acted through a tool travels on this turn end as on
         # the others, or the turn would be checked and its task dispatched
         # a second time.
-        elif self._close_turn_tool_state():
-            turn_end_msg["acted_through_tools"] = True
+        else:
+            self._note_turn_toolkit_state(turn_end_msg)
+            if self._close_turn_tool_state():
+                turn_end_msg["acted_through_tools"] = True
         self.sync_message_queue.put(turn_end_msg)
         try:
             if (

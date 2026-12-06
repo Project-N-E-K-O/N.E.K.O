@@ -647,8 +647,10 @@ def test_the_turn_end_says_whether_she_acted_through_a_tool():
     acted = manager._queue_turn_end("req-1")
     quiet = manager._queue_turn_end("req-2")
 
-    assert acted == {"type": "system", "data": "turn end", "request_id": "req-1", "acted_through_tools": True}
-    assert quiet == {"type": "system", "data": "turn end", "request_id": "req-2"}
+    assert acted == {
+        "type": "system", "data": "turn end", "request_id": "req-1", "acted_through_tools": True, "user_turn_serial": 0,
+    }
+    assert quiet == {"type": "system", "data": "turn end", "request_id": "req-2", "user_turn_serial": 0}
     assert manager.sync_message_queue.get_nowait() is acted
 
 
@@ -744,6 +746,7 @@ def test_a_cooldown_turn_end_says_whether_she_acted_through_a_tool():
         "type": "system",
         "data": "turn end",
         "acted_through_tools": True,
+        "user_turn_serial": 0,
     }
 
 
@@ -917,8 +920,8 @@ def test_a_session_end_says_whether_she_acted_in_the_turn_it_cut_off():
     cut_off = manager._session_end_message()
     between_turns = manager._session_end_message()
 
-    assert cut_off == {"type": "system", "data": "session end", "acted_through_tools": True}
-    assert between_turns == {"type": "system", "data": "session end"}
+    assert cut_off == {"type": "system", "data": "session end", "acted_through_tools": True, "user_turn_serial": 0}
+    assert between_turns == {"type": "system", "data": "session end", "user_turn_serial": 0}
     assert manager._turn_acted_through_tools is False
 
 
@@ -939,6 +942,7 @@ async def test_the_barrier_kind_of_session_end_carries_it_too():
         "type": "system",
         "data": "session end",
         "acted_through_tools": True,
+        "user_turn_serial": 0,
         "_after_memory_settlement": callback,
         "_memory_settlement_done": completion,
     }
@@ -976,6 +980,7 @@ def connector(monkeypatch):
             conversation_id=None,
             language=None,
             settings_write_generation=None,
+            user_turn_serial=None,
         ):
             triggers.append(trigger)
             return True
@@ -1390,6 +1395,7 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
         conversation_id=None,
         language=None,
         settings_write_generation=None,
+        user_turn_serial=None,
     ):
         on_calls.append(trigger)
         return True
@@ -1403,6 +1409,7 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
         language=None,
         source_message_ref=None,
         initial_write_generation=None,
+        builtin_turn_serial=None,
     ):
         started = asyncio.Event()
         cancelled = asyncio.Event()
@@ -1526,6 +1533,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
         conversation_id=None,
         language=None,
         settings_write_generation=None,
+        user_turn_serial=None,
     ):
         on_captured.append(
             {
@@ -1546,6 +1554,7 @@ async def test_r2_4_snapshot_settings_write_generation_before_original_output_fi
         language=None,
         source_message_ref=None,
         initial_write_generation=None,
+        builtin_turn_serial=None,
     ):
         off_captured.append(
             {

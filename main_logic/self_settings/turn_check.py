@@ -1308,10 +1308,15 @@ async def run_local_self_settings_turn_check(
     config_manager: Any = None,
     clock: Callable[[], float] = time.time,
     initial_write_generation: int | None = None,
+    builtin_turn_serial: int | None = None,
 ) -> SelfSettingsTurnCheckOutcome:
     """In-process NekoPower-OFF turn check reusing ``utils.turn_check.judge_turn_with_llm``.
 
     Always sets ``allow_external_fallback=False`` because NekoPower is disabled.
+    ``builtin_turn_serial`` is the user turn being checked when the builtin
+    keyword gate let it in (she called no toolkit in it); a ``builtin``
+    verdict is then followed up by ``main_logic.toolkit.turn_check``, and is
+    left alone otherwise.
     """
     from config.nekopower_settings import (
         TURN_CHECK_ENABLED,
@@ -1377,6 +1382,33 @@ async def run_local_self_settings_turn_check(
     if effective_scope == "external" and looks_like_strict_neko_setting(bounded_user, task):
         effective_scope = "settings"
         promoted_by_guard = True
+
+    if effective_scope == "builtin" and builtin_turn_serial is not None:
+        from main_logic.toolkit.turn_check import deliver_builtin_followup
+
+        followed = deliver_builtin_followup(
+            resolve_mgr(lanlan_name),
+            verdict=verdict.kind,
+            lang=norm_lang,
+            user_turn_serial=builtin_turn_serial,
+            created_at=started_at,
+            clock=clock,
+        )
+        outcome = SelfSettingsTurnCheckOutcome(
+            verdict=verdict.kind,
+            reason=f"builtin_{followed}",
+            model_calls=verdict.model_calls,
+        )
+        _log_route(
+            path="nekopower_off",
+            lanlan_name=lanlan_name,
+            verdict=verdict.kind,
+            raw_scope=raw_scope,
+            effective_scope=effective_scope,
+            promoted_by_guard=promoted_by_guard,
+            outcome=outcome,
+        )
+        return outcome
 
     if effective_scope not in ("settings", "both"):
         outcome = SelfSettingsTurnCheckOutcome(

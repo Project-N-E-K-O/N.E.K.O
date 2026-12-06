@@ -193,3 +193,95 @@ def toolkit_result_note(status: str, language, **values) -> str:
         return template.format(**values)
     except (KeyError, IndexError):
         return template
+
+
+# ---------------------------------------------------------------------------
+# Post-turn check of what she can do herself (the "builtin" scope)
+# ---------------------------------------------------------------------------
+
+# Zero-token gate (``utils.turn_check.looks_like_builtin_request``): with
+# NekoPower off, a turn whose words match none of these is never judged.
+# Matched case-insensitively against the user's words and her reply. A cue
+# that also fires on unrelated chat only costs one small-model call.
+TOOLKIT_TURN_CHECK_CUES = {
+    "zh": (
+        r"(放|来)(一)?首|想听|放一下|换成|放(点|個|个)?(歌|音乐)|(放|播)不了|播放|听歌|首歌|歌曲|音乐|(停|关)(掉|一下)?(歌|音乐)|别放了|(换|切)(一)?首|什么歌",
+    ),
+    "zh-TW": (
+        r"(播|放|來)(一)?首|想聽|(放|播)一下|換成|(放|播)(點|個)?(歌|音樂)|(放|播)不了|播放|聽歌|首歌|歌曲|音樂|(停|關)(掉|一下)?(歌|音樂)|別(放|播)了|換(一)?首|什麼歌",
+    ),
+    "en": (
+        r"\b(songs?|music|tracks?|tunes?|playlist)\b",
+        r"\bplay(s|ing)?\b",
+        r"\bput on\b",
+    ),
+    "ja": (
+        r"曲|音楽|流して|かけて|再生|止めて",
+    ),
+    "ko": (
+        r"노래|음악|곡|틀어|재생|꺼\s?줘",
+    ),
+    "ru": (
+        r"песн|музык|трек|включи|поставь|выключи|игра(ет|ют)",
+    ),
+    "es": (
+        r"canci[oó]n|m[uú]sica|\bpon(me|er)?\b|reproduc",
+    ),
+    "pt": (
+        r"m[uú]sica|can[cç][aã]o|\btoca(r)?\b|\bp[oõ]e\b|reproduz",
+    ),
+}
+
+# Who the follow-up notice is from, as her context shows it.
+TOOLKIT_SOURCE_NAME = {
+    "zh": "自己的工具", "zh-TW": "自己的工具", "en": "Own tools", "ja": "自分の道具",
+    "ko": "내 도구", "ru": "Свои инструменты", "es": "Herramientas propias", "pt": "Ferramentas próprias",
+}
+
+# What wakes her after a turn the judge put in the "builtin" scope. She sees
+# the conversation, so the request itself is not repeated here.
+#   can_do:     she said she could not do it; she can.
+#   not_called: she agreed to do it but called no tool.
+#   not_done:   she said it was done, but no call of this turn did it.
+TOOLKIT_FOLLOWUP_TEXTS = {
+    "zh": {
+        "can_do": "刚才用户要你办的事，你说做不到，其实你可以用 toolkit 工具自己办。现在就调用它去办，再自然地告诉用户。",
+        "not_called": "刚才你答应了用户，但没有调用 toolkit 工具，这件事其实还没办。现在就调用它去办，再自然地告诉用户。",
+        "not_done": "刚才你说事情已经办好了，但这一轮没有一次 toolkit 调用办成它。现在调用它去办；办不了就如实告诉用户。",
+    },
+    "zh-TW": {
+        "can_do": "剛才使用者要你辦的事，你說做不到，其實你可以用 toolkit 工具自己辦。現在就呼叫它去辦，再自然地告訴使用者。",
+        "not_called": "剛才你答應了使用者，但沒有呼叫 toolkit 工具，這件事其實還沒辦。現在就呼叫它去辦，再自然地告訴使用者。",
+        "not_done": "剛才你說事情已經辦好了，但這一輪沒有一次 toolkit 呼叫辦成它。現在呼叫它去辦；辦不了就如實告訴使用者。",
+    },
+    "en": {
+        "can_do": "You just told the user you could not do what they asked, but you can do it yourself with the toolkit tool. Call it now, then tell the user naturally.",
+        "not_called": "You just agreed to the user's request but did not call the toolkit tool, so it has not been done. Call it now, then tell the user naturally.",
+        "not_done": "You just said it was done, but no toolkit call in that turn did it. Call it now; if it cannot be done, tell the user honestly.",
+    },
+    "ja": {
+        "can_do": "さっきユーザーに頼まれたことを「できない」と言ったけど、実は toolkit ツールで自分でできる。今すぐ呼び出してやって、自然にユーザーに伝えて。",
+        "not_called": "さっきユーザーの頼みを引き受けたけど、toolkit ツールを呼んでいないので、まだやっていない。今すぐ呼び出してやって、自然にユーザーに伝えて。",
+        "not_done": "さっき「済んだ」と言ったけど、そのターンの toolkit 呼び出しでは済んでいない。今呼び出してやって。できなければ正直にユーザーに伝えて。",
+    },
+    "ko": {
+        "can_do": "방금 사용자가 부탁한 일을 못 한다고 했지만, 사실 toolkit 도구로 직접 할 수 있어. 지금 바로 호출해서 하고, 자연스럽게 사용자에게 알려 줘.",
+        "not_called": "방금 사용자의 부탁을 들어주겠다고 했지만 toolkit 도구를 호출하지 않아서 아직 안 됐어. 지금 바로 호출해서 하고, 자연스럽게 사용자에게 알려 줘.",
+        "not_done": "방금 다 했다고 했지만, 그 턴의 toolkit 호출로는 되지 않았어. 지금 호출해서 하고, 안 되면 사용자에게 솔직하게 말해 줘.",
+    },
+    "ru": {
+        "can_do": "Ты только что сказала пользователю, что не можешь выполнить его просьбу, но можешь сделать это сама через инструмент toolkit. Вызови его сейчас и естественно сообщи пользователю.",
+        "not_called": "Ты согласилась выполнить просьбу пользователя, но не вызвала инструмент toolkit, так что ничего не сделано. Вызови его сейчас и естественно сообщи пользователю.",
+        "not_done": "Ты сказала, что всё сделано, но ни один вызов toolkit в той реплике этого не сделал. Вызови его сейчас; если не получится, честно скажи пользователю.",
+    },
+    "es": {
+        "can_do": "Acabas de decirle al usuario que no podías hacer lo que pidió, pero puedes hacerlo tú misma con la herramienta toolkit. Llámala ahora y díselo al usuario con naturalidad.",
+        "not_called": "Aceptaste lo que pidió el usuario pero no llamaste a la herramienta toolkit, así que no se ha hecho. Llámala ahora y díselo al usuario con naturalidad.",
+        "not_done": "Dijiste que ya estaba hecho, pero ninguna llamada a toolkit en ese turno lo hizo. Llámala ahora; si no se puede, díselo al usuario con sinceridad.",
+    },
+    "pt": {
+        "can_do": "Você acabou de dizer ao usuário que não podia fazer o que ele pediu, mas pode fazer isso sozinha com a ferramenta toolkit. Chame-a agora e conte ao usuário com naturalidade.",
+        "not_called": "Você aceitou o pedido do usuário mas não chamou a ferramenta toolkit, então nada foi feito. Chame-a agora e conte ao usuário com naturalidade.",
+        "not_done": "Você disse que já estava feito, mas nenhuma chamada do toolkit naquele turno fez isso. Chame-a agora; se não der, diga ao usuário com sinceridade.",
+    },
+}

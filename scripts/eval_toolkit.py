@@ -127,7 +127,24 @@ def cmd_rules() -> None:
     print(f"action cases: {len(actions)} ({', '.join(f'{k} {v}' for k, v in sorted(by_expect.items()))})")
     print(f"turn check still runs (no acting call expected): {len(looked_at)}/{len(actions)}")
     print(f"turn check skipped (acting call expected): {len(actions) - len(looked_at)}/{len(actions)}")
-    print("local keyword gate with NekoPower off: not in this PR (A2)")
+    from utils.turn_check import looks_like_builtin_request
+
+    # NekoPower off: the judge runs only when the keyword gate hits and she
+    # called no toolkit; with a perfect model, that is a hit on a "none" case.
+    gate_by_expect: Counter = Counter()
+    for case in actions:
+        gate_by_expect[(case["expect"], looks_like_builtin_request(case["user"]))] += 1
+    print("keyword gate on the user's words (NekoPower off):")
+    for expect in sorted(by_expect):
+        hit = gate_by_expect[(expect, True)]
+        print(f"  {expect}: hit {hit}/{by_expect[expect]}")
+    off_runs = sum(1 for case in actions if case["expect"] == NONE and looks_like_builtin_request(case["user"]))
+    print(f"local judge runs with a perfect model (gate hit, no toolkit call): {off_runs}/{len(actions)}")
+    _actions, judge = load_cases()
+    judge_hits = sum(1 for case in judge if looks_like_builtin_request(case["user"], case["reply"]))
+    builtin = [case for case in judge if case["expect_scope"] == "builtin"]
+    builtin_hits = sum(1 for case in builtin if looks_like_builtin_request(case["user"], case["reply"]))
+    print(f"judge cases the gate lets in: {judge_hits}/{len(judge)} (builtin {builtin_hits}/{len(builtin)})")
 
 
 # ---------------------------------------------------------------- one model call
@@ -183,7 +200,8 @@ async def run(
     show: int,
     seed: int = 0,
 ) -> dict:
-    from utils.turn_check import judge_turn_with_llm
+    from main_logic.toolkit.turn_check import followup_reason
+    from utils.turn_check import judge_turn_with_llm, looks_like_builtin_request
 
     actions, judge_cases = load_cases()
     actions = [case for case in actions if case["lang"] in langs]
@@ -197,9 +215,16 @@ async def run(
                 "correct": choice == case["expect"], "song_ok": song_ok(case, arguments),
                 "user": case["user"], "reply": reply, "arguments": arguments,
             }
+            # NekoPower on: the agent judges every turn without an acting call.
+            # NekoPower off: the local judge runs on a keyword-gate hit without any toolkit call.
+            row["gate"] = looks_like_builtin_request(case["user"], reply)
+            row["local_check"] = row["gate"] and choice == NONE
             if not acts(choice):
                 verdict = await judge_turn_with_llm(judge_llm, case["user"], reply, case["lang"])
                 row["turn_check"] = {"verdict": verdict.kind, "scope": verdict.scope}
+                if verdict.scope == "builtin":
+                    outcomes = () if choice in (NONE, "invalid") else ((choice, "observation"),)
+                    row["follow_up"] = followup_reason(verdict.kind, outcomes) or NONE
             rows.append(row)
 
     judged: list[dict] = []
@@ -235,6 +260,8 @@ def summarize(rows: list[dict], judged: list[dict]) -> dict:
             confusion[(row["expect"], row["got"])] += 1
     songs = [row["song_ok"] for row in rows if row["song_ok"] is not None and row["got"] == "music.play"]
     triggered = [row for row in rows if "turn_check" in row]
+    follow_ups = Counter(row["follow_up"] for row in rows if "follow_up" in row)
+    local_checks = sum(1 for row in rows if row.get("local_check"))
     trigger_scopes = Counter(
         (row["turn_check"]["verdict"], row["turn_check"]["scope"] or NONE) for row in triggered
     )
@@ -248,6 +275,8 @@ def summarize(rows: list[dict], judged: list[dict]) -> dict:
         "confusion": dict(confusion),
         "song_named_right": (sum(1 for ok in songs if ok), len(songs)),
         "turn_check_triggers": len(triggered),
+        "local_checks": local_checks,
+        "follow_ups": dict(follow_ups),
         "trigger_outcomes": dict(trigger_scopes),
         "judge_cases": len(judged),
         "judge_scope_correct": scope_ok,
@@ -266,7 +295,10 @@ def print_report(report: dict) -> None:
         print(f"  confusion: expected {expect} got {got} x{n}")
     ok, n = report["song_named_right"]
     print(f"play calls naming the expected song: {ok}/{n}")
-    print(f"turn-check triggers (no acting call): {report['turn_check_triggers']}/{report['actions']}")
+    print(f"turn-check triggers, NekoPower on (no acting call): {report['turn_check_triggers']}/{report['actions']}")
+    print(f"turn-check triggers, NekoPower off (gate hit, no toolkit call): {report['local_checks']}/{report['actions']}")
+    for reason, n in sorted(report["follow_ups"].items()):
+        print(f"  builtin follow-up {reason} x{n}")
     for (verdict, scope), n in sorted(report["trigger_outcomes"].items()):
         print(f"  judged {verdict} scope={scope} x{n}")
     judged = report["judge_cases"] or 1

@@ -561,13 +561,19 @@ class ToolCallingMixin:
         if not origin_turn_id:
             return False
         if origin_turn_id == str(getattr(self, "_assistant_turn_speech_id", "") or ""):
-            return False
+            return self._toolkit_followup_granted()
         session = getattr(self, "session", None)
         if isinstance(session, OmniRealtimeClient) and getattr(
             session, "_proactive_inject_awaiting_outcome", False
         ):
-            return False
+            return self._toolkit_followup_granted()
         return True
+
+    def _toolkit_followup_granted(self) -> bool:
+        """A builtin post-turn follow-up woke her to do what the user asked (main_logic.toolkit.turn_check)."""
+        from main_logic.toolkit.turn_check import grant_allows
+
+        return grant_allows(self)
 
     def _toolkit_result_expires(self, call) -> bool:
         from main_logic.toolkit import registry as toolkit_registry
@@ -584,7 +590,8 @@ class ToolCallingMixin:
         owner's speech id, or the id current when a realtime call arrived)
         must be the user's latest turn and still current. A call from an
         older turn, a proactive or avatar turn, or one overtaken while it ran
-        does nothing. Lookups and non-definitive outcomes never mark the turn,
+        does nothing; a turn she starts may use it only while a builtin
+        post-turn follow-up grants it. Lookups and non-definitive outcomes never mark the turn,
         so the post-turn check still audits what she said.
         """
         from config.prompts.prompts_toolkit import toolkit_result_note
@@ -619,8 +626,14 @@ class ToolCallingMixin:
                 "[%s] toolkit %s.%s failed: %s", self.lanlan_name, component.name, action.name, type(e).__name__,
             )
             outcome = toolkit_registry.ActionOutcome("unavailable")
-        if action.acts and outcome.definitive and not _is_stale():
-            self._turn_acted_through_tools = True
+        if not _is_stale():
+            # Read by the builtin post-turn check of this turn.
+            self._turn_toolkit_outcomes.append((f"{component.name}.{action.name}", outcome.status))
+            if action.acts and outcome.definitive:
+                self._turn_acted_through_tools = True
+                from main_logic.toolkit.turn_check import consume_grant
+
+                consume_grant(self)
         logger.info(
             "[%s] toolkit %s.%s -> %s",
             self.lanlan_name, component.name, action.name, outcome.status,

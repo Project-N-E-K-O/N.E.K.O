@@ -1,0 +1,261 @@
+# -*- coding: utf-8 -*-
+"""What follows a "builtin" post-turn verdict (#4504 A2): the follow-up rules,
+the one-turn toolkit grant, the turn bookkeeping, the 8-locale keyword gate
+and the NekoPower-off route."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+from typing import Any
+
+import pytest
+
+from config.prompts.prompts_toolkit import (
+    TOOLKIT_FOLLOWUP_TEXTS,
+    TOOLKIT_SOURCE_NAME,
+    TOOLKIT_TOOL_NAME,
+    TOOLKIT_TURN_CHECK_CUES,
+)
+from main_logic.toolkit import turn_check as tc
+from main_logic.tool_calling import ToolCall
+from tests.unit.test_toolkit import _manager, _resolved
+
+pytestmark = pytest.mark.unit
+
+LOCALES = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
+
+
+class _Mgr:
+    def __init__(self, serial: int = 5) -> None:
+        self.lanlan_name = "Lan"
+        self._user_turn_serial = serial
+        self._last_closed_turn_toolkit = None
+        self._toolkit_followup_grant = None
+        self.proactive: list[tuple[dict, dict]] = []
+
+    def submit_proactive_callback(self, callback: dict, **kwargs: Any) -> None:
+        self.proactive.append((copy.deepcopy(callback), kwargs))
+
+
+# ---------------------------------------------------------------- the rules
+
+
+@pytest.mark.parametrize("verdict, outcomes, reason", [
+    ("unable", (), "can_do"),
+    ("unable", (("music.play", "unavailable"),), None),
+    ("promised", (), "not_called"),
+    ("promised", (("music.status", "observation"),), None),
+    ("claimed_done", (), "not_done"),
+    ("claimed_done", (("music.play", "no_player"),), "not_done"),
+    ("claimed_done", (("music.status", "observation"),), "not_done"),
+    ("claimed_done", (("music.play", "handed_to_player"),), None),
+    ("none", (), None),
+])
+def test_the_follow_up_depends_on_what_the_turn_called(verdict, outcomes, reason):
+    assert tc.followup_reason(verdict, outcomes) == reason
+
+
+def test_a_follow_up_wakes_her_and_grants_the_toolkit_once():
+    mgr = _Mgr()
+    assert tc.deliver_builtin_followup(mgr, verdict="promised", lang="zh-CN", user_turn_serial=5) == "not_called"
+    (callback, kwargs), = mgr.proactive
+    assert callback["delivery_mode"] == "proactive"
+    assert callback["summary"] == TOOLKIT_FOLLOWUP_TEXTS["zh"]["not_called"]
+    assert callback["source_name"] == TOOLKIT_SOURCE_NAME["zh"]
+    assert kwargs["coalesce_key"] == "toolkit:turn_check:5"
+    assert tc.grant_allows(mgr)
+    tc.consume_grant(mgr)
+    assert not tc.grant_allows(mgr)
+
+
+@pytest.mark.parametrize("serial, created_offset, expected", [
+    (4, 0.0, "stale"),          # the user said something since
+    ("5", 0.0, "stale"),        # not a serial
+    (True, 0.0, "stale"),
+    (5, 61.0, "expired"),
+])
+def test_old_checks_wake_nobody(serial, created_offset, expected):
+    mgr = _Mgr()
+    now = 1000.0
+    outcome = tc.deliver_builtin_followup(
+        mgr, verdict="unable", lang="en", user_turn_serial=serial,
+        created_at=now - created_offset, clock=lambda: now,
+    )
+    assert outcome == expected
+    assert mgr.proactive == [] and mgr._toolkit_followup_grant is None
+
+
+def test_a_turn_she_tried_the_toolkit_in_is_left_alone():
+    mgr = _Mgr()
+    mgr._last_closed_turn_toolkit = (5, (("music.play", "unavailable"),))
+    assert tc.deliver_builtin_followup(mgr, verdict="unable", lang="en", user_turn_serial=5) == "nothing_to_do"
+    # The record of another turn does not count for this one.
+    mgr._last_closed_turn_toolkit = (4, (("music.play", "unavailable"),))
+    assert tc.deliver_builtin_followup(mgr, verdict="unable", lang="en", user_turn_serial=5) == "can_do"
+
+
+def test_a_follow_up_that_cannot_be_queued_grants_nothing():
+    mgr = _Mgr()
+    mgr.submit_proactive_callback = None
+    assert tc.deliver_builtin_followup(mgr, verdict="unable", lang="en", user_turn_serial=5) == "not_delivered"
+    assert mgr._toolkit_followup_grant is None
+
+
+def test_the_grant_ends_when_the_user_speaks_or_it_expires():
+    mgr = _Mgr()
+    mgr._toolkit_followup_grant = (5, 100.0)
+    assert tc.grant_allows(mgr, now=99.0)
+    assert not tc.grant_allows(mgr, now=101.0)
+    assert mgr._toolkit_followup_grant is None
+    mgr._toolkit_followup_grant = (5, 100.0)
+    mgr._user_turn_serial = 6
+    assert not tc.grant_allows(mgr, now=1.0)
+
+
+def test_the_handoff_event_is_followed_up_for_its_character():
+    mgr = _Mgr(serial=9)
+    import time
+
+    event = {"lanlan_name": "Lan", "verdict": "claimed_done", "lang": "ja", "user_turn_serial": 9, "created_at": time.time()}
+    outcome = asyncio.run(tc.handle_builtin_turn_check_event(event, session_manager_getter=lambda name: mgr if name == "Lan" else None))
+    assert outcome == "not_done"
+    assert mgr.proactive[0][0]["summary"] == TOOLKIT_FOLLOWUP_TEXTS["ja"]["not_done"]
+    assert asyncio.run(tc.handle_builtin_turn_check_event({**event, "lanlan_name": "Other"}, session_manager_getter=lambda name: None)) == "no_manager"
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_every_locale_has_the_follow_up_texts(lang):
+    assert set(TOOLKIT_FOLLOWUP_TEXTS[lang]) == {"can_do", "not_called", "not_done"}
+    for text in TOOLKIT_FOLLOWUP_TEXTS[lang].values():
+        assert "toolkit" in text
+    assert TOOLKIT_SOURCE_NAME[lang]
+
+
+# ---------------------------------------------------------------- the grant in the dispatcher
+
+
+def _call(mgr, arguments, owner=None):
+    return asyncio.run(mgr._on_tool_call(ToolCall(name=TOOLKIT_TOOL_NAME, arguments=arguments, call_id="c1", reply_owner=owner)))
+
+
+def test_a_woken_turn_may_use_the_toolkit_once(monkeypatch):
+    _resolved(monkeypatch)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr.current_speech_id = mgr._assistant_turn_speech_id = "callback-1"
+    assert _call(mgr, {"component": "music", "action": "play", "song": "晴天"}).output["status"] == "not_user_turn"
+    mgr._toolkit_followup_grant = (mgr._user_turn_serial, float("inf"))
+    assert _call(mgr, {"component": "music", "action": "play", "song": "晴天"}).output["status"] == "handed_to_player"
+    # Spent by the play: a second call in her own turn is refused again.
+    assert mgr._toolkit_followup_grant is None
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+
+
+def test_a_grant_does_not_outlive_a_new_user_turn(monkeypatch):
+    _resolved(monkeypatch)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr.current_speech_id = mgr._assistant_turn_speech_id = "callback-1"
+    mgr._toolkit_followup_grant = (mgr._user_turn_serial, float("inf"))
+    mgr._user_turn_serial += 1
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+
+
+def test_every_call_of_the_turn_is_noted_for_its_check(monkeypatch):
+    _resolved(monkeypatch, status="unavailable")
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    _call(mgr, {"component": "music", "action": "status"})
+    _call(mgr, {"component": "music", "action": "play", "song": "晴天"})
+    assert mgr._turn_toolkit_outcomes == [("music.status", "unavailable"), ("music.play", "unavailable")]
+    # A refused call is not part of the turn.
+    mgr.current_speech_id = mgr._assistant_turn_speech_id = "p"
+    _call(mgr, {"component": "music", "action": "stop"})
+    assert len(mgr._turn_toolkit_outcomes) == 2
+
+
+# ---------------------------------------------------------------- turn bookkeeping
+
+
+class _Turn:
+    """The bits of TurnMixin the bookkeeping touches."""
+
+    def __init__(self):
+        from main_logic.core.turn import TurnMixin
+
+        self.mixin = TurnMixin
+        self._user_turn_serial = 0
+        self._turn_toolkit_outcomes = []
+        self._last_closed_turn_toolkit = None
+        self._turn_acted_through_tools = False
+        self._turn_has_spoken = False
+        self._latest_user_utterance = ""
+        self._tool_wait_bubble = False
+
+    def note(self, message):
+        self.mixin._note_turn_toolkit_state(self, message)
+
+    def close(self):
+        return self.mixin._close_turn_tool_state(self)
+
+    def _drop_tool_wait_bubble(self):
+        pass
+
+
+def test_the_turn_end_names_its_user_turn_and_keeps_its_calls():
+    turn = _Turn()
+    turn._user_turn_serial = 3
+    turn._turn_toolkit_outcomes = [("music.play", "no_player")]
+    message: dict = {}
+    turn.note(message)
+    turn.close()
+    assert message == {"user_turn_serial": 3, "toolkit_called": True}
+    assert turn._last_closed_turn_toolkit == (3, (("music.play", "no_player"),))
+    # A turn she starts herself (no user input, no toolkit) keeps that record.
+    turn.close()
+    assert turn._last_closed_turn_toolkit == (3, (("music.play", "no_player"),))
+    # The next user turn without calls replaces it.
+    turn._user_turn_serial = 4
+    message = {}
+    turn.note(message)
+    turn.close()
+    assert message == {"user_turn_serial": 4}
+    assert turn._last_closed_turn_toolkit == (4, ())
+
+
+def test_every_user_input_moves_the_serial():
+    import inspect
+
+    from main_logic.core.turn import TurnMixin
+
+    # The first thing the one choke point of text and voice input does.
+    lines = [line.strip() for line in inspect.getsource(TurnMixin._note_user_turn).splitlines()[1:] if line.strip()]
+    assert lines[0] == 'self._user_turn_serial = getattr(self, "_user_turn_serial", 0) + 1'
+
+
+# ---------------------------------------------------------------- the keyword gate
+
+
+@pytest.mark.parametrize("lang, hit, miss", [
+    ("zh", "放一首周杰伦的晴天", "今天晚饭吃什么好"),
+    ("zh-TW", "播一首晴天給我聽", "今天晚餐吃什麼好"),
+    ("en", "Play Shape of You by Ed Sheeran, put the song on", "What should I cook tonight?"),
+    ("ja", "夜に駆けるを流して", "今日の晩ご飯何にしよう"),
+    ("ko", "BTS의 Dynamite 틀어줘", "오늘 저녁 뭐 먹을까"),
+    ("ru", "Включи «Группа крови»", "Что приготовить на ужин?"),
+    ("es", "Pon Despacito de Luis Fonsi", "¿Qué hago de cena hoy?"),
+    ("pt", "Toca Garota de Ipanema", "O que eu faço de jantar hoje?"),
+])
+def test_the_gate_lets_music_requests_in_and_dinner_out(lang, hit, miss):
+    from utils.turn_check import looks_like_builtin_request
+
+    assert lang in TOOLKIT_TURN_CHECK_CUES
+    assert looks_like_builtin_request(hit)
+    assert not looks_like_builtin_request(miss, "")
+    # Her reply counts too.
+    assert looks_like_builtin_request("好呀", "我放不了歌") if lang == "zh" else True
+
+
+def test_the_gate_covers_every_locale():
+    assert set(TOOLKIT_TURN_CHECK_CUES) == set(LOCALES)

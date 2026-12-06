@@ -723,6 +723,7 @@ async def publish_turn_check_reliably(
     language: Optional[str] = None,
     source_message_ref: Optional[str] = None,
     settings_write_generation: Optional[int] = None,
+    user_turn_serial: Optional[int] = None,
 ) -> bool:
     """Reliably ask the agent process to check a finished turn: event_id + ack, with short retries.
 
@@ -765,6 +766,10 @@ async def publish_turn_check_reliably(
         event["language"] = language
     if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool):
         event["settings_write_generation"] = settings_write_generation
+    # Which user turn this is, handed back with a "builtin" verdict so
+    # main_server can tell whether the user has said something since.
+    if isinstance(user_turn_serial, int) and not isinstance(user_turn_serial, bool):
+        event["user_turn_serial"] = user_turn_serial
 
     return await _publish_analyze_reliably(
         event_id,

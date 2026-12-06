@@ -1648,19 +1648,49 @@ async def test_gate_matrix_allows_settings_candidate_without_external_capability
     assert await host.ledger.select(lanlan_name="Lan") == []
 
 
-async def test_a_builtin_verdict_is_never_dispatched_nor_handed_to_settings(server, hosts, tmp_path):
+async def test_a_builtin_verdict_is_handed_back_to_main_and_never_dispatched(server, hosts, tmp_path):
     # Something she can do herself through her toolkit (play a named song): even with an
-    # external capability and a high external intent, nothing is filed for an agent.
+    # external capability and a high external intent, nothing is filed for an agent; the
+    # verdict goes back to main_server with the user turn it belongs to, and no words of it.
     _weather(server)
     llm = FakeDecisionLLM(turn=[{"verdict": "promised", "scope": "builtin", "task": "放一首晴天"}])
     host = _host(hosts, tmp_path, server, llm)
 
-    result = await _check(host, "放一首晴天", "好呀，我这就给你放", external_intent=0.9, event_id="ev-b1")
+    result = await _check(host, "放一首晴天", "好呀，我这就给你放", external_intent=0.9, event_id="ev-b1", user_turn_serial=7)
 
-    assert (result.verdict, result.scope, result.skipped, result.action) == ("promised", "builtin", "builtin", "")
+    assert (result.verdict, result.scope, result.skipped, result.action) == ("promised", "builtin", "", "handoff_builtin")
+    (handoff,) = await outbox(host, "builtin_turn_check")
+    assert handoff.payload["user_turn_serial"] == 7
+    assert handoff.payload["verdict"] == "promised" and handoff.payload["event_id"] == "ev-b1"
+    assert not {"user_text", "reply_text", "task"} & set(handoff.payload)
     assert await outbox(host, "self_settings_turn_check") == []
     assert await outbox(host, "correction") == []
     assert await host.ledger.select(lanlan_name="Lan") == []
+
+
+async def test_a_builtin_verdict_without_a_user_turn_is_dropped(server, hosts, tmp_path):
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "unable", "scope": "builtin", "task": "放一首晴天"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(host, "放一首晴天", "我放不了歌", external_intent=0.9, event_id="ev-b2")
+
+    assert (result.scope, result.skipped, result.action) == ("builtin", "builtin", "")
+    assert await outbox(host, "builtin_turn_check") == []
+    assert await outbox(host, "correction") == []
+
+
+async def test_a_music_request_reaches_the_judge_without_any_external_capability(server, hosts, tmp_path):
+    # No plugins and no task agent: before the builtin cue, this turn was skipped as
+    # "no_capability" and never judged.
+    llm = FakeDecisionLLM(turn=[{"verdict": "unable", "scope": "builtin", "task": "放一首晴天"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(host, "放一首晴天", "我放不了歌", external_intent=0.0, event_id="ev-b3", user_turn_serial=3)
+
+    assert (result.verdict, result.action) == ("unable", "handoff_builtin")
+    (handoff,) = await outbox(host, "builtin_turn_check")
+    assert handoff.payload["verdict"] == "unable"
 
 
 async def test_gate_matrix_case4_low_external_intent_enters_judge_turn_on_settings_cue(server, hosts, tmp_path):
@@ -1823,6 +1853,30 @@ async def test_outbox_sender_drops_expired_self_settings_turn_check_rows(server,
     assert delivered == 1
     assert sent_ids == ["ev-fresh"]
     assert await outbox(host, "self_settings_turn_check") == []
+
+
+async def test_outbox_sender_drops_expired_builtin_handoffs_and_delivered_ones(server, hosts, tmp_path):
+    import time
+    from nekopower.host.outbox import OutboxSender
+
+    now = time.time()
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    await host.brain._reporter.builtin_turn_check(
+        "Lan", event_id="ev-old", verdict="promised", lang="zh", user_turn_serial=1, created_at=now - 65.0,
+    )
+    await host.brain._reporter.builtin_turn_check(
+        "Lan", event_id="ev-new", verdict="promised", lang="zh", user_turn_serial=2, created_at=now - 5.0,
+    )
+    sent: list[str] = []
+
+    async def _send(item: Any) -> bool:
+        sent.append(item.payload["event_id"])
+        return True
+
+    assert await OutboxSender(host.ledger, send=_send, clock=time.time).flush() == 1
+    assert sent == ["ev-new"]
+    # Delivered rows are dropped, not kept as sent.
+    assert await outbox(host, "builtin_turn_check") == []
 
 
 async def test_scope_both_rechecks_stop_generation_after_external_action_and_preserves_empty_raw_scope(
