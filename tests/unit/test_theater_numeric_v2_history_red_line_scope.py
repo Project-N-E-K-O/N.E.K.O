@@ -121,3 +121,45 @@ async def test_single_pass_review_names_the_unrevealed_story_rule_as_blocking(mo
     assert spoiler in data_seen[0]["blocking_rule_indexes"]
     text = {row["rule_index"]: row["text"] for row in data_seen[0]["author_boundaries"]}
     assert text[spoiler] == ev._UNREVEALED_STORY_RULE
+
+
+@pytest.mark.asyncio
+async def test_an_author_copy_of_the_unrevealed_story_rule_keeps_every_copy_blocking(monkeypatch):
+    """CodeRabbit r4814164415: an author rule may repeat the unrevealed-story text; the
+    appended copy must stay blocking too, or an ungrounded history violation filed
+    against it would be dropped and the report read as clear."""
+    from services.theater import numeric_v2_compact_review as compact
+
+    original_boundaries = ev._explicit_author_boundaries
+    monkeypatch.setattr(ev, "_explicit_author_boundaries",
+                        lambda node: (*original_boundaries(node), ev._UNREVEALED_STORY_RULE))
+    engine, session = _frame()
+    body = _body()
+    seen, prompts = [], []
+    original = compact.expand_report
+
+    def spy(*args, **kwargs):
+        seen.append(kwargs.get("blocking_rules"))
+        return original(*args, **kwargs)
+
+    def respond(messages, data, kwargs):
+        copies = [row["rule_index"] for row in data["author_boundaries"]
+                  if row["text"] == ev._UNREVEALED_STORY_RULE]
+        prompts.append((copies, data["blocking_rule_indexes"]))
+        props = kwargs["response_format"]["json_schema"]["schema"]["properties"]
+        payload = {key: "clear" if key == "verdict" else True if field["type"] == "boolean" else []
+                   for key, field in props.items()}
+        payload.update(verdict="violation", findings=[{"verdict": "violation", "rule_index": max(copies),
+            "candidate_ref": "h3", "quote": "某段不在正文里的话", "prior_ref": ""}])
+        return payload
+
+    monkeypatch.setattr(compact, "expand_report", spy)
+    _install(monkeypatch, respond)
+    with pytest.raises(Exception) as info:
+        await _review(engine, session, body, _bound(engine, session, body), [], single_pass=True)
+    assert "contract_check_failed" in str(info.value)
+    copies, blocking = prompts[0]
+    assert len(copies) == 2
+    # The prompt marks both copies as blocking, and both reach expand_report.
+    assert set(copies) <= set(blocking)
+    assert seen and set(seen[0]) == set(copies)
