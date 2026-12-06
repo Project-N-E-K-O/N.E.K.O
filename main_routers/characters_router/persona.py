@@ -181,8 +181,23 @@ def _clear_stale_generated_persona_prompt(character_payload: dict) -> None:
             delete_reserved(character_payload, "system_prompt")
 
 
-async def _rollback_character_persona_selection_change(config_manager, previous_characters: dict) -> None:
+async def _rollback_character_persona_selection_change(
+    config_manager,
+    previous_characters: dict,
+    *,
+    name: str = "",
+    runtime_touched: bool = False,
+) -> None:
     await config_manager.asave_characters(previous_characters)
+    if not runtime_touched:
+        return
+    # The session may already run the new persona. Rebuild it from the restored
+    # config so a later same-value request (which skips the refresh) cannot
+    # leave the runtime out of sync with the saved settings.
+    try:
+        await _refresh_character_session_after_persona_change(name, previous_characters)
+    except Exception as e:
+        logger.error(f"回滚人格设定后重建会话失败: {e}")
 
 
 async def _refresh_character_session_after_persona_change(name: str, characters: dict) -> None:
@@ -397,9 +412,11 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
 
     set_reserved(character_payload, "persona_override", override_payload)
     _clear_stale_generated_persona_prompt(character_payload)
+    runtime_touched = False
     try:
         await config_manager.asave_characters(characters)
         await _clear_character_recent_history(config_manager, name)
+        runtime_touched = True
         await _refresh_character_session_after_persona_change(name, characters)
         if source == "manual_reselect":
             await asyncio.to_thread(
@@ -413,7 +430,12 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
                 config_manager=config_manager,
             )
     except Exception:
-        await _rollback_character_persona_selection_change(config_manager, previous_characters)
+        await _rollback_character_persona_selection_change(
+            config_manager,
+            previous_characters,
+            name=name,
+            runtime_touched=runtime_touched,
+        )
         raise
 
     return {
@@ -450,12 +472,19 @@ async def _clear_character_persona_selection_serialized(name: str):
     previous_characters = copy.deepcopy(characters)
     delete_reserved(character_payload, "persona_override")
     _clear_stale_generated_persona_prompt(character_payload)
+    runtime_touched = False
     try:
         await config_manager.asave_characters(characters)
         await _clear_character_recent_history(config_manager, name)
+        runtime_touched = True
         await _refresh_character_session_after_persona_change(name, characters)
     except Exception:
-        await _rollback_character_persona_selection_change(config_manager, previous_characters)
+        await _rollback_character_persona_selection_change(
+            config_manager,
+            previous_characters,
+            name=name,
+            runtime_touched=runtime_touched,
+        )
         raise
 
     return {
