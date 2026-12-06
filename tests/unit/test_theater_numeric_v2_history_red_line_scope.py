@@ -32,13 +32,14 @@ def _schema():
         rule_count=4, candidate_refs=["c0", "c1"], prior_refs=[""])
 
 
-def _run(verdict, rule, *, blocking_rules=(SPOILER,), extra=()):
+def _run(verdict, rule, *, blocking_rules=(SPOILER,), extra=(), route_rule=None):
     # The quote is in no block at all, so the history row cannot be confirmed as history.
     rows = [{"verdict": verdict, "rule_index": rule, "candidate_ref": "h3", "quote": "不在任何块里", "prior_ref": ""},
             *extra]
     overall = "violation" if any(row["verdict"] == "violation" for row in rows) else "uncertain"
     return expand_report({"verdict": overall, "findings": rows}, _schema(), author_count=0,
-        player_rule=PLAYER, fixed_rule=None, sources=SOURCES, fixed_refs=[], blocking_rules=blocking_rules)
+        player_rule=PLAYER, fixed_rule=None, sources=SOURCES, fixed_refs=[], blocking_rules=blocking_rules,
+        route_rule=route_rule)
 
 
 # A grounded warning on the draft keeps the report from being a broad "uncertain"
@@ -74,6 +75,14 @@ def test_violation_history_row_on_a_warn_only_rule_keeps_a_real_body_violation()
 def test_violation_history_row_on_a_blocking_rule_still_voids_the_report(rule):
     with pytest.raises(ValueError, match="compact_contract_invalid"):
         _run("violation", rule)
+
+
+def test_the_named_red_lines_still_count_next_to_the_blocking_list():
+    """The route rule (like player authority / fixed cause / departure) stays a red line."""
+    report = _run("uncertain", WARN_ONLY, route_rule=WARN_ONLY, extra=[DRAFT_WARNING])
+    assert report["player_authority"] == {"c0": "uncertain", "c1": "uncertain"}
+    with pytest.raises(ValueError, match="compact_contract_invalid"):
+        _run("violation", WARN_ONLY, route_rule=WARN_ONLY)
 
 
 def test_without_the_blocking_list_every_generic_rule_still_counts():
