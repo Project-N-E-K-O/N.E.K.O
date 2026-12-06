@@ -470,6 +470,29 @@ async def test_seed_attempt_retries_when_the_policy_record_changed(tmp_path, mon
         await service.stop()
 
 
+async def test_reimported_archive_can_seed_vectors_after_pack_removal(tmp_path):
+    service = KnowledgeService(tmp_path / "library")
+    await service.start()
+    try:
+        archive_file = make_archive(tmp_path / "package.zip")
+        pack_id = "imp.example"
+        spec = specification()
+        result = await service.import_pack(archive_file)
+        assert (await _finished(service, result))["state"] == "active"
+        await service._indexer._seed_retained_packages([pack_id], spec)
+        assert service._store.chunk_stats(spec["model_id"], specification=spec)[pack_id]["ready"] == 1
+
+        await service.remove_pack(pack_id)
+        result = await service.import_pack(archive_file)
+        assert (await _finished(service, result))["state"] == "active"
+        assert service._store.chunk_stats(spec["model_id"], specification=spec)[pack_id]["ready"] == 0
+
+        await service._indexer._seed_retained_packages([pack_id], spec)
+        assert service._store.chunk_stats(spec["model_id"], specification=spec)[pack_id]["ready"] == 1
+    finally:
+        await service.stop()
+
+
 async def test_damaged_retained_archive_is_not_reread_until_the_file_changes(tmp_path, monkeypatch):
     service = KnowledgeService(tmp_path / "library")
     await service.start()
