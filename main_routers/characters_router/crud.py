@@ -2181,6 +2181,13 @@ async def set_current_catgirl(request: Request):
             return JSONResponse({'success': False, 'error': '指定的猫娘不存在'}, status_code=404)
         old_catgirl = latest_characters.get('当前猫娘', '')
         ensure_current_catgirl_switch_revision(old_catgirl)
+        if old_catgirl and _is_current_catgirl_voice_session_starting(old_catgirl, latest_characters, session_manager):
+            return JSONResponse({
+                'success': False,
+                'code': 'VOICE_SESSION_STARTING',
+                'error': '语音会话正在启动，请稍后再切换角色',
+                'retryable': True,
+            }, status_code=409)
         if old_catgirl and old_catgirl in session_manager:
             mgr = session_manager[old_catgirl]
             if mgr.is_active:
@@ -2190,13 +2197,6 @@ async def set_current_catgirl(request: Request):
                         'success': False,
                         'error': '语音状态下无法切换角色，请先停止语音对话后再切换'
                     }, status_code=400)
-        if old_catgirl and _is_current_catgirl_voice_session_starting(old_catgirl, latest_characters, session_manager):
-            return JSONResponse({
-                'success': False,
-                'code': 'VOICE_SESSION_STARTING',
-                'error': '语音会话正在启动，请稍后再切换角色',
-                'retryable': True,
-            }, status_code=409)
         latest_characters['当前猫娘'] = catgirl_name
         await _config_manager.asave_characters(latest_characters)
         switch_revision = _advance_current_catgirl_switch_revision(catgirl_name)
@@ -2224,6 +2224,7 @@ async def set_current_catgirl(request: Request):
         try:
             await force_disable_agent_for_character_switch(catgirl_name, old_catgirl)
         except Exception as exc:
+            runtime_refresh_failed = True
             logger.warning(
                 "Character switch agent disable failed after commit: old=%s new=%s err=%s",
                 old_catgirl,

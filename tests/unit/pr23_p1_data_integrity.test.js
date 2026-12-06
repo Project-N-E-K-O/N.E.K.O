@@ -822,6 +822,7 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
     let shouldFailModelLoad = false;
     let hangForever = false;
     let hangInModelLoad = false;
+    let onHangModelLoadEntered = null;
 
     const appState = {
         isSwitchingCatgirl: false,
@@ -867,7 +868,10 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
             getCurrentModel: () => null,
             loadModel: async () => {
                 if (shouldFailModelLoad) throw new Error('model file missing');
-                if (hangInModelLoad) return new Promise(() => {});
+                if (hangInModelLoad) {
+                    if (onHangModelLoadEntered) onHangModelLoadEntered();
+                    return new Promise(() => {});
+                }
                 return {};
             },
             pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
@@ -967,19 +971,29 @@ test('F0355: handleCatgirlSwitch restores chatContainer, reactChatWindowHost, ti
     assert.equal(win.appCharacter.needsModelRecovery('CatB'), true);
 
     // Case 3b: 45s watchdog timeout AFTER connectWebSocket (hung loadModel) -> rolls forward to CatB
+    // Start cleanly from CatA with NO prior CatB recovery flag so this distinguishes roll-forward from rollback.
     shouldFailModelLoad = false;
+    const resetToCatA = await win.handleCatgirlSwitch('CatA', 'CatB');
+    assert.equal(resetToCatA, true);
+    assert.equal(win.lanlan_config.lanlan_name, 'CatA');
+    assert.equal(win.appCharacter.needsModelRecovery('CatB'), false);
+
     hangInModelLoad = true;
     watchdogCallback = null;
-    void win.handleCatgirlSwitch('CatB', 'CatB');
-    await new Promise(r => setTimeout(r, 130));
+    const loadEntered = new Promise(resolve => { onHangModelLoadEntered = resolve; });
+    const hungSwitchPromise = win.handleCatgirlSwitch('CatB', 'CatA');
+    await loadEntered;
     assert.equal(typeof watchdogCallback, 'function');
+    assert.equal(win.lanlan_config.lanlan_name, 'CatB', 'CatB socket and name active while loadModel hangs');
     watchdogCallback();
+    assert.equal(await hungSwitchPromise, false, 'watchdog roll-forward must settle returned promise to false');
     assert.equal(appState.isSwitchingCatgirl, false, 'watchdog must clear isSwitchingCatgirl itself');
     assert.equal(win.lanlan_config.lanlan_name, 'CatB');
-    assert.equal(win.appCharacter.needsModelRecovery('CatB'), true);
+    assert.equal(win.appCharacter.needsModelRecovery('CatB'), true, 'watchdog must freshly set recovery flag on CatB');
 
     // Case 4: retry same target CatB recovers model and clears recovery flag
     hangInModelLoad = false;
+    onHangModelLoadEntered = null;
     const retryResult = await win.handleCatgirlSwitch('CatB', 'CatB');
     assert.equal(retryResult, true);
     assert.equal(win.lanlan_config.lanlan_name, 'CatB');

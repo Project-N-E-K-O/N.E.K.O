@@ -35,7 +35,7 @@ async def test_queued_switches_use_latest_outgoing_character(monkeypatch):
     monkeypatch.setattr(crud, 'character_config_mutation_lock', lock)
     monkeypatch.setattr(crud, 'get_config_manager', lambda: SimpleNamespace(aload_characters=load, asave_characters=save))
     monkeypatch.setattr(crud, 'get_session_manager', lambda: {})
-    monkeypatch.setattr(crud, 'get_switch_current_catgirl_fast', lambda: AsyncMock())
+    monkeypatch.setattr(crud, 'get_switch_current_catgirl_fast', AsyncMock)
     monkeypatch.setattr(crud, 'force_disable_agent_for_character_switch', disabled)
     from utils import external_route_registry
     monkeypatch.setattr(external_route_registry, 'finalize_external_routes_for_character', finalized)
@@ -100,7 +100,7 @@ async def test_switch_revision_is_identical_in_ws_frame_and_http_response(monkey
     monkeypatch.setattr(crud, '_catgirl_switch_revision', 0)
     monkeypatch.setattr(crud, 'get_config_manager', lambda: SimpleNamespace(aload_characters=load, asave_characters=save))
     monkeypatch.setattr(crud, 'get_session_manager', lambda: sessions)
-    monkeypatch.setattr(crud, 'get_switch_current_catgirl_fast', lambda: AsyncMock())
+    monkeypatch.setattr(crud, 'get_switch_current_catgirl_fast', AsyncMock)
     monkeypatch.setattr(crud, 'force_disable_agent_for_character_switch', AsyncMock())
     from utils import external_route_registry
     monkeypatch.setattr(external_route_registry, 'finalize_external_routes_for_character', AsyncMock(return_value=0))
@@ -230,7 +230,7 @@ async def test_set_current_catgirl_allows_switch_while_text_session_is_starting(
             )
         },
     )
-    monkeypatch.setattr(crud, 'get_switch_current_catgirl_fast', lambda: AsyncMock())
+    monkeypatch.setattr(crud, 'get_switch_current_catgirl_fast', AsyncMock)
     monkeypatch.setattr(crud, 'force_disable_agent_for_character_switch', AsyncMock())
     from utils import external_route_registry
     monkeypatch.setattr(external_route_registry, 'finalize_external_routes_for_character', AsyncMock(return_value=0))
@@ -320,3 +320,80 @@ async def test_set_current_catgirl_does_not_swallow_cancelled_error_from_fast_re
         await crud.set_current_catgirl(
             SimpleNamespace(json=AsyncMock(return_value={'catgirl_name': 'B'}))
         )
+
+
+@pytest.mark.asyncio
+async def test_set_current_catgirl_overlapping_realtime_startup_returns_retryable_409(monkeypatch):
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+
+    characters = {'当前猫娘': 'A', '猫娘': {'A': {}, 'B': {}}}
+    save = AsyncMock()
+    monkeypatch.setattr(crud, 'character_config_mutation_lock', asyncio.Lock())
+    monkeypatch.setattr(
+        crud,
+        'get_config_manager',
+        lambda: SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: copy.deepcopy(characters)), asave_characters=save),
+    )
+    monkeypatch.setattr(
+        crud,
+        'get_session_manager',
+        lambda: {
+            'A': SimpleNamespace(
+                is_starting=True,
+                is_active=True,
+                starting_input_mode='audio',
+                input_mode='audio',
+                session=object.__new__(OmniRealtimeClient),
+            )
+        },
+    )
+
+    response = await crud.set_current_catgirl(
+        SimpleNamespace(json=AsyncMock(return_value={'catgirl_name': 'B'}))
+    )
+
+    assert response.status_code == 409
+    payload = json.loads(response.body)
+    assert payload['code'] == 'VOICE_SESSION_STARTING'
+    assert payload['retryable'] is True
+    save.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_set_current_catgirl_marks_runtime_refresh_failed_when_agent_disable_raises(monkeypatch):
+    characters = {'当前猫娘': 'A', '猫娘': {'A': {}, 'B': {}}}
+
+    async def save(value):
+        characters.clear()
+        characters.update(copy.deepcopy(value))
+
+    websocket = SimpleNamespace(send_text=AsyncMock())
+    monkeypatch.setattr(crud, 'character_config_mutation_lock', asyncio.Lock())
+    monkeypatch.setattr(crud, '_catgirl_switch_revision', 30)
+    monkeypatch.setattr(crud, '_catgirl_switch_revision_target', 'A')
+    monkeypatch.setattr(
+        crud,
+        'get_config_manager',
+        lambda: SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: copy.deepcopy(characters)), asave_characters=save),
+    )
+    monkeypatch.setattr(
+        crud,
+        'get_session_manager',
+        lambda: {'A': SimpleNamespace(is_active=False, is_starting=False, session=None, websocket=websocket)},
+    )
+    monkeypatch.setattr(crud, 'get_switch_current_catgirl_fast', AsyncMock)
+    monkeypatch.setattr(
+        crud,
+        'force_disable_agent_for_character_switch',
+        AsyncMock(side_effect=RuntimeError('agent server down')),
+    )
+    from utils import external_route_registry
+    monkeypatch.setattr(external_route_registry, 'finalize_external_routes_for_character', AsyncMock(return_value=0))
+
+    response = await crud.set_current_catgirl(
+        SimpleNamespace(json=AsyncMock(return_value={'catgirl_name': 'B'}))
+    )
+
+    assert response['success'] is True
+    assert response['runtime_refresh_failed'] is True
+    websocket.send_text.assert_awaited_once()

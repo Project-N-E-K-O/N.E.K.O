@@ -421,10 +421,36 @@ function refreshCharacterCardSelectOptions() {
 function applyWorkshopCurrentCatgirlSnapshot(name, revision) {
     const incoming = Number.isSafeInteger(revision) && revision > 0 ? revision : 0;
     if (incoming < (window._workshopCurrentCatgirlRevision || 0)) return false;
-    window._workshopCurrentCatgirl = name || '';
+    const nextName = name || '';
+    window._workshopCurrentCatgirl = nextName;
     window._workshopCurrentCatgirlRevision = incoming;
-    if (window._workshopSwitchRecoveryTarget && window._workshopSwitchRecoveryTarget !== (name || '')) {
-        window._workshopSwitchRecoveryTarget = '';
+    const bySource = window._workshopSwitchRecoveryBySource;
+    if (bySource && typeof bySource === 'object') {
+        for (const sourceId of Object.keys(bySource)) {
+            const entry = bySource[sourceId];
+            if (!entry || entry.name === nextName) continue;
+            const entryRev = Number.isSafeInteger(entry.revision) && entry.revision > 0 ? entry.revision : 0;
+            if (entryRev === 0 || incoming >= entryRev) {
+                delete bySource[sourceId];
+            }
+        }
+        if (typeof _syncWorkshopRecoverySummary === 'function') {
+            _syncWorkshopRecoverySummary();
+        }
+    } else if (window._workshopSwitchRecoveryTarget && window._workshopSwitchRecoveryTarget !== nextName) {
+        const recRev = Number.isSafeInteger(window._workshopSwitchRecoveryRevision) && window._workshopSwitchRecoveryRevision > 0
+            ? window._workshopSwitchRecoveryRevision
+            : 0;
+        if (recRev === 0 || incoming >= recRev) {
+            window._workshopSwitchRecoveryTarget = '';
+            window._workshopSwitchRecoveryRevision = 0;
+        }
+    }
+    if (window._workshopPendingCrossWindowRetry && window._workshopPendingCrossWindowRetry.name !== nextName) {
+        const pendingRev = window._workshopPendingCrossWindowRetry.revision || 0;
+        if (pendingRev === 0 || incoming >= pendingRev) {
+            window._workshopPendingCrossWindowRetry = null;
+        }
     }
     return true;
 }

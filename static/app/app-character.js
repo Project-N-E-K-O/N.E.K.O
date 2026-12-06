@@ -305,8 +305,29 @@
     let committedRenderer = null;
     // Post-connection model failure keeps the new character active (roll-forward)
     // and records that its local model still needs recovery across all 4 renderers.
+    const MODEL_RECOVERY_SOURCE_ID = `page-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
     let failedModelRecovery = null;
     let _recoveryBroadcastChannel = null;
+    let _pagehideRecoveryListenerBound = false;
+
+    function _onPageHideClearRecovery(event) {
+        if (event?.persisted || !failedModelRecovery) return;
+        const closing = failedModelRecovery;
+        _setFailedModelRecovery(null);
+        publishModelRecoveryState(closing.name, false, closing.switchRevision || 0);
+    }
+
+    function _setFailedModelRecovery(next) {
+        failedModelRecovery = next;
+        if (typeof window.addEventListener !== 'function' || typeof window.removeEventListener !== 'function') return;
+        if (next && !_pagehideRecoveryListenerBound) {
+            window.addEventListener('pagehide', _onPageHideClearRecovery);
+            _pagehideRecoveryListenerBound = true;
+        } else if (!next && _pagehideRecoveryListenerBound) {
+            window.removeEventListener('pagehide', _onPageHideClearRecovery);
+            _pagehideRecoveryListenerBound = false;
+        }
+    }
 
     function publishModelRecoveryState(name, needsRecovery, revision = 0) {
         if (!name || typeof BroadcastChannel === 'undefined') return;
@@ -316,6 +337,7 @@
             if (!channel || typeof channel.postMessage !== 'function') return;
             channel.postMessage({
                 action: 'catgirl_switch_recovery_state',
+                source_id: MODEL_RECOVERY_SOURCE_ID,
                 catgirl_name: name,
                 needs_recovery: !!needsRecovery,
                 switch_revision: Number.isSafeInteger(revision) && revision > 0
@@ -390,7 +412,7 @@
             }
             if (failedModelRecovery?.name === name) {
                 const clearedRevision = failedModelRecovery.switchRevision || 0;
-                failedModelRecovery = null;
+                _setFailedModelRecovery(null);
                 publishModelRecoveryState(name, false, clearedRevision);
             }
         }
@@ -698,7 +720,7 @@
             rolledBackRenderer = previousRenderer;
             if (failedModelRecovery && failedModelRecovery.name !== previousLanlanConfig.lanlan_name) {
                 const clearedRecovery = failedModelRecovery;
-                failedModelRecovery = null;
+                _setFailedModelRecovery(null);
                 publishModelRecoveryState(clearedRecovery.name, false, clearedRecovery.switchRevision || 0);
             }
             // A cold switch may time out before VRM has a mounted object to mark.
@@ -885,6 +907,15 @@
                 throw err;
             }
         };
+        let settleSwitchResult = () => {};
+        const switchOutcomePromise = new Promise((resolveSwitch) => {
+            let outerSettled = false;
+            settleSwitchResult = (value) => {
+                if (outerSettled) return;
+                outerSettled = true;
+                resolveSwitch(value);
+            };
+        });
         const switchWatchdogId = setTimeout(() => {
             if (S._currentSwitchAttemptId !== myAttemptId) return;
             if (S.isSwitchingCatgirl) {
@@ -898,10 +929,12 @@
                 // model load 等长 await 完成。switchHasCommitted 在 line ~1546 toast 之前才
                 // set true，那时模型/socket/UI 都已到位。
                 const switchAlreadyCompleted = switchHasCommitted;
+                let rolledForwardByWatchdog = false;
                 if (switchAlreadyCompleted) {
                     console.warn('[猫娘切换] watchdog 超时 45s，但切换已实际完成（卡在 unlockAchievement 等末尾副作用 await），跳过回滚仅清门闩');
                 } else if (hasSwitchedToNewSocket()) {
                     console.error('[猫娘切换] watchdog 超时 45s，新连接已建立但模型加载未完成，保持新角色并标记待恢复');
+                    rolledForwardByWatchdog = true;
                     rollForwardAfterConnectionSwitch('watchdog');
                 } else {
                     console.error('[猫娘切换] watchdog 超时 45s，强制重置 isSwitchingCatgirl；上一次切换很可能挂在某个无 timeout 的 await（如 _waitForModelVisualStability / oggOpusDecoder.reset / model load）');
@@ -967,11 +1000,15 @@
                         showStatusToast((window.t && window.t('app.switchCatgirlWatchdog')) || '上次切换似乎卡住了，请再点一次切换', 5000);
                     } catch (_e) { /* ignore toast failures */ }
                 }
+                if (rolledForwardByWatchdog) {
+                    settleSwitchResult(false);
+                }
                 // 已完成路径下不弹"卡住了"toast——line 1481 已 emit 的"已切换到 newCatgirl"是
                 // 用户唯一应该看到的状态反馈。
             }
         }, 45000);
 
+        (async () => {
         try {
             window.appChatAvatarState?.beginCharacterSwitch(myAttemptId);
             emitAssistantSpeechCancel('character_switch');
@@ -2383,7 +2420,7 @@
             rolledBackRenderer = null;
             rolledBackPngtuberName = null;
             const prevFailedRecovery = failedModelRecovery;
-            failedModelRecovery = null;
+            _setFailedModelRecovery(null);
             if (prevFailedRecovery) {
                 publishModelRecoveryState(prevFailedRecovery.name, false, switchRevision);
             }
@@ -2637,8 +2674,13 @@
                 window.pngtuberManager._goodbyeClicked = false;
             }
         }
-        return switchHasCommitted && window.lanlan_config?.lanlan_name === newCatgirl
-            && (!switchRevision || switchRevision >= (S._latestCatgirlSwitchRevision || 0));
+        settleSwitchResult(
+            switchHasCommitted && window.lanlan_config?.lanlan_name === newCatgirl
+            && (!switchRevision || switchRevision >= (S._latestCatgirlSwitchRevision || 0))
+        );
+        })().catch(() => settleSwitchResult(false));
+
+        return await switchOutcomePromise;
 
         // Hoisted helpers placed after the P8 commit block so static order checks
         // scanning first occurrence of clearGoodbyeStateForCharacterSwitch keep matching P8.
@@ -2653,6 +2695,9 @@
             if (typeof connectWebSocket !== 'function') return;
             S.autoReconnectTimeoutId = setTimeout(() => {
                 S.autoReconnectTimeoutId = null;
+                if (S.isSwitchingCatgirl) return;
+                const currentSock = S.socket;
+                if (currentSock && currentSock.readyState !== WebSocket.CLOSED) return;
                 connectWebSocket();
             }, 3000);
         }
@@ -2682,13 +2727,13 @@
             }
             const prevRecovery = failedModelRecovery;
             if (localModelPage) {
-                failedModelRecovery = {
+                _setFailedModelRecovery({
                     name: newCatgirl,
                     renderer: targetRenderer,
                     switchRevision,
-                };
+                });
             } else {
-                failedModelRecovery = null;
+                _setFailedModelRecovery(null);
             }
             if (prevRecovery && prevRecovery.name !== newCatgirl) {
                 publishModelRecoveryState(prevRecovery.name, false, prevRecovery.switchRevision || switchRevision);

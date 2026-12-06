@@ -2539,23 +2539,91 @@ function isUnsafeCharacterPathSegment(name) {
 // 主窗口未必握着 session（比如还没点过开始），WebSocket 路径会沉默。BroadcastChannel
 // 兜底覆盖这一情况，且对端 handleCatgirlSwitch 自带 isSwitchingCatgirl/同名跳过的去重。
 let _nekoPageChannelForCharaSwitch = null;
+
+function _getWorkshopRecoveryBySource() {
+    if (!window._workshopSwitchRecoveryBySource || typeof window._workshopSwitchRecoveryBySource !== 'object') {
+        window._workshopSwitchRecoveryBySource = Object.create(null);
+    }
+    return window._workshopSwitchRecoveryBySource;
+}
+
+function _syncWorkshopRecoverySummary() {
+    const bySource = _getWorkshopRecoveryBySource();
+    const current = String(window._workshopCurrentCatgirl || '').trim();
+    let chosenName = '';
+    let chosenRev = 0;
+    for (const sourceId of Object.keys(bySource)) {
+        const entry = bySource[sourceId];
+        if (!entry || !entry.name) continue;
+        const rev = Number.isSafeInteger(entry.revision) && entry.revision > 0 ? entry.revision : 0;
+        if (current && entry.name === current) {
+            if (chosenName !== current || rev >= chosenRev) {
+                chosenName = entry.name;
+                chosenRev = rev;
+            }
+        } else if (chosenName !== current && (!chosenName || rev >= chosenRev)) {
+            chosenName = entry.name;
+            chosenRev = rev;
+        }
+    }
+    const prevTarget = window._workshopSwitchRecoveryTarget || '';
+    const prevRev = window._workshopSwitchRecoveryRevision || 0;
+    window._workshopSwitchRecoveryTarget = chosenName;
+    window._workshopSwitchRecoveryRevision = chosenRev;
+    return prevTarget !== chosenName || prevRev !== chosenRev;
+}
+
+function _isRetryTargetStillCurrent(targetName, retryRevision) {
+    const latestName = String(window._workshopCurrentCatgirl || '').trim();
+    const latestRev = Number.isSafeInteger(window._workshopCurrentCatgirlRevision)
+        ? window._workshopCurrentCatgirlRevision
+        : 0;
+    if (latestName && latestName !== targetName) return false;
+    if (retryRevision > 0 && latestRev > retryRevision) return false;
+    return true;
+}
+
 function _handleCharaSwitchChannelMessage(event) {
     const msg = event && event.data;
     if (!msg || msg.action !== 'catgirl_switch_recovery_state') return;
     const catgirlName = String(msg.catgirl_name || '').trim();
+    const sourceId = String(msg.source_id || '__legacy__').trim() || '__legacy__';
+    const msgRev = Number.isSafeInteger(msg.switch_revision) && msg.switch_revision > 0 ? msg.switch_revision : 0;
+    const bySource = _getWorkshopRecoveryBySource();
+
     if (msg.needs_recovery && catgirlName) {
-        if (window._workshopSwitchRecoveryTarget !== catgirlName) {
-            window._workshopSwitchRecoveryTarget = catgirlName;
+        const existing = bySource[sourceId];
+        const changedEntry = !existing || existing.name !== catgirlName || existing.revision !== msgRev;
+        bySource[sourceId] = { name: catgirlName, revision: msgRev };
+        const summaryChanged = _syncWorkshopRecoverySummary();
+        if (changedEntry || summaryChanged) {
             if (typeof renderCharaCardsView === 'function') renderCharaCardsView();
             _refreshOpenCatgirlPanelActions();
         }
+        const pendingRetry = window._workshopPendingCrossWindowRetry;
+        if (pendingRetry && pendingRetry.name === catgirlName) {
+            window._workshopPendingCrossWindowRetry = null;
+            showMessage(window.t ? window.t('character.switchFailed') : '切换失败', 'error');
+        }
     } else if (!msg.needs_recovery) {
-        if (!catgirlName || window._workshopSwitchRecoveryTarget === catgirlName) {
-            if (window._workshopSwitchRecoveryTarget) {
-                window._workshopSwitchRecoveryTarget = '';
-                if (typeof renderCharaCardsView === 'function') renderCharaCardsView();
-                _refreshOpenCatgirlPanelActions();
+        let deleted = false;
+        if (Object.prototype.hasOwnProperty.call(bySource, sourceId)) {
+            const entry = bySource[sourceId];
+            if (!catgirlName || !entry || entry.name === catgirlName || sourceId !== '__legacy__') {
+                delete bySource[sourceId];
+                deleted = true;
             }
+        }
+        const summaryChanged = _syncWorkshopRecoverySummary();
+        if (deleted || summaryChanged) {
+            if (typeof renderCharaCardsView === 'function') renderCharaCardsView();
+            _refreshOpenCatgirlPanelActions();
+        }
+        const pendingRetry = window._workshopPendingCrossWindowRetry;
+        if (pendingRetry && (!catgirlName || pendingRetry.name === catgirlName)
+            && !isCatgirlSwitchRetryable(pendingRetry.name)) {
+            window._workshopPendingCrossWindowRetry = null;
+            showMessage(window.t ? window.t('character.switchSuccess') : '切换成功', 'success');
         }
     }
 }
@@ -2588,6 +2656,12 @@ function isCatgirlSwitchRetryable(name) {
     if (typeof window.appCharacter?.needsModelRecovery === 'function'
         && window.appCharacter.needsModelRecovery(target)) {
         return true;
+    }
+    const bySource = window._workshopSwitchRecoveryBySource;
+    if (bySource && typeof bySource === 'object') {
+        for (const sourceId of Object.keys(bySource)) {
+            if (bySource[sourceId]?.name === target) return true;
+        }
     }
     return (window._workshopSwitchRecoveryTarget || '') === target;
 }
@@ -2650,8 +2724,11 @@ async function applyCurrentCatgirlSelection(name, options = {}) {
             : (Number.isSafeInteger(window._workshopCurrentCatgirlRevision) && window._workshopCurrentCatgirlRevision > 0
                 ? window._workshopCurrentCatgirlRevision
                 : 0);
-        let localSwitchOk = true;
+        if (!_isRetryTargetStillCurrent(targetName, retryRevision)) {
+            return false;
+        }
         if (typeof window.handleCatgirlSwitch === 'function') {
+            let localSwitchOk = true;
             try {
                 const ok = await window.handleCatgirlSwitch(targetName, oldCatgirl, { switchRevision: retryRevision });
                 if (ok === false) localSwitchOk = false;
@@ -2659,16 +2736,29 @@ async function applyCurrentCatgirlSelection(name, options = {}) {
                 localSwitchOk = false;
                 console.warn('[CharaCardManager] 同页重试角色切换失败:', e);
             }
+            if (!_isRetryTargetStillCurrent(targetName, retryRevision)) {
+                return false;
+            }
+            const bySource = _getWorkshopRecoveryBySource();
             if (localSwitchOk) {
-                window._workshopSwitchRecoveryTarget = '';
+                delete bySource.__local__;
+                _syncWorkshopRecoverySummary();
             } else {
-                window._workshopSwitchRecoveryTarget = targetName;
+                bySource.__local__ = { name: targetName, revision: retryRevision };
+                _syncWorkshopRecoverySummary();
             }
             renderCharaCardsView();
             _refreshOpenCatgirlPanelActions();
+            _broadcastCatgirlSwitched(targetName, oldCatgirl, retryRevision, { retryRecovery: true });
+            return localSwitchOk;
         }
+        window._workshopPendingCrossWindowRetry = { name: targetName, revision: retryRevision };
         _broadcastCatgirlSwitched(targetName, oldCatgirl, retryRevision, { retryRecovery: true });
-        return localSwitchOk;
+        showMessage(
+            window.t ? window.t('app.switchingCatgirl', { name: targetName }) : `正在切换到 ${targetName}...`,
+            'info'
+        );
+        return 'requested';
     }
 
     const response = await fetch('/api/characters/current_catgirl', {
@@ -2704,15 +2794,19 @@ async function applyCurrentCatgirlSelection(name, options = {}) {
                 localSwitchOk = false;
                 console.warn('[CharaCardManager] 同页角色切换失败:', e);
             }
+            const bySource = _getWorkshopRecoveryBySource();
             if (!localSwitchOk && typeof window.appCharacter?.needsModelRecovery === 'function'
                 && window.appCharacter.needsModelRecovery(targetName)) {
-                window._workshopSwitchRecoveryTarget = targetName;
+                bySource.__local__ = { name: targetName, revision: switchRevision };
+                _syncWorkshopRecoverySummary();
                 renderCharaCardsView();
                 _refreshOpenCatgirlPanelActions();
-            } else if (localSwitchOk && window._workshopSwitchRecoveryTarget === targetName) {
-                window._workshopSwitchRecoveryTarget = '';
-                renderCharaCardsView();
-                _refreshOpenCatgirlPanelActions();
+            } else if (localSwitchOk) {
+                delete bySource.__local__;
+                if (_syncWorkshopRecoverySummary()) {
+                    renderCharaCardsView();
+                    _refreshOpenCatgirlPanelActions();
+                }
             }
         }
     }
@@ -2756,7 +2850,7 @@ async function workshopSwitchCatgirl(name) {
 
     try {
         const switched = await applyCurrentCatgirlSelection(name, { oldCatgirl, oldRevision: guard.switchRevision });
-        if (switched) {
+        if (switched === true) {
             showMessage(window.t ? window.t('character.switchSuccess') : '切换成功', 'success');
         }
     } catch (error) {

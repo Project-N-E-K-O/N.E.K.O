@@ -525,12 +525,13 @@ test('G5: socket closed while isSwitchingCatgirl=true schedules 3s auto-reconnec
         };
 
         if (mode === 'watchdog') {
-            void h.win.handleCatgirlSwitch('CatB', 'CatA', { switchRevision: 20 });
+            const hungPromise = h.win.handleCatgirlSwitch('CatB', 'CatA', { switchRevision: 20 });
             await new Promise(r => setImmediate(r));
             await new Promise(r => setImmediate(r));
             const watchdog = h.scheduledTimers.find(t => !t.cleared && t.ms === 45000);
             assert.ok(watchdog, 'watchdog timer must be armed');
             watchdog.fn();
+            assert.equal(await hungPromise, false, 'watchdog roll-forward settles returned promise to false');
         } else {
             await h.win.handleCatgirlSwitch('CatB', 'CatA', { switchRevision: 20 });
         }
@@ -739,12 +740,13 @@ test('3A-甲 card manager: same-window and cross-window retry unlock button on m
         t: (k) => k,
     };
     cardWin.window = cardWin;
+    const cardMessages = [];
     const cardCtx = vm.createContext({
         window: cardWin,
         document: cardDoc,
         BroadcastChannel: FakeBC,
         console: { log() {}, info() {}, warn() {}, error() {} },
-        showMessage() {},
+        showMessage(msg, type) { cardMessages.push({ msg, type }); },
         renderCharaCardsView() { renderCalls += 1; },
         fetch: async (url, init = {}) => {
             if (url === '/api/characters/current_catgirl' && init.method === 'POST') {
@@ -789,18 +791,136 @@ test('3A-甲 card manager: same-window and cross-window retry unlock button on m
     assert.equal(cardWin._workshopSwitchRecoveryTarget, 'CatB', 'late request recovers true state without /chat clobber');
     probeChannel.close();
 
-    // Step C: User clicks retry on CatB (oldCatgirl === targetName === 'CatB'). Must NOT POST again, must recover pet model!
+    // Step C: User clicks retry on CatB (oldCatgirl === targetName === 'CatB'). Must NOT POST again!
+    // Cross-window retry returns 'requested' (not premature true), shows switching info notice,
+    // and confirms success only once the broken renderer recovers.
     failModel = false;
+    cardMessages.length = 0;
     const retryOk = await cardCtx.applyCurrentCatgirlSelection('CatB', { oldCatgirl: 'CatB', oldRevision: 12 });
-    assert.equal(retryOk, true);
+    assert.equal(retryOk, 'requested', 'cross-window retry must report requested instead of premature success');
     assert.equal(postSwitchCount, 1, 'same-target recovery retry must not POST /api/characters/current_catgirl again');
+    assert.equal(cardMessages.some(m => m.type === 'info'), true, 'must show switching info message on request');
     for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r));
 
     assert.equal(pet.win.appCharacter.needsModelRecovery('CatB'), false);
     assert.equal(cardWin._workshopSwitchRecoveryTarget, '', 'successful recovery clears card manager recovery target');
     assert.equal(cardCtx.isCatgirlSwitchRetryable('CatB'), false);
     assert.equal(panelSwitchBtn.disabled, true, 'panel switch button disables again once model recovers');
+    assert.equal(cardMessages.some(m => m.type === 'success'), true, 'must show success once recovery completes');
     assert.ok(renderCalls >= 2);
+});
+
+test('G5 review fix: reconnect timer skips connectWebSocket if another switch is now in progress', async () => {
+    let connectCalls = 0;
+    const h = createSwitchHarness({
+        initialName: 'CatA',
+        onConnectWebSocket(appState, sockets) {
+            connectCalls += 1;
+            const s = { name: 'CatB', url: 'ws://127.0.0.1:48911/ws/CatB', readyState: 1, close() { this.readyState = 3; } };
+            sockets.push(s);
+            appState.socket = s;
+            return s;
+        },
+        fetchImpl: async (url) => {
+            if (String(url) === '/api/characters') {
+                return { ok: true, json: async () => ({ '猫娘': { CatB: { model_type: 'live2d' } } }) };
+            }
+            if (String(url).startsWith('/api/characters/current_live2d_model')) {
+                return { ok: true, json: async () => ({ success: true, model_info: { path: '/static/live2d/CatB/CatB.model3.json' } }) };
+            }
+            return { ok: true, json: async () => ({ success: true }) };
+        },
+    });
+    h.win.live2dManager = {
+        currentModel: null,
+        clearEmotion() {},
+        setModelVisible() {},
+        initPIXI: async () => {},
+        loadUserPreferences: async () => [],
+        getCurrentModel() { return this.currentModel; },
+        removeModel: async () => {},
+        loadModel: async function () {
+            h.appState.socket.readyState = 3;
+            this.currentModel = { name: 'CatB' };
+            return this.currentModel;
+        },
+        pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
+    };
+    await h.win.handleCatgirlSwitch('CatB', 'CatA', { switchRevision: 20 });
+    const reconnectTimer = h.scheduledTimers.find(t => !t.cleared && t.ms === 3000);
+    assert.ok(reconnectTimer);
+
+    // Simulate a new switch C starting before the 3s reconnect timer fires.
+    h.appState.isSwitchingCatgirl = true;
+    const beforeCalls = connectCalls;
+    reconnectTimer.fn();
+    assert.equal(connectCalls, beforeCalls, 'must not call connectWebSocket while a new switch is active');
+    assert.equal(h.appState.autoReconnectTimeoutId, null, 'must still clear autoReconnectTimeoutId');
+});
+
+test('Card manager review fixes: per-source recovery isolation, revision-safe snapshot pruning, and superseded retry guard', async () => {
+    const FakeBC = createFakeBroadcastBus();
+    const cardMessages = [];
+    const sentBroadcasts = [];
+    const observer = new FakeBC('neko_page_channel');
+    observer.addEventListener('message', (ev) => sentBroadcasts.push(ev.data));
+
+    const cardDoc = {
+        getElementById() { return null; },
+        querySelectorAll() { return []; },
+        createElement(tag) { return createFakeElement(tag); },
+    };
+    const cardWin = {
+        document: cardDoc,
+        _workshopCurrentCatgirl: 'CatC',
+        _workshopCurrentCatgirlRevision: 10,
+        t: (k) => k,
+    };
+    cardWin.window = cardWin;
+    const cardCtx = vm.createContext({
+        window: cardWin,
+        document: cardDoc,
+        BroadcastChannel: FakeBC,
+        console: { log() {}, info() {}, warn() {}, error() {} },
+        showMessage(msg, type) { cardMessages.push({ msg, type }); },
+        renderCharaCardsView() {},
+        fetch: async () => ({ ok: true, json: async () => ({ success: true }) }),
+        Number,
+        String,
+        Date,
+        Promise,
+        JSON,
+    });
+    const snapshotMatch = CARD_DATA_SOURCE.match(/function applyWorkshopCurrentCatgirlSnapshot[\s\S]*?\n\}/);
+    vm.runInContext(snapshotMatch[0], cardCtx);
+    const startIdx = CARD_FORM_SOURCE.indexOf('let _nekoPageChannelForCharaSwitch = null;');
+    const endIdx = CARD_FORM_SOURCE.indexOf('// 删除猫娘', startIdx);
+    vm.runInContext(CARD_FORM_SOURCE.slice(startIdx, endIdx), cardCtx);
+
+    // 1. Multi-tab isolation: broken tab-1 reports true for CatB/12, healthy tab-2 reports false for CatB/12.
+    const tab1 = new FakeBC('neko_page_channel');
+    const tab2 = new FakeBC('neko_page_channel');
+    tab1.postMessage({ action: 'catgirl_switch_recovery_state', source_id: 'tab-1', catgirl_name: 'CatB', needs_recovery: true, switch_revision: 12 });
+    tab2.postMessage({ action: 'catgirl_switch_recovery_state', source_id: 'tab-2', catgirl_name: 'CatB', needs_recovery: false, switch_revision: 12 });
+    assert.equal(cardCtx.isCatgirlSwitchRetryable('CatB'), true, 'healthy tab-2 must not clear broken tab-1 recovery');
+
+    // 2. Older snapshot A/11 must NOT clear newer recovery B/12; newer snapshot C/13 MUST clear B/12.
+    assert.equal(cardCtx.applyWorkshopCurrentCatgirlSnapshot('CatA', 11), true);
+    assert.equal(cardCtx.isCatgirlSwitchRetryable('CatB'), true, 'older snapshot A/11 must not prune newer recovery B/12');
+
+    // 3. Superseded same-target retry (CatB/12 while current is CatA/11 or CatC/13) must NOT broadcast stale switch.
+    sentBroadcasts.length = 0;
+    const supersededRes = await cardCtx.applyCurrentCatgirlSelection('CatB', { oldCatgirl: 'CatB', oldRevision: 12 });
+    assert.equal(supersededRes, false, 'retry for non-current target must be rejected');
+    assert.equal(sentBroadcasts.some(m => m.action === 'catgirl_switched'), false, 'must not broadcast superseded retry');
+
+    // Newer snapshot C/13 prunes B/12 cleanly.
+    assert.equal(cardCtx.applyWorkshopCurrentCatgirlSnapshot('CatC', 13), true);
+    assert.equal(cardCtx.isCatgirlSwitchRetryable('CatB'), false, 'newer snapshot C/13 prunes older recovery B/12');
+
+    tab1.close();
+    tab2.close();
+    observer.close();
 });
 
 test('3A-甲 card manager: same-window model failure returns false, keeps button retryable, and clears on retry', async () => {
