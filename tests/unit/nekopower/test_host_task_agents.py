@@ -452,6 +452,53 @@ async def test_a_raise_that_runs_out_while_places_are_given_out_starts_no_more(h
         await wait_status(host, commission_id, "done", timeout=10)
 
 
+async def test_one_settled_for_the_queue_as_a_raise_runs_out_waits_for_a_place(hosts, tmp_path, monkeypatch):
+    import time
+
+    first_ten, the_rest = _gate()
+    five, five_wait = _gate()
+    picked: list[str] = []
+
+    def pick(spec: Any) -> ScriptedLLM:
+        picked.append(spec.session_id)
+        return ScriptedLLM([[five_wait if 10 < len(picked) <= 15 else the_rest, say("done"), finish()]])
+
+    host = _host(hosts, tmp_path, pick)
+    agents = host.task_agents
+    await host.governance.apply_limit_bonus(
+        limit_key="task_agent_max_concurrent", delta=5.0, duration_hours=1.0, reason="a busy afternoon"
+    )
+    started = [await _filed(host, f"sort the photos of {2000 + index}") for index in range(15)]
+    for commission in started:
+        await agents.submit(commission)
+    assert len(agents.running) == 15 and agents.queued == []
+
+    # While the next one is settled for the queue, the raise runs out and five are done.
+    settling, settled = asyncio.Event(), asyncio.Event()
+    settle = agents._settle_for_the_queue
+
+    async def held(commission_id: str) -> None:
+        settling.set()
+        await settled.wait()
+        await settle(commission_id)
+
+    monkeypatch.setattr(agents, "_settle_for_the_queue", held)
+    late = await _filed(host, "back up the notes")
+    handing = asyncio.ensure_future(agents.submit(late))
+    await asyncio.wait_for(settling.wait(), 5)
+    later = time.time() + 2 * 3600.0
+    host.governance._clock = lambda: later
+    five.set()
+    for commission in started[10:]:
+        await wait_status(host, commission.id, "done")
+    await wait_until(lambda: len(agents.running) == 10, what="the five let go")
+    settled.set()
+    assert await handing is True
+    assert agents.queued == [late.id] and len(agents.running) == 10
+    first_ten.set()
+    await wait_status(host, late.id, "done", timeout=10)
+
+
 async def test_one_taken_up_again_after_a_raise_ran_out_waits_for_a_place(hosts, tmp_path):
     import time
 

@@ -1658,6 +1658,8 @@ class TaskAgentManager(
             try:
                 await self._settle_for_the_queue(commission.id)
                 queueable = await self._still_queueable(commission.id)
+                # A raise may have run out while it was settled: read before the looks below.
+                await self._read_limit()
             finally:
                 self._settling_for_queue.discard(commission.id)
             stopped = commission.id in self._stopped_while_settling
