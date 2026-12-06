@@ -254,7 +254,7 @@ permission, source scope, timeout and connection ownership checks remain in forc
 Do not expose a second native capture provider to chat to work around this race.
 
 The shell lives in the separate `N.E.K.O.-PC` checkout. This backend PR includes
-[the companion patch](patches/screen-inspection-owner.patch) and a regression
+the companion patch (`docs/design/patches/screen-inspection-owner.patch`) and a regression
 harness loading the shell's actual Pet/chat bridges, lifecycle and IPC channels;
 it does not automatically change an installed shell. Apply and test against the
 matching shell revision (Node 22 or newer):
