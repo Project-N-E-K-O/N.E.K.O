@@ -458,28 +458,34 @@ def test_unrelated_tools_keep_two_image_budget():
 
 
 @pytest.mark.parametrize(
-    "field,value", [("source_id", "window:other"), ("scope", "changed")]
+    "field,value,reason",
+    [("source_id", "window:other", "window_unavailable"), ("scope", "changed", "scope_changed")],
 )
-def test_wrong_source_response_rejected(field, value):
+def test_wrong_source_response_rejected(field, value, reason):
     async def run():
         manager, _ = fixture()
         sid = (await m.inspect(manager))["output"]["snapshot_id"]
+        valid = manager.websocket.send_json
 
         async def wrong(request):
-            reply = {
-                "request_id": request["request_id"],
-                "success": True,
-                "scope": "desktop",
-                "source_id": "window:9",
-            }
-            reply[field] = value
-            m.resolve_response(manager, manager.websocket, reply)
+            # A complete, decodable reply; only the field under test is off.
+            original_resolve = m.resolve_response
+
+            def tamper(mgr, ws, reply):
+                original_resolve(mgr, ws, {**reply, field: value})
+
+            m.resolve_response = tamper
+            try:
+                await valid(request)
+            finally:
+                m.resolve_response = original_resolve
 
         manager.websocket.send_json = wrong
         result = await m.inspect(
             manager, "window", {"snapshot_id": sid, "window_id": "window:9"}
         )
         assert result["is_error"] and result["images"] == []
+        assert result["output"]["reason"] == reason
 
     asyncio.run(run())
 
@@ -785,7 +791,7 @@ async def test_only_replies_to_user_input_may_read_the_screen(kind):
     # A proactive / agent-callback reply via prompt_ephemeral has no owner.
     session._active_reply_owner = None
     session._active_completion_kind = kind
-    session.prepare_for_tool_images = lambda: asyncio.sleep(0, result=True)
+    session.prepare_for_tool_images = lambda **_: asyncio.sleep(0, result=True)
     result = await ToolCallingMixin._on_tool_call(manager, ToolCall(
         call_id="nudge", name="read_current_screen", arguments={}, reply_owner=None,
     ), invoking_session=session)
@@ -795,3 +801,105 @@ async def test_only_replies_to_user_input_may_read_the_screen(kind):
     else:
         assert not result.is_error and result.output["status"] == "captured"
         assert len(calls) == 1
+
+
+async def test_stale_capture_does_not_commit_the_vision_switch():
+    from main_logic.core.tool_calling import ToolCallingMixin
+    from main_logic.tool_calling import ToolCall, ToolRegistry
+
+    manager, calls = fixture()
+    manager.tool_registry = ToolRegistry()
+    manager.tool_registry.register(m.build_tools(manager)[0])
+    manager._only_looks_up = lambda name: True
+    manager._route_tool_images = ToolCallingMixin._route_tool_images.__get__(manager)
+    session = manager.session
+    owner = session._active_reply_owner = object()
+    session.model, session.vision_model, session.vision_base_url = "chat", "vision", None
+    preparing, release = asyncio.Event(), asyncio.Event()
+
+    async def switch_model(new_model, use_vision_config=False, abandon_if=None):
+        preparing.set()
+        await release.wait()
+        if abandon_if is not None and abandon_if():
+            return False
+        session.model = new_model
+        return True
+
+    session.switch_model = switch_model
+    task = asyncio.create_task(ToolCallingMixin._on_tool_call(manager, ToolCall(
+        call_id="stale", name="read_current_screen", arguments={}, reply_owner=owner,
+    ), invoking_session=session))
+    await asyncio.wait_for(preparing.wait(), 5)
+    session._active_reply_owner = object()
+    release.set()
+    result = await asyncio.wait_for(task, 5)
+    assert result.is_error and result.output["reason"] == "superseded"
+    assert session.model == "chat"
+
+    # A capture that still owns the reply switches as before.
+    preparing.clear()
+    release.clear()
+    owner = session._active_reply_owner
+    task = asyncio.create_task(ToolCallingMixin._on_tool_call(manager, ToolCall(
+        call_id="live", name="read_current_screen", arguments={}, reply_owner=owner,
+    ), invoking_session=session))
+    await asyncio.wait_for(preparing.wait(), 5)
+    release.set()
+    result = await asyncio.wait_for(task, 5)
+    assert not result.is_error
+    assert session.model == "vision"
+
+
+@pytest.mark.parametrize("arguments", [{"operation": ""}, {"operation": "overview"}, {"snapshot_id": "", "mode": None}])
+async def test_unknown_screen_arguments_are_rejected_not_captured(arguments):
+    manager, calls = fixture()
+    result = await m.read_screen(manager, arguments)
+    assert result["is_error"] and result["output"]["reason"] == "invalid_request"
+    assert not calls
+
+
+def test_displaced_window_screen_reply_is_dropped_not_closing_the_socket():
+    from pathlib import Path
+
+    source = (Path(__file__).resolve().parents[2] / "main_routers" / "websocket_router.py").read_text(
+        encoding="utf-8"
+    )
+    superseded_gate = source.split(
+        "if (session_id.get(lanlan_name) != this_session_id", 1
+    )[1].split('action = message.get("action")', 1)[0]
+    branch = superseded_gate.split(
+        'if message.get("action") == "screen_inspection_response":', 1
+    )[1].split("continue", 1)[0]
+    assert "close" not in branch and "resolve_response" not in branch
+    assert superseded_gate.index('"screen_inspection_response"') < superseded_gate.index(
+        "await websocket.close()"
+    )
+
+
+async def test_capture_stale_on_return_skips_the_vision_route():
+    from unittest.mock import AsyncMock
+
+    from main_logic.core.tool_calling import ToolCallingMixin
+    from main_logic.tool_calling import ToolCall, ToolRegistry
+
+    manager, calls = fixture()
+    manager.tool_registry = ToolRegistry()
+    manager.tool_registry.register(m.build_tools(manager)[0])
+    manager._only_looks_up = lambda name: True
+    manager._route_tool_images = ToolCallingMixin._route_tool_images.__get__(manager)
+    session = manager.session
+    owner = session._active_reply_owner = object()
+    session.prepare_for_tool_images = AsyncMock(return_value=True)
+    execute = manager.tool_registry.execute
+
+    async def execute_then_new_reply(call):
+        result = await execute(call)
+        session._active_reply_owner = object()  # a new reply began as the tool returned
+        return result
+
+    manager.tool_registry.execute = execute_then_new_reply
+    result = await ToolCallingMixin._on_tool_call(manager, ToolCall(
+        call_id="late", name="read_current_screen", arguments={}, reply_owner=owner,
+    ), invoking_session=session)
+    assert result.is_error and result.output["reason"] == "superseded"
+    session.prepare_for_tool_images.assert_not_awaited()

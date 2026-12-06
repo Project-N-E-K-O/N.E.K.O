@@ -691,6 +691,21 @@ class _ToolingMixin(_TurnContextMixin):
                 return False
         return True
 
+    async def _publish_answered_tool_frames(self, tool_image_slots, tool_bus_frames, *, turn_id=None):
+        """Publish answered tool frames, minus screen frames whose consent ended.
+
+        The provider request has already gone out, but plugins have not seen
+        the pixels yet: a revocation between send and first chunk still keeps
+        screen frames off the plugin bus. Other tools' frames publish as before.
+        """
+        if tool_bus_frames and any(
+            frame[2] == "read_current_screen" for frame in tool_bus_frames
+        ) and not await self._screen_capture_owners_valid(tool_image_slots or ()):
+            tool_bus_frames[:] = [
+                frame for frame in tool_bus_frames if frame[2] != "read_current_screen"
+            ]
+        self._publish_pending_tool_frames(tool_bus_frames, turn_id=turn_id)
+
     async def _revalidate_screen_capture_slots(self, tool_image_slots, tool_bus_frames=None) -> bool:
         """Recheck screen consent at every provider-request boundary.
 
@@ -923,7 +938,7 @@ class _ToolingMixin(_TurnContextMixin):
     # re-uploaded on every later request while looking free to the
     # truncation logic.
 
-    async def prepare_for_tool_images(self) -> bool:
+    async def prepare_for_tool_images(self, abandon_if=None) -> bool:
         """Point this session at a model that can read a picture.
 
         Returns whether the session can show the model a frame at all. Called
@@ -975,7 +990,14 @@ class _ToolingMixin(_TurnContextMixin):
             )
             return False
         try:
-            await self.switch_model(vision_model, use_vision_config=True)
+            # ``abandon_if`` lets a tool result whose reply went stale while
+            # the vision client was being built leave the session as it was.
+            if abandon_if is None:
+                await self.switch_model(vision_model, use_vision_config=True)
+            elif await self.switch_model(
+                vision_model, use_vision_config=True, abandon_if=abandon_if,
+            ) is False:
+                return False
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -1202,8 +1224,15 @@ class _ToolingMixin(_TurnContextMixin):
 
     @staticmethod
     def _has_tool_image_slots(slots) -> bool:
-        """Only delivered images relax the pipe guard, never text receipts."""
-        return any(slot[2].get("role") == "user" for slot in slots)
+        """Only delivered screen images relax the pipe guard.
+
+        Text receipts and other tools' images keep the pipe guard of main:
+        only screen reads routinely quote titles and code with literal pipes.
+        """
+        return any(
+            slot[2].get("role") == "user" and _is_screen_image_message(slot[2])
+            for slot in slots
+        )
 
     def _released_screen_result_content(self) -> str:
         """Keep a short valid tool reply without stale titles or snapshot handles."""
@@ -1506,11 +1535,10 @@ class _ToolingMixin(_TurnContextMixin):
         if (
             tools_payload
             and getattr(self, "_openai_tools_unsupported_with_images", False)
-            # A proactive turn's images ride its instruction, which history
-            # does not hold.
-            and self._messages_carry_images(
-                [*messages, *([instruction] if instruction is not None else [])]
-            )
+            # Judge the request actually sent: it carries a proactive turn's
+            # instruction images, and earlier turns' screen evidence is
+            # already projected to receipts there.
+            and self._messages_carry_images(request_view(messages))
         ):
             tools_payload = None
         if tools_payload:
@@ -1561,8 +1589,8 @@ class _ToolingMixin(_TurnContextMixin):
                     # sending only on first __anext__. Receiving a chunk proves
                     # providers accepted requests carrying previous-round tool images.
                     tool_frames_published = True
-                    self._publish_pending_tool_frames(
-                        tool_bus_frames, turn_id=tool_frames_turn_id
+                    await self._publish_answered_tool_frames(
+                        tool_image_slots, tool_bus_frames, turn_id=tool_frames_turn_id
                     )
                 if not generation_is_active():
                     # The provider answered the request, so what it carried
@@ -1783,8 +1811,8 @@ class _ToolingMixin(_TurnContextMixin):
         async for chunk in self.llm.astream(request_view(messages), **final_overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
             if not tool_frames_published:
                 tool_frames_published = True
-                self._publish_pending_tool_frames(
-                    tool_bus_frames, turn_id=tool_frames_turn_id
+                await self._publish_answered_tool_frames(
+                    tool_image_slots, tool_bus_frames, turn_id=tool_frames_turn_id
                 )
             if not generation_is_active():
                 # Answered, then cancelled: publish (above), then let callers

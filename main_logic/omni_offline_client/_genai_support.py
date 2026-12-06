@@ -629,8 +629,8 @@ class _GenaiMixin:
                 async for chunk in stream:
                     if not tool_frames_published:
                         tool_frames_published = True
-                        self._publish_pending_tool_frames(
-                            tool_bus_frames, turn_id=tool_frames_turn_id
+                        await self._publish_answered_tool_frames(
+                            tool_image_slots, tool_bus_frames, turn_id=tool_frames_turn_id
                         )
                     if not generation_is_active():
                         # Answered, then cancelled: what the request carried was
@@ -1036,8 +1036,8 @@ class _GenaiMixin:
             async for chunk in final_stream:
                 if not tool_frames_published:
                     tool_frames_published = True
-                    self._publish_pending_tool_frames(
-                        tool_bus_frames, turn_id=tool_frames_turn_id
+                    await self._publish_answered_tool_frames(
+                        tool_image_slots, tool_bus_frames, turn_id=tool_frames_turn_id
                     )
                 if not generation_is_active():
                     # Answered, then cancelled: see the tool-loop stream above.

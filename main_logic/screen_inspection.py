@@ -77,6 +77,9 @@ async def read_screen(manager, arguments=None):
         arguments = {}
     if not isinstance(arguments, dict):
         return failure(manager, "invalid_request")
+    # Keys outside the schema are a malformed call, never an overview request.
+    if not set(arguments) <= {"snapshot_id", "window_id", "region"}:
+        return failure(manager, "invalid_request")
     # Some providers serialize every optional schema field with an empty value.
     # Ignore those placeholders while keeping non-empty combinations strict.
     arguments = {key: value for key, value in arguments.items()
@@ -121,9 +124,11 @@ async def _screen_gates_closed(manager) -> bool:
     Privacy mode (``proactiveVisionEnabled``, live value and saved setting)
     and the Screen Share switch (``proactiveVisionChatEnabled``, saved). One
     strict settings read covers both; unreadable settings decline. Only the
-    saved switch value is read: switching it off also bumps the revocation
-    epoch through the frontend's proactive_vision_invalidate, and switching it
-    on counts once saved.
+    saved switch value is read, at every check. Switching it off bumps the
+    revocation epoch only when the frontend sends proactive_vision_invalidate
+    (privacy mode allowed in that window); otherwise an off -> on toggle that
+    completes entirely inside one capture is not seen, as the switch is back
+    on by the next check.
     """
     import main_logic.core as core_facade
 

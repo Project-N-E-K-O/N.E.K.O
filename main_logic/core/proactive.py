@@ -1544,16 +1544,17 @@ class ProactiveMixin:
         pending_requests = getattr(self, "_screenshot_requests", None) or {}
         active_id = getattr(self, "_proactive_screenshot_request_id", None)
         if request_id is None:
-            # Legacy browsers omit the ID. Keep their capture/fallback contract
-            # for the proactive round; without a round, only a lone waiting
-            # request can be matched. They cannot provide cross-request
-            # correlation until the frontend updates.
+            # Legacy browsers omit the ID. Such a reply is only attributable
+            # when one request could have asked for it: the lone waiting
+            # request, or the proactive round (which may already have timed
+            # out and still takes a late refusal). Ambiguous replies are
+            # dropped rather than handed to the wrong waiter.
+            candidates = set(pending_requests)
             if active_id is not None:
-                request_id = active_id
-            elif len(pending_requests) == 1:
-                request_id = next(iter(pending_requests))
-            else:
+                candidates.add(active_id)
+            if len(candidates) != 1:
                 return
+            request_id = next(iter(candidates))
         pending = pending_requests.get(request_id)
         if pending is None and request_id != active_id:
             # A reply for a finished or unknown request has no side effects.

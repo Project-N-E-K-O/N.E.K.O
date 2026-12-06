@@ -688,7 +688,7 @@ def test_standalone_request_leaves_the_proactive_round_owned(monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.parametrize('with_round', [False, True])
-def test_legacy_reply_without_id_picks_the_round_or_a_lone_request(with_round):
+def test_legacy_reply_without_id_needs_a_single_candidate(with_round):
     from main_logic.core._shared import _PendingScreenshot
 
     async def run():
@@ -704,11 +704,30 @@ def test_legacy_reply_without_id_picks_the_round_or_a_lone_request(with_round):
         )
         LLMSessionManager.resolve_screenshot_request(manager, 'image')
         if with_round:
-            assert round_record.future.result().b64 == 'image'
+            # Round and standalone request both waiting: unattributable.
+            assert not round_record.future.done()
             assert not lone.future.done()
+            round_record.future.cancel()
             lone.future.cancel()
         else:
             assert lone.future.result().b64 == 'image'
+
+    asyncio.run(run())
+
+
+@pytest.mark.unit
+def test_legacy_reply_without_id_reaches_a_lone_round():
+    from main_logic.core._shared import _PendingScreenshot
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        round_record = _PendingScreenshot(future=loop.create_future())
+        manager = SimpleNamespace(
+            _screenshot_requests={'round': round_record}, _proactive_vision_revocation_epoch=0,
+            _proactive_screenshot_request_id='round',
+        )
+        LLMSessionManager.resolve_screenshot_request(manager, 'image')
+        assert round_record.future.result().b64 == 'image'
 
     asyncio.run(run())
 

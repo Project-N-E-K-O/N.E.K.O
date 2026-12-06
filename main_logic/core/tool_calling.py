@@ -339,21 +339,32 @@ class ToolCallingMixin:
                 result.recalled_memory_ids = tuple(recalled_ids)
         else:
             result = await self.tool_registry.execute(call)
-        if result.images:
-            await self._route_tool_images(
-                result, invoking_session=invoking_session,
-            )
-        # Preparing the vision route can yield after capture's final check.
-        # Keep its original revocation epoch, even if consent is enabled again.
-        if capture_owner is not None:
-            reason = None
+        def capture_rejection():
+            # Keep the capture's original revocation epoch, even if consent
+            # is enabled again.
             if getattr(self, "_proactive_vision_enabled", None) is False:
-                reason = "disabled"
-            elif capture_owner != _owner(self) or (
+                return "disabled"
+            if capture_owner != _owner(self) or (
                 call.reply_owner is not None
                 and call.reply_owner != getattr(self.session, "_active_reply_owner", None)
             ):
-                reason = "superseded"
+                return "superseded"
+            return None
+
+        # A capture that is already stale must not move the session to the
+        # vision model on behalf of a reply that no longer owns it.
+        stale_before_route = capture_owner is not None and capture_rejection() is not None
+        if result.images and not stale_before_route:
+            await self._route_tool_images(
+                result, invoking_session=invoking_session,
+                abandon_if=(
+                    (lambda: capture_rejection() is not None)
+                    if capture_owner is not None else None
+                ),
+            )
+        # Preparing the vision route can yield after capture's final check.
+        if capture_owner is not None:
+            reason = capture_rejection()
             if reason:
                 rejected = failure(self, reason)
                 return ToolResult(call_id=call.call_id, name=call.name,
@@ -366,6 +377,7 @@ class ToolCallingMixin:
         result: ToolResult,
         *,
         invoking_session=None,
+        abandon_if=None,
     ) -> None:
         """Get a tool's pictures in front of the model, or say they never got there.
 
@@ -390,7 +402,10 @@ class ToolCallingMixin:
             reason = "a realtime session can only hand a tool result back as text"
         elif not isinstance(session, OmniOfflineClient):
             reason = f"session type {type(session).__name__} has no image channel"
-        elif await session.prepare_for_tool_images():
+        elif await (
+            session.prepare_for_tool_images(abandon_if=abandon_if)
+            if abandon_if is not None else session.prepare_for_tool_images()
+        ):
             # The client owns that call: only it knows which endpoint and SDK
             # it is currently speaking, and therefore whether it can reach a
             # vision model without breaking the tool loop that is running.

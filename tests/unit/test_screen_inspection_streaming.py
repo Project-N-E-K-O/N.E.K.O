@@ -5,6 +5,7 @@ import base64
 import copy
 import io
 import json
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 import pytest
@@ -32,7 +33,9 @@ def test_attachments_keep_existing_pipe_guard(
         c._pending_images = [pixels] if visual == "attachment" else []
         c._pending_plugin_images = [pixels] if visual == "plugin" else []
         c._proactive_image_to_inject = pixels if visual == "proactive" else None
-        c._proactive_image_staged_at = c._proactive_image_history_len = 0
+        # Staged for this history so stream_text really attaches it.
+        c._proactive_image_staged_at = time.monotonic()
+        c._proactive_image_history_len = len(c._conversation_history)
         c.master_name = "M"
         c.lanlan_name = "L"
         c.llm = SimpleNamespace(max_completion_tokens=2000)
@@ -66,7 +69,10 @@ def test_attachments_keep_existing_pipe_guard(
         c._fire_bus_task = lambda coro: coro.close()
         parts = ["CS336 |", " Spring 2026 ", "| Lecture 6."]
 
+        requests = []
+
         async def stream(messages, **kwargs):
+            requests.append("image_url" in str(messages) or "inline_data" in str(messages))
             for part in parts:
                 yield LLMStreamChunk(content=part)
             yield LLMStreamChunk(content="", finish_reason="stop")
@@ -75,13 +81,15 @@ def test_attachments_keep_existing_pipe_guard(
         await c.stream_text("Read the title")
         actual = "".join(call.args[0] for call in c.on_text_delta.await_args_list)
         expected = "CS336 | Spring 2026 "
+        assert requests == [visual != "none"]
         assert actual == expected
         assert c._conversation_history[-1].content == expected
 
     asyncio.run(run())
 
 
-def test_real_tool_loop_carries_overview_window_and_crop_to_final_request(monkeypatch):
+@pytest.mark.parametrize("tool_name", ["read_current_screen", "plugin_camera"])
+def test_real_tool_loop_carries_overview_window_and_crop_to_final_request(tool_name, monkeypatch):
     from main_logic.tool_calling import ToolDefinition, ToolImage, ToolResult
     from tests.unit.test_offline_turn_cancellation_e2e import _client, _text, _emitted
     from tests.unit.test_offline_provider_frame_publish import _png_b64
@@ -89,7 +97,7 @@ def test_real_tool_loop_carries_overview_window_and_crop_to_final_request(monkey
     monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
 
     async def run():
-        names = ["read_current_screen"] * 4
+        names = [tool_name] * 4
 
         async def handler(call):
             return ToolResult(
@@ -148,11 +156,17 @@ def test_real_tool_loop_carries_overview_window_and_crop_to_final_request(monkey
 
         client.llm.astream = record
         await client.stream_text("Inspect the named app and verify its small text")
-        assert image_counts == [0, 1, 2, 3, 4]
-        assert "".join(_emitted(client)) == "Title | Part one | Part two."
-        assert (
-            client._conversation_history[-1].content == "Title | Part one | Part two."
+        if tool_name == "read_current_screen":
+            assert image_counts == [0, 1, 2, 3, 4]
+        else:
+            assert image_counts[-1] > 0  # images reached the final request
+        # Only screen images relax the pipe guard; other tools' images keep it.
+        expected = (
+            "Title | Part one | Part two." if tool_name == "read_current_screen"
+            else "Title | Part one "
         )
+        assert "".join(_emitted(client)) == expected
+        assert client._conversation_history[-1].content == expected
 
     asyncio.run(run())
 
@@ -376,7 +390,7 @@ async def test_image_route_rechecks_capture_consent_before_provider_request(prov
     manager, client, captures, requests = _screen_routing_client(provider, monkeypatch)
     preparing, release = asyncio.Event(), asyncio.Event()
 
-    async def switch_model(model, *, use_vision_config):
+    async def switch_model(model, *, use_vision_config, abandon_if=None):
         assert model == client.vision_model and use_vision_config is True
         preparing.set()
         await release.wait()
@@ -687,3 +701,69 @@ def test_released_screen_image_drops_cache_marker_but_keeps_screen_marker():
 
     tool_result = {"role": "tool", "tool_call_id": "c1", "name": "read_current_screen", "content": "{}"}
     assert _released_slot_message(tool_result, "r") == {**tool_result, "content": "r"}
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("revoke", [False, True])
+async def test_revocation_before_first_chunk_keeps_screen_frame_off_plugin_bus(revoke, provider, monkeypatch):
+    """The request already carried the image, but plugins have not seen it yet."""
+    from main_logic.core.proactive import ProactiveMixin
+
+    manager, client, captures, requests = _screen_routing_client(provider, monkeypatch)
+    client.prepare_for_tool_images = AsyncMock(return_value=True)
+    client.switch_model = AsyncMock(return_value=None)
+
+    async def revoke_after_send():
+        if revoke:
+            ProactiveMixin.update_proactive_vision_consent(manager, False)
+
+    client.script[1].insert(0, revoke_after_send)
+    await asyncio.wait_for(client.stream_text("Read the current screen"), 5)
+    assert len(captures) == 1 and len(requests) == 2
+    images, _, _ = _screen_routing_request(requests[1], provider)
+    assert len(images) == 1  # sent before the revocation
+    published = client._publish_provider_frames.call_args_list
+    assert bool(published) is (not revoke)
+
+
+@pytest.mark.parametrize("current_image", [False, True])
+async def test_tools_refusal_flag_judges_the_projected_request(current_image, monkeypatch):
+    """An earlier turn's screen image, projected to a receipt, must not strip text tools."""
+    from main_logic.tool_calling import ToolDefinition
+    from tests.unit.test_offline_turn_cancellation_e2e import _client, _text
+    from tests.unit.test_offline_provider_frame_publish import _png_b64
+    from utils.llm_client import HumanMessage, AIMessage
+
+    monkeypatch.setattr("utils.token_tracker.TokenTracker.get_instance", lambda: None)
+    client = _client("openai", handler=AsyncMock(), cap=2)
+    client._tool_definitions = [ToolDefinition(
+        name="recall_memory", description="recall", parameters={"type": "object", "properties": {}},
+    )]
+    client._openai_tools_unsupported_with_images = True
+    image = {"type": "image_url", "image_url": {"url": "data:image/png;base64," + _png_b64(8, 8)}}
+    client._conversation_history = [
+        SystemMessage(content="sys"),
+        HumanMessage(content="look at my screen"),
+        {"role": "assistant", "content": "", "tool_calls": [{
+            "id": "old", "type": "function",
+            "function": {"name": "read_current_screen", "arguments": "{}"},
+        }]},
+        {"role": "tool", "tool_call_id": "old", "name": "read_current_screen", "content": "{}"},
+        {"role": "user", "content": [image], "metadata": {"screen_inspection_image": True}},
+        AIMessage(content="I see it."),
+    ]
+    if current_image:
+        client._pending_images = [_png_b64(8, 8)]
+    client.script = [[_text("ok"), _text("", "stop")]]
+    seen = []
+    original = client.llm.astream
+
+    def record(messages, **kwargs):
+        seen.append(("tools" in kwargs, "image_url" in str(messages)))
+        return original(messages, **kwargs)
+
+    client.llm.astream = record
+    await asyncio.wait_for(client.stream_text("what did I eat yesterday?"), 5)
+    # The old screen image is a receipt in the request; only a real image
+    # in the request keeps the provider's no-tools-with-images rule.
+    assert seen == [(not current_image, current_image)]
