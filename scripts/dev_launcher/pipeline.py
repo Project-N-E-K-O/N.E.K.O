@@ -1,0 +1,566 @@
+"""The one place that knows the order: update, dependencies, frontend, backend."""
+
+from __future__ import annotations
+
+import dataclasses
+import threading
+from collections.abc import Callable, Sequence
+
+from . import backend as backend_mod
+from . import frontend as frontend_mod
+from . import gitops
+from .config import LauncherConfig, without_implicit_sync
+from .errors import Failure, build_failure
+from .logbus import LogBus
+from .state import LaunchState, state_path
+
+#: (title, detail) pushed to the window; the window owns everything visual.
+StateSink = Callable[[str, str], None]
+
+#: Failure kinds; the CLI maps them to exit codes.
+KIND_REPO = "repo"
+KIND_STARTUP = "startup"
+KIND_CANCELLED = "cancelled"
+
+#: Cap consecutive storage-migration relaunches during startup so a broken migration
+#: cannot spin forever.
+MAX_STARTUP_RELAUNCHES = 3
+
+
+@dataclasses.dataclass
+class RunReport:
+    repo: str = ""
+    before: str = ""
+    after: str = ""
+    updated: bool = False
+    route: str = ""
+    diverged: bool = False
+    deps_synced: bool = False
+    frontend_action: str = ""
+    frontend_degraded: bool = False
+    attached: bool = False
+    ready: bool = False
+    instance_id: str = ""
+    ports: dict[str, int] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass
+class PipelineResult:
+    ok: bool
+    report: RunReport
+    failure: Failure | None = None
+    backend: backend_mod.Backend | None = None
+    dev_servers: list[frontend_mod.DevServer] = dataclasses.field(default_factory=list)
+    kind: str = ""
+
+
+@dataclasses.dataclass
+class WorkPlan:
+    """What this update owes, decided from the diff before any of it is attempted."""
+
+    deps: bool = False
+    frontend: bool = False
+    node_projects: tuple[str, ...] = ()
+
+
+class Pipeline:
+    """Runs the startup sequence once. The UI may run it on a worker thread."""
+
+    def __init__(
+        self,
+        config: LauncherConfig,
+        bus: LogBus,
+        *,
+        on_state: StateSink | None = None,
+        state: LaunchState | None = None,
+    ) -> None:
+        self.config = config
+        self.bus = bus
+        self._on_state = on_state
+        self._cancel = threading.Event()
+        self.backend: backend_mod.Backend | None = None
+        self.dev_servers: list[frontend_mod.DevServer] = []
+        self._state = state if state is not None else LaunchState.load(state_path(config))
+        self._state_file = state_path(config)
+        self._launch_config = config
+        self._installed_this_run: set[str] = set()
+
+    def state(self, title: str, detail: str = "") -> None:
+        if self._on_state is not None:
+            try:
+                self._on_state(title, detail)
+            except Exception:
+                # A closed window must never break the pipeline.
+                pass
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    @property
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
+
+    # -- cleanup --------------------------------------------------------- #
+
+    def stop_backend(self) -> None:
+        if self.backend is not None and not self.backend.attached:
+            self.backend.stop()
+
+    def stop_dev_servers(self) -> None:
+        frontend_mod.stop_dev_servers(self.dev_servers, self.bus)
+        self.dev_servers = []
+
+    def stop_all(self) -> None:
+        self.stop_backend()
+        self.stop_dev_servers()
+
+    # -- helpers --------------------------------------------------------- #
+
+    def _save_state(self) -> None:
+        self._state.save(self._state_file)
+
+    def _record_deps_result(self, project: str, installed: bool) -> None:
+        """Persist the retry flag for one frontend project as soon as it is known."""
+        if installed:
+            self._state.node_deps_pending.pop(project, None)
+        else:
+            self._state.node_deps_pending[project] = True
+        self._save_state()
+
+    def _pending_node_projects(self, plan: WorkPlan, *, dry_run: bool) -> list[str]:
+        """Projects owed an npm install: this diff plus earlier flags, minus departed ones.
+
+        A flagged project whose ``package.json`` is gone can never be installed; it is
+        dropped from the record instead of blocking every later build.
+        """
+        repo = self.config.repo.path
+        pending: list[str] = []
+        departed: list[str] = []
+        for name in dict.fromkeys(
+            [*plan.node_projects, *(p for p, v in self._state.node_deps_pending.items() if v)]
+        ):
+            if (frontend_mod.project_directory(repo, name) / "package.json").is_file():
+                pending.append(name)
+            else:
+                departed.append(name)
+        if departed and not dry_run:
+            for name in departed:
+                self._state.node_deps_pending.pop(name, None)
+            self._save_state()
+        return pending
+
+    def _install_before_build(self, projects: Sequence[str], *, dry_run: bool) -> bool:
+        """Reinstall the owed node dependencies; False means the build must be skipped.
+
+        It is skipped when an install failed or the run was cancelled meanwhile.
+
+        The build scripts only run ``npm ci`` when vite is missing entirely, so a
+        checkout that already built once would compile new sources against stale
+        ``node_modules``.
+        """
+        if dry_run:
+            return True
+        if not self._state.frontend_pending:
+            # Persist the build obligation before clearing any node_deps_pending flag,
+            # so an interruption after npm ci still retries the build.
+            self._state.frontend_pending = True
+            self._save_state()
+        deps_ok = True
+        for relative in projects:
+            installed = frontend_mod.ensure_node_dependencies(
+                frontend_mod.project_directory(self.config.repo.path, relative),
+                self.bus,
+                timeout=self.config.frontend.build_timeout_seconds,
+                reinstall=True,
+            )
+            self._record_deps_result(relative, installed)
+            if installed:
+                self._installed_this_run.add(relative)
+            deps_ok = deps_ok and installed
+        if not deps_ok:
+            self.bus.write("前端依赖安装失败，跳过本次构建（下次启动会重试）")
+            return False
+        if self.cancelled:
+            # npm can take minutes; honour cancel() before starting a full build too.
+            # frontend_pending stays set, so the next launch still builds.
+            self.bus.write("已取消，跳过本次前端构建（下次启动会重试）")
+            return False
+        return True
+
+    def _plan_work(self, paths: Sequence[str]) -> WorkPlan:
+        """Decide what the update owes, from the diff alone.
+
+        Every step below can be skipped (a reused backend, ``--no-launch``) or
+        interrupted (Ctrl+C during ``uv sync`` or a build). Recording the obligation
+        up front means the next launch retries it instead of trusting an environment
+        it has no way to tell is stale.
+        """
+        config = self.config
+        if config.frontend.mode == "dev":
+            served = frontend_mod.dev_server_projects(
+                config.repo.path, config.frontend.dev_servers
+            )
+            # The projects with a dev server serve their own sources; everything else
+            # is only refreshed by a real build.
+            frontend = frontend_mod.static_frontend_changed(paths, served)
+            # A project the build compiles but no dev server serves still needs its
+            # dependencies reinstalled before that build (the script skips npm ci
+            # once vite exists).
+            built = frontend_mod.dev_server_projects(
+                config.repo.path, frontend_mod.BUILD_INSTALL_PROJECTS
+            )
+            projects = tuple(dict.fromkeys((*served, *built)))
+        else:
+            projects = frontend_mod.dev_server_projects(
+                config.repo.path, frontend_mod.BUILD_INSTALL_PROJECTS
+            )
+            frontend = frontend_mod.frontend_files_changed(paths)
+        return WorkPlan(
+            deps=frontend_mod.needs_dependency_sync(paths),
+            frontend=frontend,
+            node_projects=tuple(
+                project
+                for project in projects
+                if frontend_mod.node_dependencies_stale(paths, project)
+            ),
+        )
+
+    def _record_plan(self, plan: WorkPlan) -> None:
+        """Persist the plan before the first step runs; ``save`` is a no-op without a path."""
+        changed = False
+        if plan.deps and not self._state.deps_pending:
+            self._state.deps_pending = True
+            changed = True
+        if plan.frontend and not self._state.frontend_pending:
+            self._state.frontend_pending = True
+            changed = True
+        for project in plan.node_projects:
+            if not self._state.node_deps_pending.get(project):
+                self._state.node_deps_pending[project] = True
+                changed = True
+        if changed:
+            self._save_state()
+
+    def _fail(
+        self,
+        report: RunReport,
+        message: str,
+        *,
+        kind: str = KIND_STARTUP,
+        exit_code: int | None = None,
+        tail: int = 60,
+    ) -> PipelineResult:
+        failure = build_failure(message, exit_code=exit_code, log_tail=tuple(self.bus.tail(tail)))
+        self.bus.write(f"启动失败：{message}")
+        return PipelineResult(
+            ok=False,
+            report=report,
+            failure=failure,
+            backend=self.backend,
+            dev_servers=list(self.dev_servers),
+            kind=kind,
+        )
+
+    def run(self, *, dry_run: bool = False) -> PipelineResult:
+        config = self.config
+        repo = config.repo.path
+        report = RunReport(repo=str(repo))
+
+        if not gitops.is_git_checkout(repo):
+            self.bus.write(f"仓库检查失败：{repo} 不是 git 仓库")
+            return self._fail(
+                report, f"not a git repository: {repo}", kind=KIND_REPO, tail=40
+            )
+
+        branch = config.repo.branch
+        actual = gitops.current_branch(repo)
+        report.before = gitops.current_head(repo)
+        self.bus.write(
+            f"仓库：{repo}（分支 {branch}，当前 {actual or '?'}，HEAD {report.before[:9]}）"
+        )
+        if actual and actual not in {"HEAD", branch}:
+            self.bus.write(f"注意：当前检出的是 {actual}，不是配置里的 {branch}")
+
+        self.state("同步代码", f"{branch} · {report.before[:9]}")
+        outcome = gitops.update_checkout(
+            config,
+            self.bus,
+            dry_run=dry_run,
+            on_progress=lambda text: self.state("同步代码", text),
+        )
+        report.after = outcome.after
+        report.updated = outcome.updated
+        report.route = outcome.route
+        report.diverged = outcome.diverged
+        # A failed sync/build from the previous run must be retried even though
+        # this run has no new commits to diff against.
+        #
+        # Record what the pull owes before honouring cancel: the fast-forward already
+        # happened, so the next run must still sync/build what it brought in.
+        paths = gitops.changed_paths(repo, outcome.before, outcome.after)
+        plan = self._plan_work(paths)
+        if not dry_run:
+            # Written before the first step runs: whatever comes next may never happen
+            # (reused backend, --no-launch, Ctrl+C), and a lost flag is never retried.
+            self._record_plan(plan)
+
+        if self.cancelled:
+            self.stop_all()
+            return PipelineResult(ok=False, report=report, failure=build_failure("已取消"), kind=KIND_CANCELLED)
+
+        sync_failed = False
+        if plan.deps or self._state.deps_pending:
+            if self._state.deps_pending and not plan.deps:
+                self.bus.write("上次依赖同步未完成，本次重试")
+            self.state("同步依赖", "检测到 pyproject.toml / uv.lock 变化")
+            report.deps_synced = frontend_mod.sync_dependencies(config, self.bus, dry_run=dry_run)
+            sync_failed = not report.deps_synced
+            if not dry_run:
+                self._state.deps_pending = not report.deps_synced
+                self._save_state()
+        elif outcome.updated:
+            self.bus.write("依赖文件无变化，跳过 uv sync")
+
+        if config.frontend.mode == "dev":
+            report.frontend_action = "dev-server"
+            # The backend still serves the packaged frontends, so a fresh checkout, a
+            # previous failed build, or a change outside the dev-server projects needs
+            # one build before the dev server.
+            if (
+                plan.frontend
+                or frontend_mod.frontend_outputs_missing(repo)
+                or self._state.frontend_pending
+            ):
+                self.state("构建前端", "dev 模式需要一份静态产物，先构建一次")
+                # The build script skips npm ci once vite exists, and the dev-server
+                # step that would reinstall never runs when the backend is reused or
+                # launch is disabled: install what is owed before building.
+                deps_ok = self._install_before_build(
+                    self._pending_node_projects(plan, dry_run=dry_run), dry_run=dry_run
+                )
+                built = deps_ok and frontend_mod.build_frontend(config, self.bus, dry_run=dry_run)
+                if not dry_run:
+                    self._state.frontend_pending = not built
+                    self._save_state()
+                report.frontend_degraded = not built and frontend_mod.frontend_outputs_missing(repo)
+                if report.frontend_degraded:
+                    self.bus.write("前端产物缺失，页面可能不可用（下次启动会重试构建）")
+        else:
+            pending_projects = self._pending_node_projects(plan, dry_run=dry_run)
+            frontend_needed = (
+                plan.frontend
+                or frontend_mod.frontend_outputs_missing(repo)
+                or self._state.frontend_pending
+                or bool(pending_projects)
+            )
+            if frontend_needed:
+                if self._state.frontend_pending and not plan.frontend:
+                    self.bus.write("上次前端构建未完成，本次重试")
+                report.frontend_action = "build"
+                self.state("构建前端", "前端源码有变化")
+                deps_ok = self._install_before_build(pending_projects, dry_run=dry_run)
+                built = deps_ok and frontend_mod.build_frontend(config, self.bus, dry_run=dry_run)
+                if not dry_run:
+                    self._state.frontend_pending = not built
+                    self._save_state()
+                report.frontend_degraded = not built and frontend_mod.frontend_outputs_missing(repo)
+                if report.frontend_degraded:
+                    self.bus.write("前端产物缺失，页面可能不可用（下次启动会重试构建）")
+            else:
+                report.frontend_action = "skipped"
+                self.bus.write("前端源码无变化，跳过构建")
+
+        if self.cancelled:
+            self.stop_all()
+            return PipelineResult(ok=False, report=report, failure=build_failure("已取消"), kind=KIND_CANCELLED)
+
+        if not config.launch.enabled:
+            self.bus.write("配置里关闭了启动")
+            return PipelineResult(ok=True, report=report, dev_servers=[], kind="")
+
+        launch_config = config
+        if sync_failed:
+            # The explicit sync already failed and we chose to keep the existing
+            # environment; an implicit sync inside `uv run` would only fail again.
+            launch_config = dataclasses.replace(
+                config,
+                launch=dataclasses.replace(
+                    config.launch, command=without_implicit_sync(config.launch.command)
+                ),
+            )
+            if launch_config.launch.command != config.launch.command:
+                self.bus.write("依赖同步失败，本次以 uv run --no-sync 启动（沿用现有环境）")
+        self._launch_config = launch_config
+        backend = backend_mod.Backend(launch_config, self.bus)
+        self.backend = backend
+        self.state("启动后端", "正在拉起 N.E.K.O …")
+
+        if dry_run:
+            self.bus.write(f"（模拟）将启动：{' '.join(launch_config.launch.command)}")
+            report.ready = True
+            self.state("已就绪", "（模拟）")
+            return PipelineResult(ok=True, report=report, dev_servers=list(self.dev_servers))
+
+        snapshot = backend.try_attach()
+        if snapshot is not None:
+            # Reuse the verified snapshot: probing again could miss a service that
+            # exited in between and still report success.
+            report.attached = True
+            report.ready = snapshot.ready
+            report.instance_id = snapshot.instance_id
+            report.ports = dict(backend.ports)
+            if snapshot.ready:
+                self.bus.write("复用已在运行的后端，本次不启动前端 dev server")
+                self.state("已就绪", f"复用实例 {snapshot.instance_id[:8]}")
+                return PipelineResult(
+                    ok=True, report=report, backend=backend, dev_servers=[]
+                )
+            self.bus.write("复用实例在确认前失联，改为自行启动")
+
+        return self._spawn_and_wait(
+            backend, launch_config, report, paths=paths, dry_run=dry_run
+        )
+
+    def relaunch_backend(self) -> PipelineResult:
+        """Spawn a fresh backend generation after a storage-migration restart.
+
+        Skips git update, dependency sync, and frontend build: the checkout did not
+        change, only the data directory did.
+        """
+        config = self._launch_config
+        report = RunReport(repo=str(config.repo.path))
+        self.stop_dev_servers()
+        backend = backend_mod.Backend(config, self.bus)
+        self.backend = backend
+        self.state("重启后端", "存储位置已变更，正在重新拉起 N.E.K.O …")
+        self.bus.write("存储位置已变更，重新启动 N.E.K.O …")
+        return self._spawn_and_wait(backend, config, report, paths=(), dry_run=False)
+
+    def _spawn_and_wait(
+        self,
+        backend: backend_mod.Backend,
+        config: LauncherConfig,
+        report: RunReport,
+        *,
+        paths: Sequence[str],
+        dry_run: bool,
+    ) -> PipelineResult:
+        relaunches = 0
+        while True:
+            try:
+                backend.spawn()
+            except OSError as exc:
+                self.bus.write(f"启动失败：{exc}")
+                self.stop_dev_servers()
+                return self._fail(report, f"{exc}", tail=40)
+
+            self.state("等待就绪", "等待后端启动完成")
+            try:
+                result = backend_mod.wait_until_ready(
+                    backend,
+                    config,
+                    on_progress=lambda text: self.state("等待就绪", text),
+                    should_stop=lambda: self.cancelled,
+                )
+            except BaseException:
+                # The wait loop should not raise, but a crash here must not leave the
+                # backend we spawned holding the ports for the next launch.
+                self.stop_backend()
+                self.stop_dev_servers()
+                raise
+            if result.relaunch and not self.cancelled:
+                if relaunches < MAX_STARTUP_RELAUNCHES:
+                    relaunches += 1
+                    self.bus.write("启动期间存储位置已变更，重新启动 N.E.K.O …")
+                    self.state("重启后端", "存储位置已变更，正在重新拉起 N.E.K.O …")
+                    backend = backend_mod.Backend(config, self.bus)
+                    self.backend = backend
+                    continue
+                result = backend_mod.ReadyResult(
+                    ready=False,
+                    reason="存储迁移重启次数过多，未能就绪",
+                    exit_code=result.exit_code,
+                )
+            break
+
+        report.ready = result.ready
+        report.attached = result.attached
+        report.instance_id = result.instance_id
+        report.ports = dict(result.ports)
+
+        if not result.ready:
+            text = result.reason or "启动未完成"
+            # The backend we spawned is still alive on timeout; never leave it
+            # holding the ports for the next launch.
+            self.stop_backend()
+            self.stop_dev_servers()
+            if self.cancelled:
+                return PipelineResult(
+                    ok=False,
+                    report=report,
+                    failure=build_failure("已取消"),
+                    kind=KIND_CANCELLED,
+                )
+            return self._fail(report, text, exit_code=result.exit_code)
+
+        if result.attached:
+            backend.attached = True
+            backend.instance_id = result.instance_id
+            backend.ports = dict(result.ports)
+            self.bus.write("已有 N.E.K.O 实例就绪，复用该实例（本次不启动前端 dev server）")
+            self.state("已就绪", f"复用实例 {report.instance_id[:8]}")
+            return PipelineResult(
+                ok=True, report=report, backend=backend, dev_servers=[]
+            )
+
+        if config.frontend.mode == "dev":
+            # Started only now: the backend may have moved the plugin server off its
+            # default port, and vite must proxy to the port it actually negotiated.
+            # Drop lockfile paths for projects already reinstalled cleanly before the
+            # static build so dev startup does not run npm ci a second time.
+            dev_changed_paths = [
+                p
+                for p in paths
+                if not any(
+                    frontend_mod.node_dependencies_stale((p,), project)
+                    for project in self._installed_this_run
+                )
+            ]
+            self.state("启动前端 dev server", "热更新模式")
+            self.dev_servers = frontend_mod.start_dev_servers(
+                config,
+                self.bus,
+                dry_run=dry_run,
+                changed_paths=dev_changed_paths,
+                pending=self._state.node_deps_pending,
+                on_started=self.dev_servers.append,
+                on_deps_result=self._record_deps_result,
+                plugin_server_port=backend.plugin_server_port(),
+            )
+            if self.cancelled:
+                # npm install and waiting for vite can take minutes after readiness;
+                # cancel() during that window must not end in a successful result.
+                self.stop_all()
+                return PipelineResult(
+                    ok=False, report=report, failure=build_failure("已取消"), kind=KIND_CANCELLED
+                )
+            if backend.exited():
+                drain = getattr(backend, "drain_events", None)
+                if callable(drain):
+                    drain()
+                relaunch = getattr(backend, "relaunch_requested", None)
+                if not (backend.exit_code == 0 and callable(relaunch) and relaunch()):
+                    # The backend died while dev servers were installing/starting;
+                    # do not report ready with a dead backend. A clean storage-migration
+                    # exit is handed back so run_once() can spawn the next generation.
+                    self.stop_dev_servers()
+                    return self._fail(report, "后端进程提前退出", exit_code=backend.exit_code)
+            if not self.dev_servers:
+                self.bus.write("没有 dev server 成功启动，前端可能不可用")
+                report.frontend_action = "dev-server-failed"
+
+        self.state("已就绪", f"实例 {report.instance_id[:8]}")
+        self.bus.write(f"启动成功（实例 {report.instance_id[:8] or '?'}）")
+        return PipelineResult(
+            ok=True, report=report, backend=backend, dev_servers=list(self.dev_servers)
+        )
