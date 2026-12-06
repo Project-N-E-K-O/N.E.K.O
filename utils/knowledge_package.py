@@ -24,7 +24,15 @@ PACKAGE_FORMAT = "neko.knowledge-package"
 FORMAT_VERSION = 2
 PACKAGE_SUFFIX = ".neko-knowledge.zip"
 CHUNKING_VERSION = "neko-pack-chunks-v1"
-PROCESSING_VERSION = "neko-onnx-last-token-truncate-l2-v1"
+# Encoder processing a package's vectors were made with. v1: card text as is
+# (the packs published before the input prefixes). v2: card text behind the
+# model's "Document: " prefix, matched by queries behind "Query: ". Exports
+# carry the current version; both install (a v1 package's vectors are not
+# used by a v2 encoder, its text is, and the vectors are recomputed locally).
+PROCESSING_VERSION_V1 = "neko-onnx-last-token-truncate-l2-v1"
+PROCESSING_VERSION = "neko-onnx-last-token-truncate-l2-v2"
+# The model id names the processing too: v2 vectors live in another space.
+_MODEL_ID_SUFFIXES = {PROCESSING_VERSION_V1: "", PROCESSING_VERSION: "-qdprefix1"}
 _HASH = re.compile(r"[0-9a-f]{64}")
 _PACK_ID = re.compile(r"[a-z0-9][a-z0-9._-]{1,63}")
 _VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]{0,99}")
@@ -419,7 +427,7 @@ def _hash(value: Any) -> str:
 
 
 def validate_specification(value: Any, limits: PackageLimits = DEFAULT_LIMITS) -> dict:
-    """Check the single supported encoder contract, including actual file hashes."""
+    """Check one of the supported encoder contracts, including actual file hashes."""
     spec = _mapping(value, {"model_id", "profile", "dimension", "quantization",
                             "max_length", "weights_sha256", "processing_version"})
     dim = spec["dimension"]
@@ -427,9 +435,10 @@ def validate_specification(value: Any, limits: PackageLimits = DEFAULT_LIMITS) -
             or dim > limits.max_dimension or spec["profile"] != "local-text-retrieval-v1"
             or not isinstance(spec["quantization"], str) or spec["quantization"] not in {"int8", "fp32"}
             or type(spec["max_length"]) is not int or spec["max_length"] != 1024
-            or spec["processing_version"] != PROCESSING_VERSION):
+            or spec["processing_version"] not in _MODEL_ID_SUFFIXES):
         raise PackageError("package_unsupported_embedding_spec")
-    expected_id = f"{spec['profile']}-{dim}d-{spec['quantization']}-mlen{spec['max_length']}"
+    expected_id = (f"{spec['profile']}-{dim}d-{spec['quantization']}-mlen{spec['max_length']}"
+                   f"{_MODEL_ID_SUFFIXES[spec['processing_version']]}")
     if spec["model_id"] != expected_id:
         raise PackageError("package_embedding_identity_mismatch")
     weights = _mapping(spec["weights_sha256"], {"model", "external_data", "tokenizer"})

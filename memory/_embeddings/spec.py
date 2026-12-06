@@ -8,7 +8,9 @@ import threading
 
 from .resources import resource_file_identity
 
-PROCESSING_VERSION = "neko-onnx-last-token-truncate-l2-v1"
+# The knowledge-pack processing version (``utils.knowledge_package``): v2 is
+# the Query/Document-prefixed encoding memory uses as well.
+PROCESSING_VERSION = "neko-onnx-last-token-truncate-l2-v2"
 _cache_lock = threading.Lock()
 _fingerprints: dict[tuple, dict[str, str]] = {}
 _tokenizers: dict[tuple, object] = {}
@@ -21,9 +23,10 @@ def specification(service, *, max_length: int) -> dict | None:
     loading path. Any failure returns None, which affects knowledge packs only
     and never disables memory vectors. Digests are cached per file identity.
     """
-    # Knowledge packs carry the raw algorithm's id; memory's prefixed
-    # ``model_id()`` is not a pack identity.
-    model_id = service.knowledge_model_id()
+    # Knowledge packs carry the prefixed encoding's id, the one memory
+    # stamps; v1 packs (no prefixes, the id without its marker) are no
+    # longer produced.
+    model_id = service.model_id()
     if service.is_disabled() or not model_id:
         return None
     model_path = Path(service._model_file_path())

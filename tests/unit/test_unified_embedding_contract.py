@@ -63,7 +63,9 @@ def test_spec_and_full_token_count_do_not_load_or_mutate_native_tokenizer(tmp_pa
     spec = shared.spec()
     assert spec["dimension"] == service.dim()
     assert spec["max_length"] == embeddings.DEFAULT_VECTORS_MAX_LENGTH
-    assert shared.count_tokens(["x " * 20]) == [20]
+    # A card is counted with the "Document: " prefix it is embedded behind:
+    # "Document" and ":" are two more (unknown) tokens here.
+    assert shared.count_tokens(["x " * 20]) == [22]
     assert not service.is_available() and service._session is None
     assert path.read_bytes() == original
 
@@ -173,15 +175,14 @@ class _FakeService:
         return True
 
     async def embed(self, text, *, purpose, sticky_failure=True):
-        # Cards keep the unprefixed algorithm their packs were built with
-        # (#4489); what searches them takes the query form.
-        assert purpose in (EmbeddingPurpose.RAW, EmbeddingPurpose.QUERY)
+        # Cards take the document form, what searches them the query form.
+        assert purpose in (EmbeddingPurpose.DOCUMENT, EmbeddingPurpose.QUERY)
         self.calls.append(("embed", text, sticky_failure))
         self.purposes[text] = purpose
         return [1.0]
 
     async def embed_batch(self, texts, *, purpose, sticky_failure=True):
-        assert purpose is EmbeddingPurpose.RAW
+        assert purpose is EmbeddingPurpose.DOCUMENT
         self.calls.append(("embed_batch", list(texts), sticky_failure))
         self.running += 1
         self.peak = max(self.peak, self.running)
@@ -217,7 +218,7 @@ async def test_knowledge_documents_isolate_a_bad_row_without_disabling_memory():
     service = _FakeService()
 
     async def all_missing(texts, *, purpose, sticky_failure=True):
-        assert purpose is EmbeddingPurpose.RAW
+        assert purpose is EmbeddingPurpose.DOCUMENT
         service.calls.append(("embed_batch", list(texts), sticky_failure))
         return [None] * len(texts)
 
@@ -226,7 +227,7 @@ async def test_knowledge_documents_isolate_a_bad_row_without_disabling_memory():
     assert vectors == [[1.0], [1.0]]
     assert [call[0] for call in service.calls] == ["embed_batch", "embed", "embed"]
     # Retried alone, still as cards.
-    assert service.purposes == {"good": EmbeddingPurpose.RAW, "bad": EmbeddingPurpose.RAW}
+    assert service.purposes == {"good": EmbeddingPurpose.DOCUMENT, "bad": EmbeddingPurpose.DOCUMENT}
 
 
 async def test_knowledge_probe_batches_retry_alone_in_the_query_form():
