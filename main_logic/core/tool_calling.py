@@ -77,7 +77,10 @@ from config.prompts.prompts_memory import (
     RECALL_MEMORY_TOOL_FOUND_HEADER,
     _normalize_memory_prompt_lang,
 )
-from config.prompts.prompts_turn_context import RECALL_MEMORY_TIME_FALLBACK_HEADER
+from config.prompts.prompts_turn_context import (
+    RECALL_MEMORY_TIME_FALLBACK_HEADER,
+    RECALL_MEMORY_WINDOW_LIST_HEADER,
+)
 from ._shared import logger
 
 
@@ -1065,6 +1068,9 @@ class ToolCallingMixin:
         }
         if time_arg:
             post_body["time"] = time_arg
+            # A small window comes back whole, oldest first: asked "what did
+            # I do that evening", the query has no words to rank the day by.
+            post_body["list_window"] = True
         result_payload: dict = {}
         recall_request_ok = False  # Set true only when Memory Server actually returns successfully
         try:
@@ -1139,11 +1145,17 @@ class ToolCallingMixin:
             if isinstance(result_payload, dict)
             else False
         )
+        window_listing = (
+            bool(result_payload.get("window_listing"))
+            if isinstance(result_payload, dict)
+            else False
+        )
         rendered_text, kept_ids = await asyncio.to_thread(
             self._render_recall_block_with_ids,
             results,
             _lang,
             fallback_nearest=fallback_nearest,
+            window_listing=window_listing,
         )
         if recall_request_ok and kept_ids:
             sink = _recall_memory_ids_sink.get()
@@ -1163,26 +1175,37 @@ class ToolCallingMixin:
         _lang: str,
         *,
         fallback_nearest: bool = False,
+        window_listing: bool = False,
     ) -> tuple[str, list[str]]:
         """Render recall hits through the shared entry point and return the ids
         that survived the token budget (so passive turn context only excludes
-        memories the model actually received)."""
-        from config import RECALL_RENDER_TOTAL_MAX_TOKENS
+        memories the model actually received).
+
+        ``window_listing``: the results are a whole time window, oldest first
+        (the memory server checked it fits); it gets its own overview line and
+        ``RECALL_RENDER_WINDOW_LIST_MAX_TOKENS``."""
+        from config import RECALL_RENDER_TOTAL_MAX_TOKENS, RECALL_RENDER_WINDOW_LIST_MAX_TOKENS
         from memory.recall_render import render_recall_block
 
-        header_table = (
-            RECALL_MEMORY_TIME_FALLBACK_HEADER
-            if fallback_nearest
-            else RECALL_MEMORY_TOOL_FOUND_HEADER
-        )
+        if window_listing:
+            header_table = RECALL_MEMORY_WINDOW_LIST_HEADER
+            budget = RECALL_RENDER_WINDOW_LIST_MAX_TOKENS
+        else:
+            header_table = (
+                RECALL_MEMORY_TIME_FALLBACK_HEADER
+                if fallback_nearest
+                else RECALL_MEMORY_TOOL_FOUND_HEADER
+            )
+            budget = RECALL_RENDER_TOTAL_MAX_TOKENS
         block = render_recall_block(
             results, _lang,
             header_template=_loc(header_table, _lang),
+            total_max_tokens=budget,
         )
         if block.dropped:
             logger.info(
                 "[recall_memory] rendered block over %d tok budget; dropped "
-                "trailing %d entries", RECALL_RENDER_TOTAL_MAX_TOKENS, block.dropped,
+                "trailing %d entries", budget, block.dropped,
             )
         rendered_candidates = [
             item for item in (results or [])
@@ -1202,6 +1225,7 @@ class ToolCallingMixin:
         _lang: str,
         *,
         fallback_nearest: bool = False,
+        window_listing: bool = False,
     ) -> str:
         """Render recall hits through the shared entry point, with a header.
 
@@ -1226,6 +1250,7 @@ class ToolCallingMixin:
         """  # noqa: DOCSTRING_CJK
         text, _kept_ids = cls._render_recall_block_with_ids(
             results, _lang, fallback_nearest=fallback_nearest,
+            window_listing=window_listing,
         )
         return text
 

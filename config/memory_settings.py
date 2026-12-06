@@ -452,6 +452,13 @@ RECALL_RENDER_ENTRY_MAX_TOKENS = 400
 RECALL_RENDER_LINE_OVERHEAD_TOKENS = 40
 RECALL_RENDER_LINE_SEPARATOR_TOKENS = 1  # "\n": gap cost in take_lines_within_token_budget.
 RECALL_RENDER_TOTAL_MAX_TOKENS = 2204
+# Budget for a whole-window listing (HYBRID_RECALL_WINDOW_LIST_MAX), header included.
+# The memory server lists a window only when its conservative estimate (each entry at
+# min(text, ENTRY) + OVERHEAD + SEPARATOR, plus HEADER_RESERVE for the overview line) fits,
+# and ranks it as before otherwise, so the cap never cuts a day in half. The three recorded
+# windowed calls (18-24 entries) rendered to 766-962 tokens; 4000 leaves room for 30 longer ones.
+RECALL_RENDER_WINDOW_LIST_MAX_TOKENS = 4000
+RECALL_RENDER_WINDOW_LIST_HEADER_RESERVE_TOKENS = 100
 
 # ── Scoped batch extraction (segments form of write path /scoped_history) ────
 # Member memory extraction previously scaled with speaker count: one subject = one LLM
@@ -666,6 +673,12 @@ _assert_activity_bonus_reachable()
 HYBRID_RECALL_BUDGET_EACH = 4            # Per-channel (BM25 / embedding) top-K cap.
 HYBRID_RECALL_BUDGET_TOTAL = 8           # Total cap after RRF fusion (deduplicate both channels and take top N by score).
 HYBRID_RECALL_TIME_BUDGET = 8            # Maximum nearest entries returned for temporal recall (recall_memory time parameter).
+# The main chat's recall_memory with a time window: a window holding at most this many
+# entries comes back whole, oldest first, instead of the few best matches (owner decision
+# 2026-12-06). Asked "what did I do the evening before last", the query has no words to rank
+# by: in recorded runs the right entry sat 14th-18th of 20-26 in-window entries, outside the
+# top four per channel. Larger windows, and every other /query_memory caller, keep ranking.
+HYBRID_RECALL_WINDOW_LIST_MAX = 30
 HYBRID_RECALL_COSINE_THRESHOLD = 0.3     # cosine below threshold is irrelevant.
 HYBRID_RECALL_BM25_THRESHOLD = 0.1       # BM25 below threshold is irrelevant (retain small-pool exact matches).
 HYBRID_RECALL_RRF_K = 60                 # RRF constant (k=60, Elastic / OpenSearch default).
