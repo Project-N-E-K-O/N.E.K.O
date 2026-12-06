@@ -167,14 +167,17 @@ class _FakeService:
         self.gate.set()
         self.running = 0
         self.peak = 0
+        self.purposes = {}
 
     def is_available(self):
         return True
 
     async def embed(self, text, *, purpose, sticky_failure=True):
-        # Knowledge keeps the unprefixed algorithm its packs were built with (#4489).
-        assert purpose is EmbeddingPurpose.RAW
+        # Cards keep the unprefixed algorithm their packs were built with
+        # (#4489); what searches them takes the query form.
+        assert purpose in (EmbeddingPurpose.RAW, EmbeddingPurpose.QUERY)
         self.calls.append(("embed", text, sticky_failure))
+        self.purposes[text] = purpose
         return [1.0]
 
     async def embed_batch(self, texts, *, purpose, sticky_failure=True):
@@ -205,6 +208,7 @@ async def test_knowledge_index_batches_run_one_at_a_time_without_queueing_querie
         assert await second == [[1.0]]
     assert service.peak == 1
     assert ("embed", "question", False) in service.calls
+    assert service.purposes["question"] is EmbeddingPurpose.QUERY
     # Knowledge never asks memory for sticky failures.
     assert all(call[2] is False for call in service.calls)
 
@@ -221,3 +225,19 @@ async def test_knowledge_documents_isolate_a_bad_row_without_disabling_memory():
     vectors = await _SharedEmbedder(service).embed_documents(["good", "bad"])
     assert vectors == [[1.0], [1.0]]
     assert [call[0] for call in service.calls] == ["embed_batch", "embed", "embed"]
+    # Retried alone, still as cards.
+    assert service.purposes == {"good": EmbeddingPurpose.RAW, "bad": EmbeddingPurpose.RAW}
+
+
+async def test_knowledge_probe_batches_retry_alone_in_the_query_form():
+    service = _FakeService()
+
+    async def all_missing(texts, *, purpose, sticky_failure=True):
+        assert purpose is EmbeddingPurpose.QUERY
+        service.calls.append(("embed_batch", list(texts), sticky_failure))
+        return [None] * len(texts)
+
+    service.embed_batch = all_missing
+    vectors = await _SharedEmbedder(service).embed_queries(["晚安", "在吗"])
+    assert vectors == [[1.0], [1.0]]
+    assert service.purposes == {"晚安": EmbeddingPurpose.QUERY, "在吗": EmbeddingPurpose.QUERY}
