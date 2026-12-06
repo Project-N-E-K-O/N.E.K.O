@@ -1891,3 +1891,44 @@ async def test_same_preset_reselect_refreshes_after_refresh_and_rollback_save_bo
 
             await router_module.update_character_persona_selection(name, _DummyRequest(target))
             init_one_catgirl.assert_awaited_once_with(name, is_new=False)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["put", "delete"])
+async def test_shortcut_stays_off_when_recent_clear_and_rollback_save_both_failed(operation):
+    with TemporaryDirectory() as td:
+        config_manager = _make_config_manager(Path(td))
+        with patch("utils.config_manager._config_manager", config_manager):
+            router_module, init_one_catgirl, name, recent_path = await _setup_persona_recent_case(config_manager)
+            await router_module.update_character_persona_selection(
+                name,
+                _DummyRequest({"preset_id": "frail_younger_sister", "source": "settings", "i18n_language": "zh-CN"}),
+            )
+            target = {"preset_id": "empathetic_older_sister", "source": "settings", "i18n_language": "zh-CN"}
+
+            async def _attempt():
+                if operation == "put":
+                    return await router_module.update_character_persona_selection(name, _DummyRequest(target))
+                return await router_module.clear_character_persona_selection(name)
+
+            real_save = config_manager.asave_characters
+            saves = {"n": 0}
+
+            async def _save_then_fail(characters):
+                saves["n"] += 1
+                if saves["n"] > 1:
+                    raise OSError("disk gone")
+                await real_save(characters)
+
+            init_one_catgirl.reset_mock()
+            with patch.object(config_manager, "asave_characters", side_effect=_save_then_fail), patch.object(
+                router_module, "_clear_character_recent_history", AsyncMock(side_effect=RuntimeError("clear failed"))
+            ):
+                with pytest.raises(OSError, match="disk gone"):
+                    await _attempt()
+            # The new state stayed saved while the runtime was never refreshed.
+            init_one_catgirl.assert_not_awaited()
+
+            await _attempt()
+            init_one_catgirl.assert_awaited_once_with(name, is_new=False)

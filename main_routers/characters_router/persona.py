@@ -474,6 +474,9 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
     set_reserved(character_payload, "persona_override", override_payload)
     _clear_stale_generated_persona_prompt(character_payload)
     runtime_touched = False
+    # From the first save until a confirmed refresh, the saved persona may not
+    # match the live session; keep the shortcuts off for the whole window.
+    _PERSONA_RUNTIME_UNSYNCED.add(name)
     try:
         await config_manager.asave_characters(characters)
         await _clear_character_recent_history(config_manager, name)
@@ -535,6 +538,9 @@ async def _clear_character_persona_selection_serialized(name: str):
     delete_reserved(character_payload, "persona_override")
     _clear_stale_generated_persona_prompt(character_payload)
     runtime_touched = False
+    # From the first save until a confirmed refresh, the saved persona may not
+    # match the live session; keep the shortcuts off for the whole window.
+    _PERSONA_RUNTIME_UNSYNCED.add(name)
     try:
         await config_manager.asave_characters(characters)
         await _clear_character_recent_history(config_manager, name)
