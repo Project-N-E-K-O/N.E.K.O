@@ -3366,7 +3366,8 @@ class ExternalChannelAdapter:
                         "status": approval["status"],
                         "deduped": bool(approval.get("deduped", False)),
                         "limit_key": limit_key,
-                        "scope_key": resolved_scope,
+                        # A global limit is raised under ``global`` whatever scope was asked.
+                        "scope_key": str(approval.get("target_scope") or resolved_scope),
                         "delta": float(raw_delta),
                         "expires_at": approval["expires_at"],
                     },

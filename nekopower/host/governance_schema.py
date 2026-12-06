@@ -96,6 +96,11 @@ def build_limit_registry() -> dict[str, LimitSpec]:
     dimension, no cap is enforced and ``default`` serves only as a reference baseline).
     PR 4/4 consolidation / cross-session / side-answer limit keys are registered in PR 4/4
     alongside their runtime enforcement sites.
+    ``session_messages_per_hour`` and ``session_asks_per_hour`` are the hourly caps on
+    ``message_session`` / ``ask_session`` of any session (task agent or messenger dialogue),
+    read in ``MessagingMixin`` with ``scope_key="global"``. ``session_ask_max_requests`` is
+    the request ceiling of the copy that answers an ``ask_session`` of a session that is not
+    a messenger dialogue (those use ``dialogue_ask_max_requests``), fixed when it is asked.
     """
     specs = (
         LimitSpec(
@@ -177,6 +182,33 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             scope="channel",
             min_value=1.0,
             max_bonus=6.0,
+            enforced_by="always",
+        ),
+        LimitSpec(
+            key="session_messages_per_hour",
+            default=float(settings.SESSION_MESSAGES_PER_HOUR),
+            unit="count",
+            scope="global",
+            min_value=1.0,
+            max_bonus=80.0,
+            enforced_by="always",
+        ),
+        LimitSpec(
+            key="session_asks_per_hour",
+            default=float(settings.SESSION_ASKS_PER_HOUR),
+            unit="count",
+            scope="global",
+            min_value=1.0,
+            max_bonus=40.0,
+            enforced_by="always",
+        ),
+        LimitSpec(
+            key="session_ask_max_requests",
+            default=float(settings.SESSION_ASK_MAX_REQUESTS),
+            unit="requests",
+            scope="global",
+            min_value=1.0,
+            max_bonus=24.0,
             enforced_by="always",
         ),
     )
