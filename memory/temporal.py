@@ -479,6 +479,12 @@ def prompt_clock(at: datetime, *, today: date) -> str:
     return f"{prompt_date(at, today=today)} {at.strftime('%H:%M')}"
 
 
+# A merge that lost its facts' time is dated by its event start only this close
+# to the merge. Weekly review merges lines of the past week or two; the recorded
+# runs' merges with relative words were 12 days apart, older starts were events.
+MERGED_WORDING_MAX_DAYS = 14
+
+
 def entry_written_at(entry: dict) -> datetime | None:
     """When a memory line's wording dates from, or None when nothing parses.
 
@@ -488,8 +494,10 @@ def entry_written_at(entry: dict) -> datetime | None:
     legacy rows) -- not by its event start: a line written on the 3rd about
     "yesterday" has its event on the 2nd. The one exception is a merge result
     that lost that provenance: its ``created_at`` is the merge time, while its
-    wording was copied from older lines, so it takes the earlier of its event
-    start and ``created_at``.
+    wording was copied from older lines, so it takes its event start when that
+    is earlier -- but by at most ``MERGED_WORDING_MAX_DAYS``. An older start is
+    the event itself (a course begun in January), not the day the words were
+    said, and dating the line by it would make the review read it as long over.
     """
     if not isinstance(entry, dict):
         return None
@@ -507,7 +515,9 @@ def entry_written_at(entry: dict) -> datetime | None:
         isinstance(change, dict) and change.get('merged_from_id')
         for change in entry.get('modification_history') or ()
     )
-    if merged and start is not None and (written is None or start < written):
+    if merged and start is not None and (
+        written is None or written - timedelta(days=MERGED_WORDING_MAX_DAYS) <= start < written
+    ):
         return start
     return written or start
 

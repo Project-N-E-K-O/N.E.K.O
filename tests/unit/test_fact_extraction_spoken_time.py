@@ -135,9 +135,18 @@ async def test_late_received_messages_date_the_pinned_section_from_the_conversat
     monkeypatch.setattr("memory.facts.get_global_language_full", lambda: "zh-CN")
 
     await store.extract_facts(messages, "小天", fail_closed=True)
-    await store.extract_facts(messages, "小天", fail_closed=True, conversation_at=said - timedelta(days=3))
+    # The window's last row is the character's reply, past midnight: the prompt
+    # never shows it, so it must not date the pinned section.
+    await store.extract_facts(messages, "小天", fail_closed=True, conversation_at=said + timedelta(minutes=11))
+    await store.aextract_facts_and_detect_signals(
+        "小天", messages, conversation_at=said + timedelta(minutes=11), judge=False,
+    )
+    untimed = [HumanMessage(content="明天上午考科目二")]
+    await store.extract_facts(untimed, "小天", fail_closed=True, conversation_at=said - timedelta(days=3))
 
-    assert admitted == [said, said - timedelta(days=3)], "没给对话时刻时取最后一句的时刻；给了就照给的"
+    assert admitted == [said, said, said, said - timedelta(days=3)], (
+        "常驻区用提示词里的那个时刻（最后一句有时间的消息）；消息都没时间时才用调用方给的"
+    )
 
 
 @pytest.mark.asyncio

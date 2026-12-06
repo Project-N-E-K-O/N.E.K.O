@@ -218,7 +218,9 @@ class RenderAnnotator:
                 if isinstance(entry, dict):
                     self._section_of[id(entry)] = section_key
 
-    def tag(self, kind: str, entry: dict) -> str:
+    def tag(self, kind: str, entry: dict, *, dated: bool = True) -> str:
+        """The prefix for one bullet. ``dated=False``: a line that prints its
+        own time label (the past block's "N days ago") gets no second date."""
         number = len(self.lines) + 1
         entry_id = str(entry.get('id') or '')
         if kind == KIND_PERSONA:
@@ -245,7 +247,7 @@ class RenderAnnotator:
             marker = " P"
         else:
             marker = ""
-        written_at = None if kind == KIND_PINNED else entry_written_at(entry)
+        written_at = None if kind == KIND_PINNED or not dated else entry_written_at(entry)
         day = f" · {prompt_date(written_at, today=self._today)}" if written_at else ""
         return f"[{number}{marker}{day}] "
 

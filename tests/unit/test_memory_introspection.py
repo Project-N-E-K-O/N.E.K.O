@@ -221,6 +221,8 @@ async def test_annotated_render_matches_injected_render(tmp_path):
     assert by_id['m1'].entity == 'master' and not by_id['m1'].readonly
     assert by_id['r2'].entity == 'relationship', "冷却中的条目也要可编辑"
     assert by_id['c2'].kind == 'reflection'
+    past_number = by_id['c2'].number
+    assert f"- [{past_number}] [" in annotated, "过期区的行自带「多久前」标签，不再加编号日期"
     card = [line for line in annotator.lines.values() if line.text == '性格: 傲娇']
     assert card and card[0].readonly
     pinned_lines = [line for line in annotator.lines.values() if line.kind == 'pinned']
@@ -2112,6 +2114,15 @@ def test_tag_carries_the_day_the_wording_dates_from():
             'created_at': '2027-03-15T07:37:40', 'event_start_at': '2027-03-02T12:33:41',
             'modification_history': [{'old_text': '小满对出差烦', 'modified_at': '2027-03-15T07:37:40'}],
         }),
+        annotator.tag(KIND_REFLECTION, {
+            'id': 'r9', 'text': '小满在上游泳课，下周结课', 'entity': 'master',
+            'created_at': '2027-03-15T07:37:40', 'event_start_at': '2027-01-05T19:00:00',
+            'modification_history': merged_on_review_day,
+        }),
+        annotator.tag(KIND_REFLECTION, {
+            'id': 'r10', 'text': '小满去年搬过一次家', 'entity': 'master',
+            'created_at': '2027-03-02T12:33:41',
+        }, dated=False),
     ]
 
     assert tags == [
@@ -2126,6 +2137,8 @@ def test_tag_carries_the_day_the_wording_dates_from():
         '[9 · 03-03] ',  # written on the 3rd about the night before: not the event day
         '[10 · 03-01] ',  # the oldest fact behind it was noted on the 1st
         '[11 · 03-15] ',  # rewritten in place, not merged: its own time
+        '[12 · 03-15] ',  # merged, but a start months back is the event, not the wording
+        '[13] ',  # prints its own "N days ago" label (the past block)
     ]
 
     scoped = RenderAnnotator(mark_persona=True, today=date(2027, 3, 15))
@@ -2195,6 +2208,16 @@ def test_both_review_prompts_count_relative_words_from_the_line_date():
         'ja': '具体的な日付に換算して書き込まない', 'ko': '구체적인 날짜로 바꿔 적지 않음', 'ru': 'не превращая относительное слово в календарную дату',
         'es': 'sin convertir la expresión relativa en una fecha concreta', 'pt': 'sem converter a expressão relativa em uma data concreta',
     }
+    keep_when_unsure = {
+        'zh': '拿不准就保留', 'zh-TW': '拿不準就保留', 'en': 'keep it when unsure', 'ja': '迷うものは残す',
+        'ko': '애매하면 남겨 둠', 'ru': 'при сомнении оставляйте', 'es': 'si dudas, consérvalo', 'pt': 'na dúvida, mantenha',
+    }
+    later_parts = {
+        'zh': '条目里后面的内容可能更晚才记下', 'zh-TW': '條目裡後面的內容可能更晚才記下',
+        'en': 'later parts of the line may have been noted later', 'ja': '行の後半はもっと後に記録されたこともあります',
+        'ko': '줄의 뒷부분은 더 나중에 기록됐을 수도 있음', 'ru': 'более поздние части строки могли быть записаны позже',
+        'es': 'partes posteriores de la línea pueden ser de más tarde', 'pt': 'partes posteriores da linha podem ser de depois',
+    }
     for table in (MEMORY_INTROSPECTION_PROMPT, MEMORY_INTROSPECTION_SCOPED_PROMPT):
         assert set(table) == set(from_line_date)
         for lang, template in table.items():
@@ -2202,3 +2225,5 @@ def test_both_review_prompts_count_relative_words_from_the_line_date():
             stale = next(line for line in template.splitlines() if line.endswith('[stale]'))
             assert from_line_date[lang] in stale, lang
             assert no_dates[lang] in stale, "相对时间词不换算成日期写进条目，日期差一天也不会被存下来"
+            assert keep_when_unsure[lang] in stale, "拿不准是不是已经过去的保留，日期标早了也不会误压"
+            assert later_parts[lang] in template, "编号日期是最早那句话的日子，后面的话可能更晚"
