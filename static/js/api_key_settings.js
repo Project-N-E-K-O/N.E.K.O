@@ -1172,6 +1172,16 @@ function initProviderSelectDropdown(select) {
         menu.id = `${select.id}-menu`;
         trigger.id = `${select.id}-dropdown-trigger`;
         trigger.setAttribute('aria-controls', menu.id);
+        // Name the button after its label and the current option, so screen readers
+        // announce both; aria-label alone would hide the current value.
+        const labelSpan = document.querySelector(`label[for="${select.id}"] span`);
+        if (labelSpan) {
+            if (!labelSpan.id) labelSpan.id = `${select.id}-label-text`;
+            const current = trigger.querySelector('.api-provider-dropdown-current');
+            current.id = `${select.id}-dropdown-current`;
+            trigger.removeAttribute('aria-label');
+            trigger.setAttribute('aria-labelledby', `${labelSpan.id} ${current.id}`);
+        }
     }
 
     menu.appendChild(menuScroll);
