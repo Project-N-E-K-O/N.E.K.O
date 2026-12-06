@@ -115,6 +115,92 @@ def _has_generated_persona_selection_prompt(prompt_text: object) -> bool:
     return isinstance(prompt_text, str) and "<NEKO_PERSONA_SELECTION>" in prompt_text
 
 
+def _has_stale_generated_persona_prompt(character_payload: dict) -> bool:
+    if not isinstance(character_payload, dict):
+        return False
+    return _has_generated_persona_selection_prompt(get_reserved(
+        character_payload,
+        "system_prompt",
+        default=None,
+        legacy_keys=("system_prompt",),
+    ))
+
+
+# Persona fields whose change can alter what the model sees. ``selected_at``
+# and ``source`` are bookkeeping, except that a ``chat_sync`` source switches
+# prompt resolution to the stored guidance (checked separately).
+_PERSONA_SELECTION_BOOKKEEPING_KEYS = ("selected_at", "source")
+
+# Stored override sources that must always take the full path:
+# - chat_sync: prompt resolution uses the stored guidance, so a local
+#   re-selection changes what the model sees.
+# - self_settings: the AI-initiated switch clears recent history later, only
+#   while the override hash is unchanged; touching selected_at in that window
+#   would cancel the pending clear without clearing anything here. Reverts
+#   restore older sources, so the ledger is checked as well
+#   (``_has_pending_self_settings_change``).
+_PERSONA_SOURCES_WITHOUT_SHORTCUT = frozenset({"chat_sync", "self_settings"})
+
+# Characters whose live session may not match the saved persona: a rollback
+# could not rebuild it, or the manager was kept instead of recreated (session
+# still starting, or ending it failed). Same-value shortcuts are disabled for
+# them until a refresh recreates the manager. In-process only: a restart
+# rebuilds from config.
+_PERSONA_RUNTIME_UNSYNCED: set[str] = set()
+
+
+def _is_same_persona_reselection(
+    name: str,
+    existing_override: object,
+    new_override: dict,
+    source: str,
+    character_payload: dict,
+) -> bool:
+    """Return True when a PUT only re-confirms the already active preset.
+
+    Onboarding always takes the full path (it is the first-run flow and owns
+    the onboarding state). Any content difference (e.g. profile text built for
+    another language), a synced override, or a stale generated prompt that the
+    full path would strip all count as a real change.
+    """
+    if source == "onboarding":
+        return False
+    if name in _PERSONA_RUNTIME_UNSYNCED:
+        return False
+    if not isinstance(existing_override, dict) or not isinstance(new_override, dict):
+        return False
+    if str(existing_override.get("source") or "").strip() in _PERSONA_SOURCES_WITHOUT_SHORTCUT:
+        return False
+    if _has_stale_generated_persona_prompt(character_payload):
+        return False
+
+    def _content(override: dict) -> dict:
+        return {
+            key: value
+            for key, value in override.items()
+            if key not in _PERSONA_SELECTION_BOOKKEEPING_KEYS
+        }
+
+    return _content(existing_override) == _content(new_override)
+
+
+async def _has_pending_self_settings_change(name: str) -> bool:
+    """Return True if a self_settings change for ``name`` is unfinished or still owes a recent clear.
+
+    That flow clears recent history later, only while the stored override is
+    unchanged, so a same-value write in between would cancel the clear. Read
+    failures count as pending, which falls back to the full (clearing) path.
+    """
+    try:
+        from main_logic.self_settings.ledger import get_default_ledger
+
+        rows = await get_default_ledger().list_pending_reconciliation()
+    except Exception as e:
+        logger.warning(f"读取 self_settings 待处理记录失败，人格重选按完整路径处理: {e}")
+        return True
+    return any(str(row.get("lanlan_name") or "") == name for row in rows)
+
+
 def _clear_stale_generated_persona_prompt(character_payload: dict) -> None:
     if not isinstance(character_payload, dict):
         return
@@ -132,12 +218,33 @@ def _clear_stale_generated_persona_prompt(character_payload: dict) -> None:
             delete_reserved(character_payload, "system_prompt")
 
 
-async def _rollback_character_persona_selection_change(config_manager, previous_characters: dict) -> None:
+async def _rollback_character_persona_selection_change(
+    config_manager,
+    previous_characters: dict,
+    *,
+    name: str = "",
+    runtime_touched: bool = False,
+) -> None:
     await config_manager.asave_characters(previous_characters)
+    if not runtime_touched:
+        return
+    # The session may already run the new persona. Rebuild it from the restored
+    # config so a later same-value request (which skips the refresh) cannot
+    # leave the runtime out of sync with the saved settings.
+    try:
+        await _refresh_session_and_track_runtime_sync(name, previous_characters)
+    except Exception as e:
+        logger.error(f"回滚人格设定后重建会话失败: {e}")
 
 
-async def _refresh_character_session_after_persona_change(name: str, characters: dict) -> None:
-    """Restart the active session and recreate the manager without inheriting a dying reload WS."""
+async def _refresh_character_session_after_persona_change(name: str, characters: dict) -> bool:
+    """Restart the active session and recreate the manager without inheriting a dying reload WS.
+
+    Returns True when the runtime is known to follow the saved config: the
+    manager was recreated, or there is none. A retained manager (session still
+    starting, or still active because ending it failed) only gets a best-effort
+    hot update, so it is reported as not confirmed.
+    """
     session_manager = get_session_manager()
     is_current_catgirl = (name == characters.get('当前猫娘', ''))
     mgr = session_manager[name] if is_current_catgirl and name in session_manager else None
@@ -161,7 +268,10 @@ async def _refresh_character_session_after_persona_change(name: str, characters:
             logger.error(f"结束 session 时出错: {e}")
 
     initialize_one_character = get_init_one_catgirl()
+    manager_before_init = session_manager.get(name)
     await initialize_one_character(name, is_new=False)
+    manager_after_init = session_manager.get(name)
+    runtime_confirmed = manager_after_init is None or manager_after_init is not manager_before_init
     if reload_sent:
         refreshed_mgr = session_manager.get(name)
         if refreshed_mgr is not None:
@@ -179,6 +289,18 @@ async def _refresh_character_session_after_persona_change(name: str, characters:
                     refreshed_mgr._reload_generation = max(
                         getattr(refreshed_mgr, "_reload_generation", 0), 1
                     )
+    return runtime_confirmed
+
+
+async def _refresh_session_and_track_runtime_sync(name: str, characters: dict) -> None:
+    """Refresh the session and record whether the runtime now follows the saved config.
+
+    The character is marked unsynced before the refresh starts, so an exception
+    anywhere (including a failed rollback save afterwards) keeps the shortcuts off.
+    """
+    _PERSONA_RUNTIME_UNSYNCED.add(name)
+    if await _refresh_character_session_after_persona_change(name, characters):
+        _PERSONA_RUNTIME_UNSYNCED.discard(name)
 
 
 @router.get('/persona-presets')
@@ -322,12 +444,44 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
         return JSONResponse({'success': False, 'error': '无效的人格预设'}, status_code=400)
 
     previous_characters = copy.deepcopy(characters)
+    existing_override = get_reserved(character_payload, "persona_override", default=None)
+    if (
+        _is_same_persona_reselection(name, existing_override, override_payload, source, character_payload)
+        and not await _has_pending_self_settings_change(name)
+    ):
+        # Re-confirming the preset that is already active changes nothing the
+        # model sees, so keep recent history and the live session; only record
+        # the new selection time. ``source`` intentionally keeps how the preset
+        # was first chosen.
+        refreshed_override = copy.deepcopy(existing_override)
+        refreshed_override["selected_at"] = selected_at
+        set_reserved(character_payload, "persona_override", refreshed_override)
+        try:
+            await config_manager.asave_characters(characters)
+            if source == "manual_reselect":
+                await asyncio.to_thread(
+                    clear_manual_personality_reselect,
+                    config_manager=config_manager,
+                )
+        except Exception:
+            await _rollback_character_persona_selection_change(config_manager, previous_characters)
+            raise
+        return {
+            "success": True,
+            "selection": _build_persona_selection_payload(character_payload),
+        }
+
     set_reserved(character_payload, "persona_override", override_payload)
     _clear_stale_generated_persona_prompt(character_payload)
+    runtime_touched = False
+    # From the first save until a confirmed refresh, the saved persona may not
+    # match the live session; keep the shortcuts off for the whole window.
+    _PERSONA_RUNTIME_UNSYNCED.add(name)
     try:
         await config_manager.asave_characters(characters)
         await _clear_character_recent_history(config_manager, name)
-        await _refresh_character_session_after_persona_change(name, characters)
+        runtime_touched = True
+        await _refresh_session_and_track_runtime_sync(name, characters)
         if source == "manual_reselect":
             await asyncio.to_thread(
                 clear_manual_personality_reselect,
@@ -340,7 +494,12 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
                 config_manager=config_manager,
             )
     except Exception:
-        await _rollback_character_persona_selection_change(config_manager, previous_characters)
+        await _rollback_character_persona_selection_change(
+            config_manager,
+            previous_characters,
+            name=name,
+            runtime_touched=runtime_touched,
+        )
         raise
 
     return {
@@ -364,15 +523,36 @@ async def _clear_character_persona_selection_serialized(name: str):
     if not isinstance(character_payload, dict):
         return JSONResponse({'success': False, 'error': '角色不存在'}, status_code=404)
 
+    if (
+        get_reserved(character_payload, "persona_override", default=None) is None
+        and not _has_stale_generated_persona_prompt(character_payload)
+        and name not in _PERSONA_RUNTIME_UNSYNCED
+    ):
+        # Nothing to clear: the character already follows its card defaults.
+        return {
+            "success": True,
+            "selection": _build_persona_selection_payload(character_payload),
+        }
+
     previous_characters = copy.deepcopy(characters)
     delete_reserved(character_payload, "persona_override")
     _clear_stale_generated_persona_prompt(character_payload)
+    runtime_touched = False
+    # From the first save until a confirmed refresh, the saved persona may not
+    # match the live session; keep the shortcuts off for the whole window.
+    _PERSONA_RUNTIME_UNSYNCED.add(name)
     try:
         await config_manager.asave_characters(characters)
         await _clear_character_recent_history(config_manager, name)
-        await _refresh_character_session_after_persona_change(name, characters)
+        runtime_touched = True
+        await _refresh_session_and_track_runtime_sync(name, characters)
     except Exception:
-        await _rollback_character_persona_selection_change(config_manager, previous_characters)
+        await _rollback_character_persona_selection_change(
+            config_manager,
+            previous_characters,
+            name=name,
+            runtime_touched=runtime_touched,
+        )
         raise
 
     return {
