@@ -233,9 +233,6 @@ async def attach_internal_service_proof(
         ) from exc
 
 
-_attach_internal_service_proof = attach_internal_service_proof
-
-
 def attach_internal_service_proof_sync(
     request: httpx.Request,
     *,

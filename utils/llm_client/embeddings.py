@@ -113,10 +113,6 @@ class OpenAIEmbeddings:
         resp = self._client.embeddings.create(model=self.model, input=texts)
         return [item.embedding for item in resp.data]
 
-    async def aembed_query(self, text: str) -> list[float]:
-        resp = await self._aclient.embeddings.create(model=self.model, input=text)
-        return resp.data[0].embedding
-
     async def aclose(self) -> None:
         """Close underlying httpx clients (async path)."""
         await self._aclient.close()

@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from email.message import Message
 from typing import NamedTuple
-from urllib.parse import parse_qsl, urlparse, urlunparse
+from urllib.parse import urlparse, urlunparse
 
 
 OPENAI_TTS_DEFAULT_MODEL = "gpt-4o-mini-tts"

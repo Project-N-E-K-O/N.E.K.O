@@ -455,13 +455,6 @@ def _get_macos_locale() -> Optional[str]:
         return resolved
 
 
-def _reset_macos_locale_cache() -> None:
-    """Drop the cached macOS locale (tests only)."""
-    global _macos_locale_cache
-    with _macos_locale_lock:
-        _macos_locale_cache = _MACOS_LOCALE_UNSET
-
-
 def _read_macos_locale_uncached() -> Optional[str]:
     """Query the macOS ``defaults`` database; see ``_get_macos_locale``."""
     if platform.system() != 'Darwin':
@@ -1314,14 +1307,6 @@ def _mark_google_failed() -> None:
         if not _google_translate_failed_flag:
             _google_translate_failed_flag = True
             logger.info("⛔ [翻译服务] Google 翻译已被标记为不可用，本进程后续请求将直接跳过")
-
-
-def reset_google_translate_failure_flag() -> None:
-    """Reset the Google Translate failure flag (for tests or after network recovery)"""
-    global _google_translate_failed_flag
-    with _google_translate_failed_lock:
-        _google_translate_failed_flag = False
-        logger.info("🔄 [翻译服务] 已清除 Google 翻译失败标记")
 
 
 # Language-detection regexes.

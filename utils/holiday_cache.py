@@ -41,7 +41,7 @@ import asyncio
 import json
 import logging
 import threading
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from typing import TypedDict
 
@@ -442,10 +442,9 @@ async def get_nearest_holiday(lang: str) -> HolidayProximity | None:
 _CONSUMPTION_FILENAME = "holiday_consumption.json"
 _consumption_data: dict[str, dict] = {}
 _consumption_path: Path | None = None
-# Protects RMW on _consumption_data + atomic_write_json; covers both the
-# immediate-consume (get_holiday_or_weekend_hint) and deferred-commit
-# (commit_holiday_or_weekend_hint via asyncio.to_thread) paths against
-# concurrent writers in worker threads.
+# Protects RMW on _consumption_data + atomic_write_json; covers the
+# deferred-commit (commit_holiday_or_weekend_hint via asyncio.to_thread) path
+# against concurrent writers in worker threads.
 _consumption_lock = threading.Lock()
 
 _BUDGET_HOLIDAY = 3   # Statutory day budget shared across all statutory holiday days.
@@ -496,17 +495,6 @@ def _get_char_record(character: str) -> dict:
     if "periods" not in rec:
         rec["periods"] = {}
     return rec
-
-
-def _get_period_bucket(character: str, period: HolidayPeriod,
-                       bucket: str, budget: int) -> int:
-    """Get remaining uses for a specific bucket of a period."""
-    rec = _get_char_record(character)
-    period_key = period.start.isoformat()
-    period_rec = rec["periods"].get(period_key)
-    if period_rec is None:
-        return budget  # not initialised = full budget
-    return period_rec.get(bucket, budget)
 
 
 def _consume_period_bucket(character: str, period: HolidayPeriod,
@@ -586,45 +574,6 @@ except Exception:
 
 # Templates HOLIDAY_HINT_{TODAY,SOON,WEEK} and WEEKEND_HINT are imported
 # from config.prompts.prompts_proactive — see top of file.
-
-
-async def get_holiday_or_weekend_hint(lang: str, character: str) -> str | None:
-    """Return a holiday/weekend hint string if budget allows.
-
-    Returns ``None`` if budget exhausted or no event — caller should
-    produce **no** placeholder text.
-
-    This is a convenience wrapper that **immediately** consumes the budget.
-    For deferred consumption (e.g. greeting with abort checkpoints), use
-    :func:`preview_holiday_or_weekend_hint` + :func:`commit_holiday_or_weekend_hint`.
-    """
-    proximity = await get_nearest_holiday(lang)
-
-    if proximity is not None:
-        if not try_consume_holiday(character, proximity):
-            return None
-
-        name = proximity.period.display_name
-        lang_key = _holiday_hint_language_key(lang, HOLIDAY_HINT_TODAY)
-
-        if proximity.is_today:
-            tpl = HOLIDAY_HINT_TODAY.get(lang_key, HOLIDAY_HINT_TODAY['en'])
-            return tpl.format(name=name)
-        elif proximity.days_away <= 3:
-            tpl = HOLIDAY_HINT_SOON.get(lang_key, HOLIDAY_HINT_SOON['en'])
-            return tpl.format(name=name, days=proximity.days_away)
-        else:
-            tpl = HOLIDAY_HINT_WEEK.get(lang_key, HOLIDAY_HINT_WEEK['en'])
-            return tpl.format(name=name)
-
-    # No holiday → check weekend
-    if datetime.now().weekday() >= 5:
-        if not try_consume_weekend(character):
-            return None
-        lang_key = _holiday_hint_language_key(lang, WEEKEND_HINT)
-        return WEEKEND_HINT.get(lang_key, WEEKEND_HINT.get('en', ''))
-
-    return None
 
 
 # ── preview / commit (deferred consumption) ────────────────────────

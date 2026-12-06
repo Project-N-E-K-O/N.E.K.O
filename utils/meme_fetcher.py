@@ -19,11 +19,11 @@ import time
 import httpx
 import random
 import re
-from typing import List, Dict, Any, Optional, Union
+from typing import List, Dict, Any, Optional
 import sys
 import os
 import jmespath
-from urllib.parse import quote, quote_plus, urljoin, urlparse
+from urllib.parse import quote, urljoin
 
 try:
     from config import MEME_SOURCE_COOLDOWN_SECONDS, MEME_SOURCE_FAILURE_THRESHOLD
@@ -590,13 +590,6 @@ class MemeFetcher(_MemeSourceFetcher):
             logger.error(f"解析 Imgflip 搜索结果时出错: {e}")
             return []
 
-    async def search_memes(self, keyword: str, limit: int = 10) -> List[Dict[str, Any]]:
-        """Search image memes"""
-        return await self.search(keyword, limit, search_type="meme")
-
-    async def search_gifs(self, keyword: str, limit: int = 10) -> List[Dict[str, Any]]:
-        """Search GIF memes"""
-        return await self.search(keyword, limit, search_type="gif")
 
 MEME_HOT_KEYWORDS = [
     "funny", "cat", "dog", "surprised", "laugh", "happy", "sad", "angry",

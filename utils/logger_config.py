@@ -1005,18 +1005,6 @@ class RateLimitedEndpointFilter(logging.Filter):
             return False
         return 200 <= status_code < 300
 
-    def reset_timer(self, endpoint: str = None):
-        """
-        Reset timers
-        
-        Args:
-            endpoint: endpoint to reset; resets all when None
-        """
-        if endpoint:
-            self._last_log_times.pop(endpoint, None)
-        else:
-            self._last_log_times.clear()
-
 
 class ThrottledLogger:
     """

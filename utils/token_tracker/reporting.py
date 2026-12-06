@@ -192,9 +192,6 @@ def record_settings_state() -> None:
         pass
 
 
-AVATAR_TELEMETRY_TYPES = ("live2d", "vrm", "mmd", "pngtuber")
-
-
 def resolve_avatar_telemetry_type(catgirl: dict) -> str:
     """Map one character config to a low-cardinality avatar type: live2d / vrm / mmd / pngtuber / unknown.
 
