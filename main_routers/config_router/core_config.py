@@ -552,7 +552,10 @@ async def update_core_config(request: Request):
         core_cfg = deepcopy(existing_core_cfg)
         if _gptsovits_migrated and data.get('gptsovitsEnabled') is False and 'ttsModelProvider' not in data:
             # This very request turns the old switch off: it wins over the provider the
-            # one-time migration just derived from the same old config.
+            # one-time migration just derived from the same old config. Once the provider
+            # is stored (migrated earlier or picked by the user), it decides alone, as for
+            # any explicit provider since #1830: the old switch no longer turns it off,
+            # and no client in this repository sends that switch any more.
             if _tts_provider_before_migration is _MISSING:
                 core_cfg.pop('ttsModelProvider', None)
             else:
