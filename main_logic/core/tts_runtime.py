@@ -65,7 +65,11 @@ from utils.qwen_token_plan_tts import (
 )
 from utils.config_manager import _as_bool, get_reserved
 from utils.tts import provider_registry
-from utils.tts.native_voice_registry import is_free_preset_voice_id, resolve_native_voice_for_routing
+from utils.tts.native_voice_registry import (
+    is_free_lanlan_tech_route,
+    is_free_preset_voice_id,
+    resolve_native_voice_for_routing,
+)
 from utils.api_config_loader import get_livestream_config
 from threading import Thread
 from queue import Queue
@@ -2231,8 +2235,7 @@ class TtsRuntimeMixin:
             return False
         if (
             self._is_free_preset_voice
-            and self.core_api_type == 'free'
-            and 'lanlan.tech' in realtime_config.get('base_url', '')
+            and is_free_lanlan_tech_route(self.core_api_type, base_url)
         ):
             logger.info(f"{log_prefix}🆓 免费预设音色 '{self.voice_id}' 将直接传入 session config，不启动外部 TTS")
             return False
@@ -2298,9 +2301,9 @@ class TtsRuntimeMixin:
            livestream voice_id (bypassing the free_voices preset gate; the derived
            base_url no longer contains lanlan.tech)
         3. otherwise keep the original logic: deliver only when the character's
-           voice is a free preset, core_api_type='free' and base_url still points
-           at the lanlan.tech domain, to avoid leaking preset ids to non-lanlan
-           services. Overseas free (free + *.lanlan.app) yui / Gemini voices are
+           voice is a free preset and the session is the free service (core_api_type)
+           on its mainland route (utils.free_route), to avoid leaking preset ids to
+           other services. Overseas free (free + *.lanlan.app) yui / Gemini voices are
            remapped via free_intl by resolve_native_voice_for_routing and hit
            step 1 directly.
         """
@@ -2317,10 +2320,8 @@ class TtsRuntimeMixin:
             ls_voice = get_livestream_config().get('voice_id', '')
             if ls_voice:
                 return ls_voice
-        base_url = realtime_config.get('base_url', '') or ''
         if (self._is_free_preset_voice
-                and self.core_api_type == 'free'
-                and 'lanlan.tech' in base_url):
+                and is_free_lanlan_tech_route(self.core_api_type, realtime_config.get('base_url'))):
             return self.voice_id
         return None
 

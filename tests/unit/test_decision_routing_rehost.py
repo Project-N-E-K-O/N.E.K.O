@@ -51,6 +51,8 @@ _PROVIDER_OF = {
     "https://api.openai.com/v1/decisions": "openai",
     "https://www.lanlan.tech/text/v1": "free",
     "https://www.lanlan.app/text/v1": "free",
+    "https://www.lanlan.tech/text/v1/systemone": "free",
+    "https://www.lanlan.app/text/v1/systemone": "free",
 }
 
 

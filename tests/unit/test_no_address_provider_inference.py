@@ -42,22 +42,23 @@ EXCLUDED_FILES = {
 }
 
 # (file, literal) -> reason. Each is address handling that is not provider
-# identification for request shaping, or is scheduled for a later change.
-_FREE = "free-service (lanlan) checks: deferred to PR3"
+# identification for request shaping, or is excluded from this cleanup.
+_FREE_REALTIME = (
+    "free-service route inside the realtime client: realtime is excluded from #4458 (maintainer decision 5A)"
+)
+_FREE_PRODUCER = (
+    "free-service region rewrite (_adjust_free_api_url / _config_needs_region): the one place that produces "
+    "the free route, from the free profile's own address and the region verdict"
+)
 ALLOWED: dict[tuple[str, str], str] = {
     **{("config/activity_keywords.py", lit): "activity detection keywords (window titles / sites), not requests"
        for lit in ("anthropic.com", "console.anthropic.com", "openai.com", "platform.openai.com")},
     **{("main_logic/asr_client/workers/gemini.py", lit): "Google RPC error type parsing in the Gemini ASR worker"
        for lit in ("googleapis.com", "type.googleapis.com/google.rpc.ErrorInfo")},
-    ("main_logic/core/tts_runtime.py", "lanlan.tech"): _FREE,
-    ("main_logic/omni_realtime_client/_client.py", "lanlan.app"): _FREE + "; realtime (decision 5)",
-    ("main_logic/omni_realtime_client/_shared.py", "lanlan.app"): _FREE + "; realtime (decision 5)",
-    ("main_logic/omni_realtime_client/_shared.py", "lanlan.tech"): _FREE + "; realtime (decision 5)",
-    ("main_logic/omni_realtime_client/_transport.py", "lanlan.app"): _FREE + "; realtime (decision 5)",
-    ("main_logic/self_settings/service.py", "lanlan.tech"): _FREE,
-    ("main_logic/tts_client/workers/_step_protocol.py", "lanlan.app"): _FREE + "; TTS (A17)",
-    ("main_routers/characters_router/voice_preview.py", "lanlan.app"): _FREE,
-    ("main_routers/characters_router/voice_preview.py", "lanlan.tech"): _FREE,
+    ("main_logic/omni_realtime_client/_client.py", "lanlan.app"): _FREE_REALTIME,
+    ("main_logic/omni_realtime_client/_shared.py", "lanlan.app"): _FREE_REALTIME,
+    ("main_logic/omni_realtime_client/_shared.py", "lanlan.tech"): _FREE_REALTIME,
+    ("main_logic/omni_realtime_client/_transport.py", "lanlan.app"): _FREE_REALTIME,
     **{("main_routers/config_router/connectivity.py", lit): "display label of a probed URL (_identify_provider_label)"
        for lit in ("api.kimi.com", "api.moonshot.cn", "api.openai.com", "api.siliconflow.cn", "api.stepfun.com",
                    "api.xiaomimimo.com", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com",
@@ -77,9 +78,12 @@ ALLOWED: dict[tuple[str, str], str] = {
     **{("utils/api_config_loader.py", lit): "same-provider region: CosyVoice international clone model (TTS, A17)"
        for lit in ("dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com")},
     ("utils/chatgpt_auth/store.py", "auth.openai.com"): "key-leak guard: OAuth revocation endpoint must be OpenAI's",
-    ("utils/config_manager/core_config.py", "lanlan.app"): _FREE,
-    ("utils/config_manager/core_config.py", ".lanlan.tech"): _FREE,
-    ("utils/config_manager/core_config.py", "lanlan.tech"): _FREE,
+    ("utils/config_manager/core_config.py", "lanlan.app"): _FREE_PRODUCER,
+    ("utils/config_manager/core_config.py", ".lanlan.tech"): _FREE_PRODUCER,
+    ("utils/config_manager/core_config.py", "lanlan.tech"): _FREE_PRODUCER,
+    **{("utils/free_route.py", lit): "reads which free route the region rewrite produced; whether a slot is the "
+       "free service comes from its explicit type, passed in by the caller"
+       for lit in ("lanlan.tech", "lanlan.app")},
     **{("utils/config_manager/voice_storage.py", lit): "key-leak guard / region: CosyVoice keys by region (TTS, A17)"
        for lit in ("dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com")},
     **{("utils/dashscope_region.py", lit): "same-provider region selection (DashScope regions)"
@@ -91,8 +95,6 @@ ALLOWED: dict[tuple[str, str], str] = {
        "host check: Google's own Gemini hosts keep the genai SDK's default endpoint (byte-identical for the "
        "built-in provider); any other host is the user's proxy and gets base_url"
        for lit in ("generativelanguage.googleapis.com", "aiplatform.googleapis.com")},
-    **{("utils/decision_client/routing.py", lit): _FREE
-       for lit in ("lanlan.app", "lanlan.tech", "www.lanlan.app", "www.lanlan.tech")},
     **{("utils/decision_client/workspace.py", lit): "consistency check: Bailian workspace host validation"
        for lit in ("cn-hongkong.dashscope.aliyuncs.com", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com",
                    "dashscope-us.aliyuncs.com")},
