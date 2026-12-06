@@ -3057,68 +3057,79 @@ def _select_requested_song(
     (instead of the looser prefix / typo heuristics); the artist is checked
     the same way either way.
     """
+    best_item = None
+    best_score = 0.0
+    for item in search_results:
+        score = _requested_song_score(song_name, song_artist, item, strict_title=strict_title)
+        if score is not None and score > best_score:
+            best_item = item
+            best_score = score
+    return best_item
+
+
+def _requested_song_score(
+    song_name: str,
+    song_artist: str,
+    item: Dict[str, Any],
+    *,
+    strict_title: bool = False,
+) -> float | None:
+    """How well one search result matches the request; None when it is not the song."""
     target_name = _normalize_song_match_text(song_name)
     target_artist = _normalize_song_match_text(song_artist)
     if not target_name:
         return None
+    candidate_name = _normalize_song_match_text(str(item.get('name') or ''))
+    candidate_artist = _normalize_song_match_text(str(item.get('artist') or ''))
+    if not candidate_name:
+        return None
 
-    best_item = None
-    best_score = 0.0
-    for item in search_results:
-        candidate_name = _normalize_song_match_text(str(item.get('name') or ''))
-        candidate_artist = _normalize_song_match_text(str(item.get('artist') or ''))
-        if not candidate_name:
-            continue
+    title_ratio = difflib.SequenceMatcher(None, target_name, candidate_name).ratio()
+    exact = target_name == candidate_name
+    boundary_prefix = _is_song_title_boundary_prefix(song_name, str(item.get('name') or ''))
+    single_typo = (
+        len(target_name) >= 4
+        and abs(len(target_name) - len(candidate_name)) <= 1
+        and title_ratio >= 0.8
+    )
+    fuzzy_title = len(target_name) >= 4 and title_ratio >= 0.88
+    if strict_title:
+        # Admitted by the shared rule alone; the score keeps the real
+        # title comparison, so the exact title ranks first.
+        if not requested_title_matches(song_name, str(item.get('name') or '')):
+            return None
+    elif not (exact or boundary_prefix or single_typo or fuzzy_title):
+        return None
 
-        title_ratio = difflib.SequenceMatcher(None, target_name, candidate_name).ratio()
-        exact = target_name == candidate_name
-        boundary_prefix = _is_song_title_boundary_prefix(song_name, str(item.get('name') or ''))
-        single_typo = (
-            len(target_name) >= 4
-            and abs(len(target_name) - len(candidate_name)) <= 1
-            and title_ratio >= 0.8
-        )
-        fuzzy_title = len(target_name) >= 4 and title_ratio >= 0.88
-        if strict_title:
-            # Admitted by the shared rule alone; the score keeps the real
-            # title comparison, so the exact title ranks first.
-            if not requested_title_matches(song_name, str(item.get('name') or '')):
-                continue
-        elif not (exact or boundary_prefix or single_typo or fuzzy_title):
-            continue
-
-        artist_score = 1.0
-        if target_artist:
-            if not candidate_artist:
-                continue
-            artist_score = difflib.SequenceMatcher(
-                None, target_artist, candidate_artist
-            ).ratio()
-            artist_matches = (
-                target_artist in candidate_artist
-                or (
-                    len(candidate_artist) >= 2
-                    and candidate_artist in target_artist
-                )
-                or (
-                    len(target_artist) >= 4
-                    and len(candidate_artist) >= 4
-                    and artist_score >= 0.8
-                )
+    artist_score = 1.0
+    if target_artist:
+        if not candidate_artist:
+            return None
+        artist_score = difflib.SequenceMatcher(
+            None, target_artist, candidate_artist
+        ).ratio()
+        artist_matches = (
+            target_artist in candidate_artist
+            or (
+                len(candidate_artist) >= 2
+                and candidate_artist in target_artist
             )
-            if not artist_matches:
-                continue
-
-        title_score = 1.0 if exact else 0.95 if boundary_prefix else title_ratio
-        score = (
-            title_score
-            if not target_artist
-            else title_score * 0.75 + artist_score * 0.25
+            or (
+                len(target_artist) >= 4
+                and len(candidate_artist) >= 4
+                and artist_score >= 0.8
+            )
         )
-        if score > best_score:
-            best_item = item
-            best_score = score
-    return best_item
+        if not artist_matches:
+            return None
+
+    title_score = 1.0 if exact else 0.95 if boundary_prefix else title_ratio
+    score = (
+        title_score
+        if not target_artist
+        else title_score * 0.75 + artist_score * 0.25
+    )
+    return score
 
 
 # What may follow the requested title in a candidate's name: a version or
@@ -3165,15 +3176,16 @@ def _filter_requested_music_results(
         # Every candidate that is the requested song stays, the exact title
         # first: the audio check after this picks the first playable one, so
         # a dead link of one version does not hide another of the same song.
-        admitted = [
-            item for item in search_results
-            if _select_requested_song(requested_song, requested_artist, [item], strict_title=True)
-        ]
         wanted = _normalize_song_match_text(requested_song)
-        return sorted(
-            admitted,
-            key=lambda item: _normalize_song_match_text(str(item.get("name") or "")) != wanted,
-        )
+        scored = []
+        for item in search_results:
+            score = _requested_song_score(requested_song, requested_artist, item, strict_title=True)
+            if score is not None:
+                exact = _normalize_song_match_text(str(item.get("name") or "")) == wanted
+                scored.append((not exact, -score, item))
+        # Stable: equal keys keep the source's order.
+        scored.sort(key=lambda entry: entry[:2])
+        return [item for _, _, item in scored]
     if requested_song:
         match = _select_requested_song(
             requested_song,

@@ -29,7 +29,6 @@ when the reply ends.
 
 from __future__ import annotations
 
-import time
 import uuid
 from functools import partial
 from typing import Any, Callable
@@ -144,7 +143,7 @@ async def play(manager: Any, params: dict, is_stale: Callable[[], bool]) -> Acti
     # play leaves it to that one).
     if not await _send(_player_connections(manager, include_playback=True), payload):
         return ActionOutcome("no_player")
-    manager._toolkit_music_handed_at = time.monotonic()
+    manager._toolkit_music_handed_name = name
     return ActionOutcome(
         "handed_to_player",
         definitive=True,
@@ -157,10 +156,9 @@ async def stop(manager: Any, params: dict, is_stale: Callable[[], bool]) -> Acti
 
     state = music_context_state(manager)
     live = isinstance(state, dict) and state.get("state") in ("playing", "buffering", "paused")
-    handed_at = getattr(manager, "_toolkit_music_handed_at", None)
-    # A play handed over and never stopped since: what the stop ends, even
-    # when the page never sent a receipt for it.
-    pending = isinstance(handed_at, float)
+    # A play handed over and neither stopped nor reported ended since: what
+    # the stop ends, even when the page never sent a receipt for it.
+    pending = isinstance(getattr(manager, "_toolkit_music_handed_name", None), str)
     connections = _player_connections(manager, include_playback=True)
     if not connections:
         return ActionOutcome("no_player")
@@ -176,7 +174,7 @@ async def stop(manager: Any, params: dict, is_stale: Callable[[], bool]) -> Acti
     # reported yet must still stop.
     if not await _send(connections, payload):
         return ActionOutcome("no_player")
-    manager._toolkit_music_handed_at = None
+    manager._toolkit_music_handed_name = None
     return ActionOutcome("stopped" if (live or pending) else "nothing_playing", definitive=True)
 
 

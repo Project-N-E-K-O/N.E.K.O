@@ -214,6 +214,12 @@ def resolve_call(arguments: dict, manager: Any = None) -> tuple[Optional[Compone
     }
     if any(name not in params for name in action.required):
         return component, None, {}
+    # A model sometimes wraps one string in a list (``"artist": ["周杰伦"]``):
+    # read it as that string rather than lose it.
+    params = {
+        name: _unwrap_single_string(schemas.get(name, {}), value)
+        for name, value in params.items()
+    }
     if not all(_matches_type(schemas.get(name, {}), params[name]) for name in action.required):
         return component, None, {}
     # An optional parameter of the wrong type is dropped, not fatal.
@@ -233,6 +239,12 @@ _JSON_TYPES = {
     "object": (dict,),
     "boolean": (bool,),
 }
+
+
+def _unwrap_single_string(schema: Mapping[str, Any], value: Any) -> Any:
+    if schema.get("type") == "string" and isinstance(value, list) and len(value) == 1 and isinstance(value[0], str):
+        return value[0]
+    return value
 
 
 def _matches_type(schema: Mapping[str, Any], value: Any) -> bool:
