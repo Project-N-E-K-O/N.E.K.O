@@ -2708,7 +2708,7 @@ class UserProfileStore:
         master_card: Mapping[str, Any] | None = None,
         now: float | None = None,
     ) -> str:
-        """Render the main-dialog ``/new_dialog`` slice (<= 250 tokens)."""
+        """Render the main-dialog ``/new_dialog`` slice (``USER_PROFILE_DIALOG_RENDER_MAX_TOKENS``)."""
         chars = characters_data if characters_data is not None else self._load_characters_readonly()
         if chars is None or (character_name and not is_character_profile_shared(chars, character_name)):
             return ""

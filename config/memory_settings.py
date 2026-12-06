@@ -370,8 +370,13 @@ do not truncate mid-JSON-array and loop daily failures.
 USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS = 600
 """Minimum interval (seconds) between idle-loop user-profile disk scans."""
 
-USER_PROFILE_DIALOG_RENDER_MAX_TOKENS = 250
-"""Token budget for the main-dialog ``/new_dialog`` user profile slice."""
+USER_PROFILE_DIALOG_RENDER_MAX_TOKENS = 400
+"""Token budget for the main-dialog ``/new_dialog`` user profile slice.
+
+Was 250: in recorded long runs that was full from day 3 on (239 to 251
+tokens) while the profile held 15 to 21 entries of these three groups, so
+only 8 to 10 reached the dialog, the less recently updated half never. At
+400 most of them fit, all once entries follow the one-short-sentence rule."""
 
 USER_PROFILE_PROACTIVE_P1_RENDER_MAX_TOKENS = 200
 """Token budget for the proactive Phase 1 (interests/fatigue) profile slice."""
