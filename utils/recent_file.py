@@ -325,8 +325,12 @@ class _RecentFileLock:
                 raise RecentLockDirectoryError(
                     error.errno, f'unsafe recent lock directory: {directory} ({type(error).__name__}: {error})',
                 ) from error
-            if (not stat.S_ISDIR(info.st_mode) or (hasattr(os, 'getuid')
-                    and (info.st_uid != os.getuid() or info.st_mode & 0o077))):
+            # A Windows junction passes S_ISDIR. Re-pointed while one process holds a lock
+            # through it, it would hand the next process a lock file somewhere else.
+            if (not stat.S_ISDIR(info.st_mode)
+                    or getattr(info, 'st_file_attributes', 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    or (hasattr(os, 'getuid')
+                        and (info.st_uid != os.getuid() or info.st_mode & 0o077))):
                 raise RecentLockDirectoryError(errno.EACCES, f'unsafe recent lock directory: {directory}')
             try:
                 acquired = self._wait('file', self._acquire_file, deadline, report=blocking)

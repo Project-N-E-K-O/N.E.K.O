@@ -225,6 +225,25 @@ def test_windows_lock_directory_inherits_the_temp_acl(tmp_path, monkeypatch):
     assert result.stdout.split() == ['False', '0'], result.stdout
 
 
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows junctions')
+def test_recent_lock_rejects_a_junction_in_place_of_its_directory(tmp_path, monkeypatch):
+    """A junction passes S_ISDIR, and one re-pointed mid-lock would split the lock in two."""
+    monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
+    lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
+    directory = Path(lock._file.lock_file).parent
+    target = tmp_path / 'elsewhere'
+    target.mkdir()
+    subprocess.run(['cmd', '/c', 'mklink', '/J', str(directory), str(target)], capture_output=True, check=True)
+    try:
+        with pytest.raises(recent_file.RecentLockDirectoryError, match='unsafe recent lock directory'):
+            with lock:
+                pytest.fail('lock taken through a junction')
+        assert not lock.locked() and lock._holder is None
+        assert list(target.iterdir()) == []
+    finally:
+        os.rmdir(directory)  # Removes the junction only, never what it points to.
+
+
 def test_recent_lock_names_a_file_in_place_of_its_directory(tmp_path, monkeypatch):
     monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
     lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
