@@ -2396,6 +2396,13 @@ class ExternalChannelAdapter:
                         (channel_slug, prior),
                     ).fetchall()
                     interrupted = self._items_from_rows_conn(conn, held)
+                    # Rows of this claim the retention sweep ended move to the new token with
+                    # the rest (they stay done): a later resume still sees the whole claim.
+                    conn.execute(
+                        "UPDATE channel_messages SET lease_token = ? "
+                        "WHERE channel_slug = ? AND lease_token = ? AND status = 'done'",
+                        (lease_token, channel_slug, prior),
+                    )
                 else:
                     interrupted = interrupted[:1]
             batch = interrupted if interrupted else self._select_batch_conn(conn, channel_slug, items)
@@ -4827,15 +4834,15 @@ class ExternalChannelAdapter:
         if not session_dir:
             return False
         # The interrupted claim's rows: those claimed again now, and any the retention sweep ended
-        # meanwhile (they keep the claim's token), so its first line is the one it was given with.
-        prior = str(claim.items[0].get("prior_lease") or "")
+        # meanwhile (they kept the claim's token, and the claim moved them to its own), so its
+        # first line is the one it was given with.
         members: list[dict[str, Any]] = list(claim.items)
-        if prior:
+        if claim.lease_token:
             ended = await self._ledger.run(
                 lambda conn: conn.execute(
                     "SELECT id, direction, sender_id, sender_name, text FROM channel_messages "
                     "WHERE channel_slug = ? AND lease_token = ? AND status = 'done'",
-                    (claim.channel_slug, prior),
+                    (claim.channel_slug, claim.lease_token),
                 ).fetchall()
             )
             members.extend(

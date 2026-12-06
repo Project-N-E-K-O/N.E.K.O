@@ -1436,3 +1436,37 @@ async def test_no_host_raise_card_is_opened_when_the_window_ends_while_the_reque
         assert await _host_raise_cards(host) == []
     finally:
         await host.shutdown()
+
+
+
+@pytest.mark.asyncio
+async def test_a_claim_whose_first_message_expired_is_still_recognised_after_a_second_interruption(
+    tmp_path: Path,
+) -> None:
+    """First message expired, the rest continued, cut off again: the second restart still finds the
+    original prompt and only continues; the expired message stays ended."""
+    root = tmp_path / "host"
+    now = [_START]
+    turns1 = _Turns(block=True, record="full")
+    host1 = await _open_host(root, now, turns1)
+    old = now[0] - float(settings.MESSENGER_OUTBOX_TTL_SECONDS) - 60.0
+    a = await store_message(host1.ledger, external_message_id="m_twice_a", text="old first", lease_token="tok_twice",
+                            interruptions=1, created_at=old, **_DM_COMMON)
+    b = await store_message(host1.ledger, external_message_id="m_twice_b", text="newer second",
+                            lease_token="tok_twice", interruptions=1, created_at=now[0], **_DM_COMMON)
+    await _seed_record(root, host1, [
+        chr(10).join([_DM_INTRO, f"[M{a}] 10001: old first", f"[M{b}] 10001: newer second"])
+    ])
+    await host1.channel_adapter.kick_pending_channels()
+    await _wait_for(turns1.started)
+    assert turns1.prompts == [CHANNEL_TURN_INTERRUPTED_NOTICE]
+
+    turns2 = _Turns(record="full")
+    host2 = await _restart(host1, root, now, turns2)
+    try:
+        assert turns2.prompts == [CHANNEL_TURN_INTERRUPTED_NOTICE]
+        a_state = await message_state(host2.ledger, a)
+        assert a_state["status"] == "done" and a_state["outcome"] == "interrupted"
+        assert (await message_state(host2.ledger, b))["outcome"] == "replied"
+    finally:
+        await host2.shutdown()
