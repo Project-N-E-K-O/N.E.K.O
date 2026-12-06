@@ -1268,15 +1268,18 @@ class _ToolingMixin(_TurnContextMixin):
     def _tool_rounds_spent(self, tool_iter: int, slots) -> bool:
         """Whether round ``tool_iter`` is past this reply's tool budget.
 
-        ``max_tool_iterations`` for every reply; a reply that captured the
-        screen (a slot with a capture owner) may continue to
-        ``screen_tool_iterations``. Shared by both tool loops.
+        ``max_tool_iterations`` for every reply; a reply whose request
+        actually carries a screen image may continue to
+        ``screen_tool_iterations``. An imageless screen result (an invalid
+        request, a text-only receipt) keeps its slot for consent rechecks and
+        release but earns no extra rounds. Revoked image slots are already
+        gone from ``slots``. Shared by both tool loops.
         """
         if tool_iter < self.max_tool_iterations:
             return False
         if tool_iter >= getattr(self, "screen_tool_iterations", self.max_tool_iterations):
             return True
-        return not any(len(slot) > 4 and slot[4] is not None for slot in slots or ())
+        return not self._has_tool_image_slots(slots or ())
 
     def _tool_round_cap(self, slots) -> int:
         """The cap that ended a tool loop, for its log line."""

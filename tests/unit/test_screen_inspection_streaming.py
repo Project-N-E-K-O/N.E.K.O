@@ -815,19 +815,20 @@ def test_screen_evidence_after_the_user_message_belongs_to_its_reply(owner):
     assert "Synthetic Window" in history[3]["content"]
 
 
-def _scripted_tool_round(provider, name, call_id):
+def _scripted_tool_round(provider, name, call_id, arguments=None):
     from tests.unit.test_tool_calling import _GenaiChunk, _GenaiPart, _GenaiFunctionCall
 
     if provider == "gemini":
-        return [_GenaiChunk([_GenaiPart(function_call=_GenaiFunctionCall(name, id_=call_id))])]
+        return [_GenaiChunk([_GenaiPart(function_call=_GenaiFunctionCall(
+            name, args=arguments or {}, id_=call_id))])]
     return [LLMStreamChunk(content="", finish_reason="tool_calls", tool_call_deltas=[{
         "index": 0, "id": call_id, "type": "function",
-        "function": {"name": name, "arguments": "{}"},
+        "function": {"name": name, "arguments": json.dumps(arguments or {})},
     }])]
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
-@pytest.mark.parametrize("first", ["other_tool", "screen_captured", "screen_declined"])
+@pytest.mark.parametrize("first", ["other_tool", "screen_captured", "screen_declined", "screen_imageless"])
 async def test_only_a_reply_that_captured_the_screen_gets_extra_tool_rounds(provider, first, monkeypatch):
     from main_logic.tool_calling import ToolDefinition
     from tests.unit.test_tool_calling import _GenaiChunk, _GenaiPart
@@ -856,7 +857,9 @@ async def test_only_a_reply_that_captured_the_screen_gets_extra_tool_rounds(prov
     final = ([_GenaiChunk([_GenaiPart(text="Done looking.")])] if provider == "gemini"
              else [_text("Done looking."), _text("", "stop")])
     # A model that keeps calling tools until the loop stops it.
-    client.script = [_scripted_tool_round(provider, opening, "c0")] + [
+    # An invalid request passes both gates and keeps its owner, but no image.
+    arguments = {"operation": ""} if first == "screen_imageless" else None
+    client.script = [_scripted_tool_round(provider, opening, "c0", arguments)] + [
         _scripted_tool_round(provider, "look_up", f"c{index}") for index in range(1, 6)
     ] + [final]
     offered_tools = []
