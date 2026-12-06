@@ -417,3 +417,93 @@ def test_install_plan_streams_packaged_manifest(
         package_path=package,
         plugins_root=tmp_path / "plugins",
     ).plugin_id == "streamed"
+
+
+def test_install_plan_targets_active_generation_without_false_multi_install_block(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.application.plugins.gc import enqueue_pending_gc_in_draft
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+    )
+
+    source = _write_plugin(tmp_path / "source", "gen_upgrade", "2.0.0")
+    package_path = tmp_path / "gen_upgrade-2.0.0.neko-plugin"
+    build_plugin(source, package_path)
+    plugins_root = tmp_path / "plugins"
+    active_dir = _write_plugin(plugins_root / ".g" / "11223344", "gen_upgrade", "1.0.0")
+    _write_plugin(plugins_root / ".g" / "55667788", "gen_upgrade", "0.9.0")
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+
+    def _seed(draft: dict) -> None:
+        draft.setdefault("installs", {})[
+            make_install_key("user", ".g/11223344/gen_upgrade")
+        ] = {
+            "root_id": "user",
+            "rel_code_path": ".g/11223344/gen_upgrade",
+            "channel": "imported",
+            "reason": "user_requested",
+            "plugin_id": "gen_upgrade",
+            "removed": False,
+        }
+        enqueue_pending_gc_in_draft(draft, ".g/55667788/gen_upgrade", kind="code_gen")
+
+    store.mutate(_seed)
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(store.path))
+
+    plan = build_install_plan(package_path=package_path, plugins_root=plugins_root)
+    assert plan.action == "upgrade"
+    assert plan.confirmation_token == confirmation_token(
+        package_path=package_path,
+        target_dir=active_dir,
+    )
+    assert plan.directory_name == "gen_upgrade"
+    assert plan.current_version == "1.0.0"
+    assert plan.target_version == "2.0.0"
+
+
+def test_plugin_projects_detects_collisions_across_generation_flat_and_builtin_roots(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import plugin.settings as plugin_settings
+    from plugin.server.application import plugin_projects
+    from plugin.server.application.plugins.gc import enqueue_pending_gc_in_draft
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+    )
+
+    user_root = tmp_path / "user_plugins"
+    builtin_root = tmp_path / "builtin_plugins"
+    _write_plugin(user_root / ".g" / "aabbccdd", "gen_owned", "1.0.0")
+    _write_plugin(user_root / ".g" / "eeff0011", "gc_only", "1.0.0")
+    _write_plugin(user_root, "flat_owned", "1.0.0")
+    _write_plugin(builtin_root, "builtin_owned", "1.0.0")
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+
+    def _seed(draft: dict) -> None:
+        draft.setdefault("installs", {})[
+            make_install_key("user", ".g/aabbccdd/gen_owned")
+        ] = {
+            "root_id": "user",
+            "rel_code_path": ".g/aabbccdd/gen_owned",
+            "channel": "market",
+            "reason": "user_requested",
+            "plugin_id": "gen_owned",
+            "removed": False,
+        }
+        enqueue_pending_gc_in_draft(draft, ".g/eeff0011/gc_only", kind="code_gen")
+
+    store.mutate(_seed)
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(store.path))
+    monkeypatch.setattr(plugin_settings, "USER_PLUGIN_CONFIG_ROOT", user_root)
+    monkeypatch.setattr(plugin_settings, "BUILTIN_PLUGIN_CONFIG_ROOT", builtin_root)
+
+    assert plugin_projects._installed_root_owns_id(user_root, "gen_owned", host_state_store=store) is True
+    assert plugin_projects._installed_root_owns_id(user_root, "flat_owned", host_state_store=store) is True
+    assert plugin_projects._installed_root_owns_id(builtin_root, "builtin_owned", host_state_store=store) is True
+    assert plugin_projects._installed_root_owns_id(user_root, "gc_only", host_state_store=store) is False
+    assert plugin_projects._installed_root_owns_id(user_root, "brand_new_id", host_state_store=store) is False

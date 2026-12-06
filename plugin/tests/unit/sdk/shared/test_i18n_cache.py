@@ -239,7 +239,9 @@ def test_plugin_replacement_invalidates_timestamp_preserving_copy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from plugin.core import host as host_module
-    from plugin.server.application.plugins.installation_transactions import replace as replace_module
+    from plugin.server.application.plugins.installation_transactions import (
+        evict_replaced_plugin_modules,
+    )
 
     monkeypatch.setattr(host_module, "evict_cached_plugin_modules", lambda plugin_id: None)
     meta, locales = _plugin(tmp_path)
@@ -250,6 +252,6 @@ def test_plugin_replacement_invalidates_timestamp_preserving_copy(
     _write(target, {"plugin.name": "Dumb"})  # same byte length as "Demo"
     os.utime(target, ns=(before.st_atime_ns, before.st_mtime_ns))
 
-    replace_module._evict_replaced_plugin_modules("demo")
+    evict_replaced_plugin_modules("demo")
 
     assert load_plugin_i18n_from_meta(meta).t("plugin.name", locale="en") == "Dumb"

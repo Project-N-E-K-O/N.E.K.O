@@ -45,7 +45,7 @@ def test_reparse_point_is_detected_without_path_is_junction(
 ) -> None:
     reparse_attribute = 0x400
     monkeypatch.setattr(
-        migration_module.stat,
+        stat,
         "FILE_ATTRIBUTE_REPARSE_POINT",
         reparse_attribute,
         raising=False,
@@ -58,6 +58,35 @@ def test_reparse_point_is_detected_without_path_is_junction(
     )
 
     assert migration_module._is_link_or_junction(path) is True
+
+
+def test_onedrive_cloud_reparse_point_is_not_treated_as_link(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reparse_attribute = 0x400
+    monkeypatch.setattr(
+        stat,
+        "FILE_ATTRIBUTE_REPARSE_POINT",
+        reparse_attribute,
+        raising=False,
+    )
+    cloud_path = SimpleNamespace(
+        lstat=lambda: SimpleNamespace(
+            st_mode=stat.S_IFDIR,
+            st_file_attributes=reparse_attribute,
+            st_reparse_tag=0x9000001A,
+        )
+    )
+    junction_path = SimpleNamespace(
+        lstat=lambda: SimpleNamespace(
+            st_mode=stat.S_IFDIR,
+            st_file_attributes=reparse_attribute,
+            st_reparse_tag=0xA0000003,
+        )
+    )
+
+    assert migration_module._is_link_or_junction(cloud_path) is False
+    assert migration_module._is_link_or_junction(junction_path) is True
 
 
 @pytest.mark.asyncio
@@ -595,3 +624,363 @@ async def test_invalid_ledger_blocks_migration_without_overwrite(tmp_path: Path)
     ]
     assert ledger.read_text(encoding="utf-8") == "not-json"
     assert not (exec_root / "legacy").exists()
+
+
+@pytest.mark.asyncio
+async def test_host_state_legacy_layout_migrated_ids_prevents_resurrection(
+    tmp_path: Path,
+) -> None:
+    """A plugin recorded in HostStateStore.legacy_layout_migrated_ids never resurrects after uninstall."""
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    state_root = tmp_path / "user" / "plugins"
+    exec_root = tmp_path / "exec" / "plugins"
+    builtin_root = tmp_path / "builtin" / "plugins"
+    _write_plugin(state_root, "study_companion")
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+
+    first = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        builtin_root=builtin_root,
+        host_state_store=store,
+    )
+    assert first.migrated == ("study_companion",)
+    assert store.list_legacy_layout_migrated_ids() == ["study_companion"]
+
+    # Simulate upgrading to .g/, removing the flat dir and legacy ledger file, then uninstalling.
+    shutil.rmtree(exec_root / "study_companion")
+    ledger_path = state_root.parent / LAYOUT_LEDGER_FILENAME
+    ledger_path.unlink()
+
+    second = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        builtin_root=builtin_root,
+        host_state_store=store,
+    )
+    assert second.migrated == ()
+    assert second.skipped == ("study_companion",)
+    assert not (exec_root / "study_companion").exists()
+
+
+@pytest.mark.asyncio
+async def test_migration_skips_legacy_plugin_when_generation_install_already_exists(
+    tmp_path: Path,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+    )
+
+    state_root = tmp_path / "user" / "plugins"
+    exec_root = tmp_path / "exec" / "plugins"
+    builtin_root = tmp_path / "builtin" / "plugins"
+    _write_plugin(state_root, "study_companion")
+    gen_dir = _write_plugin(exec_root / ".g" / "1234abcd", "study_companion")
+    assert gen_dir.is_dir()
+
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+
+    def _seed(draft: dict[str, object]) -> None:
+        installs = draft["installs"]
+        assert isinstance(installs, dict)
+        installs[make_install_key("user", ".g/1234abcd/study_companion")] = {
+            "root_id": "user",
+            "rel_code_path": ".g/1234abcd/study_companion",
+            "channel": "market",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": None,
+            "installed_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+            "last_seen_at": "2026-01-01T00:00:00.000000Z",
+            "plugin_id": "study_companion",
+            "removed": False,
+        }
+
+    store.mutate(_seed)
+
+    result = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        builtin_root=builtin_root,
+        host_state_store=store,
+    )
+
+    assert result.migrated == ()
+    assert result.blocked == ()
+    assert result.skipped == ("study_companion",)
+    assert not (exec_root / "study_companion").exists()
+    assert store.list_legacy_layout_migrated_ids() == ["study_companion"]
+
+    # After uninstalling the .g/ generation, legacy copy must stay skipped and never resurrect.
+    shutil.rmtree(gen_dir)
+    store.mutate(lambda d: d["installs"].clear())
+    second = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        builtin_root=builtin_root,
+        host_state_store=store,
+    )
+    assert second.migrated == ()
+    assert second.skipped == ("study_companion",)
+    assert not (exec_root / "study_companion").exists()
+
+
+@pytest.mark.asyncio
+async def test_migration_fails_closed_when_host_state_corrupt_locked(
+    tmp_path: Path,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    state_root = tmp_path / "user" / "plugins"
+    exec_root = tmp_path / "exec" / "plugins"
+    _write_plugin(state_root, "study_companion")
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    store.path.write_text("{corrupt", encoding="utf-8")
+
+    result = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+
+    assert result.migrated == ()
+    assert result.blocked
+    assert not (exec_root / "study_companion").exists()
+
+
+@pytest.mark.asyncio
+async def test_migration_aborts_and_rolls_back_when_host_state_record_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    state_root = tmp_path / "user" / "plugins"
+    exec_root = tmp_path / "exec" / "plugins"
+    _write_plugin(state_root, "study_companion")
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    store.mutate(lambda _d: None)
+    monkeypatch.setattr(
+        store,
+        "mutate",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("host state write denied")),
+    )
+
+    result = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+
+    assert result.migrated == ()
+    assert [issue.code for issue in result.blocked] == [
+        "PLUGIN_LAYOUT_MIGRATION_HOST_STATE_WRITE_FAILED"
+    ]
+    assert not (exec_root / "study_companion").exists()
+
+
+@pytest.mark.asyncio
+async def test_migration_does_not_recreate_legacy_ledger_when_host_state_exists(
+    tmp_path: Path,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    state_root = tmp_path / "user" / "plugins"
+    exec_root = tmp_path / "exec" / "plugins"
+    _write_plugin(state_root, "study_companion")
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    store.mutate(lambda _d: None)
+    ledger_path = state_root.parent / LAYOUT_LEDGER_FILENAME
+    assert not ledger_path.exists()
+
+    result = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        ledger_path=ledger_path,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+
+    assert result.migrated == ("study_companion",)
+    assert result.blocked == ()
+    assert not ledger_path.exists()
+    assert store.list_legacy_layout_migrated_ids() == ["study_companion"]
+
+
+@pytest.mark.asyncio
+async def test_ledger_entry_and_destination_are_rolled_back_when_host_state_record_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    state_root = tmp_path / "user" / "plugins"
+    exec_root = tmp_path / "exec" / "plugins"
+    _write_plugin(state_root, "rollback_ledger")
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    assert not store.path.exists()
+
+    ledger_path = state_root.parent / LAYOUT_LEDGER_FILENAME
+    prior_entry = {
+        "plugin_id": "earlier_plugin",
+        "old_path": str(state_root / "earlier_plugin"),
+        "new_path": str(exec_root / "earlier_plugin"),
+        "manifest_sha256": "a" * 64,
+        "migrated_at": "2026-01-01T00:00:00Z",
+    }
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    ledger_path.write_text(
+        json.dumps({"version": 1, "entries": [prior_entry]}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        migration_module,
+        "_record_host_state_migrated_id",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("host state write denied")),
+    )
+
+    result = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        ledger_path=ledger_path,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+
+    assert result.migrated == ()
+    assert [issue.code for issue in result.blocked] == ["PLUGIN_LAYOUT_MIGRATION_IO_FAILED"]
+    assert not (exec_root / "rollback_ledger").exists()
+    persisted_ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    assert persisted_ledger["entries"] == [prior_entry]
+
+
+@pytest.mark.asyncio
+async def test_destination_is_preserved_when_ledger_rollback_also_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    state_root = tmp_path / "user" / "plugins"
+    exec_root = tmp_path / "exec" / "plugins"
+    _write_plugin(state_root, "rollback_ledger")
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    assert not store.path.exists()
+
+    ledger_path = state_root.parent / LAYOUT_LEDGER_FILENAME
+    prior_entry = {
+        "plugin_id": "earlier_plugin",
+        "old_path": str(state_root / "earlier_plugin"),
+        "new_path": str(exec_root / "earlier_plugin"),
+        "manifest_sha256": "a" * 64,
+        "migrated_at": "2026-01-01T00:00:00Z",
+    }
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    ledger_path.write_text(
+        json.dumps({"version": 1, "entries": [prior_entry]}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        migration_module,
+        "_record_host_state_migrated_id",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("host state write denied")),
+    )
+    real_write_ledger = migration_module._atomic_write_ledger
+    write_calls = {"count": 0}
+
+    def _fail_on_rollback_ledger(path: Path, payload: dict) -> None:
+        write_calls["count"] += 1
+        if write_calls["count"] >= 2:
+            raise OSError("ledger rollback write denied")
+        real_write_ledger(path, payload)
+
+    monkeypatch.setattr(
+        migration_module,
+        "_atomic_write_ledger",
+        _fail_on_rollback_ledger,
+    )
+
+    result = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        ledger_path=ledger_path,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+
+    assert write_calls["count"] == 2
+    assert result.migrated == ()
+    assert [issue.code for issue in result.blocked] == ["PLUGIN_LAYOUT_MIGRATION_IO_FAILED"]
+    assert (exec_root / "rollback_ledger" / "plugin.toml").is_file()
+    persisted_ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    assert [entry["plugin_id"] for entry in persisted_ledger["entries"]] == [
+        "earlier_plugin",
+        "rollback_ledger",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_promoted_rollback_uses_rmtree_long_and_falls_back_to_staging_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    state_root = tmp_path / "user" / "plugins"
+    exec_root = tmp_path / "exec" / "plugins"
+    _write_plugin(state_root, "rollback_busy")
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+
+    monkeypatch.setattr(
+        migration_module,
+        "_record_host_state_migrated_id",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("host state write denied")),
+    )
+
+    rmtree_long_calls: list[Path] = []
+    real_rmtree = shutil.rmtree
+
+    def _failing_rmtree_long(path: Path | str, **_kwargs: object) -> None:
+        rmtree_long_calls.append(Path(path))
+        raise OSError("locked destination")
+
+    def _failing_finally_staging_rmtree(path: Path | str, *args: object, **kwargs: object) -> None:
+        if Path(path).name.startswith(".neko-layout-v1-rollback_busy-"):
+            raise OSError("staging still locked during rollback")
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(migration_module, "rmtree_long", _failing_rmtree_long)
+    monkeypatch.setattr(shutil, "rmtree", _failing_finally_staging_rmtree)
+
+    result = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        ledger_path=state_root.parent / LAYOUT_LEDGER_FILENAME,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+
+    assert rmtree_long_calls == [exec_root / "rollback_busy"]
+    assert result.migrated == ()
+    assert not (exec_root / "rollback_busy").exists()
+    staging_leftovers = list(exec_root.glob(".neko-layout-v1-rollback_busy-*.staging"))
+    assert len(staging_leftovers) == 1
+
+    # On the next startup (without rollback failures), _cleanup_staging removes it cleanly.
+    monkeypatch.undo()
+    next_result = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        ledger_path=state_root.parent / LAYOUT_LEDGER_FILENAME,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+    assert str(staging_leftovers[0]) in next_result.cleaned_staging
+    assert not staging_leftovers[0].exists()

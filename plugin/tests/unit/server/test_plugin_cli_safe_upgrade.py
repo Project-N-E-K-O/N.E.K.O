@@ -2,27 +2,29 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
-import shutil
 from types import SimpleNamespace
 import zipfile
 
 import pytest
 
-from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.neko_plugin_cli.public import build_plugin
 from plugin.server.application.plugin_cli.service import (
     PluginCliService,
     _replacement_error_details,
 )
 from plugin.server.application.install_source.models import LockEntry
+from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.installation_transactions import (
-    ReplacePluginError,
-    replace_plugin,
-)
-from plugin.server.application.plugins.installation_transactions import (
-    replace as replacement_transaction,
+    InstallTransactionError,
+    InstallTransactionRequest,
+    PluginInstallationTransaction,
+    transaction as replacement_transaction,
 )
 from plugin.server.domain.errors import ServerDomainError
+from plugin.server.infrastructure.host_state_store import (
+    HostStateStore,
+    make_install_key,
+)
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -35,40 +37,36 @@ def _default_replacement_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
     async def no_op(_plugin_id: str) -> None:
         return None
 
-    monkeypatch.setattr(replacement_transaction, "_plugin_is_running", not_running)
-    monkeypatch.setattr(replacement_transaction, "_stop_plugin", no_op)
-    monkeypatch.setattr(replacement_transaction, "_start_plugin", no_op)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", not_running)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", no_op)
+    monkeypatch.setattr(replacement_transaction, "start_plugin", no_op)
 
 
-class _ManualTakeoverManager:
-    def __init__(self, entry: LockEntry) -> None:
-        self.entry = entry
-        self.is_degraded = False
-        self.restore_calls = 0
+def _build_manual_takeover_manager(
+    tmp_path: Path,
+    *,
+    plugins_root: Path,
+    builtin_root: Path | None = None,
+):
+    from plugin.server.application.install_source import (
+        InstallSourceManager,
+        PluginDirectoryScanner,
+    )
 
-    def entry_for_directory(
-        self,
-        _directory_path: Path,
-        *,
-        include_removed: bool = False,
-    ) -> LockEntry | None:
-        assert include_removed is False
-        return self.entry
-
-    def package_id_for_directory(self, _directory_path: Path) -> str:
-        return self.entry.package_id
-
-    def record_import(self, *, directory_path: Path, **_kwargs: object) -> None:
-        self.entry = replace(
-            self.entry,
-            directory_name=directory_path.name,
-            channel="imported",
-            updated_at="2026-08-29T00:00:01.000000Z",
-        )
-
-    def restore_entry_for_rollback(self, entry: LockEntry) -> None:
-        self.restore_calls += 1
-        self.entry = entry
+    resolved_builtin = builtin_root or (tmp_path / "builtin")
+    resolved_builtin.mkdir(parents=True, exist_ok=True)
+    plugins_root.mkdir(parents=True, exist_ok=True)
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    mgr = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=resolved_builtin,
+        user_root=plugins_root,
+        scanner=PluginDirectoryScanner(resolved_builtin, plugins_root, host_state_store=store),
+        host_state_store=store,
+    )
+    mgr.load()
+    mgr.reconcile()
+    return mgr
 
 
 def _manual_entry() -> LockEntry:
@@ -129,9 +127,48 @@ def test_package_validation_errors_use_stable_codes(
     assert domain_error.status_code == 400
 
 
+def _seed_active_generation(
+    tmp_path: Path,
+    plugin_id: str = "demo",
+    version: str = "1.0.0",
+) -> tuple[HostStateStore, PluginCodeCatalog, Path]:
+    plugins_root = tmp_path / "plugins"
+    store = HostStateStore(path=tmp_path / "host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=plugins_root,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+    rel_code_path, target = catalog.allocate_generation_dir(plugin_id)
+    (target / "plugin.toml").write_text(
+        f'[plugin]\nid = "{plugin_id}"\nversion = "{version}"\n',
+        encoding="utf-8",
+    )
+
+    def _seed(draft: dict[str, object]) -> None:
+        installs = draft.setdefault("installs", {})
+        assert isinstance(installs, dict)
+        installs[make_install_key("user", rel_code_path)] = {
+            "root_id": "user",
+            "rel_code_path": rel_code_path,
+            "channel": "imported",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": None,
+            "installed_at": "2026-08-29T00:00:00.000000Z",
+            "updated_at": "2026-08-29T00:00:00.000000Z",
+            "last_seen_at": "2026-08-29T00:00:00.000000Z",
+            "plugin_id": plugin_id,
+            "removed": False,
+        }
+
+    store.mutate(_seed)
+    return store, catalog, target
+
+
 def test_hash_mismatch_reason_survives_upgrade_rollback() -> None:
-    error = ReplacePluginError(
-        stage="install",
+    error = InstallTransactionError(
+        stage="prepare",
         rollback_status="completed",
         cause=ServerDomainError(
             code="PLUGIN_PACKAGE_HASH_MISMATCH",
@@ -141,25 +178,20 @@ def test_hash_mismatch_reason_survives_upgrade_rollback() -> None:
     )
 
     assert _replacement_error_details(error) == {
-        "stage": "install",
+        "stage": "prepare",
         "rollback_status": "completed",
         "cause_code": "PLUGIN_PACKAGE_HASH_MISMATCH",
     }
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_stage", ["install", "validate", "restart"])
+@pytest.mark.parametrize("failure_stage", ["prepare", "validate_channel", "restart"])
 async def test_safe_upgrade_restores_old_directory_after_each_failure(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     failure_stage: str,
 ) -> None:
-    target = tmp_path / "demo"
-    target.mkdir()
-    (target / "plugin.toml").write_text(
-        '[plugin]\nid = "demo"\nversion = "1.0.0"\n',
-        encoding="utf-8",
-    )
+    store, catalog, target = _seed_active_generation(tmp_path)
     profile = tmp_path / "profiles" / "demo"
     profile.mkdir(parents=True)
     (profile / "default.toml").write_text("version = 1\n", encoding="utf-8")
@@ -174,6 +206,7 @@ async def test_safe_upgrade_restores_old_directory_after_each_failure(
         path.write_text(content, encoding="utf-8")
     calls: list[str] = []
     start_attempts = 0
+    staged_dirs: list[Path] = []
 
     async def is_running(plugin_id: str) -> bool:
         assert plugin_id == "demo"
@@ -182,21 +215,20 @@ async def test_safe_upgrade_restores_old_directory_after_each_failure(
     async def stop(plugin_id: str) -> None:
         calls.append(f"stop:{plugin_id}")
 
-    async def install_new() -> dict[str, object]:
-        if failure_stage == "install":
-            raise RuntimeError("install failed")
-        target.mkdir()
-        (target / "plugin.toml").write_text(
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, object]:
+        staged_dirs.append(new_plugin_dir)
+        if failure_stage == "prepare":
+            raise RuntimeError("prepare failed")
+        new_plugin_dir.mkdir(parents=True, exist_ok=True)
+        (new_plugin_dir / "plugin.toml").write_text(
             '[plugin]\nid = "demo"\nversion = "2.0.0"\n',
             encoding="utf-8",
         )
-        profile.mkdir()
-        (profile / "default.toml").write_text("version = 2\n", encoding="utf-8")
         return {"ok": True}
 
-    async def validate_new() -> None:
-        if failure_stage == "validate":
-            raise RuntimeError("validate failed")
+    async def validate_new(_new_plugin_dir: Path) -> None:
+        if failure_stage == "validate_channel":
+            raise RuntimeError("validate_channel failed")
 
     async def start(plugin_id: str) -> None:
         nonlocal start_attempts
@@ -205,26 +237,40 @@ async def test_safe_upgrade_restores_old_directory_after_each_failure(
         if failure_stage == "restart" and start_attempts == 1:
             raise RuntimeError("restart failed")
 
-    monkeypatch.setattr(replacement_transaction, "_plugin_is_running", is_running)
-    monkeypatch.setattr(replacement_transaction, "_stop_plugin", stop)
-    monkeypatch.setattr(replacement_transaction, "_start_plugin", start)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", is_running)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", stop)
+    monkeypatch.setattr(replacement_transaction, "start_plugin", start)
+    monkeypatch.setattr(replacement_transaction, "evict_replaced_plugin_modules", lambda _pid: None)
+    monkeypatch.setattr(replacement_transaction, "revoke_hot_reload_recovery", lambda _pid: None)
 
-    with pytest.raises(ReplacePluginError, match=failure_stage):
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target, storage_root=storage_root),
-            install_new=install_new,
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        refresh_registry=None,
+        check_root_separation=False,
+    )
+
+    with pytest.raises(InstallTransactionError, match=failure_stage):
+        await tx.install_or_replace(
+            InstallTransactionRequest(
+                plugin_id="demo",
+                channel="imported",
+                migrate_profiles=False,
+            ),
+            prepare_payload=prepare_payload,
             validate_channel_specific=validate_new,
-            additional_targets=(profile,),
         )
 
     assert 'version = "1.0.0"' in (target / "plugin.toml").read_text(encoding="utf-8")
+    assert catalog.resolve_active_dir("demo", include_projects=False) == target
     assert (profile / "default.toml").read_text(encoding="utf-8") == "version = 1\n"
-    assert "stop:demo" in calls
-    assert "start:demo" in calls
+    if failure_stage == "restart":
+        assert "stop:demo" in calls
+        assert "start:demo" in calls
     for path, content in expected_state.items():
         assert path.read_text(encoding="utf-8") == content
-    assert not list((tmp_path / ".upgrade-backups").glob("demo.bak.*"))
-    assert not list((profile.parent / ".upgrade-backups").glob("demo.bak.*"))
+    assert len(staged_dirs) == 1
+    assert not staged_dirs[0].exists()
 
 
 @pytest.mark.asyncio
@@ -232,77 +278,108 @@ async def test_safe_upgrade_replaces_plugin_and_cleans_backup_on_success(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    target = tmp_path / "demo"
-    target.mkdir()
-    (target / "plugin.toml").write_text(
-        '[plugin]\nid = "demo"\nversion = "1.0.0"\n',
-        encoding="utf-8",
-    )
+    store, catalog, old_dir = _seed_active_generation(tmp_path)
     calls: list[str] = []
 
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, object]:
+        new_plugin_dir.mkdir(parents=True, exist_ok=True)
+        (new_plugin_dir / "plugin.toml").write_text(
             '[plugin]\nid = "demo"\nversion = "2.0.0"\n',
             encoding="utf-8",
         )
         return {"ok": True}
 
-    async def cleanup_backup(path: Path) -> None:
-        calls.append(f"cleanup:{path.name}")
-        shutil.rmtree(path)
+    orig_gc_run = replacement_transaction.PluginGarbageCollector.run
+
+    def record_gc_run(self):
+        calls.append("cleanup:gc")
+        return orig_gc_run(self)
 
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_true(),
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_stop_plugin",
+        "stop_plugin",
         lambda plugin_id: _record(calls, f"stop:{plugin_id}"),
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_start_plugin",
+        "start_plugin",
         lambda plugin_id: _record(calls, f"start:{plugin_id}"),
     )
-    monkeypatch.setattr(replacement_transaction, "remove_directory", cleanup_backup)
+    monkeypatch.setattr(
+        replacement_transaction,
+        "evict_replaced_plugin_modules",
+        lambda plugin_id: calls.append(f"evict:{plugin_id}"),
+    )
+    monkeypatch.setattr(
+        replacement_transaction,
+        "revoke_hot_reload_recovery",
+        lambda _plugin_id: None,
+    )
+    monkeypatch.setattr(replacement_transaction.PluginGarbageCollector, "run", record_gc_run)
 
-    result = await replace_plugin(
-        layout=resolve_plugin_layout("demo", target),
-        install_new=install_new,
-        validate_channel_specific=lambda: _async_none(),
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        refresh_registry=None,
+        check_root_separation=False,
+    )
+    result = await tx.install_or_replace(
+        InstallTransactionRequest(
+            plugin_id="demo",
+            channel="imported",
+            migrate_profiles=False,
+        ),
+        prepare_payload=prepare_payload,
     )
 
     assert result.restarted is True
     assert result.rollback_status == "not_needed"
-    assert result.backup_dir.name.startswith("demo.bak.")
-    assert 'version = "2.0.0"' in (target / "plugin.toml").read_text(encoding="utf-8")
-    assert calls[0:2] == ["stop:demo", "start:demo"]
-    assert calls[2].startswith("cleanup:demo.bak.")
-    assert not result.backup_dir.exists()
+    assert 'version = "2.0.0"' in (result.plugin_dir / "plugin.toml").read_text(encoding="utf-8")
+    assert calls == ["stop:demo", "evict:demo", "start:demo", "cleanup:gc"]
+    assert not old_dir.exists()
 
 
 @pytest.mark.asyncio
-async def test_rollback_keeps_targets_that_were_not_backed_up(tmp_path: Path) -> None:
-    target = tmp_path / "demo"
-    backup = tmp_path / ".upgrade-backups" / "demo.bak"
-    backup.mkdir(parents=True)
-    (backup / "plugin.toml").write_text("version = 1\n", encoding="utf-8")
+async def test_rollback_keeps_targets_that_were_not_backed_up(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store, catalog, target = _seed_active_generation(tmp_path)
     profile = tmp_path / "profiles" / "demo"
     profile.mkdir(parents=True)
     (profile / "default.toml").write_text("user_value = true\n", encoding="utf-8")
 
-    restored = await replacement_transaction._rollback_targets(
-        targets=(target, profile),
-        backups={target: backup},
-        preexisting_targets=frozenset({target, profile}),
-        remove_created_targets=False,
+    monkeypatch.setattr(
+        replacement_transaction,
+        "plugin_is_running",
+        lambda _plugin_id: _async_false(),
     )
 
-    assert restored is True
-    assert (target / "plugin.toml").read_text(encoding="utf-8") == "version = 1\n"
+    async def fail_install(_new_plugin_dir: Path) -> dict[str, object]:
+        raise RuntimeError("boom")
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        refresh_registry=None,
+        check_root_separation=False,
+    )
+    with pytest.raises(InstallTransactionError, match="prepare"):
+        await tx.install_or_replace(
+            InstallTransactionRequest(
+                plugin_id="demo",
+                channel="imported",
+                migrate_profiles=False,
+            ),
+            prepare_payload=fail_install,
+        )
+
+    assert 'version = "1.0.0"' in (target / "plugin.toml").read_text(encoding="utf-8")
     assert (profile / "default.toml").read_text(encoding="utf-8") == "user_value = true\n"
 
 
@@ -311,40 +388,60 @@ async def test_safe_upgrade_removes_profile_created_by_failed_install(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    target = tmp_path / "demo"
-    target.mkdir()
-    (target / "plugin.toml").write_text("version = 1\n", encoding="utf-8")
-    profile = tmp_path / "profiles" / "demo"
+    """Validation failure restores the original code directory and cleans up staged replacement."""
+    store, catalog, target = _seed_active_generation(tmp_path)
+    staged_dirs: list[Path] = []
 
-    async def install_new() -> dict[str, object]:
-        target.mkdir()
-        (target / "plugin.toml").write_text(
-            '[plugin]\nid = "demo"\nversion = 2\n',
+    async def prepare_payload(new_plugin_dir: Path) -> dict[str, object]:
+        staged_dirs.append(new_plugin_dir)
+        new_plugin_dir.mkdir(parents=True, exist_ok=True)
+        (new_plugin_dir / "plugin.toml").write_text(
+            '[plugin]\nid = "demo"\nversion = "2.0.0"\n',
             encoding="utf-8",
         )
-        profile.mkdir(parents=True)
-        (profile / "default.toml").write_text("new_value = true\n", encoding="utf-8")
+        (new_plugin_dir / "new_only.txt").write_text("new", encoding="utf-8")
         return {"ok": True}
 
-    async def validate_new() -> None:
+    async def validate_new(_new_plugin_dir: Path) -> None:
         raise RuntimeError("validation failed")
 
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_true(),
     )
+    monkeypatch.setattr(
+        replacement_transaction,
+        "stop_plugin",
+        lambda _plugin_id: _async_none(),
+    )
+    monkeypatch.setattr(
+        replacement_transaction,
+        "start_plugin",
+        lambda _plugin_id: _async_none(),
+    )
 
-    with pytest.raises(ReplacePluginError, match="validate"):
-        await replace_plugin(
-            layout=resolve_plugin_layout("demo", target),
-            install_new=install_new,
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        refresh_registry=None,
+        check_root_separation=False,
+    )
+    with pytest.raises(InstallTransactionError, match="validate_channel"):
+        await tx.install_or_replace(
+            InstallTransactionRequest(
+                plugin_id="demo",
+                channel="imported",
+                migrate_profiles=False,
+            ),
+            prepare_payload=prepare_payload,
             validate_channel_specific=validate_new,
-            additional_targets=(profile,),
         )
 
-    assert (target / "plugin.toml").read_text(encoding="utf-8") == "version = 1\n"
-    assert not profile.exists()
+    assert 'version = "1.0.0"' in (target / "plugin.toml").read_text(encoding="utf-8")
+    assert not (target / "new_only.txt").exists()
+    assert len(staged_dirs) == 1
+    assert not staged_dirs[0].exists()
 
 
 async def _async_none() -> None:
@@ -403,7 +500,6 @@ def _rewrite_package_manifest_id(package_path: Path, package_id: str) -> None:
 async def test_manifestless_rollback_restores_preferences_independently_of_approval(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    _isolate_runtime_overrides: dict,
     initially_pending: bool,
     code_remains: bool,
 ) -> None:
@@ -425,7 +521,8 @@ async def test_manifestless_rollback_restores_preferences_independently_of_appro
     sentinel = target / "data" / "user.txt"
     sentinel.write_text("retained", encoding="utf-8")
     initial = {"demo": {"enabled": False, "auto_start": True}, "unrelated": False}
-    _isolate_runtime_overrides.update(deepcopy(initial))
+    runtime_overrides.set_runtime_override("demo", False, auto_start=True)
+    runtime_overrides.set_runtime_override("unrelated", False)
     pending = {"demo"} if initially_pending else set()
     cleared = []
 
@@ -447,14 +544,15 @@ async def test_manifestless_rollback_restores_preferences_independently_of_appro
     monkeypatch.setattr(service_module, "mark_autostart_pending", mark)
     monkeypatch.setattr(service_module, "clear_autostart_pending", clear)
 
-    async def failed_replace(**_kwargs):
+    service = PluginCliService()
+
+    def failed_extract(**_kwargs):
         assert runtime_overrides.get_runtime_auto_start_override("demo") is False
         if code_remains:
             (target / "plugin.toml").write_text('[plugin]\nid="demo"\n', encoding="utf-8")
-        raise ReplacePluginError(stage="install", rollback_status="restored", cause=RuntimeError("synthetic failure"))
+        raise RuntimeError("synthetic failure")
 
-    monkeypatch.setattr(replacement_transaction, "replace_plugin", failed_replace)
-    service = PluginCliService()
+    monkeypatch.setattr(service, "_extract_single_plugin_into_dir_sync", failed_extract)
     plan = await service.plan_install(package=str(package_path))
     assert plan["manifestless_state"] is True
     with pytest.raises(ServerDomainError) as exc_info:
@@ -467,7 +565,7 @@ async def test_manifestless_rollback_restores_preferences_independently_of_appro
     expected = deepcopy(initial)
     if code_remains:
         expected["demo"]["auto_start"] = False
-    assert _isolate_runtime_overrides == expected
+    assert runtime_overrides.load_runtime_overrides() == expected
     runtime_overrides.reset_cache_for_testing()
     assert runtime_overrides.load_runtime_overrides() == expected
     assert pending == ({"demo"} if initially_pending or code_remains else set())
@@ -535,7 +633,7 @@ async def test_service_replaces_with_new_same_or_old_version_without_touching_us
     )
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_false(),
     )
 
@@ -550,12 +648,15 @@ async def test_service_replaces_with_new_same_or_old_version_without_touching_us
     )
 
     assert result["operation"] == expected_operation
-    installed_manifest = (plugins_root / "demo" / "plugin.toml").read_text(encoding="utf-8")
+    installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+    assert installed_dir.name == "demo"
+    assert installed_dir.parent.parent == plugins_root / ".g"
+    installed_manifest = (installed_dir / "plugin.toml").read_text(encoding="utf-8")
     assert f'version = "{target_version}"' in installed_manifest
-    assert (plugins_root / "demo" / "data" / "resource.json").read_text(
+    assert (installed_dir / "data" / "resource.json").read_text(
         encoding="utf-8"
     ) == "new-package-resource\n"
-    assert not (plugins_root / "demo" / "data" / "removed.json").exists()
+    assert not (installed_dir / "data" / "removed.json").exists()
     for path, content in expected_state.items():
         assert path.read_text(encoding="utf-8") == content
 
@@ -598,7 +699,7 @@ async def test_service_rejects_changed_target_before_stopping(
     async def unexpected_stop(plugin_id: str) -> None:
         stop_calls.append(plugin_id)
 
-    monkeypatch.setattr(replacement_transaction, "_stop_plugin", unexpected_stop)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", unexpected_stop)
     with pytest.raises(ServerDomainError) as exc_info:
         await service.install(
             package=str(package_path),
@@ -658,7 +759,11 @@ async def test_service_rejects_unsafe_upgrade_plan_paths_before_backup(
         return object()
 
     monkeypatch.setattr(service, "plan_install", unsafe_plan_install)
-    monkeypatch.setattr(replacement_transaction, "replace_plugin", unexpected_upgrade)
+    monkeypatch.setattr(
+        replacement_transaction.PluginInstallationTransaction,
+        "install_or_replace",
+        unexpected_upgrade,
+    )
 
     with pytest.raises(ValueError, match=field):
         await service.install(
@@ -706,7 +811,7 @@ async def test_service_backs_up_profile_by_package_id_during_upgrade(
     async def not_running(_plugin_id: str) -> bool:
         return False
 
-    monkeypatch.setattr(replacement_transaction, "_plugin_is_running", not_running)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", not_running)
 
     service = PluginCliService()
     plan = await service.plan_install(package=str(package_path))
@@ -718,7 +823,10 @@ async def test_service_backs_up_profile_by_package_id_during_upgrade(
     )
 
     assert result["operation"] == "upgrade"
-    assert 'version = "2.0.0"' in (plugins_root / "demo" / "plugin.toml").read_text(encoding="utf-8")
+    installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+    assert installed_dir.name == "demo"
+    assert installed_dir.parent.parent == plugins_root / ".g"
+    assert 'version = "2.0.0"' in (installed_dir / "plugin.toml").read_text(encoding="utf-8")
     assert (profile_dir / "default.toml").read_text(encoding="utf-8") == "old_profile = true\n"
     assert (profile_dir / "custom.toml").read_text(encoding="utf-8") == "custom = true\n"
 
@@ -759,7 +867,7 @@ async def test_service_uses_custom_profile_root_with_recorded_package_identity(
     async def not_running(_plugin_id: str) -> bool:
         return False
 
-    monkeypatch.setattr(replacement_transaction, "_plugin_is_running", not_running)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", not_running)
 
     service = PluginCliService()
     plan = await service.plan_install(
@@ -872,8 +980,9 @@ async def test_local_manual_takeover_fails_closed_when_install_source_is_degrade
     build_plugin(source, package_path)
     plugins_root = tmp_path / "plugins"
     _write_plugin(plugins_root, "demo", "1.0.0")
-    manager = _ManualTakeoverManager(_manual_entry())
-    manager.is_degraded = True
+    manager = _build_manual_takeover_manager(tmp_path, plugins_root=plugins_root)
+    manager._enter_degraded_locked("test_degraded")
+    manager.reconcile()
 
     import plugin.settings as plugin_settings
     import plugin.server.application.plugin_cli.service as service_module
@@ -907,7 +1016,7 @@ async def test_local_package_manual_takeover_requires_bound_plan_and_records_imp
     manual_dir = _write_plugin(plugins_root, "demo", "1.0.0")
     (manual_dir / "manual.py").write_text("ORIGINAL = True\n", encoding="utf-8")
     profiles_root = tmp_path / "profiles"
-    manager = _ManualTakeoverManager(_manual_entry())
+    manager = _build_manual_takeover_manager(tmp_path, plugins_root=plugins_root)
 
     import plugin.settings as plugin_settings
     import plugin.server.application.plugin_cli.service as service_module
@@ -919,7 +1028,7 @@ async def test_local_package_manual_takeover_requires_bound_plan_and_records_imp
     monkeypatch.setattr(service_module, "get_install_source_manager", lambda: manager)
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_false(),
     )
 
@@ -938,7 +1047,8 @@ async def test_local_package_manual_takeover_requires_bound_plan_and_records_imp
     )
 
     assert result["operation"] == "upgrade"
-    assert manager.entry.channel == "imported"
+    entry = manager.find_active_user_entry("demo")
+    assert entry is not None and entry.channel == "imported"
     assert not (manual_dir / "manual.py").exists()
 
 
@@ -956,15 +1066,19 @@ async def test_local_manual_takeover_reloads_ownership_inside_operation_lock(
     manual_dir = _write_plugin(plugins_root, "demo", "1.0.0")
     sentinel = manual_dir / "manual.py"
     sentinel.write_text("ORIGINAL = True\n", encoding="utf-8")
-    manager = _ManualTakeoverManager(_manual_entry())
+    manager = _build_manual_takeover_manager(tmp_path, plugins_root=plugins_root)
     load_calls = 0
 
     def reload_changed_owner() -> None:
         nonlocal load_calls
         load_calls += 1
-        manager.entry = _managed_entry()
+        manager.host_state_store.mutate(
+            lambda draft: draft["installs"][make_install_key("user", "demo")].update(
+                {"channel": "imported", "package_id": "demo"}
+            )
+        )
 
-    manager.load = reload_changed_owner  # type: ignore[attr-defined]
+    monkeypatch.setattr(manager, "load", reload_changed_owner)
 
     import plugin.settings as plugin_settings
     import plugin.server.application.plugin_cli.service as service_module
@@ -1005,7 +1119,7 @@ async def test_local_manual_takeover_leaves_unowned_package_profile_untouched(
     profile_dir.mkdir(parents=True)
     sentinel = profile_dir / "custom.toml"
     sentinel.write_text("belongs_to_user = true\n", encoding="utf-8")
-    manager = _ManualTakeoverManager(_manual_entry())
+    manager = _build_manual_takeover_manager(tmp_path, plugins_root=plugins_root)
 
     import plugin.settings as plugin_settings
     import plugin.server.application.plugin_cli.service as service_module
@@ -1021,7 +1135,7 @@ async def test_local_manual_takeover_leaves_unowned_package_profile_untouched(
     monkeypatch.setattr(service_module, "get_install_source_manager", lambda: manager)
 
     monkeypatch.setattr(
-        replacement_transaction, "_plugin_is_running", lambda _plugin_id: _async_false(),
+        replacement_transaction, "plugin_is_running", lambda _plugin_id: _async_false(),
     )
     service = PluginCliService()
     plan = await service.plan_install(package=str(package_path))
@@ -1033,9 +1147,13 @@ async def test_local_manual_takeover_leaves_unowned_package_profile_untouched(
         confirmation_token=str(plan["confirmation_token"]),
     )
     assert result["profile_dir"] is None
-    assert manager.entry.channel == "imported"
+    entry = manager.find_active_user_entry("demo")
+    assert entry is not None and entry.channel == "imported"
     assert sentinel.read_text(encoding="utf-8") == "belongs_to_user = true\n"
-    assert manual_dir.is_dir()
+    installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+    assert installed_dir.is_dir()
+    assert installed_dir.name == "demo"
+    assert installed_dir.parent.parent == plugins_root / ".g"
 
 
 @pytest.mark.asyncio
@@ -1052,7 +1170,7 @@ async def test_local_manual_takeover_revalidates_backup_after_stop(
     manual_dir = _write_plugin(plugins_root, "demo", "1.0.0")
     sentinel = manual_dir / "manual.py"
     sentinel.write_text("confirmed = true\n", encoding="utf-8")
-    manager = _ManualTakeoverManager(_manual_entry())
+    manager = _build_manual_takeover_manager(tmp_path, plugins_root=plugins_root)
 
     import plugin.settings as plugin_settings
     import plugin.server.application.plugin_cli.service as service_module
@@ -1068,17 +1186,17 @@ async def test_local_manual_takeover_revalidates_backup_after_stop(
     monkeypatch.setattr(service_module, "get_install_source_manager", lambda: manager)
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_true(),
     )
 
     async def mutate_while_stopping(_plugin_id: str) -> None:
         sentinel.write_text("edited_during_stop = true\n", encoding="utf-8")
 
-    monkeypatch.setattr(replacement_transaction, "_stop_plugin", mutate_while_stopping)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", mutate_while_stopping)
     monkeypatch.setattr(
         replacement_transaction,
-        "_start_plugin",
+        "start_plugin",
         lambda _plugin_id: _async_none(),
     )
 
@@ -1093,8 +1211,8 @@ async def test_local_manual_takeover_revalidates_backup_after_stop(
 
     assert exc_info.value.code == "PLUGIN_UPGRADE_ROLLED_BACK"
     assert sentinel.read_text(encoding="utf-8") == "edited_during_stop = true\n"
-    assert manager.entry.channel == "manual"
-    assert manager.restore_calls == 0
+    entry = manager.find_active_user_entry("demo")
+    assert entry is not None and entry.channel == "manual"
 
 
 @pytest.mark.asyncio
@@ -1112,7 +1230,11 @@ async def test_local_package_takes_over_exact_manual_slot_alongside_builtin(
     plugins_root = tmp_path / "plugins"
     manual_dir = _write_plugin(plugins_root, "demo", "1.0.0")
     (manual_dir / "manual.py").write_text("ORIGINAL = True\n", encoding="utf-8")
-    manager = _ManualTakeoverManager(_manual_entry())
+    manager = _build_manual_takeover_manager(
+        tmp_path,
+        plugins_root=plugins_root,
+        builtin_root=builtin_root,
+    )
 
     import plugin.settings as plugin_settings
     import plugin.server.application.plugin_cli.service as service_module
@@ -1124,7 +1246,7 @@ async def test_local_package_takes_over_exact_manual_slot_alongside_builtin(
     monkeypatch.setattr(service_module, "get_install_source_manager", lambda: manager)
     monkeypatch.setattr(
         replacement_transaction,
-        "_plugin_is_running",
+        "plugin_is_running",
         lambda _plugin_id: _async_false(),
     )
 
@@ -1139,8 +1261,12 @@ async def test_local_package_takes_over_exact_manual_slot_alongside_builtin(
     assert plan["action"] == "upgrade"
     assert plan["reason"] == "manual_takeover"
     assert result["operation"] == "upgrade"
-    assert manager.entry.channel == "imported"
-    assert 'version = "2.0.0"' in (manual_dir / "plugin.toml").read_text(encoding="utf-8")
+    entry = manager.find_active_user_entry("demo")
+    assert entry is not None and entry.channel == "imported"
+    installed_dir = Path(result["installed_plugins"][0]["target_dir"])
+    assert installed_dir.name == "demo"
+    assert installed_dir.parent.parent == plugins_root / ".g"
+    assert 'version = "2.0.0"' in (installed_dir / "plugin.toml").read_text(encoding="utf-8")
     assert 'version = "0.5.0"' in (builtin_dir / "plugin.toml").read_text(encoding="utf-8")
 
 
@@ -1159,8 +1285,9 @@ async def test_failed_local_manual_takeover_restores_directory_and_lock_entry(
     sentinel = manual_dir / "manual.py"
     sentinel.write_text("ORIGINAL = True\n", encoding="utf-8")
     profiles_root = tmp_path / "profiles"
-    original_entry = _manual_entry()
-    manager = _ManualTakeoverManager(original_entry)
+    manager = _build_manual_takeover_manager(tmp_path, plugins_root=plugins_root)
+    original_entry = manager.find_active_user_entry("demo")
+    assert original_entry is not None
 
     import plugin.settings as plugin_settings
     import plugin.server.application.plugin_cli.service as service_module
@@ -1180,9 +1307,9 @@ async def test_failed_local_manual_takeover_restores_directory_and_lock_entry(
     async def fail_start(_plugin_id: str) -> None:
         raise RuntimeError("restart failed")
 
-    monkeypatch.setattr(replacement_transaction, "_plugin_is_running", running)
-    monkeypatch.setattr(replacement_transaction, "_stop_plugin", stop)
-    monkeypatch.setattr(replacement_transaction, "_start_plugin", fail_start)
+    monkeypatch.setattr(replacement_transaction, "plugin_is_running", running)
+    monkeypatch.setattr(replacement_transaction, "stop_plugin", stop)
+    monkeypatch.setattr(replacement_transaction, "start_plugin", fail_start)
 
     service = PluginCliService()
     plan = await service.plan_install(package=str(package_path))
@@ -1195,8 +1322,7 @@ async def test_failed_local_manual_takeover_restores_directory_and_lock_entry(
 
     assert exc_info.value.code == "PLUGIN_UPGRADE_ROLLED_BACK"
     assert sentinel.read_text(encoding="utf-8") == "ORIGINAL = True\n"
-    assert manager.entry == original_entry
-    assert manager.restore_calls == 1
+    assert manager.find_active_user_entry("demo") == original_entry
     assert not (profiles_root / "demo").exists()
 
 
@@ -1242,3 +1368,194 @@ async def test_service_blocks_package_id_change_before_replacement(
     assert plan["package_id"] == "new-package"
     assert plan["installed_package_id"] == "old-package"
     assert (old_profile / "default.toml").read_text(encoding="utf-8") == "user_value = true\n"
+
+
+def test_is_manifestless_state_directory_allows_onedrive_cloud_placeholder_but_rejects_junction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    import stat
+    from plugin.server.application.plugin_cli.install_plan import is_manifestless_state_directory
+
+    state_dir = tmp_path / "demo"
+    cfg_dir = state_dir / "config"
+    cfg_dir.mkdir(parents=True)
+    cfg_file = cfg_dir / "user.toml"
+    cfg_file.write_text("k = 1\n", encoding="utf-8")
+
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
+    cloud_tag = 0x9000001A
+    junction_tag = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
+    real_lstat = Path.lstat
+    active_tag = cloud_tag
+
+    def fake_lstat(self: Path):
+        st = real_lstat(self)
+        if self in {state_dir, cfg_dir, cfg_file}:
+            attrs = (getattr(st, "st_file_attributes", 0) or 0) | reparse_flag
+            tag = active_tag if self == cfg_dir else cloud_tag
+            return SimpleNamespace(
+                st_mode=st.st_mode,
+                st_file_attributes=attrs,
+                st_reparse_tag=tag,
+            )
+        return st
+
+    monkeypatch.setattr(Path, "lstat", fake_lstat)
+    monkeypatch.setattr(os.path, "islink", lambda _p: False)
+    if hasattr(os.path, "isjunction"):
+        monkeypatch.setattr(os.path, "isjunction", lambda _p: False)
+
+    assert is_manifestless_state_directory(state_dir) is True
+
+    active_tag = junction_tag
+    assert is_manifestless_state_directory(state_dir) is False
+
+
+@pytest.mark.asyncio
+async def test_local_replacement_without_install_source_binds_unbound_grants(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import hashlib
+    from plugin.server.application.install_source import (
+        InstallSourceManager,
+        PluginDirectoryScanner,
+        set_global_manager,
+    )
+    from plugin.server.application.plugins import permission_service
+    from plugin.server.infrastructure.plugin_permissions import PluginSource
+
+    builtin_root = tmp_path / "builtin"
+    builtin_root.mkdir()
+    plugins_root = tmp_path / "plugins"
+    packages_root = tmp_path / "packages"
+    packages_root.mkdir()
+    profiles_root = tmp_path / "profiles"
+
+    v1_pkg = packages_root / "demo-1.0.0.neko-plugin"
+    v2_pkg = packages_root / "demo-2.0.0.neko-plugin"
+    build_plugin(_write_plugin(tmp_path / "src_v1", "demo", "1.0.0"), v1_pkg)
+    build_plugin(_write_plugin(tmp_path / "src_v2", "demo", "2.0.0"), v2_pkg)
+    v1_sha = hashlib.sha256(v1_pkg.read_bytes()).hexdigest()
+
+    import plugin.settings as plugin_settings
+
+    monkeypatch.setattr(plugin_settings, "BUILTIN_PLUGIN_CONFIG_ROOT", builtin_root)
+    monkeypatch.setattr(plugin_settings, "USER_PLUGIN_CONFIG_ROOT", plugins_root)
+    monkeypatch.setattr(plugin_settings, "USER_PLUGIN_PACKAGES_ROOT", packages_root)
+    monkeypatch.setattr(plugin_settings, "USER_PACKAGE_PROFILES_ROOT", profiles_root)
+    monkeypatch.setattr(plugin_settings, "PLUGIN_STATE_ROOT", tmp_path / "state")
+
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=plugins_root,
+        scanner=PluginDirectoryScanner(builtin_root, plugins_root),
+    )
+    set_global_manager(manager)
+    try:
+        service = PluginCliService()
+        await service.install(package=str(v1_pkg), install_source="imported")
+        permission_service.permission_store.decide(
+            "demo",
+            "plugin_sdk.main_agent.memory:read",
+            "granted",
+            source=None,
+        )
+        assert permission_service.permission_store.read("demo").get("source") is None
+
+        plan = await service.plan_install(package=str(v2_pkg))
+        await service.install(
+            package=str(v2_pkg),
+            confirm_upgrade=True,
+            confirmation_token=str(plan["confirmation_token"]),
+        )
+    finally:
+        set_global_manager(None)
+
+    bound = permission_service.permission_store.read("demo")
+    assert bound.get("source") == PluginSource("imported", v1_sha).to_dict()
+
+
+@pytest.mark.asyncio
+async def test_local_replacement_without_install_source_resets_permissions_on_channel_change(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import make_default_permissions_entry
+
+    builtin_root = tmp_path / "builtin"
+    builtin_root.mkdir()
+    plugins_root = tmp_path / "plugins"
+    packages_root = tmp_path / "packages"
+    packages_root.mkdir()
+    profiles_root = tmp_path / "profiles"
+
+    state_dir = plugins_root / "demo" / "config"
+    state_dir.mkdir(parents=True)
+    (state_dir / "user.toml").write_text("keep = true\n", encoding="utf-8")
+
+    v2_pkg = packages_root / "demo-2.0.0.neko-plugin"
+    build_plugin(_write_plugin(tmp_path / "src_v2", "demo", "2.0.0"), v2_pkg)
+
+    store = HostStateStore(path=tmp_path / "host_state.json")
+
+    def _seed(draft: dict[str, object]) -> None:
+        plugins = draft.setdefault("plugins", {})
+        assert isinstance(plugins, dict)
+        perms = make_default_permissions_entry()
+        perms["permissions"] = {
+            "plugin_sdk.main_agent.memory:read": {
+                "state": "granted",
+                "condition": "in_use",
+                "decided_at": "2026-08-29T00:00:00Z",
+            }
+        }
+        plugins["demo"] = {
+            "runtime": {"enabled": True, "auto_start": True, "autostart_gate": "approved"},
+            "permissions": perms,
+            "capability_analysis": {},
+        }
+        installs = draft.setdefault("installs", {})
+        assert isinstance(installs, dict)
+        installs[make_install_key("user", ".g/11111111/demo")] = {
+            "root_id": "user",
+            "rel_code_path": ".g/11111111/demo",
+            "channel": "manual",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": None,
+            "installed_at": "2026-08-29T00:00:00.000000Z",
+            "updated_at": "2026-08-29T00:00:00.000000Z",
+            "last_seen_at": "2026-08-29T00:00:00.000000Z",
+            "plugin_id": "demo",
+            "removed": False,
+        }
+
+    store.mutate(_seed)
+
+    import plugin.settings as plugin_settings
+    import plugin.server.application.plugin_cli.service as service_module
+
+    monkeypatch.setattr(plugin_settings, "BUILTIN_PLUGIN_CONFIG_ROOT", builtin_root)
+    monkeypatch.setattr(plugin_settings, "USER_PLUGIN_CONFIG_ROOT", plugins_root)
+    monkeypatch.setattr(plugin_settings, "USER_PLUGIN_PACKAGES_ROOT", packages_root)
+    monkeypatch.setattr(plugin_settings, "USER_PACKAGE_PROFILES_ROOT", profiles_root)
+    monkeypatch.setattr(plugin_settings, "PLUGIN_STATE_ROOT", tmp_path / "state")
+    monkeypatch.setattr(service_module, "get_install_source_manager", lambda: None)
+    monkeypatch.setattr(service_module, "get_host_state_store", lambda: store)
+
+    service = PluginCliService()
+    plan = await service.plan_install(package=str(v2_pkg))
+    assert plan["manifestless_state"] is True
+
+    await service.install(
+        package=str(v2_pkg),
+        confirm_upgrade=True,
+        confirmation_token=str(plan["confirmation_token"]),
+    )
+
+    after = store.snapshot()
+    assert after["plugins"]["demo"]["permissions"]["permissions"] == {}

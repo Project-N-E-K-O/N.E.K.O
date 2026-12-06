@@ -20,9 +20,10 @@ const messages: PluginConsentMessages = {
   errors: {
     sourceUnknown: '无法确认这个插件当前的安装来源，为保护你已授予的权限，本次替换已停止，插件保持原样。卸载这个插件后重新安装即可恢复。',
     readFailed: '暂时无法读取插件权限记录，没有做任何改动。请稍后重试。',
-    corrupt: '插件权限记录文件（plugin_permissions.json）已损坏，无法读取，操作已停止。请把这个文件从 N.E.K.O 配置目录中移走后重启 N.E.K.O，插件可能会重新询问权限。',
+    corrupt: '插件状态文件（plugin_host_state.json 或导入的旧版状态文件）已损坏，无法读取，操作已停止。请查看服务端日志，并在修复损坏文件或联系支持前先做好备份。',
+    corruptFile: '插件状态文件（{file}）已损坏，无法读取，操作已停止。请查看服务端日志，并在修复 {file} 或联系支持前先做好备份。',
     unsupportedVersion: '插件权限记录由更新版本的 N.E.K.O 保存，当前版本无法读取，操作已停止。请把 N.E.K.O 更新到最新版本后重试。',
-    writeFailed: '无法保存插件权限记录，没有做任何改动。请检查磁盘空间和 N.E.K.O 配置目录的写入权限后重试。',
+    writeFailed: '无法保存插件权限记录，没有做任何改动。请检查磁盘空间和 N.E.K.O 数据目录的写入权限后重试。',
   },
   warnings: {
     budget_exceeded: '分析已达到工作预算。',

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections import deque
 from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
@@ -18,51 +17,27 @@ from types import TracebackType
 from typing import Any, ParamSpec, TypeVar
 
 from plugin.utils.asyncio_utils import await_cancellation_safe
+from plugin.utils.cross_loop_lock import CrossLoopLock
 
 P = ParamSpec("P")
 T = TypeVar("T")
 
 
-class _Waiter:
-    def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
-        self.loop = loop
-        self.future: asyncio.Future[None] = loop.create_future()
-        self.state = "waiting"
+class PluginOperationBusy(Exception):
+    """The cross-process plugin lock was held past the caller's deadline."""
 
 
-class _CrossLoopLock:
+class _CrossLoopLock(CrossLoopLock):
     """A FIFO async lock whose waiters never occupy an executor thread."""
 
     def __init__(self) -> None:
-        self._state_lock = threading.Lock()
-        self._held = False
-        self._waiters: deque[_Waiter] = deque()
+        super().__init__(
+            timeout_error_factory=lambda: PluginOperationBusy(
+                "another plugin operation is holding the lock"
+            ),
+        )
 
-    async def acquire(self, deadline: float | None = None) -> None:
-        loop = asyncio.get_running_loop()
-        with self._state_lock:
-            if not self._held:
-                self._held = True
-                return
-            waiter = _Waiter(loop)
-            self._waiters.append(waiter)
-
-        def _abandon_waiter() -> None:
-            wake: _Waiter | None = None
-            with self._state_lock:
-                if waiter.state == "waiting":
-                    waiter.state = "cancelled"
-                    try:
-                        self._waiters.remove(waiter)
-                    except ValueError:
-                        pass
-                elif waiter.state == "granted":
-                    # Our turn arrived but we no longer want it; pass ownership to the next waiter,
-                    # or the lock remains stranded with nobody to release it.
-                    waiter.state = "cancelled"
-                    wake = self._handoff_locked()
-            self._schedule_wake(wake)
-
+    async def acquire(self, deadline: float | None = None) -> None:  # type: ignore[override]
         # Same-process contention occurs here before the file lock; two HTTP requests to one server
         # block at this step. A file-lock-only deadline covers only the rarer half.
         #
@@ -71,81 +46,7 @@ class _CrossLoopLock:
         # A nominal 20-second request may mutate state after the frontend has given up at 30 seconds (codex).
         if deadline is None:
             deadline = _wait_deadline()
-        try:
-            if deadline is None:
-                await waiter.future
-            else:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise asyncio.TimeoutError
-                await asyncio.wait_for(asyncio.shield(waiter.future), remaining)
-        except asyncio.TimeoutError:
-            _abandon_waiter()
-            raise PluginOperationBusy(
-                "another plugin operation is holding the lock"
-            ) from None
-        except asyncio.CancelledError:
-            _abandon_waiter()
-            raise
-
-        with self._state_lock:
-            if waiter.state != "granted":  # pragma: no cover - invariant
-                raise RuntimeError("plugin operation lock waiter lost its grant")
-            waiter.state = "acquired"
-
-    def release(self) -> None:
-        with self._state_lock:
-            if not self._held:
-                raise RuntimeError("plugin operation lock is not held")
-            wake = self._handoff_locked()
-        self._schedule_wake(wake)
-
-    def _handoff_locked(self) -> _Waiter | None:
-        while self._waiters:
-            waiter = self._waiters.popleft()
-            if (
-                waiter.state != "waiting"
-                or waiter.future.cancelled()
-                or waiter.loop.is_closed()
-            ):
-                waiter.state = "cancelled"
-                continue
-            waiter.state = "granted"
-            return waiter
-        self._held = False
-        return None
-
-    def _schedule_wake(self, waiter: _Waiter | None) -> None:
-        if waiter is None:
-            return
-        try:
-            waiter.loop.call_soon_threadsafe(self._finish_wake, waiter)
-        except RuntimeError:
-            self._abandon_grant(waiter)
-
-    def _finish_wake(self, waiter: _Waiter) -> None:
-        wake: _Waiter | None = None
-        with self._state_lock:
-            if waiter.state != "granted":
-                return
-            if waiter.future.cancelled() or waiter.loop.is_closed():
-                waiter.state = "cancelled"
-                wake = self._handoff_locked()
-            else:
-                waiter.future.set_result(None)
-        self._schedule_wake(wake)
-
-    def _abandon_grant(self, waiter: _Waiter) -> None:
-        with self._state_lock:
-            if waiter.state != "granted":
-                return
-            waiter.state = "cancelled"
-            wake = self._handoff_locked()
-        self._schedule_wake(wake)
-
-
-class PluginOperationBusy(Exception):
-    """The cross-process plugin lock was held past the caller's deadline."""
+        await super().acquire(deadline=deadline)
 
 
 # How long the caller will wait for the lock. None means unbounded, preserving existing behavior; unattended background

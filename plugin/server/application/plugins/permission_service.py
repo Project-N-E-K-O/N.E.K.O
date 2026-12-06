@@ -18,13 +18,24 @@ import copy
 import itertools
 import os
 import threading
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
+import unicodedata
 
 from plugin.logging_config import get_logger
+from plugin.server.application.plugins.code_catalog import (
+    PluginCodeCatalog,
+    same_physical_path,
+)
 from plugin.server.domain.errors import ServerDomainError
 from plugin.sdk.shared.permissions.catalog import PERMISSIONS
 from plugin.sdk.shared.permissions.state import PermissionState
+from plugin.server.infrastructure.host_state_store import (
+    HOST_STATE_CORRUPT,
+    HOST_STATE_UNSUPPORTED_VERSION,
+    make_install_key,
+)
 from plugin.server.infrastructure.plugin_permissions import (
     CONDITION_IN_USE,
     CORRUPT,
@@ -44,7 +55,12 @@ MESSAGES_PUSH = "plugin_sdk.main_agent.messages:push"
 # are still on disk, though; if the file becomes readable again (e.g. after
 # upgrading back to the version that wrote it) they apply as stored, and the
 # usual source rules reconcile them on the next plugin start.
-UNUSABLE_STORE_CODES = (CORRUPT, UNSUPPORTED_VERSION)
+UNUSABLE_STORE_CODES = (
+    CORRUPT,
+    UNSUPPORTED_VERSION,
+    HOST_STATE_CORRUPT,
+    HOST_STATE_UNSUPPORTED_VERSION,
+)
 
 # A replacement cannot tell which source a source-less grant record belongs to.
 SOURCE_UNKNOWN = "PLUGIN_PERMISSION_SOURCE_UNKNOWN"
@@ -91,14 +107,15 @@ def _plugin_directory(plugin_id: str, candidates: tuple[str, ...] | None = None)
     return path.parent if path is not None else None
 
 
-# plugin_id -> (manager, lock snapshot, registered config paths and whether
-# each exists, source). The source is worked out from exactly these inputs;
-# the install-source lock is copy-on-write (every change publishes a new
-# snapshot object), so a different snapshot, manager, registration or a
-# config file appearing / disappearing or a symlink on its path switched
-# means it is worked out again (a stat and a realpath per candidate). Spares the per-use path resolution, logging and lock-entry
-# lookup in the host's checks.
-_source_cache: dict[str, tuple[object, object, tuple[object, ...], PluginSource | None]] = {}
+# plugin_id -> (manager, state_rev, lock snapshot, registered config paths and
+# whether each exists, source, snapshot_epoch). Keyed on
+# HostStateStore.state_rev + HostStateStore.snapshot_epoch plus candidate paths
+# key for O(1) zero-I/O hot reads; also includes snapshot identity so test stub
+# managers without a HostStateStore remain accurately invalidated.
+_source_cache: dict[
+    str, tuple[object, int | None, object, tuple[object, ...], PluginSource | None, int | None]
+] = {}
+_source_cache_lock = threading.Lock()
 _SOURCE_CACHE_LIMIT = 1024
 
 
@@ -118,6 +135,46 @@ def _candidates_key(candidates: tuple[object, ...]) -> tuple[object, ...]:
         except (TypeError, ValueError, OSError):
             resolved.append(None)
     return (candidates, tuple(resolved))
+
+
+def _norm_rel_key(rel_path: str) -> str:
+    normalized = unicodedata.normalize("NFC", rel_path.replace("\\", "/").strip("/"))
+    if os.name == "nt":
+        return normalized.casefold()
+    return normalized
+
+
+def _catalog_for_manager(manager) -> PluginCodeCatalog:
+    user_root = getattr(manager, "user_root", None)
+    builtin_root = getattr(manager, "builtin_root", None)
+    host_store = getattr(manager, "host_state_store", None)
+    return PluginCodeCatalog(
+        user_exec_root=Path(user_root) if user_root is not None else None,
+        builtin_root=Path(builtin_root) if builtin_root is not None else None,
+        host_state_store=host_store,
+    )
+
+
+def _source_from_install_mapping(inst: Mapping[str, object]) -> PluginSource | None:
+    channel = str(inst.get("channel") or "")
+    detail = inst.get("source_detail")
+    if channel == "market":
+        fingerprint = (
+            str(detail.get("plugin_market_id") or "")
+            if isinstance(detail, Mapping)
+            else ""
+        )
+        return PluginSource(channel, fingerprint) if fingerprint else None
+    if channel == "imported":
+        fingerprint = (
+            str(detail.get("package_sha256") or "")
+            if isinstance(detail, Mapping)
+            else ""
+        )
+        return PluginSource(channel, fingerprint) if fingerprint else None
+    if channel in {"builtin", "manual"}:
+        return PluginSource(channel)
+    return None
 
 
 def _source_of(entry) -> PluginSource | None:
@@ -149,34 +206,158 @@ def current_source(plugin_id: str) -> PluginSource | None:
         candidates = _registered_candidates(plugin_id)
     except _SourceUnknown:
         return None
+    host_store = getattr(manager, "host_state_store", None)
+    if host_store is not None:
+        refresh = getattr(host_store, "refresh_if_changed", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:
+                pass
+        if manager.is_degraded:
+            return None
+    state_rev: int | None = host_store.state_rev if host_store is not None else None
+    snapshot_epoch: int | None = (
+        getattr(host_store, "snapshot_epoch", None) if host_store is not None else None
+    )
+    key = _candidates_key(candidates)
+    if state_rev is not None:
+        with _source_cache_lock:
+            cached = _source_cache.get(plugin_id)
+            if (
+                cached is not None
+                and cached[0] is manager
+                and cached[1] == state_rev
+                and cached[5] == snapshot_epoch
+                and cached[3] == key
+            ):
+                return cached[4]
     try:
         snapshot = manager.snapshot()
     except Exception:
         snapshot = None
-    key = _candidates_key(candidates)
     # The directory is chosen from the same resolved paths as the key, so a
     # link switched between the two looks can't file B's source under A's key.
     resolved = tuple(path for path in key[1] if path is not None)
-    cached = _source_cache.get(plugin_id)
+    with _source_cache_lock:
+        cached = _source_cache.get(plugin_id)
     if (
-        snapshot is not None and cached is not None and cached[0] is manager
-        and cached[1] is snapshot and cached[2] == key
+        snapshot is not None
+        and cached is not None
+        and cached[0] is manager
+        and cached[1] == state_rev
+        and cached[5] == snapshot_epoch
+        and (state_rev is not None or cached[2] is snapshot)
+        and cached[3] == key
     ):
-        return cached[3]
+        return cached[4]
+    expected_rev = (state_rev, snapshot_epoch) if (host_store is not None and snapshot is not None) else None
     try:
-        source = _resolve_source(plugin_id, manager, resolved, snapshot)
+        source = _resolve_source(
+            plugin_id, manager, resolved, snapshot, expected_rev=expected_rev
+        )
     except _SourceUnknown:
         return None  # not cached: a busy registry or lock error is not an answer
     if snapshot is None:
         return source
-    if len(_source_cache) >= _SOURCE_CACHE_LIMIT:
-        _source_cache.clear()
-    _source_cache[plugin_id] = (manager, snapshot, key, source)
+    if host_store is not None and (
+        host_store.state_rev != state_rev
+        or getattr(host_store, "snapshot_epoch", None) != snapshot_epoch
+    ):
+        return source
+    with _source_cache_lock:
+        if len(_source_cache) >= _SOURCE_CACHE_LIMIT:
+            _source_cache.clear()
+        _source_cache[plugin_id] = (manager, state_rev, snapshot, key, source, snapshot_epoch)
     return source
 
 
+def _resolve_user_gen_source(
+    plugin_id: str,
+    directory: Path,
+    catalog: PluginCodeCatalog,
+    manager,
+    pinned: dict[str, object],
+    *,
+    expected_rev: tuple[int | None, int | None] | None = None,
+) -> PluginSource | None:
+    try:
+        _root_id, rel_code_path = catalog.rel_code_path_for(directory)
+    except ValueError:
+        return None
+    rel_posix = rel_code_path.replace("\\", "/").strip("/")
+    target_rel_key = _norm_rel_key(rel_posix)
+
+    user_entries = [
+        entry
+        for entry in manager.list_entries(include_removed=False, **pinned)
+        if entry.root_id == "user"
+    ]
+    for entry in user_entries:
+        if entry.directory_name.replace("\\", "/").strip("/") == rel_posix:
+            if entry.plugin_id in ("", plugin_id):
+                return _source_of(entry)
+            return None
+    for entry in user_entries:
+        if _norm_rel_key(entry.directory_name) != target_rel_key:
+            continue
+        try:
+            cand_dir = catalog.resolve_rel_code_path(entry.directory_name, root_id="user")
+        except ValueError:
+            continue
+        if same_physical_path(directory, cand_dir):
+            if entry.plugin_id in ("", plugin_id):
+                return _source_of(entry)
+            return None
+
+    host_store = getattr(manager, "host_state_store", None)
+    if host_store is not None and not host_store.corrupt_locked:
+        if expected_rev is not None and (
+            host_store.state_rev,
+            getattr(host_store, "snapshot_epoch", None),
+        ) != expected_rev:
+            raise _SourceUnknown
+        exact_inst = host_store.get_install_by_key(make_install_key("user", rel_posix))
+        iter_items = None
+        matched_source: PluginSource | None = None
+        if (
+            isinstance(exact_inst, Mapping)
+            and not bool(exact_inst.get("removed", False))
+            and exact_inst.get("root_id") == "user"
+        ):
+            stored_pid = str(exact_inst.get("plugin_id") or "")
+            matched_source = _source_from_install_mapping(exact_inst) if stored_pid in ("", plugin_id) else None
+        else:
+            iter_items = host_store.iter_installs(root_id="user", include_removed=False)
+            for _key, inst in iter_items:
+                cand_rel = inst.get("rel_code_path")
+                if not isinstance(cand_rel, str) or _norm_rel_key(cand_rel) != target_rel_key:
+                    continue
+                try:
+                    cand_dir = catalog.resolve_rel_code_path(cand_rel, root_id="user")
+                except ValueError:
+                    continue
+                if same_physical_path(directory, cand_dir):
+                    stored_pid = str(inst.get("plugin_id") or "")
+                    if stored_pid in ("", plugin_id):
+                        matched_source = _source_from_install_mapping(inst)
+                    break
+        if expected_rev is not None and (
+            host_store.state_rev,
+            getattr(host_store, "snapshot_epoch", None),
+        ) != expected_rev:
+            raise _SourceUnknown
+        return matched_source
+    return None
+
+
 def _resolve_source(
-    plugin_id: str, manager, candidates: tuple[object, ...], snapshot: object = None
+    plugin_id: str,
+    manager,
+    candidates: tuple[object, ...],
+    snapshot: object = None,
+    *,
+    expected_rev: tuple[int | None, int | None] | None = None,
 ) -> PluginSource | None:
     """The source from ``snapshot`` (the one the cache entry is keyed by),
     never a later state of the manager; the current one when it is None."""
@@ -185,6 +366,16 @@ def _resolve_source(
     pinned = {"snapshot": snapshot} if snapshot is not None else {}
     directory = _plugin_directory(plugin_id, candidates)
     if directory is not None:
+        catalog = _catalog_for_manager(manager)
+        if catalog.classify_path(directory) == "user_gen":
+            return _resolve_user_gen_source(
+                plugin_id,
+                directory,
+                catalog,
+                manager,
+                pinned,
+                expected_rev=expected_rev,
+            )
         try:
             # The directory comes from the key's resolved paths: classify it
             # as it is, not wherever a link points by now.
@@ -557,12 +748,39 @@ def _parse_time(value: object) -> datetime | None:
     return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
-def _directory_gone(root: object, directory_name: str) -> bool:
-    """Whether the plugin directory is absent under a root that is present."""
+def _safe_entry_directory(root: object, rel_code_path: str) -> Path | None:
+    """Resolve a flat or ``.g/<8hex>/<id>`` relative path beneath ``root`` without traversal."""
+    if root is None or not rel_code_path:
+        return None
+    parts = [part for part in rel_code_path.replace("\\", "/").split("/") if part]
+    if not parts or any(part in {".", ".."} for part in parts):
+        return None
+    if os.path.isabs(rel_code_path) or ":" in parts[0]:
+        return None
+    return Path(root).joinpath(*parts)
+
+
+def _directory_gone(
+    root: object,
+    directory_name: str,
+    *,
+    root_id: str = "user",
+    pending_gc_keys: set[str] | None = None,
+) -> bool:
+    """Whether the plugin directory is absent (or queued in ``pending_gc``) under a present root."""
     if root is None or not Path(root).is_dir():
         return False
+    if (
+        root_id == "user"
+        and pending_gc_keys
+        and _norm_rel_key(directory_name) in pending_gc_keys
+    ):
+        return True
+    target = _safe_entry_directory(root, directory_name)
+    if target is None:
+        return False
     try:
-        (Path(root) / directory_name).lstat()
+        target.lstat()
     except FileNotFoundError:
         return True
     except (OSError, ValueError):
@@ -574,7 +792,7 @@ _MANIFEST_UNKNOWN = object()
 
 
 def _manifest_plugin_id_state(root: object, directory_name: str):
-    """Id the directory's plugin.toml declares now.
+    """Id the directory's plugin.toml declares now (supports flat and ``.g/<8hex>/<id>``).
 
     ``""`` when there is no manifest entry (not a plugin), the id when it
     reads, ``_MANIFEST_UNKNOWN`` when it cannot be read or checked.
@@ -586,7 +804,9 @@ def _manifest_plugin_id_state(root: object, directory_name: str):
     if root is None or not Path(root).is_dir():
         # An unavailable root hides whatever the directory declares.
         return _MANIFEST_UNKNOWN
-    directory = Path(root) / directory_name
+    directory = _safe_entry_directory(root, directory_name)
+    if directory is None:
+        return _MANIFEST_UNKNOWN
     try:
         (directory / "plugin.toml").lstat()
     except FileNotFoundError:
@@ -597,29 +817,63 @@ def _manifest_plugin_id_state(root: object, directory_name: str):
 
 
 def _uninstalled_plugin_cutoffs(manager) -> dict[str, datetime] | None:
-    """Plugins the install-source lock proves uninstalled, with their removal time.
+    """Plugins the install-source / host state proves uninstalled, with their removal time.
+
+    Uses :class:`PluginCodeCatalog` + ``HostStateStore`` active records and
+    ``pending_gc`` awareness so grant pruning works identically for compact
+    ``.g/<8hex>/<id>`` generations and legacy flat plugins.
 
     A plugin counts only when it has a removed entry whose directory is gone
-    and no entry in any root that is active or not provably gone. Absence
-    from the lock is never evidence (workbench projects and other sources
-    outside the managed roots are not in it), and neither is a builtin
-    tombstone. Returns ``None`` when the lock cannot be trusted for this.
-
-    Reconcile does not refresh the plugin_id of an entry whose directory
-    stays in place, so every directory that may still be installed protects
-    both its recorded id and the id its manifest declares now; a manifest
-    that cannot be read skips the pass.
+    (or queued in ``pending_gc``) and no active entry in any root or catalog.
+    Absence from the lock is never evidence (workbench projects and other
+    sources outside the managed roots are not in it), and neither is a builtin
+    tombstone. Returns ``None`` when the lock or an active manifest cannot be
+    trusted.
     """
     if manager is None or manager.is_degraded:
         return None
     roots = {"builtin": manager.builtin_root, "user": manager.user_root}
+    catalog = _catalog_for_manager(manager)
+    host_store = getattr(manager, "host_state_store", None)
+    host_snap = catalog.healthy_snapshot() if host_store is not None else None
+    pending_gc_keys = catalog.pending_gc_rel_keys(host_snap)
+
     active: set[str] = set()
     removed_at: dict[str, datetime] = {}
+
+    # Protect every active HostStateStore user install (.g/<8hex>/<id> & flat)
+    # whose rel_code_path is not in pending_gc.
+    if host_snap is not None:
+        for pid, inst in catalog.active_user_install_records(host_snap):
+            rel = inst.get("rel_code_path")
+            if isinstance(rel, str) and rel and _norm_rel_key(rel) in pending_gc_keys:
+                continue
+            if pid:
+                active.add(pid)
+            stored_pid = inst.get("plugin_id")
+            if isinstance(stored_pid, str) and stored_pid:
+                active.add(stored_pid)
+            if isinstance(rel, str) and rel:
+                manifest = _manifest_plugin_id_state(roots.get("user"), rel)
+                if manifest is _MANIFEST_UNKNOWN:
+                    logger.debug(
+                        "uninstalled plugin grants not pruned: active host-state manifest unreadable rel={}",
+                        rel,
+                    )
+                    return None
+                if manifest:
+                    active.add(manifest)
+
     for entry in manager.list_entries(include_removed=True):
         root = roots.get(entry.root_id)
-        if entry.removed and _directory_gone(root, entry.directory_name):
+        if entry.removed and _directory_gone(
+            root,
+            entry.directory_name,
+            root_id=entry.root_id,
+            pending_gc_keys=pending_gc_keys,
+        ):
             when = _parse_time(entry.removed_at)
-            # Builtins cannot be uninstalled (mark_removed rejects them); a
+            # Builtins cannot be uninstalled; a
             # builtin tombstone only means the directory vanished, e.g. on
             # a branch switch or an update, which is no uninstall.
             if not entry.plugin_id or when is None or entry.root_id == "builtin":
@@ -644,6 +898,13 @@ def _uninstalled_plugin_cutoffs(manager) -> dict[str, datetime] | None:
             return None
         if manifest:
             active.add(manifest)
+
+    # Also protect any effective plugin currently discoverable by PluginCodeCatalog
+    # (e.g., unmanaged flat drop-in or builtin present on disk).
+    for candidate in catalog.list_effective_plugins(include_projects=False):
+        if candidate.plugin_id:
+            active.add(candidate.plugin_id)
+
     return {pid: when for pid, when in removed_at.items() if pid not in active}
 
 
@@ -788,7 +1049,7 @@ def snapshot_permissions(plugin_id: str) -> PermissionSnapshot:
     try:
         return PermissionSnapshot("taken", permission_store.read(plugin_id) or None)
     except ServerDomainError as exc:
-        status = "unusable" if exc.code in (CORRUPT, UNSUPPORTED_VERSION) else "unavailable"
+        status = "unusable" if exc.code in UNUSABLE_STORE_CODES else "unavailable"
         logger.warning(
             "plugin permission snapshot not taken plugin_id={} code={}", plugin_id, exc.code
         )

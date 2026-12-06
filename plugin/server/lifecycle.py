@@ -20,6 +20,10 @@ from plugin.server.application.plugins import PluginLifecycleService, PluginRegi
 from plugin.server.application.plugins.capability_analysis_service import (
     schedule_analysis_many,
 )
+from plugin.server.application.plugins.gc import (
+    PluginGarbageCollector,
+    reclaim_untracked_generations_sync,
+)
 from plugin.server.application.plugins.hot_reload_service import hot_reload_service
 from plugin.server.application.plugins.layout_migration import migrate_legacy_plugin_layout
 from plugin.server.application.plugins.operation_lock import (
@@ -143,6 +147,8 @@ class ServerLifecycleService:
         # embedded server answers HTTP before then (agent_server starts the
         # lifecycle only when user plugins are switched on), with an empty registry.
         self._running = False
+        self._host_state_ready = True
+        self._host_state_no_legacy_files = False
 
     @property
     def running(self) -> bool:
@@ -528,6 +534,36 @@ class ServerLifecycleService:
     async def _migrate_layout_and_reconcile_install_sources(self) -> None:
         """Run startup layout mutations under the shared plugin operation lock."""
 
+        # Recover untracked .g/<8hex>/<plugin_id> generations BEFORE
+        # migrate_legacy_plugin_layout() runs so existing .g/ generations on disk
+        # are registered in HostStateStore before flat legacy directories can
+        # collide with or overwrite them.
+        if self._host_state_ready:
+            from plugin.server.infrastructure.host_state_store import get_host_state_store
+
+            try:
+                store = get_host_state_store()
+            except Exception:
+                store = None
+            consume_pending = getattr(
+                store, "consume_untracked_generation_reclaim_pending", None
+            )
+            pending_reclaim = bool(callable(consume_pending) and consume_pending())
+            if self._host_state_no_legacy_files or pending_reclaim:
+                try:
+                    reclaimed = await asyncio.to_thread(reclaim_untracked_generations_sync)
+                    if reclaimed:
+                        logger.warning(
+                            "reclaimed untracked .g generations after host state reset: {}",
+                            list(reclaimed),
+                        )
+                except Exception as exc:
+                    logger.warning(
+                        "startup untracked generation reclaim failed: err_type={}, err={}",
+                        type(exc).__name__,
+                        str(exc),
+                    )
+
         try:
             migration_result = await migrate_legacy_plugin_layout()
             if migration_result.migrated:
@@ -553,6 +589,28 @@ class ServerLifecycleService:
                 str(exc),
             )
             return
+
+        # Drain deferred pending_gc entries and sweep orphaned .g/.v dirs BEFORE
+        # StartupReconciler scans disk so uninstalled generations never linger.
+        if not self._host_state_ready:
+            logger.warning(
+                "skipping startup plugin garbage collection because host state import/load failed or was deferred"
+            )
+        else:
+            try:
+                gc_report = await asyncio.to_thread(PluginGarbageCollector().run)
+                if gc_report.total_deleted:
+                    logger.info(
+                        "startup plugin garbage collection completed: deleted={}, pending_failed={}",
+                        gc_report.total_deleted,
+                        len(gc_report.pending_gc_failed),
+                    )
+            except Exception as exc:
+                logger.warning(
+                    "startup plugin garbage collection failed: err_type={}, err={}",
+                    type(exc).__name__,
+                    str(exc),
+                )
 
         # In embedded-agent mode the HTTP lifespan starts before the
         # externally managed plugin lifecycle. Its install-source manager has
@@ -594,10 +652,49 @@ class ServerLifecycleService:
         record_coverage_start()
         # Keeps last uses past audit rotation and lost entries (usage_summary.json).
         start_summary_saver()
+        # Ensure plugin_host_state.json is imported from legacy files (or loaded)
+        # once before switch_store.load() and StartupReconciler run.
+        self._host_state_ready = True
+        self._host_state_no_legacy_files = False
+        try:
+            from plugin.server.infrastructure.host_state_store import get_host_state_store
+            from plugin.server.infrastructure.legacy_host_state_import import (
+                ensure_imported_or_load,
+            )
+
+            store = get_host_state_store()
+            store_path = getattr(store, "path", None)
+            existed_before_import = bool(
+                store_path is not None and store_path.exists()
+            )
+            import_result = await asyncio.to_thread(
+                ensure_imported_or_load, store
+            )
+            import_status = getattr(import_result, "status", None)
+            if import_status == "corrupt_locked":
+                self._host_state_ready = False
+            elif not existed_before_import and import_status in {
+                "no_legacy_files",
+                "imported",
+            }:
+                self._host_state_no_legacy_files = True
+        except Exception as exc:
+            self._host_state_ready = False
+            if getattr(exc, "code", None) == "CLOUDSAVE_WRITE_FENCE_ACTIVE":
+                logger.warning(
+                    "host state legacy import deferred at startup due to maintenance mode: {}",
+                    exc,
+                )
+            else:
+                logger.error(
+                    "host state legacy import/load failed at startup: err_type={}, err={}",
+                    type(exc).__name__,
+                    str(exc),
+                )
         # Load the master switch's host setting before anything asks for it;
         # checks only ever read the cached value.
         from plugin.server.infrastructure.permission_switch import switch_store
-        switch_store.load()
+        await asyncio.to_thread(switch_store.load)
         from plugin.core.capability_policy import startup_notices
         for notice in startup_notices():
             logger.warning("{}", notice)
@@ -619,17 +716,6 @@ class ServerLifecycleService:
         # module singleton instead, which is the same object in production and a
         # second message plane anywhere else.
         await _ensure_plugin_router_started()
-
-        try:
-            cleaned_profiles = await self._plugin_lifecycle_service.retry_deferred_profile_cleanup()
-            if cleaned_profiles:
-                logger.info("retried deferred package profile cleanup: cleaned={}", cleaned_profiles)
-        except Exception as exc:
-            logger.warning(
-                "deferred package profile cleanup retry failed at startup: err_type={}, err={}",
-                type(exc).__name__,
-                str(exc),
-            )
 
         await self.ensure_delivery_path_started()
 
