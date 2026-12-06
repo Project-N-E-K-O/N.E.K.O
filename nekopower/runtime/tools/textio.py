@@ -57,9 +57,6 @@ class TextFormat:
     newline: str = "\n"
 
 
-UTF8_LF = TextFormat()
-
-
 def normalize_newlines(text: str) -> str:
     """Return ``text`` with CRLF pairs turned into LF."""
     return text.replace("\r\n", "\n")

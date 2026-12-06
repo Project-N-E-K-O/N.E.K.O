@@ -106,7 +106,6 @@ class ForksBesideMixin:
         """
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
-        from utils.tokenize import count_tokens, truncate_to_tokens
 
         self._forks_said.pop(commission.id, None)
         if not commission.session_id or commission.parent_id is not None:
