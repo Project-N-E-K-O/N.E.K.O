@@ -272,7 +272,10 @@ class WritePipelineMixin:
     async def _asave_retirement_review_queue_locked(self, lanlan_name, queue_key, brought_ids, held_back, source_messages):
         """Keep candidates still waiting for review; returns (identities waiting, identities now settled)."""
         from memory import retirement_review_queue
-        from memory.long_term_sync import STORED_PROOF, fact_source_evidence
+        from memory.long_term_sync import STORED_PROOF, conversation_present, fact_source_evidence
+        # The clock its offsets count from, the same one the prompt called "now".
+        wall_clock = datetime.now()
+        anchor_at = (conversation_present(source_messages, wall_clock) or wall_clock).isoformat()
         added = []
         for candidate in held_back:
             if candidate.get(retirement_review_queue.QUEUE_ID):
@@ -283,7 +286,7 @@ class WritePipelineMixin:
                                          source=candidate.get('source', 'user_observation'))
             if proof:
                 added.append({**{name: value for name, value in candidate.items() if name != 'source_indices'},
-                              STORED_PROOF: proof, retirement_review_queue.ANCHOR: datetime.now().isoformat()})
+                              STORED_PROOF: proof, retirement_review_queue.ANCHOR: anchor_at})
         if not brought_ids and not added:
             return set(), []
         directory = os.path.join(self._config_manager.memory_dir, lanlan_name)
@@ -446,6 +449,13 @@ class WritePipelineMixin:
                 from memory.recent import _await_recent_mutation_to_completion
                 await _await_recent_mutation_to_completion(save_repairs)
         source_provenance = {}
+        # The extraction prompt stated the latest timed line of these messages as
+        # "now" and asked for offsets from it, so they resolve against that time,
+        # not against when the facts are saved (a window extracted late, such as
+        # a retry or a replay after a restart, would shift every event).
+        from memory.long_term_sync import conversation_present
+        said_present = conversation_present(source_messages, datetime.now()) if source_messages else None
+        said_present_iso = said_present.isoformat() if said_present is not None else None
         # A candidate brought back from the review queue carries its own proof; it is
         # checked (and keeps its provenance) even with no retirements or messages left.
         brought_proof = any(isinstance(candidate, dict) and STORED_PROOF in candidate for candidate in extracted)
@@ -1063,7 +1073,8 @@ class WritePipelineMixin:
 
                 created_at_iso = datetime.now().isoformat()
                 # Event timing (schema v2): LLM outputs relative offsets + units; system
-                # resolves ISO timestamps anchored at created_at. Facts lack temporal_scope, but event
+                # resolves ISO timestamps anchored at the conversation's "now" (created_at
+                # when unknown). Facts lack temporal_scope, but event
                 # start is needed for outdated-block rendering/future rechecks; fallback_start=True
                 # guarantees event_start_at. end_at is optional (facts mostly describe immediate
                 # observations without explicit end).
@@ -1081,10 +1092,14 @@ class WritePipelineMixin:
                     )
                 # A candidate that waited for retired-assertion review keeps the time it was extracted.
                 from memory.retirement_review_queue import ANCHOR as _review_anchor
-                # Only an explicit relative time uses it; without one the start falls back to
+                # Only an explicit relative time uses either; without one the start falls back to
                 # created_at as for any fact, so it is not mistaken for an event window.
-                anchor = (fact.get(_review_anchor) if event_when_raw and isinstance(fact.get(_review_anchor), str)
-                          else created_at_iso)
+                if not event_when_raw:
+                    anchor = created_at_iso
+                elif isinstance(fact.get(_review_anchor), str):
+                    anchor = fact[_review_anchor]
+                else:
+                    anchor = said_present_iso or created_at_iso
                 event_start_at, event_end_at = compute_event_timestamps(
                     event_when_raw,
                     anchor,

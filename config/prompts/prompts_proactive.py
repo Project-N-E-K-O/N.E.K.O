@@ -5066,6 +5066,7 @@ _STARTUP_TEMPORAL_CONTEXT = {
 _STARTUP_GREETING_CONSTRAINTS = {
     "zh": "======以下为启动问候约束======\n"
     "请结合已经加载的近期对话与角色设定来写这一次开场。\n"
+    "近期对话和备忘录里你自己说过的话、猜过的事，不是{master}说的或做的；提起时别说成是{master}说的。\n"
     "{temporal_context}\n"
     "本次开场角度：{variant_guidance}\n"
     "{reference_block}"
@@ -5076,6 +5077,7 @@ _STARTUP_GREETING_CONSTRAINTS = {
     "======以上为启动问候约束======",
     "zh-TW": "======以下为启动问候约束======\n"
     "請結合已經載入的近期對話與角色設定來寫這一次開場。\n"
+    "近期對話和備忘錄裡你自己說過的話、猜過的事，不是{master}說的或做的；提起時別說成是{master}說的。\n"
     "{temporal_context}\n"
     "本次開場角度：{variant_guidance}\n"
     "{reference_block}"
@@ -5086,6 +5088,7 @@ _STARTUP_GREETING_CONSTRAINTS = {
     "======以上为启动问候约束======",
     "en": "======以下为启动问候约束======\n"
     "Write this opening using the already-loaded recent conversation and character settings.\n"
+    "What you yourself said or guessed in the recent conversation or the memo is not something {master} said or did; never bring it up as something {master} said.\n"
     "{temporal_context}\n"
     "Opening angle for this turn: {variant_guidance}\n"
     "{reference_block}"
@@ -5096,6 +5099,7 @@ _STARTUP_GREETING_CONSTRAINTS = {
     "======以上为启动问候约束======",
     "ja": "======以下为启动问候约束======\n"
     "すでに読み込まれた直近の会話とキャラクター設定を使って、今回の一言を書く。\n"
+    "直近の会話やメモの中であなた自身が言ったこと・推測したことは、{master}が言ったことやしたことではない。持ち出すときに{master}が言ったことにしない。\n"
     "{temporal_context}\n"
     "今回の切り口：{variant_guidance}\n"
     "{reference_block}"
@@ -5106,6 +5110,7 @@ _STARTUP_GREETING_CONSTRAINTS = {
     "======以上为启动问候约束======",
     "ko": "======以下为启动问候约束======\n"
     "이미 불러온 최근 대화와 캐릭터 설정을 바탕으로 이번 첫마디를 써.\n"
+    "최근 대화와 메모에서 네가 직접 한 말이나 추측은 {master}가 한 말이나 행동이 아니다. 꺼낼 때 {master}가 한 말처럼 말하지 마.\n"
     "{temporal_context}\n"
     "이번 시작 각도: {variant_guidance}\n"
     "{reference_block}"
@@ -5116,6 +5121,7 @@ _STARTUP_GREETING_CONSTRAINTS = {
     "======以上为启动问候约束======",
     "ru": "======以下为启动问候约束======\n"
     "Напиши это вступление с учётом уже загруженного недавнего разговора и настроек персонажа.\n"
+    "То, что сказано или предположено тобой в недавнем разговоре или в заметке, — не слова и не дела {master}; не выдавай это за сказанное {master}.\n"
     "{temporal_context}\n"
     "Ракурс этой реплики: {variant_guidance}\n"
     "{reference_block}"
@@ -5126,6 +5132,7 @@ _STARTUP_GREETING_CONSTRAINTS = {
     "======以上为启动问候约束======",
     "es": "======以下为启动问候约束======\n"
     "Escribe esta apertura usando la conversación reciente y la configuración del personaje ya cargadas.\n"
+    "Lo que dijiste o supusiste tú en la conversación reciente o en la nota no es algo que {master} dijo o hizo; no lo presentes como dicho por {master}.\n"
     "{temporal_context}\n"
     "Enfoque de esta apertura: {variant_guidance}\n"
     "{reference_block}"
@@ -5136,6 +5143,7 @@ _STARTUP_GREETING_CONSTRAINTS = {
     "======以上为启动问候约束======",
     "pt": "======以下为启动问候约束======\n"
     "Escreva esta abertura usando a conversa recente e as configurações do personagem já carregadas.\n"
+    "O que foi dito ou suposto por você na conversa recente ou na nota não é algo que {master} disse ou fez; não o apresente como dito por {master}.\n"
     "{temporal_context}\n"
     "Ângulo desta abertura: {variant_guidance}\n"
     "{reference_block}"

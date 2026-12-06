@@ -182,15 +182,48 @@ async def test_group_batch_prompt_states_now(captured):
 
 
 @pytest.mark.asyncio
-async def test_ai_aware_extraction_lines_stay_untimed(captured):
-    """The AI-aware prompt does not explain line times, so its lines carry none."""
+async def test_ai_aware_extraction_states_now_and_when_each_line_was_said(captured, monkeypatch):
+    """Path B counts offsets from the same "now" as path A: the latest timed line."""
     store, prompts = captured
-    messages = _stored_rows_as_messages([(datetime(2027, 3, 2, 23, 50), "刚跟阿宁吃完小炒黄牛肉")])
+    monkeypatch.setattr("memory.facts.external_import.datetime", _FixedClock, raising=False)
+    _WALL_CLOCK["now"] = datetime(2027, 3, 3, 9, 0)
+    messages = _stored_rows_as_messages([
+        (datetime(2027, 3, 2, 22, 0), "明天上午考科目二"),
+        (datetime(2027, 3, 2, 23, 50), "刚跟阿宁吃完小炒黄牛肉"),
+    ])
 
     await store._allm_extract_facts_with_known_pool("小天", messages, [])
 
-    assert "[SOURCE 1] human (小明) | 刚跟阿宁吃完小炒黄牛肉" in prompts[0]
-    assert "[03-02 23:50]" not in prompts[0]
+    assert "现在是 2027-03-02 23:50（星期二）" in prompts[0], "晚抽的窗口也按这段对话最后一句的时刻"
+    assert "[SOURCE 1] human (小明) [03-02 22:00] | 明天上午考科目二" in prompts[0]
+    assert "[SOURCE 2] human (小明) [03-02 23:50] | 刚跟阿宁吃完小炒黄牛肉" in prompts[0]
+    assert "{NOW}" not in prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_ai_aware_pinned_section_uses_the_clock_the_prompt_stated(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from unittest.mock import AsyncMock as _AsyncMock
+
+    store = _store(tmp_path)
+    said = (datetime.now() - timedelta(days=1)).replace(hour=23, minute=50, second=0, microsecond=0)
+    messages = _stored_rows_as_messages([(said - timedelta(hours=1), "明天上午考科目二"), (said, "先睡了")])
+    admitted: list = []
+
+    async def _admit(lanlan_name, accepted, *, conversation_at=None, **_kwargs):
+        admitted.append(conversation_at)
+
+    monkeypatch.setattr(store, "_allm_call_with_retries", _AsyncMock(return_value=[]))
+    monkeypatch.setattr(store, "_apersist_new_facts", _AsyncMock(return_value=[]))
+    monkeypatch.setattr(store, "_aadmit_pinned_candidates", _admit)
+    monkeypatch.setattr("memory.facts.get_global_language_full", lambda: "zh-CN")
+
+    await store.aextract_facts_with_known_pool("小天", messages, [], conversation_at=said + timedelta(minutes=11))
+    await store.aextract_facts_with_known_pool(
+        "小天", [HumanMessage(content="明天上午考科目二")], [], conversation_at=said - timedelta(days=3),
+    )
+
+    assert admitted == [said, said - timedelta(days=3)], "常驻区用提示词里的那个时刻；消息都没时间时才用调用方给的"
 
 
 _OLD_GUESS = {
@@ -218,6 +251,14 @@ def test_extraction_prompts_state_now_and_drop_the_guess(lang):
     assert _OLD_GUESS[lang] not in base, lang
     assert base.count("======以下为对话======") == 1 and base.count("======以上为对话======") == 1
     assert batch.count("======以下为对话======") == 1 and batch.count("======以上为对话======") == 1
+
+    ai_aware = pm.FACT_EXTRACTION_AI_AWARE_PROMPT[lang]
+    assert ai_aware.count("{NOW}") == 1, lang
+    head = ai_aware[:ai_aware.index("======以下为对话======")]
+    now_line = next(line for line in head.splitlines() if "{NOW}" in line)
+    assert "[03-02 20:13]" in now_line, "路径 B 也说明对话行上的时间是什么"
+    assert head.index(now_line) < head.index("- event_when"), lang
+    assert _OLD_GUESS[lang] not in ai_aware, lang
 
 
 @pytest.mark.parametrize("lang", LANGS)
