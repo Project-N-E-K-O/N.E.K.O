@@ -1,4 +1,4 @@
-"""Router reasoning dialects (Opper, OrcaRouter, Atlas Cloud, MartLLM, Requesty floors) at the OpenAI SDK wire boundary."""
+"""Router reasoning dialects (Opper, OrcaRouter, Atlas Cloud, MartLLM, WorldRouter, Requesty floors) at the OpenAI SDK wire boundary."""
 
 import json
 
@@ -17,6 +17,7 @@ OPENROUTER = 'https://openrouter.ai/api/v1'
 REQUESTY = 'https://router.requesty.ai/v1'
 ATLASCLOUD = 'https://api.atlascloud.ai/v1'
 MARTLLM = 'https://api.martllm.com/v1'
+WORLDROUTER = 'https://inference-api.worldrouter.ai/v1'
 
 
 def _wire_bodies(model, endpoint, override_sets):
@@ -473,3 +474,49 @@ def test_standardcompute_routed_id_turns_thinking_off_and_focus_on():
     for model in models:
         assert P.get_extra_body(model, endpoint) == {'reasoning': {'effort': 'none'}}, model
         assert focus_extra_body(model, endpoint) == {'reasoning': {'effort': 'low'}}, model
+
+
+@pytest.mark.unit
+def test_worldrouter_claude_value_lite_sends_native_thinking_block():
+    """WorldRouter's Claude route id maps onto native Claude: regular and Focus both send the registered body."""
+    model = 'claude-sonnet-4-6:value-lite'
+    assert P.resolve_router_model(model, WORLDROUTER) == 'claude-sonnet-4-6'
+    expected = P.MODELS_EXTRA_BODY_MAP['claude-sonnet-4-6']
+    bodies, instance_extra = _wire_bodies(model, WORLDROUTER, (
+        {}, {'extra_body': focus_extra_body(model, WORLDROUTER)},
+    ))
+    assert instance_extra == expected
+    for body in bodies:
+        assert body['thinking'] == expected['thinking']
+        assert 'reasoning_effort' not in body and 'reasoning' not in body
+
+
+@pytest.mark.unit
+def test_worldrouter_default_models_are_registered():
+    """Every WorldRouter profile default reaches a registered body on the WorldRouter host."""
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+
+    profile = DEFAULT_ASSIST_API_PROFILES['worldrouter']
+    assert profile['OPENROUTER_URL'] == WORLDROUTER
+    models = {v for k, v in profile.items() if k.endswith('_MODEL')}
+    assert models
+    for model in models:
+        assert P.get_extra_body(model, profile['OPENROUTER_URL']), model
+        assert focus_extra_body(model, profile['OPENROUTER_URL']), model
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('endpoint', [
+    OPENROUTER, REQUESTY, 'https://inference-api.worldrouter.ai.example.test/v1',
+    'https://example.test/inference-api.worldrouter.ai/v1',
+])
+def test_worldrouter_rules_stay_on_the_worldrouter_host(endpoint):
+    """Look-alike hosts never map WorldRouter's route-suffixed Claude id and send no thinking knob."""
+    model = 'claude-sonnet-4-6:value-lite'
+    assert P.resolve_router_model(model, endpoint) == model
+    bodies, instance_extra = _wire_bodies(model, endpoint, (
+        {}, {'extra_body': focus_extra_body(model, endpoint)},
+    ))
+    assert not instance_extra
+    for body in bodies:
+        assert 'thinking' not in body and 'reasoning_effort' not in body and 'reasoning' not in body

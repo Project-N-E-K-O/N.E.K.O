@@ -331,6 +331,8 @@ DEFAULT_ASSIST_API_PROFILES = {
     'worldrouter': {
         'OPENROUTER_URL': "https://inference-api.worldrouter.ai/v1",
         'CONVERSATION_MODEL': "claude-sonnet-4-6:value-lite",
+        # WorldRouter cannot switch deepseek-v4-flash thinking off (measured 2026-12-06); see
+        # config.providers._WORLDROUTER_REASONING for the numbers and the Claude alias.
         'MEMORY_MODEL': "deepseek-v4-flash",
         'RECOGNITION_MODEL': "deepseek-v4-flash",
         'DECISION_MODEL': "deepseek-v4-flash",
