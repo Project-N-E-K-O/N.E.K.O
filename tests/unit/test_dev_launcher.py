@@ -2930,3 +2930,86 @@ def test_shell_env_wins_over_repo_dotenv_runtime_state_dir(
     candidates = backend_mod.runtime_record_candidates(repo)
 
     assert candidates == [shell_dir / "launcher.json"]
+
+
+# --------------------------------------------------------------------------- #
+# Self-audit hardening: dead backend after dev-server startup & no double npm ci
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_pipeline_fails_if_backend_exits_while_dev_servers_start(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _seed_, work = _seed(tmp_path)
+    stopped: list[str] = []
+
+    class DyingProcess:
+        returncode: int | None = None
+
+        def poll(self):
+            return self.returncode
+
+    proc = DyingProcess()
+
+    def fake_spawn(self: backend_mod.Backend) -> None:
+        self.process = proc
+
+    def fake_start(config, bus, **_kwargs):
+        # Backend dies while npm/vite is starting.
+        proc.returncode = 9
+        return []
+
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend_mod, "start_dev_servers", fake_start)
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
+    monkeypatch.setattr(backend_mod.Backend, "spawn", fake_spawn)
+    monkeypatch.setattr(
+        backend_mod,
+        "wait_until_ready",
+        lambda *a, **k: backend_mod.ReadyResult(ready=True, instance_id="inst", ports={}),
+    )
+    monkeypatch.setattr(Pipeline, "stop_dev_servers", lambda self: stopped.append("servers"))
+
+    result = Pipeline(_dev_config(work), LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert result.ok is False
+    assert result.failure is not None
+    assert result.failure.exit_code == 9
+    assert stopped == ["servers"]
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_dev_mode_does_not_reinstall_twice_in_one_run(tmp_path: Path, monkeypatch) -> None:
+    """A project already installed before the static build must not be passed as stale to dev servers."""
+    work, state_file = _build_mode_repo(tmp_path)
+    seen_dev_paths: list[list[str]] = []
+
+    monkeypatch.setattr(
+        gitops,
+        "changed_paths",
+        lambda repo, before, after: [
+            "frontend/plugin-manager/package-lock.json",
+            "frontend/react-neko-chat/src/window.tsx",
+        ],
+    )
+    monkeypatch.setattr(frontend_mod, "ensure_node_dependencies", lambda *a, **k: True)
+    monkeypatch.setattr(frontend_mod, "build_frontend", lambda *a, **k: True)
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(
+        frontend_mod,
+        "start_dev_servers",
+        lambda config, bus, *, changed_paths=(), **_kwargs: seen_dev_paths.append(list(changed_paths)) or [],
+    )
+    _ready_backend_stubs(monkeypatch)
+    config = _config(
+        work,
+        frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",)),
+        launch=LaunchConfig(enabled=True, command=("noop",)),
+        state_path=state_file,
+    )
+
+    result = Pipeline(config, LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert result.ok is True
+    assert seen_dev_paths == [["frontend/react-neko-chat/src/window.tsx"]]

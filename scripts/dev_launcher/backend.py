@@ -302,38 +302,38 @@ class Backend:
             if not raw:
                 break
             line = raw.rstrip("\n")
-            self.bus.write(line)
+            # Record control events before forwarding logs so a slow sink cannot delay them.
             event = parse_event_line(line)
-            if event is None:
-                continue
-            with self._lock:
-                self.events.append(event)
-                if self._duplicate_owner is None and (
-                    event.name == "startup_in_progress"
-                    or (
-                        event.name == "single_instance"
-                        and event.payload.get("role") == "duplicate"
-                    )
-                ):
-                    owner = event.payload.get("owner")
-                    self._duplicate_owner = owner if isinstance(owner, dict) else {}
-                if event.name == "storage_migration_restart":
-                    self._relaunch_requested = True
-                if event.name == "startup_failure":
-                    self.failure_message = str(
-                        event.payload.get("message") or event.payload.get("reason") or ""
-                    ) or "后端自报启动失败"
-                instance_id = event.payload.get("instance_id")
-                if isinstance(instance_id, str) and instance_id:
-                    self.instance_id = instance_id
-                selected = event.payload.get("selected")
-                if isinstance(selected, dict):
-                    self.ports.update(_int_ports(selected))
-                # ``port_plan`` also carries the negotiated internal ports (the
-                # plugin server among them); the dev server needs them to proxy.
-                internal = event.payload.get("internal_selected")
-                if isinstance(internal, dict):
-                    self.internal_ports.update(_int_ports(internal))
+            if event is not None:
+                with self._lock:
+                    self.events.append(event)
+                    if self._duplicate_owner is None and (
+                        event.name == "startup_in_progress"
+                        or (
+                            event.name == "single_instance"
+                            and event.payload.get("role") == "duplicate"
+                        )
+                    ):
+                        owner = event.payload.get("owner")
+                        self._duplicate_owner = owner if isinstance(owner, dict) else {}
+                    if event.name == "storage_migration_restart":
+                        self._relaunch_requested = True
+                    if event.name == "startup_failure":
+                        self.failure_message = str(
+                            event.payload.get("message") or event.payload.get("reason") or ""
+                        ) or "后端自报启动失败"
+                    instance_id = event.payload.get("instance_id")
+                    if isinstance(instance_id, str) and instance_id:
+                        self.instance_id = instance_id
+                    selected = event.payload.get("selected")
+                    if isinstance(selected, dict):
+                        self.ports.update(_int_ports(selected))
+                    # ``port_plan`` also carries the negotiated internal ports (the
+                    # plugin server among them); the dev server needs them to proxy.
+                    internal = event.payload.get("internal_selected")
+                    if isinstance(internal, dict):
+                        self.internal_ports.update(_int_ports(internal))
+            self.bus.write(line)
 
     def relaunch_requested(self) -> bool:
         """True when the backend asked the owner to spawn the next generation."""

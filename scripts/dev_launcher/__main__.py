@@ -123,7 +123,7 @@ def run_once(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> int:
         if callable(drain):
             drain()
         relaunch = getattr(result.backend, "relaunch_requested", None)
-        if not (callable(relaunch) and relaunch()):
+        if not (code == 0 and callable(relaunch) and relaunch()):
             pipeline.stop_dev_servers()
             return code or 0
         # The backend exited cleanly for a storage-location migration and delegated

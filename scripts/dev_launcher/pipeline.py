@@ -83,6 +83,7 @@ class Pipeline:
         self._state = state if state is not None else LaunchState.load(state_path(config))
         self._state_file = state_path(config)
         self._launch_config = config
+        self._installed_this_run: set[str] = set()
 
     def state(self, title: str, detail: str = "") -> None:
         if self._on_state is not None:
@@ -173,6 +174,8 @@ class Pipeline:
                 reinstall=True,
             )
             self._record_deps_result(relative, installed)
+            if installed:
+                self._installed_this_run.add(relative)
             deps_ok = deps_ok and installed
         if not deps_ok:
             self.bus.write("前端依赖安装失败，跳过本次构建（下次启动会重试）")
@@ -513,12 +516,22 @@ class Pipeline:
         if config.frontend.mode == "dev":
             # Started only now: the backend may have moved the plugin server off its
             # default port, and vite must proxy to the port it actually negotiated.
+            # Drop lockfile paths for projects already reinstalled cleanly before the
+            # static build so dev startup does not run npm ci a second time.
+            dev_changed_paths = [
+                p
+                for p in paths
+                if not any(
+                    frontend_mod.node_dependencies_stale((p,), project)
+                    for project in self._installed_this_run
+                )
+            ]
             self.state("启动前端 dev server", "热更新模式")
             self.dev_servers = frontend_mod.start_dev_servers(
                 config,
                 self.bus,
                 dry_run=dry_run,
-                changed_paths=paths,
+                changed_paths=dev_changed_paths,
                 pending=self._state.node_deps_pending,
                 on_started=self.dev_servers.append,
                 on_deps_result=self._record_deps_result,
@@ -531,6 +544,11 @@ class Pipeline:
                 return PipelineResult(
                     ok=False, report=report, failure=build_failure("已取消"), kind=KIND_CANCELLED
                 )
+            if backend.exited():
+                # The backend died while dev servers were installing/starting;
+                # do not report ready with a dead backend.
+                self.stop_dev_servers()
+                return self._fail(report, "后端进程提前退出", exit_code=backend.exit_code)
             if not self.dev_servers:
                 self.bus.write("没有 dev server 成功启动，前端可能不可用")
                 report.frontend_action = "dev-server-failed"
