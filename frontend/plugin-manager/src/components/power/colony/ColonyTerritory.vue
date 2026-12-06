@@ -46,10 +46,9 @@
       @click="clicked(member.id, $event)"
     >
       <span v-if="bubble(member)" class="bubble" :class="{ 'bubble--loud': member.look === 'waiting_user' }">{{ bubble(member) }}</span>
-      <!-- Merging what it changed is drawn as work; one not there yet, faded. -->
-      <ColonyFigure
-        :avatar="member.avatar" :look="MERGING.has(member.look) ? 'working' : member.look" :leader="member.leader"
-        :style="member.look === 'unborn' ? UNBORN_FIGURE : undefined"
+      <!-- Each real state keeps its own artwork; one not there yet is drawn as a ghost. -->
+      <FamiliarFigure
+        :avatar="member.avatar" :look="member.look" :leader="member.leader" :dragging="held === member.id && draggingArt" :lean="dragLean"
       />
       <span class="tag" :style="member.look === 'unborn' ? UNBORN_TAG : undefined">{{ member.name }}</span>
     </button>
@@ -60,30 +59,32 @@
       :style="{ ...ASK_SPOT, left: `${at(member.id).x * 100}%`, top: `${at(member.id).y * 100}%` }" :data-ask-of="member.id"
     >
       <AskBubble
-        v-if="cardOpen(member.id)"
+        v-if="opened === member.id"
+        :id="`colony-question-${member.id}`" :collapsible="true"
         :ask="member.ask!" :name="member.name" :busy="answering?.[member.commission ?? ''] ?? ''" :error="failed?.[member.commission ?? ''] ?? ''"
-        :below="below(member.id)" :shift="shift(member.id)" :room="room" :place="member.commission"
-        :style="below(member.id) ? { top: '40px' } : { bottom: member.leader ? '52px' : '44px' }"
-        @answer="emit('answer', member.id, $event)" @more="emit('ask', member.id)"
+        :below="askPlacement.card?.spot.below" :room="room" :place="member.commission"
+        :style="askStyle(member.id, false)"
+        @answer="emit('answer', member.id, $event)" @more="showQuestion(member.id)" @close="closeCard(member.id)"
       />
-      <!-- Several wait at once: their cards would cover one another, so each is a label until it is pressed. -->
+      <!-- Questions stay compact until explicitly opened. -->
       <button
-        v-else type="button" :style="{ ...ASK_LABEL, bottom: member.leader ? '52px' : '44px' }" data-testid="ask-label"
-        :aria-label="t('power.colony.askLabel', { name: member.name })" @pointerdown.stop @click.stop="opened = member.id"
+        v-show="askPlacement.card?.id !== member.id" type="button" :style="{ ...ASK_LABEL, ...askStyle(member.id, true) }" data-testid="ask-label" :data-ask-label="member.id"
+        :aria-label="t('power.colony.askLabel', { name: member.name })" :aria-controls="opened === member.id ? `colony-question-${member.id}` : undefined" :aria-expanded="askPlacement.card?.id === member.id" @pointerdown.stop @click.stop="openCard(member.id)"
       >{{ t('power.colony.waitingBubble') }}</button>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { BoardAsk } from '@/api/console'
 import type { GivenAnswer } from '../ask'
 import type { CatLook } from './activity'
-import ColonyFigure from './ColonyFigure.vue'
+import FamiliarFigure from './figure/FamiliarFigure.vue'
 import { defaultSpots, intoTerritory, inTerritory, keepSpots, keptSpots, territorySize } from './layout'
 import type { Spot } from './layout'
+import { useAskPlacement } from './useAskPlacement'
 
 // Loaded when the first familiar asks something: what the card is drawn with is not part of the first page.
 const AskBubble = defineAsyncComponent(() => import('./AskBubble.vue'))
@@ -127,11 +128,13 @@ const props = defineProps<{
   failed?: Record<string, string>
   /** Optional host-persisted spot coordinates (0..1) keyed by familiar id. */
   hostPositions?: Record<string, Spot>
+  openedAsk?: string
 }>()
 const emit = defineEmits<{
   open: [id: string]; dismiss: []; holding: [held: boolean]
   /** A question was answered above a familiar's head; or the whole of it is asked for. */
   answer: [id: string, given: GivenAnswer]; ask: [id: string]
+  openAsk: [id: string]
   /** Emitted whenever user drags, nudges, or tidies this territory so the host can persist coordinates. */
   layoutChanged: [territory: string, spots: Record<string, Spot>, present: string[], cleared: boolean, changedIds: string[]]
 }>()
@@ -142,6 +145,8 @@ const placed = reactive<Record<string, Spot>>({})
 // How far each idle familiar has strolled from where it stands.
 const stroll = reactive<Record<string, Spot>>({})
 const held = ref('')
+const draggingArt = ref(false)
+const dragLean = ref(0)
 let moved = false
 let start: { x: number; y: number } | null = null
 // Where the one that is held was put by the user before it was picked up; null: nowhere.
@@ -197,18 +202,13 @@ const TEAM_NAME = {
   position: 'absolute', top: '-9px', left: '12px', padding: '0 6px', fontSize: '11px', lineHeight: '16px',
   color: 'var(--el-color-primary)', background: 'var(--el-bg-color)', borderRadius: '8px', whiteSpace: 'nowrap',
 } as const
-// The looks of one that waits for the user, drawn alike; and of one whose changes are being merged.
+// Waiting states share the warning border while keeping their distinct artwork.
 const WAITS = new Set<CatLook>(['waiting_user', 'held', 'unlanded', 'unborn'])
-const MERGING = new Set<CatLook>(['landing', 'resolving'])
 // One that would be opened, should the user say so: not picked up nor moved with the keys (it stands by
 // the busy one) but pressed, faded, its name framed in dashes. What it asks is said when it is pointed at, not above it: it stands close below the one it
 // would work beside, whose name a bubble would cover. Styled here and not in the stylesheet, as the teams are.
 // Where a question is shown: a point at the middle of the familiar, the card standing on it. Above the others.
 const ASK_SPOT = { position: 'absolute', width: '0', height: '0', zIndex: 3 } as const
-// How many cards a territory shows at once before they are folded into labels; and how near the top
-// (in pixels) a familiar stands for its card to go below it.
-const CARDS_AT_ONCE = 2
-const CARD_ROOM = 150
 // As wide as `AskBubble` draws itself.
 const CARD_WIDTH = 216
 const ASK_LABEL = {
@@ -217,7 +217,6 @@ const ASK_LABEL = {
   borderRadius: '9px', background: 'var(--el-color-warning)',
 } as const
 const UNBORN = { cursor: 'pointer' } as const
-const UNBORN_FIGURE = { opacity: 0.45, filter: 'grayscale(1)' } as const
 const UNBORN_TAG = { borderStyle: 'dashed' } as const
 /** The teams of two or more that are there now, each with the box that holds those in it. */
 const teams = computed(() => {
@@ -248,24 +247,39 @@ const heldLinks = computed(() => {
   return [...related].filter(other => here.has(other))
 })
 
-// The one whose card is open while several wait; '' for none.
-const opened = ref('')
-const cardOpen = (id: string) => asking.value.length <= CARDS_AT_ONCE || opened.value === id
-const below = (id: string) => at(id).y * size.value.height < CARD_ROOM
-/**
- * How far (in pixels) the card of one that stands near the left or right edge is moved inwards, so that
- * all of it is within the territory: what reaches beyond is cut off by what the territories stand in.
- */
+const localOpened = ref('')
+const opened = computed({ get: () => props.openedAsk ?? localOpened.value, set: (id: string) => { localOpened.value = id; emit('openAsk', id) } })
 // As wide as the territory is drawn: narrower than it asks to be where the page has less room.
 const width = computed(() => drawn.value || size.value.width)
 /** How wide a card may be: no wider than the territory, where that is narrower than a card. */
-const room = computed(() => Math.min(CARD_WIDTH, width.value))
-function shift(id: string): number {
-  const middle = at(id).x * width.value
-  const half = room.value / 2
-  // (In a territory as narrow as the card, that is its middle.)
-  return Math.round(Math.min(Math.max(middle, half), width.value - half) - middle)
+const room = computed(() => Math.min(CARD_WIDTH, Math.max(0, width.value - 4)))
+const { placement: askPlacement, measure: measureAsks, style: askStyle } = useAskPlacement({
+  land, members: shown, asking, opened, origin: at, size: () => size.value,
+  noRoom: showQuestion,
+})
+function showQuestion(id: string) { opened.value = ''; emit('ask', id) }
+async function openCard(id: string) {
+  opened.value = id
+  await nextTick()
+  measureAsks()
 }
+async function closeCard(id: string) {
+  opened.value = ''
+  await nextTick()
+  measureAsks()
+  await nextTick()
+  ;[...land.value?.querySelectorAll<HTMLButtonElement>('[data-ask-label]') ?? []].find(el => el.dataset.askLabel === id)?.focus({ preventScroll: true })
+}
+function escapeCard(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !asking.value.some(member => member.id === opened.value)) return
+  event.preventDefault()
+  void closeCard(opened.value)
+}
+watch([asking, opened], () => { void nextTick(measureAsks) })
+watch(() => asking.value.map(member => `${member.id}|${member.commission}|${member.ask?.id}`), (now, before) => {
+  const was = before?.find(key => key.startsWith(`${opened.value}|`))
+  if (was && !now.includes(was)) opened.value = ''
+})
 function stateWord(look: CatLook): string {
   const key = `power.home.states.${look}`
   return te(key) ? t(key) : look
@@ -304,8 +318,10 @@ function drag(event: PointerEvent) {
   if (!moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 5) return
   if (!moved) {
     moved = true
+    draggingArt.value = true
     emit('holding', true)
   }
+  dragLean.value = Math.max(-12, Math.min(12, (event.clientX - start.x) * 0.15))
   const spot = spotOf(event)
   if (spot) placed[held.value] = { x: Math.min(1, Math.max(0, spot.x)), y: Math.min(1, Math.max(0, spot.y)) }
 }
@@ -361,6 +377,7 @@ function letGo() {
     setTimeout(() => { moved = false }, 0)
   }
   held.value = ''
+  draggingArt.value = false
   start = null
   pointer = null
   let syncCache = pendingCacheSync
@@ -501,15 +518,17 @@ watch(() => props.tidy, () => {
 const drawn = ref(0)
 let watching: ResizeObserver | null = null
 onMounted(() => {
+  document.addEventListener('keydown', escapeCard)
   timer = setInterval(strollOn, STROLL_MS)
   if (!land.value || typeof ResizeObserver === 'undefined') return
-  watching = new ResizeObserver(() => { drawn.value = land.value?.clientWidth ?? 0 })
+  watching = new ResizeObserver(() => { drawn.value = land.value?.clientWidth ?? 0; measureAsks() })
   watching.observe(land.value)
   drawn.value = land.value.clientWidth
 })
 // The one that is held went away (its project was put away elsewhere): the drag is over, and whoever was told of it is told.
 watch(shown, members => { if (held.value && !members.some(member => member.id === held.value)) cancel() })
 onBeforeUnmount(() => {
+  document.removeEventListener('keydown', escapeCard)
   if (timer) clearInterval(timer)
   watching?.disconnect()
   cancel()

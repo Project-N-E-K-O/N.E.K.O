@@ -2,8 +2,9 @@
   <!-- Above the head of a familiar that waits for the user: what it asks in a line or two, answered from here. -->
   <div
     class="ask-bubble" :class="{ below }" :style="{ '--shift': `${shift ?? 0}px`, width: room ? `${room}px` : undefined }" :data-ask-bubble="ask.id ?? ''" :data-shape="shape" role="group" :aria-label="t('power.colony.askLabel', { name })"
-    @pointerdown.stop @pointerup.stop @keydown.stop
+    @pointerdown.stop @pointerup.stop @keydown.stop="onKeydown"
   >
+    <button v-if="collapsible" type="button" class="close" :aria-label="t('common.close')" data-testid="bubble-close" @click="emit('close')">×</button>
     <p class="line" :title="whole" data-testid="bubble-asked">{{ line }}</p>
     <!-- The folder a command is to be run in, where it names one: part of what is approved, and never cut short. -->
     <p v-if="cwd" class="cwd" data-testid="bubble-cwd">{{ t('power.ask.facts.cwd') }} {{ cwd }}</p>
@@ -58,9 +59,12 @@ import type { GivenAnswer } from '../ask'
 /** `below`: it stands under the familiar and not above it (one that stands near the top, where a card above would be cut off). */
 // `room`: how wide it may be, where the territory is narrower than it draws itself. `shift`: how far it is moved sideways from above the familiar, to stay within the territory; its pointer stays above the familiar.
 /** `place`: the commission that asks, where the page keeps which question each showed last (`rememberAsks`). */
-const props = defineProps<{ ask: BoardAsk; name: string; busy: string; error: string; below?: boolean; shift?: number; room?: number; place?: string | null }>()
-const emit = defineEmits<{ answer: [given: GivenAnswer]; more: [] }>()
+const props = defineProps<{ ask: BoardAsk; name: string; busy: string; error: string; below?: boolean; shift?: number; room?: number; place?: string | null; collapsible?: boolean }>()
+const emit = defineEmits<{ answer: [given: GivenAnswer]; more: []; close: [] }>()
 const { t, te } = useI18n()
+function onKeydown(event: KeyboardEvent) {
+  if (props.collapsible && event.key === 'Escape') { event.preventDefault(); emit('close') }
+}
 
 // Approving for good, or for all of a commission, is not offered here: only this once, or not.
 const QUICK_CHOICES = ['once', 'deny']
@@ -149,4 +153,9 @@ onBeforeUnmount(() => { if (settled) clearTimeout(settled) })
 .say input { flex: 1; min-width: 0; padding: 2px 6px; font: inherit; font-size: 12px; color: inherit; border: 1px solid var(--el-border-color); border-radius: 6px; background: var(--el-bg-color); }
 .say input:focus-visible { border-color: var(--el-color-primary); outline: none; }
 .error { margin: 0; color: var(--el-color-danger); }
+.ask-bubble { box-sizing: border-box; }
+.ask-bubble:has(.close) .line { padding-right: 18px; }
+.ask-bubble::after { left: var(--tail, calc(50% - var(--shift, 0px))); }
+.close { position: absolute; top: 3px; right: 4px; width: 20px; height: 20px; padding: 0; border: 0; background: transparent; color: var(--el-text-color-secondary); font-size: 17px; line-height: 20px; cursor: pointer; }
+.close:focus-visible { outline: 2px solid var(--el-color-primary); border-radius: 4px; }
 </style>

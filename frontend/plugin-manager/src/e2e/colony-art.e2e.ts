@@ -1,0 +1,242 @@
+import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import { PREVIEW_ORIGIN, stubCorePluginManagerApis } from './plugin-manager-test-helpers'
+
+const card = (id: string, avatar = 'boss', state = 'idle') => ({
+  id,
+  name: id,
+  kind: 'project',
+  lanlan_name: 'Lan',
+  runtime: 'builtin',
+  workdir: 'D:/art',
+  preset: avatar,
+  avatar,
+  label: '',
+  description: '',
+  title: '',
+  duty: '',
+  duty_by: '',
+  doing: '',
+  state,
+  leader: avatar === 'boss',
+  parent: null,
+  model: 'agent-model',
+  commission: null,
+})
+const askCard = (id: string) => ({
+  ...card(id, 'boss', 'waiting_user'),
+  commission: {
+    id: `c-${id}`,
+    title: 'Review this change',
+    status: 'waiting_user',
+    started_at: 0,
+    ask: { id: `q-${id}`, kind: 'confirmation', question: 'Continue with this change?' },
+  },
+})
+const project = (name: string, members: unknown[]) => ({
+  name,
+  description: '',
+  workdir: 'D:/art',
+  archived: false,
+  done_today: 0,
+  members,
+})
+
+async function setup(page: Page) {
+  await stubCorePluginManagerApis(page)
+  await page.addInitScript(() => {
+    localStorage.setItem('locale', 'en-US')
+    localStorage.setItem('neko-dark-mode', 'false')
+  })
+  await page.route('**/console/waits*', (route) =>
+    route.fulfill({ json: { success: true, waits: [], more: false } })
+  )
+}
+
+test('registered artwork keeps the original hit boxes, shows distinct work actions, and retains SVG fallback', async ({
+  page,
+}) => {
+  await setup(page)
+  const roles = [
+    'boss',
+    'worker',
+    'scout',
+    'inspector',
+    'planner',
+    'general',
+    'messenger',
+    'shadow',
+  ]
+  await page.route('**/console/board*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        revision: 'art',
+        projects: [
+          project(
+            'Art',
+            roles.map((role) => card(role, role, 'working'))
+          ),
+        ],
+        loose: [],
+      },
+    })
+  )
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  const figures = page.locator('[data-testid="colony-field"] .figure')
+  await expect(figures).toHaveCount(8)
+  await expect
+    .poll(() =>
+      figures.locator('img').evaluateAll((images) =>
+        images.every((image) => {
+          const img = image as HTMLImageElement
+          return img.complete && img.naturalWidth === 512 && img.naturalHeight === 512
+        })
+      )
+    )
+    .toBe(true)
+  for (const role of roles) {
+    const figure = page.locator(`[data-cat="${role}"] .figure`)
+    const size = await figure.evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight }))
+    expect(size).toEqual({ width: role === 'boss' ? 54 : 42, height: role === 'boss' ? 54 : 42 })
+    expect(
+      await figure
+        .locator('.visual-stack')
+        .evaluate((el) => new DOMMatrix(getComputedStyle(el).transform).a)
+    ).toBeCloseTo(1.15)
+  }
+  const actions = await figures
+    .locator('.body-motion')
+    .evaluateAll((elements) => elements.slice(0, 7).map((el) => getComputedStyle(el).animationName))
+  expect(new Set(actions).size).toBe(7)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await expect
+    .poll(() =>
+      figures
+        .first()
+        .locator('.body-motion')
+        .evaluate((el) => getComputedStyle(el).animationName)
+    )
+    .toBe('none')
+  await page.locator('[data-cat="worker"] img').first().dispatchEvent('error')
+  await expect(page.locator('[data-cat="worker"] svg.cat-svg')).toBeVisible()
+})
+
+test('questions start as labels, expand one across territories, close with Escape, and use the real answer endpoint', async ({
+  page,
+}) => {
+  await setup(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  let answered = false
+  const sent: unknown[] = []
+  await page.route('**/console/board*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        revision: answered ? 'answered' : 'waiting',
+        projects: [
+          project('A', [answered ? card('one') : askCard('one')]),
+          project('B', [askCard('two')]),
+        ],
+        loose: [],
+      },
+    })
+  )
+  await page.route('**/console/colony/layout*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        positions: { one: { x: 50, y: 80 }, two: { x: 50, y: 80 } },
+      },
+    })
+  )
+  await page.route('**/console/commissions/c-one/answer', async (route) => {
+    sent.push(route.request().postDataJSON())
+    answered = true
+    await route.fulfill({ json: { success: true } })
+  })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  const label = (id: string) => page.locator(`[data-ask-label="${id}"]`)
+  await expect(label('one')).toBeVisible()
+  await expect(label('two')).toBeVisible()
+  await expect
+    .poll(() => page.locator('[data-cat="one"]').evaluate((el) => (el as HTMLElement).style.top))
+    .toBe('80%')
+  await expect(page.locator('[data-ask-bubble]')).toHaveCount(0)
+  await label('one').click()
+  await expect(page.locator('[data-ask-of="one"] [data-ask-bubble]')).toBeVisible()
+  const bounds = await page.locator('[data-ask-of="one"] [data-ask-bubble]').evaluate((el) => {
+    const box = el.getBoundingClientRect()
+    const land = el.closest('[data-territory]')!.getBoundingClientRect()
+    return {
+      left: box.left - land.left,
+      right: land.right - box.right,
+      top: box.top - land.top,
+      bottom: land.bottom - box.bottom,
+    }
+  })
+  expect(Object.values(bounds).every((value) => value >= 0)).toBe(true)
+  await label('two').click()
+  await expect(page.locator('[data-ask-bubble]')).toHaveCount(1)
+  await expect(label('one')).toBeVisible()
+  await page.locator('[data-testid="bubble-close"]').click()
+  await expect(label('two')).toBeFocused()
+  await label('one').click()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('[data-ask-bubble]')).toHaveCount(0)
+  await expect(label('one')).toBeFocused()
+  await label('one').click()
+  await page.locator('[data-ask-bubble] [data-confirm="yes"]').click()
+  await expect.poll(() => sent.length).toBe(1)
+  expect(sent[0]).toMatchObject({ choice: 'yes' })
+  await expect(label('one')).toHaveCount(0)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await label('two').click()
+  await expect
+    .poll(
+      async () =>
+        (await page.locator('[data-ask-bubble]:visible').count()) +
+        (await page.getByRole('dialog').count())
+    )
+    .toBe(1)
+  expect(
+    await page
+      .locator('[data-testid="colony-field"]')
+      .evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
+  ).toBe(true)
+})
+
+test('an oversized question opens the existing full dialog only after a label click', async ({
+  page,
+}) => {
+  await setup(page)
+  const one = {
+    ...askCard('one'),
+    commission: {
+      ...askCard('one').commission,
+      ask: {
+        id: 'q-one',
+        kind: 'permission',
+        category: 'run_command',
+        options: ['once', 'deny'],
+        detail: { command: 'npm run build', cwd: 'D:/' + 'long-approved-directory/'.repeat(30) },
+      },
+    },
+  }
+  await page.route('**/console/board*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        revision: 'crowded',
+        projects: [project('Art', [one])],
+        loose: [],
+      },
+    })
+  )
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  await expect(page.locator('[data-ask-label="one"]')).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await page.locator('[data-ask-label="one"]').click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.locator('[data-ask-bubble]')).toHaveCount(0)
+})

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 import type { Component } from 'vue'
 import { createI18n } from 'vue-i18n'
+import locale from '@/i18n/locales/en-US'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
 import type { BoardAsk, BoardCard } from '@/api/console'
@@ -31,7 +32,7 @@ async function mount(component: Component, props: Record<string, unknown> = {}, 
   const mergedPower = extraPowerMessages
     ? { ...words, ask: { ...words.ask, ...(extraPowerMessages.ask as Record<string, unknown> | undefined) } }
     : words
-  app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: mergedPower } } }))
+  app.use(createI18n({ legacy: false, locale: 'en-US', messages: { 'en-US': { power: mergedPower, common: locale.common } } }))
   app.mount(container)
   cleanup.push(() => { app.unmount(); container.remove() })
   await flush()
@@ -405,6 +406,7 @@ describe('where the cards are shown', () => {
           member({ id: 's3', name: 'Ash', look: 'working', said: 'half way', ask: permission(), commission: 'c3' }),
         ],
       },
+      hostPositions: { s1: { x: 0.5, y: 0.82 }, s2: { x: 0.8, y: 0.3 }, s3: { x: 0.2, y: 0.3 } },
       answering: { c1: '' }, failed: {},
       onAnswer: (id: string, answer: unknown) => given.push([id, answer]),
       onAsk: (id: string) => opened.push(id),
@@ -419,88 +421,73 @@ describe('where the cards are shown', () => {
     // One at work asks nothing, whatever its card still carries.
     expect(container.querySelector('[data-ask-of="s3"]')).toBeNull()
     expect(container.querySelector('[data-cat="s3"] .bubble')?.textContent).toBe('half way')
+    expect(card!.querySelector('[data-ask-bubble]')).toBeNull()
+    await press(card!.querySelector('[data-testid="ask-label"]'))
+    await vi.dynamicImportSettled()
+    await flush()
     await press(card!.querySelector('[data-choice="deny"]'))
     await press(card!.querySelector('[data-testid="bubble-more"]'))
     expect(given).toEqual([['s1', { choice: 'deny' }]])
     expect(opened).toEqual(['s1'])
   })
 
-  it('folds the cards into labels when several wait at once, and puts one near the top below its familiar', async () => {
-    const members = ['s1', 's2', 's3'].map((id, index) => member({ id, name: id, ask: permission({ id: `q${index}` }), commission: `c${index}` }))
-    const { container, state } = await mount(ColonyTerritory, { territory: { key: 'project:blog', name: 'blog', loose: false, members } })
-    await flush()
-    // Three cards would cover one another: each is a label, opened by pressing it, one at a time.
-    expect(container.querySelectorAll('[data-ask-bubble]').length).toBe(0)
-    expect(container.querySelectorAll('[data-testid="ask-label"]').length).toBe(3)
-    await press(container.querySelector('[data-ask-of="s2"] [data-testid="ask-label"]'))
-    // The card is loaded when the first one is shown.
+  it('keeps questions folded even with one or two waiters, opens one explicitly, and restores label focus on close', async () => {
+    const members = ['s1', 's2'].map((id, index) => member({ id, name: id, ask: permission({ id: 'q' + index }), commission: 'c' + index }))
+    const { container, state } = await mount(ColonyTerritory, {
+      territory: { key: 'project:labels', name: 'labels', loose: false, members },
+      hostPositions: { s1: { x: 0.5, y: 0.85 }, s2: { x: 0.5, y: 0.18 } },
+    })
+    expect(container.querySelectorAll('[data-ask-bubble]')).toHaveLength(0)
+    const label = (id: string) => container.querySelector('[data-ask-of="' + id + '"] [data-testid="ask-label"]')
+    await press(label('s1'))
     await vi.dynamicImportSettled()
     await flush()
+    expect(container.querySelectorAll('[data-ask-bubble]')).toHaveLength(1)
+    await press(label('s2'))
+    expect(container.querySelector('[data-ask-of="s1"] [data-ask-bubble]')).toBeNull()
     expect(container.querySelector('[data-ask-of="s2"] [data-ask-bubble]')).toBeTruthy()
-    await press(container.querySelector('[data-ask-of="s3"] [data-testid="ask-label"]'))
-    expect([...container.querySelectorAll('[data-ask-bubble]')].map(card => card.closest('[data-ask-of]')?.getAttribute('data-ask-of'))).toEqual(['s3'])
-    // Two fit: both are shown.
-    state.props = { territory: { key: 'project:blog', name: 'blog', loose: false, members: members.slice(0, 2) } }
+    await press(container.querySelector('[data-testid="bubble-close"]'))
+    expect(container.querySelectorAll('[data-ask-bubble]')).toHaveLength(0)
+    expect(document.activeElement).toBe(label('s2'))
+    await press(label('s1'))
+    container.querySelector('[data-ask-bubble]')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await flush()
-    expect(container.querySelectorAll('[data-ask-bubble]').length).toBe(2)
-    expect(container.querySelectorAll('[data-testid="ask-label"]').length).toBe(0)
-    // Where the familiar stands decides on which side of it the card is.
-    // Near the top (within what a card takes up, 150 pixels) it goes below; the two here stand apart in height.
-    const height = parseFloat((container.querySelector('[data-territory]') as HTMLElement).style.height)
-    const sides = [...container.querySelectorAll('[data-ask-of]')].map(spot =>
-      [(parseFloat((spot as HTMLElement).style.top) / 100) * height < 150, spot.querySelector('[data-ask-bubble]')!.classList.contains('below')])
-    expect(sides.every(([high, under]) => high === under)).toBe(true)
-    expect(new Set(sides.map(([, under]) => under)).size).toBeGreaterThanOrEqual(1)
+    expect(container.querySelectorAll('[data-ask-bubble]')).toHaveLength(0)
+    state.props = { ...state.props, territory: { key: 'project:labels', name: 'labels', loose: false, members: members.slice(0, 1) } }
+    await flush()
+    expect(container.querySelectorAll('[data-ask-bubble]')).toHaveLength(0)
+    expect(container.querySelectorAll('[data-testid="ask-label"]')).toHaveLength(1)
   })
 
-  it('moves the card of one that stands at the edge inwards, its pointer staying above the familiar', async () => {
-    localStorage.setItem('neko-power-colony-spots', JSON.stringify({ 'project:edge': { s1: { x: 0.02, y: 0.6 }, s2: { x: 0.5, y: 0.6 } } }))
-    const members = [member({ ask: permission(), commission: 'c1' }), member({ id: 's2', name: 'Soot', ask: permission({ id: 'q2' }), commission: 'c2' })]
-    const { container } = await mount(ColonyTerritory, { territory: { key: 'project:edge', name: 'edge', loose: false, members } })
+  it('opens the existing whole-question flow on explicit request when a card would cover another familiar', async () => {
+    const more: string[] = []
+    const members = [member({ ask: permission(), commission: 'c1' }), member({ id: 's2', look: 'working' })]
+    const { container } = await mount(ColonyTerritory, {
+      territory: { key: 'project:crowded', name: 'crowded', loose: false, members },
+      hostPositions: { s1: { x: 0.5, y: 0.5 }, s2: { x: 0.5, y: 0.75 } },
+      onAsk: (id: string) => more.push(id),
+    })
+    expect(more).toEqual([])
+    await press(container.querySelector('[data-testid="ask-label"]'))
     await vi.dynamicImportSettled()
     await flush()
-    const width = parseFloat((container.querySelector('[data-territory]') as HTMLElement).style.width)
-    const shift = (id: string) => parseFloat((container.querySelector(`[data-ask-of="${id}"] [data-ask-bubble]`) as HTMLElement).style.getPropertyValue('--shift'))
-    const middle = (id: string) => (parseFloat((container.querySelector(`[data-ask-of="${id}"]`) as HTMLElement).style.left) / 100) * width
-    // 216 wide, its middle near the left edge: moved right until its left edge is at the territory's.
-    expect(middle('s1')).toBeLessThan(108)
-    expect(shift('s1')).toBe(Math.round(108 - middle('s1')))
-    expect(shift('s2')).toBe(0)
-    localStorage.removeItem('neko-power-colony-spots')
+    expect(more).toEqual(['s1'])
+    expect(container.querySelector('[data-ask-bubble]')).toBeNull()
   })
 
-  it('goes by how wide the territory is drawn where the page gives it less room than it asks for', async () => {
-    // What tells of the territory's size: kept here, to be told of a narrower page.
-    const told: Array<() => void> = []
-    vi.stubGlobal('ResizeObserver', class { constructor(callback: () => void) { told.push(callback) } observe() {} disconnect() {} })
-    localStorage.setItem('neko-power-colony-spots', JSON.stringify({ 'project:wide': { s1: { x: 0.2, y: 0.6 } } }))
-    // Seven of them: the territory asks for far more room than a card is wide.
-    const members = [member({ ask: permission(), commission: 'c1' }), ...['a', 'b', 'c', 'd', 'e', 'f'].map(id => member({ id, name: id, look: 'idle' }))]
-    const { container } = await mount(ColonyTerritory, { territory: { key: 'project:wide', name: 'wide', loose: false, members } })
+  it('folds a replacement question instead of reopening it under an old click', async () => {
+    const one = member({ ask: permission(), commission: 'c1' })
+    const { container, state } = await mount(ColonyTerritory, {
+      territory: { key: 'project:fresh', name: 'fresh', loose: false, members: [one] },
+      hostPositions: { s1: { x: 0.5, y: 0.8 } },
+    })
+    await press(container.querySelector('[data-testid="ask-label"]'))
     await vi.dynamicImportSettled()
     await flush()
-    const territory = container.querySelector('[data-territory]') as HTMLElement
-    const shift = () => parseFloat((container.querySelector('[data-ask-of="s1"] [data-ask-bubble]') as HTMLElement).style.getPropertyValue('--shift'))
-    const left = parseFloat((container.querySelector('[data-ask-of="s1"]') as HTMLElement).style.left) / 100
-    // With all the room it asks for, a card a fifth of the way in fits where it is.
-    expect(left * parseFloat(territory.style.width)).toBeGreaterThan(108)
-    expect(shift()).toBe(0)
-    // The page is narrower: it is drawn 390 wide, and the card would reach out of it on the left.
-    Object.defineProperty(territory, 'clientWidth', { configurable: true, value: 390 })
-    told.forEach(tell => tell())
+    expect(container.querySelector('[data-ask-bubble]')).toBeTruthy()
+    state.props = { ...state.props, territory: { key: 'project:fresh', name: 'fresh', loose: false, members: [{ ...one, ask: permission({ id: 'q-new' }) }] } }
     await flush()
-    expect(shift()).toBe(Math.round(108 - left * 390))
-    expect(shift()).toBeGreaterThan(0)
-    const drawnWidth = () => (container.querySelector('[data-ask-of="s1"] [data-ask-bubble]') as HTMLElement).style.width
-    expect(drawnWidth()).toBe('216px')
-    // Narrower than the card itself: the card is made as narrow, and put in its middle.
-    Object.defineProperty(territory, 'clientWidth', { configurable: true, value: 200 })
-    told.forEach(tell => tell())
-    await flush()
-    expect(shift()).toBe(Math.round(100 - left * 200))
-    expect(drawnWidth()).toBe('200px')
-    localStorage.removeItem('neko-power-colony-spots')
-    vi.unstubAllGlobals()
+    expect(container.querySelector('[data-ask-bubble]')).toBeNull()
   })
 
   it('tells whoever shows the questions that a sentence was not taken, where it asks to be told', async () => {
