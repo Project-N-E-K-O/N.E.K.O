@@ -51,7 +51,6 @@ from plugin.server.application.plugins.code_catalog import (
     GENERATIONS_DIR_NAME,
     VENDORS_DIR_NAME,
     PluginCodeCatalog,
-    _has_regular_manifest,
     _is_valid_plugin_dir_name,
     _relative_parts_strictly_under,
     is_symlink_or_reparse_point,
@@ -335,12 +334,19 @@ def _extract_pending_gc_keys(doc: Mapping[str, Any]) -> set[str]:
 
 
 def _read_valid_manifest_plugin_id(plugin_dir: Path, dir_name: str) -> str | None:
-    if not _has_regular_manifest(plugin_dir):
+    manifest_path = plugin_dir / "plugin.toml"
+    if is_symlink_or_reparse_point(manifest_path):
         return None
     try:
-        with open(to_long_path(plugin_dir / "plugin.toml"), "rb") as handle:
+        metadata = os.lstat(to_long_path(manifest_path))
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    if not stat.S_ISREG(metadata.st_mode):
+        return None
+    try:
+        with open(to_long_path(manifest_path), "rb") as handle:
             manifest = tomllib.load(handle)
-    except (OSError, ValueError):
+    except (FileNotFoundError, NotADirectoryError, ValueError):
         return None
     if not isinstance(manifest, Mapping):
         return None
@@ -412,12 +418,19 @@ def _scan_valid_generation_candidates(
                 continue
             if _norm_rel_key(rel_code_path) in pending_gc_keys:
                 continue
-            plugin_id = _read_valid_manifest_plugin_id(plugin_dir, dir_name)
+            try:
+                plugin_id = _read_valid_manifest_plugin_id(plugin_dir, dir_name)
+            except OSError as exc:
+                logger.warning("gc: failed to read manifest in {} during generation scan: {}", plugin_dir, exc)
+                had_scan_error = True
+                continue
             if plugin_id is None:
                 continue
             try:
                 mtime_ns = os.lstat(to_long_path(plugin_dir)).st_mtime_ns
-            except OSError:
+            except OSError as exc:
+                logger.warning("gc: failed to stat {} during generation scan: {}", plugin_dir, exc)
+                had_scan_error = True
                 continue
             candidates_by_pid.setdefault(plugin_id, []).append((mtime_ns, rel_code_path))
 

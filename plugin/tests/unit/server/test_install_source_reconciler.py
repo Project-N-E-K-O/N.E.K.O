@@ -40,6 +40,71 @@ async def test_startup_reconcile_waits_for_plugin_operation_lock(
     assert calls == ["load", "reconcile"]
 
 
+@pytest.mark.asyncio
+async def test_startup_reconcile_holds_operation_lock_until_worker_exits_on_cancel(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+    from plugin.server.application.plugins import permission_service
+
+    entered = threading.Event()
+    release = threading.Event()
+    events: list[str] = []
+    prune_called = False
+
+    def _reconcile() -> None:
+        entered.set()
+        assert release.wait(timeout=5.0)
+        events.append("reconcile_done")
+
+    manager = type(
+        "Manager",
+        (),
+        {
+            "load": lambda self: None,
+            "reconcile": lambda self: _reconcile(),
+        },
+    )()
+    monkeypatch.setattr(
+        operation_lock_module,
+        "_reload_install_source_manager_sync",
+        lambda: None,
+    )
+
+    def _unexpected_prune(_manager) -> None:
+        nonlocal prune_called
+        prune_called = True
+
+    monkeypatch.setattr(
+        permission_service,
+        "prune_uninstalled_plugin_grants",
+        _unexpected_prune,
+    )
+
+    task = asyncio.create_task(
+        StartupReconciler(manager, prune_uninstalled_grants=True).run()
+    )
+    assert await asyncio.to_thread(entered.wait, 2.0)
+
+    task.cancel()
+
+    async def _acquire_next() -> None:
+        async with plugin_operation_lock.hold():
+            events.append("next_lock_acquired")
+
+    second_task = asyncio.create_task(_acquire_next())
+    await asyncio.sleep(0.05)
+    assert not task.done()
+    assert "next_lock_acquired" not in events
+
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.wait_for(second_task, timeout=2.0)
+    assert events == ["reconcile_done", "next_lock_acquired"]
+    assert prune_called is False
+
+
 def test_install_source_manager_persists_to_host_state_without_absolute_paths(tmp_path):
     import json
     from plugin.server.application.install_source.manager import InstallSourceManager

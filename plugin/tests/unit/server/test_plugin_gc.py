@@ -624,6 +624,51 @@ class TestPluginGarbageCollector:
         assert valid_dir.is_dir()
         assert vendor_dir.is_dir()
 
+    @pytest.mark.parametrize("failure_mode", ["manifest_open", "manifest_lstat", "dir_lstat"])
+    def test_gc_preserves_generations_when_candidate_manifest_or_lstat_raises_oserror(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_mode: str
+    ):
+        import builtins
+
+        import plugin.server.application.plugins.gc as gc_mod
+
+        exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+        store.mutate(lambda _d: None)
+        _rel_valid, valid_dir = catalog.allocate_generation_dir("keep_on_stat_or_read_err")
+        _write_manifest(valid_dir, "keep_on_stat_or_read_err")
+        vendor_dir = exec_root / ".v" / "cp312-abcd12345678"
+        vendor_dir.mkdir(parents=True)
+
+        manifest_norm = os.path.normcase(
+            os.path.normpath(str(to_long_path(valid_dir / "plugin.toml")))
+        )
+        valid_dir_norm = os.path.normcase(os.path.normpath(str(to_long_path(valid_dir))))
+
+        if failure_mode == "manifest_open":
+            real_open = builtins.open
+
+            def _failing_open(file, *args, **kwargs):
+                if os.path.normcase(os.path.normpath(str(file))) == manifest_norm:
+                    raise PermissionError("transient EACCES reading plugin.toml")
+                return real_open(file, *args, **kwargs)
+
+            monkeypatch.setattr(gc_mod, "open", _failing_open, raising=False)
+        else:
+            target_norm = manifest_norm if failure_mode == "manifest_lstat" else valid_dir_norm
+            real_lstat = gc_mod.os.lstat
+
+            def _failing_lstat(path, *args, **kwargs):
+                if os.path.normcase(os.path.normpath(str(path))) == target_norm:
+                    raise PermissionError(f"transient EACCES on {failure_mode}")
+                return real_lstat(path, *args, **kwargs)
+
+            monkeypatch.setattr(gc_mod.os, "lstat", _failing_lstat)
+
+        report = gc.run()
+        assert report.total_deleted == 0
+        assert valid_dir.is_dir()
+        assert vendor_dir.is_dir()
+
     def test_gc_unrelated_pending_gc_does_not_disable_untracked_generation_protection(
         self, tmp_path: Path
     ):
