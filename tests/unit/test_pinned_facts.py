@@ -391,6 +391,43 @@ def test_parse_resolve_decisions_hands_back_further_removes_of_a_decided_candida
     assert parse_resolve_decisions(results, 2, valid) == decisions
 
 
+def test_a_replace_after_a_remove_still_becomes_the_decision():
+    valid = {"pin_a", "pin_b"}
+    results = [
+        {"candidate": 1, "action": "remove", "target": "pin_b"},
+        {"candidate": 1, "action": "replace", "target": "pin_a"},
+    ]
+    extra: list[dict] = []
+    assert parse_resolve_decisions(results, 1, valid, extra_removals=extra) == {
+        0: ("replace", "pin_a"),
+    }
+    assert [(e["target"], e["candidate"], e["outcome"]) for e in extra] == [("pin_b", 0, "invalid")]
+    # Existing callers keep first-decision-wins.
+    assert parse_resolve_decisions(results, 1, valid) == {0: ("remove", "pin_b")}
+
+
+def test_a_rejected_retire_does_not_block_an_evidenced_removal_of_the_same_entry(
+    tmp_path, monkeypatch,
+):
+    store = _store(tmp_path)
+    trip, nights = asyncio.run(_seed(store, [
+        ("主人下周三要去杭州出差", 14), ("主人下周三去杭州出差期间需要住两晚", 14),
+    ]))
+    _install_model(monkeypatch, _Model([
+        # Uncited "invalid" retire: not allowed on its own.
+        {"candidate": None, "action": "retire", "target": nights["id"], "outcome": "invalid"},
+        {"candidate": 1, "action": "replace", "target": trip["id"]},
+        {"candidate": 1, "action": "remove", "target": nights["id"]},
+    ]))
+
+    counts = asyncio.run(store.aadmit_extracted(
+        _NAME, [_pin("主人去杭州的行程改到了本周五，当天来回", 14)], now=_T0 + _DAY,
+    ))
+
+    assert (counts["replaced"], counts["retired"]) == (1, 1)
+    assert [e["id"] for e in store.get_active(_NAME, now=_T0 + _DAY)] == [trip["id"]]
+
+
 def test_one_change_of_plan_takes_out_every_entry_it_invalidates(tmp_path, monkeypatch):
     # Recorded long run, day 8 noon: "the trip moved to Friday, a day trip"
     # replaced the trip entry and the model also removed the two about staying

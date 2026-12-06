@@ -665,6 +665,17 @@ def _lowered(raw: Any) -> Optional[str]:
     return raw.strip().lower() if isinstance(raw, str) else None
 
 
+def _extra_removal(target: str, index: int, reason: Any) -> Dict[str, Any]:
+    """A remove beyond a candidate's decision, in parse_retirements' shape."""
+    return {
+        "target": target,
+        "outcome": OUTCOME_INVALID,
+        "reason": _normalize_reason(reason),
+        "candidate": index,
+        "evidence": None,
+    }
+
+
 def parse_resolve_decisions(
     results: Any,
     candidate_count: int,
@@ -687,6 +698,9 @@ def parse_resolve_decisions(
     ``extra_removals`` given, each such remove naming another listed id is
     appended to it in parse_retirements' shape (outcome ``invalid``, the
     candidate as evidence), so the caller can apply it as a retirement.
+    The same holds whatever the order: a replace that follows a remove for
+    the same candidate becomes its decision, and the remove's target goes
+    to ``extra_removals`` instead.
     """
     decisions: Dict[int, Tuple[str, Optional[str]]] = {}
     if isinstance(results, dict):
@@ -701,17 +715,23 @@ def parse_resolve_decisions(
             continue
         action = _lowered(item.get("action"))
         if index in decisions:
-            if extra_removals is not None and action == ACTION_REMOVE:
-                target = item.get("target")
-                target = target.strip() if isinstance(target, str) else ""
-                if target in valid_ids and target != decisions[index][1]:
-                    extra_removals.append({
-                        "target": target,
-                        "outcome": OUTCOME_INVALID,
-                        "reason": _normalize_reason(item.get("reason")),
-                        "candidate": index,
-                        "evidence": None,
-                    })
+            if extra_removals is None:
+                continue
+            target = item.get("target")
+            target = target.strip() if isinstance(target, str) else ""
+            if target not in valid_ids:
+                continue
+            decided_action, decided_target = decisions[index]
+            if action == ACTION_REMOVE and target != decided_target:
+                extra_removals.append(
+                    _extra_removal(target, index, item.get("reason")),
+                )
+            elif action == ACTION_REPLACE and decided_action in (ACTION_REMOVE, None):
+                # "remove B, replace A": replacing A is what the candidate
+                # itself does; B still goes, as a retirement.
+                if decided_target is not None and decided_target != target:
+                    extra_removals.append(_extra_removal(decided_target, index, None))
+                decisions[index] = (ACTION_REPLACE, target)
             continue
         if action not in _ACTIONS:
             continue
@@ -1733,22 +1753,24 @@ class PinnedFactStore:
         retirement (apply checks that it is not older than the entry). An
         uncited one stands only as retirement_allowed permits, dated now.
         ``extra_removals`` (see parse_resolve_decisions) join them, after the
-        model's own retire items and at most one per entry.
+        model's own retire items; at most one per entry is kept, the first
+        that may be applied.
         """
         by_id = {entry["id"]: entry for entry in active}
-        items = parse_retirements(results, set(by_id), len(batch))
-        seen = {item["target"] for item in items}
-        for item in extra_removals or []:
-            if item["target"] in by_id and item["target"] not in seen:
-                seen.add(item["target"])
-                items.append(item)
+        items = parse_retirements(results, set(by_id), len(batch)) + [
+            item for item in extra_removals or [] if item["target"] in by_id
+        ]
         allowed: List[Dict[str, Any]] = []
+        seen: set[str] = set()
         for item in items:
+            if item["target"] in seen:
+                continue
             cited = batch[item["candidate"]] if item["candidate"] is not None else None
             if not retirement_allowed(
                 by_id[item["target"]], item["outcome"], evidenced=cited is not None, now=ts,
             ):
                 continue
+            seen.add(item["target"])
             allowed.append(dict(item, noted_at=cited["noted_at"] if cited else ts))
         return allowed
 

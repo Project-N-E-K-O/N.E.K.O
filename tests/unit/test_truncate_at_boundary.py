@@ -91,6 +91,35 @@ def test_a_contraction_is_never_split_at_its_apostrophe(cap):
         assert text[len(body)] == " ", (cap, body)
 
 
+_KOREAN = "나는 다음 주 금요일에 친구들과 함께 부산으로 여행을 갈 예정이다"
+
+
+@_needs_tiktoken
+@pytest.mark.parametrize("cap", range(6, 20))
+def test_korean_is_cut_between_words(cap):
+    # Hangul is East Asian wide but written with spaces between words.
+    body = _body(truncate_to_tokens_at_boundary(_KOREAN, cap))
+    assert _KOREAN.startswith(body)
+    if len(body) < len(_KOREAN):
+        assert _KOREAN[len(body)] == " ", (cap, body)
+
+
+def test_korean_is_cut_between_words_without_tiktoken(monkeypatch):
+    import utils.tokenize as tok
+
+    monkeypatch.setattr(tok, "_get_encoder", lambda *args, **kwargs: None)
+    assert tok.truncate_to_tokens_at_boundary(_KOREAN, 29) == "나는 다음 주…"
+
+
+@_needs_tiktoken
+@pytest.mark.parametrize("cap", range(8, 16))
+def test_a_title_period_is_not_a_sentence_end(cap):
+    text = "Has a weekly call with Dr. Wang about the shoulder pain that started last month"
+    cut = truncate_to_tokens_at_boundary(text, cap)
+    # Never presented as a finished sentence ending at "Dr.".
+    assert cut.endswith("…"), (cap, cut)
+
+
 def test_a_contraction_is_kept_whole_without_tiktoken(monkeypatch):
     # Heuristic fallback (packaged builds without the encoding file).
     import utils.tokenize as tok

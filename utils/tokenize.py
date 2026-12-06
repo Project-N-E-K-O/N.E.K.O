@@ -405,7 +405,8 @@ def truncate_to_last_sentence_end(text: str) -> str:
 
 # Where `truncate_to_tokens_at_boundary` may end a shortened line. Wide-script
 # marks count wherever they stand; ASCII ones only before whitespace, so
-# "3.5" or "a.m." is never read as a sentence end.
+# "3.5" is never read as a sentence end (nor "a.m." or "Dr.", see
+# _period_continues_sentence).
 _WIDE_SENTENCE_ENDS = "。！？…\n"
 _WIDE_CLAUSE_BREAKS = "，、；："
 _ASCII_SENTENCE_ENDS = ".!?"
@@ -418,15 +419,53 @@ _CUT_MARK = "…"
 
 
 _INTRA_WORD_CHARS = "'’"
+# Titles that end in a period without ending the sentence ("Dr. Wang");
+# a single capital letter (an initial, "J. Smith") counts the same way.
+_TITLE_ABBREVIATIONS = frozenset({
+    "mr", "mrs", "ms", "dr", "prof", "st", "jr", "sr", "sra", "srta", "dra", "mt", "vs",
+})
 
 
 def _is_wide_char(ch: str) -> bool:
     return unicodedata.east_asian_width(ch) in ("W", "F")
 
 
+def _is_hangul(ch: str) -> bool:
+    code = ord(ch)
+    return (
+        0xAC00 <= code <= 0xD7A3      # syllables
+        or 0x1100 <= code <= 0x11FF   # jamo
+        or 0x3130 <= code <= 0x318F   # compatibility jamo
+        or 0xA960 <= code <= 0xA97F   # jamo extended-A
+        or 0xD7B0 <= code <= 0xD7FF   # jamo extended-B
+    )
+
+
 def _is_spaced_word_char(ch: str) -> bool:
-    """A letter or digit of a spaced script, or an apostrophe inside a word ("doesn't")."""
-    return (ch.isalnum() or ch in _INTRA_WORD_CHARS) and not _is_wide_char(ch)
+    """A letter or digit of a script written with spaces between words.
+
+    Wide characters are excluded (CJK text may be cut anywhere) except
+    Hangul, which is wide but spaced. An apostrophe inside a word
+    ("doesn't") belongs to the word.
+    """
+    if ch in _INTRA_WORD_CHARS:
+        return True
+    return ch.isalnum() and (not _is_wide_char(ch) or _is_hangul(ch))
+
+
+def _period_continues_sentence(text: str, i: int) -> bool:
+    """Whether the period at ``text[i]`` sits inside a sentence.
+
+    True before a lowercase word ("a.m. today") and after a title or an
+    initial ("Dr. Wang", "J. Smith").
+    """
+    if text[i + 1:].lstrip()[:1].islower():
+        return True
+    start = i
+    while start > 0 and text[start - 1].isalpha():
+        start -= 1
+    word = text[start:i]
+    return (len(word) == 1 and word.isupper()) or word.lower() in _TITLE_ABBREVIATIONS
 
 
 def _boundary_cut(head: str, text: str) -> tuple[str, bool]:
@@ -447,8 +486,7 @@ def _boundary_cut(head: str, text: str) -> tuple[str, bool]:
         before_space = i + 1 < len(text) and text[i + 1].isspace()
         if ch in _WIDE_SENTENCE_ENDS or (
             ch in _ASCII_SENTENCE_ENDS and before_space
-            # "a.m. today": a lowercase word after a period continues the sentence.
-            and not (ch == "." and text[i + 1:].lstrip()[:1].islower())
+            and not (ch == "." and _period_continues_sentence(text, i))
         ):
             return head[:i + 1].rstrip(), True
         if clause_at < 0 and (
