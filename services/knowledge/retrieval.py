@@ -27,6 +27,7 @@ pinned in front.
 
 from __future__ import annotations
 
+import hashlib
 from dataclasses import dataclass
 from typing import Collection, Iterable, Mapping, Sequence
 
@@ -343,11 +344,17 @@ def semantic_candidates(
     kept = np.flatnonzero(keep)
     if kept.size == 0:
         return []
-    scores = scores[kept]
-    entry_ids = entry_ids[kept]
+    chunk_indexes = snapshot.chunk_indexes[rows[kept]] if snapshot.chunk_indexes is not None else None
+    return _best_per_entry(scores[kept], entry_ids[kept], chunk_indexes, limit)
+
+
+def _best_per_entry(
+    scores: np.ndarray, entry_ids: np.ndarray, chunk_indexes: np.ndarray | None, limit: int | None
+) -> list[SemanticMatch]:
+    """Chunk scores (aligned arrays, at least one row) as entries, best first."""
     # Each entry's best chunk, the first of equal ones: chunks by score
     # descending, then by position, and the first row of every entry.
-    by_score = np.lexsort((np.arange(kept.size), -scores))
+    by_score = np.lexsort((np.arange(scores.size), -scores))
     distinct, first_in_order = np.unique(entry_ids[by_score], return_index=True)
     best_rows = by_score[first_in_order]
     # Entries by best score, ties in the order each entry first appears,
@@ -355,7 +362,6 @@ def semantic_candidates(
     _same, first_seen = np.unique(entry_ids, return_index=True)
     best_scores = scores[best_rows]
     ranked = np.lexsort((first_seen, -best_scores))[:limit]
-    chunk_indexes = snapshot.chunk_indexes[rows[kept]] if snapshot.chunk_indexes is not None else None
     return [
         SemanticMatch(
             int(distinct[position]),
@@ -364,6 +370,107 @@ def semantic_candidates(
         )
         for position in ranked.tolist()
     ]
+
+
+@dataclass(frozen=True, slots=True)
+class PackMaterial:
+    """The rows of a vector snapshot one pack may be served from.
+
+    ``key`` names exactly those rows (entry ids and chunk positions), so
+    anything computed from them stays valid across snapshot reloads for as
+    long as the pack itself did not change.
+    """
+
+    rows: np.ndarray
+    key: str
+
+
+@dataclass(frozen=True, slots=True)
+class PackSemantics:
+    """Vector evidence for one message, pack by pack.
+
+    ``leaders`` holds every pack's best entries (best first); ``scores`` the
+    best chunk of each entry asked for by id, whatever its rank.
+    """
+
+    materials: Mapping[str, PackMaterial]
+    leaders: Mapping[str, Sequence[SemanticMatch]]
+    scores: Mapping[int, SemanticMatch]
+
+
+def pack_semantic_matches(
+    snapshot: VectorSnapshot | None,
+    query_vector: np.ndarray | None,
+    *,
+    pack_ids: Iterable[str],
+    disabled_entry_ids: Collection[int] = (),
+    skipped_entry_ids: Collection[int] = (),
+    leaders: int,
+    entry_ids: Collection[int] = (),
+) -> PackSemantics:
+    """Score one message against each of ``pack_ids`` on its own.
+
+    A pack's material is its rows without ``disabled_entry_ids``; its
+    leaders and the scores of ``entry_ids`` also leave out
+    ``skipped_entry_ids`` (cards the session still carries), which stay in
+    the material: what small talk scores against a pack must not change
+    with the session. Nothing is cut by a bar here; passive selection
+    compares every score with its own pack's bars.
+    """
+    empty = PackSemantics({}, {}, {})
+    if snapshot is None or query_vector is None:
+        return empty
+    if query_vector.shape[0] != snapshot.matrix.shape[1]:
+        return empty
+    wanted_packs = set(pack_ids)
+    indexes = {pack_id: index for index, pack_id in enumerate(snapshot.pack_ids) if pack_id in wanted_packs}
+    if not indexes:
+        return empty
+    all_scores = snapshot.matrix @ query_vector
+    served = np.ones(snapshot.entry_ids.size, dtype=bool)
+    if disabled_entry_ids:
+        served &= ~np.isin(
+            snapshot.entry_ids, np.fromiter((int(i) for i in disabled_entry_ids), dtype=np.int64)
+        )
+    offered = served
+    if skipped_entry_ids:
+        offered = served & ~np.isin(
+            snapshot.entry_ids, np.fromiter((int(i) for i in skipped_entry_ids), dtype=np.int64)
+        )
+    asked = (
+        np.isin(snapshot.entry_ids, np.fromiter((int(i) for i in entry_ids), dtype=np.int64))
+        if entry_ids
+        else None
+    )
+    materials: dict[str, PackMaterial] = {}
+    pack_leaders: dict[str, list[SemanticMatch]] = {}
+    scores: dict[int, SemanticMatch] = {}
+    for pack_id, index in indexes.items():
+        in_pack = snapshot.chunk_pack_index == index
+        rows = np.flatnonzero(in_pack & served)
+        if rows.size == 0:
+            continue
+        digest = hashlib.blake2b(digest_size=16)
+        digest.update(np.ascontiguousarray(snapshot.entry_ids[rows], dtype="<i8").tobytes())
+        if snapshot.chunk_indexes is not None:
+            digest.update(np.ascontiguousarray(snapshot.chunk_indexes[rows], dtype="<i4").tobytes())
+        materials[pack_id] = PackMaterial(rows=rows, key=digest.hexdigest())
+        candidates = np.flatnonzero(in_pack & offered)
+        if candidates.size == 0:
+            continue
+        chunk_indexes = snapshot.chunk_indexes[candidates] if snapshot.chunk_indexes is not None else None
+        pack_leaders[pack_id] = _best_per_entry(
+            all_scores[candidates], snapshot.entry_ids[candidates], chunk_indexes, leaders
+        )
+        if asked is not None:
+            wanted = np.flatnonzero(in_pack & offered & asked)
+            if wanted.size:
+                chunk_indexes = snapshot.chunk_indexes[wanted] if snapshot.chunk_indexes is not None else None
+                for match in _best_per_entry(all_scores[wanted], snapshot.entry_ids[wanted], chunk_indexes, None):
+                    scores[match.entry_id] = match
+        for match in pack_leaders[pack_id]:
+            scores.setdefault(match.entry_id, match)
+    return PackSemantics(materials, pack_leaders, scores)
 
 
 def best_excerpt_index(query: str, bodies: Sequence[str], semantic_chunk: int | None) -> int:
