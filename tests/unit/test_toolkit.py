@@ -378,6 +378,10 @@ def test_a_realtime_proactive_inject_is_refused(monkeypatch):
     ("Don't Look Back in Anger", "Don’t Look Back in Anger (Live)", True),
     ("Hello, World", "Hello World - Live", True),
     ("Rock n Roll", "Rock 'n' Roll Star", False),
+    ("One", "One-Eyed", False),
+    ("Love", "Love_Me", False),
+    ("One", "One - Live", True),
+    ("One", "One feat. Someone", True),
     ("晴天", "晴天娃娃", False),
     ("晴天", "晴", False),
     ("", "晴天", False),
@@ -525,7 +529,7 @@ def test_a_continuation_of_a_realtime_proactive_inject_is_refused(monkeypatch):
     # Its first response's call was refused; the continuation, with the
     # outcome window closed, is still her turn.
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
-    mgr._tool_call_turn_ids = {"inject-1": True}
+    assert mgr._tool_call_turn_ids == {"inject-1": "her"}
     mgr._link_tool_continuation("inject-1", "inject-1-cont")
     mgr.current_speech_id = "inject-1-cont"
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
@@ -549,7 +553,7 @@ def _no_vad_inject(monkeypatch, inject_id="x-1"):
 
 
 def _continue_after_tool_call(mgr, new_id):
-    mgr._remember_bounded("_tool_call_turn_ids", mgr.current_speech_id, True)
+    # The response that made the last call ends; response.done rotates the id.
     mgr._link_tool_continuation(mgr.current_speech_id, new_id)
     mgr.current_speech_id = new_id
 
@@ -566,25 +570,29 @@ def test_without_server_vad_the_inject_id_is_the_users_once_the_window_closes(mo
 
 
 def test_without_server_vad_the_injects_own_continuation_is_refused(monkeypatch):
-    # No user input under the inject's id: its continuation after a tool call is hers.
+    # The inject's reply called a tool in its outcome window; the response
+    # that continues it after response.done is still hers.
     mgr = _no_vad_inject(monkeypatch)
+    mgr.session._proactive_inject_awaiting_outcome = True
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+    mgr.session._proactive_inject_awaiting_outcome = False
     _continue_after_tool_call(mgr, "x-2")
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
 
 
 def test_without_server_vad_the_users_continuation_under_the_inject_id_is_allowed(monkeypatch):
-    # The user spoke under the inject's old id: their turn starts there, and
-    # its continuation after a tool call is theirs.
+    # The user's call under the inject's old id, past its window, is theirs,
+    # and so is the response continuing it.
     mgr = _no_vad_inject(monkeypatch)
-    mgr._note_user_input_turn()
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
     _continue_after_tool_call(mgr, "x-2")
     assert _call(mgr, {"component": "music", "action": "play", "song": "晴天"}).output["status"] == "handed_to_player"
 
 
 def test_an_inject_queued_under_one_id_and_run_under_another_is_still_refused(monkeypatch):
-    # Read when queued (a-1), the inject's reply runs under b-1: its call in
-    # the outcome window marks b-1, so b-1's continuation is refused too.
+    # Read when queued (a-1), the inject's reply runs under b-1 (server VAD):
+    # its call in the outcome window marks b-1, so b-1 stays hers after the
+    # window, and so does its continuation.
     mgr = _no_vad_inject(monkeypatch, inject_id="a-1")
     mgr.session._has_server_vad = True
     mgr.current_speech_id = "b-1"
@@ -594,15 +602,9 @@ def test_an_inject_queued_under_one_id_and_run_under_another_is_still_refused(mo
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
     _continue_after_tool_call(mgr, "b-2")
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
-
-
-def test_every_user_input_marks_its_speech_id():
-    from main_logic.core.turn import TurnMixin
-
-    source = (REPO_ROOT / "main_logic" / "core" / "turn.py").read_text(encoding="utf-8")
-    start = source.index("    def _note_user_turn(")
-    assert "note_input_turn()" in source[start:start + 300]
-    assert callable(getattr(TurnMixin, "_note_user_turn"))
+    # The user's next words rotate the id.
+    mgr.current_speech_id = "u-9"
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
 
 
 def test_a_proactive_voice_rotation_does_not_continue_the_turn_before_it():
