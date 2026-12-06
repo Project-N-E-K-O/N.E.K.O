@@ -70,21 +70,38 @@ def test_summary_prompts_still_render_the_way_the_compressor_renders_them(lang):
 # ── startup greeting ──
 
 _GREETING_OWN_WORDS = {
-    'zh': '你自己说过的话、猜过的事，不是小满说的或做的', 'zh-TW': '你自己說過的話、猜過的事，不是小满說的或做的',
-    'en': 'is not something 小满 said or did', 'ja': '小满が言ったことやしたことではない',
-    'ko': '小满가 한 말이나 행동이 아니다', 'ru': 'не слова и не дела 小满',
-    'es': 'no es algo que 小满 dijo o hizo', 'pt': 'não é algo que 小满 disse ou fez',
+    'zh': '你自己说过或猜过、小满没说过也没认过的事，不是小满说的或做的',
+    'zh-TW': '你自己說過或猜過、小满沒說過也沒認過的事，不是小满說的或做的',
+    'en': 'and that 小满 never said or confirmed, is not something 小满 said or did',
+    'ja': '小满が言っても認めてもいないものは、小满が言ったことやしたことではない',
+    'ko': '小满가 말하거나 인정하지 않은 것은 小满가 한 말이나 행동이 아니다',
+    'ru': 'а 小满 этого не говорил и не подтверждал, не говори, будто это сказал или сделал 小满',
+    'es': 'y que 小满 nunca dijo ni confirmó, no es algo que 小满 dijo o hizo',
+    'pt': 'e que 小满 nunca disse nem confirmou, não é algo que 小满 disse ou fez',
 }
 
 
 @pytest.mark.parametrize("lang", LANGS)
 def test_startup_greeting_keeps_the_characters_own_words_apart(lang):
+    """Only what the user never said or confirmed is kept apart: a guess the
+    user later confirmed may still be brought up as theirs."""
     guidance = get_startup_greeting_guidance(3 * 3600, lang, master="小满", memory_cue="小满曾和阿宁一同吃湘菜")
 
     assert guidance.count(_GREETING_OWN_WORDS[lang]) == 1, lang
     assert "{master}" not in guidance
     assert guidance.count("======以下为启动问候约束======") == 1
     assert guidance.count("======以上为启动问候约束======") == 1
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_startup_greeting_without_a_user_name_keeps_every_subject(lang):
+    neutral = pm.get_neutral_human_label(lang)
+    for master in ("", "   "):
+        guidance = get_startup_greeting_guidance(3 * 3600, lang, master=master)
+
+        assert _GREETING_OWN_WORDS[lang].replace("小满", neutral) in guidance, lang
+        assert "{master}" not in guidance
+        assert "  said" not in guidance and "不是说的" not in guidance
 
 
 # ── reflection synthesis and legacy rechecks ──
