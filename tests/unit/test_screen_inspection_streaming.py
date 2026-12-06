@@ -666,3 +666,24 @@ async def test_each_screen_capture_owner_is_checked_once():
     slots.append((None, 3, {}, "r", "revoked"))
     assert not await _ToolingMixin._screen_capture_owners_valid(client, slots)
     assert seen == ["turn", "revoked"]
+
+
+def test_released_screen_image_drops_cache_marker_but_keeps_screen_marker():
+    from main_logic.omni_offline_client._tools import _released_slot_message
+    from utils.llm_client import CACHE_EPHEMERAL_KEY
+
+    image_turn = {
+        "role": "user",
+        "content": [{"type": "text", "text": "synthetic"}],
+        "metadata": {CACHE_EPHEMERAL_KEY: True, "screen_inspection_image": True},
+    }
+    released = _released_slot_message(image_turn, "receipt")
+    assert released == {
+        "role": "user",
+        "content": "receipt",
+        "metadata": {"screen_inspection_image": True},
+    }
+    assert image_turn["metadata"][CACHE_EPHEMERAL_KEY] is True
+
+    tool_result = {"role": "tool", "tool_call_id": "c1", "name": "read_current_screen", "content": "{}"}
+    assert _released_slot_message(tool_result, "r") == {**tool_result, "content": "r"}

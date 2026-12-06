@@ -76,6 +76,26 @@ _TOOLS_REFUSAL_REQUEST_QUALIFIERS = (
 )
 
 
+def _released_slot_message(message, placeholder):
+    """Swap a slot's content for its receipt, keeping durable keys only.
+
+    The one-shot cache marker must not outlive the image, or prompt caching
+    keeps treating the durable receipt as ephemeral. Pairing keys of screen
+    tool results and the screen marker on image turns stay.
+    """
+    from utils.llm_client import CACHE_EPHEMERAL_KEY
+
+    released = {**message, "content": placeholder}
+    metadata = message.get("metadata")
+    if isinstance(metadata, dict):
+        kept = {k: v for k, v in metadata.items() if k != CACHE_EPHEMERAL_KEY}
+        if kept:
+            released["metadata"] = kept
+        else:
+            released.pop("metadata", None)
+    return released
+
+
 def _is_screen_image_message(message):
     return message_metadata(message).get("screen_inspection_image") is True
 
@@ -1175,7 +1195,7 @@ class _ToolingMixin(_TurnContextMixin):
                 # may have shifted the turn; identity finds it again.
                 index = _find_by_identity(messages, index, message)
                 if index >= 0:
-                    messages[index] = {**message, "content": placeholder}
+                    messages[index] = _released_slot_message(message, placeholder)
             except Exception as e:
                 logger.warning("Releasing a tool image slot failed (ignored): %s", e)
         slots.clear()
