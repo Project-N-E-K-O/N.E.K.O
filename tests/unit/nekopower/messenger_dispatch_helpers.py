@@ -26,6 +26,7 @@ STATE_COLUMNS = (
     "turn_approved_by",
     "prefilter_approved_by",
     "prefilter_passed",
+    "prompt_taken_session",
 )
 
 

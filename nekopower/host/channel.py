@@ -687,6 +687,7 @@ class ChannelService:
         inherited_tool_wrapper: Callable[[str, CustomToolHandler], CustomToolHandler] | None = None,
         prompt_builder: Callable[[str, bool], Awaitable[str]] | None = None,
         usage_sink: dict[str, Any] | None = None,
+        on_prompt_taken: Callable[[str], Awaitable[None]] | None = None,
         expected_session_id: str | None = None,
         use_binding_policy: bool = False,
     ) -> DialogueTurnResult:
@@ -859,6 +860,7 @@ class ChannelService:
                     prompt_builder=prompt_builder,
                     session_rotated=bool(rotate or created),
                     usage_sink=usage_sink,
+                    on_prompt_taken=on_prompt_taken,
                 )
         finally:
             if current_task is not None:
@@ -884,6 +886,7 @@ class ChannelService:
         prompt_builder: Callable[[str, bool], Awaitable[str]] | None = None,
         session_rotated: bool = False,
         usage_sink: dict[str, Any] | None = None,
+        on_prompt_taken: Callable[[str], Awaitable[None]] | None = None,
     ) -> DialogueTurnResult:
         from nekopower.host.templates import (
             MESSENGER_WITHHELD,
@@ -1045,6 +1048,7 @@ class ChannelService:
         early_result_reason: str | None = None
         turn_prefix_sig = ""
         first_counted_usage_seen = False
+        prompt_taken_notified = False
 
         def _sync_usage_sink() -> None:
             if usage_sink is not None:
@@ -1133,10 +1137,15 @@ class ChannelService:
         def _drain_queued_usage_sync() -> tuple[
             list[tuple[dict[str, Any], int, int, int, int]],
             list[dict[str, Any]],
+            bool,
         ]:
-            """Synchronously fold queued usage events into ``turn_tokens_used`` and return usage/cap events."""
+            """Synchronously fold queued usage events into ``turn_tokens_used`` and return usage/cap events.
+
+            The last item says whether a ``taken`` event was among the drained ones.
+            """
             usages: list[tuple[dict[str, Any], int, int, int, int]] = []
             caps: list[dict[str, Any]] = []
+            saw_taken = False
             while not event_queue.empty():
                 try:
                     queued = event_queue.get_nowait()
@@ -1148,13 +1157,37 @@ class ChannelService:
                     usages.append((queued, in_tok, out_tok, cache_r, cache_w))
                 elif qtype == "model_capability":
                     caps.append(queued)
+                elif qtype == "taken":
+                    saw_taken = True
             _sync_usage_sink()
-            return usages, caps
+            return usages, caps, saw_taken
+
+        async def _notify_prompt_taken() -> None:
+            """Tell the caller once that the runtime wrote the turn's prompt into the session record."""
+            nonlocal prompt_taken_notified
+            if prompt_taken_notified or on_prompt_taken is None:
+                return
+            prompt_taken_notified = True
+            try:
+                await on_prompt_taken(session.id)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - a marker that cannot be kept must not fail the turn
+                prompt_taken_notified = False
+                logger.warning(
+                    "[Dialogue] failed to record the prompt-taken marker for session=%s (exc_type=%s)",
+                    session.id,
+                    type(exc).__name__,
+                )
 
         async def _flush_drained_events(
             usages: list[tuple[dict[str, Any], int, int, int, int]],
             caps: list[dict[str, Any]],
+            *,
+            saw_taken: bool = False,
         ) -> None:
+            if saw_taken:
+                await _notify_prompt_taken()
             for usage_ev, in_tok, out_tok, cache_r, cache_w in usages:
                 try:
                     await _persist_usage_event(usage_ev, in_tok, out_tok, cache_r, cache_w)
@@ -1349,6 +1382,8 @@ class ChannelService:
                         tname = str(ev.get("tool_name") or "").strip()
                         if tname:
                             tools_called.append(tname)
+                    elif ev_type == "taken":
+                        await _notify_prompt_taken()
                     elif ev_type == "model_capability":
                         await _record_model_cap(ev)
                     elif ev_type == "model_fallback":
@@ -1406,38 +1441,40 @@ class ChannelService:
                 raise asyncio.TimeoutError
             await asyncio.wait_for(_drive_turn(), timeout=remaining)
         except asyncio.TimeoutError:
-            _queued_usages, _queued_caps = _drain_queued_usage_sync()
+            _queued_usages, _queued_caps, _queued_taken = _drain_queued_usage_sync()
             try:
                 if start_requested and runtime is not None:
                     await asyncio.wait_for(runtime.abort(session.id), timeout=2.0)
             except Exception:  # noqa: BLE001 - best-effort bounded abort on timeout
                 pass
-            _more_usages, _more_caps = _drain_queued_usage_sync()
+            _more_usages, _more_caps, _more_taken = _drain_queued_usage_sync()
             _queued_usages.extend(_more_usages)
             _queued_caps.extend(_more_caps)
-            if _queued_usages or _queued_caps:
+            _queued_taken = _queued_taken or _more_taken
+            if _queued_usages or _queued_caps or _queued_taken:
                 try:
                     await asyncio.wait_for(
-                        _flush_drained_events(_queued_usages, _queued_caps),
+                        _flush_drained_events(_queued_usages, _queued_caps, saw_taken=_queued_taken),
                         timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS,
                     )
                 except Exception:  # noqa: BLE001 - best-effort bounded drain on timeout
                     pass
             early_result_reason = "timeout"
         except asyncio.CancelledError:
-            _cancel_usages, _cancel_caps = _drain_queued_usage_sync()
+            _cancel_usages, _cancel_caps, _cancel_taken = _drain_queued_usage_sync()
             try:
                 if start_requested and runtime is not None:
                     await asyncio.wait_for(runtime.abort(session.id), timeout=2.0)
             except Exception:  # noqa: BLE001 - best-effort bounded abort on cancellation
                 pass
-            _more_usages, _more_caps = _drain_queued_usage_sync()
+            _more_usages, _more_caps, _more_taken = _drain_queued_usage_sync()
             _cancel_usages.extend(_more_usages)
             _cancel_caps.extend(_more_caps)
-            if _cancel_usages or _cancel_caps:
+            _cancel_taken = _cancel_taken or _more_taken
+            if _cancel_usages or _cancel_caps or _cancel_taken:
                 try:
                     await asyncio.wait_for(
-                        _flush_drained_events(_cancel_usages, _cancel_caps),
+                        _flush_drained_events(_cancel_usages, _cancel_caps, saw_taken=_cancel_taken),
                         timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS,
                     )
                 except Exception:  # noqa: BLE001 - best-effort bounded drain on cancel
@@ -1457,11 +1494,11 @@ class ChannelService:
                     # Fold and persist any final usage/model_capability events emitted during runtime.close()
                     # before detaching the listener so DialogueTurnResult, usage_sink, TokenTracker, and
                     # capability caches all see every event exactly once.
-                    _close_usages, _close_caps = _drain_queued_usage_sync()
-                    if _close_usages or _close_caps:
+                    _close_usages, _close_caps, _close_taken = _drain_queued_usage_sync()
+                    if _close_usages or _close_caps or _close_taken:
                         try:
                             await asyncio.wait_for(
-                                _flush_drained_events(_close_usages, _close_caps),
+                                _flush_drained_events(_close_usages, _close_caps, saw_taken=_close_taken),
                                 timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS,
                             )
                         except Exception:  # noqa: BLE001 - best-effort bounded flush on close
