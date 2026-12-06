@@ -626,7 +626,7 @@ def test_a_response_done_rotation_after_a_tool_call_keeps_the_play(monkeypatch):
     assert mgr._toolkit_turn_lineage("fresh") == ["fresh"]
 
 
-def test_the_rotation_on_response_done_links_a_tool_continuation():
+def _rotating_manager():
     import asyncio as _asyncio
     from main_logic.core.turn import TurnMixin
 
@@ -638,13 +638,68 @@ def test_the_rotation_on_response_done_links_a_tool_continuation():
     mgr.audio_resampler = type("R", (), {"clear": lambda self: None})()
     mgr.lock = _asyncio.Lock()
     mgr.current_speech_id = "u-1"
-    mgr._tool_call_turn_ids = {"u-1": True}
-    _asyncio.run(mgr.rotate_speech_id_for_response_done())
+    mgr._tool_call_turn_ids = {"u-1": "user"}
+    return mgr
+
+
+async def _rotate_after_response_done(mgr):
+    from main_logic.omni_realtime_client import RESPONSE_DONE_SID_ROTATION
+
+    token = RESPONSE_DONE_SID_ROTATION.set(True)
+    try:
+        await mgr.rotate_speech_id_for_response_done()
+    finally:
+        RESPONSE_DONE_SID_ROTATION.reset(token)
+
+
+def test_the_rotation_on_response_done_links_a_tool_continuation():
+    import asyncio as _asyncio
+
+    mgr = _rotating_manager()
+    _asyncio.run(_rotate_after_response_done(mgr))
     assert mgr.current_speech_id != "u-1"
     assert mgr._toolkit_turn_lineage(mgr.current_speech_id)[1:] == ["u-1"]
     rotated = mgr.current_speech_id
-    _asyncio.run(mgr.rotate_speech_id_for_response_done())
+    _asyncio.run(_rotate_after_response_done(mgr))
     assert mgr._toolkit_turn_lineage(mgr.current_speech_id) == [mgr.current_speech_id] != [rotated]
+
+
+def test_a_proactive_inject_rotation_continues_no_user_turn():
+    # With server VAD prompt_ephemeral rotates through the same hook before
+    # its inject; that is her new turn, not a continuation of the user's.
+    import asyncio as _asyncio
+
+    mgr = _rotating_manager()
+    _asyncio.run(mgr.rotate_speech_id_for_response_done())
+    assert mgr._toolkit_turn_lineage(mgr.current_speech_id) == [mgr.current_speech_id]
+    assert mgr.current_speech_id not in (getattr(mgr, "_tool_continued_from", None) or {})
+
+
+def test_the_response_done_rotation_runs_with_its_marker():
+    source = (REPO_ROOT / "main_logic" / "omni_realtime_client" / "_transport_lifecycle.py").read_text(encoding="utf-8")
+    start = source.index("rotation_token = RESPONSE_DONE_SID_ROTATION.set(True)")
+    assert "await self.on_sid_rotate()" in source[start:start + 200]
+    responses = (REPO_ROOT / "main_logic" / "omni_realtime_client" / "_responses.py").read_text(encoding="utf-8")
+    assert "RESPONSE_DONE_SID_ROTATION" not in responses
+
+
+def test_a_plugin_call_marks_a_turn_carried_to_a_new_id(monkeypatch):
+    # A hot swap or truncation recovery carries the reply to a new id while
+    # the call waits: still the call's turn, so its action is recorded.
+    from main_logic.core.turn import TurnMixin
+
+    mgr = _manager()
+    mgr._open_reply_turn = None
+    _plugin_toolkit(mgr)
+    mgr._turn_has_spoken = False
+
+    async def bubble(_on):
+        mgr.current_speech_id = "user-1-carried"
+        TurnMixin._carry_reply_turn(mgr, "user-1")
+
+    mgr._push_focus_thinking = bubble
+    _call(mgr, {"component": "music", "action": "status"})
+    assert mgr._turn_acted_through_tools is True
 
 
 def test_a_continuation_of_a_realtime_proactive_inject_is_refused(monkeypatch):

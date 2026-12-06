@@ -29,7 +29,7 @@ from collections import deque
 from typing import Any, Callable, Optional
 from datetime import datetime
 from fastapi import WebSocketDisconnect
-from main_logic.omni_realtime_client import OmniRealtimeClient
+from main_logic.omni_realtime_client import RESPONSE_DONE_SID_ROTATION, OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
 from utils.llm_client import AIMessage
 from utils.game_route_state import get_active_game_route_generation_identity
@@ -516,7 +516,10 @@ class TurnMixin:
             self.current_speech_id = str(uuid4())
             # A response that called a tool is continued under the new id;
             # the toolkit still counts the continuation as the same turn.
-            self._link_tool_continuation(previous_speech_id, self.current_speech_id)
+            # Only when a response ended: a proactive inject rotating to
+            # start its own turn continues nothing.
+            if RESPONSE_DONE_SID_ROTATION.get():
+                self._link_tool_continuation(previous_speech_id, self.current_speech_id)
 
     async def _send_spoken_only_delta_frame(
         self,

@@ -303,7 +303,11 @@ class ToolCallingMixin:
             # the definition up before its own first await: the one read here
             # is the one that runs.
             builtin_toolkit = call.name == TOOLKIT_TOOL_NAME and self._toolkit_is_builtin()
-            same_turn = str(getattr(self, "current_speech_id", "") or "") == fallback_turn_id
+            # Still this call's turn, also when a hot swap or truncation
+            # recovery carried the reply to a new id (_carry_reply_turn).
+            same_turn = fallback_turn_id in self._toolkit_turn_lineage(
+                str(getattr(self, "current_speech_id", "") or "")
+            )
             if call.name in self_marking_names:
                 runs_builtin = self._defers_acted_mark(call.name)
                 provisional = getattr(self, "_turn_provisional_acts", None)
