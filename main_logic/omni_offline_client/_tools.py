@@ -1582,7 +1582,9 @@ class _ToolingMixin(_TurnContextMixin):
         """OpenAI Chat Completions tool loop. Streams text chunks; on
         ``finish_reason == "tool_calls"`` runs the tools, appends the
         results to ``messages``, and re-invokes — up to
-        ``self.max_tool_iterations`` total LLM calls."""
+        ``self.max_tool_iterations`` tool rounds (``screen_tool_iterations``
+        once the request carries a screen image; ``_tool_rounds_spent``),
+        then one forced answer without tools."""
         tool_leak_filter = overrides.pop("_tool_leak_filter", None)
         tool_leak_provider = overrides.pop("_tool_leak_provider", None)
         tool_image_slots = overrides.pop("_tool_image_slots", None)
@@ -1842,7 +1844,7 @@ class _ToolingMixin(_TurnContextMixin):
                 "executed tool calls so far; forcing final answer without tools",
                 executed_tool_calls,
             )
-        elif self.max_tool_iterations == 1:
+        elif self._tool_round_cap(tool_image_slots) == 1:
             # cap=1 is an intentional caller budget (QQ: one recall per turn); one
             # successful tool round necessarily exhausts iterations without runaway. INFO avoids
             # ordinary recalls flooding warnings and drowning real cap signals.

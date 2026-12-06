@@ -965,7 +965,7 @@ class _GenaiMixin:
                 "tool calls so far; forcing final answer without tools",
                 executed_tool_calls,
             )
-        elif self.max_tool_iterations == 1:
+        elif self._tool_round_cap(tool_image_slots) == 1:
             # cap=1 is the intended QQ single-round budget; normal recall necessarily
             # exhausts it, so log INFO, symmetric with OpenAI.
             logger.info(

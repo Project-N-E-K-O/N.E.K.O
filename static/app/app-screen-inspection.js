@@ -35,13 +35,35 @@ async function applyMask(dataUrl, ctx, session) {
 
 // Stay below the WebSocket transport ceiling, including the JSON envelope.
 const MAX_DATA_URL_LENGTH = 12 * 1024 * 1024;
-// A lossless frame of a large, busy screen (4K/5K) can exceed that ceiling.
-// Re-encode it as JPEG 0.85 at full size, then at half size per step, so
-// small text stays as sharp as the limit allows. Still too large: unchanged,
-// and the caller reports invalid_image.
+// The backend decodes at most this many pixels per image (MAX_IMAGE_PIXELS).
+const MAX_IMAGE_PIXELS = 25_000_000;
+
+// Pixel count from a PNG data URL's IHDR chunk, without decoding the image;
+// 0 when it is not a readable PNG.
+function pngPixels(dataUrl) {
+    const prefix = 'data:image/png;base64,';
+    if (!dataUrl.startsWith(prefix)) return 0;
+    try {
+        const head = atob(dataUrl.slice(prefix.length, prefix.length + 32));
+        if (head.slice(12, 16) !== 'IHDR') return 0;
+        const u32 = at => head.charCodeAt(at) * 0x1000000 + (head.charCodeAt(at + 1) << 16)
+            + (head.charCodeAt(at + 2) << 8) + head.charCodeAt(at + 3);
+        return u32(16) * u32(20);
+    } catch (_) {
+        return 0;
+    }
+}
+
+// A lossless frame of a large, busy screen (4K/5K) can exceed the size
+// ceiling, and an 8K one the backend's pixel limit. Re-encode it as JPEG 0.85,
+// first halved until under the pixel limit, then at half size per step while
+// still too large, so small text stays as sharp as the limits allow.
+// Transparent areas become white, as the backend's decode does. Still too
+// large: unchanged, and the caller or the backend reports invalid_image.
 async function fitDataUrl(dataUrl) {
-    if (typeof dataUrl !== 'string' || dataUrl.length <= MAX_DATA_URL_LENGTH
-        || !dataUrl.startsWith('data:image/') || typeof Image === 'undefined') return dataUrl;
+    if (typeof dataUrl !== 'string' || !dataUrl.startsWith('data:image/')
+        || typeof Image === 'undefined') return dataUrl;
+    if (dataUrl.length <= MAX_DATA_URL_LENGTH && pngPixels(dataUrl) <= MAX_IMAGE_PIXELS) return dataUrl;
     const image = new Image();
     await new Promise((resolve, reject) => {
         image.onload = resolve;
@@ -49,10 +71,16 @@ async function fitDataUrl(dataUrl) {
         image.src = dataUrl;
     });
     let width = image.naturalWidth || image.width, height = image.naturalHeight || image.height;
+    while (width * height > MAX_IMAGE_PIXELS) {
+        width = Math.round(width / 2); height = Math.round(height / 2);
+    }
     for (let step = 0; step < 3 && width > 0 && height > 0; step++) {
         const canvas = document.createElement('canvas');
         canvas.width = width; canvas.height = height;
-        canvas.getContext('2d').drawImage(image, 0, 0, width, height);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(0, 0, width, height);
+        ctx.drawImage(image, 0, 0, width, height);
         const out = canvas.toDataURL('image/jpeg', 0.85);
         if (typeof out === 'string' && out.length <= MAX_DATA_URL_LENGTH) return out;
         width = Math.round(width / 2); height = Math.round(height / 2);

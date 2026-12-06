@@ -147,8 +147,13 @@ for (const fits of [true, false]) {
     const video={videoWidth:5120,videoHeight:2880,play:async()=>{},pause(){}};
     const sizes=[];
     global.Image=class{set src(v){this.naturalWidth=5120;this.naturalHeight=2880;queueMicrotask(()=>this.onload());}};
+    const painted=[];
     global.document={createElement:name=>name==='video'?video:{
-        getContext:()=>({drawImage(){}}),
+        getContext:()=>({
+            set fillStyle(v){painted.push(['fill',v]);},
+            fillRect(){painted.push(['rect']);},
+            drawImage(){painted.push(['draw']);},
+        }),
         toDataURL(type){
             if(type!=='image/jpeg')return huge;
             sizes.push([this.width,this.height]);
@@ -159,12 +164,41 @@ for (const fits of [true, false]) {
     if(fits){
         assert.equal(f.sent[0].success,true);assert.equal(f.sent[0].data_url,'data:image/jpeg;base64,small');
         assert.deepEqual(sizes,[[5120,2880],[2560,1440]]);
+        // JPEG has no alpha: white under the frame, as the backend decode does.
+        const fill=painted.findIndex(entry=>entry[0]==='fill');
+        assert.ok(fill>=0);assert.deepEqual(painted.slice(fill,fill+3),[['fill','#fff'],['rect'],['draw']]);
     }else{
         assert.equal(f.sent[0].error,'invalid_image');assert.equal(f.sent[0].data_url,undefined);
         assert.equal(sizes.length,3);
     }
 }
-console.log('Frontend: 18 scenarios passed');
+{
+    // An 8K lossless frame under the size ceiling but over the backend's
+    // 25-megapixel limit is halved first instead of failing in the backend.
+    const f=fixture();
+    const header=Buffer.alloc(24);
+    Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a]).copy(header,0);
+    header.writeUInt32BE(13,8); header.write('IHDR',12,'latin1');
+    header.writeUInt32BE(7680,16); header.writeUInt32BE(4320,20);
+    const eightK='data:image/png;base64,'+header.toString('base64')+'AAAA';
+    const track={id:'monitor',getSettings:()=>({displaySurface:'monitor'}),stop(){}};
+    f.state.screenCaptureStream={active:true,getVideoTracks:()=>[track]};
+    const video={videoWidth:7680,videoHeight:4320,play:async()=>{},pause(){}};
+    const sizes=[];
+    global.Image=class{set src(v){this.naturalWidth=7680;this.naturalHeight=4320;queueMicrotask(()=>this.onload());}};
+    global.document={createElement:name=>name==='video'?video:{
+        getContext:()=>({fillRect(){},drawImage(){}}),
+        toDataURL(type){
+            if(type!=='image/jpeg')return eightK;
+            sizes.push([this.width,this.height]);
+            return 'data:image/jpeg;base64,fits';
+        }}};
+    await run({operation:'overview',request_id:'8k'},f.state,f.socket);
+    delete global.Image;
+    assert.equal(f.sent[0].success,true);assert.equal(f.sent[0].data_url,'data:image/jpeg;base64,fits');
+    assert.deepEqual(sizes,[[3840,2160]]);
+}
+console.log('Frontend: 19 scenarios passed');
 // Legacy Linux bridges must use the shared portal-risk inference.
 {
     const f=fixture(); delete window.electronDesktopCapturer.sourceEnumerationMayPrompt;
