@@ -253,8 +253,8 @@ def _is_name_symbol(ch: str) -> bool:
 # Tildes and emoji decorate the end of a word or a sentence. Unlike "+", "#",
 # "&" or "." they are no part of a name: "python~" is still "python". NFKC has
 # folded the full-width tilde into "~"; the wave dash is the one Japanese
-# input methods type.
-_TILDES = frozenset(("~", chr(0x301C)))
+# input methods type, the wavy dash an emoji.
+_TILDES = frozenset(("~", chr(0x301C), chr(0x3030)))
 # The blocks emoji are drawn from (only their symbols count, not the brackets
 # and digits among the dingbats), the few emoji outside them that show as
 # emoji by default (watch, hourglasses, alarm clock, media buttons, small
@@ -264,15 +264,20 @@ _EMOJI_BLOCKS = ((0x2600, 0x27BF), (0x2B00, 0x2BFF), (0x1F000, 0x1FAFF))
 _EMOJI_ELSEWHERE = frozenset(
     map(chr, (0x231A, 0x231B, 0x23E9, 0x23EA, 0x23EB, 0x23EC, 0x23F0, 0x23F3, 0x25FD, 0x25FE))
 )
-_EMOJI_JOINERS = frozenset(map(chr, (0x200D, 0xFE0E, 0xFE0F)))
+_ZWJ = chr(0x200D)
+_EMOJI_JOINERS = frozenset((_ZWJ, chr(0xFE0E), chr(0xFE0F)))
 _VARIATION_SELECTORS = frozenset(map(chr, (0xFE0E, 0xFE0F)))
 _EMOJI_TAGS = (0xE0020, 0xE007F)
 # Asks for the symbol before it to be drawn as an emoji (a stopwatch, an arrow).
 _EMOJI_PRESENTATION = chr(0xFE0F)
 # Signs that sit among the pictographs but belong to names, as their plain
-# forms do: the musical accidentals ("C" with a sharp sign is not "C") and
-# the heavy arithmetic signs ("c" with two heavy plus signs is "c++").
-_NAME_PICTOGRAPHS = frozenset(map(chr, (0x266D, 0x266E, 0x266F, 0x2716, 0x2795, 0x2796, 0x2797)))
+# forms do: the musical accidentals ("C" with a sharp sign is not "C"), the
+# heavy arithmetic signs ("c" with two heavy plus signs is "c++") and the
+# gender signs (two Nidoran differ by them). Joined into an emoji by the
+# zero-width joiner, a gender sign is part of that emoji.
+_NAME_PICTOGRAPHS = frozenset(
+    map(chr, (0x2640, 0x2642, 0x266D, 0x266E, 0x266F, 0x2716, 0x2795, 0x2796, 0x2797))
+)
 
 
 def _decoration_at(value: str, index: int) -> bool:
@@ -282,8 +287,10 @@ def _decoration_at(value: str, index: int) -> bool:
         return True
     if _EMOJI_TAGS[0] <= code <= _EMOJI_TAGS[1]:
         return True
+    if ch in _NAME_PICTOGRAPHS:
+        return value[index - 1:index] == _ZWJ
     category = unicodedata.category(ch)
-    if ch in _NAME_PICTOGRAPHS or code < 0x80 or not category.startswith("S"):
+    if code < 0x80 or not category.startswith("S"):
         return False
     if category in ("So", "Sk") and any(low <= code <= high for low, high in _EMOJI_BLOCKS):
         return True
@@ -296,7 +303,9 @@ def drop_trailing_decoration(value: str) -> str:
 
     A run of them goes when a letter or digit comes before it and none
     follows it directly: "python~", "python!~" and "(python<emoji>)" lose
-    theirs. A run is read whole: the tag characters that spell a flag go
+    theirs. Only a letter or digit right after the run keeps it there: one
+    followed by punctuation goes, so "python~,java" reads as "python,java"
+    does, while "python~java" stays as it was. A run is read whole: the tag characters that spell a flag go
     with it, so a flag between two words still sits between them. A symbol
     outside the emoji blocks counts when U+FE0F after it draws it as an
     emoji (a stopwatch, an arrow), never an ASCII one. Everything else

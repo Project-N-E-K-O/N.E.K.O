@@ -32,6 +32,12 @@ NOTE = chr(0x266A)
 SHARP, FLAT, NATURAL = chr(0x266F), chr(0x266D), chr(0x266E)
 HEAVY_PLUS, HEAVY_MINUS, HEAVY_DIVIDE, HEAVY_TIMES = chr(0x2795), chr(0x2796), chr(0x2797), chr(0x2716)
 VS16 = chr(0xFE0F)                            # draws the symbol before it as an emoji
+FEMALE, MALE = chr(0x2640), chr(0x2642)
+# A gender sign joined into an emoji by the zero-width joiner.
+SHRUGGING_WOMAN = chr(0x1F937) + chr(0x200D) + FEMALE + VS16
+RAISING_HAND_MAN = chr(0x1F64B) + chr(0x200D) + MALE + VS16
+WAVY_DASH = chr(0x3030)
+WHITE_STAR, BLACK_STAR = chr(0x2606), chr(0x2605)
 # Emoji outside the emoji blocks: drawn as text unless VS16 follows ...
 STOPWATCH = chr(0x23F1) + VS16
 PLAY = chr(0x25B6) + VS16
@@ -88,6 +94,12 @@ def _passive(text, title):
         ("yyds" + HOURGLASS, "yyds"),
         ("yyds" + ENGLAND, "yyds"),
         ("I love python" + DOUBLE_BANG, "Python"),
+        ("yyds" + SHRUGGING_WOMAN, "yyds"),
+        ("I love python" + WAVY_DASH + VS16, "Python"),
+        ("yyds" + WAVY_DASH, "yyds"),
+        # A star after a word decorates it; dropping it makes no other name.
+        ("yyds" + WHITE_STAR, "yyds"),
+        ("yyds" + BLACK_STAR, "yyds"),
         ("python" + SMILE + " is fun", "Python"),
         ("python~ is fun", "Python"),
         ("trip to new york~", "New York"),
@@ -117,6 +129,8 @@ def test_a_word_followed_by_a_tilde_or_an_emoji_is_named(text, title):
         ("我最近在学python" + STOPWATCH, "Python"),
         ("这波操作666" + ALARM, "666"),
         ("他真的是yyds" + ENGLAND, "yyds"),
+        ("他真的是yyds" + RAISING_HAND_MAN, "yyds"),
+        ("这波操作666" + WAVY_DASH, "666"),
     ],
 )
 def test_such_a_word_is_named_inside_a_sentence_without_spaces(text, title):
@@ -214,6 +228,11 @@ def test_symbol_names_are_not_the_plain_names_when_decorated(text, title):
         ("a" + HEAVY_MINUS, "A"),
         ("a" + HEAVY_DIVIDE, "A"),
         ("a" + HEAVY_TIMES, "A"),
+        # So do the gender signs: Nidoran with either is not plain Nidoran.
+        ("I caught nidoran" + MALE, "Nidoran"),
+        ("I caught nidoran" + FEMALE, "Nidoran"),
+        ("我抓到了nidoran" + MALE, "Nidoran"),
+        ("I caught nidoran" + FEMALE + VS16, "Nidoran"),
         # Drawn as emoji, they still do.
         ("I play c" + SHARP + VS16, "C"),
         ("a" + HEAVY_TIMES + VS16, "A"),
@@ -387,6 +406,15 @@ def test_shapes_without_a_trailing_decoration_behave_as_before(text, title, expe
         ("python" + ALARM + JOY, "python"),
         ("python" + ENGLAND, "python"),
         ("python!!" + VS16, "python!!"),                  # the double bang, normalized
+        ("x" + SHRUGGING_WOMAN, "x"),
+        ("x" + RAISING_HAND_MAN + JOY, "x"),
+        ("python" + WAVY_DASH, "python"),
+        ("python" + WAVY_DASH + VS16, "python"),
+        ("yyds" + WHITE_STAR + BLACK_STAR, "yyds"),
+        # Punctuation after the run does not keep it: these read as the
+        # same text without the decoration does.
+        ("python" + SMILE + ",java", "python,java"),
+        ("new~/york", "new/york"),
         ("python!~", "python!"),
         ("python~!", "python!"),
         ("(python~)", "(python)"),
@@ -418,6 +446,10 @@ def test_shapes_without_a_trailing_decoration_behave_as_before(text, title, expe
         ("c+" + VS16 + "+" + VS16, "c++"),
         ("c" + SHARP + VS16, "c" + SHARP),
         ("c" + HEAVY_TIMES + VS16, "c" + HEAVY_TIMES),
+        ("nidoran" + MALE, "nidoran" + MALE),
+        ("nidoran" + FEMALE + VS16, "nidoran" + FEMALE),
+        ("x" + chr(0x200D) + "y" + FEMALE, "x" + chr(0x200D) + "y" + FEMALE),  # a sign the joiner does not reach
+        ("3" + WAVY_DASH + "5", "3" + WAVY_DASH + "5"),
         ("python" + chr(0x2014) + VS16, "python" + chr(0x2014)),  # em dash is no symbol
         ("c" + SHARP, "c" + SHARP),
         ("b" + FLAT, "b" + FLAT),
