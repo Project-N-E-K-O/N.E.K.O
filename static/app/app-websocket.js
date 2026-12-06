@@ -1238,10 +1238,10 @@
             // which forwards to the owner and dedupes across windows.
             if (isJukeboxPlaying()) {
                 handleJukeboxControlResponse({ type: 'jukebox_control', command: { action: 'stop' } });
-            } else if (window.Jukebox && typeof window.Jukebox.cancelActivePlayback === 'function') {
+            } else if (window.Jukebox && typeof window.Jukebox.voidPendingPlay === 'function') {
                 // A first jukebox play still resolving its link has no player
-                // yet: void it, leaving an idle jukebox's state as it is.
-                window.Jukebox.cancelActivePlayback({ silenceAudio: false });
+                // yet: void it, without disturbing an idle restore under way.
+                window.Jukebox.voidPendingPlay();
             }
         }
     }

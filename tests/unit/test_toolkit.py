@@ -900,6 +900,9 @@ def test_an_optional_parameter_of_the_wrong_type_is_dropped(monkeypatch):
     assert result.output["status"] == "handed_to_player"
     # A required one of the wrong type still makes the call invalid.
     assert _call(mgr, {"component": "music", "action": "play", "song": ["晴天", "七里香"]}).output["status"] == "invalid_request"
+    # A blank title, bare or wrapped in a list, asks for nothing.
+    for blank in ("", "   ", [""], ["   "]):
+        assert _call(mgr, {"component": "music", "action": "play", "song": blank}).output["status"] == "invalid_request"
 
 
 def test_a_single_string_wrapped_in_a_list_is_read_as_that_string(monkeypatch):
