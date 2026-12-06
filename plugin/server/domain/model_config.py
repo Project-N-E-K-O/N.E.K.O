@@ -162,6 +162,10 @@ class PluginModelsConfig(BaseModel):
     # Highest default-slot seeding generation already applied. Persisted so a
     # user-deleted default slot is never resurrected by a later list call.
     seed_version: int = Field(default=0, ge=0)
+    # Highest manual-slot protocol migration already applied
+    # (utils.config_manager.api_protocol_migration.migrate_plugin_slot_protocols):
+    # a protocol the user picks after it is never migrated again.
+    protocol_migration_version: int = Field(default=0, ge=0)
     slots: dict[SlotId, ModelSlot] = Field(default_factory=dict)
     bindings: dict[PluginId, dict[PluginModelUsageId, SlotId]] = Field(default_factory=dict)
 

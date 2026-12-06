@@ -479,3 +479,91 @@ def test_filled_key_book_entry_is_read_and_persisted(config_manager):
     saved = config_manager.load_json_config('core_config.json', {})
     assert saved['assistApiKeyDeepseek'] == 'sk-slot' and saved['conversationModelProvider'] == 'deepseek'
     assert config_manager.migrate_renamed_tiers() is False
+
+
+# ---------------------------------------------------------------------------
+# Plugin manual slots (plugin_models.json)
+# ---------------------------------------------------------------------------
+
+class _PluginManager:
+    def __init__(self, root):
+        self.config_dir = root
+
+    def get_runtime_config_path(self, filename):
+        return self.config_dir / filename
+
+    def save_json_config(self, filename, data):
+        from utils.file_utils import atomic_write_json
+
+        atomic_write_json(self.get_runtime_config_path(filename), data)
+
+
+@pytest.fixture(autouse=True)
+def _plain_plugin_writes(monkeypatch):
+    from contextlib import contextmanager
+
+    import utils.cloudsave_runtime as cloudsave
+
+    @contextmanager
+    def _writable(*_a, **_k):
+        yield
+
+    monkeypatch.setattr(cloudsave, 'cloudsave_writable_transaction', _writable)
+
+
+def _plugin_slot(url, protocol='openai_chat'):
+    return {'name': 'Own', 'protocol': protocol, 'base_url': url, 'model': 'qwen3.8-flash', 'api_key': 'sk'}
+
+
+def _write_plugin(root, slots, **extra):
+    import json
+
+    (root / 'plugin_models.json').write_text(json.dumps({'schema_version': 1, 'slots': slots, **extra}))
+
+
+@pytest.mark.parametrize('url,expected', [
+    ('https://dashscope.aliyuncs.com/compatible-mode/v1', 'dashscope'),
+    ('https://ws1.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'dashscope'),
+    ('https://relay.example.test/dashscope.aliyuncs.com/compatible-mode/v1', 'dashscope'),
+    # Plugin slots name no provider: other recognised addresses are left as they are.
+    ('https://api.deepseek.com/v1', 'openai_chat'),
+    ('https://open.bigmodel.cn/api/paas/v4', 'openai_chat'),
+    ('https://llm.example.test/v1', 'openai_chat'),
+])
+def test_plugin_manual_openai_slots_on_dashscope_get_the_dashscope_protocol(tmp_path, url, expected):
+    from plugin.server.infrastructure.model_config_store import ModelConfigStore
+
+    slot_id = 'slot_' + '1' * 32
+    _write_plugin(tmp_path, {slot_id: _plugin_slot(url)})
+    store = ModelConfigStore(_PluginManager(tmp_path))
+    assert store.read().slots[slot_id].protocol == expected
+    # Persisted with the next save, together with the migration marker.
+    store.update(lambda config: None)
+    import json
+
+    saved = json.loads((tmp_path / 'plugin_models.json').read_text())
+    assert saved['slots'][slot_id]['protocol'] == expected and saved['protocol_migration_version'] == 1
+
+
+def test_plugin_migration_runs_once_and_keeps_a_later_choice(tmp_path):
+    from plugin.server.infrastructure.model_config_store import ModelConfigStore
+
+    slot_id = 'slot_' + '1' * 32
+    dashscope = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+    _write_plugin(tmp_path, {slot_id: _plugin_slot(dashscope)})
+    store = ModelConfigStore(_PluginManager(tmp_path))
+
+    def _pick_openai_chat(config):
+        config.slots[slot_id].protocol = 'openai_chat'
+
+    store.update(_pick_openai_chat)
+    assert store.read().slots[slot_id].protocol == 'openai_chat'
+    # Other protocols and host-follow slots are never touched.
+    _write_plugin(tmp_path, {slot_id: _plugin_slot(dashscope, 'anthropic_messages')})
+    assert store.read().slots[slot_id].protocol == 'anthropic_messages'
+    # A document saved before any slot existed (no file) never migrates later slots.
+    (tmp_path / 'plugin_models.json').unlink()
+    store.update(lambda config: config.slots.update(
+        {slot_id: __import__('plugin.server.domain.model_config', fromlist=['ModelSlot']).ModelSlot(
+            **_plugin_slot(dashscope))}))
+    assert store.read().slots[slot_id].protocol == 'openai_chat'

@@ -270,3 +270,32 @@ def normalize_migration_notices(value: Any) -> list[dict[str, str]]:
         if slot in API_PROTOCOL_SLOT_PREFIXES and provider and {'slot': slot, 'provider': provider} not in out:
             out.append({'slot': slot, 'provider': provider})
     return out
+
+
+# Plugin model slots (plugin_models.json) ----------------------------------
+
+PLUGIN_PROTOCOL_MIGRATION_VERSION = 1
+
+
+def migrate_plugin_slot_protocols(config: Any) -> bool:
+    """Give old manual plugin slots on a DashScope / Bailian address the ``dashscope`` protocol.
+
+    ``config`` is a ``PluginModelsConfig``. Manual plugin slots name no
+    provider, so only the protocol the address implied is restored: a manual
+    ``openai_chat`` slot whose URL the old rules matched to a DashScope row
+    (host, workspace host or relay) gets ``dashscope``. Other recognised
+    addresses have no protocol to move to and are left as they are. Runs once:
+    ``protocol_migration_version`` records it, so a protocol picked later is
+    kept. Returns True when anything changed.
+    """
+    from .legacy_endpoint_dialect import legacy_dashscope_row
+
+    if getattr(config, 'protocol_migration_version', PLUGIN_PROTOCOL_MIGRATION_VERSION) >= (
+        PLUGIN_PROTOCOL_MIGRATION_VERSION
+    ):
+        return False
+    for slot in (getattr(config, 'slots', None) or {}).values():
+        if slot.source == 'manual' and slot.protocol == 'openai_chat' and legacy_dashscope_row(slot.base_url):
+            slot.protocol = API_PROTOCOL_DASHSCOPE
+    config.protocol_migration_version = PLUGIN_PROTOCOL_MIGRATION_VERSION
+    return True
