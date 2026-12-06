@@ -500,6 +500,22 @@ def test_overlong_entry_is_cut_at_a_clause_and_the_prompt_date_carries_the_weekd
     assert f"当前日期：{format_user_profile_today(today, 'zh')}" in prompt
 
 
+def test_long_evidence_keeps_its_plain_cut_so_existing_provenance_still_matches(tmp_path):
+    # Evidence text is hashed into the source_key profile entries cite; cutting
+    # it differently would orphan every entry resting on a long fact.
+    from utils.tokenize import truncate_to_tokens
+
+    store = _make_store(tmp_path)
+    long_fact = "，".join(["小满每周四晚上和同事老周去体育馆打羽毛球"] * 6)
+    assert count_tokens(long_fact) > 60
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {"facts": [{"id": "m_long", "text": long_fact}]},
+    })
+    ev_list, _ = store.collect_private_user_evidence()
+    [ev] = ev_list
+    assert ev["text"] == truncate_to_tokens(long_fact, 60).strip()
+
+
 def test_synthesis_prompts_ask_for_short_entries_and_anchor_relative_dates():
     from datetime import date
 

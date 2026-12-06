@@ -105,6 +105,7 @@ from utils.prompt_fence import fence_safe
 from utils.tokenize import (
     count_tokens,
     take_lines_within_token_budget,
+    truncate_to_tokens,
     truncate_to_tokens_at_boundary,
 )
 
@@ -225,6 +226,13 @@ def _clamp(val: float, low: float, high: float) -> float:
     return max(low, min(high, val))
 
 
+def _collapse_text(raw: Any) -> str:
+    if not isinstance(raw, str):
+        return ""
+    cleaned = " ".join(raw.split())
+    return fence_safe(cleaned) if cleaned else ""
+
+
 def _clean_item_text(raw: Any, max_tokens: int = USER_PROFILE_ITEM_TEXT_MAX_TOKENS) -> str:
     """Normalize one synthesized profile string and cap it at ``max_tokens``.
 
@@ -232,13 +240,20 @@ def _clean_item_text(raw: Any, max_tokens: int = USER_PROFILE_ITEM_TEXT_MAX_TOKE
     over-long one is shortened at a sentence or clause boundary and marked,
     never left as half a sentence.
     """
-    if not isinstance(raw, str):
-        return ""
-    cleaned = " ".join(raw.split())
-    if not cleaned:
-        return ""
-    cleaned = fence_safe(cleaned)
-    return truncate_to_tokens_at_boundary(cleaned, max_tokens).strip()
+    cleaned = _collapse_text(raw)
+    return truncate_to_tokens_at_boundary(cleaned, max_tokens).strip() if cleaned else ""
+
+
+def _clean_evidence_text(raw: Any, max_tokens: int) -> str:
+    """Normalize one evidence string with a plain cut at ``max_tokens``.
+
+    The result is hashed into the evidence ``source_key`` that profile
+    entries cite as provenance, so its form must not change between
+    versions: a different cut would orphan every entry resting on a long
+    fact until the next synthesis rebuilt it.
+    """
+    cleaned = _collapse_text(raw)
+    return truncate_to_tokens(cleaned, max_tokens).strip() if cleaned else ""
 
 
 def _has_clinical_label(text: str) -> bool:
@@ -1056,11 +1071,11 @@ class UserProfileStore:
                                             continue
                                         if entry.get("protected") or is_permanently_suppressed(entry):
                                             continue
-                                        text = _clean_item_text(entry.get("text"), max_tokens=60)
+                                        text = _clean_evidence_text(entry.get("text"), max_tokens=60)
                                         entry_id = str(entry.get("id") or "").strip()
                                         timing, timing_key = _extract_entry_timing(entry)
                                     elif isinstance(entry, str):
-                                        text = _clean_item_text(entry, max_tokens=60)
+                                        text = _clean_evidence_text(entry, max_tokens=60)
                                         entry_id = ""
                                         timing, timing_key = "", ("", "")
                                     else:
@@ -1110,7 +1125,7 @@ class UserProfileStore:
                                     entity = str(fact.get("entity") or "master").strip()
                                     if entity not in _PRIVATE_EVIDENCE_ENTITIES:
                                         continue
-                                    text = _clean_item_text(fact.get("text"), max_tokens=60)
+                                    text = _clean_evidence_text(fact.get("text"), max_tokens=60)
                                     entry_id = str(fact.get("id") or "").strip()
                                     timing, timing_key = _extract_entry_timing(fact)
                                     if text:

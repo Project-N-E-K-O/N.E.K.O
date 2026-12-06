@@ -66,6 +66,27 @@ def test_spaced_script_never_splits_a_word():
     assert text.startswith(body) and text[len(body)] == " "
 
 
+@pytest.mark.parametrize("cap", range(6, 18))
+def test_a_contraction_is_never_split_at_its_apostrophe(cap):
+    text = "My work schedule doesn't allow late calls because I start very early on weekdays"
+    body = _body(truncate_to_tokens_at_boundary(text, cap))
+    assert text.startswith(body)
+    if len(body) < len(text):
+        # The cut sits at a word break, never inside "doesn't".
+        assert text[len(body)] == " ", (cap, body)
+
+
+def test_a_contraction_is_kept_whole_without_tiktoken(monkeypatch):
+    # Heuristic fallback (packaged builds without the encoding file).
+    import utils.tokenize as tok
+
+    monkeypatch.setattr(tok, "_get_encoder", lambda *args, **kwargs: None)
+    text = "My work schedule doesn't allow late calls because I start very early"
+    cut = tok.truncate_to_tokens_at_boundary(text, 25)
+    assert cut == "My work schedule…"
+    assert tok.count_tokens(cut) <= 25
+
+
 @pytest.mark.parametrize("text", [
     "Shipped version 3.5 with fixes for the sync bug and a new export dialog that users had requested for months",
     "We will meet at 9 a.m. today to plan the trip with friends and decide who books the train tickets",

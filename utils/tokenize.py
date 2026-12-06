@@ -417,8 +417,16 @@ _BOUNDARY_MIN_KEEP = 0.5
 _CUT_MARK = "…"
 
 
+_INTRA_WORD_CHARS = "'’"
+
+
 def _is_wide_char(ch: str) -> bool:
     return unicodedata.east_asian_width(ch) in ("W", "F")
+
+
+def _is_spaced_word_char(ch: str) -> bool:
+    """A letter or digit of a spaced script, or an apostrophe inside a word ("doesn't")."""
+    return (ch.isalnum() or ch in _INTRA_WORD_CHARS) and not _is_wide_char(ch)
 
 
 def _boundary_cut(head: str, text: str) -> tuple[str, bool]:
@@ -451,8 +459,8 @@ def _boundary_cut(head: str, text: str) -> tuple[str, bool]:
         return head[:clause_at].rstrip(_TRAILING_BREAK_CHARS), False
     end = len(head)
     splits_word = (
-        end < len(text) and head[-1:].isalnum() and text[end].isalnum()
-        and not _is_wide_char(head[-1]) and not _is_wide_char(text[end])
+        0 < end < len(text)
+        and _is_spaced_word_char(head[-1]) and _is_spaced_word_char(text[end])
     )
     if splits_word:
         space_at = head.rfind(" ")
