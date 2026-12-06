@@ -622,7 +622,10 @@ class SynthesisMixin:
             )
             if restated is not None:
                 self._store_as_restatement(lanlan_name, reflection, restated, now_iso)
-            built.append((reflection, draft['text'], restated, restatement_seen))
+            built.append((
+                reflection, draft['text'], restated, restatement_seen,
+                draft.get('supersedes') or [],
+            ))
 
         # ── Lock only reload + deduplicated append + save ──
         created: list[dict] = []
@@ -646,7 +649,7 @@ class SynthesisMixin:
                     f"[Reflection] {lanlan_name}: 批次 {rid} 已被并发 synth 写入，跳过重复 append"
                 )
             else:
-                for reflection, text, restated, restatement_seen in built:
+                for reflection, text, restated, restatement_seen, supersedes in built:
                     if restated is None:
                         # Introspection may have retired a matching line after the
                         # unlocked check; reflections are retired under this lock.
@@ -660,6 +663,11 @@ class SynthesisMixin:
                             )
                     reflections.append(reflection)
                     created.append(reflection)
+                    if restated is None and supersedes:
+                        self._retire_superseded_locked(
+                            lanlan_name, reflection, supersedes, reflections,
+                            now_iso, subject=memory_subject,
+                        )
                 await self.asave_reflections(lanlan_name, reflections)
 
         # Reflection persisted by us or another writer: clear the full-set synthesis
@@ -783,6 +791,11 @@ class SynthesisMixin:
             subject_label = None
         return {
             'skip_key': skip_key,
+            # A restatement retires nothing: only a new line can overturn one.
+            'supersedes': (
+                [] if skip_key is not None
+                else self._synthesis_supersedes(item, impression_candidates)
+            ),
             'text': reflection_text,
             'entity': reflection_entity,
             'relation_type': rel_type,
@@ -1155,6 +1168,53 @@ class SynthesisMixin:
         return block, candidates
 
     @staticmethod
+    def _retire_superseded_locked(
+        lanlan_name: str, reflection: dict, targets: list[dict],
+        reflections: list[dict], now_iso: str, *, subject=None,
+    ) -> list[str]:
+        """Retire the reflections a new line overturns; call under the lock.
+
+        A target is retired only while it is still the active line the model
+        saw: same text, pending or confirmed, not retired yet, same subject.
+        It stays on disk with the usual retirement marker (issue
+        ``contradiction``, which does not block a later restatement) plus
+        ``superseded_by``; dropping the marker brings it back. The new line
+        records the ids in ``supersedes``. Returns the retired ids.
+        """
+        from memory.scopes import entry_matches_subject
+
+        by_id = {
+            r.get('id'): r for r in reflections
+            if isinstance(r, dict) and r.get('id')
+        }
+        retired: list[str] = []
+        for target in targets:
+            entry = by_id.get(target['id'])
+            if (
+                entry is None
+                or entry is reflection
+                or entry.get('status') not in _IMPRESSION_REFLECTION_STATUSES
+                or entry.get('text') != target['text']
+                or is_permanently_suppressed(entry)
+                or not entry_matches_subject(entry, subject)
+            ):
+                continue
+            marker = build_permanent_suppression(
+                'superseded by a newer reflection', now_iso,
+                issue='contradiction',
+            )
+            marker['superseded_by'] = reflection['id']
+            entry[PERMANENT_SUPPRESSION_KEY] = marker
+            retired.append(entry['id'])
+        if retired:
+            reflection['supersedes'] = retired
+            logger.info(
+                f"[Reflection] {lanlan_name}: 新反思 {reflection['id']} 推翻了 "
+                f"{len(retired)} 条旧反思，已退役: {retired}"
+            )
+        return retired
+
+    @staticmethod
     def _store_as_restatement(
         lanlan_name: str, reflection: dict, restated: str, now_iso: str,
     ) -> None:
@@ -1249,6 +1309,40 @@ class SynthesisMixin:
             if score is not None and score >= best_score:
                 best_key, best_score = key, score
         return best_key
+
+    @staticmethod
+    def _synthesis_supersedes(result: dict, candidates: dict[str, dict]) -> list[dict]:
+        """The shown reflections a new memory says it overturns.
+
+        ``supersedes`` lists candidate ids copied from the existing-impressions
+        block. Only reflections of this batch's candidate set count; persona
+        lines, unknown ids and malformed values are ignored, so a bad answer
+        retires nothing. Each target keeps the text the model saw, which the
+        save rechecks.
+        """
+        raw = result.get('supersedes')
+        if not candidates or raw is None:
+            return []
+        if isinstance(raw, str):
+            raw = [raw]
+        if not isinstance(raw, list):
+            return []
+        targets: list[dict] = []
+        seen: set[str] = set()
+        for value in raw:
+            if not isinstance(value, str):
+                continue
+            key = value.strip().strip('[]').strip()
+            target = candidates.get(key)
+            if (
+                target is None
+                or target.get('kind') != 'reflection'
+                or target['id'] in seen
+            ):
+                continue
+            seen.add(target['id'])
+            targets.append(target)
+        return targets
 
     @staticmethod
     def _synthesis_skip_key(result: dict, candidates: dict[str, dict]) -> str | None:

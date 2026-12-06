@@ -962,3 +962,177 @@ def test_covered_fact_ids_dedup_and_cap():
     with patch("memory._reflection.schema.REFLECTION_COVERED_FACT_IDS_MAX", 2):
         merge_covered_fact_ids(entry, ["d"])
     assert entry["covered_fact_ids"] == ["c", "d"]
+
+
+# ── supersedes: a new line retires the shown reflection it overturns ──
+
+
+def _correction_facts() -> list[dict]:
+    return [
+        {"id": f"f{i}", "text": f"小满第{i}次说晚安改到周五再说",
+         "entity": "relationship", "importance": 7, "absorbed": False}
+        for i in range(5)
+    ]
+
+
+def _superseding_answer(*ids) -> dict:
+    answer = _new_reflection_answer("小满把睡前道晚安改成了周五才说")
+    answer["supersedes"] = list(ids)
+    return answer
+
+
+@pytest.mark.asyncio
+async def test_superseded_reflection_is_retired_and_can_come_back(tmp_path):
+    tmpdir = str(tmp_path)
+    facts = _correction_facts()
+    _write_json(tmpdir, "facts.json", facts)
+    _write_json(tmpdir, "reflections.json", [
+        _reflection("ref_old", "小满每晚睡前都会说晚安", status="pending"),
+        _reflection("ref_other", "小满睡前说晚安时会顺便聊两句", status="pending"),
+    ])
+    _fs, _pm, re = _install(tmpdir)
+    captured: list[str] = []
+    with _patch_vectors(_FakeEmbeddingService()), \
+         _llm(_superseding_answer("reflection.ref_old"), captured), \
+         patch("utils.language_utils.get_global_language", return_value="zh"):
+        created = await re.synthesize_reflections(CHAR)
+
+    assert '"supersedes"' in captured[0]
+    assert len(created) == 1
+    stored = {r["id"]: r for r in _read_json(tmpdir, "reflections.json")}
+    old = stored["ref_old"]
+    # Retired, not deleted: the row and its text stay on disk.
+    assert old["text"] == "小满每晚睡前都会说晚安"
+    assert old["permanent_suppression"]["issue"] == "contradiction"
+    assert old["permanent_suppression"]["superseded_by"] == created[0]["id"]
+    assert stored[created[0]["id"]]["supersedes"] == ["ref_old"]
+    # Only the listed one: the other shown reflection stays.
+    assert "permanent_suppression" not in stored["ref_other"]
+
+    with _patch_vectors(_FakeEmbeddingService()):
+        _block, candidates = await re._build_existing_impressions_block(CHAR, facts)
+    assert "reflection.ref_other" in candidates
+    assert "reflection.ref_old" not in candidates
+
+    # Dropping the marker brings it back.
+    rows = _read_json(tmpdir, "reflections.json")
+    for row in rows:
+        if row["id"] == "ref_old":
+            row.pop("permanent_suppression")
+    _write_json(tmpdir, "reflections.json", rows)
+    with _patch_vectors(_FakeEmbeddingService()):
+        _block, candidates = await re._build_existing_impressions_block(CHAR, facts)
+    assert "reflection.ref_old" in candidates
+
+
+@pytest.mark.asyncio
+async def test_without_supersedes_old_reflections_stay_as_before(tmp_path):
+    tmpdir = str(tmp_path)
+    _write_json(tmpdir, "facts.json", _correction_facts())
+    _write_json(tmpdir, "reflections.json", [
+        _reflection("ref_old", "小满每晚睡前都会说晚安", status="pending"),
+    ])
+    _fs, _pm, re = _install(tmpdir)
+    answer = _new_reflection_answer("小满把睡前道晚安改成了周五才说")
+    with _patch_vectors(_FakeEmbeddingService()), _llm(answer, []), \
+         patch("utils.language_utils.get_global_language", return_value="zh"):
+        created = await re.synthesize_reflections(CHAR)
+
+    assert len(created) == 1
+    stored = {r["id"]: r for r in _read_json(tmpdir, "reflections.json")}
+    assert "permanent_suppression" not in stored["ref_old"]
+    assert "supersedes" not in stored[created[0]["id"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("supersedes", [
+    ["reflection.ref_not_shown"],
+    ["persona.relationship.p_night"],
+    "reflection.ref_missing",
+    [None, 7, {"id": "ref_old"}],
+    {"reflection.ref_old": True},
+])
+async def test_supersedes_outside_the_shown_reflections_retires_nothing(tmp_path, supersedes):
+    tmpdir = str(tmp_path)
+    _write_json(tmpdir, "facts.json", _correction_facts())
+    _write_json(tmpdir, "reflections.json", [
+        _reflection("ref_old", "小满每晚睡前都会说晚安", status="pending"),
+    ])
+    _write_json(tmpdir, "persona.json", {"relationship": {"facts": [
+        _persona_entry("p_night", "小满睡前会说晚安"),
+    ]}})
+    _fs, pm, re = _install(tmpdir)
+    answer = _new_reflection_answer("小满把睡前道晚安改成了周五才说")
+    answer["supersedes"] = supersedes
+    with _patch_vectors(_FakeEmbeddingService()), _llm(answer, []), \
+         patch("utils.language_utils.get_global_language", return_value="zh"):
+        created = await re.synthesize_reflections(CHAR)
+
+    assert len(created) == 1
+    stored = {r["id"]: r for r in _read_json(tmpdir, "reflections.json")}
+    assert "permanent_suppression" not in stored["ref_old"]
+    assert "supersedes" not in stored[created[0]["id"]]
+    persona_entry = (await pm.aget_persona(CHAR))["relationship"]["facts"][0]
+    assert "permanent_suppression" not in persona_entry
+
+
+@pytest.mark.asyncio
+async def test_supersedes_skips_a_target_rewritten_meanwhile(tmp_path):
+    tmpdir = str(tmp_path)
+    _write_json(tmpdir, "facts.json", _correction_facts())
+    _write_json(tmpdir, "reflections.json", [
+        _reflection("ref_old", "小满每晚睡前都会说晚安", status="pending"),
+    ])
+    _fs, _pm, re = _install(tmpdir)
+    answer = _superseding_answer("reflection.ref_old")
+
+    async def _llm_rewrites_target(api_config, prompt, **_kw):
+        rows = _read_json(tmpdir, "reflections.json")
+        rows[0]["text"] = "小满只在周末说晚安"
+        _write_json(tmpdir, "reflections.json", rows)
+        return SimpleNamespace(content=json.dumps(answer, ensure_ascii=False)), 0
+
+    with _patch_vectors(_FakeEmbeddingService()), \
+         patch("memory.thinking_llm.ainvoke_thinking", _llm_rewrites_target), \
+         patch("utils.language_utils.get_global_language", return_value="zh"):
+        created = await re.synthesize_reflections(CHAR)
+
+    assert len(created) == 1
+    old = {r["id"]: r for r in _read_json(tmpdir, "reflections.json")}["ref_old"]
+    assert "permanent_suppression" not in old
+
+
+@pytest.mark.asyncio
+async def test_a_skip_answer_retires_nothing(tmp_path):
+    """A restatement cannot overturn a line, even when its own target was
+    rewritten meanwhile and it falls back to a new reflection."""
+    tmpdir = str(tmp_path)
+    _write_json(tmpdir, "facts.json", _correction_facts())
+    _write_json(tmpdir, "reflections.json", [
+        _reflection("ref_old", "小满每晚睡前都会说晚安", status="pending"),
+        _reflection("ref_other", "小满睡前说晚安时会顺便聊两句", status="pending"),
+    ])
+    _fs, _pm, re = _install(tmpdir)
+    answer = _superseding_answer("reflection.ref_old")
+    answer.update({"skip": True, "covered_by": "reflection.ref_other"})
+
+    async def _llm_rewrites_skip_target(api_config, prompt, **_kw):
+        rows = _read_json(tmpdir, "reflections.json")
+        rows[1]["text"] = "小满睡前说晚安时一句话都不多聊"
+        _write_json(tmpdir, "reflections.json", rows)
+        return SimpleNamespace(content=json.dumps(answer, ensure_ascii=False)), 0
+
+    with _patch_vectors(_FakeEmbeddingService()),          patch("memory.thinking_llm.ainvoke_thinking", _llm_rewrites_skip_target),          patch("utils.language_utils.get_global_language", return_value="zh"):
+        created = await re.synthesize_reflections(CHAR)
+
+    assert len(created) == 1  # the failed skip fell back to a new reflection
+    old = {r["id"]: r for r in _read_json(tmpdir, "reflections.json")}["ref_old"]
+    assert "permanent_suppression" not in old
+
+
+def test_impressions_note_offers_supersedes_in_every_language():
+    from config.prompts.prompts_memory import REFLECTION_EXISTING_IMPRESSIONS_NOTE as NOTE
+
+    assert len(NOTE) == 8
+    for lang, note in NOTE.items():
+        assert '"supersedes": [' in note, lang
