@@ -330,7 +330,8 @@ async def test_split_and_merge_preserve_disputation_sub_zero_days_and_signal_clo
     assert merged['sub_zero_days'] == 2
     assert merged['rein_last_signal_at'] == '2026-04-03T10:00:00'
     assert merged['disp_last_signal_at'] == '2026-04-05T10:00:00'
-    assert merged['sub_zero_last_increment_date'] == '2026-04-06'
+    # The countdown's debounce date comes with the count (the peer's).
+    assert merged['sub_zero_last_increment_date'] == '2026-04-04'
 
 
 @pytest.mark.asyncio

@@ -335,6 +335,64 @@ async def test_run_that_loses_the_append_race_accounts_for_nothing(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_rerun_after_a_crash_replays_the_batch_accounting(tmp_path):
+    """Saved, then crashed before the facts were marked: the rerun takes the
+    accounting from the saved line instead of absorbing the whole batch."""
+    from memory.facts.recheck_manual import SYNTHESIS_CARRIED_KEY
+
+    env = _install(str(tmp_path))
+    rows = [_fact(f"f{i}", f"小满的第{i}件事") for i in range(5)]
+    _write_facts(str(tmp_path), rows)
+    calls = []
+
+    async def _thinking(_api, prompt, **_kw):
+        calls.append(prompt)
+        content = [{"reflection": "小满最近很忙", "entity": "master",
+                    "based_on": [_number_of(prompt, "小满的第0件事")]}]
+        return SimpleNamespace(content=json.dumps(content, ensure_ascii=False)), 0
+
+    with patch("memory.thinking_llm.ainvoke_thinking", AsyncMock(side_effect=_thinking)):
+        assert len(await env.engine.synthesize_reflections(NAME)) == 1
+        _write_facts(str(tmp_path), rows)  # the marks never reached disk
+        env.fs._facts.pop(NAME, None)
+        assert await env.engine.synthesize_reflections(NAME) == []
+
+    assert len(calls) == 1
+    facts = _facts_by_id(env)
+    assert facts["f0"]["absorbed"] is True
+    for i in range(1, 5):
+        assert facts[f"f{i}"]["absorbed"] is False
+        assert facts[f"f{i}"][SYNTHESIS_CARRIED_KEY].startswith("ref_")
+
+
+@pytest.mark.asyncio
+async def test_capped_batch_keeps_the_new_facts_that_started_it(tmp_path):
+    from config import REFLECTION_SYNTHESIS_FACTS_MAX
+    from memory.facts.recheck_manual import SYNTHESIS_CARRIED_KEY
+
+    env = _install(str(tmp_path))
+    carried = [
+        _fact(f"c{i}", f"小满早先提过的第{i}件事", importance=9,
+              **{SYNTHESIS_CARRIED_KEY: "ref_earlier"})
+        for i in range(REFLECTION_SYNTHESIS_FACTS_MAX)
+    ]
+    fresh = [_fact(f"n{i}", f"小满刚说的第{i}件事", importance=5) for i in range(5)]
+    _write_facts(str(tmp_path), carried + fresh)
+    prompts = []
+
+    async def _thinking(_api, prompt, **_kw):
+        prompts.append(prompt)
+        return SimpleNamespace(content="[]"), 0
+
+    with patch("memory.thinking_llm.ainvoke_thinking", AsyncMock(side_effect=_thinking)):
+        await env.engine.synthesize_reflections(NAME)
+
+    assert len(prompts) == 1
+    for i in range(5):
+        assert f"小满刚说的第{i}件事" in prompts[0]
+
+
+@pytest.mark.asyncio
 async def test_line_without_based_on_still_absorbs_the_whole_batch(tmp_path):
     env = _install(str(tmp_path))
     _write_facts(str(tmp_path), [_fact(f"f{i}", f"小满的第{i}件事") for i in range(5)])
@@ -367,6 +425,22 @@ def test_merge_archive_countdown_follows_the_liveliest_source():
     merged = {"text": "merged", **state}
     assert maybe_mark_sub_zero(merged, datetime(2027, 3, 16, 9, 0, 0)) is True
     assert merged["sub_zero_days"] == 1 < EVIDENCE_ARCHIVE_DAYS
+
+
+def test_merged_countdown_date_comes_from_the_source_it_counts():
+    from memory.evidence import merged_evidence_state
+
+    state = merged_evidence_state([
+        {"sub_zero_days": 13, "sub_zero_last_increment_date": "2027-03-16"},
+        {"sub_zero_days": 12, "sub_zero_last_increment_date": "2027-03-15"},
+    ])
+    assert (state["sub_zero_days"], state["sub_zero_last_increment_date"]) == (12, "2027-03-15")
+    tied = merged_evidence_state([
+        {"sub_zero_days": 4, "sub_zero_last_increment_date": "2027-03-15"},
+        {"sub_zero_days": 4, "sub_zero_last_increment_date": "2027-03-16"},
+        {"sub_zero_days": 9, "sub_zero_last_increment_date": "2027-03-17"},
+    ])
+    assert tied["sub_zero_last_increment_date"] == "2027-03-16"
 
 
 def test_merge_keeps_the_countdown_when_every_source_is_stale():
@@ -409,6 +483,21 @@ def test_a_fact_the_reflection_does_not_rest_on_keeps_the_cluster():
     ]
     kept = MemoryRefineEngine._drop_own_source_facts(cluster)
     assert [e["id"] for e in kept] == ["r1", "f_new"]
+
+
+def test_a_batch_fact_the_line_never_counted_stays_in_the_cluster():
+    """Older lines hold the whole batch in source_fact_ids but count only the
+    facts they rest on; the uncounted one can still be taken in."""
+    from memory.refine import MemoryRefineEngine
+
+    cluster = [
+        _member("r1", "reflection", source_fact_ids=["f_ai", "f_user"],
+                counted_fact_ids=["f_ai"]),
+        _member("f_ai", "fact"),
+        _member("f_user", "fact"),
+    ]
+    kept = MemoryRefineEngine._drop_own_source_facts(cluster)
+    assert [e["id"] for e in kept] == ["r1", "f_user"]
 
 
 def test_two_reflections_stay_clustered_without_their_own_facts():
@@ -475,6 +564,41 @@ def test_malformed_absorbed_ids_are_dropped_not_raised():
     normalized = normalize_refine_merge(action, {"f1", "f2", "f3"})
     assert normalized["action"] == "modify"
     assert normalized["absorbed_from_fact_ids"] == ["f3"]
+
+
+@pytest.mark.parametrize("produce", [None, {}, {"text": "  "}, {"text": 3}])
+def test_one_entry_merge_without_text_stays_a_merge(produce):
+    from memory.refine import normalize_refine_merge
+
+    action = {"action": "merge", "source_ids": ["r1"], "produce": produce}
+    assert normalize_refine_merge(action, set()) is action
+
+
+@pytest.mark.asyncio
+async def test_rejected_one_entry_merge_leaves_its_reflection_unstamped(tmp_path):
+    from memory.refine import annotate_entry
+
+    env = _install(str(tmp_path))
+    now_iso = datetime.now().isoformat()
+    rows = [
+        env.engine._normalize_reflection({
+            "id": rid, "text": f"text {rid}", "entity": "master",
+            "status": "pending", "created_at": now_iso,
+        })
+        for rid in ("r1", "r2")
+    ]
+    await env.engine.asave_reflections(NAME, rows)
+    cluster = [annotate_entry(r, type_="reflection", entity="master") for r in rows]
+    actions = [
+        {"action": "merge", "source_ids": ["r1"], "produce": {}},
+        {"action": "modify", "source_id": "r2", "produce": {"text": "new r2"},
+         "reason": "x"},
+    ]
+
+    assert await env.engine.apply_refine_actions(NAME, "master", cluster, actions, "h") == 1
+    stored = {r["id"]: r for r in await env.engine.aload_reflections(NAME)}
+    assert stored["r2"].get("last_refine_cluster_hash") == "h"
+    assert not stored["r1"].get("last_refine_cluster_hash")
 
 
 def test_two_entry_merge_moves_listed_facts_to_absorbed():

@@ -1136,3 +1136,29 @@ def test_impressions_note_offers_supersedes_in_every_language():
     assert len(NOTE) == 8
     for lang, note in NOTE.items():
         assert '"supersedes": [' in note, lang
+
+
+@pytest.mark.asyncio
+async def test_supersedes_spares_a_line_shown_only_in_part(tmp_path):
+    """The model saw only the head of a long line, so it could not carry the
+    rest into the new memory: the line stays."""
+    tmpdir = str(tmp_path)
+    facts = _correction_facts()
+    _write_json(tmpdir, "facts.json", facts)
+    long_text = "小满每晚睡前都会说晚安。" + "她还会顺便讲讲今天在公司遇到的大小事情，" * 40
+    _write_json(tmpdir, "reflections.json", [
+        _reflection("ref_long", long_text, status="pending"),
+    ])
+    _fs, _pm, re = _install(tmpdir)
+    with _patch_vectors(_FakeEmbeddingService()):
+        _block, candidates = await re._build_existing_impressions_block(CHAR, facts)
+    assert candidates["reflection.ref_long"]["shown_whole"] is False
+
+    with _patch_vectors(_FakeEmbeddingService()), \
+         _llm(_superseding_answer("reflection.ref_long"), []), \
+         patch("utils.language_utils.get_global_language", return_value="zh"):
+        created = await re.synthesize_reflections(CHAR)
+
+    assert len(created) == 1
+    old = {r["id"]: r for r in _read_json(tmpdir, "reflections.json")}["ref_long"]
+    assert "permanent_suppression" not in old

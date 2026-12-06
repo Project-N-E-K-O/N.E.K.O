@@ -422,8 +422,9 @@ def normalize_refine_merge(action: dict, fact_ids) -> dict:
     A fact id listed among a merge's ``source_ids`` is an information source,
     as if listed in ``absorbed_from_fact_ids``: facts are never consumed. A
     merge left with a single entry (the model "merging" one reflection with
-    its facts) is that entry's ``modify``. Anything else, including a
-    malformed ``source_ids``, comes back unchanged for the usual checks.
+    its facts) is that entry's ``modify`` when it has a text to write.
+    Anything else, including a malformed ``source_ids`` or ``produce``, comes
+    back unchanged for the usual checks.
     """
     if action.get('action') != 'merge':
         return action
@@ -445,6 +446,15 @@ def normalize_refine_merge(action: dict, fact_ids) -> dict:
         if isinstance(fid, str)
     ] + listed_fact_ids))
     if len(entry_ids) == 1:
+        produce = action.get('produce')
+        if not (
+            isinstance(produce, dict)
+            and isinstance(produce.get('text'), str)
+            and produce['text'].strip()
+        ):
+            # Nothing to write: leave it a merge, whose checks reject it and
+            # keep its entry unstamped for another look.
+            return action
         return {
             'action': 'modify',
             'source_id': entry_ids[0],
@@ -693,7 +703,9 @@ class MemoryRefineEngine:
         """Drop the facts a cluster member already rests on.
 
         A reflection clusters with the very facts it was synthesized from
-        (``source_fact_ids``; same wording, cosine near 1). They add nothing a
+        (``counted_fact_ids``, falling back to ``source_fact_ids``; same
+        wording, cosine near 1). A batch fact a line holds but never counted
+        stays: a refine may still take it in. The ones it rests on add nothing a
         merge or modify could use, so they leave the cluster. If that leaves a
         single member, there is nothing to refine: the model could only
         rephrase it, or discard it as a copy of its own source, and the
@@ -702,13 +714,12 @@ class MemoryRefineEngine:
         goes on. Persona entries carry no facts, so their clusters pass
         unchanged.
         """
+        from memory.evidence import counted_fact_ids
+
         own: set[str] = set()
         for e in cluster:
-            if e.get(REFINE_TYPE_KEY) == 'fact':
-                continue
-            source_ids = e.get('source_fact_ids')
-            if isinstance(source_ids, list):
-                own.update(fid for fid in source_ids if isinstance(fid, str))
+            if e.get(REFINE_TYPE_KEY) != 'fact':
+                own |= counted_fact_ids(e)
         if not own:
             return cluster
         kept = [

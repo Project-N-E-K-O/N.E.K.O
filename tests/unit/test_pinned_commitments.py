@@ -979,7 +979,11 @@ def test_delivering_a_promise_cools_it_down_without_using_up_reminiscence(
 
     assert reminiscence == ([_NAME] if reflection_ids else [])
     [call] = client.post.await_args_list
-    assert call.kwargs["json"] == {"reflection_ids": reflection_ids, "commitment_ids": commitment_ids}
+    expected = {"reflection_ids": reflection_ids, "commitment_ids": commitment_ids}
+    if reflection_ids:
+        # Only the reflections the delivered line brings up wait for feedback.
+        expected["spoken_text"] = "记得带伞哦"
+    assert call.kwargs["json"] == expected
 
 
 def test_open_promises_render_in_their_own_section(tmp_path):
