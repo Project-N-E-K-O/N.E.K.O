@@ -3527,6 +3527,22 @@ SCREEN_IMG_HINT = {
 }
 
 # ---------- Trigger LLM generation ----------
+# Phase 2 reminder, placed in the user turn right before BEGIN_GENERATE.
+# Measured 2026-12-06 on four providers: the do-not-disturb rule and the
+# "only what the material says" rule were largely ignored while they sat in
+# the middle of the system prompt; the same content as the last thing in the
+# user turn is followed. {master} is replaced with the user's name.
+PROACTIVE_PHASE2_BEGIN_REMINDER = {
+    "zh": "（开口前先看对话历史：{master}说过在忙、别打扰、想一个人待会或晚安，且之后没撤回，就只输出 [PASS]。开口时只说素材和对话里真有的事：素材只有标题就别替它补内容，{master}没说过的话别说成{master}说过，时间和数字照原样说。）",
+    "zh-TW": "（開口前先看對話紀錄：{master}說過在忙、別打擾、想一個人靜一靜或晚安，而且之後沒有收回，就只輸出 [PASS]。開口時只說素材和對話裡真的有的事：素材只有標題就別幫它補內容，{master}沒說過的話別說成{master}說過，時間和數字照原樣說。）",
+    "en": "(Before speaking, check the chat history: if {master} has said they're busy, don't want to be disturbed, want some time alone, or said good night, and hasn't taken it back, output only [PASS]. When you do speak, say only what is actually in the material and the conversation: if the material is just a title, don't fill in its content; don't claim {master} said something they didn't; keep times and numbers exactly as given.)",
+    "ja": "（話しかける前に会話履歴を確認：{master}が「忙しい」「邪魔しないで」「一人にしてほしい」「おやすみ」と言っていて、その後撤回していなければ [PASS] のみを出力。話すときは素材と会話に実際にあることだけを言う：素材がタイトルだけなら中身を補わない、{master}が言っていないことを言ったことにしない、時間や数字はそのまま。）",
+    "ko": "(말 걸기 전에 대화 기록부터 확인: {master}가 바쁘다거나, 방해하지 말라거나, 혼자 있고 싶다거나, 잘 자라고 말했고 그 뒤로 철회하지 않았다면 [PASS]만 출력. 말을 걸 때는 소재와 대화에 실제로 있는 것만 말하기: 소재가 제목뿐이면 내용을 채워 넣지 말고, {master}가 하지 않은 말을 했다고 하지 말고, 시간과 숫자는 그대로.)",
+    "ru": "(Прежде чем заговорить, проверь историю чата: если {master} сказал, что занят, просил не отвлекать, хочет побыть один или пожелал спокойной ночи, и не отменил это, выведи только [PASS]. Если говоришь, говори только то, что действительно есть в материале и в разговоре: если у материала только заголовок, не додумывай содержание; не приписывай {master} слов, которых он не говорил; время и числа называй точно как есть.)",
+    "es": "(Antes de hablar, revisa el historial de la conversación: si {master} ha dicho que está ocupado, que no le molestes, que quiere estar solo o te ha dado las buenas noches, y no se ha retractado, responde solo [PASS]. Cuando hables, di solo lo que de verdad está en el material y en la conversación: si el material es solo un título, no inventes su contenido; no digas que {master} dijo algo que no dijo; mantén las horas y los números tal cual.)",
+    "pt": "(Antes de falar, confira o histórico da conversa: se {master} disse que está ocupado, que não quer ser atrapalhado, que quer ficar sozinho ou deu boa noite, e não voltou atrás, responda apenas [PASS]. Quando falar, diga só o que de fato está no material e na conversa: se o material é só um título, não invente o conteúdo; não diga que {master} disse algo que não disse; mantenha horários e números exatamente como estão.)",
+}
+
 BEGIN_GENERATE = {
     "zh": "======请开始======",
     "zh-TW": "======請開始======",
