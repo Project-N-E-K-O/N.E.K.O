@@ -2296,3 +2296,49 @@ def test_strict_title_decides_the_title_alone_and_still_checks_the_artist():
         [{'name': 'One More Time', 'artist': 'Daft Punk'}],
         requested_song='One', requested_artist='Daft Punk',
     )[0]['name'] == 'One More Time'
+
+
+@pytest.mark.unit
+def test_strict_title_keeps_every_version_of_the_song_exact_first():
+    from utils.music_crawlers import _filter_requested_music_results
+
+    rows = [
+        {'name': 'One (Live)', 'artist': 'Metallica', 'url': 'https://example.test/live'},
+        {'name': 'One More Time', 'artist': 'Metallica', 'url': 'https://example.test/omt'},
+        {'name': 'One', 'artist': 'Metallica', 'url': 'https://example.test/one'},
+    ]
+    picked = _filter_requested_music_results(rows, requested_song='One', requested_artist='Metallica', strict_title=True)
+    # Both versions stay for the audio check, the exact title first.
+    assert [r['name'] for r in picked] == ['One', 'One (Live)']
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_dead_link_of_one_version_does_not_hide_another():
+    rows = [
+        {'name': 'One (Live)', 'artist': 'Metallica', 'url': 'https://example.test/live'},
+        {'name': 'One', 'artist': 'Metallica', 'url': 'https://example.test/one'},
+    ]
+
+    def crawler(result):
+        mock = MagicMock()
+        mock._cookie_invalid = False
+        mock.search = AsyncMock(return_value=result)
+        return mock
+
+    async def playable(candidates, **_kwargs):
+        return [c for c in candidates if not c['url'].endswith('/one')]  # "One" is dead
+
+    crawlers = {name: crawler([]) for name in ('netease', 'qqmusic', 'soundcloud', 'fma', 'bandcamp')}
+    crawlers['itunes'] = crawler(rows)
+    with (
+        patch('utils.music_crawlers.get_music_crawlers', return_value=crawlers),
+        patch('utils.music_crawlers.is_china_region', return_value=False),
+        patch('utils.music_crawlers.filter_playable_candidates', side_effect=playable),
+    ):
+        response = await fetch_music_content(
+            'One Metallica', limit=1, requested_song='One', requested_artist='Metallica',
+            bypass_recommendation_dedupe=True, verify_audio=True, strict_title=True,
+        )
+    assert response['success'] is True
+    assert [r['name'] for r in response['data']] == ['One (Live)']
