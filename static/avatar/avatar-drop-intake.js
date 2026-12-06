@@ -167,7 +167,9 @@
         var pngImage = Array.from(document.querySelectorAll('#pngtuber-container .pngtuber-image'))
             .find(isVisibleElement);
         if (pngImage) {
-            var pngRect = normalizeRect(pngImage.getBoundingClientRect());
+            // The desktop preload can override the image or canvas method.
+            // Read the native DOM bounds in the same window coordinates as DragEvent.
+            var pngRect = normalizeRect(Element.prototype.getBoundingClientRect.call(pngImage));
             if (pngRect && isUsefulVisualRect(pngRect)) {
                 return { type: 'pngtuber', rect: pngRect };
             }
@@ -178,13 +180,15 @@
 
     function getModelDropPoint(event, modelType) {
         var point = { x: event.clientX, y: event.clientY };
+        if (modelType === 'pngtuber') return point;
+
         var crop = window.__nekoNiriPetPhysicalCrop;
         var getState = crop && (crop.getLayoutState || crop.getState);
         var state = typeof getState === 'function' && getState.call(crop);
         if (!state || !state.enabled) return point;
 
         // Live2D uses its virtual renderer bounds. The power-save host also
-        // exposes virtual bounds for the active VRM, MMD and PNGTuber surfaces.
+        // exposes virtual bounds for the active VRM and MMD surfaces.
         if (modelType !== 'live2d' && !String(state.source || '').startsWith('power-save:')) return point;
 
         // DragEvent coordinates are window-local. Match the model's current

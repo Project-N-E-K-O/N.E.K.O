@@ -11,22 +11,23 @@ AVATAR_SCRIPTS = Path(__file__).resolve().parents[2] / "static" / "avatar"
 
 @pytest.mark.frontend
 @pytest.mark.parametrize(
-    ("host", "model"),
+    ("host", "model", "png_bounds"),
     [
-        ("web", "live2d"),
-        ("power-save", "live2d"),
-        ("power-save", "vrm"),
-        ("power-save", "mmd"),
-        ("power-save", "pngtuber"),
-        ("niri", "live2d"),
-        ("niri", "vrm"),
+        ("web", "live2d", None),
+        ("power-save", "live2d", None),
+        ("power-save", "vrm", None),
+        ("power-save", "mmd", None),
+        ("power-save", "pngtuber", "virtual"),
+        ("power-save", "pngtuber", "local"),
+        ("niri", "live2d", None),
+        ("niri", "vrm", None),
     ],
 )
-def test_file_drop_reaches_avatar_and_keeps_hint_in_view(page: Page, tmp_path, host, model):
+def test_file_drop_reaches_avatar_and_keeps_hint_in_view(page: Page, tmp_path, host, model, png_bounds):
     page.set_viewport_size({"width": 320, "height": 300})
     page.set_content('<style>html { overflow: hidden } body { margin: 0 }</style>')
     page.evaluate(
-        """({host, model}) => {
+        """({host, model, pngBounds}) => {
             const offset = host === 'web' ? {x: 0, y: 0} : {x: 580, y: 340};
             if (host !== 'web') {
                 document.documentElement.style.setProperty('--neko-niri-pet-crop-offset-x', offset.x);
@@ -51,11 +52,13 @@ def test_file_drop_reaches_avatar_and_keeps_hint_in_view(page: Page, tmp_path, h
                 const canvas = document.querySelector('canvas');
                 canvas.style.cssText = 'position:fixed;width:236px;height:200px;'
                     + 'left:' + (64 + offset.x) + 'px;top:' + (60 + offset.y) + 'px';
-                const nativeRect = canvas.getBoundingClientRect.bind(canvas);
-                canvas.getBoundingClientRect = () => {
-                    const rect = nativeRect();
-                    return new DOMRect(rect.x + offset.x, rect.y + offset.y, rect.width, rect.height);
-                };
+                if (pngBounds === 'virtual') {
+                    // The desktop preload can report this canvas in virtual coordinates.
+                    HTMLCanvasElement.prototype.getBoundingClientRect = function () {
+                        const rect = Element.prototype.getBoundingClientRect.call(this);
+                        return new DOMRect(rect.x + offset.x, rect.y + offset.y, rect.width, rect.height);
+                    };
+                }
             } else {
                 const virtual = model === 'live2d' || host === 'power-save';
                 window.avatarReactionBubble = {
@@ -78,7 +81,7 @@ def test_file_drop_reaches_avatar_and_keeps_hint_in_view(page: Page, tmp_path, h
                 }
             };
         }""",
-        {"host": host, "model": model},
+        {"host": host, "model": model, "pngBounds": png_bounds},
     )
     for name in ("avatar-drop-parser.js", "avatar-drop-intake.js"):
         page.add_script_tag(path=str(AVATAR_SCRIPTS / name))
