@@ -217,7 +217,10 @@ def _resolve_custom_target(req: ModelListRequest, core_cfg: dict) -> dict[str, A
         # Same rule as the slot's own request: its key wins over URL credentials.
         url = custom_asr_url_for_key(url, api_key)
 
-    dialect = (req.api_protocol or "").strip()
+    from config.providers import custom_slot_dialect
+
+    # The same dialect the slot's real requests use (Kimi Code's endpoint included).
+    dialect = custom_slot_dialect(req.api_protocol, url)
     provider_type = _normalize_provider_type({"provider_type": req.provider_type}, dialect)
     return {
         "urls": [url],

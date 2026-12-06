@@ -955,7 +955,7 @@ def test_native_gemini_proxy_never_falls_back_to_the_environment_key(monkeypatch
 @pytest.mark.unit
 @pytest.mark.parametrize('url,expected', [
     ('https://gateway.example.test/v1', 'https://gateway.example.test'),
-    ('https://gateway.example.test/v1?tenant=blue', 'https://gateway.example.test?tenant=blue'),
+    ('https://gateway.example.test/v1?tenant=blue', 'https://gateway.example.test'),
     ('https://gateway.example.test/anthropic', 'https://gateway.example.test/anthropic'),
 ])
 def test_custom_anthropic_gateway_drops_only_a_bare_v1(url, expected):
@@ -964,3 +964,28 @@ def test_custom_anthropic_gateway_drops_only_a_bare_v1(url, expected):
 
     assert _normalize_anthropic_sdk_base_url(url, 'anthropic') == expected
     assert _normalize_anthropic_sdk_base_url(url, '') == url
+
+
+
+@pytest.mark.unit
+def test_custom_anthropic_gateway_query_goes_out_as_request_query():
+    # The SDK appends /v1/messages to the base URL: a query left on it would swallow
+    # the path. The tenant query is sent with every request instead.
+    import httpx
+
+    from utils.llm_client import ChatAnthropic, create_chat_llm
+
+    llm = create_chat_llm('claude-sonnet-5-5', 'https://gateway.example.test/v1?tenant=blue', 'sk-test',
+                          provider_type='anthropic', api_protocol='anthropic')
+    try:
+        assert isinstance(llm, ChatAnthropic)
+        from anthropic._models import FinalRequestOptions
+
+        request = llm._client._build_request(
+            FinalRequestOptions.construct(method='post', url='/v1/messages', json_data={}))
+        assert isinstance(request, httpx.Request)
+        assert request.url.path == '/v1/messages'
+        assert request.url.host == 'gateway.example.test'
+        assert request.url.params.get('tenant') == 'blue'
+    finally:
+        llm.close()

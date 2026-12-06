@@ -1249,8 +1249,11 @@ async def test_connectivity(req: ConnectivityTestRequest) -> dict:
 
         url_stripped = req.url.strip()
         url_candidates = [url_stripped]
-        probe_dialect = (req.api_protocol or "").strip()
-        provider_type = _normalize_provider_type({"provider_type": req.provider_type}, req.api_protocol)
+        from config.providers import custom_slot_dialect
+
+        # The same dialect the slot's real requests use (Kimi Code's endpoint included).
+        probe_dialect = custom_slot_dialect(req.api_protocol, url_stripped)
+        provider_type = _normalize_provider_type({"provider_type": req.provider_type}, probe_dialect)
         model = (req.model or ("" if provider_type == "chatgpt" else "gpt-3.5-turbo")).strip()
         is_free = bool(req.is_free)
         _source_label = _identify_provider_label(url_stripped, is_free)

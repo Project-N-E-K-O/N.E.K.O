@@ -791,6 +791,18 @@ def is_kimi_code_coding_url(base_url: Any) -> bool:
     return host in ("api.kimi.com", "api.kimi.ai") and parsed.path.rstrip("/") == "/coding"
 
 
+def custom_slot_dialect(protocol: Any, base_url: Any) -> str:
+    """Request dialect of a hand-entered (custom) slot: its protocol, except that
+    the ``anthropic`` protocol on Kimi Code's coding endpoint is Kimi Code.
+
+    Shared by the runtime slot resolution and the settings page probes
+    (connectivity test, model list), so they send the same requests."""
+    dialect = normalize_api_dialect(protocol)
+    if dialect == API_PROTOCOL_ANTHROPIC and is_kimi_code_coding_url(base_url):
+        return KIMI_CODE_DIALECT
+    return dialect
+
+
 def is_anthropic_messages_dialect(dialect: Any) -> bool:
     """Requests that use the Anthropic Messages API wire format."""
     return normalize_api_dialect(dialect) in ANTHROPIC_MESSAGES_DIALECTS

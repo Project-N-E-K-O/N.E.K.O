@@ -283,11 +283,14 @@ class TestSchemaValidation:
         """A custom URL is probed the way its protocol says, never by the address: Kimi's
         documented /coding/v1 OpenAI-compatible URL (and even /coding) with the default
         protocol gets the OpenAI probe; the anthropic protocol gets the Messages probe."""
-        for url, protocol, anthropic in (
-            ("https://api.kimi.com/coding/v1", "", False),
-            ("https://api.kimi.com/coding", "", False),
-            ("https://api.anthropic.com/v1", "", False),
-            ("https://gateway.example.test/v1", "anthropic", True),
+        for url, protocol, anthropic, dialect in (
+            ("https://api.kimi.com/coding/v1", "", False, ""),
+            ("https://api.kimi.com/coding", "", False, ""),
+            ("https://api.anthropic.com/v1", "", False, ""),
+            ("https://gateway.example.test/v1", "anthropic", True, "anthropic"),
+            # The anthropic protocol on Kimi Code's coding endpoint probes as Kimi Code
+            # (its User-Agent), like the slot's real requests.
+            ("https://api.kimi.ai/coding", "anthropic", True, "kimi_code"),
         ):
             with patch(
                 "main_routers.config_router.connectivity._test_anthropic",
@@ -302,7 +305,7 @@ class TestSchemaValidation:
 
             assert result["success"] is True
             probe, other = (mock_anthropic, mock_openai) if anthropic else (mock_openai, mock_anthropic)
-            probe.assert_awaited_once_with(url, "sk-kimi", model="kimi-for-coding", is_free=False, dialect=protocol)
+            probe.assert_awaited_once_with(url, "sk-kimi", model="kimi-for-coding", is_free=False, dialect=dialect)
             other.assert_not_awaited()
 
     async def test_builtin_mimo_assist_accepts_token_plan_url_override(self):

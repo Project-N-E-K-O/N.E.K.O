@@ -41,7 +41,7 @@ Anthropic's own host -> ``anthropic``; Google's Gemini hosts -> ``gemini``;
 any DashScope / Bailian address (workspace hosts and relays included) ->
 ``dashscope``, plus a notice on a DashScope host (explicit caching needs the
 named provider); Kimi Code's address -> ``anthropic`` (the runtime keeps Kimi
-Code's dialect on that address, see ``config.providers.is_kimi_code_coding_url``). Any other address the old rules gave
+Code's dialect on that address, see ``config.providers.custom_slot_dialect``). Any other address the old rules gave
 special behaviour (DeepSeek, GLM, SiliconFlow, Kimi, OpenCode, the routers,
 ...) gets ``""`` and a notice naming the provider to pick; an unrecognised
 address gets ``""`` silently, which is what it got before.
@@ -265,7 +265,8 @@ def _protocol_for(url: str) -> tuple[str, str]:
         return API_PROTOCOL_ANTHROPIC, ''
     if legacy_is_kimi_code_url(url):
         # A custom anthropic slot on Kimi Code's coding endpoint keeps Kimi Code's
-        # dialect at runtime (config.providers.is_kimi_code_coding_url): nothing lost.
+        # dialect (config.providers.custom_slot_dialect, used by the runtime and by
+        # the settings page's connectivity test and model list): nothing lost.
         return API_PROTOCOL_ANTHROPIC, ''
     if legacy_is_native_genai_url(url):
         return API_PROTOCOL_GEMINI, ''

@@ -245,10 +245,24 @@ def _normalize_anthropic_sdk_base_url(base_url: str | None, dialect: str | None 
         return base_url
     if parsed.path.rstrip("/") == "/v1":
         scheme = parsed.scheme or "https"
-        base = f"{scheme}://{parsed.netloc}"
-        # A gateway may route on the query (e.g. a tenant): keep it.
-        return f"{base}?{parsed.query}" if parsed.query else base
+        # The query (if any) goes out as request query parameters:
+        # _anthropic_sdk_base_url_query. Left on the base URL, the SDK would
+        # append /v1/messages after it.
+        return f"{scheme}://{parsed.netloc}"
     return base_url
+
+
+def _anthropic_sdk_base_url_query(base_url: str | None, dialect: str | None = None) -> dict[str, str]:
+    """Query parameters of a ``/v1`` URL that ``_normalize_anthropic_sdk_base_url`` drops.
+
+    A gateway may route on them (e.g. a tenant); they are sent with every
+    request through the SDK's ``default_query``."""
+    from urllib.parse import parse_qsl
+
+    if _normalize_anthropic_sdk_base_url(base_url, dialect) == base_url:
+        return {}
+    parsed = _parse_base_url(base_url)
+    return dict(parse_qsl(parsed.query, keep_blank_values=True)) if parsed is not None else {}
 
 def _is_anthropic_endpoint(*, provider_type: str | None = None, dialect: str | None = None) -> bool:
     """Whether a slot speaks the Anthropic Messages API format.
@@ -964,6 +978,7 @@ class ChatAnthropic:
         self.model = model
         self.api_protocol = normalize_api_dialect(api_protocol)
         self.base_url = _normalize_anthropic_sdk_base_url(base_url, self.api_protocol)
+        _base_url_query = _anthropic_sdk_base_url_query(base_url, self.api_protocol)
         self.extra_body = dict(extra_body) if extra_body else {}
         self._max_tokens = _coerce_anthropic_max_tokens(
             max_tokens if max_tokens is not None else max_completion_tokens
@@ -1004,6 +1019,8 @@ class ChatAnthropic:
         )
         if _timeout is not None:
             client_kw["timeout"] = _timeout
+        if _base_url_query:
+            client_kw["default_query"] = _base_url_query
         # Set the neko/<version> User-Agent to override the SDK's built-in UA (AsyncAnthropic/Python x.y.z),
         # preventing Cloudflare "Manage AI bots" rules from blocking custom API endpoints. Do not override a UA already
         # explicitly set in default_headers by the caller (for example, Kimi Code's claude-code/0.1.0).

@@ -657,3 +657,17 @@ class TestClientListModels:
 
         assert asyncio.run(_scenario()) == [{'id': 'claude-x', 'name': 'Claude X'}]
         assert seen_kwargs == {'limit': 1000}
+
+
+@pytest.mark.parametrize('url,protocol,dialect,provider_type', [
+    ('https://api.kimi.ai/coding', 'anthropic', 'kimi_code', 'anthropic'),
+    ('https://gateway.example.test/v1', 'anthropic', 'anthropic', 'anthropic'),
+    ('https://api.kimi.com/coding', '', '', 'openai_compatible'),
+])
+def test_custom_target_uses_the_slots_request_dialect(model_catalog, url, protocol, dialect, provider_type):
+    # The model list asks the endpoint the way the slot's real requests do: the
+    # anthropic protocol on Kimi Code's coding endpoint is Kimi Code (its User-Agent).
+    req = model_catalog.ModelListRequest(url=url, api_key='sk-test', api_protocol=protocol)
+    target = model_catalog._resolve_custom_target(req, {})
+    assert target['dialect'] == dialect
+    assert target['provider_type'] == provider_type
