@@ -3013,3 +3013,45 @@ def test_dev_mode_does_not_reinstall_twice_in_one_run(tmp_path: Path, monkeypatc
 
     assert result.ok is True
     assert seen_dev_paths == [["frontend/react-neko-chat/src/window.tsx"]]
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_pipeline_hands_storage_migration_exit_during_dev_server_start_to_relaunch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A clean storage_migration_restart exit while dev servers start is not a failure."""
+    _seed_, work = _seed(tmp_path)
+
+    class MigratingProcess:
+        returncode: int | None = None
+
+        def poll(self):
+            return self.returncode
+
+    proc = MigratingProcess()
+    holder: dict[str, backend_mod.Backend] = {}
+
+    def fake_spawn(self: backend_mod.Backend) -> None:
+        self.process = proc
+        holder["backend"] = self
+
+    def fake_start(config, bus, **_kwargs):
+        holder["backend"]._relaunch_requested = True
+        proc.returncode = 0
+        return []
+
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend_mod, "start_dev_servers", fake_start)
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
+    monkeypatch.setattr(backend_mod.Backend, "spawn", fake_spawn)
+    monkeypatch.setattr(
+        backend_mod,
+        "wait_until_ready",
+        lambda *a, **k: backend_mod.ReadyResult(ready=True, instance_id="inst", ports={}),
+    )
+
+    result = Pipeline(_dev_config(work), LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert result.ok is True
+    assert result.backend is not None
+    assert result.backend.relaunch_requested() is True

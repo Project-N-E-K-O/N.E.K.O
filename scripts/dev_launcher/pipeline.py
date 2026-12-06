@@ -545,10 +545,16 @@ class Pipeline:
                     ok=False, report=report, failure=build_failure("已取消"), kind=KIND_CANCELLED
                 )
             if backend.exited():
-                # The backend died while dev servers were installing/starting;
-                # do not report ready with a dead backend.
-                self.stop_dev_servers()
-                return self._fail(report, "后端进程提前退出", exit_code=backend.exit_code)
+                drain = getattr(backend, "drain_events", None)
+                if callable(drain):
+                    drain()
+                relaunch = getattr(backend, "relaunch_requested", None)
+                if not (backend.exit_code == 0 and callable(relaunch) and relaunch()):
+                    # The backend died while dev servers were installing/starting;
+                    # do not report ready with a dead backend. A clean storage-migration
+                    # exit is handed back so run_once() can spawn the next generation.
+                    self.stop_dev_servers()
+                    return self._fail(report, "后端进程提前退出", exit_code=backend.exit_code)
             if not self.dev_servers:
                 self.bus.write("没有 dev server 成功启动，前端可能不可用")
                 report.frontend_action = "dev-server-failed"
