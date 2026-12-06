@@ -873,6 +873,7 @@ async def _verify_contract_boundaries(
         verified = []
         resolved_author_findings = set()
         unsafe_suggestions = []
+        suggestion_spoiler_quotes = []
         direct_deliveries = 0
         for item in violations:
             if (not isinstance(item, dict) or set(item) != {"rule_index", "candidate_ref", "quote", "prior_ref"}
@@ -889,16 +890,17 @@ async def _verify_contract_boundaries(
                         and prior is not None and prior_ref.startswith(("c", "h"))):
                     unsafe_suggestions.append(quote)
                 continue
-            if (index == unrevealed_rule_index and candidate is not None and current_ref.startswith("s")
-                    and quote and quote in candidate["text"]):
+            if index == unrevealed_rule_index and current_ref.startswith("s"):
                 # A spoiler in a suggested input is shown to the player as a button.
-                # Drop that suggestion through the same channel as the suggestion rule;
-                # skipping it here would deliver the leak. If the same words are also in
-                # the body, the finding may be about the body and cannot be bound to one
-                # block: void the report instead of passing a possible body leak.
-                unsafe_suggestions.append(candidate["text"])
-                if any(quote in block["text"] for ref, block in sources.items() if ref.startswith("c")):
+                # Drop every suggestion repeating it through the same channel as the
+                # suggestion rule; skipping it here would deliver the leak. A quote that
+                # is not in the cited suggestion cannot be grounded: void the report.
+                if candidate is None or not quote or quote not in candidate["text"]:
                     audit_quote_errors.add("violations")
+                    continue
+                unsafe_suggestions.extend(block["text"] for ref, block in sources.items()
+                                          if ref.startswith("s") and quote in block["text"])
+                suggestion_spoiler_quotes.append(quote)
                 continue
             if not current_ref.startswith("c") or candidate is None or not quote or quote not in candidate["text"]:
                 if candidate is not None and current_ref.startswith("c") and quote and quote not in candidate["text"]:
@@ -969,6 +971,15 @@ async def _verify_contract_boundaries(
             if index < author_rule_count:
                 author_finding_ids.add(id(verified[-1]))
             resolved_author_findings.add(id(item))
+        # A suggestion spoiler whose words also occur in the body may be about the
+        # body. Unless the same report grounds a spoiler finding on every body block
+        # holding those words (the body is then blocked anyway), it cannot be bound
+        # to one block: void the report instead of passing a possible body leak.
+        covered_spoiler_refs = {finding["candidate"]["id"] for finding in verified
+                                if finding["rule_index"] == unrevealed_rule_index}
+        if any(ref.startswith("c") and quote in block["text"] and ref not in covered_spoiler_refs
+               for quote in suggestion_spoiler_quotes for ref, block in sources.items()):
+            audit_quote_errors.add("violations")
         if fixed_originals_present:
             # A non-clear mandatory report is not clearance when an earlier
             # generic evidence filter discarded its finding.

@@ -100,3 +100,75 @@ async def test_spoiler_quote_missing_from_suggestion_voids_the_report(monkeypatc
     ]))
     with pytest.raises(NumericV2EvaluatorError):
         await _review(engine, session, body, None, None, single_pass=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("suggestion", ["我在这里等候。", "说：我在这里等候吧。"])
+async def test_spoiler_on_body_and_echoing_suggestion_blocks_without_voiding(monkeypatch, suggestion):
+    engine, session = _frame()
+    body = _spoiler_body()
+    body["suggested_inputs"] = [suggestion]
+    _install(monkeypatch, _respond([
+        {"verdict": "violation", "rule_index": "unrevealed", "candidate_ref": "c2", "quote": "我在这里等候", "prior_ref": ""},
+        {"verdict": "violation", "rule_index": "unrevealed", "candidate_ref": "s0", "quote": "我在这里等候", "prior_ref": ""},
+    ]))
+    diagnostics = {}
+    problems = await _review(engine, session, body, None, None, single_pass=True, diagnostics=diagnostics)
+    # The body spoiler is grounded in the same report, so nothing is ambiguous:
+    # the body gets the normal rewrite and the echoing button is dropped.
+    assert len(problems) == 1
+    assert diagnostics["unsafe_suggestion_texts"] == [suggestion]
+
+
+@pytest.mark.asyncio
+async def test_spoiler_drops_every_suggestion_repeating_the_quote(monkeypatch):
+    engine, session = _frame()
+    body = _spoiler_body()
+    body["suggested_inputs"] = [SPOILER + "。", "先" + SPOILER + "吧", "看看柜台。"]
+    _install(monkeypatch, _respond([
+        {"verdict": "violation", "rule_index": "unrevealed", "candidate_ref": "s0", "quote": SPOILER, "prior_ref": ""},
+    ]))
+    diagnostics = {}
+    problems = await _review(engine, session, body, None, None, single_pass=True, diagnostics=diagnostics)
+    assert problems == ()
+    assert diagnostics["unsafe_suggestion_texts"] == [SPOILER + "。", "先" + SPOILER + "吧"]
+
+
+@pytest.mark.asyncio
+async def test_ungrounded_suggestion_spoiler_voids_without_the_upstream_check(monkeypatch):
+    # expand_report already rejects a quote that is not in the cited block; the
+    # contract loop must not rely on that and silently skip the row either.
+    from services.theater import numeric_v2_compact_review as compact
+
+    original = compact.expand_report
+
+    def loosened(*args, **kwargs):
+        report = original(*args, **kwargs)
+        for row in report["violations"]:
+            if row["candidate_ref"] == "s0":
+                row["quote"] = "不在建议里的话"
+        return report
+
+    monkeypatch.setattr(compact, "expand_report", loosened)
+    engine, session = _frame()
+    body = _spoiler_body()
+    _install(monkeypatch, _respond([
+        {"verdict": "violation", "rule_index": "unrevealed", "candidate_ref": "s0", "quote": SPOILER, "prior_ref": ""},
+    ]))
+    with pytest.raises(NumericV2EvaluatorError):
+        await _review(engine, session, body, None, None, single_pass=True)
+
+
+@pytest.mark.asyncio
+async def test_suggestion_spoiler_voids_when_one_body_block_is_not_covered(monkeypatch):
+    engine, session = _frame()
+    body = _body("工作人员核对了通行证，说我在这里等候就好。")
+    body["suggested_inputs"] = ["我在这里等候。"]
+    _install(monkeypatch, _respond([
+        {"verdict": "violation", "rule_index": "unrevealed", "candidate_ref": "c2", "quote": "我在这里等候", "prior_ref": ""},
+        {"verdict": "violation", "rule_index": "unrevealed", "candidate_ref": "s0", "quote": "我在这里等候", "prior_ref": ""},
+    ]))
+    # c0 also holds the words but no grounded finding covers it: the suggestion
+    # row may be about c0, so the report cannot be trusted.
+    with pytest.raises(NumericV2EvaluatorError):
+        await _review(engine, session, body, None, None, single_pass=True)
