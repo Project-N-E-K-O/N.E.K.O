@@ -38,7 +38,7 @@ _PROVIDER_OF = {
 
 @pytest.fixture(autouse=True)
 def _slots_carry_their_provider(monkeypatch):
-    import utils.llm_client as llm_client
+    from utils import llm_client
 
     real = llm_client.create_chat_llm
 
@@ -225,6 +225,23 @@ def test_dashscope_model_name_gating_allows_qwen_and_blocks_incompatible(model: 
 # ---------------------------------------------------------------------------
 # 2. create_chat_llm opt-in gating
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("dialect", ["", "dashscope"])
+def test_dashscope_url_without_the_bailian_provider_never_enables_body_cache(dialect) -> None:
+    """The address alone grants nothing: a slot that did not choose a Bailian provider
+    (no dialect, or the custom ``dashscope`` protocol) sends no body cache_control,
+    even when its caller opts in. (The autouse fixture only fills a missing dialect.)"""
+    from utils.llm_client import create_chat_llm
+
+    llm = create_chat_llm(
+        "qwen3.8-flash", "https://dashscope.aliyuncs.com/compatible-mode/v1", "k",
+        api_protocol=dialect, explicit_cache=True, cache_conversation=True,
+    )
+    try:
+        assert llm.enable_cache_control is False
+    finally:
+        llm.close()
 
 
 def test_create_chat_llm_requires_caller_opt_in_for_explicit_cache() -> None:

@@ -793,7 +793,7 @@ class _ToolingMixin(_TurnContextMixin):
             getattr(self, "base_url", None),
             getattr(self, "api_key", None),
             getattr(self, "provider_type", None),
-        ):
+        ) and str(getattr(self, "vision_api_protocol", "") or "") == str(getattr(self, "api_protocol", "") or ""):
             _note_legacy_vision(self, "offline tool image")
             return True
         on_genai = bool(

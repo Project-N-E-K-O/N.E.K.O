@@ -168,9 +168,10 @@ def test_default_protocol_sends_what_it_sent_before(model, base_url):
     show up here. The full request is also identical to a client made without the
     new arguments, and serialises to the same bytes.
     """
-    regular_expected, regular_effort = rewrite_router_reasoning(base_url, model, get_extra_body(model, base_url) or {})
-    focus = focus_extra_body(model, base_url)
-    focus_expected, focus_effort = rewrite_router_reasoning(base_url, model, focus)
+    # A client without a dialect (no provider chosen) gets the provider-neutral rows.
+    regular_expected, regular_effort = rewrite_router_reasoning('', model, get_extra_body(model, '') or {})
+    focus = focus_extra_body(model, '')
+    focus_expected, focus_effort = rewrite_router_reasoning('', model, focus)
     for protocol in (None, ''):
         regular = _params(model, base_url, api_protocol=protocol)
         assert regular.get('extra_body') == (regular_expected or None)

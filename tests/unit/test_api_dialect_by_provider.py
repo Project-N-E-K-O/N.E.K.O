@@ -552,6 +552,22 @@ def test_other_provider_checks_match_the_address_lookup(dialect, url, provider_t
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('url', [
+    'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    'https://coding.dashscope.aliyuncs.com/v1',
+    'https://relay.example.test/dashscope.aliyuncs.com/compatible-mode/v1',
+])
+def test_custom_dashscope_protocol_never_gets_the_strict_schema(url):
+    # Relays and the Coding Plan host never received a strict json_schema; the
+    # protocol covers them all, so it sends none (as it sends no body cache_control).
+    from services.theater.numeric_v2_structured_output import response_format_for
+
+    cfg = {'model': 'qwen3.8-flash', 'base_url': url, 'provider_type': 'openai_compatible',
+           'api_protocol': 'dashscope'}
+    assert response_format_for(cfg, 'n', {}) is None
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize('dialect,url,provider_type', BUILTIN_TARGETS)
 def test_decision_protocol_matches_the_address_lookup(dialect, url, provider_type):
     from utils.decision_client.schema import infer_decision_protocol
@@ -792,6 +808,45 @@ def test_custom_slot_carries_its_protocol(config_manager, protocol, provider_typ
 
 
 @pytest.mark.unit
+def test_inherited_anthropic_wire_protocol_only_on_the_same_endpoint(config_manager):
+    # The game slot names a provider but sits on another address, so it falls back
+    # to the conversation slot's chain while sending to its own gateway: that
+    # gateway never chose the Messages API.
+    _write(config_manager, enableCustomApi=True,
+           conversationModelProvider='custom', conversationModelUrl='https://messages-gw.example.test/v1',
+           conversationModelId='claude-sonnet-5-5', conversationModelApiProtocol='anthropic',
+           gameMainModelProvider='qwen', gameMainModelUrl='https://openai-gw.example.test/v1',
+           gameMainModelId='some-model')
+    assert config_manager.get_model_api_config('conversation')['provider_type'] == 'anthropic'
+    cfg = config_manager.get_model_api_config('game_main')
+    assert cfg['base_url'] == 'https://openai-gw.example.test/v1'
+    assert cfg['provider_type'] == 'openai_compatible'
+    assert cfg.get('api_protocol', '') == ''
+    # Following the slot itself (same endpoint) keeps the Messages API.
+    _write(config_manager, enableCustomApi=True,
+           conversationModelProvider='custom', conversationModelUrl='https://messages-gw.example.test/v1',
+           conversationModelId='claude-sonnet-5-5', conversationModelApiProtocol='anthropic',
+           gameMainModelProvider='follow_conversation')
+    assert config_manager.get_model_api_config('game_main')['provider_type'] == 'anthropic'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('url,protocol,provider_type', [
+    ('https://api.anthropic.com/v1', 'anthropic', 'anthropic'),
+    ('https://dashscope.aliyuncs.com/compatible-mode/v1', 'dashscope', 'openai_compatible'),
+    (LOCAL, '', 'openai_compatible'),
+])
+def test_old_custom_vision_slot_keeps_what_its_address_gave_it(config_manager, url, protocol, provider_type):
+    # The vision slot has no settings card, but an old custom vision slot still
+    # sends requests: migration gives it the protocol and the runtime reads it.
+    _write(config_manager, enableCustomApi=True,
+           visionModelProvider='custom', visionModelUrl=url, visionModelId='m', visionModelApiKey='sk-v')
+    cfg = config_manager.get_model_api_config('vision')
+    assert cfg.get('api_protocol', '') == protocol
+    assert cfg['provider_type'] == provider_type
+
+
+@pytest.mark.unit
 def test_custom_anthropic_protocol_resolves_like_the_named_claude_slot(config_manager):
     _write(config_manager, enableCustomApi=True, assistApiKeyClaude='sk-c',
            conversationModelProvider='claude', conversationModelUrl='https://api.anthropic.com/v1',
@@ -849,9 +904,14 @@ def test_production_request_paths_do_not_import_the_legacy_module():
     ('https://us-central1-aiplatform.googleapis.com/v1', None),
     ('', None),
     # A proxy speaking the Gemini API receives the requests.
+    # The path prefix is kept; only a trailing API version / OpenAI-compatible route is dropped.
     ('https://gemini-proxy.example.test/v1beta', 'https://gemini-proxy.example.test'),
-    ('http://127.0.0.1:8317/gemini', 'http://127.0.0.1:8317'),
-    ('https://user:secret@proxy.example.test:8443/x', 'https://proxy.example.test:8443'),
+    ('https://gemini-proxy.example.test/v1beta/openai/', 'https://gemini-proxy.example.test'),
+    ('https://gateway.example.test/tenant/google/v1beta/openai', 'https://gateway.example.test/tenant/google'),
+    ('https://gateway.example.test/v1/acct/gw/google-ai-studio', 'https://gateway.example.test/v1/acct/gw/google-ai-studio'),
+    ('http://127.0.0.1:8317/gemini', 'http://127.0.0.1:8317/gemini'),
+    ('http://127.0.0.1:8317/gemini/v1', 'http://127.0.0.1:8317/gemini'),
+    ('https://user:secret@proxy.example.test:8443/x', 'https://proxy.example.test:8443/x'),
 ])
 def test_native_gemini_client_honours_a_proxy_url(monkeypatch, url, expected):
     from types import SimpleNamespace
@@ -872,3 +932,34 @@ def test_native_gemini_client_honours_a_proxy_url(monkeypatch, url, expected):
         assert made == [{'api_key': 'k'}]
     else:
         assert made == [{'api_key': 'k', 'http_options': ('http_options', {'base_url': expected})}]
+
+
+@pytest.mark.unit
+def test_native_gemini_proxy_never_falls_back_to_the_environment_key(monkeypatch):
+    # With no key the SDK reads GOOGLE_API_KEY / GEMINI_API_KEY and would send it to the proxy.
+    from types import SimpleNamespace
+
+    from main_logic.omni_offline_client import _genai_support as gs
+
+    made = []
+    monkeypatch.setattr(gs, '_genai', SimpleNamespace(Client=lambda **kw: made.append(kw)))
+    monkeypatch.setattr(gs, '_genai_types', SimpleNamespace(HttpOptions=lambda **kw: kw))
+    for url in ('https://gemini-proxy.example.test/v1beta', 'https://generativelanguage.googleapis.com/v1beta'):
+        gs._GenaiMixin._ensure_genai_client(SimpleNamespace(_genai_client=None, api_key='', base_url=url))
+    assert made[0]['api_key'] == 'sk-placeholder'
+    # Google's own host keeps the SDK's behaviour (its key may come from the environment).
+    assert made[1] == {'api_key': None}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('url,expected', [
+    ('https://gateway.example.test/v1', 'https://gateway.example.test'),
+    ('https://gateway.example.test/v1?tenant=blue', 'https://gateway.example.test?tenant=blue'),
+    ('https://gateway.example.test/anthropic', 'https://gateway.example.test/anthropic'),
+])
+def test_custom_anthropic_gateway_drops_only_a_bare_v1(url, expected):
+    # The SDK appends /v1/messages itself; a query the gateway routes on is kept.
+    from utils.llm_client.anthropic_client import _normalize_anthropic_sdk_base_url
+
+    assert _normalize_anthropic_sdk_base_url(url, 'anthropic') == expected
+    assert _normalize_anthropic_sdk_base_url(url, '') == url

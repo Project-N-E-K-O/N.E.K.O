@@ -1666,8 +1666,8 @@ class CoreConfigMixin:
             )
         # Interface protocol of each text slot ('' = OpenAI-compatible, no rewriting).
         # Read only for a slot whose provider is 'custom' (get_model_api_config).
-        from config.providers import API_PROTOCOL_SLOT_PREFIXES, normalize_api_protocol
-        for _protocol_prefix in API_PROTOCOL_SLOT_PREFIXES:
+        from config.providers import API_PROTOCOL_RUNTIME_SLOT_PREFIXES, normalize_api_protocol
+        for _protocol_prefix in API_PROTOCOL_RUNTIME_SLOT_PREFIXES:
             config[f'{_protocol_prefix}ModelApiProtocol'] = normalize_api_protocol(
                 core_cfg.get(f'{_protocol_prefix}ModelApiProtocol')
             )
@@ -2423,40 +2423,46 @@ class CoreConfigMixin:
             'tts_custom': 'tts',
         }
 
-        def _custom_slot_provider_type(target_model_type: str) -> str:
+        def _custom_slot_provider_type(target_model_type: str, effective_url: str = '') -> str:
             """Wire protocol of a hand-entered slot: its stored ``anthropic`` protocol
             speaks the Messages API (like the named Claude provider), anything else
-            is OpenAI-compatible."""
-            from config.providers import API_PROTOCOL_ANTHROPIC, API_PROTOCOL_SLOT_PREFIXES, normalize_api_protocol
+            is OpenAI-compatible.
+
+            Like the dialect, the protocol travels with the endpoint it was chosen
+            for: when ``effective_url`` (where the requesting slot's requests go)
+            is given, it must be the same endpoint as this slot's own URL."""
+            from config.providers import API_PROTOCOL_ANTHROPIC, API_PROTOCOL_RUNTIME_SLOT_PREFIXES, normalize_api_protocol
 
             prefix = _slot_prefix_by_type.get(target_model_type, target_model_type)
             source = model_type_mapping.get(target_model_type, {})
-            complete = (
-                str(core_config.get(source.get('custom_url', '')) or '').strip()
-                and str(core_config.get(source.get('custom_model', '')) or '').strip()
-            )
-            if complete and prefix in API_PROTOCOL_SLOT_PREFIXES and normalize_api_protocol(
+            source_url = str(core_config.get(source.get('custom_url', '')) or '').strip()
+            complete = source_url and str(core_config.get(source.get('custom_model', '')) or '').strip()
+            if effective_url and complete and not same_endpoint(source_url, effective_url):
+                return 'openai_compatible'
+            if complete and prefix in API_PROTOCOL_RUNTIME_SLOT_PREFIXES and normalize_api_protocol(
                 core_config.get(f'{prefix}ModelApiProtocol')
             ) == API_PROTOCOL_ANTHROPIC:
                 return 'anthropic'
             return 'openai_compatible'
 
-        def _resolved_provider_type_for_model(target_model_type: str, _seen: frozenset[str] = frozenset()) -> str:
+        def _resolved_provider_type_for_model(
+            target_model_type: str, _seen: frozenset[str] = frozenset(), effective_url: str = '',
+        ) -> str:
             if target_model_type in _seen:
                 return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
             seen = _seen | frozenset((target_model_type,))
             prefix = _slot_prefix_by_type.get(target_model_type, target_model_type)
             provider = str(core_config.get(f'{prefix}ModelProvider') or '').strip()
             if provider == 'custom':
-                return _custom_slot_provider_type(target_model_type)
+                return _custom_slot_provider_type(target_model_type, effective_url)
             if provider == 'follow_conversation':
                 if target_model_type == 'conversation':
                     return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
-                return _resolved_provider_type_for_model('conversation', seen)
+                return _resolved_provider_type_for_model('conversation', seen, effective_url)
             if provider == 'follow_memory':
                 if target_model_type == 'memory':
                     return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
-                return _resolved_provider_type_for_model('memory', seen)
+                return _resolved_provider_type_for_model('memory', seen, effective_url)
             if provider == 'follow_core':
                 return _provider_type_from_core_key(core_config.get('CORE_API_TYPE', ''))
             if provider == 'follow_assist':
@@ -2467,13 +2473,13 @@ class CoreConfigMixin:
                 if fallback_type == 'core':
                     return _provider_type_from_core_key(core_config.get('CORE_API_TYPE', ''))
                 if fallback_type == 'conversation':
-                    return _resolved_provider_type_for_model('conversation', seen)
+                    return _resolved_provider_type_for_model('conversation', seen, effective_url)
                 if fallback_type == 'memory':
-                    return _resolved_provider_type_for_model('memory', seen)
+                    return _resolved_provider_type_for_model('memory', seen, effective_url)
                 if fallback_type == 'recognition':
-                    return _resolved_provider_type_for_model('recognition', seen)
+                    return _resolved_provider_type_for_model('recognition', seen, effective_url)
                 if fallback_type == 'agent':
-                    return _resolved_provider_type_for_model('agent', seen)
+                    return _resolved_provider_type_for_model('agent', seen, effective_url)
                 return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
 
             # Named-provider **protocols** likewise apply only when the slot URL truly belongs to that provider.
@@ -2506,13 +2512,13 @@ class CoreConfigMixin:
                 if fallback_type == 'core':
                     return _provider_type_from_core_key(core_config.get('CORE_API_TYPE', ''))
                 if fallback_type == 'conversation':
-                    return _resolved_provider_type_for_model('conversation', seen)
+                    return _resolved_provider_type_for_model('conversation', seen, effective_url)
                 if fallback_type == 'memory':
-                    return _resolved_provider_type_for_model('memory', seen)
+                    return _resolved_provider_type_for_model('memory', seen, effective_url)
                 if fallback_type == 'recognition':
-                    return _resolved_provider_type_for_model('recognition', seen)
+                    return _resolved_provider_type_for_model('recognition', seen, effective_url)
                 if fallback_type == 'agent':
-                    return _resolved_provider_type_for_model('agent', seen)
+                    return _resolved_provider_type_for_model('agent', seen, effective_url)
                 return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
             return _provider_type_from_assist_key(provider)
 
@@ -2539,7 +2545,7 @@ class CoreConfigMixin:
             """
             from config.providers import (
                 API_PROTOCOL_DEFAULT,
-                API_PROTOCOL_SLOT_PREFIXES,
+                API_PROTOCOL_RUNTIME_SLOT_PREFIXES,
                 normalize_api_protocol,
             )
 
@@ -2589,7 +2595,7 @@ class CoreConfigMixin:
                 if not (source_url and source_model):
                     # Incomplete: the source slot itself runs on what it falls back to.
                     return _from_fallback()
-                if prefix not in API_PROTOCOL_SLOT_PREFIXES or not same_endpoint(source_url, effective_url):
+                if prefix not in API_PROTOCOL_RUNTIME_SLOT_PREFIXES or not same_endpoint(source_url, effective_url):
                     return API_PROTOCOL_DEFAULT
                 return normalize_api_protocol(core_config.get(f'{prefix}ModelApiProtocol'))
             if provider == 'follow_conversation':
@@ -2868,7 +2874,7 @@ class CoreConfigMixin:
                     # GSV keeps treat_as_custom true (= enable_custom_api or gsv_enabled),
                     # so remains unaffected.
                     'provider_type': (
-                        _resolved_provider_type_for_model(model_type)
+                        _resolved_provider_type_for_model(model_type, effective_url=custom_url)
                         if treat_as_custom
                         else _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
                     ),

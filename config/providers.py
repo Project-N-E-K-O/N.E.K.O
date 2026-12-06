@@ -723,6 +723,10 @@ API_PROTOCOL_SLOT_PREFIXES: tuple[str, ...] = (
     "conversation", "memory", "recognition", "decision", "agent", "agentAdvanced",
     "agentSmall", "gameMain", "gameSummary", "gameRecognition",
 )
+# Slots whose stored protocol the runtime reads. The vision slot has no
+# settings card any more, but an old custom vision slot still sends requests:
+# migration gives it a protocol the page neither shows nor posts.
+API_PROTOCOL_RUNTIME_SLOT_PREFIXES: tuple[str, ...] = API_PROTOCOL_SLOT_PREFIXES + ("vision",)
 
 
 def normalize_api_protocol(value: Any) -> str:

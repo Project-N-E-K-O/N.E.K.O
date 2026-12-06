@@ -50,13 +50,13 @@ logger = get_module_logger(__name__)
 # when the route, model, or API key changes.
 _NATIVE_COOLDOWN_SECONDS = 300.0
 _NATIVE_TRANSIENT_COOLDOWN_SECONDS = 60.0
-_native_cooldown_until: dict[tuple[str, str, str, str], float] = {}
+_native_cooldown_until: dict[tuple[str, str, str, str, str], float] = {}
 # Sequence number of the failure that set each cooldown. A success only clears a
 # cooldown recorded before that request started, so a concurrent request (e.g.
 # another recall batch) that succeeds later cannot wipe the cooldown a failed
 # sibling just recorded. A counter, not a clock: Windows monotonic time ticks
 # coarsely enough for two events to share a timestamp.
-_native_cooldown_marked_at: dict[tuple[str, str, str, str], int] = {}
+_native_cooldown_marked_at: dict[tuple[str, str, str, str, str], int] = {}
 _native_event_seq = itertools.count(1)
 
 
@@ -77,7 +77,7 @@ def _api_key_fingerprint(api_key: str) -> str:
     return hashlib.sha256(cleaned.encode("utf-8")).hexdigest()[:16]
 
 
-def _is_native_in_cooldown(key: tuple[str, str, str, str]) -> bool:
+def _is_native_in_cooldown(key: tuple[str, str, str, str, str]) -> bool:
     deadline = _native_cooldown_until.get(key)
     if deadline is None:
         return False
@@ -88,11 +88,18 @@ def _is_native_in_cooldown(key: tuple[str, str, str, str]) -> bool:
     return True
 
 
+def _cooldown_dialect(value: Any) -> str:
+    """The request dialect is part of the route: the same endpoint under another dialect is another request."""
+    from config.providers import normalize_api_dialect
+
+    return normalize_api_dialect(value)
+
+
 def native_decision_in_cooldown(config: Mapping[str, Any] | None) -> bool:
     """Whether a native decision request for *config* would be skipped for a recent error.
 
     Uses the same key as :meth:`DecisionClient.decide` (protocol, endpoint,
-    model, API key), so a caller can tell a request that was not sent from
+    model, API key, request dialect), so a caller can tell a request that was not sent from
     one that was sent and failed.
     """
     if not isinstance(config, Mapping):
@@ -106,19 +113,22 @@ def native_decision_in_cooldown(config: Mapping[str, Any] | None) -> bool:
     if not is_native_decision_protocol(protocol):
         return False
     endpoint = resolve_decision_endpoint(protocol, base_url, decision_url)
-    key = (protocol, endpoint, model, _api_key_fingerprint(str(config.get("api_key") or "")))
+    key = (
+        protocol, endpoint, model, _api_key_fingerprint(str(config.get("api_key") or "")),
+        _cooldown_dialect(config.get("api_protocol")),
+    )
     return _is_native_in_cooldown(key)
 
 
 def _mark_native_cooldown(
-    key: tuple[str, str, str, str],
+    key: tuple[str, str, str, str, str],
     duration: float = _NATIVE_COOLDOWN_SECONDS,
 ) -> None:
     _native_cooldown_until[key] = time.monotonic() + duration
     _native_cooldown_marked_at[key] = _next_native_seq()
 
 
-def _clear_native_cooldown_after_success(key: tuple[str, str, str, str], started_at: int) -> None:
+def _clear_native_cooldown_after_success(key: tuple[str, str, str, str, str], started_at: int) -> None:
     """Clear *key*'s cooldown unless a failure recorded it after this request started.
 
     *started_at* is the sequence number taken when the request started.
@@ -346,7 +356,9 @@ class DecisionClient:
     ) -> DecisionResponse:
         if is_native_decision_protocol(protocol):
             endpoint = resolve_decision_endpoint(protocol, base_url, decision_url)
-            cooldown_key = (protocol, endpoint, model, _api_key_fingerprint(api_key))
+            cooldown_key = (
+                protocol, endpoint, model, _api_key_fingerprint(api_key), _cooldown_dialect(cfg.get("api_protocol")),
+            )
             in_cooldown = respect_cooldown and _is_native_in_cooldown(cooldown_key)
             if in_cooldown:
                 if not allow_fallback:

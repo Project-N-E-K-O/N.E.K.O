@@ -146,6 +146,13 @@ def infer_decision_protocol(
     return "chat_fallback"
 
 
+def _url_host(url: str) -> str:
+    try:
+        return (urllib.parse.urlsplit(url).hostname or "").lower()
+    except ValueError:
+        return ""
+
+
 def resolve_decision_endpoint(
     protocol: str,
     base_url: str | None,
@@ -187,10 +194,11 @@ def resolve_decision_endpoint(
             return base
         if lower.endswith("/v1beta/openai"):
             return base[: -len("/openai")] + "/decisions"
-        # Built on the endpoint the slot names. (The address rule that sent any
-        # other Google-host path to the default URL is gone: the dialect cannot
-        # tell the named provider from a custom ``gemini`` proxy, and a request
-        # must never be redirected to another host than the one configured.)
+        # Google's own host has one decisions URL whatever path the slot names
+        # (that service's URL layout, as before); any other host is the proxy
+        # the user configured, and the request is built on its address.
+        if _url_host(base) == _url_host(_GEMINI_DECISIONS_URL):
+            return _GEMINI_DECISIONS_URL
         return f"{base}/decisions"
 
     if proto == "openrouter_decisions":

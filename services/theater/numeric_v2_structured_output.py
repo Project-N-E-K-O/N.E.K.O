@@ -30,9 +30,10 @@ def _fact_candidates() -> dict[str, Any]:
 
 # Request dialects whose endpoint is DashScope's OpenAI-compatible mode, which
 # honours a strict json_schema response format: the Bailian providers on their
-# /compatible-mode/v1 routes (not the Coding Plan's /v1) and the custom
-# ``dashscope`` protocol.
-STRUCTURED_OUTPUT_DIALECTS = frozenset({"qwen", "qwen_intl", "bailian_token_plan", "dashscope"})
+# /compatible-mode/v1 routes (not the Coding Plan's /v1). Not the custom
+# ``dashscope`` protocol: it also covers relays and the Coding Plan host, which
+# never received this field.
+STRUCTURED_OUTPUT_DIALECTS = frozenset({"qwen", "qwen_intl", "bailian_token_plan"})
 
 
 def response_format_for(config: Mapping[str, Any], name: str, schema: dict[str, Any]) -> dict[str, Any] | None:

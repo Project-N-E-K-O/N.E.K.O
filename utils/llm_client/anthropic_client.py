@@ -245,7 +245,9 @@ def _normalize_anthropic_sdk_base_url(base_url: str | None, dialect: str | None 
         return base_url
     if parsed.path.rstrip("/") == "/v1":
         scheme = parsed.scheme or "https"
-        return f"{scheme}://{parsed.netloc}"
+        base = f"{scheme}://{parsed.netloc}"
+        # A gateway may route on the query (e.g. a tenant): keep it.
+        return f"{base}?{parsed.query}" if parsed.query else base
     return base_url
 
 def _is_anthropic_endpoint(*, provider_type: str | None = None, dialect: str | None = None) -> bool:

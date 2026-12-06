@@ -131,7 +131,11 @@ LEGACY_ROUTER_REASONING_BY_HOST: dict[str, RouterReasoningConfig] = {
 
 def legacy_router_reasoning_config(base_url: str | None) -> RouterReasoningConfig | None:
     """Router row for an endpoint, matched on the exact hostname."""
-    return LEGACY_ROUTER_REASONING_BY_HOST.get(urlsplit(str(base_url or "")).hostname or "")
+    try:
+        host = urlsplit(str(base_url or "")).hostname or ""
+    except ValueError:
+        return None
+    return LEGACY_ROUTER_REASONING_BY_HOST.get(host)
 
 
 # ── Anthropic Messages API / Kimi Code ─────────────────────────────────────
@@ -144,7 +148,11 @@ def _parse_base_url(base_url: str | None):
         return None
     if "://" not in raw:
         raw = f"//{raw}"
-    return urlparse(raw)
+    try:
+        return urlparse(raw)
+    except ValueError:
+        # Malformed (e.g. an unclosed IPv6 bracket): no host the old rules knew.
+        return None
 
 
 def legacy_is_kimi_code_url(base_url: str | None) -> bool:
@@ -236,6 +244,7 @@ _LEGACY_ROUTER_HOST_PROVIDER: dict[str, str] = {
     "router.requesty.ai": "requesty", "router.eu.requesty.ai": "requesty", "api.opper.ai": "opper",
     "api.orcarouter.ai": "orcarouter", "api.atlascloud.ai": "atlascloud", "api.martllm.com": "martllm",
     "tokenhub.tencentmaas.com": "tencent_token_plan", "ollama.com": "ollama_cloud", "opencode.ai": "opencode_go",
+    "inference-api.worldrouter.ai": "worldrouter",
 }
 _DASHSCOPE_ROWS: frozenset[str] = frozenset({
     "qwen", "qwen_intl", "qwen_us", "qwen_coding_intl", "qwen_token_plan", "qwen_token_plan_intl",

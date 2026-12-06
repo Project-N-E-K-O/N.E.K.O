@@ -1827,7 +1827,15 @@ function updateApiProtocolVisibility(modelType) {
 // Slots whose old address the upgrade could not turn into a provider choice by
 // itself ({slot, provider}): shown once under the slot, cleared with the next save.
 let _apiProtocolMigrationNotices = [];
-let _apiProtocolMigrationNoticesShown = false;
+// Whether the server held notices when the page loaded (only then does a save post the list).
+let _apiProtocolMigrationNoticesLoaded = false;
+// Slots whose notice the user actually saw (or dismissed): a notice inside a
+// hidden custom-API section stays saved until it is shown.
+const _apiProtocolMigrationNoticesSeen = new Set();
+
+function apiProtocolNoticeVisible(box) {
+    return !!box && box.getClientRects().length > 0;
+}
 
 function apiProtocolNoticeProviderName(provider) {
     const translationKey = `api.assistProviderNames.${provider}`;
@@ -1871,6 +1879,7 @@ function renderApiProtocolMigrationNotices() {
             dismiss.setAttribute('data-i18n', 'api.apiProtocolMigrationDismiss');
             dismiss.textContent = translateOr('api.apiProtocolMigrationDismiss', 'Got it');
             dismiss.addEventListener('click', () => {
+                _apiProtocolMigrationNoticesSeen.add(mt);
                 _apiProtocolMigrationNotices = _apiProtocolMigrationNotices.filter(n => n.slot !== mt);
                 renderApiProtocolMigrationNotices();
             });
@@ -1883,6 +1892,7 @@ function renderApiProtocolMigrationNotices() {
         box.querySelector('.api-protocol-migration-notice-text').textContent = window.t
             ? window.t(noticeKey, { provider: name })
             : `This slot used to be treated as ${name} because of its address. To keep ${name}'s settings, pick "${name}" in the provider list. `;
+        if (apiProtocolNoticeVisible(box)) _apiProtocolMigrationNoticesSeen.add(mt);
     });
 }
 
@@ -1890,13 +1900,22 @@ function applyApiProtocolMigrationNotices(notices) {
     _apiProtocolMigrationNotices = Array.isArray(notices)
         ? notices.filter(n => n && typeof n.slot === 'string' && typeof n.provider === 'string')
         : [];
-    // Shown once: the next save posts the list cleared.
-    _apiProtocolMigrationNoticesShown = _apiProtocolMigrationNotices.length > 0;
+    // Shown once: the next save posts back only the notices not seen yet.
+    _apiProtocolMigrationNoticesLoaded = _apiProtocolMigrationNotices.length > 0;
+    _apiProtocolMigrationNoticesSeen.clear();
     renderApiProtocolMigrationNotices();
 }
 
 function apiProtocolMigrationNoticesPayload() {
-    return _apiProtocolMigrationNoticesShown ? { apiProtocolMigrationNotices: [] } : {};
+    if (!_apiProtocolMigrationNoticesLoaded) return {};
+    _apiProtocolMigrationNotices.forEach(n => {
+        if (apiProtocolNoticeVisible(document.getElementById(`${n.slot}ApiProtocolMigrationNotice`))) {
+            _apiProtocolMigrationNoticesSeen.add(n.slot);
+        }
+    });
+    return {
+        apiProtocolMigrationNotices: _apiProtocolMigrationNotices.filter(n => !_apiProtocolMigrationNoticesSeen.has(n.slot)),
+    };
 }
 
 // The protocol a custom text slot picked ('' for any other slot or provider).

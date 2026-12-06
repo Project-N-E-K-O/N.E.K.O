@@ -13,6 +13,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
+
 from ._shared import (
     _answered_chunk,
     _generation_check,
@@ -462,8 +464,22 @@ _GENAI_SDK_HOSTS = frozenset({"generativelanguage.googleapis.com"})
 _GENAI_SDK_HOST_SUFFIX = "aiplatform.googleapis.com"
 
 
+# Trailing API path the slot URL may end with (the OpenAI-compatible route the
+# other calls of the slot use, or a bare API version): the SDK appends its own
+# ``/v1beta/...``, so these are dropped and anything before them is kept.
+_GENAI_TRAILING_API_PATH = re.compile(r"(?:/v\d+(?:alpha|beta)?\d*)?(?:/openai)?/*$", re.IGNORECASE)
+# Sent to a proxy when the slot has no key, as the OpenAI-compatible path does:
+# with no key the SDK would read GOOGLE_API_KEY / GEMINI_API_KEY from the
+# environment and send it to the proxy.
+_GENAI_PROXY_PLACEHOLDER_KEY = "sk-placeholder"
+
+
 def _genai_client_base_url(base_url: str | None) -> str:
-    """``scheme://host[:port]`` of a Gemini-API proxy URL, or '' for Google's own hosts / no URL."""
+    """Base URL for the SDK on a Gemini-API proxy, or '' for Google's own hosts / no URL.
+
+    The proxy's path prefix is kept (``https://gw.example/tenant/google``);
+    only a trailing API version / ``/openai`` route is dropped, and so are
+    credentials in the authority part."""
     from urllib.parse import urlsplit
 
     raw = str(base_url or "").strip()
@@ -478,7 +494,8 @@ def _genai_client_base_url(base_url: str | None) -> str:
         return ""
     if host in _GENAI_SDK_HOSTS or host.endswith(_GENAI_SDK_HOST_SUFFIX):
         return ""
-    return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}"
+    prefix = _GENAI_TRAILING_API_PATH.sub("", parts.path or "")
+    return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}{prefix}"
 
 
 class _GenaiMixin:
@@ -499,7 +516,7 @@ class _GenaiMixin:
             proxy = _genai_client_base_url(getattr(self, "base_url", None))
             if proxy:
                 self._genai_client = _genai.Client(
-                    api_key=self.api_key or None,
+                    api_key=self.api_key or _GENAI_PROXY_PLACEHOLDER_KEY,
                     http_options=_genai_types.HttpOptions(base_url=proxy),
                 )
             else:

@@ -20,10 +20,15 @@ provider the user chose (``config.providers``). A custom slot saved before that
 change has no ``{prefix}ModelApiProtocol`` field and relied on the guess, so
 every reader of the raw ``core_config.json`` runs
 :func:`migrate_custom_slot_protocols` right after ``migrate_renamed_tier_fields``,
-and startup persists the result once. Only a slot whose provider is ``custom``
-and whose protocol field is missing is touched; the field is always written,
-so a slot is migrated at most once and a protocol the user picks later
-(including the default ``""``) is never changed again.
+and startup persists the result once. It runs until
+``apiProtocolMigrationVersion`` is recorded, and then never again, so a
+protocol the user picks later (including the default ``""``) is never changed.
+Only a slot whose provider is ``custom`` and whose protocol is missing or
+``""`` is touched: the first protocol release offered only ``""`` and
+``chat_template``, and its ``""`` still meant "guess from the address".
+
+The vision slot has no settings card any more, but an old custom vision slot
+still sends requests: it gets layer 2's protocol (no notice, nothing shows it).
 
 Layer 1: the slot's URL is exactly one of a built-in provider's own URLs and
 the slot would keep its key and model under that provider: the slot becomes
@@ -58,6 +63,10 @@ from config.providers import (
 )
 
 NOTICES_FIELD = 'apiProtocolMigrationNotices'
+VERSION_FIELD = 'apiProtocolMigrationVersion'
+MIGRATION_VERSION = 1
+# Slots without a settings card: layer 2 only, never a notice.
+_HIDDEN_SLOT_PREFIXES: tuple[str, ...] = ('vision',)
 
 # Profile model key a named slot of each prefix takes its tier default from
 # (ConfigManager._SLOT_PROFILE_MODEL_KEYS).
@@ -152,6 +161,10 @@ def _named_provider_for(prefix: str, core_cfg: dict, url: str, model: str, key: 
         book_key = _effective_book_key(core_cfg, provider, book_field)
         if book_key and book_key != key:
             continue
+        if not book_key and _other_named_slot_keys(core_cfg, provider, prefix) - {key}:
+            # Another slot that already names this provider runs on its own key
+            # while the book is empty; filling the book would replace that key.
+            continue
         pinned = _text(resolved.get(f'assist:{provider}'))
         primary = pinned if pinned in candidates else (candidates[0] if candidates else '')
         if len(_candidates(profile)) > 1 and not same_endpoint(url, primary):
@@ -164,6 +177,20 @@ def _named_provider_for(prefix: str, core_cfg: dict, url: str, model: str, key: 
                 continue
         return provider, ('' if book_key else book_field)
     return '', ''
+
+
+def _other_named_slot_keys(core_cfg: dict, provider: str, prefix: str) -> set[str]:
+    """Own keys of the other slots whose provider is ``provider`` (read while the book is empty)."""
+    keys = set()
+    for field, value in core_cfg.items():
+        if not (isinstance(field, str) and field.endswith('ModelProvider')) or field == f'{prefix}ModelProvider':
+            continue
+        if _text(value) != provider:
+            continue
+        own = _text(core_cfg.get(field[: -len('Provider')] + 'ApiKey'))
+        if own:
+            keys.add(own)
+    return keys
 
 
 def _effective_book_key(core_cfg: dict, provider: str, book_field: str) -> str:
@@ -195,6 +222,28 @@ _DASHSCOPE_ROW_PROVIDER = {
 }
 
 
+def _dashscope_notice_provider(url: str, row_id: str) -> str:
+    """The provider to pick for a DashScope host: the one whose own URL is on that host, else the row's."""
+    from urllib.parse import urlsplit
+
+    from utils.api_config_loader import get_config
+
+    host = (urlsplit(url).hostname or '').lower()
+    row_provider = _DASHSCOPE_ROW_PROVIDER.get(row_id, 'qwen')
+    owners = []
+    config = get_config() or {}
+    tables = (config.get('assist_api_providers') or {}, config.get('subscription_plans') or {})
+    for provider, raw in (item for table in tables if isinstance(table, dict) for item in table.items()):
+        if not isinstance(raw, dict) or provider.startswith('_'):
+            continue
+        regions = raw.get('regions') if isinstance(raw.get('regions'), dict) else {}
+        urls = [raw.get('openrouter_url'), *regions.values()]
+        if any(isinstance(u, str) and (urlsplit(u).hostname or '').lower() == host for u in urls):
+            owners.append(provider)
+    # The Coding Plan host (coding.dashscope...) matches the generic DashScope row.
+    return row_provider if (row_provider in owners or not owners) else owners[0]
+
+
 def _protocol_for(url: str) -> tuple[str, str]:
     """Layer 2: ``(protocol, provider to notice or '')`` from the old address rules."""
     from .legacy_endpoint_dialect import (
@@ -220,24 +269,36 @@ def _protocol_for(url: str) -> tuple[str, str]:
         row, host_matched = legacy_cache_provider_with_match(url)
         # On a DashScope host the slot also had explicit caching, which only the
         # named provider keeps: tell the user. Relays never had it.
-        return API_PROTOCOL_DASHSCOPE, (_DASHSCOPE_ROW_PROVIDER.get(row.provider_id, 'qwen') if host_matched else '')
+        if not host_matched:
+            return API_PROTOCOL_DASHSCOPE, ''
+        return API_PROTOCOL_DASHSCOPE, _dashscope_notice_provider(url, row.provider_id)
     return API_PROTOCOL_DEFAULT, legacy_provider_hint(url)
+
+
+def _migration_version(core_cfg: dict) -> int:
+    value = core_cfg.get(VERSION_FIELD)
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
 def migrate_custom_slot_protocols(core_cfg: dict) -> bool:
     """Give every old custom text slot a provider or protocol, in place; True when anything changed."""
-    if not isinstance(core_cfg, dict):
+    if not isinstance(core_cfg, dict) or _migration_version(core_cfg) >= MIGRATION_VERSION:
         return False
-    changed = False
     notices: list[dict[str, str]] = []
-    for prefix in API_PROTOCOL_SLOT_PREFIXES:
+    for prefix in API_PROTOCOL_SLOT_PREFIXES + _HIDDEN_SLOT_PREFIXES:
         field = f'{prefix}ModelApiProtocol'
-        if field in core_cfg or _text(core_cfg.get(f'{prefix}ModelProvider')) != 'custom':
+        if _text(core_cfg.get(field)) or _text(core_cfg.get(f'{prefix}ModelProvider')) != 'custom':
             continue
         url = _text(core_cfg.get(f'{prefix}ModelUrl'))
         model = _text(core_cfg.get(f'{prefix}ModelId'))
         key = _text(core_cfg.get(f'{prefix}ModelApiKey'))
-        provider, book_field = _named_provider_for(prefix, core_cfg, url, model, key)
+        hidden = prefix in _HIDDEN_SLOT_PREFIXES
+        try:
+            provider, book_field = ('', '') if hidden else _named_provider_for(prefix, core_cfg, url, model, key)
+            protocol, notice = ('', '') if provider else _protocol_for(url)
+        except ValueError:
+            # A malformed URL (e.g. an unclosed IPv6 bracket) is no address the old rules knew.
+            provider, book_field, protocol, notice = '', '', API_PROTOCOL_DEFAULT, ''
         if provider:
             if book_field:
                 # The slot's key moves into the provider's empty key book entry,
@@ -246,16 +307,15 @@ def migrate_custom_slot_protocols(core_cfg: dict) -> bool:
             core_cfg[f'{prefix}ModelProvider'] = provider
             core_cfg[field] = API_PROTOCOL_DEFAULT
         else:
-            protocol, notice = _protocol_for(url)
             core_cfg[field] = protocol
-            if notice:
+            if notice and not hidden:
                 notices.append({'slot': prefix, 'provider': notice})
-        changed = True
+    core_cfg[VERSION_FIELD] = MIGRATION_VERSION
     if notices:
         existing = core_cfg.get(NOTICES_FIELD)
         existing = [n for n in existing if isinstance(n, dict)] if isinstance(existing, list) else []
         core_cfg[NOTICES_FIELD] = existing + [n for n in notices if n not in existing]
-    return changed
+    return True
 
 
 def normalize_migration_notices(value: Any) -> list[dict[str, str]]:

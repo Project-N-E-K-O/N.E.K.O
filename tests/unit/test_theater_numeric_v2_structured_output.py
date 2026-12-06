@@ -34,7 +34,9 @@ CONFIG = {'model': 'qwen3.8-flash', 'base_url': 'https://dashscope.aliyuncs.com/
     ({'model': 'qwen3.8-flash-2026-09-01'}, True),
     ({'api_protocol': 'qwen_intl'}, True),
     ({'api_protocol': 'bailian_token_plan'}, True),
-    ({'api_protocol': 'dashscope', 'base_url': 'https://trial.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'}, True),
+    ({'api_protocol': 'qwen', 'base_url': 'https://trial.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'}, True),
+    # The custom dashscope protocol also covers relays and the Coding Plan host: never.
+    ({'api_protocol': 'dashscope', 'base_url': 'https://trial.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'}, False),
     ({'model': 'qwen3.5-flash'}, False),
     ({'model': 'gpt-test'}, False),
     ({'api_protocol': 'bailian_coding_plan'}, False),

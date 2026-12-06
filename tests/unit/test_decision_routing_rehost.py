@@ -654,8 +654,13 @@ def test_site_question_would_send_skips_chat_routes_and_native_cooldowns():
                                             rehost=False)
         # After a native error the client skips requests for a while: nothing would be sent.
         endpoint = BAILIAN["decision_url"]
-        client._mark_native_cooldown(("systemone", endpoint, BAILIAN["model"], client._api_key_fingerprint("k")))
+        client._mark_native_cooldown((
+            "systemone", endpoint, BAILIAN["model"], client._api_key_fingerprint("k"),
+            client._cooldown_dialect(BAILIAN.get("api_protocol")),
+        ))
         assert client.native_decision_in_cooldown(BAILIAN)
+        # The same endpoint under another request dialect is another route.
+        assert not client.native_decision_in_cooldown({**BAILIAN, "api_protocol": "dashscope"})
         assert not site_question_would_send(SITE_MASTER_EMOTION, decision_config=BAILIAN, chat_config=None)
     finally:
         client.clear_native_cooldown()

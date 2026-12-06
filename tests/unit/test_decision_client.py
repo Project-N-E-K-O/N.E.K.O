@@ -154,6 +154,16 @@ def test_resolve_decision_endpoint():
         resolve_decision_endpoint("chat_fallback", "https://api.deepseek.com/v1")
         == "https://api.deepseek.com/v1"
     )
+    # Google's own host has one decisions URL, whatever path the slot names (as before).
+    for google_url in ("https://generativelanguage.googleapis.com", "https://generativelanguage.googleapis.com/v1"):
+        assert resolve_decision_endpoint("gemini_decisions", google_url) == (
+            "https://generativelanguage.googleapis.com/v1beta/decisions"
+        )
+    # A proxy keeps its own address.
+    assert (
+        resolve_decision_endpoint("gemini_decisions", "https://gemini-proxy.example.test/google")
+        == "https://gemini-proxy.example.test/google/decisions"
+    )
     # Hostname match for Google Gemini must be exact, never substring-based
     assert (
         resolve_decision_endpoint(

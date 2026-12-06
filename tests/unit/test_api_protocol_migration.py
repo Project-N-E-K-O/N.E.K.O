@@ -20,7 +20,9 @@ from pathlib import Path
 import pytest
 
 from utils.config_manager.api_protocol_migration import (
+    MIGRATION_VERSION,
     NOTICES_FIELD,
+    VERSION_FIELD,
     migrate_custom_slot_protocols,
     normalize_migration_notices,
 )
@@ -167,7 +169,7 @@ def test_layer1_ignores_subscription_only_and_free_providers():
     # On a DashScope host explicit caching needs the named provider: notice.
     ('https://dashscope.aliyuncs.com/compatible-mode/v1', 'dashscope', 'qwen'),
     ('https://dashscope-intl.aliyuncs.com/compatible-mode/v1', 'dashscope', 'qwen_intl'),
-    ('https://coding.dashscope.aliyuncs.com/v1', 'dashscope', 'qwen'),
+    ('https://coding.dashscope.aliyuncs.com/v1', 'dashscope', 'bailian_coding_plan'),
     ('https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', 'dashscope', 'bailian_token_plan'),
     ('https://ws123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'dashscope', 'qwen'),
     # A relay never had explicit caching: nothing lost, no notice.
@@ -220,17 +222,96 @@ def test_custom_slot_without_an_address_gets_the_default_silently():
 # Scope, idempotence, notices
 # ---------------------------------------------------------------------------
 
-def test_only_custom_text_slots_with_the_field_missing():
+def test_only_custom_slots_without_a_chosen_protocol():
     cfg = {
-        **_custom('memory', url='https://api.anthropic.com/v1', memoryModelApiProtocol=''),  # user's "" kept
         **_custom('agent', url='https://api.anthropic.com/v1', agentModelApiProtocol='chat_template'),
         'recognitionModelProvider': 'deepseek', 'recognitionModelUrl': DEEPSEEK,
-        'visionModelProvider': 'custom', 'visionModelUrl': 'https://api.anthropic.com/v1',
         'ttsModelProvider': 'custom', 'ttsModelUrl': 'https://dashscope.aliyuncs.com/api/v1',
     }
     before = copy.deepcopy(cfg)
+    assert migrate_custom_slot_protocols(cfg) is True
+    assert cfg == {**before, VERSION_FIELD: MIGRATION_VERSION}
+
+
+def test_the_first_releases_empty_protocol_is_still_migrated():
+    # The first protocol release saved "" for every slot, and its "" still meant
+    # "guess from the address": until the version is recorded, "" is migrated.
+    cfg = _custom('memory', url='https://api.anthropic.com/v1', memoryModelApiProtocol='')
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['memoryModelApiProtocol'] == 'anthropic' and cfg[VERSION_FIELD] == MIGRATION_VERSION
+
+
+def test_a_later_empty_protocol_is_kept():
+    cfg = _custom('memory', url='https://api.anthropic.com/v1', memoryModelApiProtocol='',
+                  **{VERSION_FIELD: MIGRATION_VERSION})
+    before = copy.deepcopy(cfg)
     assert migrate_custom_slot_protocols(cfg) is False
     assert cfg == before
+
+
+def test_a_new_custom_slot_after_migration_is_left_alone():
+    cfg = {VERSION_FIELD: MIGRATION_VERSION, **_custom(url='https://api.anthropic.com/v1')}
+    assert migrate_custom_slot_protocols(cfg) is False
+    assert 'conversationModelApiProtocol' not in cfg
+
+
+@pytest.mark.parametrize('url', ['https://[bad', 'http://[::1', 'http://[broken/v1'])
+def test_a_malformed_address_is_migrated_like_an_unknown_one(url):
+    cfg = {**_custom(url=url), **_custom('vision', url=url, book=False)}
+    assert migrate_custom_slot_protocols(cfg) is True
+    assert cfg['conversationModelApiProtocol'] == '' and cfg['visionModelApiProtocol'] == ''
+    assert NOTICES_FIELD not in cfg
+
+
+@pytest.mark.parametrize('url,protocol', [
+    ('https://api.anthropic.com/v1', 'anthropic'),
+    ('https://generativelanguage.googleapis.com/v1beta/openai', 'gemini'),
+    ('https://dashscope.aliyuncs.com/compatible-mode/v1', 'dashscope'),
+    (DEEPSEEK, ''),
+    ('https://llm.example.test/v1', ''),
+])
+def test_old_custom_vision_slot_gets_the_protocol_without_a_notice(url, protocol):
+    # No settings card shows the vision slot: layer 2 only, never a notice, never a provider switch.
+    cfg = _custom('vision', url=url, book=False)
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['visionModelApiProtocol'] == protocol
+    assert cfg['visionModelProvider'] == 'custom' and NOTICES_FIELD not in cfg
+
+
+def test_layer1_never_replaces_the_key_another_named_slot_runs_on():
+    # The book is empty, so the memory slot (already DeepSeek) runs on its own key;
+    # writing the conversation slot's key into the book would replace it.
+    cfg = _custom(book=False, key='sk-a', memoryModelProvider='deepseek', memoryModelUrl=DEEPSEEK,
+                  memoryModelApiKey='sk-b')
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['conversationModelProvider'] == 'custom'
+    assert 'assistApiKeyDeepseek' not in cfg
+    assert cfg[NOTICES_FIELD] == [{'slot': 'conversation', 'provider': 'deepseek'}]
+
+
+def test_layer1_switches_when_the_other_named_slot_has_the_same_key():
+    cfg = _custom(book=False, key='sk-a', memoryModelProvider='deepseek', memoryModelUrl=DEEPSEEK,
+                  memoryModelApiKey='sk-a')
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['conversationModelProvider'] == 'deepseek'
+    assert cfg['assistApiKeyDeepseek'] == 'sk-a'
+
+
+def test_coding_plan_host_notice_names_the_coding_plan():
+    cfg = _custom(url='https://coding.dashscope.aliyuncs.com/v1', model='qwen3.8-flash')
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['conversationModelApiProtocol'] == 'dashscope'
+    assert cfg[NOTICES_FIELD] == [{'slot': 'conversation', 'provider': 'bailian_coding_plan'}]
+
+
+def test_every_legacy_router_host_names_its_provider():
+    from utils.config_manager.legacy_endpoint_dialect import (
+        LEGACY_ROUTER_REASONING_BY_HOST,
+        legacy_provider_hint,
+    )
+
+    missing = [host for host in LEGACY_ROUTER_REASONING_BY_HOST if not legacy_provider_hint(f'https://{host}/v1')]
+    assert not missing
 
 
 def test_every_text_slot_prefix_is_migrated():
@@ -249,9 +330,14 @@ def test_idempotent_and_notice_recorded_once():
     first = copy.deepcopy(cfg)
     assert migrate_custom_slot_protocols(cfg) is False
     assert cfg == first
+
     assert cfg[NOTICES_FIELD] == [
         {'slot': 'conversation', 'provider': 'deepseek'}, {'slot': 'memory', 'provider': 'kimi'},
     ]
+    # Saved with the notices cleared and the protocols reset to "": nothing comes back.
+    cfg.pop(NOTICES_FIELD)
+    cfg['conversationModelApiProtocol'] = cfg['memoryModelApiProtocol'] = ''
+    assert migrate_custom_slot_protocols(cfg) is False and NOTICES_FIELD not in cfg
 
 
 def test_existing_notices_are_kept_and_not_duplicated():
