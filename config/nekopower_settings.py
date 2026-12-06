@@ -518,7 +518,10 @@ there. As many as the leader is told of (``LEADER_ROSTER_MEMBERS``)."""
 # ---------------------------------------------------------------------------
 
 TASK_AGENT_MAX_CONCURRENT = 10
-"""Task agents at work at the same time; further commissions wait in the queue."""
+"""Task agents at work at the same time; further commissions wait in the queue.
+The default of the registered limit ``task_agent_max_concurrent``, which
+temporary ``limit_bonuses`` can raise by at most 5: kept below
+``DSH_SESSION_SLOTS``."""
 
 TASK_AGENT_MAX_TOOL_CALLS_PER_TURN = 100
 """Maximum number of tool calls executed from a single assistant reply.

@@ -101,6 +101,8 @@ def build_limit_registry() -> dict[str, LimitSpec]:
     read in ``MessagingMixin`` with ``scope_key="global"``. ``session_ask_max_requests`` is
     the request ceiling of the copy that answers an ``ask_session`` of a session that is not
     a messenger dialogue (those use ``dialogue_ask_max_requests``), fixed when it is asked.
+    ``task_agent_max_concurrent`` is the number of task agents at work at the same time,
+    read where ``TaskAgentManager`` gives places (``_read_limit``).
     """
     specs = (
         LimitSpec(
@@ -209,6 +211,17 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             scope="global",
             min_value=1.0,
             max_bonus=24.0,
+            enforced_by="always",
+        ),
+        LimitSpec(
+            key="task_agent_max_concurrent",
+            default=float(settings.TASK_AGENT_MAX_CONCURRENT),
+            unit="count",
+            scope="global",
+            min_value=1.0,
+            # Below ``DSH_SESSION_SLOTS`` (16) with the bonus at its most: a session that is
+            # closing still holds its slot while the next one starts.
+            max_bonus=5.0,
             enforced_by="always",
         ),
     )

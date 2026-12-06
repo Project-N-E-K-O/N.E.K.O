@@ -1942,6 +1942,8 @@ class MessagingMixin:
             session_id=target.id, statuses=_STILL_WORKING, limit=1
         ):
             raise RuntimeError(refusals["not_at_work"].format(name=target.name))
+        # The places read anew before they are looked at (``_read_limit``).
+        await self._read_limit()
         if self._closed or len(self._sessions) >= self.limit:
             # The copy would find no place to answer in: neither copied nor
             # counted. (A place taken while it is copied fails the question
