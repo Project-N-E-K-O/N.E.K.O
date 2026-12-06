@@ -534,6 +534,36 @@ class ServerLifecycleService:
     async def _migrate_layout_and_reconcile_install_sources(self) -> None:
         """Run startup layout mutations under the shared plugin operation lock."""
 
+        # Recover untracked .g/<8hex>/<plugin_id> generations BEFORE
+        # migrate_legacy_plugin_layout() runs so existing .g/ generations on disk
+        # are registered in HostStateStore before flat legacy directories can
+        # collide with or overwrite them.
+        if self._host_state_ready:
+            from plugin.server.infrastructure.host_state_store import get_host_state_store
+
+            try:
+                store = get_host_state_store()
+            except Exception:
+                store = None
+            consume_pending = getattr(
+                store, "consume_untracked_generation_reclaim_pending", None
+            )
+            pending_reclaim = bool(callable(consume_pending) and consume_pending())
+            if self._host_state_no_legacy_files or pending_reclaim:
+                try:
+                    reclaimed = await asyncio.to_thread(reclaim_untracked_generations_sync)
+                    if reclaimed:
+                        logger.warning(
+                            "reclaimed untracked .g generations after host state reset: {}",
+                            list(reclaimed),
+                        )
+                except Exception as exc:
+                    logger.warning(
+                        "startup untracked generation reclaim failed: err_type={}, err={}",
+                        type(exc).__name__,
+                        str(exc),
+                    )
+
         try:
             migration_result = await migrate_legacy_plugin_layout()
             if migration_result.migrated:
@@ -567,30 +597,6 @@ class ServerLifecycleService:
                 "skipping startup plugin garbage collection because host state import/load failed or was deferred"
             )
         else:
-            from plugin.server.infrastructure.host_state_store import get_host_state_store
-
-            try:
-                store = get_host_state_store()
-            except Exception:
-                store = None
-            consume_pending = getattr(
-                store, "consume_untracked_generation_reclaim_pending", None
-            )
-            pending_reclaim = bool(callable(consume_pending) and consume_pending())
-            if self._host_state_no_legacy_files or pending_reclaim:
-                try:
-                    reclaimed = await asyncio.to_thread(reclaim_untracked_generations_sync)
-                    if reclaimed:
-                        logger.warning(
-                            "reclaimed untracked .g generations after host state reset: {}",
-                            list(reclaimed),
-                        )
-                except Exception as exc:
-                    logger.warning(
-                        "startup untracked generation reclaim failed: err_type={}, err={}",
-                        type(exc).__name__,
-                        str(exc),
-                    )
             try:
                 gc_report = await asyncio.to_thread(PluginGarbageCollector().run)
                 if gc_report.total_deleted:

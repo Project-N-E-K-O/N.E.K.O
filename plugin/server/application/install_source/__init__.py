@@ -87,6 +87,7 @@ def build_install_source_manager() -> InstallSourceManager:
         user_root=user_root,
         scanner=scanner,
         host_state_store=get_host_state_store(),
+        explicit_lock_path=False,
     )
 
 

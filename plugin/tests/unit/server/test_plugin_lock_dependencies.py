@@ -1368,3 +1368,160 @@ def test_healthy_shared_vendor_reuse_succeeds_while_other_plugin_running(
             state.plugin_hosts.clear()
             state.plugin_hosts.update(orig_hosts)
         reset_host_state_store_for_testing()
+
+
+def test_lock_dependencies_stale_detects_missing_or_stale_external_vendor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.core import registry
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+        reset_host_state_store_for_testing,
+    )
+
+    exec_root = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    plugin_dir = exec_root / "ext_demo"
+    plugin_dir.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
+    (plugin_dir / "plugin.toml").write_text('[plugin]\nid = "ext_demo"\n', encoding="utf-8")
+    (plugin_dir / "pyproject.toml").write_text(
+        '[project]\nname = "ext_demo"\nversion = "1"\n', encoding="utf-8"
+    )
+    (plugin_dir / "uv.lock").write_text(_LOCK, encoding="utf-8")
+
+    host_state_path = tmp_path / "plugin_host_state.json"
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(exec_root))
+    monkeypatch.setenv("NEKO_PLUGIN_BUILTIN_CONFIG_ROOT", str(builtin_root))
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(host_state_path))
+    reset_host_state_store_for_testing()
+    try:
+        store = HostStateStore()
+        digest = lock_install.lock_sha256(plugin_dir)
+        vendor_key = deps.make_vendor_key(digest)
+        store.mutate(
+            lambda d: d["installs"].__setitem__(
+                make_install_key("user", "ext_demo"),
+                {
+                    "root_id": "user",
+                    "rel_code_path": "ext_demo",
+                    "channel": "imported",
+                    "reason": "user_requested",
+                    "source_detail": None,
+                    "vendor_key": vendor_key,
+                    "installed_at": "2026-01-01T00:00:00.000000Z",
+                    "updated_at": "2026-01-01T00:00:00.000000Z",
+                    "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                    "plugin_id": "ext_demo",
+                    "removed": False,
+                },
+            )
+        )
+        monkeypatch.setattr(deps, "get_host_state_store", lambda: store)
+        monkeypatch.setattr(
+            deps,
+            "PluginCodeCatalog",
+            lambda **_kw: PluginCodeCatalog(
+                user_exec_root=exec_root,
+                builtin_root=builtin_root,
+                host_state_store=store,
+                project_records_provider=list,
+            ),
+        )
+        monkeypatch.setattr(registry, "is_builtin_plugin_dir", lambda _d: False)
+
+        # No local vendor/ (so lock_vendor_stale() is False), and external .v/<vendor_key> is missing.
+        assert lock_install.lock_vendor_stale(plugin_dir) is False
+        assert registry.lock_dependencies_stale(plugin_dir, plugin_id="ext_demo") is True
+
+        # Populate matching external vendor -> no longer stale.
+        ext_vendor = exec_root / ".v" / vendor_key
+        ext_vendor.mkdir(parents=True)
+        lock_install.write_lock_marker(ext_vendor, digest)
+        assert registry.lock_dependencies_stale(plugin_dir, plugin_id="ext_demo") is False
+
+        # Edit uv.lock in place -> external vendor becomes stale even without local vendor/.
+        (plugin_dir / "uv.lock").write_text(_LOCK + "\n# changed\n", encoding="utf-8")
+        assert lock_install.lock_vendor_stale(plugin_dir) is False
+        assert registry.lock_dependencies_stale(plugin_dir, plugin_id="ext_demo") is True
+    finally:
+        reset_host_state_store_for_testing()
+
+
+def test_find_running_plugin_using_vendor_key_skips_exited_and_distinct_startup_vk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from plugin.core.state import state
+    from plugin.server.infrastructure.host_state_store import make_install_key
+
+    target_vk = deps.make_vendor_key("a" * 64)
+    other_vk = deps.make_vendor_key("b" * 64)
+    snap = {
+        "installs": {
+            make_install_key("user", "exited_p"): {
+                "root_id": "user",
+                "rel_code_path": "exited_p",
+                "plugin_id": "exited_p",
+                "vendor_key": target_vk,
+                "removed": False,
+            },
+            make_install_key("user", "rebound_p"): {
+                "root_id": "user",
+                "rel_code_path": "rebound_p",
+                "plugin_id": "rebound_p",
+                "vendor_key": target_vk,
+                "removed": False,
+            },
+            make_install_key("user", "legacy_p"): {
+                "root_id": "user",
+                "rel_code_path": "legacy_p",
+                "plugin_id": "legacy_p",
+                "vendor_key": target_vk,
+                "removed": False,
+            },
+        }
+    }
+
+    with state.acquire_plugin_hosts_write_lock():
+        orig_hosts = dict(state.plugin_hosts)
+        state.plugin_hosts.clear()
+    try:
+        # 1. Exited host (is_alive() -> False) and live host running with a distinct
+        # startup vendor_key must both be skipped without falling back to snap.
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts["exited_p"] = SimpleNamespace(
+                is_alive=lambda: False,
+                _startup_options={"vendor_key": target_vk},
+            )
+            state.plugin_hosts["rebound_p"] = SimpleNamespace(
+                is_alive=lambda: True,
+                _startup_options={"vendor_key": other_vk},
+            )
+        assert (
+            deps._find_running_plugin_using_vendor_key(
+                target_vk, exclude_plugin_id="beta", snap=snap
+            )
+            is None
+        )
+
+        # 2. Live host with empty/unset startup vendor_key falls back to snap.
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts["legacy_p"] = SimpleNamespace(
+                is_alive=lambda: True,
+                _startup_options={"vendor_key": ""},
+            )
+        assert (
+            deps._find_running_plugin_using_vendor_key(
+                target_vk, exclude_plugin_id="beta", snap=snap
+            )
+            == "legacy_p"
+        )
+    finally:
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts.clear()
+            state.plugin_hosts.update(orig_hosts)

@@ -737,6 +737,7 @@ def test_explicit_custom_lock_path_imports_on_load_and_deferred_refresh(
     import json
     from plugin.server.application.install_source import manager as mgr_mod
     from plugin.server.application.install_source.manager import InstallSourceManager
+    from plugin.server.infrastructure.host_state_store import compute_exec_root_scope
 
     for env_key in (
         "NEKO_PLUGIN_INSTALL_LOCK_PATH",
@@ -798,7 +799,12 @@ def test_explicit_custom_lock_path_imports_on_load_and_deferred_refresh(
         e.directory_name == "custom_mkt" and e.channel == "market"
         for e in loaded.entries
     )
-    assert (custom_dir / "plugin_host_state.json").is_file()
+    expected_state_path = (
+        custom_dir / f"plugin_host_state.{compute_exec_root_scope(custom_lock)}.json"
+    )
+    assert manager.host_state_store.path == expected_state_path
+    assert expected_state_path.is_file()
+    assert not (custom_dir / "plugin_host_state.json").exists()
 
     # 2. Deferred recovery via _refresh_store_locked() also uses _explicit_lock_path.
     class _FakeMaintenanceError(Exception):
@@ -1321,3 +1327,229 @@ def test_entry_for_directory_exact_first_and_samefile_fallback(
     # Missing candidate directory on disk must NOT match even if _same_physical_path is mocked True.
     shutil.rmtree(dir_nfc)
     assert manager.entry_for_directory(dir_nfd) is None
+
+
+def test_build_install_source_manager_retains_default_legacy_lock_fallback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    import json
+    from plugin import settings
+    from plugin.server.application.install_source import build_install_source_manager
+    from plugin.server.infrastructure.host_state_store import reset_host_state_store_for_testing
+
+    data_root = tmp_path / "data"
+    custom_base = tmp_path / "custom_base"
+    exec_root = custom_base / "plugins"
+    builtin_root = tmp_path / "builtin"
+    (data_root / "config").mkdir(parents=True)
+    exec_root.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
+    # Seed legacy plugins.lock.json at PLUGIN_CONFIG_ROOT.parent (fallback target when
+    # scoped plugins.<scope>.lock.json is absent).
+    (custom_base / "plugins.lock.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "entries": [
+                    {
+                        "root_id": "user",
+                        "directory_name": "fallback_mkt",
+                        "plugin_id": "fallback_mkt",
+                        "channel": "market",
+                        "reason": "user_requested",
+                        "installed_at": "2026-01-01T00:00:00.000000Z",
+                        "updated_at": "2026-01-01T00:00:00.000000Z",
+                        "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                        "removed": False,
+                        "source_detail": {
+                            "plugin_market_id": "mkt-fallback",
+                            "version": "1.0.0",
+                            "channel": "stable",
+                            "package_url": "https://example.invalid/fallback.zip",
+                            "package_sha256": "11" * 32,
+                            "payload_hash": None,
+                            "published_at": "2026-01-01T00:00:00.000000Z",
+                            "previous_version": None,
+                        },
+                    }
+                ],
+                "updated_at": "2026-01-01T00:00:00.000000Z",
+                "created_at": "2026-01-01T00:00:00.000000Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.delenv("NEKO_PLUGIN_INSTALL_LOCK_PATH", raising=False)
+    monkeypatch.delenv("NEKO_PLUGIN_HOST_STATE_PATH", raising=False)
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(exec_root))
+    monkeypatch.setenv("NEKO_PLUGIN_BUILTIN_CONFIG_ROOT", str(builtin_root))
+    monkeypatch.setattr(settings, "get_plugin_state_root", lambda: data_root / "state")
+    reset_host_state_store_for_testing()
+    try:
+        mgr = build_install_source_manager()
+        assert mgr._explicit_lock_path is None
+        assert mgr.lock_path.name.startswith("plugins.")
+        loaded = mgr.load()
+        assert any(
+            e.directory_name == "fallback_mkt" and e.channel == "market"
+            for e in loaded.entries
+        )
+    finally:
+        reset_host_state_store_for_testing()
+
+
+def test_resolve_host_store_for_lock_path_matches_host_state_store_rules(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from plugin.server.application.install_source.manager import (
+        _resolve_host_store_for_lock_path,
+    )
+    from plugin.server.infrastructure.host_state_store import compute_exec_root_scope
+
+    monkeypatch.delenv("NEKO_PLUGIN_INSTALL_LOCK_PATH", raising=False)
+    monkeypatch.delenv("NEKO_PLUGIN_HOST_STATE_PATH", raising=False)
+    monkeypatch.delenv("PLUGIN_CONFIG_ROOT", raising=False)
+
+    unscoped = tmp_path / "a" / "plugins.lock.json"
+    assert _resolve_host_store_for_lock_path(unscoped).path == (
+        unscoped.parent.resolve(strict=False) / "plugin_host_state.json"
+    )
+
+    scoped = tmp_path / "b" / "plugins.0123456789abcdef.lock.json"
+    assert _resolve_host_store_for_lock_path(scoped).path == (
+        scoped.parent.resolve(strict=False)
+        / "plugin_host_state.0123456789abcdef.json"
+    )
+
+    custom = tmp_path / "c" / "custom-lock.json"
+    expected_scope = compute_exec_root_scope(custom.resolve(strict=False))
+    assert _resolve_host_store_for_lock_path(custom).path == (
+        custom.parent.resolve(strict=False)
+        / f"plugin_host_state.{expected_scope}.json"
+    )
+
+
+def test_reconcile_normalizes_backslash_rel_code_path_separators(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    from plugin.server.application.install_source import manager as mgr_mod
+    from plugin.server.application.install_source.manager import InstallSourceManager
+    from plugin.server.application.install_source.scanner import (
+        DiscoveredPlugin,
+        PluginDirectoryScanner,
+    )
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+    )
+
+    user_root = tmp_path / "user_plugins"
+    builtin_root = tmp_path / "builtin_plugins"
+    gen_dir = user_root / ".g" / "12345678" / "demo"
+    gen_dir.mkdir(parents=True)
+    builtin_root.mkdir()
+    (gen_dir / "plugin.toml").write_text(
+        '[plugin]\nid = "demo"\nname = "Demo"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    backslash_rel = ".g\\12345678\\demo"
+    posix_rel = ".g/12345678/demo"
+    store.mutate(
+        lambda d: d["installs"].__setitem__(
+            make_install_key("user", backslash_rel),
+            {
+                "plugin_id": "demo",
+                "root_id": "user",
+                "rel_code_path": backslash_rel,
+                "channel": "market",
+                "reason": "user_requested",
+                "source_detail": {
+                    "plugin_market_id": "mkt-demo",
+                    "version": "1.0.0",
+                    "channel": "stable",
+                    "package_url": "https://example.invalid/demo.zip",
+                    "package_sha256": "11" * 32,
+                    "payload_hash": None,
+                    "published_at": "2026-01-01T00:00:00.000000Z",
+                    "previous_version": None,
+                },
+                "vendor_key": "vk-demo",
+                "installed_at": "2026-01-01T00:00:00.000000Z",
+                "updated_at": "2026-01-01T00:00:00.000000Z",
+                "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                "removed": False,
+            },
+        )
+    )
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=user_root,
+        scanner=PluginDirectoryScanner(builtin_root, user_root, host_state_store=store),
+        host_state_store=store,
+    )
+    manager.load()
+    manager.reconcile()
+
+    doc = store.snapshot()
+    canonical_key = make_install_key("user", posix_rel)
+    assert doc["installs"][canonical_key]["rel_code_path"] == posix_rel
+    assert doc["installs"][canonical_key]["channel"] == "market"
+    assert doc["installs"][canonical_key]["vendor_key"] == "vk-demo"
+
+    # Also verify old_abs = base_root.joinpath(*rel_code_path.split("/")) works for alias fallback
+    # when rel_code_path stored in HostStateStore contains backslashes.
+    alias_rel = ".g\\87654321\\AliasPlugin"
+    alias_dir = user_root / ".g" / "87654321" / "AliasPlugin"
+    alias_dir.mkdir(parents=True)
+    alias_disc_dir = user_root / ".g" / "87654321" / "aliasplugin"
+    alias_disc_dir.mkdir(parents=True, exist_ok=True)
+    store.mutate(
+        lambda d: d["installs"].__setitem__(
+            make_install_key("user", alias_rel),
+            {
+                "plugin_id": "alias_p",
+                "root_id": "user",
+                "rel_code_path": alias_rel,
+                "channel": "imported",
+                "reason": "user_requested",
+                "source_detail": None,
+                "vendor_key": "vk-alias",
+                "installed_at": "2026-01-01T00:00:00.000000Z",
+                "updated_at": "2026-01-01T00:00:00.000000Z",
+                "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                "removed": False,
+            },
+        )
+    )
+    monkeypatch.setattr(
+        mgr_mod,
+        "_same_physical_path",
+        lambda a, b: a.name.lower() == b.name.lower() and a.parent == b.parent,
+    )
+    monkeypatch.setattr(
+        manager.scanner,
+        "scan",
+        lambda: [
+            DiscoveredPlugin(
+                root_id="user",
+                directory_name=posix_rel,
+                directory_path=gen_dir,
+                plugin_id="demo",
+            ),
+            DiscoveredPlugin(
+                root_id="user",
+                directory_name=".g/87654321/aliasplugin",
+                directory_path=alias_disc_dir,
+                plugin_id="alias_p",
+            ),
+        ],
+    )
+    manager.reconcile()
+    doc2 = store.snapshot()
+    alias_canonical_key = make_install_key("user", ".g/87654321/aliasplugin")
+    assert doc2["installs"][alias_canonical_key]["channel"] == "imported"
+    assert doc2["installs"][alias_canonical_key]["vendor_key"] == "vk-alias"

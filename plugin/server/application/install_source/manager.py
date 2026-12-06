@@ -285,11 +285,17 @@ def _resolve_host_store_for_lock_path(lock_path: Path) -> HostStateStore:
     if canonical_lock is not None and resolved_lock == canonical_lock:
         return get_host_state_store()
     name = resolved_lock.name
-    if name.startswith("plugins.") and name.endswith(".lock.json") and len(name) > len("plugins..lock.json"):
+    if name == "plugins.lock.json":
+        state_name = "plugin_host_state.json"
+    elif (
+        name.startswith("plugins.")
+        and name.endswith(".lock.json")
+        and len(name) > len("plugins..lock.json")
+    ):
         scope = name[len("plugins."):-len(".lock.json")]
         state_name = f"plugin_host_state.{scope}.json"
     else:
-        state_name = "plugin_host_state.json"
+        state_name = f"plugin_host_state.{compute_exec_root_scope(resolved_lock)}.json"
     return HostStateStore(path=resolved_lock.with_name(state_name))
 
 
@@ -480,15 +486,24 @@ class InstallSourceManager:
         scanner: PluginDirectoryScanner | None = None,
         clock: Callable[[], datetime] | None = None,
         host_state_store: HostStateStore | None = None,
+        explicit_lock_path: bool | None = None,
     ) -> None:
-        self._explicit_lock_path: Path | None = (
+        resolved_lock = (
             Path(lock_path).expanduser().resolve(strict=False)
             if lock_path is not None
             else None
         )
+        self._explicit_lock_path: Path | None = (
+            resolved_lock
+            if (
+                lock_path is not None
+                and (explicit_lock_path if explicit_lock_path is not None else True)
+            )
+            else None
+        )
         self.lock_path = (
-            self._explicit_lock_path
-            if self._explicit_lock_path is not None
+            resolved_lock
+            if resolved_lock is not None
             else resolve_lock_path()
         )
         self.builtin_root = Path(builtin_root).expanduser().resolve(strict=False)
@@ -857,7 +872,7 @@ class InstallSourceManager:
                 0
                 if (
                     str(item[1].get("root_id") or ""),
-                    str(item[1].get("rel_code_path") or ""),
+                    str(item[1].get("rel_code_path") or "").replace("\\", "/"),
                 )
                 in disc_by_exact
                 else 1,
@@ -866,7 +881,8 @@ class InstallSourceManager:
         )
         for key, raw_inst in ordered_items:
             root_id = str(raw_inst.get("root_id") or "")
-            rel_code_path = str(raw_inst.get("rel_code_path") or "")
+            raw_rel_code_path = str(raw_inst.get("rel_code_path") or "")
+            rel_code_path = raw_rel_code_path.replace("\\", "/")
             norm_key = (root_id, HostStateStore.normalize_rel_key(rel_code_path))
             disc = disc_by_exact.pop((root_id, rel_code_path), None)
             if disc is not None:
@@ -877,7 +893,7 @@ class InstallSourceManager:
                 bucket = disc_by_norm.get(norm_key)
                 if bucket and root_id in ("builtin", "user") and rel_code_path:
                     base_root = self.builtin_root if root_id == "builtin" else self.user_root
-                    old_abs = base_root / rel_code_path
+                    old_abs = base_root.joinpath(*rel_code_path.split("/"))
                     if _path_exists(old_abs):
                         for idx, cand in enumerate(bucket):
                             if _same_physical_path(old_abs, cand.directory_path):
@@ -902,7 +918,7 @@ class InstallSourceManager:
                     raw_inst["source_detail"] = None
                     changed = True
                 canonical_key = make_install_key(root_id, disc.directory_name)
-                if disc.directory_name != rel_code_path or canonical_key != key:
+                if disc.directory_name != raw_rel_code_path or canonical_key != key:
                     if disc.directory_name != rel_code_path:
                         migrated_profile_keys.append(
                             ((root_id, rel_code_path), (root_id, disc.directory_name))

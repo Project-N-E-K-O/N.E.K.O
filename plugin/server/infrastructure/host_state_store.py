@@ -366,7 +366,21 @@ def find_install_by_rel_path_in_doc(
     include_removed: bool = False,
 ) -> tuple[str, dict[str, Any]] | None:
     """Find ``(install_key, install_record)`` matching ``(root_id, rel_code_path)``."""
-    target = _normalize_rel_code_path_for_compare(rel_code_path)
+    normalized_rel = str(rel_code_path or "").replace("\\", "/").strip("/")
+    if not normalized_rel:
+        return None
+    installs = doc.get("installs")
+    if isinstance(installs, Mapping):
+        exact_key = make_install_key(root_id, normalized_rel)
+        exact_inst = installs.get(exact_key)
+        if (
+            isinstance(exact_inst, Mapping)
+            and exact_inst.get("root_id") == root_id
+            and (include_removed or not bool(exact_inst.get("removed", False)))
+        ):
+            return exact_key, copy.deepcopy(dict(exact_inst))
+
+    target = _normalize_rel_code_path_for_compare(normalized_rel)
     if not target:
         return None
     matches = [

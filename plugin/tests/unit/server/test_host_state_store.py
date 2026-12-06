@@ -1017,3 +1017,71 @@ def test_reclaim_pending_flag_and_legacy_import_ledger_and_archive_guards(
     assert archive_dir is None
     assert archived == ()
     assert src_file.exists()
+
+
+def test_find_install_by_rel_path_prefers_exact_key_over_newer_nfc_nfd_alias(tmp_path: Path):
+    import unicodedata
+
+    nfc_rel = unicodedata.normalize("NFC", ".g/11223344/café")
+    nfd_rel = unicodedata.normalize("NFD", ".g/11223344/café")
+    assert nfc_rel != nfd_rel
+
+    doc = make_empty_host_state()
+    nfc_key = make_install_key("user", nfc_rel)
+    nfd_key = make_install_key("user", nfd_rel)
+    doc["installs"][nfc_key] = {
+        "plugin_id": "demo_nfc",
+        "root_id": "user",
+        "rel_code_path": nfc_rel,
+        "channel": "imported",
+        "reason": "user_requested",
+        "source_detail": {"package_filename": "nfc.neko", "package_sha256": "aa" * 32},
+        "vendor_key": None,
+        "installed_at": "2026-01-01T00:00:00Z",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "removed": False,
+    }
+    doc["installs"][nfd_key] = {
+        "plugin_id": "demo_nfd",
+        "root_id": "user",
+        "rel_code_path": nfd_rel,
+        "channel": "market",
+        "reason": "user_requested",
+        "source_detail": {"plugin_market_id": "mkt-nfd", "version": "1.0.0"},
+        "vendor_key": None,
+        "installed_at": "2026-02-01T00:00:00Z",
+        "updated_at": "2026-02-01T00:00:00Z",
+        "removed": False,
+    }
+    assert hss.validate_host_state_document(doc) is doc
+
+    found_nfc = find_install_by_rel_path_in_doc(doc, "user", nfc_rel)
+    assert found_nfc is not None
+    assert found_nfc[0] == nfc_key
+    assert found_nfc[1]["plugin_id"] == "demo_nfc"
+
+    found_nfd = find_install_by_rel_path_in_doc(doc, "user", nfd_rel)
+    assert found_nfd is not None
+    assert found_nfd[0] == nfd_key
+    assert found_nfd[1]["plugin_id"] == "demo_nfd"
+
+    # Respect include_removed rules when exact key is marked removed.
+    doc["installs"][nfc_key]["removed"] = True
+    fallback = find_install_by_rel_path_in_doc(doc, "user", nfc_rel, include_removed=False)
+    assert fallback is not None
+    assert fallback[0] == nfd_key
+    assert fallback[1]["plugin_id"] == "demo_nfd"
+
+    exact_removed = find_install_by_rel_path_in_doc(doc, "user", nfc_rel, include_removed=True)
+    assert exact_removed is not None
+    assert exact_removed[0] == nfc_key
+    assert exact_removed[1]["plugin_id"] == "demo_nfc"
+
+    # Also verify through HostStateStore hot lookup.
+    doc["installs"][nfc_key]["removed"] = False
+    store = HostStateStore(path=tmp_path / HOST_STATE_FILENAME)
+    assert store.commit_imported_document(doc) is True
+    store_found = store.find_install_by_rel_path("user", nfc_rel)
+    assert store_found is not None
+    assert store_found[0] == nfc_key
+    assert store_found[1]["plugin_id"] == "demo_nfc"

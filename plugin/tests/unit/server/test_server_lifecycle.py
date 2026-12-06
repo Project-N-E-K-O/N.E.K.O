@@ -1882,3 +1882,78 @@ async def test_startup_reclaims_untracked_generations_when_embedded_http_initial
     # A second startup in the same process must not re-run reclaim once consumed.
     await svc.startup()
     assert reclaimed_calls == [(rel_gen,)]
+
+
+@pytest.mark.asyncio
+async def test_startup_reclaims_untracked_generations_before_legacy_layout_migration(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.application.plugins import permission_push as push_mod
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.gc import (
+        GarbageCollectReport,
+        reclaim_untracked_generations_sync,
+    )
+    from plugin.server.application.plugins.layout_migration import LayoutMigrationResult
+    from plugin.server.infrastructure import host_state_store as hss_mod
+    from plugin.server.infrastructure import permission_switch as switch_mod
+
+    exec_root = tmp_path / "exec"
+    store = hss_mod.HostStateStore(path=tmp_path / "plugin_host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+        project_records_provider=list,
+    )
+    rel_gen, gen_dir = catalog.allocate_generation_dir("demo")
+    gen_dir.mkdir(parents=True, exist_ok=True)
+    (gen_dir / "plugin.toml").write_text(
+        '[plugin]\nid = "demo"\nname = "demo"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+
+    svc = module.ServerLifecycleService()
+    events: list[str] = []
+
+    async def _noop_async(*_a, **_kw):
+        return None
+
+    def _run_reclaim():
+        events.append("reclaim")
+        return reclaim_untracked_generations_sync(user_exec_root=exec_root, host_state_store=store)
+
+    async def _migrate_layout():
+        # By the time layout migration runs, reclaim must already have registered
+        # the existing .g/ generation in HostStateStore.
+        assert store.get_install_record("demo") is not None
+        assert store.get_install_record("demo")["rel_code_path"] == rel_gen
+        events.append("migrate")
+        return LayoutMigrationResult()
+
+    class _FakeGC:
+        def run(self):
+            events.append("gc")
+            return GarbageCollectReport()
+
+    monkeypatch.setattr(hss_mod, "get_host_state_store", lambda: store)
+    monkeypatch.setattr(switch_mod.switch_store, "load", lambda: None)
+    monkeypatch.setattr(push_mod.permission_push_service, "start", lambda: None)
+    monkeypatch.setattr(svc._hot_reload_service, "wait_for_stopped", _noop_async)
+    monkeypatch.setattr(svc._hot_reload_service, "start", lambda: False)
+    monkeypatch.setattr(module, "emit_lifecycle_event", lambda _e: None)
+    monkeypatch.setattr(svc, "_clear_runtime_state", lambda: None)
+    monkeypatch.setattr(module, "reclaim_untracked_generations_sync", _run_reclaim)
+    monkeypatch.setattr(module, "migrate_legacy_plugin_layout", _migrate_layout)
+    monkeypatch.setattr(module, "PluginGarbageCollector", _FakeGC)
+    monkeypatch.setattr(module, "get_install_source_manager", lambda: None)
+    monkeypatch.setattr(module, "_ensure_plugin_router_started", _noop_async)
+    monkeypatch.setattr(svc, "ensure_delivery_path_started", _noop_async)
+    monkeypatch.setattr(svc, "_refresh_registry_and_start_autostart_plugins", _noop_async)
+    monkeypatch.setattr(module.status_manager, "start_status_consumer", _noop_async)
+    monkeypatch.setattr(module.metrics_collector, "start", _noop_async)
+
+    await svc.startup()
+
+    assert events == ["reclaim", "migrate", "gc"]

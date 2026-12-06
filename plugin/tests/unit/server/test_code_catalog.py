@@ -543,3 +543,65 @@ class TestCodeCatalogSecurityAndAuxEntries:
         assert all(c.root_id == "user" for c in user_candidates)
         all_candidates = catalog.list_all_candidates()
         assert [c.plugin_id for c in all_candidates] == ["demo", "demo", "core_only"]
+
+    def test_collect_candidates_reuses_single_snapshot_for_dropins(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from types import MappingProxyType
+
+        exec_root = tmp_path / "exec"
+        builtin_root = tmp_path / "builtin"
+        dropin_dir = exec_root / "drop_demo"
+        _write_manifest(dropin_dir, "drop_demo")
+        store = _make_store(tmp_path)
+        catalog = PluginCodeCatalog(
+            user_exec_root=exec_root,
+            builtin_root=builtin_root,
+            host_state_store=store,
+            project_records_provider=list,
+        )
+
+        # Direct Mapping snapshot reuse does not call healthy_snapshot().
+        monkeypatch.setattr(
+            catalog,
+            "healthy_snapshot",
+            lambda: (_ for _ in ()).throw(AssertionError("unexpected snapshot fetch")),
+        )
+        direct_snap = MappingProxyType({"installs": {}, "pending_gc": []})
+        assert catalog.scan_unmanaged_manual_dropins(snap=direct_snap) == [
+            dropin_dir.resolve(strict=False)
+        ]
+
+        # _collect_candidates must fetch healthy_snapshot() once and reuse it for drop-ins.
+        snap_pending = MappingProxyType(
+            {
+                "installs": {},
+                "pending_gc": [
+                    {
+                        "kind": "code",
+                        "rel_path": "drop_demo",
+                        "enqueued_at": "2026-01-01T00:00:00Z",
+                    }
+                ],
+            }
+        )
+        snap_clear = MappingProxyType({"installs": {}, "pending_gc": []})
+        sequence = [snap_pending, snap_clear]
+        calls = {"count": 0}
+
+        def _advancing_snapshot():
+            idx = calls["count"]
+            calls["count"] += 1
+            return sequence[min(idx, len(sequence) - 1)]
+
+        monkeypatch.setattr(catalog, "healthy_snapshot", _advancing_snapshot)
+        assert catalog.list_user_candidates() == []
+        assert calls["count"] == 1
+
+        # Reverse order: snapshot 1 clear -> snapshot 2 marks pending_gc; drop-in still classifies against snapshot 1.
+        sequence[:] = [snap_clear, snap_pending]
+        calls["count"] = 0
+        candidates = catalog.list_all_candidates(include_projects=False)
+        assert calls["count"] == 1
+        assert [c.plugin_id for c in candidates] == ["drop_demo"]
+        assert candidates[0].channel == "manual"

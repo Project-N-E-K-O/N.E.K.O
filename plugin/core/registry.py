@@ -243,13 +243,12 @@ def lock_dependencies_stale(plugin_dir: Path, *, plugin_id: str | None = None) -
     check alone would list the plugin as stopped; the start gate refuses it
     and the plugin manager offers to install again, so the list says so too.
     """
-    from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies, lock_vendor_stale
+    from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies
 
     try:
         if not (
             lock_install_applies(plugin_dir)
             and not is_builtin_plugin_dir(plugin_dir)
-            and lock_vendor_stale(plugin_dir)
         ):
             return False
     except OSError:

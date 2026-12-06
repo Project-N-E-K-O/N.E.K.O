@@ -479,7 +479,7 @@ class PluginCodeCatalog:
     # Discovery & unmanaged manual drop-in scanning
     # ------------------------------------------------------------------
 
-    def pending_gc_rel_keys(self, snap: dict[str, Any] | None = None) -> set[str]:
+    def pending_gc_rel_keys(self, snap: Mapping[str, Any] | None = None) -> set[str]:
         if snap is None:
             snap = self.healthy_snapshot()
         if snap is None:
@@ -492,13 +492,13 @@ class PluginCodeCatalog:
                     result.add(normalize_rel_key(rel))
         return result
 
-    def _pending_gc_rel_keys(self, snap: dict[str, Any] | None) -> set[str]:
+    def _pending_gc_rel_keys(self, snap: Mapping[str, Any] | None) -> set[str]:
         if snap is None:
             return set()
         return self.pending_gc_rel_keys(snap)
 
     def _pending_gc_index(
-        self, snap: dict[str, Any] | None
+        self, snap: Mapping[str, Any] | None
     ) -> tuple[set[str], dict[str, list[str]]]:
         if snap is None:
             return set(), {}
@@ -537,7 +537,7 @@ class PluginCodeCatalog:
         rel_code_path: str,
         abs_dir: Path | None = None,
         *,
-        snap: dict[str, Any] | None = None,
+        snap: Mapping[str, Any] | None = None,
     ) -> bool:
         """Return True if *rel_code_path* (or an alias of the same physical dir) is in ``pending_gc``."""
         rel_posix = str(rel_code_path or "").replace("\\", "/").strip("/")
@@ -560,7 +560,7 @@ class PluginCodeCatalog:
 
     def active_user_install_records(
         self,
-        snap: dict[str, Any] | None = None,
+        snap: Mapping[str, Any] | None = None,
     ) -> list[tuple[str, dict[str, Any]]]:
         """Return ``[(plugin_id, install_dict), ...]`` for active user installs."""
         if snap is None:
@@ -608,7 +608,7 @@ class PluginCodeCatalog:
 
     def _active_user_install_records(
         self,
-        snap: dict[str, Any] | None,
+        snap: Mapping[str, Any] | None,
     ) -> list[tuple[str, dict[str, Any]]]:
         if snap is None:
             return []
@@ -706,7 +706,10 @@ class PluginCodeCatalog:
             pending_gc_keys=pending_gc_keys,
         )
 
-    def scan_unmanaged_manual_dropins(self) -> list[Path]:
+    def scan_unmanaged_manual_dropins(
+        self,
+        snap: Mapping[str, Any] | None = None,
+    ) -> list[Path]:
         """Scan immediate ``<exec_root>/<dir>/plugin.toml`` for untracked manual drop-ins.
 
         Strictly skips:
@@ -721,9 +724,13 @@ class PluginCodeCatalog:
         if not exec_root.is_dir() or is_symlink_or_reparse_point(exec_root):
             return []
 
-        snap = self.healthy_snapshot()
-        pending_gc_exact, pending_gc_norm = self._pending_gc_index(snap)
-        user_records = self.active_user_install_records(snap) if snap is not None else []
+        effective_snap = snap if snap is not None else self.healthy_snapshot()
+        pending_gc_exact, pending_gc_norm = self._pending_gc_index(effective_snap)
+        user_records = (
+            self.active_user_install_records(effective_snap)
+            if effective_snap is not None
+            else []
+        )
         tracked_exact: set[str] = set()
         tracked_norm: dict[str, list[Path]] = {}
         for _pid, inst in user_records:
@@ -888,7 +895,8 @@ class PluginCodeCatalog:
             )
 
         # 2. Unmanaged manual drop-ins in user_exec_root
-        for dropin_dir in self.scan_unmanaged_manual_dropins():
+        dropin_snap: Mapping[str, Any] = snap if snap is not None else {}
+        for dropin_dir in self.scan_unmanaged_manual_dropins(snap=dropin_snap):
             plugin_id = _read_manifest_plugin_id(dropin_dir) or dropin_dir.name
             _append(
                 PluginCodeCandidate(

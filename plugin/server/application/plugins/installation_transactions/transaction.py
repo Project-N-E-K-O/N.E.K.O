@@ -943,119 +943,132 @@ class PluginInstallationTransaction:
                             type(stop_exc).__name__,
                         )
 
-                # Single atomic RollbackFlip back to pre-commit HostStateStore snapshot
-                now_iso = _utc_now_iso()
-                rollback_flip_succeeded = False
-                rollback_perms_changed = False
+                if stopped_new_host:
+                    # Single atomic RollbackFlip back to pre-commit HostStateStore snapshot
+                    # only after confirming the newly started host is stopped.
+                    now_iso = _utc_now_iso()
+                    rollback_flip_succeeded = False
+                    rollback_perms_changed = False
 
-                def _apply_rollback_flip(draft: dict[str, Any]) -> None:
-                    nonlocal rollback_perms_changed
-                    before_perms = copy.deepcopy(
-                        (draft["plugins"].get(plugin_id) or {}).get("permissions")
-                        if isinstance(draft["plugins"].get(plugin_id), Mapping)
-                        else None
-                    )
-                    installs = draft.setdefault("installs", {})
-                    rollback_new_key = make_install_key("user", new_rel_code_path)
-                    installs.pop(rollback_new_key, None)
-                    if old_install_key is not None and old_install is not None:
-                        installs[old_install_key] = copy.deepcopy(old_install)
-                    for disp_key, disp_inst in displaced_installs:
-                        if disp_key != rollback_new_key and disp_key not in installs:
-                            installs[disp_key] = copy.deepcopy(disp_inst)
-                    if old_entry is not None:
-                        draft["plugins"][plugin_id] = copy.deepcopy(old_entry)
-                    else:
-                        draft["plugins"].pop(plugin_id, None)
-                    after_perms = (
-                        draft["plugins"][plugin_id].get("permissions")
-                        if isinstance(draft["plugins"].get(plugin_id), Mapping)
-                        else None
-                    )
-                    rollback_perms_changed = commit_perms_changed or (
-                        before_perms != after_perms
-                    )
-                    if old_rel_code_path is not None:
-                        remove_pending_gc_in_draft(draft, old_rel_code_path)
-                    if displaced_rel is not None:
-                        norm_displaced = normalize_rel_key(displaced_rel)
-                        norm_new = normalize_rel_key(new_rel_code_path)
-                        norm_old = (
-                            normalize_rel_key(old_rel_code_path)
-                            if old_rel_code_path is not None
+                    def _apply_rollback_flip(draft: dict[str, Any]) -> None:
+                        nonlocal rollback_perms_changed
+                        before_perms = copy.deepcopy(
+                            (draft["plugins"].get(plugin_id) or {}).get("permissions")
+                            if isinstance(draft["plugins"].get(plugin_id), Mapping)
                             else None
                         )
-                        if norm_displaced != norm_new and (
-                            norm_old is None or norm_displaced != norm_old
-                        ):
-                            remove_pending_gc_in_draft(draft, displaced_rel)
-                    enqueue_pending_gc_in_draft(
-                        draft,
-                        new_rel_code_path,
-                        kind="code_gen",
-                        now_iso=now_iso,
-                    )
-
-                try:
-                    await asyncio.to_thread(store.mutate, _apply_rollback_flip)
-                    rollback_flip_succeeded = True
-                except Exception as flip_exc:
-                    recovered = False
-                    logger.error(
-                        "rollback HostStateStore flip failed plugin_id={} err_type={}",
-                        plugin_id,
-                        type(flip_exc).__name__,
-                    )
-                else:
-                    if rollback_perms_changed:
-                        _plugin_permissions.notify_permissions_changed(frozenset({plugin_id}))
-
-                try:
-                    await asyncio.to_thread(self._evict_modules, plugin_id)
-                except Exception as evict_exc:
-                    recovered = False
-                    logger.error(
-                        "rollback module eviction failed plugin_id={} err_type={}",
-                        plugin_id,
-                        type(evict_exc).__name__,
-                    )
-
-                if self._refresh_registry is not None:
-                    try:
-                        await self._refresh_registry()
-                    except Exception as refresh_exc:
-                        recovered = False
-                        logger.error(
-                            "rollback registry refresh failed plugin_id={} err_type={}",
-                            plugin_id,
-                            type(refresh_exc).__name__,
+                        installs = draft.setdefault("installs", {})
+                        rollback_new_key = make_install_key("user", new_rel_code_path)
+                        installs.pop(rollback_new_key, None)
+                        if old_install_key is not None and old_install is not None:
+                            installs[old_install_key] = copy.deepcopy(old_install)
+                        for disp_key, disp_inst in displaced_installs:
+                            if disp_key != rollback_new_key and disp_key not in installs:
+                                installs[disp_key] = copy.deepcopy(disp_inst)
+                        if old_entry is not None:
+                            draft["plugins"][plugin_id] = copy.deepcopy(old_entry)
+                        else:
+                            draft["plugins"].pop(plugin_id, None)
+                        after_perms = (
+                            draft["plugins"][plugin_id].get("permissions")
+                            if isinstance(draft["plugins"].get(plugin_id), Mapping)
+                            else None
+                        )
+                        rollback_perms_changed = commit_perms_changed or (
+                            before_perms != after_perms
+                        )
+                        if old_rel_code_path is not None:
+                            remove_pending_gc_in_draft(draft, old_rel_code_path)
+                        if displaced_rel is not None:
+                            norm_displaced = normalize_rel_key(displaced_rel)
+                            norm_new = normalize_rel_key(new_rel_code_path)
+                            norm_old = (
+                                normalize_rel_key(old_rel_code_path)
+                                if old_rel_code_path is not None
+                                else None
+                            )
+                            if norm_displaced != norm_new and (
+                                norm_old is None or norm_displaced != norm_old
+                            ):
+                                remove_pending_gc_in_draft(draft, displaced_rel)
+                        enqueue_pending_gc_in_draft(
+                            draft,
+                            new_rel_code_path,
+                            kind="code_gen",
+                            now_iso=now_iso,
                         )
 
-                if was_running and recovered:
                     try:
-                        await self._start_plugin(plugin_id)
-                    except Exception as start_exc:
+                        await asyncio.to_thread(store.mutate, _apply_rollback_flip)
+                        rollback_flip_succeeded = True
+                    except Exception as flip_exc:
                         recovered = False
                         logger.error(
-                            "rollback restart failed plugin_id={} err_type={}",
+                            "rollback HostStateStore flip failed plugin_id={} err_type={}",
                             plugin_id,
-                            type(start_exc).__name__,
+                            type(flip_exc).__name__,
                         )
-                elif was_running:
-                    recovered = False
+                    else:
+                        if rollback_perms_changed:
+                            _plugin_permissions.notify_permissions_changed(frozenset({plugin_id}))
 
-                if (
-                    rollback_flip_succeeded
-                    and migrate_profiles_future is not None
-                    and profiles_path is not None
-                    and not profiles_existed_before
-                ):
-                    with suppress(OSError):
-                        profiles_path.unlink(missing_ok=True)
+                    try:
+                        await asyncio.to_thread(self._evict_modules, plugin_id)
+                    except Exception as evict_exc:
+                        recovered = False
+                        logger.error(
+                            "rollback module eviction failed plugin_id={} err_type={}",
+                            plugin_id,
+                            type(evict_exc).__name__,
+                        )
 
-                if rollback_flip_succeeded and stopped_new_host:
-                    with suppress(Exception):
-                        await asyncio.to_thread(self.gc.run)
+                    if self._refresh_registry is not None:
+                        try:
+                            await self._refresh_registry()
+                        except Exception as refresh_exc:
+                            recovered = False
+                            logger.error(
+                                "rollback registry refresh failed plugin_id={} err_type={}",
+                                plugin_id,
+                                type(refresh_exc).__name__,
+                            )
+
+                    if (
+                        rollback_flip_succeeded
+                        and migrate_profiles_future is not None
+                        and profiles_path is not None
+                        and not profiles_existed_before
+                    ):
+                        try:
+                            profiles_path.unlink(missing_ok=True)
+                        except OSError as unlink_exc:
+                            still_exists = True
+                            with suppress(OSError):
+                                still_exists = profiles_path.exists()
+                            if still_exists:
+                                recovered = False
+                                logger.error(
+                                    "rollback failed to remove newly created profiles.toml plugin_id={} err_type={}",
+                                    plugin_id,
+                                    type(unlink_exc).__name__,
+                                )
+
+                    if was_running and recovered:
+                        try:
+                            await self._start_plugin(plugin_id)
+                        except Exception as start_exc:
+                            recovered = False
+                            logger.error(
+                                "rollback restart failed plugin_id={} err_type={}",
+                                plugin_id,
+                                type(start_exc).__name__,
+                            )
+                    elif was_running:
+                        recovered = False
+
+                    if rollback_flip_succeeded:
+                        with suppress(Exception):
+                            await asyncio.to_thread(self.gc.run)
             else:
                 # Crash/failure before atomic flip: HostStateStore was untouched.
                 await asyncio.to_thread(

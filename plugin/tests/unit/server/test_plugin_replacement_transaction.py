@@ -1221,8 +1221,11 @@ async def test_rollback_skips_old_restart_and_gc_when_stopping_new_host_fails(
     assert gc_calls == 0
     assert new_dirs[0].is_dir()
     assert old_dir.is_dir()
-    assert store.get_install_record("demo")["rel_code_path"] == old_rel
-    assert [item["rel_path"] for item in store.list_pending_gc()] == [new_rel]
+    assert store.get_install_record("demo")["rel_code_path"] == new_rel
+    assert all(item["rel_path"] != new_rel for item in store.list_pending_gc())
+    # Running GC afterwards must still preserve the still-running new generation.
+    real_gc_run()
+    assert new_dirs[0].is_dir()
 
 
 @pytest.mark.asyncio
@@ -1335,5 +1338,137 @@ async def test_rollback_preserves_preexisting_profiles_toml(
 
     assert profiles_path.is_file()
     assert profiles_path.read_text(encoding="utf-8") == original_content
+    assert store.get_install_record("demo")["rel_code_path"] == old_rel
+    assert old_dir.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_rollback_deletes_new_profiles_toml_before_restarting_old_host(
+    tmp_path: Path,
+) -> None:
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    old_rel, old_dir = _seed_active_generation(catalog, store)
+    profiles_path = tmp_path / "state" / "plugins" / "demo" / "config" / "profiles.toml"
+    assert not profiles_path.exists()
+
+    events: list[tuple[str, bool]] = []
+
+    async def _is_running(_pid: str) -> bool:
+        return True
+
+    async def _stop(_pid: str) -> None:
+        return None
+
+    async def _start(_pid: str) -> None:
+        current_rel = store.get_install_record("demo")["rel_code_path"]
+        events.append((current_rel, profiles_path.exists()))
+
+    def _create_profiles_then_fail(_pid: str, manifest_path: Path) -> bool:
+        if manifest_path.parent == old_dir:
+            return False
+        profiles_path.parent.mkdir(parents=True, exist_ok=True)
+        profiles_path.write_text('[config_profiles]\nactive = "new"\n', encoding="utf-8")
+        raise RuntimeError("migrate profiles failed after writing profiles.toml")
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=_is_running,
+        stop_plugin=_stop,
+        start_plugin=_start,
+        refresh_registry=None,
+        evict_modules=lambda _pid: None,
+        migrate_profiles_fn=_create_profiles_then_fail,
+        check_root_separation=False,
+    )
+
+    new_dirs: list[Path] = []
+
+    async def _prepare(new_dir: Path) -> dict[str, object]:
+        new_dirs.append(new_dir)
+        (new_dir / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+        return {}
+
+    with pytest.raises(InstallTransactionError) as exc_info:
+        await tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=_prepare,
+        )
+
+    _root_id, new_rel = catalog.rel_code_path_for(new_dirs[0])
+    assert exc_info.value.stage == "migrate_profiles"
+    assert exc_info.value.rollback_status == "completed"
+    assert not profiles_path.exists()
+    assert events == [(new_rel, False), (old_rel, False)]
+
+
+@pytest.mark.asyncio
+async def test_rollback_marks_incomplete_and_skips_old_restart_when_profiles_unlink_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    old_rel, old_dir = _seed_active_generation(catalog, store)
+    profiles_path = tmp_path / "state" / "plugins" / "demo" / "config" / "profiles.toml"
+    assert not profiles_path.exists()
+
+    started_rels: list[str] = []
+
+    async def _is_running(_pid: str) -> bool:
+        return True
+
+    async def _stop(_pid: str) -> None:
+        return None
+
+    async def _start(_pid: str) -> None:
+        started_rels.append(store.get_install_record("demo")["rel_code_path"])
+
+    def _create_profiles_then_fail(_pid: str, manifest_path: Path) -> bool:
+        if manifest_path.parent == old_dir:
+            return False
+        profiles_path.parent.mkdir(parents=True, exist_ok=True)
+        profiles_path.write_text('[config_profiles]\nactive = "new"\n', encoding="utf-8")
+        raise RuntimeError("migrate profiles failed after writing profiles.toml")
+
+    orig_unlink = Path.unlink
+
+    def _fail_profiles_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == profiles_path:
+            raise PermissionError("locked profiles.toml")
+        orig_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", _fail_profiles_unlink)
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=_is_running,
+        stop_plugin=_stop,
+        start_plugin=_start,
+        refresh_registry=None,
+        evict_modules=lambda _pid: None,
+        migrate_profiles_fn=_create_profiles_then_fail,
+        check_root_separation=False,
+    )
+
+    new_dirs: list[Path] = []
+
+    async def _prepare(new_dir: Path) -> dict[str, object]:
+        new_dirs.append(new_dir)
+        (new_dir / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+        return {}
+
+    with pytest.raises(InstallTransactionError) as exc_info:
+        await tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=_prepare,
+        )
+
+    _root_id, new_rel = catalog.rel_code_path_for(new_dirs[0])
+    assert exc_info.value.stage == "migrate_profiles"
+    assert exc_info.value.rollback_status == "incomplete"
+    # Old host must NOT be restarted with the new generation's profiles.toml still on disk.
+    assert started_rels == [new_rel]
+    assert profiles_path.is_file()
     assert store.get_install_record("demo")["rel_code_path"] == old_rel
     assert old_dir.is_dir()

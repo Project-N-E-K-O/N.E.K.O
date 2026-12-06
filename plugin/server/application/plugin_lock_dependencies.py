@@ -373,10 +373,19 @@ def _find_running_plugin_using_vendor_key(
     for pid, host_obj in running_hosts:
         if pid == exclude_plugin_id:
             continue
+        is_alive = getattr(host_obj, "is_alive", None)
+        if callable(is_alive) and not is_alive():
+            continue
         startup_opts = getattr(host_obj, "_startup_options", None)
-        host_vk = startup_opts.get("vendor_key") if isinstance(startup_opts, Mapping) else None
-        if isinstance(host_vk, str) and host_vk.strip() == vendor_key:
-            return pid
+        opts_vk = (
+            str(startup_opts.get("vendor_key") or "").strip()
+            if isinstance(startup_opts, Mapping)
+            else ""
+        )
+        if opts_vk:
+            if opts_vk == vendor_key:
+                return pid
+            continue
         for _install_key, inst in iter_installs_in_doc(
             snap, root_id="user", include_removed=False, plugin_id=pid
         ):

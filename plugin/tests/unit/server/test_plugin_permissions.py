@@ -2509,3 +2509,122 @@ def test_source_cache_invalidates_on_snapshot_epoch_change_at_same_state_rev(
     restored = permission_service.current_source("demo")
     assert store.state_rev == rev_before
     assert restored == PluginSource("market", "mkt-restored")
+
+
+def test_current_source_user_gen_prefers_exact_rel_key_and_checks_same_physical_path(
+    monkeypatch, tmp_path: Path
+):
+    import unicodedata
+
+    from plugin.server.application.install_source.manager import InstallSourceManager
+    from plugin.server.application.install_source.scanner import PluginDirectoryScanner
+    from plugin.server.infrastructure import config_paths
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+    )
+
+    user_root = tmp_path / "user_plugins"
+    builtin_root = tmp_path / "builtin_plugins"
+    builtin_root.mkdir(parents=True)
+
+    nfc_name = unicodedata.normalize("NFC", "café")
+    nfd_name = unicodedata.normalize("NFD", "café")
+    assert nfc_name != nfd_name
+    nfc_rel = f".g/11223344/{nfc_name}"
+    nfd_rel = f".g/11223344/{nfd_name}"
+
+    nfc_dir = user_root / ".g" / "11223344" / nfc_name
+    nfc_dir.mkdir(parents=True)
+    manifest = nfc_dir / "plugin.toml"
+    manifest.write_text(
+        '[plugin]\nid = "demo"\nname = "Demo"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+
+    def _seed_both(draft: dict, *, nfc_pid: str = "demo") -> None:
+        draft["installs"] = {
+            make_install_key("user", nfc_rel): {
+                "root_id": "user",
+                "rel_code_path": nfc_rel,
+                "plugin_id": nfc_pid,
+                "channel": "imported",
+                "reason": "user_requested",
+                "source_detail": {
+                    "package_filename": "nfc.neko",
+                    "package_sha256": "aa" * 32,
+                },
+                "vendor_key": None,
+                "installed_at": "2026-01-01T00:00:00Z",
+                "updated_at": "2026-01-01T00:00:00Z",
+                "removed": False,
+            },
+            make_install_key("user", nfd_rel): {
+                "root_id": "user",
+                "rel_code_path": nfd_rel,
+                "plugin_id": "demo",
+                "channel": "market",
+                "reason": "user_requested",
+                "source_detail": {
+                    "plugin_market_id": "mkt-nfd",
+                    "version": "2.0.0",
+                    "channel": "stable",
+                    "package_url": "https://example.invalid/nfd.zip",
+                    "package_sha256": "bb" * 32,
+                    "payload_hash": "cc" * 32,
+                    "published_at": "2026-02-01T00:00:00Z",
+                },
+                "vendor_key": None,
+                "installed_at": "2026-02-01T00:00:00Z",
+                "updated_at": "2026-02-01T00:00:00Z",
+                "removed": False,
+            },
+        }
+
+    store.mutate(_seed_both)
+    mgr = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=user_root,
+        scanner=PluginDirectoryScanner(builtin_root, user_root, host_state_store=store),
+        host_state_store=store,
+    )
+    mgr.load()
+
+    monkeypatch.setattr(
+        config_paths, "_registered_plugin_config_candidates", lambda _pid: (str(manifest),)
+    )
+    monkeypatch.setattr(permission_service, "_source_cache", {})
+    monkeypatch.setattr(install_source_module, "get_install_source_manager", lambda: mgr)
+
+    # 1. Manager entries path: exact NFC key must win over newer NFD alias.
+    assert permission_service.current_source("demo") == PluginSource("imported", "aa" * 32)
+
+    # Exact entry belonging to a different plugin must reject rather than fall back to NFD alias.
+    store.mutate(lambda d: _seed_both(d, nfc_pid="other_plugin"))
+    assert permission_service.current_source("demo") is None
+
+    # 2. HostStateStore snapshot branch (when list_entries does not yield the entry):
+    store.mutate(lambda d: _seed_both(d, nfc_pid="demo"))
+    monkeypatch.setattr(mgr, "list_entries", lambda **_kwargs: [])
+    permission_service._source_cache.clear()
+    assert permission_service.current_source("demo") == PluginSource("imported", "aa" * 32)
+
+    store.mutate(lambda d: _seed_both(d, nfc_pid="other_plugin"))
+    permission_service._source_cache.clear()
+    assert permission_service.current_source("demo") is None
+
+    # 3. Normalized fallback requires same_physical_path when exact key is absent.
+    def _seed_only_nfd(draft: dict) -> None:
+        draft["installs"].pop(make_install_key("user", nfc_rel), None)
+
+    store.mutate(_seed_only_nfd)
+    monkeypatch.setattr(permission_service, "same_physical_path", lambda _a, _b: False)
+    permission_service._source_cache.clear()
+    assert permission_service.current_source("demo") is None
+
+    monkeypatch.setattr(permission_service, "same_physical_path", lambda _a, _b: True)
+    permission_service._source_cache.clear()
+    assert permission_service.current_source("demo") == PluginSource("market", "mkt-nfd")

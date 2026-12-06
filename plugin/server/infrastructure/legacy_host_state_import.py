@@ -63,6 +63,7 @@ from contextlib import nullcontext, suppress
 import copy
 import json
 import os
+import re
 import shutil
 import tomllib
 from dataclasses import dataclass
@@ -121,6 +122,7 @@ _SWITCH_SCHEMA_VERSION = 1
 _AUTOSTART_SCHEMA_VERSION = 1
 _LAYOUT_LEDGER_VERSION = 1
 _STORED_GRANT_STATES = frozenset({"granted", "denied", "undecided"})
+GENERATION_ID_RE = re.compile(r"^[0-9a-f]{8}$")
 
 
 @dataclass(frozen=True)
@@ -732,21 +734,23 @@ def _ledger_entry_belongs_to_exec_root(
         return False
     try:
         resolved_root = user_exec_root.expanduser().resolve(strict=False)
-        expected_destination = (resolved_root / plugin_id).resolve(strict=False)
         recorded_destination = Path(recorded_new_path).expanduser().resolve(strict=False)
+        comp_rel_parts = (
+            Path(_comparable_path_identity(recorded_destination))
+            .relative_to(Path(_comparable_path_identity(resolved_root)))
+            .parts
+        )
     except (OSError, RuntimeError, ValueError):
         return False
-    if _comparable_path_identity(recorded_destination) == _comparable_path_identity(
-        expected_destination
-    ):
-        return True
-    try:
-        rel_parts = Path(_comparable_path_identity(recorded_destination)).relative_to(
-            Path(_comparable_path_identity(resolved_root))
-        ).parts
-    except ValueError:
+    if not comp_rel_parts:
         return False
-    return bool(rel_parts) and recorded_destination.name == plugin_id
+    rel_parts = recorded_destination.parts[-len(comp_rel_parts) :]
+    return (len(rel_parts) == 1 and rel_parts[0] == plugin_id) or (
+        len(rel_parts) == 3
+        and rel_parts[0] == ".g"
+        and GENERATION_ID_RE.fullmatch(rel_parts[1]) is not None
+        and rel_parts[2] == plugin_id
+    )
 
 
 def _parse_legacy_layout_ledger(

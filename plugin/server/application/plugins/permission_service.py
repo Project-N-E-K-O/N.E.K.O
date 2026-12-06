@@ -24,13 +24,17 @@ from pathlib import Path
 import unicodedata
 
 from plugin.logging_config import get_logger
-from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+from plugin.server.application.plugins.code_catalog import (
+    PluginCodeCatalog,
+    same_physical_path,
+)
 from plugin.server.domain.errors import ServerDomainError
 from plugin.sdk.shared.permissions.catalog import PERMISSIONS
 from plugin.sdk.shared.permissions.state import PermissionState
 from plugin.server.infrastructure.host_state_store import (
     HOST_STATE_CORRUPT,
     HOST_STATE_UNSUPPORTED_VERSION,
+    make_install_key,
 )
 from plugin.server.infrastructure.plugin_permissions import (
     CONDITION_IN_USE,
@@ -265,6 +269,70 @@ def current_source(plugin_id: str) -> PluginSource | None:
     return source
 
 
+def _resolve_user_gen_source(
+    plugin_id: str,
+    directory: Path,
+    catalog: PluginCodeCatalog,
+    manager,
+    pinned: dict[str, object],
+) -> PluginSource | None:
+    try:
+        _root_id, rel_code_path = catalog.rel_code_path_for(directory)
+    except ValueError:
+        return None
+    rel_posix = rel_code_path.replace("\\", "/").strip("/")
+    target_rel_key = _norm_rel_key(rel_posix)
+
+    user_entries = [
+        entry
+        for entry in manager.list_entries(include_removed=False, **pinned)
+        if entry.root_id == "user"
+    ]
+    for entry in user_entries:
+        if entry.directory_name.replace("\\", "/").strip("/") == rel_posix:
+            if entry.plugin_id in ("", plugin_id):
+                return _source_of(entry)
+            return None
+    for entry in user_entries:
+        if _norm_rel_key(entry.directory_name) != target_rel_key:
+            continue
+        try:
+            cand_dir = catalog.resolve_rel_code_path(entry.directory_name, root_id="user")
+        except ValueError:
+            continue
+        if same_physical_path(directory, cand_dir):
+            if entry.plugin_id in ("", plugin_id):
+                return _source_of(entry)
+            return None
+
+    host_store = getattr(manager, "host_state_store", None)
+    if host_store is not None and not host_store.corrupt_locked:
+        exact_inst = host_store.get_install_by_key(make_install_key("user", rel_posix))
+        if (
+            isinstance(exact_inst, Mapping)
+            and not bool(exact_inst.get("removed", False))
+            and exact_inst.get("root_id") == "user"
+        ):
+            stored_pid = str(exact_inst.get("plugin_id") or "")
+            if stored_pid in ("", plugin_id):
+                return _source_from_install_mapping(exact_inst)
+            return None
+        for _key, inst in host_store.iter_installs(root_id="user", include_removed=False):
+            cand_rel = inst.get("rel_code_path")
+            if not isinstance(cand_rel, str) or _norm_rel_key(cand_rel) != target_rel_key:
+                continue
+            try:
+                cand_dir = catalog.resolve_rel_code_path(cand_rel, root_id="user")
+            except ValueError:
+                continue
+            if same_physical_path(directory, cand_dir):
+                stored_pid = str(inst.get("plugin_id") or "")
+                if stored_pid in ("", plugin_id):
+                    return _source_from_install_mapping(inst)
+                return None
+    return None
+
+
 def _resolve_source(
     plugin_id: str, manager, candidates: tuple[object, ...], snapshot: object = None
 ) -> PluginSource | None:
@@ -277,33 +345,7 @@ def _resolve_source(
     if directory is not None:
         catalog = _catalog_for_manager(manager)
         if catalog.classify_path(directory) == "user_gen":
-            try:
-                _root_id, rel_code_path = catalog.rel_code_path_for(directory)
-            except ValueError:
-                return None
-            target_rel_key = _norm_rel_key(rel_code_path)
-            for entry in manager.list_entries(include_removed=False, **pinned):
-                if (
-                    entry.root_id == "user"
-                    and _norm_rel_key(entry.directory_name) == target_rel_key
-                ):
-                    if entry.plugin_id in ("", plugin_id):
-                        return _source_of(entry)
-                    return None
-            host_store = getattr(manager, "host_state_store", None)
-            if host_store is not None and not host_store.corrupt_locked:
-                inst = host_store.get_install_record(plugin_id)
-                if (
-                    isinstance(inst, Mapping)
-                    and not bool(inst.get("removed", False))
-                    and inst.get("root_id") == "user"
-                    and isinstance(inst.get("rel_code_path"), str)
-                    and _norm_rel_key(inst["rel_code_path"]) == target_rel_key
-                ):
-                    stored_pid = str(inst.get("plugin_id") or "")
-                    if stored_pid in ("", plugin_id):
-                        return _source_from_install_mapping(inst)
-            return None
+            return _resolve_user_gen_source(plugin_id, directory, catalog, manager, pinned)
         try:
             # The directory comes from the key's resolved paths: classify it
             # as it is, not wherever a link points by now.

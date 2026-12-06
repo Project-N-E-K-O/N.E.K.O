@@ -1383,3 +1383,84 @@ def test_autostart_pending_skips_non_string_items_cleanly(tmp_path: Path):
     assert not store.corrupt_locked
     assert set(store.snapshot()["plugins"].keys()) == {"valid_pending"}
     assert store.is_autostart_approved("valid_pending") is False
+
+
+def test_ledger_entry_belongs_to_exec_root_accepts_only_flat_or_valid_gen_paths(tmp_path: Path):
+    data_root, config_dir, store = _make_store(tmp_path)
+    exec_root = data_root / ".neko-plugin-installations" / "plugins"
+    other_exec = tmp_path / "other_exec"
+
+    _write_json(
+        data_root / LEGACY_LAYOUT_LEDGER_FILENAME,
+        {
+            "version": 1,
+            "entries": [
+                {
+                    "plugin_id": "flat_ok",
+                    "old_path": str(tmp_path / "old" / "flat_ok"),
+                    "new_path": str(exec_root / "flat_ok"),
+                    "manifest_sha256": "0" * 64,
+                    "migrated_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "plugin_id": "gen_ok",
+                    "old_path": str(tmp_path / "old" / "gen_ok"),
+                    "new_path": str(exec_root / ".g" / "a1b2c3d4" / "gen_ok"),
+                    "manifest_sha256": "1" * 64,
+                    "migrated_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "plugin_id": "nested_reject",
+                    "old_path": str(tmp_path / "old" / "nested_reject"),
+                    "new_path": str(exec_root / "team" / "nested_reject"),
+                    "manifest_sha256": "2" * 64,
+                    "migrated_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "plugin_id": "bad_gen_id",
+                    "old_path": str(tmp_path / "old" / "bad_gen_id"),
+                    "new_path": str(exec_root / ".g" / "not-hex8" / "bad_gen_id"),
+                    "manifest_sha256": "3" * 64,
+                    "migrated_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "plugin_id": "upper_gen_id",
+                    "old_path": str(tmp_path / "old" / "upper_gen_id"),
+                    "new_path": str(exec_root / ".g" / "A1B2C3D4" / "upper_gen_id"),
+                    "manifest_sha256": "4" * 64,
+                    "migrated_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "plugin_id": "gen_too_deep",
+                    "old_path": str(tmp_path / "old" / "gen_too_deep"),
+                    "new_path": str(exec_root / ".g" / "a1b2c3d4" / "team" / "gen_too_deep"),
+                    "manifest_sha256": "5" * 64,
+                    "migrated_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "plugin_id": "wrong_dir_name",
+                    "old_path": str(tmp_path / "old" / "wrong_dir_name"),
+                    "new_path": str(exec_root / ".g" / "a1b2c3d4" / "other_name"),
+                    "manifest_sha256": "6" * 64,
+                    "migrated_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "plugin_id": "outside_root",
+                    "old_path": str(tmp_path / "old" / "outside_root"),
+                    "new_path": str(other_exec / "outside_root"),
+                    "manifest_sha256": "7" * 64,
+                    "migrated_at": "2026-01-01T00:00:00Z",
+                },
+            ],
+        },
+    )
+
+    result = ensure_imported_or_load(
+        store,
+        data_root=data_root,
+        config_dir=config_dir,
+        user_exec_root=exec_root,
+    )
+
+    assert result.status == "imported"
+    assert store.list_legacy_layout_migrated_ids() == ["flat_ok", "gen_ok"]
