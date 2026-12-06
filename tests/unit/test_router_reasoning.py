@@ -318,6 +318,18 @@ def test_requesty_clamps_effort_below_floor():
 
 
 @pytest.mark.unit
+def test_requesty_minimax_m4_rewrites_only_below_floor_efforts():
+    """The reported routed model sends valid top-level effort on the SDK wire."""
+    efforts = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+    bodies, _ = _wire_bodies("minimax/MiniMax-M4", REQUESTY, (
+        {"extra_body": {"reasoning": {"effort": effort}, "reasoning_split": True}}
+        for effort in efforts
+    ))
+    assert [body["reasoning_effort"] for body in bodies] == ["low", "low", *efforts[2:]]
+    assert all(body["reasoning_split"] is True and "reasoning" not in body for body in bodies)
+
+
+@pytest.mark.unit
 def test_focus_overrides_follow_router_host():
     """Focus on a router id uses the host-resolved form and only reserves headroom when it differs."""
     overrides = OmniOfflineClient._focus_stream_overrides(
