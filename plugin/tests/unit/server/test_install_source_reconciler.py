@@ -74,6 +74,9 @@ def test_install_source_manager_persists_to_host_state_without_absolute_paths(tm
         package_sha256="ab" * 32,
         profile_dir=str(tmp_path / "profiles" / "demo_plugin"),
     )
+    manager.host_state_store.mutate(
+        lambda draft: draft["legacy_layout_migrated_ids"].append("demo_plugin")
+    )
 
     assert manager.state_rev > rev0
     assert host_state_path.is_file()
@@ -81,6 +84,8 @@ def test_install_source_manager_persists_to_host_state_without_absolute_paths(tm
     install_rec = raw["installs"]["user:demo_plugin"]
     assert install_rec["rel_code_path"] == "demo_plugin"
     assert "profile_dir" not in install_rec
+    assert raw["legacy_layout_migrated_ids"] == ["demo_plugin"]
+    assert manager.list_legacy_layout_migrated_ids() == ["demo_plugin"]
     assert str(tmp_path) not in host_state_path.read_text(encoding="utf-8")
 
 

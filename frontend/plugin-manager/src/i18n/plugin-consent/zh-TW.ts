@@ -20,7 +20,8 @@ const messages: PluginConsentMessages = {
   errors: {
     sourceUnknown: '無法確認此外掛目前的安裝來源，為保護你已授予的權限，本次替換已停止，外掛保持原樣。解除安裝此外掛後重新安裝即可恢復。',
     readFailed: '暫時無法讀取外掛權限記錄，沒有做任何變更。請稍後再試。',
-    corrupt: '外掛宿主狀態檔（plugin_host_state.json）已損壞，無法讀取，操作已停止。請將此檔案從 N.E.K.O 資料目錄移走後重新啟動 N.E.K.O，外掛可能會重新詢問權限。',
+    corrupt: '外掛狀態檔（plugin_host_state.json 或匯入的舊版狀態檔）已損壞，無法讀取，操作已停止。請查看伺服器日誌，並在修復損壞檔案或聯繫支援前先做好備份。',
+    corruptFile: '外掛狀態檔（{file}）已損壞，無法讀取，操作已停止。請查看伺服器日誌，並在修復 {file} 或聯繫支援前先做好備份。',
     unsupportedVersion: '外掛權限記錄由較新版本的 N.E.K.O 儲存，目前版本無法讀取，操作已停止。請將 N.E.K.O 更新到最新版本後再試。',
     writeFailed: '無法儲存外掛權限記錄，沒有做任何變更。請檢查磁碟空間和 N.E.K.O 資料目錄的寫入權限後再試。',
   },

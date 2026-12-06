@@ -21,3 +21,38 @@ export function permissionErrorKey(code: unknown): string | null {
   const normalized = String(code || '').trim().toLowerCase()
   return Object.hasOwn(PERMISSION_ERROR_KEYS, normalized) ? PERMISSION_ERROR_KEYS[normalized] : null
 }
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function sanitizePermissionErrorFile(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (!trimmed || trimmed === '.' || trimmed === '..') return null
+  if (/[/\\:\x00-\x1f\x7f]/.test(trimmed)) return null
+  return trimmed
+}
+
+/**
+ * Extract a single-segment filename from an Axios permission/host-state error
+ * payload (`details.source_file`, falling back to `details.file` across
+ * `data.details`, `data.detail.details`, and `data.error.details`).
+ */
+export function readPermissionErrorFile(error: unknown): string | null {
+  const data = (error as { response?: { data?: unknown } } | null | undefined)?.response?.data
+  if (!isRecord(data)) return null
+  const detail = isRecord(data.detail) ? data.detail : null
+  const nestedError = isRecord(data.error) ? data.error : null
+  const detailBags = [data.details, detail?.details, nestedError?.details].filter(isRecord)
+  for (const bag of detailBags) {
+    if (typeof bag.source_file === 'string' && bag.source_file.trim()) {
+      return sanitizePermissionErrorFile(bag.source_file)
+    }
+  }
+  for (const bag of detailBags) {
+    const fallback = sanitizePermissionErrorFile(bag.file)
+    if (fallback) return fallback
+  }
+  return null
+}

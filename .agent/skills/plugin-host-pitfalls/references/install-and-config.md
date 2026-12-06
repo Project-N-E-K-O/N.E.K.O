@@ -12,7 +12,7 @@
 
 ## 2. 卸载和包 profile
 
-- 卸载是一个事务（`plugin/server/application/plugins/installation_transactions/uninstall.py`）：先停插件，把代码目录挪到暂存位置，更新安装来源记录，刷新注册表，最后才提交。中途失败按相反顺序还原。提交之后删不掉的暂存目录留有提交标记，之后由 `retry_deferred_plugin_code_cleanup_sync` 重试清理。
+- 卸载是一个事务（`plugin/server/application/plugins/installation_transactions/transaction.py`）：先校验归属与受管路径并停掉插件，再通过单次 `HostStateStore.mutate` 移除安装记录、清理权限与运行时覆盖，并把旧代码目录相对路径记入 `pending_gc`。随后清理运行时缓存、刷新注册表并触发 `PluginGarbageCollector` 清理；若文件被占用删不掉，目录留在 `pending_gc` 中由后续启动 GC 延迟清理。
 - **卸载不碰包 profile 目录。** 包 profile 现在被当作旧的导出物，不是运行时状态，卸载时原样保留，不暂存也不删除。守这条的测试是 `plugin/tests/unit/server/test_package_profile_independence.py`（安装 → 卸载 → 重装，状态保留、包 profile 不受影响）。
 - 安装记录上的 `profile_installed` 是三态（`plugin/server/application/install_source/models.py`）：`None` 表示这一行是在记录 profile 归属之前写下的老行；`True` 表示安装时确实解出过 profile；`False` 表示这个包没有 profile。⚠️ 升级重写这一行时要**沿用**原值，不能把 `None` 塌成 `False`（`install_source/manager.py` 里导入和市场两条写入路径都是这么做的）。改其中一条路径时另一条要一起改。
 - 校验「自己造的暂存目录名」的正则，要和 id 的合法字符集对齐。包 id 允许带点（`plugin/neko_plugin_cli/core/install.py` 的 `_SAFE_PACKAGE_ID_RE`）。不对齐的话，`com.example.foo` 这种 id 留下的暂存目录每次启动都被判成不安全、拒绝清理，永久占盘（`uninstall.py` 里的 `_DEFERRED_PROFILE_STAGING_NAME_PATTERN` 就是为此允许点）。

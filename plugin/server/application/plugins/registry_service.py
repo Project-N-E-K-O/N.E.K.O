@@ -23,7 +23,6 @@ from plugin.core.registry import (
     _find_missing_python_requirements,
     _parse_single_plugin_config,
     is_builtin_plugin_dir,
-    lock_dependencies_stale,
     missing_dependencies_error_type,
     _prepare_plugin_import_roots,
     _resolve_plugin_id_conflict,
@@ -935,9 +934,7 @@ def _build_discovery_payload(
                         plugin_id=plugin_id,
                     )
                 )
-                stale = not missing_requirements and (
-                    pending_lock or lock_dependencies_stale(ctx.toml_path.parent)
-                )
+                stale = not missing_requirements and pending_lock
                 if missing_requirements or stale:
                     error_type = missing_dependencies_error_type(ctx.toml_path.parent)
                     error_message = (

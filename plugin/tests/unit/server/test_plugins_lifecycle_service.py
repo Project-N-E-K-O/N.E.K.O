@@ -201,8 +201,6 @@ class _FakeInstallSourceManager:
         self.active_directory_names = active_directory_names
         self.active_channels = active_channels
         self.list_entries_error = list_entries_error
-        self.marked_removed: list[Path] = []
-        self.restored_entries: list[object] = []
         self.is_degraded = False
 
     def package_id_for_directory(
@@ -4675,3 +4673,144 @@ def test_start_gate_allows_legacy_stale_vendor_when_external_vendor_is_bound(
 
     assert lock_deps.dependencies_pending(plugin_dir, plugin_id="legacy_demo") is False
     assert module._lock_dependencies_pending(plugin_dir, False, plugin_id="legacy_demo") is None
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_legacy_stale_vendor_with_bound_external_vendor_allows_start_and_not_stale(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.neko_plugin_cli.core import uv_lock_install as lock_install
+    from plugin.server.application import plugin_lock_dependencies as lock_deps
+    from plugin.server.application.plugins import registry_service as registry_service_module
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.infrastructure.host_state_store import HostStateStore, make_install_key
+
+    user_exec_root = tmp_path / "user_plugins"
+    plugin_dir = user_exec_root / "legacy_demo"
+    plugin_dir.mkdir(parents=True)
+    config_path = plugin_dir / "plugin.toml"
+    config_path.write_text(
+        "\n".join(
+            [
+                "[plugin]",
+                "id = 'legacy_demo'",
+                "name = 'legacy_demo'",
+                "version = '1.0.0'",
+                "type = 'plugin'",
+                "entry = 'tests.fake:Plugin'",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (plugin_dir / "pyproject.toml").write_text(
+        '[project]\nname = "legacy_demo"\nversion = "1"\n', encoding="utf-8"
+    )
+    (plugin_dir / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+
+    legacy_vendor = plugin_dir / "vendor"
+    legacy_vendor.mkdir()
+    digest = lock_install.lock_sha256(plugin_dir)
+    lock_install.write_lock_marker(legacy_vendor, digest, python="cp27-plan9")
+    assert lock_install.lock_vendor_stale(plugin_dir) is True
+
+    vendor_key = lock_deps.make_vendor_key(digest)
+    ext_vendor = user_exec_root / ".v" / vendor_key
+    ext_vendor.mkdir(parents=True)
+    lock_install.write_lock_marker(ext_vendor, digest)
+
+    store = HostStateStore(path=user_exec_root / ".host_state.json")
+    store.mutate(
+        lambda doc: doc["installs"].update(
+            {
+                make_install_key("user", "legacy_demo"): {
+                    "plugin_id": "legacy_demo",
+                    "root_id": "user",
+                    "rel_code_path": "legacy_demo",
+                    "channel": "imported",
+                    "vendor_key": vendor_key,
+                    "removed": False,
+                }
+            }
+        )
+    )
+    monkeypatch.setattr(lock_deps, "get_host_state_store", lambda: store)
+    monkeypatch.setattr(
+        lock_deps,
+        "PluginCodeCatalog",
+        lambda **_kw: PluginCodeCatalog(user_exec_root=user_exec_root, host_state_store=store),
+    )
+
+    assert registry_module.lock_dependencies_stale(plugin_dir, plugin_id="legacy_demo") is False
+
+    ctx = registry_module.PluginContext(
+        pid="legacy_demo",
+        toml_path=config_path,
+        conf={
+            "plugin": {
+                "id": "legacy_demo",
+                "name": "legacy_demo",
+                "version": "1.0.0",
+                "type": "plugin",
+                "entry": "tests.fake:Plugin",
+            }
+        },
+        pdata={
+            "id": "legacy_demo",
+            "name": "legacy_demo",
+            "version": "1.0.0",
+            "type": "plugin",
+            "entry": "tests.fake:Plugin",
+        },
+        entry="tests.fake:Plugin",
+        dependencies=[],
+        sdk_supported_str=None,
+        sdk_recommended_str=None,
+        sdk_untested_str=None,
+        sdk_conflicts_list=[],
+        enabled=True,
+        auto_start=False,
+        python_requirements=[],
+        python_requirement_paths=[legacy_vendor],
+    )
+    payload = registry_service_module._build_discovery_payload(ctx, plugin_id="legacy_demo")
+    assert "runtime_load_state" not in payload
+    assert "runtime_load_error_type" not in payload
+
+    backup = _backup_lifecycle_state()
+    try:
+        with module.state.acquire_plugins_write_lock():
+            module.state.plugins.clear()
+            module.state.plugins["legacy_demo"] = payload
+        with module.state.acquire_plugin_hosts_write_lock():
+            module.state.plugin_hosts.clear()
+        with module.state.acquire_event_handlers_write_lock():
+            module.state.event_handlers.clear()
+
+        monkeypatch.setattr(module, "_get_plugin_config_path", lambda pid: config_path if pid == "legacy_demo" else None)
+        monkeypatch.setattr(
+            module,
+            "resolve_plugin_config_from_path",
+            lambda *args, **kwargs: {
+                "effective_config": kwargs["base_config"],
+                "warnings": [],
+            },
+        )
+        monkeypatch.setattr(module, "_resolve_plugin_id_conflict", lambda *args, **kwargs: args[0])
+        monkeypatch.setattr(module, "_find_missing_python_requirements", lambda *args, **kwargs: [])
+        monkeypatch.setattr(module, "create_plugin_host", _FakeProcessHost)
+        monkeypatch.setattr(module, "scan_plugin_metadata_isolated", _metadata_scan_for(_FakeAdapterPlugin))
+        monkeypatch.setattr(module, "emit_lifecycle_event", lambda event: None)
+        monkeypatch.setattr(module, "reconcile_permission_source", lambda _pid: None)
+        monkeypatch.setattr(module, "permission_snapshot", lambda _pid: {})
+        monkeypatch.setattr(module, "denied_plugin_ids", lambda _ids: set())
+
+        result = await module.PluginLifecycleService().start_plugin(
+            "legacy_demo",
+            refresh_registry=False,
+        )
+        assert result["success"] is True
+        assert result["plugin_id"] == "legacy_demo"
+    finally:
+        _restore_lifecycle_state(*backup)

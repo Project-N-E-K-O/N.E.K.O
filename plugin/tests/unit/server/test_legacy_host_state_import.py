@@ -450,22 +450,20 @@ def test_3way_matrix_ignores_consents_when_marker_present(tmp_path: Path):
         (LEGACY_PERMISSIONS_FILENAME, "{corrupt json", HOST_STATE_CORRUPT),
         (LEGACY_PERMISSIONS_FILENAME, {"schema_version": 2, "plugins": {}}, HOST_STATE_UNSUPPORTED_VERSION),
         (LEGACY_PERMISSIONS_FILENAME, {"schema_version": 1, "plugins": "not_a_dict"}, HOST_STATE_CORRUPT),
-        # plugin_consents.json (active when perms & marker absent)
-        (LEGACY_CONSENTS_FILENAME, "{corrupt json", HOST_STATE_CORRUPT),
-        (LEGACY_CONSENTS_FILENAME, {"schema_version": 3, "plugins": {}}, HOST_STATE_UNSUPPORTED_VERSION),
         (
-            LEGACY_CONSENTS_FILENAME,
-            {"schema_version": 2, "plugins": {"p": {"decision": "bogus"}}},
+            LEGACY_PERMISSIONS_FILENAME,
+            {"schema_version": 1, "plugins": {"p": {"permissions": {"cap": {"state": "bogus"}}}}},
             HOST_STATE_CORRUPT,
         ),
+        # plugin_consents.json (only newer schema_version fails closed; bad JSON/shape/records skip)
+        (LEGACY_CONSENTS_FILENAME, {"schema_version": 3, "plugins": {}}, HOST_STATE_UNSUPPORTED_VERSION),
         # plugin_autostart_pending.json
         (LEGACY_AUTOSTART_PENDING_FILENAME, "{corrupt json", HOST_STATE_CORRUPT),
         (LEGACY_AUTOSTART_PENDING_FILENAME, {"schema_version": 2, "pending": []}, HOST_STATE_UNSUPPORTED_VERSION),
         (LEGACY_AUTOSTART_PENDING_FILENAME, {"pending": "not_a_list"}, HOST_STATE_CORRUPT),
-        # plugin_runtime_overrides.json
+        # plugin_runtime_overrides.json (top-level/schema strict; per-entry tolerant)
         (LEGACY_RUNTIME_OVERRIDES_FILENAME, "{corrupt json", HOST_STATE_CORRUPT),
         (LEGACY_RUNTIME_OVERRIDES_FILENAME, {"schema_version": 2}, HOST_STATE_UNSUPPORTED_VERSION),
-        (LEGACY_RUNTIME_OVERRIDES_FILENAME, {"alpha": {"enabled": "not_a_bool"}}, HOST_STATE_CORRUPT),
         # plugin_permission_switch.json
         (LEGACY_PERMISSION_SWITCH_FILENAME, "{corrupt json", HOST_STATE_CORRUPT),
         (
@@ -1259,3 +1257,122 @@ def test_p1_14_scoped_archive_isolation_default_exec_lock_and_config_manager_fal
     res_env = ensure_imported_or_load(env_store)
     assert res_env.status == "no_legacy_files"
     assert (global_cfg / LEGACY_PERMISSION_SWITCH_FILENAME).exists()
+
+
+def test_runtime_overrides_tolerates_flawed_entries_while_importing_valid_ones(tmp_path: Path):
+    data_root, config_dir, store = _make_store(tmp_path)
+    _write_json(
+        config_dir / LEGACY_RUNTIME_OVERRIDES_FILENAME,
+        {
+            "schema_version": 1,
+            "": True,
+            "bad_scalar": "yes",
+            "bad_list": [True],
+            "bad_enabled": {"enabled": "not_a_bool", "auto_start": True},
+            "bad_autostart": {"enabled": True, "auto_start": "no"},
+            "unknown_only": {"unknown_key": 123},
+            "ok_bool": True,
+            "ok_dict": {"auto_start": False},
+            "ok_unknown_plus_valid": {"enabled": False, "unknown_flag": "legacy"},
+        },
+    )
+
+    result = ensure_imported_or_load(store, data_root=data_root, config_dir=config_dir)
+
+    assert result.status == "imported"
+    assert not store.corrupt_locked
+    plugins = store.snapshot()["plugins"]
+    assert set(plugins.keys()) == {"ok_bool", "ok_dict", "ok_unknown_plus_valid"}
+    assert plugins["ok_bool"]["runtime"] == {
+        "enabled": True,
+        "auto_start": None,
+        "autostart_gate": "none",
+    }
+    assert plugins["ok_dict"]["runtime"] == {
+        "enabled": None,
+        "auto_start": False,
+        "autostart_gate": "none",
+    }
+    assert plugins["ok_unknown_plus_valid"]["runtime"] == {
+        "enabled": False,
+        "auto_start": None,
+        "autostart_gate": "none",
+    }
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "{corrupt json",
+        [1, 2, 3],
+        {"schema_version": 1, "plugins": {}},
+        {"schema_version": "2", "plugins": {}},
+        {"schema_version": 2, "plugins": "not_a_dict"},
+        {"schema_version": 2},
+    ],
+)
+def test_legacy_consents_bad_json_or_shape_skipped_without_corrupt_lock(
+    tmp_path: Path,
+    payload: object,
+):
+    data_root, config_dir, store = _make_store(tmp_path)
+    consents_file = _write_json(config_dir / LEGACY_CONSENTS_FILENAME, payload)
+
+    result = ensure_imported_or_load(store, data_root=data_root, config_dir=config_dir)
+
+    assert result.status == "imported"
+    assert not store.corrupt_locked
+    assert store.snapshot()["plugins"] == {}
+    assert not consents_file.exists()
+    assert result.archive_dir is not None
+    assert (result.archive_dir / "config" / LEGACY_CONSENTS_FILENAME).is_file()
+
+
+def test_legacy_consents_skips_malformed_plugin_records_while_keeping_valid_ones(tmp_path: Path):
+    data_root, config_dir, store = _make_store(tmp_path)
+    _write_json(
+        config_dir / LEGACY_CONSENTS_FILENAME,
+        {
+            "schema_version": 2,
+            "plugins": {
+                "": {"decision": "approved", "approved_capabilities": ["memory.read"]},
+                "not_a_dict": ["approved"],
+                "bad_decision": {"decision": "bogus"},
+                "bad_caps_type": {"decision": "approved", "approved_capabilities": "memory.read"},
+                "bad_cap_item": {"decision": "approved", "approved_capabilities": ["memory.read", 123]},
+                "good_approved": {
+                    "decision": "approved",
+                    "approved_capabilities": ["memory.read", "unknown.cap"],
+                    "decided_at": "2026-01-02T03:04:05+00:00",
+                },
+                "good_denied": {
+                    "decision": "denied",
+                    "decided_at": "2026-01-03T00:00:00+00:00",
+                },
+            },
+        },
+    )
+
+    result = ensure_imported_or_load(store, data_root=data_root, config_dir=config_dir)
+
+    assert result.status == "imported"
+    assert not store.corrupt_locked
+    plugins = store.snapshot()["plugins"]
+    assert set(plugins.keys()) == {"good_approved", "good_denied"}
+    assert set(store.get_permissions_record("good_approved")["permissions"].keys()) == {MEMORY_READ}
+    assert store.get_permissions_record("good_denied")["legacy_denied"] is True
+
+
+def test_autostart_pending_skips_non_string_items_cleanly(tmp_path: Path):
+    data_root, config_dir, store = _make_store(tmp_path)
+    _write_json(
+        config_dir / LEGACY_AUTOSTART_PENDING_FILENAME,
+        {"schema_version": 1, "pending": [123, None, {"id": "x"}, "  ", "valid_pending"]},
+    )
+
+    result = ensure_imported_or_load(store, data_root=data_root, config_dir=config_dir)
+
+    assert result.status == "imported"
+    assert not store.corrupt_locked
+    assert set(store.snapshot()["plugins"].keys()) == {"valid_pending"}
+    assert store.is_autostart_approved("valid_pending") is False

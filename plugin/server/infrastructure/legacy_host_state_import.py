@@ -28,15 +28,20 @@ Legacy files inspected:
 * ``.neko-plugin-layout-v1.json``
 
 Fail-closed invariants:
-1. If ANY present security/runtime file (``plugin_permissions.json``,
-   ``plugin_consents.json`` when active, ``plugin_autostart_pending.json``,
-   ``plugin_runtime_overrides.json``, ``plugin_permission_switch.json``) or
+1. If ANY present strict security/runtime file (``plugin_permissions.json``,
+   ``plugin_autostart_pending.json``, ``plugin_runtime_overrides.json``
+   top-level/schema, ``plugin_permission_switch.json``) or
    ``plugin_consents.imported.json`` stat check is unreadable, corrupt JSON,
-   invalid schema, or has an unsupported newer schema version:
+   invalid schema, or has an unsupported newer schema version (or active
+   ``plugin_consents.json`` is unreadable or has ``schema_version > 2``):
    - ABORT import;
    - DO NOT write ``plugin_host_state.json``;
    - DO NOT move/modify any legacy files;
    - place ``HostStateStore`` into ``corrupt_locked`` fail-closed mode.
+   Flawed individual entries in ``plugin_runtime_overrides.json``, non-string
+   items in ``plugin_autostart_pending.json``, and malformed
+   ``plugin_consents.json`` (bad JSON/shape or malformed per-plugin records)
+   are logged and skipped cleanly without bricking the host.
 2. Replicates the exact 3-way ``plugin_permissions.json`` x
    ``plugin_consents.json`` x ``plugin_consents.imported.json`` matrix:
    ``plugin_consents.json`` is imported ONLY when BOTH
@@ -341,31 +346,53 @@ def _parse_legacy_consents(
     *,
     source_resolver: Callable[[str], Any] | None = None,
 ) -> dict[str, dict[str, Any]]:
-    raw = _read_json_strict(path, LEGACY_CONSENTS_FILENAME)
+    try:
+        raw = read_json_tolerating_replace(path)
+    except OSError as exc:
+        raise _abort_read_failed(LEGACY_CONSENTS_FILENAME, exc) from exc
+    except (ValueError, UnicodeError) as exc:
+        logger.error(
+            "legacy_host_state_import: {} is not valid JSON and was not imported: error={}",
+            LEGACY_CONSENTS_FILENAME,
+            type(exc).__name__,
+        )
+        return {}
+
     if not isinstance(raw, dict):
-        raise _abort_corrupt(LEGACY_CONSENTS_FILENAME, "top-level value is not an object")
+        logger.error(
+            "legacy_host_state_import: {} has an unsupported shape and was not imported",
+            LEGACY_CONSENTS_FILENAME,
+        )
+        return {}
 
     version = raw.get("schema_version")
-    if not _is_strict_int(version):
-        raise _abort_corrupt(LEGACY_CONSENTS_FILENAME, "schema_version is missing or invalid")
-    if version > _CONSENTS_SCHEMA_VERSION:
+    if _is_strict_int(version) and version > _CONSENTS_SCHEMA_VERSION:
         raise _abort_unsupported_version(
             LEGACY_CONSENTS_FILENAME,
             found=version,
             supported=_CONSENTS_SCHEMA_VERSION,
         )
-    if version != _CONSENTS_SCHEMA_VERSION:
-        raise _abort_corrupt(LEGACY_CONSENTS_FILENAME, f"unsupported schema_version={version}")
-
     plugins_raw = raw.get("plugins")
-    if not isinstance(plugins_raw, dict):
-        raise _abort_corrupt(LEGACY_CONSENTS_FILENAME, "plugins field is missing or not an object")
+    if (
+        not _is_strict_int(version)
+        or version != _CONSENTS_SCHEMA_VERSION
+        or not isinstance(plugins_raw, dict)
+    ):
+        logger.error(
+            "legacy_host_state_import: {} has an unsupported shape or schema_version and was not imported",
+            LEGACY_CONSENTS_FILENAME,
+        )
+        return {}
 
     now = _now_iso()
     converted: dict[str, dict[str, Any]] = {}
     for plugin_id, legacy in plugins_raw.items():
         if not isinstance(plugin_id, str) or not plugin_id or not isinstance(legacy, dict):
-            raise _abort_corrupt(LEGACY_CONSENTS_FILENAME, "invalid legacy consent record")
+            logger.warning(
+                "legacy_host_state_import: skipping invalid legacy consent record for plugin {!r}",
+                plugin_id,
+            )
+            continue
 
         decision = legacy.get("decision")
         decided_at = legacy.get("decided_at")
@@ -378,17 +405,13 @@ def _parse_legacy_consents(
 
         if decision == "approved":
             names = legacy.get("approved_capabilities")
-            if not isinstance(names, list):
-                raise _abort_corrupt(
-                    LEGACY_CONSENTS_FILENAME,
-                    f"approved_capabilities must be a list for plugin {plugin_id}",
+            if not isinstance(names, list) or any(not isinstance(name, str) for name in names):
+                logger.warning(
+                    "legacy_host_state_import: skipping legacy consent record with invalid approved_capabilities for plugin {}",
+                    plugin_id,
                 )
+                continue
             for name in names:
-                if not isinstance(name, str):
-                    raise _abort_corrupt(
-                        LEGACY_CONSENTS_FILENAME,
-                        f"non-string capability in approved_capabilities for plugin {plugin_id}",
-                    )
                 permission_id = LEGACY_PERMISSION_NAMES.get(name)
                 if permission_id is None:
                     logger.warning(
@@ -407,10 +430,12 @@ def _parse_legacy_consents(
         elif decision == "denied":
             legacy_denied = True
         else:
-            raise _abort_corrupt(
-                LEGACY_CONSENTS_FILENAME,
-                f"invalid decision {decision!r} for plugin {plugin_id}",
+            logger.warning(
+                "legacy_host_state_import: skipping legacy consent record with invalid decision {!r} for plugin {}",
+                decision,
+                plugin_id,
             )
+            continue
 
         bound_source: dict[str, Any] | None = None
         if source_resolver is not None:
@@ -476,10 +501,12 @@ def _parse_legacy_autostart_pending(path: Path) -> set[str]:
     pending: set[str] = set()
     for item in raw["pending"]:
         if not isinstance(item, str):
-            raise _abort_corrupt(
+            logger.warning(
+                "legacy_host_state_import: skipping non-string plugin id in {}: type={}",
                 LEGACY_AUTOSTART_PENDING_FILENAME,
-                "pending list contains non-string plugin id",
+                type(item).__name__,
             )
+            continue
         cleaned = item.strip()
         if not cleaned:
             continue
@@ -513,7 +540,11 @@ def _parse_legacy_runtime_overrides(path: Path) -> dict[str, dict[str, bool]]:
         if plugin_id == "schema_version":
             continue
         if not isinstance(plugin_id, str) or not plugin_id:
-            raise _abort_corrupt(LEGACY_RUNTIME_OVERRIDES_FILENAME, "invalid plugin id key")
+            logger.warning(
+                "legacy_host_state_import: ignoring runtime override with invalid plugin id in {}",
+                LEGACY_RUNTIME_OVERRIDES_FILENAME,
+            )
+            continue
         if isinstance(value, bool):
             overrides[plugin_id] = {"enabled": value}
             continue
@@ -525,15 +556,23 @@ def _parse_legacy_runtime_overrides(path: Path) -> dict[str, dict[str, bool]]:
                     plugin_id,
                     sorted(str(k) for k in unknown),
                 )
-            parsed_entry: dict[str, bool] = {}
-            for field in ("enabled", "auto_start"):
-                if field in value:
-                    if not isinstance(value[field], bool):
-                        raise _abort_corrupt(
-                            LEGACY_RUNTIME_OVERRIDES_FILENAME,
-                            f"non-bool field {field} for plugin {plugin_id}",
-                        )
-                    parsed_entry[field] = value[field]
+            invalid_fields = {
+                field
+                for field in ("enabled", "auto_start")
+                if field in value and not isinstance(value[field], bool)
+            }
+            if invalid_fields:
+                logger.warning(
+                    "legacy_host_state_import: skipping runtime override entry with invalid fields for plugin {}: {}",
+                    plugin_id,
+                    sorted(invalid_fields),
+                )
+                continue
+            parsed_entry: dict[str, bool] = {
+                field: value[field]
+                for field in ("enabled", "auto_start")
+                if field in value
+            }
             if parsed_entry:
                 overrides[plugin_id] = parsed_entry
             else:
@@ -542,9 +581,9 @@ def _parse_legacy_runtime_overrides(path: Path) -> dict[str, dict[str, bool]]:
                     plugin_id,
                 )
             continue
-        raise _abort_corrupt(
-            LEGACY_RUNTIME_OVERRIDES_FILENAME,
-            f"invalid override value for plugin {plugin_id}",
+        logger.warning(
+            "legacy_host_state_import: ignoring invalid runtime override entry for plugin {}",
+            plugin_id,
         )
     return overrides
 

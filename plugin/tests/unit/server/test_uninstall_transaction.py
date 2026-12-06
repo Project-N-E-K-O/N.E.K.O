@@ -60,10 +60,10 @@ class _UninstallHarness:
         self.builtin_root = tmp_path / "builtin"
         self.state_root = tmp_path / "state" / "plugins"
         self.runtime_data_root = tmp_path / "runtime_data"
-        self.exec_root.mkdir(parents=True)
-        self.builtin_root.mkdir(parents=True)
-        self.state_root.mkdir(parents=True)
-        self.runtime_data_root.mkdir(parents=True)
+        self.exec_root.mkdir(parents=True, exist_ok=True)
+        self.builtin_root.mkdir(parents=True, exist_ok=True)
+        self.state_root.mkdir(parents=True, exist_ok=True)
+        self.runtime_data_root.mkdir(parents=True, exist_ok=True)
 
         self.store = HostStateStore(path=tmp_path / "plugin_host_state.json")
         self.catalog = PluginCodeCatalog(

@@ -134,7 +134,7 @@ class _InvalidHostStateSchemaError(ValueError):
 
 
 # ---------------------------------------------------------------------------
-# Path identity & scope resolution (mirrors install_source/manager.py)
+# Path identity & canonical scope resolution (also used by resolve_lock_path)
 # ---------------------------------------------------------------------------
 
 
@@ -184,8 +184,8 @@ def _comparable_path_identity(path: Path) -> str:
 def compute_exec_root_scope(config_root: str | Path) -> str:
     """Return the stable 16-hex scope hash for an execution root.
 
-    Matches ``plugin.server.application.install_source.manager._execution_root_scope``
-    byte-for-byte so ``plugin_host_state.<scope>.json`` aligns with scoped
+    Single canonical implementation also used by ``resolve_lock_path`` so
+    ``plugin_host_state.<scope>.json`` aligns byte-for-byte with scoped
     ``plugins.<scope>.lock.json``.
     """
     comparable = _comparable_path_identity(Path(config_root))

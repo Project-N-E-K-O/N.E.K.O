@@ -11,8 +11,10 @@ import pytest
 from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
 from plugin.server.application.plugins.gc import (
     PluginGarbageCollector,
+    drain_legacy_uninstall_artifacts_sync,
     enqueue_pending_gc_in_draft,
     purge_uninstalled_runtime_caches,
+    reclaim_untracked_generations_sync,
 )
 from plugin.server.application.plugins.installation_transactions.transaction import (
     InstallTransactionError,
@@ -357,6 +359,152 @@ class TestPluginGarbageCollector:
         assert not alpha_report.exists()
         assert other_meta.is_dir()
         assert beta_report.is_file()
+
+    def test_reclaim_untracked_generations_recovers_missing_host_state_and_locks_autostart(
+        self, tmp_path: Path
+    ):
+        exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+        assert not store.path.exists()
+
+        rel_older, older_dir = catalog.allocate_generation_dir("demo")
+        _write_manifest(older_dir, "demo", version="1.0.0")
+        rel_newer, newer_dir = catalog.allocate_generation_dir("demo")
+        _write_manifest(newer_dir, "demo", version="2.0.0")
+
+        # Make newer_dir deterministically newer by mtime
+        os.utime(older_dir, (1_700_000_000, 1_700_000_000))
+        os.utime(newer_dir, (1_700_000_100, 1_700_000_100))
+
+        reclaimed = reclaim_untracked_generations_sync(
+            user_exec_root=exec_root,
+            host_state_store=store,
+        )
+        assert reclaimed == (rel_newer,)
+        assert store.path.exists()
+
+        snap = store.snapshot()
+        inst = snap["installs"][make_install_key("user", rel_newer)]
+        assert inst["channel"] == "manual"
+        assert inst["removed"] is False
+        assert inst["plugin_id"] == "demo"
+        assert snap["plugins"]["demo"]["runtime"]["autostart_gate"] == "pending"
+        assert store.is_autostart_approved("demo") is False
+
+        # Subsequent GC pass preserves the recovered generation and sweeps only the superseded older one
+        report = gc.run()
+        assert newer_dir.is_dir()
+        assert not older_dir.parent.exists()
+        assert f".g/{older_dir.parent.name}" in report.orphan_generations_deleted
+
+    def test_gc_preserves_valid_generations_when_restored_host_state_has_empty_active_gens(
+        self, tmp_path: Path
+    ):
+        exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+        # Empty host state file (simulates backup restore before .g/ migration)
+        store.mutate(lambda _d: None)
+        assert store.path.exists()
+
+        _rel_valid, valid_dir = catalog.allocate_generation_dir("recovered_p")
+        _write_manifest(valid_dir, "recovered_p", version="1.0.0")
+        vendor_dir = exec_root / ".v" / "cp312-abcd12345678"
+        vendor_dir.mkdir(parents=True)
+
+        report = gc.run()
+        assert report.total_deleted == 0
+        assert valid_dir.is_dir()
+        assert vendor_dir.is_dir()
+        # GC must not mutate HostStateStore to re-register entries during gc.run()
+        assert store.get_install_record("recovered_p") is None
+
+    def test_drain_legacy_uninstall_artifacts_handles_committed_and_ignores_uncommitted_backups(
+        self, tmp_path: Path
+    ):
+        import json
+
+        exec_root, _builtin, _rt, store, _catalog, gc = _make_env(tmp_path)
+        store.mutate(lambda _d: None)
+        backups_root = exec_root / ".uninstall-backups"
+
+        tx_committed = "a" * 32
+        committed_dir = backups_root / tx_committed
+        committed_payload = committed_dir / "payload" / "old_plugin"
+        committed_payload.mkdir(parents=True)
+        (committed_payload / "mod.py").write_text("x = 1\n", encoding="utf-8")
+        (committed_dir / "committed.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "transaction_id": tx_committed,
+                    "original_dir": str(exec_root.resolve(strict=False) / "old_plugin"),
+                    "staged_dir": str(committed_dir.resolve(strict=False) / "payload" / "old_plugin"),
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        tx_uncommitted = "b" * 32
+        uncommitted_dir = backups_root / tx_uncommitted
+        (uncommitted_dir / "payload" / "wip_plugin").mkdir(parents=True)
+
+        gc.run()
+        assert not committed_dir.exists()
+        assert uncommitted_dir.is_dir()
+
+        # Once the uncommitted backup is gone, draining removes .uninstall-backups too
+        (uncommitted_dir / "payload" / "wip_plugin").rmdir()
+        (uncommitted_dir / "payload").rmdir()
+        uncommitted_dir.rmdir()
+        tx_committed_2 = "c" * 32
+        committed_dir_2 = backups_root / tx_committed_2
+        (committed_dir_2 / "payload" / "other_plugin").mkdir(parents=True)
+        (committed_dir_2 / "committed.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "transaction_id": tx_committed_2,
+                    "original_dir": str(exec_root.resolve(strict=False) / "other_plugin"),
+                    "staged_dir": str(committed_dir_2.resolve(strict=False) / "payload" / "other_plugin"),
+                }
+            ),
+            encoding="utf-8",
+        )
+        drained = drain_legacy_uninstall_artifacts_sync(
+            user_exec_root=exec_root,
+            state_root=tmp_path / "state_root" / "plugins",
+            user_config_root=tmp_path / "cfg_root" / "plugins",
+        )
+        assert drained == 1
+        assert not backups_root.exists()
+
+    def test_drain_legacy_uninstall_artifacts_drains_package_profile_cleanup_json(
+        self, tmp_path: Path
+    ):
+        import json
+
+        data_root = tmp_path / "data"
+        state_root = data_root / "plugins"
+        user_config_root = data_root / ".neko-plugin-installations" / "plugins"
+        state_root.mkdir(parents=True)
+        user_config_root.mkdir(parents=True)
+
+        staging_dir = (data_root / f".demo.deleting-{'d' * 32}").resolve(strict=False)
+        staging_dir.mkdir(parents=True)
+        (staging_dir / "profile.toml").write_text("k = 'v'\n", encoding="utf-8")
+
+        cleanup_manifest = data_root / "package_profile_cleanup.json"
+        cleanup_manifest.write_text(
+            json.dumps([str(staging_dir)]),
+            encoding="utf-8",
+        )
+
+        drained = drain_legacy_uninstall_artifacts_sync(
+            user_exec_root=user_config_root,
+            state_root=state_root,
+            user_config_root=user_config_root,
+        )
+        assert drained == 1
+        assert not staging_dir.exists()
+        assert not cleanup_manifest.exists()
 
 
 class TestPluginInstallationTransaction:

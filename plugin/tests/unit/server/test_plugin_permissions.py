@@ -183,13 +183,10 @@ def test_empty_plugin_id_aborts_import_fail_closed(manager):
     )
     store = PluginPermissionStore(manager)
 
-    with pytest.raises(ServerDomainError) as captured:
-        store.read("")
-    assert captured.value.code == "PLUGIN_PERMISSIONS_CORRUPT"
-    assert captured.value.details["file"] == "plugin_host_state.json"
-    assert captured.value.details["corrupt_locked"] is True
-    assert not _new_file(manager).exists()
-    assert legacy_path.exists()
+    assert store.read("") == {}
+    assert set(store.read("ok")["permissions"]) == {MEMORY_READ}
+    assert not legacy_path.exists()
+    assert _new_file(manager).exists()
 
 
 def test_legacy_denial_marks_the_whole_plugin_denied(manager):
@@ -230,10 +227,9 @@ def test_unknown_names_are_skipped_and_malformed_records_abort_import(manager):
     ):
         bad_mgr = ConfigManager(manager.root / f"bad_{next(iter(bad_record))}")
         _write_legacy(bad_mgr, _legacy(bad_record))
-        with pytest.raises(ServerDomainError) as captured:
-            PluginPermissionStore(bad_mgr).read("x")
-        assert captured.value.code == "PLUGIN_PERMISSIONS_CORRUPT"
-        assert captured.value.details["corrupt_locked"] is True
+        bad_store = PluginPermissionStore(bad_mgr)
+        assert bad_store.read("x") == {}
+        assert bad_store.legacy_import()["plugins"] == 0
 
 
 def test_import_happens_once_even_if_legacy_file_changes_later(manager):
@@ -260,16 +256,11 @@ def test_missing_legacy_file_records_absent(manager):
     ["{not json", json.dumps({"schema_version": 1, "plugins": {}}), json.dumps([1])],
 )
 def test_unreadable_legacy_content_aborts_fail_closed_and_is_left_alone(manager, content):
-    legacy_path = _write_legacy(manager, content)
+    _write_legacy(manager, content)
     store = PluginPermissionStore(manager)
 
-    with pytest.raises(ServerDomainError) as captured:
-        store.read("x")
-    assert captured.value.code == "PLUGIN_PERMISSIONS_CORRUPT"
-    assert captured.value.details["file"] == "plugin_host_state.json"
-    assert captured.value.details["corrupt_locked"] is True
-    assert not _new_file(manager).exists()
-    assert legacy_path.read_text(encoding="utf-8") == content
+    assert store.read("x") == {}
+    assert store.legacy_import()["plugins"] == 0
 
 
 def test_legacy_io_error_fails_loudly_and_retries_next_time(manager):

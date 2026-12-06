@@ -236,7 +236,7 @@ def is_builtin_plugin_dir(plugin_dir: Path) -> bool:
         return False
 
 
-def lock_dependencies_stale(plugin_dir: Path) -> bool:
+def lock_dependencies_stale(plugin_dir: Path, *, plugin_id: str | None = None) -> bool:
     """A lock-installed vendor/ made for another uv.lock, Python or platform.
 
     Its versions may still satisfy the declared requirements, so the missing
@@ -246,12 +246,21 @@ def lock_dependencies_stale(plugin_dir: Path) -> bool:
     from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies, lock_vendor_stale
 
     try:
-        return (
-            lock_install_applies(plugin_dir) and not is_builtin_plugin_dir(plugin_dir)
+        if not (
+            lock_install_applies(plugin_dir)
+            and not is_builtin_plugin_dir(plugin_dir)
             and lock_vendor_stale(plugin_dir)
-        )
+        ):
+            return False
     except OSError:
         return False
+
+    try:
+        from plugin.server.application.plugin_lock_dependencies import dependencies_pending
+
+        return bool(dependencies_pending(plugin_dir, plugin_id=plugin_id))
+    except Exception:
+        return True
 
 
 def _plugin_vendor_path(toml_path: Path) -> Path:
@@ -2328,7 +2337,10 @@ def load_plugins_from_roots(
         )
         if (unsatisfied_python_requirements and missing_dependencies_error_type(toml_path.parent) == (
             PYTHON_DEPENDENCIES_PENDING
-        )) or (not unsatisfied_python_requirements and lock_dependencies_stale(toml_path.parent)):
+        )) or (
+            not unsatisfied_python_requirements
+            and lock_dependencies_stale(toml_path.parent, plugin_id=pid)
+        ):
             logger.info(
                 "Plugin {}: Python dependencies not installed yet; they install from its uv.lock on first start: {}",
                 pid,

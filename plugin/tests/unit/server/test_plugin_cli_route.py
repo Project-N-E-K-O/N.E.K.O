@@ -1673,6 +1673,9 @@ async def test_market_record_failure_removes_new_code_but_preserves_legacy_profi
     assert not (user_root / plugin_id).exists()
     assert preserved.read_bytes() == b"do-not-delete\n"
     assert not list(packages_root.glob("*.neko-plugin"))
+    generations_root = user_root / ".g"
+    if generations_root.exists():
+        assert not any(generations_root.iterdir())
 
 
 @pytest.mark.asyncio

@@ -1410,9 +1410,7 @@ def test_v1_consent_document_is_rejected(store):
         encoding="utf-8",
     )
     restored = PluginConsentStore(store._manager_override)
-    with pytest.raises(ServerDomainError) as error:
-        restored.read("demo")
-    assert error.value.code == "PLUGIN_CONSENT_READ_FAILED"
+    assert restored.read("demo") == {}
 
 
 def test_fixed_point_resolves_a_four_step_alias_chain(tmp_path):

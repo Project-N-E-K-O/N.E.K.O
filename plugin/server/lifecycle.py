@@ -20,7 +20,10 @@ from plugin.server.application.plugins import PluginLifecycleService, PluginRegi
 from plugin.server.application.plugins.capability_analysis_service import (
     schedule_analysis_many,
 )
-from plugin.server.application.plugins.gc import PluginGarbageCollector
+from plugin.server.application.plugins.gc import (
+    PluginGarbageCollector,
+    reclaim_untracked_generations_sync,
+)
 from plugin.server.application.plugins.hot_reload_service import hot_reload_service
 from plugin.server.application.plugins.layout_migration import migrate_legacy_plugin_layout
 from plugin.server.application.plugins.operation_lock import (
@@ -145,6 +148,7 @@ class ServerLifecycleService:
         # lifecycle only when user plugins are switched on), with an empty registry.
         self._running = False
         self._host_state_ready = True
+        self._host_state_no_legacy_files = False
 
     @property
     def running(self) -> bool:
@@ -563,6 +567,20 @@ class ServerLifecycleService:
                 "skipping startup plugin garbage collection because host state import/load failed or was deferred"
             )
         else:
+            if self._host_state_no_legacy_files:
+                try:
+                    reclaimed = await asyncio.to_thread(reclaim_untracked_generations_sync)
+                    if reclaimed:
+                        logger.warning(
+                            "reclaimed untracked .g generations after host state reset: {}",
+                            list(reclaimed),
+                        )
+                except Exception as exc:
+                    logger.warning(
+                        "startup untracked generation reclaim failed: err_type={}, err={}",
+                        type(exc).__name__,
+                        str(exc),
+                    )
             try:
                 gc_report = await asyncio.to_thread(PluginGarbageCollector().run)
                 if gc_report.total_deleted:
@@ -621,6 +639,7 @@ class ServerLifecycleService:
         # Ensure plugin_host_state.json is imported from legacy files (or loaded)
         # once before switch_store.load() and StartupReconciler run.
         self._host_state_ready = True
+        self._host_state_no_legacy_files = False
         try:
             from plugin.server.infrastructure.host_state_store import get_host_state_store
             from plugin.server.infrastructure.legacy_host_state_import import (
@@ -630,8 +649,11 @@ class ServerLifecycleService:
             import_result = await asyncio.to_thread(
                 ensure_imported_or_load, get_host_state_store()
             )
-            if getattr(import_result, "status", None) == "corrupt_locked":
+            import_status = getattr(import_result, "status", None)
+            if import_status == "corrupt_locked":
                 self._host_state_ready = False
+            elif import_status == "no_legacy_files":
+                self._host_state_no_legacy_files = True
         except Exception as exc:
             self._host_state_ready = False
             if getattr(exc, "code", None) == "CLOUDSAVE_WRITE_FENCE_ACTIVE":

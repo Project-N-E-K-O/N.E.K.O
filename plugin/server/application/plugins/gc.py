@@ -32,10 +32,12 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import re
 import stat
 import time
+import tomllib
 from collections.abc import Mapping
 from contextlib import suppress
 from dataclasses import dataclass
@@ -45,20 +47,27 @@ from typing import Any
 
 from plugin.logging_config import get_logger
 from plugin.server.application.plugins.code_catalog import (
+    GENERATION_ID_RE,
     GENERATIONS_DIR_NAME,
     VENDORS_DIR_NAME,
     PluginCodeCatalog,
+    _has_regular_manifest,
+    _is_valid_plugin_dir_name,
     _relative_parts_strictly_under,
     is_symlink_or_reparse_point,
     normalize_rel_key,
 )
 from plugin.server.application.plugins.operation_lock import plugin_operation_lock
 from plugin.server.domain.errors import ServerDomainError
+from plugin.server.domain.normalization import is_valid_plugin_id
 from plugin.server.infrastructure.host_state_store import (
     HostStateStore,
     get_host_state_store,
     iter_installs_in_doc,
     maintenance_mode_error_types,
+    make_default_plugin_entry,
+    make_default_runtime_entry,
+    make_install_key,
     validate_relative_path,
 )
 from plugin.utils.long_path import rmtree_long, to_long_path
@@ -66,6 +75,8 @@ from plugin.utils.long_path import rmtree_long, to_long_path
 logger = get_logger("server.application.plugins.gc")
 
 _SAFE_CACHE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_LEGACY_UNINSTALL_TX_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+_LEGACY_PROFILE_DELETING_RE = re.compile(r"^\.[A-Za-z0-9._-]+\.deleting-[0-9a-f]{32}$")
 _META_CACHE_REL_DIR = Path("plugin-runtime") / "meta-cache"
 _CAPABILITY_REPORTS_REL_DIR = Path("plugin-runtime") / "capability-reports"
 
@@ -293,6 +304,401 @@ def purge_uninstalled_runtime_caches(
     }
 
 
+def _is_write_fence_or_corrupt(exc: Exception, store: HostStateStore) -> bool:
+    maintenance_errors = maintenance_mode_error_types() + (ServerDomainError,)
+    return (
+        isinstance(exc, maintenance_errors)
+        or getattr(exc, "code", None) == "CLOUDSAVE_WRITE_FENCE_ACTIVE"
+        or store.corrupt_locked
+    )
+
+
+def _has_symlink_or_junction_ancestor(target: Path) -> bool:
+    cur = Path(os.path.abspath(str(target)))
+    while True:
+        if is_symlink_or_reparse_point(cur):
+            return True
+        parent = cur.parent
+        if parent == cur:
+            return False
+        cur = parent
+
+
+def _extract_pending_gc_keys(doc: Mapping[str, Any]) -> set[str]:
+    keys: set[str] = set()
+    for item in doc.get("pending_gc") or ():
+        if isinstance(item, Mapping):
+            rel = item.get("rel_path")
+            if isinstance(rel, str) and rel:
+                keys.add(_norm_rel_key(rel))
+    return keys
+
+
+def _read_valid_manifest_plugin_id(plugin_dir: Path, dir_name: str) -> str | None:
+    if not _has_regular_manifest(plugin_dir):
+        return None
+    try:
+        with open(to_long_path(plugin_dir / "plugin.toml"), "rb") as handle:
+            manifest = tomllib.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(manifest, Mapping):
+        return None
+    plugin_table = manifest.get("plugin")
+    if not isinstance(plugin_table, Mapping):
+        return None
+    raw_id = plugin_table.get("id")
+    if not isinstance(raw_id, str):
+        return None
+    plugin_id = raw_id.strip()
+    if (
+        not plugin_id
+        or plugin_id in {".", ".."}
+        or "/" in plugin_id
+        or "\\" in plugin_id
+        or "\x00" in plugin_id
+    ):
+        return None
+    if plugin_id != dir_name and not is_valid_plugin_id(plugin_id):
+        return None
+    return plugin_id
+
+
+def _scan_valid_generation_candidates(
+    gen_root: Path,
+    pending_gc_keys: set[str],
+) -> dict[str, list[tuple[int, str]]]:
+    """Scan ``gen_root`` for manifest-bearing ``<8hex>/<id>`` dirs not queued in ``pending_gc``."""
+    candidates_by_pid: dict[str, list[tuple[int, str]]] = {}
+    try:
+        gen_entries = sorted(os.scandir(to_long_path(gen_root)), key=lambda item: item.name)
+    except OSError as exc:
+        logger.warning("gc: failed to scan {} during generation scan: {}", gen_root, exc)
+        return candidates_by_pid
+
+    for gen_entry in gen_entries:
+        gen_id = gen_entry.name
+        if GENERATION_ID_RE.fullmatch(gen_id) is None:
+            continue
+        gen_dir = gen_root / gen_id
+        if is_symlink_or_reparse_point(gen_dir) or not os.path.isdir(to_long_path(gen_dir)):
+            continue
+        if _norm_rel_key(f"{GENERATIONS_DIR_NAME}/{gen_id}") in pending_gc_keys:
+            continue
+        try:
+            plugin_entries = sorted(os.scandir(to_long_path(gen_dir)), key=lambda item: item.name)
+        except OSError:
+            continue
+        for plugin_entry in plugin_entries:
+            dir_name = plugin_entry.name
+            if not _is_valid_plugin_dir_name(dir_name):
+                continue
+            plugin_dir = gen_dir / dir_name
+            if is_symlink_or_reparse_point(plugin_dir) or not os.path.isdir(
+                to_long_path(plugin_dir)
+            ):
+                continue
+            rel_code_path = f"{GENERATIONS_DIR_NAME}/{gen_id}/{dir_name}"
+            try:
+                validate_relative_path(rel_code_path, field_name="rel_code_path")
+            except ValueError:
+                continue
+            if _norm_rel_key(rel_code_path) in pending_gc_keys:
+                continue
+            plugin_id = _read_valid_manifest_plugin_id(plugin_dir, dir_name)
+            if plugin_id is None:
+                continue
+            try:
+                mtime_ns = os.lstat(to_long_path(plugin_dir)).st_mtime_ns
+            except OSError:
+                continue
+            candidates_by_pid.setdefault(plugin_id, []).append((mtime_ns, rel_code_path))
+
+    return candidates_by_pid
+
+
+def _has_valid_untracked_generations(exec_root: Path, snap: Mapping[str, Any]) -> bool:
+    """Return True if any non-pending ``.g/<8hex>/<id>`` dir holds a valid plugin manifest."""
+    gen_root = exec_root / GENERATIONS_DIR_NAME
+    if not gen_root.is_dir() or is_symlink_or_reparse_point(gen_root):
+        return False
+    pending_gc_keys = _extract_pending_gc_keys(snap)
+    return bool(_scan_valid_generation_candidates(gen_root, pending_gc_keys))
+
+
+def reclaim_untracked_generations_sync(
+    *,
+    user_exec_root: Path | None = None,
+    host_state_store: HostStateStore | None = None,
+) -> tuple[str, ...]:
+    """Recover untracked ``.g/<8hex>/<plugin_id>`` directories into ``HostStateStore``.
+
+    Used when ``plugin_host_state.json`` was lost/reset or restored without
+    ``.g/`` install records. Recovered plugins are recorded with
+    ``channel="manual"`` and ``autostart_gate="pending"`` (fail-closed) so
+    existing installations are not destroyed by startup GC and never silently
+    autostart.
+    """
+    store = host_state_store if host_state_store is not None else get_host_state_store()
+    exec_root = (
+        Path(user_exec_root).expanduser().resolve(strict=False)
+        if user_exec_root is not None
+        else PluginCodeCatalog(host_state_store=store).user_exec_root
+    )
+    gen_root = exec_root / GENERATIONS_DIR_NAME
+    if (
+        not exec_root.is_dir()
+        or is_symlink_or_reparse_point(exec_root)
+        or not gen_root.is_dir()
+        or is_symlink_or_reparse_point(gen_root)
+    ):
+        return ()
+
+    try:
+        store.refresh_if_changed()
+        if store.corrupt_locked:
+            return ()
+        store._assert_writable("reclaim_untracked_generations")
+        snap = store.snapshot()
+    except Exception as exc:
+        if _is_write_fence_or_corrupt(exc, store):
+            logger.warning(
+                "gc: HostStateStore unavailable ({}); skipping untracked generation reclaim",
+                type(exc).__name__,
+            )
+            return ()
+        raise
+
+    pending_gc_keys = _extract_pending_gc_keys(snap)
+    candidates_by_pid = _scan_valid_generation_candidates(gen_root, pending_gc_keys)
+    if not candidates_by_pid:
+        return ()
+
+    newest_by_pid = {
+        pid: max(cands, key=lambda item: (item[0], item[1]))[1]
+        for pid, cands in candidates_by_pid.items()
+    }
+
+    def _apply_reclaim(draft: dict[str, Any]) -> tuple[str, ...]:
+        draft_pending = _extract_pending_gc_keys(draft)
+        active_pids: set[str] = set()
+        active_rels: set[str] = set()
+        for _key, inst in iter_installs_in_doc(draft, root_id="user", include_removed=False):
+            pid = inst.get("plugin_id")
+            if isinstance(pid, str) and pid.strip():
+                active_pids.add(pid.strip())
+            rel = inst.get("rel_code_path")
+            if isinstance(rel, str) and rel:
+                active_rels.add(_norm_rel_key(rel))
+
+        installs = draft.setdefault("installs", {})
+        plugins = draft.setdefault("plugins", {})
+        reclaimed: list[str] = []
+        now_iso = _utc_now_iso()
+
+        for pid in sorted(newest_by_pid):
+            rel_code_path = newest_by_pid[pid]
+            norm_rel = _norm_rel_key(rel_code_path)
+            if pid in active_pids or norm_rel in active_rels or norm_rel in draft_pending:
+                continue
+            install_key = make_install_key("user", rel_code_path)
+            installs[install_key] = {
+                "plugin_id": pid,
+                "root_id": "user",
+                "rel_code_path": rel_code_path,
+                "channel": "manual",
+                "reason": "user_requested",
+                "source_detail": None,
+                "vendor_key": None,
+                "installed_at": now_iso,
+                "updated_at": now_iso,
+                "last_seen_at": now_iso,
+                "removed": False,
+            }
+            entry = plugins.setdefault(pid, make_default_plugin_entry())
+            runtime = entry.setdefault("runtime", make_default_runtime_entry())
+            runtime["autostart_gate"] = "pending"
+            reclaimed.append(rel_code_path)
+
+        return tuple(reclaimed)
+
+    try:
+        return store.mutate(_apply_reclaim, skip_if_unchanged=True)
+    except Exception as exc:
+        if _is_write_fence_or_corrupt(exc, store):
+            logger.warning(
+                "gc: HostStateStore write blocked ({}); skipping untracked generation reclaim",
+                type(exc).__name__,
+            )
+            return ()
+        raise
+
+
+def _drain_legacy_uninstall_backups(exec_root: Path) -> int:
+    if is_symlink_or_reparse_point(exec_root):
+        return 0
+    backups_root = exec_root / ".uninstall-backups"
+    if not os.path.isdir(to_long_path(backups_root)) or is_symlink_or_reparse_point(backups_root):
+        return 0
+
+    try:
+        entries = sorted(os.scandir(to_long_path(backups_root)), key=lambda item: item.name)
+    except OSError as exc:
+        logger.warning("gc: failed to scan {}: {}", backups_root, exc)
+        return 0
+
+    exec_norm = os.path.normcase(os.path.normpath(str(exec_root)))
+    drained = 0
+    for entry in entries:
+        tx_id = entry.name
+        if _LEGACY_UNINSTALL_TX_ID_RE.fullmatch(tx_id) is None:
+            continue
+        child = backups_root / tx_id
+        if is_symlink_or_reparse_point(child) or not os.path.isdir(to_long_path(child)):
+            continue
+        committed_file = child / "committed.json"
+        if is_symlink_or_reparse_point(committed_file) or not os.path.isfile(
+            to_long_path(committed_file)
+        ):
+            continue
+        try:
+            with open(to_long_path(committed_file), "rb") as handle:
+                meta = json.load(handle)
+        except (OSError, ValueError, UnicodeError):
+            continue
+        if not isinstance(meta, dict):
+            continue
+        schema_version = meta.get("schema_version")
+        if isinstance(schema_version, bool) or schema_version != 1:
+            continue
+        if meta.get("transaction_id") != tx_id:
+            continue
+        original_dir = meta.get("original_dir")
+        if not isinstance(original_dir, str) or not original_dir:
+            continue
+        orig_path = Path(original_dir)
+        if not orig_path.is_absolute():
+            continue
+        if not orig_path.name or orig_path.name in {".", ".."}:
+            continue
+        orig_parent_norm = os.path.normcase(
+            os.path.normpath(str(orig_path.parent.resolve(strict=False)))
+        )
+        if orig_parent_norm != exec_norm:
+            continue
+        staged_dir = meta.get("staged_dir")
+        if not isinstance(staged_dir, str) or staged_dir != str(
+            child / "payload" / orig_path.name
+        ):
+            continue
+        try:
+            rmtree_long(child)
+            if not os.path.lexists(to_long_path(child)):
+                drained += 1
+        except (OSError, ValueError) as exc:
+            logger.warning("gc: failed to drain legacy uninstall backup {}: {}", child, exc)
+
+    with suppress(OSError):
+        os.rmdir(to_long_path(backups_root))
+    return drained
+
+
+def _drain_package_profile_cleanup_file(manifest: Path) -> int:
+    from utils.file_utils import atomic_write_json
+
+    if is_symlink_or_reparse_point(manifest.parent) or is_symlink_or_reparse_point(manifest):
+        return 0
+    if not os.path.isfile(to_long_path(manifest)):
+        return 0
+    try:
+        with open(to_long_path(manifest), "rb") as handle:
+            entries = json.load(handle)
+    except (OSError, ValueError, UnicodeError):
+        return 0
+    if not isinstance(entries, list):
+        return 0
+
+    remaining: list[Any] = []
+    drained = 0
+    for raw_entry in entries:
+        if not isinstance(raw_entry, str) or not raw_entry or raw_entry.strip() != raw_entry:
+            remaining.append(raw_entry)
+            continue
+        target = Path(raw_entry)
+        if (
+            not target.is_absolute()
+            or _LEGACY_PROFILE_DELETING_RE.fullmatch(target.name) is None
+            or _has_symlink_or_junction_ancestor(target)
+        ):
+            remaining.append(raw_entry)
+            continue
+        long_target = to_long_path(target)
+        existed = os.path.lexists(long_target)
+        if existed:
+            try:
+                rmtree_long(target)
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError) as exc:
+                logger.warning(
+                    "gc: failed to drain legacy profile staging dir {!r}: {}",
+                    raw_entry,
+                    exc,
+                )
+                remaining.append(raw_entry)
+                continue
+        if os.path.lexists(long_target):
+            remaining.append(raw_entry)
+        elif existed:
+            drained += 1
+
+    if not remaining:
+        with suppress(FileNotFoundError, OSError):
+            os.unlink(to_long_path(manifest))
+    elif remaining != entries:
+        with suppress(OSError):
+            atomic_write_json(manifest, remaining, ensure_ascii=False, indent=2)
+    return drained
+
+
+def drain_legacy_uninstall_artifacts_sync(
+    *,
+    user_exec_root: Path | None = None,
+    state_root: Path | None = None,
+    user_config_root: Path | None = None,
+) -> int:
+    """Drain legacy committed ``.uninstall-backups/`` and ``package_profile_cleanup.json``."""
+    from plugin import settings
+
+    exec_root = (
+        Path(user_exec_root).expanduser().resolve(strict=False)
+        if user_exec_root is not None
+        else settings.get_user_plugin_exec_root().resolve(strict=False)
+    )
+    drained = _drain_legacy_uninstall_backups(exec_root)
+
+    resolved_state_root = (
+        Path(state_root).expanduser().resolve(strict=False)
+        if state_root is not None
+        else settings.get_plugin_state_root().resolve(strict=False)
+    )
+    resolved_user_config_root = (
+        Path(user_config_root).expanduser().resolve(strict=False)
+        if user_config_root is not None
+        else settings.get_user_plugin_config_root().resolve(strict=False)
+    )
+    candidate_parents: list[Path] = []
+    for parent_dir in (resolved_state_root.parent, resolved_user_config_root.parent):
+        if parent_dir not in candidate_parents:
+            candidate_parents.append(parent_dir)
+
+    for parent_dir in candidate_parents:
+        drained += _drain_package_profile_cleanup_file(
+            parent_dir / "package_profile_cleanup.json"
+        )
+    return drained
+
+
 class PluginGarbageCollector:
     """Garbage collector for ``pending_gc``, orphan ``.g/`` gens, and unreferenced ``.v/``."""
 
@@ -466,11 +872,37 @@ class PluginGarbageCollector:
 
             store.mutate(_prune_pending, skip_if_unchanged=True)
 
-        # 2. Sweep unreferenced orphan .g/<8hex> directories
+        # 1b. Drain one-shot legacy uninstall artifacts
+        try:
+            drain_legacy_uninstall_artifacts_sync(user_exec_root=exec_root)
+        except Exception as exc:
+            logger.warning("gc: failed to drain legacy uninstall artifacts: {}", exc)
+
+        # 2 & 3. Sweep unreferenced orphan .g/<8hex> and .v/<vendor_key> directories.
+        # Safety invariant: never sweep valid manifest-bearing .g/ or .v/ trees
+        # when HostStateStore tracks zero active .g/ generations (e.g., restored
+        # backup), and never mutate HostStateStore to re-register plugins inside
+        # gc.run() (which runs right after uninstall CommitFlip removes a row).
+        skip_orphan_sweep = (
+            not active_gen_ids
+            and not pending_deleted
+            and not pending_failed
+            and _has_valid_untracked_generations(exec_root, snap)
+        )
+        if skip_orphan_sweep:
+            logger.warning(
+                "gc: HostStateStore tracks no active .g generations while valid .g/ "
+                "manifests exist on disk; skipping orphan .g/.v sweep"
+            )
+
         now_ts = time.time()
         orphan_gens_deleted: list[str] = []
         gen_root = exec_root / GENERATIONS_DIR_NAME
-        if gen_root.is_dir() and not is_symlink_or_reparse_point(gen_root):
+        if (
+            not skip_orphan_sweep
+            and gen_root.is_dir()
+            and not is_symlink_or_reparse_point(gen_root)
+        ):
             try:
                 gen_entries = sorted(os.scandir(to_long_path(gen_root)), key=lambda item: item.name)
             except OSError as exc:
@@ -500,7 +932,11 @@ class PluginGarbageCollector:
         # 3. Sweep zero-referenced .v/<vendor_key> directories & orphan vendor_refs
         orphan_vendors_deleted: list[str] = []
         vendor_root = exec_root / VENDORS_DIR_NAME
-        if vendor_root.is_dir() and not is_symlink_or_reparse_point(vendor_root):
+        if (
+            not skip_orphan_sweep
+            and vendor_root.is_dir()
+            and not is_symlink_or_reparse_point(vendor_root)
+        ):
             try:
                 vendor_entries = sorted(
                     os.scandir(to_long_path(vendor_root)), key=lambda item: item.name
@@ -585,7 +1021,9 @@ class PluginGarbageCollector:
 __all__ = [
     "GarbageCollectReport",
     "PluginGarbageCollector",
+    "drain_legacy_uninstall_artifacts_sync",
     "enqueue_pending_gc_in_draft",
     "purge_uninstalled_runtime_caches",
+    "reclaim_untracked_generations_sync",
     "remove_pending_gc_in_draft",
 ]
