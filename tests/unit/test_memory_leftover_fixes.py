@@ -111,15 +111,11 @@ _GUESS = {
     'ko': '맥락으로 추측한 수치', 'ru': 'угадать его из контекста', 'es': 'inferirlo del contexto',
     'pt': 'estimá-lo pelo contexto',
 }
-_NO_ESTIMATE = {
-    'zh': '事实正文里没有写明时间的，整段 event_when 写 null，不要自己估一个',
-    'zh-TW': '事實正文裡沒有寫明時間的，整段 event_when 寫 null，不要自己估一個',
-    'en': 'when the fact text itself states no time, write event_when as null and do not estimate one',
-    'ja': '事実の本文に時間が書かれていなければ event_when 全体を null にし、自分で見積もらない',
-    'ko': '사실 본문에 시간이 적혀 있지 않으면 event_when 전체를 null로 쓰고, 직접 어림잡지 말 것',
-    'ru': 'если в тексте факта время не названо, пишите всё event_when = null и не прикидывайте его сами',
-    'es': 'si el texto del hecho no dice ningún momento, escribe event_when como null y no lo estimes',
-    'pt': 'se o texto do fato não disser nenhum momento, escreva event_when como null e não o estime',
+_ALWAYS_NULL = {
+    'zh': '第五步：事件时间 event_when 一律写 null', 'zh-TW': '第五步：事件時間 event_when 一律寫 null',
+    'en': 'Step 5: always write event_when as null', 'ja': 'ステップ 5：event_when は常に null にする',
+    'ko': '5단계: event_when은 항상 null로 씀', 'ru': 'Шаг 5: event_when всегда пишите null',
+    'es': 'Paso 5: escribe siempre event_when como null', 'pt': 'Passo 5: escreva sempre event_when como null',
 }
 _CREATION_FALLBACK = {
     'zh': '兜底为创建时刻', 'zh-TW': '以建立時刻作為備援', 'en': 'falls back to creation time',
@@ -130,12 +126,15 @@ _CREATION_FALLBACK = {
 
 @pytest.mark.parametrize("lang", LANGS)
 def test_reflection_prompt_leaves_event_time_to_the_facts(lang):
+    """Fact lines carry no date and offsets resolve against the synthesis run,
+    so no example may turn a fact's "last week" into an offset."""
     text = pm.REFLECTION_PROMPT[lang]
 
     assert _GUESS[lang] not in text, lang
     assert _CREATION_FALLBACK[lang] not in text, "合成拿不到时间时沿用事实自己的时间，不是创建时刻"
-    assert text.count(_NO_ESTIMATE[lang]) == 1, lang
-    assert '{"offset": -3, "unit": "day"}' in text, "「前几天」这类说法的粗粒度例子还在"
+    assert text.count(_ALWAYS_NULL[lang]) == 1, lang
+    assert '{"offset"' not in text, "不再有把相对时间换算成 offset 的例子"
+    assert '"event_when": null' in text
     assert text.count("======以下为事实======") == 1 and text.count("======以上为事实======") == 1
 
 

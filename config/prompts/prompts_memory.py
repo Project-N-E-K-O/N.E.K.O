@@ -3804,7 +3804,7 @@ REFLECTION_PROMPT = {
 - 标了「（{LANLAN_NAME}自述）」的事实只是 {LANLAN_NAME} 自己说过的话，不能当作 {MASTER_NAME} 的特点或两人相处方式的依据
 - 除非多条事实都这么说，否则不要用「总是／从不／每次／一定」这类绝对的说法
 - 简洁清晰，不得超过 150 字
-- **不要在 reflection 文本里使用"今天/刚刚/最近/这周/近期"等相对时间词** —— 具体时间靠 event_when 字段记录，文本保持中性叙事（例如"某次"、"那段时间"、"当时"）
+- **不要在 reflection 文本里使用"今天/刚刚/最近/这周/近期"等相对时间词** —— 具体时间由系统按事实记下的时间记录，文本保持中性叙事（例如"某次"、"那段时间"、"当时"）
 
 第四步：判定时间属性 temporal_scope（三档之一，反映"是否会过期"）
 - "pattern": 持续模式 / 性格特质 / 长期偏好，永不过期。例：「{MASTER_NAME} 喜欢咖啡」「{LANLAN_NAME} 性格内向」「{MASTER_NAME} 出门前习惯对 {LANLAN_NAME} 说"我走了"」。
@@ -3812,15 +3812,10 @@ REFLECTION_PROMPT = {
 - "episode": 一次具体事件，几天内过期。例：「{MASTER_NAME} 某次通宵改代码」「{LANLAN_NAME} 某次收到一份礼物」。
 - 拿不准时请倾向选 pattern（误判 pattern 当 state / episode 会让长期特征过早淡出，比反过来更危险）。
 
-第五步：标注事件时间 event_when（一律使用相对时间，禁止绝对日期）
-- 格式：{"start": {"offset": <整数>, "unit": "<单位>"}, "end": {"offset": <整数>, "unit": "<单位>"}}
-- offset 负值=过去、0=当下、正值=未来；unit 必须是 minute | hour | day | week | month | year 之一
-- start = 事件起点；end = 事件终点（pattern 类通常可省略 end，写 null）
-- **粒度可以粗，不要求精确**——"前几天"用 `{"offset": -3, "unit": "day"}`、"上周"用 `{"offset": -1, "unit": "week"}`、"几个月前"用 month 即可；不要追求精确到小时分钟
-- 这些事实各自是什么时候的事，系统都记着，会直接沿用；事实正文里没有写明时间的，整段 event_when 写 null，不要自己估一个
-- 例 1：事实中"上周一去爬山" → {"start": {"offset": -1, "unit": "week"}, "end": {"offset": -1, "unit": "week"}}
-- 例 2：事实中"今天感冒了" → {"start": {"offset": 0, "unit": "day"}, "end": null}
-- 例 3：长期"喜欢咖啡"（pattern） → null
+第五步：事件时间 event_when 一律写 null
+- 这些事实各自是什么时候的事，系统都记着，会直接沿用到这条记忆上
+- 事实正文里的"上周""今天"这类说法是相对那条事实说出的时候，不是现在，不要换算成 offset，也不要自己估一个
+- 例："上周一去爬山" → null；"今天感冒了" → null；长期"喜欢咖啡" → null
 
 这批事实如果涉及几个互不相关的话题，可以分别写成几条记忆，最多 3 条，每条都按上面五步单独处理；同一个特点、偏好或相处方式只写一条，信息不够撑起一条记忆的话题不要硬写。
 
@@ -3859,7 +3854,7 @@ REFLECTION_PROMPT = {
 - 標了「（{LANLAN_NAME}自述）」的事實只是 {LANLAN_NAME} 自己說過的話，不能當作 {MASTER_NAME} 的特點或兩人相處方式的依據
 - 除非多條事實都這麼說，否則不要用「總是／從不／每次／一定」這類絕對的說法
 - 簡潔清晰，不得超過 150 字
-- **不要在 reflection 文字裡使用「今天/剛剛/最近/這週/近期」等相對時間詞** —— 具體時間由 event_when 欄位紀錄，文字保持中性敘事（例如「某次」、「那段時間」、「當時」）
+- **不要在 reflection 文字裡使用「今天/剛剛/最近/這週/近期」等相對時間詞** —— 具體時間由系統按事實記下的時間紀錄，文字保持中性敘事（例如「某次」、「那段時間」、「當時」）
 
 第四步：判定時間屬性 temporal_scope（三類之一，反映「是否會過期」）
 - "pattern": 持續模式 / 性格特質 / 長期偏好，永不過期。例：「{MASTER_NAME} 喜歡咖啡」「{LANLAN_NAME} 性格內向」「{MASTER_NAME} 出門前習慣對 {LANLAN_NAME} 說『我走了』」。
@@ -3867,15 +3862,10 @@ REFLECTION_PROMPT = {
 - "episode": 一次具體事件，幾天內過期。例：「{MASTER_NAME} 某次熬夜改程式碼」「{LANLAN_NAME} 某次收到一份禮物」。
 - 拿不準時請傾向選 pattern（誤判 pattern 為 state / episode 會讓長期特徵過早淡出，比反過來更危險）。
 
-第五步：標註事件時間 event_when（一律使用相對時間，禁止絕對日期）
-- 格式：{"start": {"offset": <整數>, "unit": "<單位>"}, "end": {"offset": <整數>, "unit": "<單位>"}}
-- offset 負值=過去、0=當下、正值=未來；unit 必須是 minute | hour | day | week | month | year 之一
-- start = 事件起點；end = 事件終點（pattern 類通常可省略 end，寫 null）
-- **粒度可以粗，不要求精確**——「前幾天」用 `{"offset": -3, "unit": "day"}`、「上週」用 `{"offset": -1, "unit": "week"}`、「幾個月前」用 month 即可；不要追求精確到小時分鐘
-- 這些事實各自是什麼時候的事，系統都記著，會直接沿用；事實正文裡沒有寫明時間的，整段 event_when 寫 null，不要自己估一個
-- 例 1：事實中「上週一去爬山」→ {"start": {"offset": -1, "unit": "week"}, "end": {"offset": -1, "unit": "week"}}
-- 例 2：事實中「今天感冒了」→ {"start": {"offset": 0, "unit": "day"}, "end": null}
-- 例 3：長期「喜歡咖啡」（pattern）→ null
+第五步：事件時間 event_when 一律寫 null
+- 這些事實各自是什麼時候的事，系統都記著，會直接沿用到這條記憶上
+- 事實正文裡的「上週」「今天」這類說法是相對那條事實說出的時候，不是現在，不要換算成 offset，也不要自己估一個
+- 例：「上週一去爬山」→ null；「今天感冒了」→ null；長期「喜歡咖啡」→ null
 
 這批事實如果涉及幾個互不相關的話題，可以分別寫成幾條記憶，最多 3 條，每條都按上面五步單獨處理；同一個特點、偏好或相處方式只寫一條，資訊不夠撐起一條記憶的話題不要硬寫。
 
@@ -3914,7 +3904,7 @@ Requirements:
 - Facts marked "(said by {LANLAN_NAME})" are only {LANLAN_NAME}'s own words; do not treat them as evidence of {MASTER_NAME}'s traits or of how the two get along
 - Unless several facts say so, do not use absolute words such as "always / never / every time / definitely"
 - Be concise and clear; the reflection MUST NOT exceed 150 words
-- **Do NOT use relative time words like "today / just now / recently / this week" in the reflection text** — specific timing lives in event_when; keep the prose neutral (e.g. "on one occasion", "during that period", "at that time")
+- **Do NOT use relative time words like "today / just now / recently / this week" in the reflection text** — the system records the timing from the facts' own times; keep the prose neutral (e.g. "on one occasion", "during that period", "at that time")
 
 Step 4: Classify temporal_scope (one of three — what governs expiry)
 - "pattern": persistent mode / personality trait / long-term preference, never expires. e.g. "{MASTER_NAME} loves coffee", "{LANLAN_NAME} is introverted", "{MASTER_NAME} tends to tell {LANLAN_NAME} 'I'm heading out' before leaving".
@@ -3922,15 +3912,10 @@ Step 4: Classify temporal_scope (one of three — what governs expiry)
 - "episode": one specific event, expires in days. e.g. "{MASTER_NAME} pulled an all-nighter coding once", "{LANLAN_NAME} received a gift on one occasion".
 - When unsure, prefer pattern (misclassifying pattern as state/episode causes long-term traits to fade prematurely, which is worse than the reverse).
 
-Step 5: Annotate event_when (always use RELATIVE TIME, never absolute dates)
-- Schema: {"start": {"offset": <int>, "unit": "<unit>"}, "end": {"offset": <int>, "unit": "<unit>"}}
-- offset: negative=past, 0=now, positive=future; unit must be one of minute | hour | day | week | month | year
-- start = event start; end = event end (pattern usually omits end, write null)
-- **Granularity can be approximate — precision is NOT required.** "a few days ago" → `{"offset": -3, "unit": "day"}`, "last week" → `{"offset": -1, "unit": "week"}`, "a couple months ago" → `month`. Do not over-precise to minute/hour.
-- The system already keeps when each of these facts happened and uses that; when the fact text itself states no time, write event_when as null and do not estimate one
-- Example 1: "went hiking last Monday" → {"start": {"offset": -1, "unit": "week"}, "end": {"offset": -1, "unit": "week"}}
-- Example 2: "got a cold today" → {"start": {"offset": 0, "unit": "day"}, "end": null}
-- Example 3: long-term "loves coffee" (pattern) → null
+Step 5: always write event_when as null
+- The system already keeps when each of these facts happened and carries it over to the memory
+- "last week" or "today" in a fact's text is relative to when that fact was said, not to now: do not convert it to an offset, and do not estimate one
+- Example: "went hiking last Monday" → null; "got a cold today" → null; long-term "loves coffee" → null
 
 If the facts cover several unrelated topics, write a separate memory for each, at most 3, working through the five steps for each one; write each trait, preference or way of relating only once, and skip topics without enough information to carry a memory.
 
@@ -3969,7 +3954,7 @@ Return a JSON array with one object per memory, fields in this exact order:
 - 「（{LANLAN_NAME}本人の発言）」と付いた事実は {LANLAN_NAME} 自身が言ったことにすぎず、{MASTER_NAME} の特徴や二人の接し方の根拠にしてはならない
 - 複数の事実がそう示していない限り、「いつも／決して／毎回／必ず」のような断定的な言い方を使わないこと
 - 簡潔かつ明瞭で、150 字を超えてはならない
-- **reflection 本文に「今日／さっき／最近／今週」等の相対時間表現を入れないこと** —— 具体的な時間は event_when に記録し、本文は中性的な語り（「ある時」「その頃」等）にすること
+- **reflection 本文に「今日／さっき／最近／今週」等の相対時間表現を入れないこと** —— 具体的な時間はシステムが事実の記録時刻から記録するので、本文は中性的な語り（「ある時」「その頃」等）にすること
 
 ステップ 4：時間属性 temporal_scope を判定（三択、「いつ期限切れか」を表す）
 - "pattern": 持続的なパターン / 性格特性 / 長期的な嗜好、決して期限切れにならない。例：「{MASTER_NAME} はコーヒー好き」「{LANLAN_NAME} は内向的」「{MASTER_NAME} は出かける前に {LANLAN_NAME} へ『行ってきます』と言う習慣がある」。
@@ -3977,13 +3962,10 @@ Return a JSON array with one object per memory, fields in this exact order:
 - "episode": 一度きりの具体的な出来事、数日で期限切れ。例：「{MASTER_NAME} はあるとき徹夜でコードを書いた」。
 - 迷ったら pattern を選ぶ（pattern を state / episode と誤認すると長期特性が早く消える方が危険）。
 
-ステップ 5：event_when を相対時間で注記（絶対日付禁止）
-- 形式：{"start": {"offset": <整数>, "unit": "<単位>"}, "end": {"offset": <整数>, "unit": "<単位>"}}
-- offset 負=過去、0=今、正=未来；unit は minute | hour | day | week | month | year のいずれか
-- start = 起点、end = 終点（pattern は通常 end=null）
-- **粒度は粗くて良い、精度は要求しない**——「数日前」→ `{"offset": -3, "unit": "day"}`、「先週」→ `{"offset": -1, "unit": "week"}`、「数ヶ月前」→ `month` で十分。minute/hour まで細かくする必要はない
-- それぞれの事実がいつのことかはシステムが記録していて、そのまま使う。事実の本文に時間が書かれていなければ event_when 全体を null にし、自分で見積もらない
-- 例：「先週月曜に登山」→ {"start": {"offset": -1, "unit": "week"}, "end": {"offset": -1, "unit": "week"}}
+ステップ 5：event_when は常に null にする
+- それぞれの事実がいつのことかはシステムが記録していて、この記憶にもそのまま引き継ぐ
+- 事実の本文にある「先週」「今日」などはその事実が話された時点が基準で、今ではない。offset に換算せず、自分で見積もりもしない
+- 例：「先週月曜に登山」→ null、「今日風邪をひいた」→ null、長期的な「コーヒーが好き」→ null
 
 事実が互いに関係のない複数の話題にまたがる場合は、話題ごとに別の記憶として書いてよく（最大 3 つ）、それぞれ上の五つのステップで処理してください。同じ特徴・好み・接し方は 1 回だけ書き、記憶にするだけの情報がない話題は無理に書かないこと。
 
@@ -4022,7 +4004,7 @@ Return a JSON array with one object per memory, fields in this exact order:
 - "({LANLAN_NAME} 본인의 말)"이 붙은 사실은 {LANLAN_NAME}이 스스로 한 말일 뿐이므로, {MASTER_NAME}의 특징이나 두 사람이 지내는 방식의 근거로 삼지 마세요
 - 여러 사실이 그렇게 말하지 않는 한 "항상/절대/매번/반드시" 같은 단정적인 표현을 쓰지 마세요
 - 간결하고 명확하게, 150자를 초과해서는 안 됩니다
-- **reflection 본문에 "오늘/방금/최근/이번 주" 등 상대 시간 표현을 쓰지 마세요** —— 구체적 시간은 event_when에 기록하고, 본문은 중립적 서술 ("어느 시기에", "그 무렵" 등) 유지
+- **reflection 본문에 "오늘/방금/최근/이번 주" 등 상대 시간 표현을 쓰지 마세요** —— 구체적 시간은 시스템이 사실에 기록된 시간으로 남기니, 본문은 중립적 서술 ("어느 시기에", "그 무렵" 등) 유지
 
 4단계: 시간 속성 temporal_scope 판정 (세 가지 중 하나, 만료 시점을 결정)
 - "pattern": 지속적 패턴 / 성격 특성 / 장기 선호, 만료되지 않음. 예: "{MASTER_NAME}는 커피를 좋아함", "{LANLAN_NAME}는 내향적", "{MASTER_NAME}는 외출하기 전에 {LANLAN_NAME}에게 '다녀올게'라고 말하는 습관이 있음".
@@ -4030,13 +4012,10 @@ Return a JSON array with one object per memory, fields in this exact order:
 - "episode": 일회성 구체적 사건, 며칠 안에 만료. 예: "{MASTER_NAME}는 한 차례 밤샘 코딩을 함".
 - 모호할 때는 pattern을 선택 (pattern을 state/episode로 오판하면 장기 특성이 일찍 사라져 더 위험함).
 
-5단계: event_when을 상대 시간으로 표기 (절대 날짜 금지)
-- 형식: {"start": {"offset": <정수>, "unit": "<단위>"}, "end": {"offset": <정수>, "unit": "<단위>"}}
-- offset 음수=과거, 0=현재, 양수=미래; unit은 minute | hour | day | week | month | year 중 하나
-- start = 시작점, end = 종료점 (pattern은 보통 end=null)
-- **단위는 대략적이어도 됨, 정밀도 요구하지 않음** — "며칠 전" → `{"offset": -3, "unit": "day"}`, "지난주" → `{"offset": -1, "unit": "week"}`, "몇 달 전" → `month` 면 충분. minute/hour까지 정밀할 필요는 없음
-- 각 사실이 언제 일인지는 시스템이 기록해 두고 그대로 씀. 사실 본문에 시간이 적혀 있지 않으면 event_when 전체를 null로 쓰고, 직접 어림잡지 말 것
-- 예: "지난 월요일에 등산" → {"start": {"offset": -1, "unit": "week"}, "end": {"offset": -1, "unit": "week"}}
+5단계: event_when은 항상 null로 씀
+- 각 사실이 언제 일인지는 시스템이 기록해 두었고, 이 기억에도 그대로 이어 씀
+- 사실 본문의 "지난주", "오늘" 같은 말은 그 사실을 말한 때가 기준이지 지금이 아님. offset으로 바꾸지 말고 직접 어림잡지도 말 것
+- 예: "지난 월요일에 등산" → null, "오늘 감기에 걸림" → null, 장기적인 "커피를 좋아함" → null
 
 사실들이 서로 관련 없는 여러 주제에 걸쳐 있다면 주제마다 별도의 기억으로 작성해도 됩니다(최대 3개). 각각 위의 다섯 단계를 따로 거치세요. 같은 특징·취향·지내는 방식은 한 번만 쓰고, 기억 하나를 이룰 만큼 정보가 없는 주제는 억지로 쓰지 마세요.
 
@@ -4075,7 +4054,7 @@ Return a JSON array with one object per memory, fields in this exact order:
 - Факты с пометкой "(со слов {LANLAN_NAME})" — лишь собственные слова {LANLAN_NAME}; не считайте их свидетельством черт {MASTER_NAME} или того, как они общаются
 - Если на это не указывают несколько фактов, не используйте абсолютные слова вроде "всегда / никогда / каждый раз / обязательно"
 - Сжато и ясно; длина НЕ должна превышать 150 слов
-- **Не используйте в тексте reflection относительные слова времени "сегодня / только что / недавно / на этой неделе"** —— конкретное время фиксируется в event_when, текст держите нейтральным ("однажды", "в тот период")
+- **Не используйте в тексте reflection относительные слова времени "сегодня / только что / недавно / на этой неделе"** —— конкретное время система берёт из самих фактов, текст держите нейтральным ("однажды", "в тот период")
 
 Шаг 4: Классифицируйте temporal_scope (один из трёх — определяет срок действия)
 - "pattern": устойчивая модель / черта характера / долгосрочное предпочтение, не истекает. Пример: "{MASTER_NAME} любит кофе", "{LANLAN_NAME} интроверт", "{MASTER_NAME} имеет привычку говорить {LANLAN_NAME} «Я ухожу» перед выходом".
@@ -4083,13 +4062,10 @@ Return a JSON array with one object per memory, fields in this exact order:
 - "episode": конкретное одноразовое событие, истекает через дни. Пример: "{MASTER_NAME} однажды всю ночь кодил".
 - При сомнении предпочитайте pattern (ошибка pattern→state/episode уводит долгосрочные черты раньше времени — хуже обратной).
 
-Шаг 5: Аннотируйте event_when ОТНОСИТЕЛЬНЫМ временем (абсолютные даты запрещены)
-- Схема: {"start": {"offset": <целое>, "unit": "<единица>"}, "end": {"offset": <целое>, "unit": "<единица>"}}
-- offset: отрицательный=прошлое, 0=сейчас, положительный=будущее; unit ∈ minute | hour | day | week | month | year
-- start = начало; end = конец (для pattern обычно end=null)
-- **Гранулярность может быть приблизительной, точность НЕ требуется** — "несколько дней назад" → `{"offset": -3, "unit": "day"}`, "на прошлой неделе" → `{"offset": -1, "unit": "week"}`, "несколько месяцев назад" → `month`. Не уточняйте до minute/hour
-- Когда произошёл каждый из этих фактов, система уже хранит и использует сама; если в тексте факта время не названо, пишите всё event_when = null и не прикидывайте его сами
-- Пример: "ходил в горы в прошлый понедельник" → {"start": {"offset": -1, "unit": "week"}, "end": {"offset": -1, "unit": "week"}}
+Шаг 5: event_when всегда пишите null
+- Когда произошёл каждый из этих фактов, система уже хранит и сама переносит это на воспоминание
+- "на прошлой неделе" или "сегодня" в тексте факта отсчитываются от момента, когда факт был сказан, а не от текущего: не переводите их в offset и не прикидывайте сами
+- Пример: "ходил в горы в прошлый понедельник" → null; "сегодня простудился" → null; долгосрочное "любит кофе" → null
 
 Если факты касаются нескольких не связанных между собой тем, напишите по отдельному воспоминанию на каждую тему, не больше 3, и пройдите пять шагов для каждого; каждую черту, предпочтение или манеру общения пишите только один раз, а темы без достаточной информации для воспоминания пропускайте.
 
@@ -4128,7 +4104,7 @@ Requisitos:
 - Los hechos marcados con "(dicho por {LANLAN_NAME})" son solo palabras de {LANLAN_NAME}; no los tomes como prueba de los rasgos de {MASTER_NAME} ni de cómo se tratan los dos
 - Salvo que varios hechos lo indiquen, no uses palabras absolutas como "siempre / nunca / cada vez / sin falta"
 - Sé conciso y claro; la reflexión NO debe superar 150 palabras
-- **No uses palabras relativas de tiempo "hoy / hace un momento / recientemente / esta semana" en el texto** —— el tiempo concreto se registra en event_when; mantén la prosa neutra ("en una ocasión", "durante ese período")
+- **No uses palabras relativas de tiempo "hoy / hace un momento / recientemente / esta semana" en el texto** —— el sistema toma el momento concreto de los propios hechos; mantén la prosa neutra ("en una ocasión", "durante ese período")
 
 Paso 4: Clasifica temporal_scope (uno de tres — gobierna la caducidad)
 - "pattern": modo persistente / rasgo de personalidad / preferencia a largo plazo, nunca caduca. Ej.: "A {MASTER_NAME} le gusta el café", "{LANLAN_NAME} es introvertido/a", "{MASTER_NAME} suele decirle 'me voy' a {LANLAN_NAME} antes de salir".
@@ -4136,13 +4112,10 @@ Paso 4: Clasifica temporal_scope (uno de tres — gobierna la caducidad)
 - "episode": un evento específico, caduca en días. Ej.: "{MASTER_NAME} pasó una noche entera programando en una ocasión".
 - Cuando dudes, prefiere pattern (clasificar pattern como state/episode hace que los rasgos a largo plazo se desvanezcan prematuramente, lo cual es peor).
 
-Paso 5: Anota event_when con TIEMPO RELATIVO (prohibidas fechas absolutas)
-- Esquema: {"start": {"offset": <entero>, "unit": "<unidad>"}, "end": {"offset": <entero>, "unit": "<unidad>"}}
-- offset: negativo=pasado, 0=ahora, positivo=futuro; unit ∈ minute | hour | day | week | month | year
-- start = inicio; end = fin (para pattern usualmente end=null)
-- **La granularidad puede ser aproximada, NO se requiere precisión** — "hace unos días" → `{"offset": -3, "unit": "day"}`, "la semana pasada" → `{"offset": -1, "unit": "week"}`, "hace unos meses" → `month`. No afines a minute/hour
-- El sistema ya guarda cuándo ocurrió cada uno de estos hechos y lo usa; si el texto del hecho no dice ningún momento, escribe event_when como null y no lo estimes
-- Ej.: "fui de excursión el lunes pasado" → {"start": {"offset": -1, "unit": "week"}, "end": {"offset": -1, "unit": "week"}}
+Paso 5: escribe siempre event_when como null
+- El sistema ya guarda cuándo ocurrió cada uno de estos hechos y lo traslada al recuerdo
+- "la semana pasada" u "hoy" en el texto de un hecho se refieren al momento en que se dijo ese hecho, no a ahora: no los conviertas en offset ni los estimes
+- Ejemplo: "fue de excursión el lunes pasado" → null; "hoy se resfrió" → null; a largo plazo "le encanta el café" → null
 
 Si los hechos abarcan varios temas sin relación entre sí, escribe un recuerdo distinto para cada uno, como máximo 3, siguiendo los cinco pasos para cada uno; escribe cada rasgo, preferencia o forma de tratarse una sola vez y omite los temas sin información suficiente para un recuerdo.
 
@@ -4181,7 +4154,7 @@ Requisitos:
 - Fatos marcados com "(dito por {LANLAN_NAME})" são apenas palavras de {LANLAN_NAME}; não os use como prova dos traços de {MASTER_NAME} nem de como os dois se tratam
 - A menos que vários fatos digam isso, não use palavras absolutas como "sempre / nunca / toda vez / com certeza"
 - Seja conciso e claro; a reflexão NÃO deve exceder 150 palavras
-- **Não use palavras de tempo relativo "hoje / agora mesmo / recentemente / esta semana" no texto** —— o tempo concreto fica em event_when; mantenha a prosa neutra ("em certa ocasião", "naquele período")
+- **Não use palavras de tempo relativo "hoje / agora mesmo / recentemente / esta semana" no texto** —— o sistema pega o momento concreto dos próprios fatos; mantenha a prosa neutra ("em certa ocasião", "naquele período")
 
 Passo 4: Classifique temporal_scope (um dos três — define a expiração)
 - "pattern": modo persistente / traço de personalidade / preferência de longo prazo, nunca expira. Ex.: "{MASTER_NAME} adora café", "{LANLAN_NAME} é introvertido/a", "{MASTER_NAME} costuma dizer 'estou saindo' para {LANLAN_NAME} antes de sair".
@@ -4189,13 +4162,10 @@ Passo 4: Classifique temporal_scope (um dos três — define a expiração)
 - "episode": um evento específico, expira em dias. Ex.: "{MASTER_NAME} virou uma noite codando certa vez".
 - Quando em dúvida, prefira pattern (classificar pattern como state/episode faz traços de longo prazo desvanecerem cedo demais, o que é pior).
 
-Passo 5: Anote event_when com TEMPO RELATIVO (datas absolutas proibidas)
-- Esquema: {"start": {"offset": <inteiro>, "unit": "<unidade>"}, "end": {"offset": <inteiro>, "unit": "<unidade>"}}
-- offset: negativo=passado, 0=agora, positivo=futuro; unit ∈ minute | hour | day | week | month | year
-- start = início; end = fim (para pattern geralmente end=null)
-- **A granularidade pode ser aproximada, NÃO se exige precisão** — "há alguns dias" → `{"offset": -3, "unit": "day"}`, "semana passada" → `{"offset": -1, "unit": "week"}`, "há alguns meses" → `month`. Não detalhe minute/hour
-- O sistema já guarda quando cada um desses fatos aconteceu e usa isso; se o texto do fato não disser nenhum momento, escreva event_when como null e não o estime
-- Ex.: "fui escalar segunda-feira passada" → {"start": {"offset": -1, "unit": "week"}, "end": {"offset": -1, "unit": "week"}}
+Passo 5: escreva sempre event_when como null
+- O sistema já guarda quando cada um desses fatos aconteceu e leva isso para a memória
+- "semana passada" ou "hoje" no texto de um fato se referem ao momento em que esse fato foi dito, não a agora: não os converta em offset nem os estime
+- Exemplo: "fez trilha na segunda passada" → null; "pegou um resfriado hoje" → null; de longo prazo "adora café" → null
 
 Se os fatos abrangem vários temas sem relação entre si, escreva uma memória separada para cada um, no máximo 3, seguindo os cinco passos para cada uma; escreva cada traço, preferência ou forma de se tratar uma única vez e omita os temas sem informação suficiente para uma memória.
 
