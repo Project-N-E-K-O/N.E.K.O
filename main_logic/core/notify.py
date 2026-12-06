@@ -416,7 +416,9 @@ class NotifyMixin:
             )
 
         # ── Habitual-phrase avoid-list injection ──
-        # Topics above are WHAT she keeps talking about; this is HOW she keeps
+        # Part of the head (the stored list changes about once a day), while
+        # the topics above go into the volatile part. Topics are WHAT she
+        # keeps talking about; this is HOW she keeps
         # saying it: phrases reused across several sessions, mined without any
         # model call by the memory server's idle job (memory.habitual_phrases).
         # Read-only here — the stored file is the whole input, nothing is mined

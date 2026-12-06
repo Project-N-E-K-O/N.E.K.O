@@ -867,6 +867,9 @@ class TaskAgentSession(SessionInbox):
         # True once prompt caching is confirmed for the session's primary model
         # (from host capability hint or observed cache_read/cache_write usage).
         self._cache_observed: bool = bool(spec.cache_supported)
+        # ``time.monotonic()`` of the last reply from the primary model in this
+        # opening; None before the first. Says whether its cache is likely warm.
+        self._primary_reply_at: float | None = None
         # Set in _open.
         self._recorder: SessionRecorder
         self.harness: SessionHarness
@@ -2086,6 +2089,7 @@ class TaskAgentSession(SessionInbox):
                 else:
                     # The loop appends the response right after this event.
                     self.context.note_usage(usage, len(self.harness.message_list) + 1)
+                    self._primary_reply_at = time.monotonic()
                     if usage.cache_read > 0 or usage.cache_write > 0:
                         self._cache_observed = True
                 self._emit(
@@ -4228,15 +4232,24 @@ class TaskAgentSession(SessionInbox):
             # turns to it after the primary failed: no pictures there.
             complete_extra["strip_images_on_fallback"] = True
         # Pictures stay in the request while the provider's cache is known to
-        # work for this session and is likely still warm: dropping them would
-        # change the request from the first picture on, so everything after it
-        # would be read at the full price. The size the request is cut to
+        # work for the model and is likely still warm (the primary replied in
+        # this opening a short while ago): dropping them would change the
+        # request from the first picture on, so everything after it would be
+        # read at the full price. The size the request is cut to
         # (``_shrink_for_summary``) already counts each picture. Without a cache
-        # seen, on the fallback model (see above), or in a session opened to be
-        # summed up after it went idle (later than the cache keeps), they are
-        # left out as before.
+        # seen, without a recent reply (``spec.cache_supported`` is a record of
+        # the model, not of this session's cache), on the fallback model (see
+        # above), or in a session opened to be summed up after it went idle,
+        # they are left out as before.
+        from config.nekopower_settings import TASK_AGENT_SUMMARY_IMAGES_WARM_SECONDS
+
+        cache_warm = (
+            self._cache_observed
+            and self._primary_reply_at is not None
+            and time.monotonic() - self._primary_reply_at <= TASK_AGENT_SUMMARY_IMAGES_WARM_SECONDS
+        )
         strip_images = (
-            not self._cache_observed
+            not cache_warm
             or self._summarize_with_fallback
             or self.spec.idle_compaction
         )
@@ -4315,6 +4328,8 @@ class TaskAgentSession(SessionInbox):
     def _tell_summary_usage(self, usage: Usage | None, *, fallback: bool = False) -> None:
         """Tell what a request that sums the conversation up used, whether or not its summary is taken."""
         if usage is not None and (usage.input + usage.cache_read + usage.cache_write or usage.output):
+            if not fallback:
+                self._primary_reply_at = time.monotonic()
             if not fallback and (usage.cache_read > 0 or usage.cache_write > 0):
                 self._cache_observed = True
             # The request that wrote the summary is one the session made:
@@ -5585,6 +5600,8 @@ class TaskAgentSession(SessionInbox):
                     _FALLBACK_KIND.reset(fb_kind_token)
                 if reply.usage is not None:
                     ephem_fallback = bool(ephem_fallback_flag[-1]) if ephem_fallback_flag else False
+                    if not ephem_fallback:
+                        self._primary_reply_at = time.monotonic()
                     if not ephem_fallback and (reply.usage.cache_read > 0 or reply.usage.cache_write > 0):
                         self._cache_observed = True
                     # Report side-question usage so ledger and request quota count it

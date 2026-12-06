@@ -1256,10 +1256,15 @@ class ChannelService:
             )
             # As for a task agent (``TaskAgentManager._spec``): compaction and
             # pruning keep the head of the request where caching is known to work.
+            # A hint only: running out of time on it leaves it False rather than
+            # failing the turn (the steps after it keep their own deadline).
             cache_supported = False
             cache_supported_of = getattr(self._task_agents, "model_cache_supported", None)
             if callable(cache_supported_of):
-                cache_supported = bool(await _await_with_deadline(cache_supported_of(model_cfg), deadline))
+                try:
+                    cache_supported = bool(await _await_with_deadline(cache_supported_of(model_cfg), deadline))
+                except asyncio.TimeoutError:
+                    cache_supported = False
             spec_kwargs: dict[str, Any] = {
                 "session_id": session.id,
                 "workdir": work_dir,

@@ -23,7 +23,7 @@ the next session start reads.
 - **Computed in the background, read at session start.** The memory server
   recomputes the list while idle, about once a day
   (``app/memory_server/habitual_phrase_loop.py``), and writes
-  ``memory/{name}/habitual_phrases.json``. ``_build_initial_prompt`` only reads
+  ``memory/{name}/habitual_phrases.json``. ``_build_initial_prompt_parts`` only reads
   that file; nothing on the session-start path mines or calls a model.
 - **Rules find candidates.** ``compute_entries`` is pure and deterministic.
   Rows of time_indexed.db carry one id per memory write batch rather than per

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -31,7 +32,7 @@ from nekopower.runtime.model import LLMClientProvider, to_wire_messages
 from nekopower.runtime.prompt import build_system_prompt, strip_system_prompt_boundary
 from nekopower.runtime.protocol import ModelConfig
 from nekopower.runtime.session import TaskAgentSession
-from tests.unit.nekopower.fakes import Recorder, ScriptedLLM, finish, make_spec, open_session, say
+from tests.unit.nekopower.fakes import Recorder, ScriptedLLM, finish, make_spec, open_session, say, usage
 from utils.llm_client import CACHE_STATIC_PREFIX_LEN_KEY
 from utils.llm_client.messages import _normalize_messages
 
@@ -262,22 +263,26 @@ def _carries_picture(request: list[dict[str, Any]]) -> bool:
 
 
 @pytest.mark.parametrize(
-    ("cache_observed", "fallback", "idle", "kept"),
+    ("cache_observed", "replied_ago", "fallback", "idle", "kept"),
     [
-        (True, False, False, True),
-        (False, False, False, False),
-        (True, True, False, False),
-        (True, False, True, False),
+        (True, 1.0, False, False, True),
+        (False, 1.0, False, False, False),
+        # Caching is known to work for the model, but nothing replied in this opening yet / long ago.
+        (True, None, False, False, False),
+        (True, 3600.0, False, False, False),
+        (True, 1.0, True, False, False),
+        (True, 1.0, False, True, False),
     ],
 )
-async def test_summary_keeps_pictures_only_while_the_cache_is_known_to_work(
-    tmp_path: Path, cache_observed: bool, fallback: bool, idle: bool, kept: bool
+async def test_summary_keeps_pictures_only_while_the_cache_is_likely_warm(
+    tmp_path: Path, cache_observed: bool, replied_ago: float | None, fallback: bool, idle: bool, kept: bool
 ) -> None:
     llm = ScriptedLLM([[say("<summary>## Current Work\n- ok</summary>"), finish()]])
     model = ModelConfig(model="fake-model", api_key="test-key", supports_images=True)
     session, _events = await open_session(make_spec(tmp_path, model=model), llm)
     try:
         session._cache_observed = cache_observed
+        session._primary_reply_at = None if replied_ago is None else time.monotonic() - replied_ago
         session._summarize_with_fallback = fallback
         if idle:
             session.spec = session.spec.model_copy(update={"idle_compaction": True})
@@ -285,6 +290,42 @@ async def test_summary_keeps_pictures_only_while_the_cache_is_known_to_work(
         assert _carries_picture(llm.requests[-1]) is kept
         if not kept:
             assert "[image omitted" in json.dumps(llm.requests[-1], ensure_ascii=False)
+    finally:
+        await session.close()
+
+
+async def test_a_reply_in_this_opening_is_what_keeps_the_summary_pictures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from config import nekopower_settings
+
+    summary = [say("<summary>## Current Work\n- ok</summary>"), finish()]
+    llm = ScriptedLLM(
+        [
+            list(summary),
+            [say("first"), usage(2_000, 10), finish()],
+            list(summary),
+            list(summary),
+        ]
+    )
+    model = ModelConfig(model="fake-model", api_key="test-key", supports_images=True)
+    # The model's cache is on record as working (as the host says for a resumed session).
+    session, events = await open_session(make_spec(tmp_path, model=model, cache_supported=True), llm)
+    try:
+        assert session._cache_observed is True
+        # Nothing replied yet in this opening: the record alone does not keep pictures.
+        await session._summarize(_history_with_picture(), 512)
+        assert not _carries_picture(llm.requests[-1])
+
+        session.prompt("Go on.")
+        await events.wait_ended()
+        await session._summarize(_history_with_picture(), 512)
+        assert _carries_picture(llm.requests[-1])
+
+        # Past the window the cache is taken to be cold again.
+        monkeypatch.setattr(nekopower_settings, "TASK_AGENT_SUMMARY_IMAGES_WARM_SECONDS", -1.0)
+        await session._summarize(_history_with_picture(), 512)
+        assert not _carries_picture(llm.requests[-1])
     finally:
         await session.close()
 
@@ -325,6 +366,7 @@ async def test_summary_sent_to_the_fallback_after_the_primary_failed_carries_no_
     try:
         # The primary's cache works and is warm: on the primary, pictures would stay.
         session._cache_observed = True
+        session._primary_reply_at = time.monotonic()
         await session._summarize(_history_with_picture(), 512)
         assert len(primary.requests) == 1 and _carries_picture(primary.requests[0])
         assert len(fallback.requests) == 1

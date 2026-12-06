@@ -1260,6 +1260,15 @@ async def test_dialogue_turn_spec_says_whether_prompt_caching_works_for_the_mode
         assert r2.ok is True and r2.session_id == r1.session_id
         assert runtimes[-1].started_specs[-1].cache_supported is True
         assert looked_up == ["default-agent-model"]
+
+        # Running out of time on the hint leaves it False; the turn goes on.
+        async def _hint_times_out(model: Any) -> bool:
+            raise asyncio.TimeoutError
+
+        monkeypatch.setattr(host.task_agents, "model_cache_supported", _hint_times_out)
+        r3 = await host.run_dialogue_turn(lanlan_name="Xiao8", prompt_text="Hello 3")
+        assert r3.ok is True and r3.session_id == r1.session_id
+        assert runtimes[-1].started_specs[-1].cache_supported is False
     finally:
         await host.shutdown()
 
