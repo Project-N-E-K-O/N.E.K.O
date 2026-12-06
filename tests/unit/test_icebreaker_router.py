@@ -563,6 +563,10 @@ class _RealDedupAppendContextManager(_FakeAppendContextManager):
         super().__init__()
         from main_logic.core import LLMSessionManager
 
+        # Built without __init__, like test_new_user_icebreaker_context's
+        # _make_mgr: only the fields append_context reads on this path are set.
+        # If append_context starts reading another one, this fails with an
+        # AttributeError that has nothing to do with the icebreaker.
         real = LLMSessionManager.__new__(LLMSessionManager)
         real.session = SimpleNamespace(_conversation_history=[])
         real.session_ready = True
@@ -609,10 +613,12 @@ async def test_icebreaker_free_text_reply_sharing_the_users_request_id_is_kept(m
     user = await icebreaker_router.icebreaker_context(line("user", "昨晚不才聊了火锅嘛"))
     reply = await icebreaker_router.icebreaker_context(line("assistant", "看来你对吃的印象很深呀"))
     retry = await icebreaker_router.icebreaker_context(line("assistant", "看来你对吃的印象很深呀"))
+    user_retry = await icebreaker_router.icebreaker_context(line("user", "昨晚不才聊了火锅嘛"))
 
     assert user["ok"] is True and "deduped" not in user
     assert reply["ok"] is True and "deduped" not in reply
     assert retry["ok"] is True and retry["deduped"] is True
+    assert user_retry["ok"] is True and user_retry["deduped"] is True
     assert [message.content for message in mgr.real.session._conversation_history] == [
         "昨晚不才聊了火锅嘛",
         "看来你对吃的印象很深呀",
