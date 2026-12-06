@@ -663,6 +663,8 @@ class TestClientListModels:
     ('https://api.kimi.ai/coding', 'anthropic', 'kimi_code', 'anthropic'),
     ('https://gateway.example.test/v1', 'anthropic', 'anthropic', 'anthropic'),
     ('https://api.kimi.com/coding', '', '', 'openai_compatible'),
+    # Not a custom protocol: the default, as the runtime stores it.
+    ('https://gateway.example.test/v1', 'claude', '', 'openai_compatible'),
 ])
 def test_custom_target_uses_the_slots_request_dialect(model_catalog, url, protocol, dialect, provider_type):
     # The model list asks the endpoint the way the slot's real requests do: the

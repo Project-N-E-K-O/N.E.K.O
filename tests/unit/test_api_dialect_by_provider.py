@@ -989,3 +989,20 @@ def test_custom_anthropic_gateway_query_goes_out_as_request_query():
         assert request.url.params.get('tenant') == 'blue'
     finally:
         llm.close()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('protocol,url,expected', [
+    ('anthropic', 'https://api.kimi.ai/coding', 'kimi_code'),
+    ('anthropic', 'https://gateway.example.test/v1', 'anthropic'),
+    ('ANTHROPIC', 'https://api.kimi.com/coding/', 'kimi_code'),
+    ('chat_template', 'https://api.kimi.com/coding', 'chat_template'),
+    # Not custom protocols: the default, as the runtime stores them.
+    ('claude', 'https://api.anthropic.com/v1', ''),
+    ('kimi_code', 'https://api.kimi.com/coding', ''),
+    (None, 'https://api.kimi.com/coding', ''),
+])
+def test_custom_slot_dialect_takes_only_custom_protocols(protocol, url, expected):
+    from config.providers import custom_slot_dialect
+
+    assert custom_slot_dialect(protocol, url) == expected
