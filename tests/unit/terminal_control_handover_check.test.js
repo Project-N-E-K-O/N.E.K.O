@@ -3,6 +3,8 @@
 // static/app/app-terminal-control.js: the controller's pre-handover check
 // (unsaved child windows are asked about one by one, and a window that is busy
 // with a memory import is never closed) and the model check on promotion.
+// static/app/app-websocket.js: what a read-only page does at the end of a
+// turn, and the language it sends when it gains control.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -143,13 +145,16 @@ function pageConfig(modelPath) {
   return { json: async () => ({ success: modelPath !== null, model_type: 'live2d', model_path: modelPath }) };
 }
 
-function loadModelHost(responses) {
+function loadModelHost(responses, reloadModel) {
   const fetches = [];
   const reloads = [];
   const env = loadModule({}, {
     window: {
       lanlan_config: { lanlan_name: 'Lan' },
-      handleModelReload: async (name) => { reloads.push(name); },
+      handleModelReload: async (name, options) => {
+        reloads.push(name);
+        if (reloadModel) await reloadModel(options || {});
+      },
     },
     globals: {
       fetch: (url) => {
@@ -228,4 +233,140 @@ test('a model check that could not run reloads on the next promotion', async () 
   } finally {
     stop();
   }
+});
+
+test('a model reload that failed is retried on the next promotion', async () => {
+  // Like handleModelReload: a failure is only thrown when asked for with
+  // throwOnError; otherwise it is reported on the page and returns normally.
+  let failNext = true;
+  const { control, fetches, reloads, stop } = loadModelHost(
+    [pageConfig('m1'), pageConfig('m2'), pageConfig('m2'), pageConfig('m2')],
+    async (options) => {
+      if (!failNext) return;
+      failNext = false;
+      if (options.throwOnError) throw new Error('model load failed');
+    },
+  );
+  try {
+    setRole(control, 'readonly');
+    setRole(control, 'controller');
+    await until(() => reloads.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // The backend model stays m2, but the page still shows m1.
+    setRole(control, 'readonly');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    setRole(control, 'controller');
+    await until(() => reloads.length === 2);
+    assert.deepEqual(reloads, ['Lan', 'Lan']);
+    assert.ok(fetches.length >= 2);
+  } finally {
+    stop();
+  }
+});
+
+// ---- app-websocket.js: read-only turn end, promotion handshake -------------
+
+const WS_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-websocket.js'), 'utf8');
+
+// The source from startMarker up to endMarker (included when keepEnd).
+function wsFunction(startMarker, endMarker, name, globals, keepEnd = false) {
+  const start = WS_SOURCE.indexOf(startMarker);
+  const found = WS_SOURCE.indexOf(endMarker, start);
+  const end = keepEnd ? found + endMarker.length : found;
+  assert.ok(start > 0 && found > start, `${name} found`);
+  const ctx = vm.createContext(globals);
+  return vm.runInContext(`(function(){ ${WS_SOURCE.slice(start, end)}\n return ${name}; })()`, ctx);
+}
+
+function readonlyTurnEnd(turn) {
+  const calls = { structured: 0, subtitles: [], emotions: [], music: [] };
+  const win = {
+    nekoTerminalControl: { isReadonly: () => true },
+    finalizeSubtitleAsStructured: () => { calls.structured += 1; },
+    translateAndShowSubtitle: async (text) => { calls.subtitles.push(text); },
+    analyzeEmotion: async (text) => { calls.emotions.push(text); },
+    processMusicCommands: (text) => { calls.music.push(text); },
+    _geminiTurnFullText: 'full text',
+    ...turn,
+  };
+  const finalizeAssistantTurn = wsFunction(
+    '    function finalizeAssistantTurn(assistantTurnId, options) {',
+    '    function ensureAssistantTurnStarted(',
+    'finalizeAssistantTurn',
+    { window: win, S: { messageReactionTarget: null }, Node: { ELEMENT_NODE: 1 }, console,
+      setTimeout: (fn) => { fn(); return 1; }, emitAssistantLifecycleEvent: () => {} },
+  );
+  finalizeAssistantTurn('turn-1');
+  return calls;
+}
+
+test('a read-only page keeps the spoken subtitle of a structured turn', () => {
+  const calls = readonlyTurnEnd({
+    _turnIsStructured: true,
+    _geminiTurnSpokenSplit: true,
+    getGeminiTurnSpokenText: () => 'the spoken summary',
+  });
+  assert.equal(calls.structured, 0);
+  // Display only: no translation, emotion or music request.
+  assert.deepEqual([calls.subtitles, calls.emotions, calls.music], [[], [], []]);
+});
+
+test('a read-only page closes a structured turn without spoken text as its placeholder', () => {
+  assert.equal(readonlyTurnEnd({ _turnIsStructured: true }).structured, 1);
+  assert.equal(readonlyTurnEnd({
+    _turnIsStructured: true,
+    _geminiTurnSpokenSplit: true,
+    getGeminiTurnSpokenText: () => '  ',
+  }).structured, 1);
+});
+
+function promotionHandshake(pendingClear) {
+  const sent = [];
+  const calls = [];
+  const S = {
+    socket: { readyState: 1 },
+    _conversationLanguageClearPending: pendingClear,
+  };
+  const win = {};
+  wsFunction(
+    '    window.nekoResendConnectHandshake = function nekoResendConnectHandshake() {',
+    '\n    };\n',
+    'window.nekoResendConnectHandshake',
+    {
+      window: win,
+      S,
+      WebSocket: { OPEN: 1 },
+      getWebSocketLanlanName: () => 'Lan',
+      getConversationLanguageForCurrentCharacter: () => 'en',
+      _syncRenderLanguageToBackend: (lng) => sent.push({ render_language: lng }),
+      _syncClearedLanguageToBackend: (lng, name) => {
+        S._conversationLanguageClearPending = null;
+        sent.push({ clear_language_preference: true, render_language: lng, name });
+      },
+      _sendVisitBind: async () => { calls.push('visit_bind'); },
+      _syncVmcStateOnConnect: () => calls.push('vmc'),
+      syncGameWindowStateOnWsConnect: () => calls.push('game'),
+      announceCaptureBridgeStatus: () => true,
+      reannounceCaptureBridgeWhenReady: () => {},
+    },
+    true,
+  );
+  win.nekoResendConnectHandshake();
+  return { sent, calls, S };
+}
+
+test('gaining control sends the page language the backend should render in', () => {
+  const { sent, calls } = promotionHandshake(null);
+  assert.deepEqual(sent, [{ render_language: 'en' }]);
+  assert.ok(calls.includes('game'));
+});
+
+test('gaining control still sends a language clear this page has pending', () => {
+  assert.deepEqual(promotionHandshake({ characterName: 'Lan' }).sent,
+    [{ clear_language_preference: true, render_language: 'en', name: 'Lan' }]);
+  // A clear for another character is dropped; the page language still goes.
+  const other = promotionHandshake({ characterName: 'Other' });
+  assert.deepEqual(other.sent, [{ render_language: 'en' }]);
+  assert.equal(other.S._conversationLanguageClearPending, null);
 });

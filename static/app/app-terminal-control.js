@@ -756,7 +756,9 @@
         // Changed, or the old model is unknown (its request failed): reload once.
         var name = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
         try {
-            await window.handleModelReload(name);
+            // Without throwOnError the helper reports a failure itself and
+            // returns normally, which would clear the flag below.
+            await window.handleModelReload(name, { throwOnError: true });
             modelUnverified = false;
         } catch (error) {
             modelUnverified = true;

@@ -556,7 +556,10 @@ def mirror_emotion(lanlan_name: str, emotion: Any, confidence: Any) -> None:
 def _reservation_valid(roster: _Roster) -> _Reservation | None:
     reservation = roster.reservation
     if reservation is not None and reservation.expires_at <= time.monotonic():
-        _cancel_reservation(roster)
+        # No longer binding, but a pending lapse still hands control to a
+        # waiting read-only terminal: leave it to _reservation_lapsed.
+        if roster.reservation_timer is None:
+            _cancel_reservation(roster)
         return None
     return reservation
 
@@ -898,6 +901,9 @@ def note_input(terminal: Terminal | None, message: dict) -> None:
         return
     if action == "avatar_interaction":
         # Its reply starts from a background task: not idle until it begins.
+        # Like an image, it does not bring back a typed opening that expired.
+        if not _opening(roster, roster.manager()):
+            roster.opening_waits_text = False
         roster.opening_until = max(roster.opening_until, now + REPLY_START_GRACE_S)
     elif action == "start_session":
         if input_type in _TEXT_INPUT_TYPES:

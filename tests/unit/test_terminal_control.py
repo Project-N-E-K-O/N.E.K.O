@@ -863,6 +863,31 @@ async def test_lapsed_reservation_hands_control_to_the_earliest_readonly(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_page_joining_as_the_reservation_lapses_does_not_cancel_the_handover(monkeypatch) -> None:
+    # The controller left and B waits for its reservation to lapse. A page
+    # that connects after the deadline but before the lapse has run joins
+    # read-only; the lapse must still hand control to B, or no page holds it.
+    monkeypatch.setattr(terminal_control, "RESERVATION_S", 30)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    await _close((a, a_task))
+    roster = terminal_control._rosters["Lan"]
+    reservation = roster.reservation
+    assert reservation is not None and roster.reservation_timer is not None
+    reservation.expires_at = time.monotonic() - 0.01  # past due, lapse not run yet
+
+    c = _LiveSocket("tid-c", "pid-c")
+    c_task = _connect(c)
+    await _until(lambda: c.control("role"))
+    assert c.control("role")[-1]["role"] == "readonly"
+
+    await terminal_control._reservation_lapsed(roster, reservation)  # the timer firing
+    await _until(lambda: b.control("role")[-1]["role"] == "controller")
+    assert manager.websocket is b
+    assert c.control("role")[-1]["role"] == "readonly"
+    await _close((b, b_task), (c, c_task))
+
+
+@pytest.mark.asyncio
 async def test_duplicated_tab_comes_back_readonly_with_a_new_terminal_id(monkeypatch) -> None:
     manager = _Manager()
     _install(monkeypatch, manager)
@@ -1951,6 +1976,34 @@ async def test_avatar_interaction_holds_the_handover_until_its_reply_can_start(m
     await _until(lambda: len(a.control("check")) == 2, timeout=3.0)
     _answer(a, "ok", a.control("check")[-1])
     await _until(lambda: b.control("role")[-1]["role"] == "controller")
+    await _close((a, a_task), (b, b_task))
+
+
+@pytest.mark.asyncio
+async def test_avatar_interaction_does_not_reopen_an_expired_typed_opening(monkeypatch) -> None:
+    # A typed send opened and its text never came. Touching the model after
+    # the opening expired holds the handover for its own reply, but text that
+    # arrives once the handover is approved is a new turn and stays blocked.
+    monkeypatch.setattr(terminal_control, "TEXT_OPENING_S", 0.1)
+    monkeypatch.setattr(terminal_control, "REPLY_START_GRACE_S", 0.6)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+
+    a.push({"action": "start_session", "input_type": "text"})
+    await _until(lambda: any(c[0] == "start_session" for c in manager.calls))
+    await asyncio.sleep(0.2)  # the opening has expired
+    a.push({"action": "avatar_interaction", "interactionId": "i-1", "toolId": "fist",
+            "actionId": "poke", "target": "avatar"})
+    await _until(lambda: any(c[0] == "avatar_interaction" for c in manager.calls))
+    _request(b)
+    await _until(lambda: a.control("check"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: a.control("handover_pending"))
+
+    a.push({"action": "stream_data", "input_type": "text", "data": "new turn"})
+    await _until(lambda: len(a.control("check")) == 2, timeout=3.0)
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: b.control("role")[-1]["role"] == "controller")
+    assert "new turn" not in [c[1].get("data") for c in manager.calls if c[0] == "stream_data"]
     await _close((a, a_task), (b, b_task))
 
 

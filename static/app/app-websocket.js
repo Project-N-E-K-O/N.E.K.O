@@ -1939,10 +1939,23 @@
         // A read-only terminal only displays: music search, emotion analysis
         // and subtitle translation are the controller's requests. Closing a
         // structured subtitle as its [markdown] placeholder is local display,
-        // so it still runs. (Inline check: static tests run this function on
-        // its own.)
+        // so it still runs, unless the turn has its own spoken subtitle (the
+        // controller keeps that one too, below). (Inline check: static tests
+        // run this function on its own.)
         if (window.nekoTerminalControl && window.nekoTerminalControl.isReadonly()) {
-            if (window._turnIsStructured && typeof window.finalizeSubtitleAsStructured === 'function') {
+            var readonlySpoken = '';
+            if (window._geminiTurnSpokenSplit === true) {
+                try {
+                    readonlySpoken = typeof window.getGeminiTurnSpokenText === 'function'
+                        ? window.getGeminiTurnSpokenText()
+                        : window._geminiTurnSpokenText;
+                } catch (_) { readonlySpoken = ''; }
+                readonlySpoken = typeof readonlySpoken === 'string'
+                    ? readonlySpoken.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim()
+                    : '';
+            }
+            if (window._turnIsStructured && !readonlySpoken
+                    && typeof window.finalizeSubtitleAsStructured === 'function') {
                 try { window.finalizeSubtitleAsStructured(); } catch (_) {}
             }
             return;
@@ -7483,16 +7496,17 @@
         // backend still holds the previous controller's value, and this page
         // registers its own screen capture just below.
         if (window.appSettings) syncProactiveVisionConsent();
-        if (S._conversationLanguageClearPending) {
-            var pendingLanguageClear = S._conversationLanguageClearPending;
-            if (pendingLanguageClear.characterName === getWebSocketLanlanName()) {
-                _syncClearedLanguageToBackend(
-                    getConversationLanguageForCurrentCharacter(),
-                    pendingLanguageClear.characterName
-                );
-            } else {
-                S._conversationLanguageClearPending = null;
-            }
+        var pendingLanguageClear = S._conversationLanguageClearPending;
+        if (pendingLanguageClear && pendingLanguageClear.characterName === getWebSocketLanlanName()) {
+            _syncClearedLanguageToBackend(
+                getConversationLanguageForCurrentCharacter(),
+                pendingLanguageClear.characterName
+            );
+        } else {
+            S._conversationLanguageClearPending = null;
+            // Unlike onopen: the backend still renders in the previous
+            // controller's page language until this page's next start_session.
+            _syncRenderLanguageToBackend(getConversationLanguageForCurrentCharacter());
         }
         void _sendVisitBind(socket);
         _syncVmcStateOnConnect();
