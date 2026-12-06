@@ -2758,28 +2758,6 @@ class GovernanceEngine:
                 )
         return None
 
-    async def _check_budgets(
-        self,
-        *,
-        channel_slug: str,
-        platform: str,
-        chat_type: str,
-        actor_key: str,
-        proposed_usage: dict[str, float],
-        now: float,
-    ) -> EvaluationResult | None:
-        return await self._ledger.run(
-            lambda conn: self._check_budgets_conn(
-                conn,
-                channel_slug=channel_slug,
-                platform=platform,
-                chat_type=chat_type,
-                actor_key=actor_key,
-                proposed_usage=proposed_usage,
-                now=now,
-            )
-        )
-
     # ------------------------------------------------------------------
     # Unified Q<id> Single-Use CAS Approval State Machine
     # ------------------------------------------------------------------
@@ -2816,27 +2794,6 @@ class GovernanceEngine:
                         continue
                 return r
         return None
-
-    async def consume_approved_action(
-        self,
-        *,
-        channel_slug: str,
-        action_kind: str,
-        args_hash: str,
-        actor_key: str = "",
-        extra_actor_keys: Sequence[str] = (),
-        origin_actor_keys: Sequence[str] | None = None,
-    ) -> str | None:
-        """Atomically consume one approved single-use ``kind='action'`` grant matching ``(channel, tool, args_hash, origin_actor_keys)``."""
-        approval_id, _budget_hit, _reserved = await self.consume_approved_action_and_reserve_budget(
-            channel_slug=channel_slug,
-            action_kind=action_kind,
-            args_hash=args_hash,
-            actor_key=actor_key,
-            extra_actor_keys=extra_actor_keys,
-            origin_actor_keys=origin_actor_keys,
-        )
-        return approval_id
 
     async def consume_approved_action_and_reserve_budget(
         self,

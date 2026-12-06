@@ -41,9 +41,6 @@ from config.nekopower_settings import (
 logger = logging.getLogger(__name__)
 
 COMMISSION_DETAIL_TABS: frozenset[str] = frozenset({"overview", "trace", "diff", "plan", "artifacts"})
-FAMILIAR_SPACE_TABS: frozenset[str] = frozenset(
-    {"familiars", "activity", "rules", "notes", "reviews", "preferences"}
-)
 
 _DIFF_SNAPSHOT_VERSION = 1
 _DIFF_SNAPSHOT_SUBDIR = "outputs"

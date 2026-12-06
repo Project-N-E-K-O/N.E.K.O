@@ -66,7 +66,6 @@ from .markdown import (
     _status_of,
     _seen_in,
     _listed,
-    _seen_in,
     _points_at,
     _with_line_first,
     _lines_as_text,

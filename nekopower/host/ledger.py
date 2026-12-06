@@ -98,8 +98,6 @@ STATUSES: tuple[str, ...] = (
 )
 # Statuses in which a commission still counts as under way.
 ACTIVE_STATUSES: frozenset[str] = frozenset({"queued", "working", "waiting_user", "blocked"})
-# Statuses in which someone is working on it right now and holds a slot.
-RUNNING_STATUSES: frozenset[str] = frozenset({"working", "waiting_user"})
 # Statuses of a commission its session is still at work on: being worked on
 # (also resting, which is ``working`` with nobody at it until it is woken),
 # waiting for a place, or waiting for the user. A stuck commission (``blocked``)
@@ -208,7 +206,6 @@ CARD_FIELDS: tuple[str, ...] = ("title", "duty", "summary")
 # "ask": a copy of a session answers a question another session asked it
 # (``ask_session``); a commission under the one that asked.
 SOURCES: tuple[str, ...] = ("dispatch", "promised", "task_agent", "session", "ask", "cron")
-ROUTES: tuple[str, ...] = ("plugin", "task_agent")
 
 # "note": what a task agent wrote to another session. "done": the host
 # telling the sender that the turn its note began is over. (That no such
@@ -218,14 +215,12 @@ ROUTES: tuple[str, ...] = ("plugin", "task_agent")
 # count what a session may ask: it is never handed over, and is written as
 # delivered (a copy of the other session answers it).
 MESSAGE_KINDS: tuple[str, ...] = ("note", "done", "ask")
-MESSAGE_STATUSES: tuple[str, ...] = ("queued", "delivered", "void")
 # "message": a row of ``messages`` is to be handed over. "timer": a task
 # agent asked to be woken then. "notice_expiry": the sender of a note that
 # asked to be told when it was dealt with is told that it waited in vain.
 # "external": something outside the host asks (kept for later; nothing
 # writes it).
 WAKE_REASONS: tuple[str, ...] = ("message", "timer", "notice_expiry", "external")
-WAKE_STATUSES: tuple[str, ...] = ("pending", "fired", "void")
 # Why what a commission asked to be woken for is dropped with it.
 COMMISSION_OVER_REASON = "its commission is over"
 
@@ -4506,7 +4501,6 @@ class Ledger:
             def sessions_of(sql: str, params: list[Any]) -> list[Session]:
                 return [item for item in (_session(row) for row in conn.execute(sql, params).fetchall()) if item]
 
-            of_project = " AND project = ?" if project is not None else ""
             named = [project] if project is not None else []
             # A leader before the members of its project.
             of_project_s = " AND s.project = ?" if project is not None else ""
@@ -8205,25 +8199,6 @@ class Ledger:
         archive = _commission_archive(row)
         assert archive is not None
         return archive
-
-    async def save_commission_full_result(
-        self,
-        commission_id: str,
-        full_result: str,
-        *,
-        truncated: bool | None = None,
-        artifacts: list[dict[str, Any]] | None = None,
-    ) -> CommissionArchive:
-        """Persist bounded ``full_result`` (up to 256 KB) in ``commission_archives``."""
-        return await self.run(
-            lambda conn: self._save_archive_full_result_conn(
-                conn,
-                commission_id,
-                full_result=full_result,
-                truncated=truncated,
-                artifacts=artifacts,
-            )
-        )
 
     async def save_commission_plan_copy(
         self,

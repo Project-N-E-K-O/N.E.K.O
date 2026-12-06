@@ -65,7 +65,6 @@ ACTIONS = (CONTINUE, SUMMON_IN_PROJECT, SUMMON_STRAY, TO_LEADER, FORM_FAMILY)
 NEW = "new"  # it belongs to none
 FOLLOW_UP = "follow_up"  # it changes, fixes, extends or asks about what was made
 RECURRENCE = "recurrence"  # the same job once more, for another date, version or item
-RELATIONS = (NEW, FOLLOW_UP, RECURRENCE)
 
 LAYER_RULES = "rules"
 LAYER_RETRIEVAL = "retrieval"

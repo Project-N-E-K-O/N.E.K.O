@@ -50,10 +50,8 @@ from collections.abc import Sequence
 
 STATUS_PENDING = "pending"
 STATUS_RUNNING = "running"
-STATUS_AWAITING_APPROVAL = "awaiting_approval"
 STATUS_DONE = "done"
 
-STAGE_ADMISSION = "admission"
 STAGE_EXECUTING = "executing"
 
 OUTCOME_REPLIED = "replied"
