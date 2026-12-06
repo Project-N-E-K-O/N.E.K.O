@@ -2230,6 +2230,15 @@ class LLMClientProvider:
                 built_overrides: dict[str, Any] = {"tools": built_wire_tools}
                 if tool_choice and built_wire_tools:
                     built_overrides["tool_choice"] = tool_choice
+                    if tool_choice == "none" and self._explicit_cache and not is_anthropic:
+                        # DashScope leaves the tool definitions out of the prompt
+                        # when tool_choice is "none", so this request shares no
+                        # prefix with the tool loop's requests: it cannot read
+                        # their cache, and a breakpoint on it would only write
+                        # (at the write price) a prefix that nothing reads. Sent
+                        # without breakpoints, as before explicit caching; an
+                        # endpoint that never takes them gets the same bytes.
+                        built_overrides["explicit_cache"] = False
                 if target_max_tokens is not None:
                     built_overrides["max_completion_tokens"] = target_max_tokens
                 if skip_cache_write:
