@@ -15,7 +15,7 @@ from tests.utils.theater_prompt import prompt_payload
 
 _CONFIG = {
     'model': 'qwen3.8-flash', 'provider_type': 'openai_compatible',
-    'base_url': 'https://trial.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+    'base_url': 'https://trial.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'api_protocol': 'dashscope',
 }
 _ENTRY = '程序原文：清单上的六项仍保持刚才确定的去向。'
 _TAIL_FIELDS = {'bridge_scene_narration', 'target_scene_narration', 'target_performance', 'suggested_inputs'}

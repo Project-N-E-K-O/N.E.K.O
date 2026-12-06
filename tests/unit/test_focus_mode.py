@@ -610,8 +610,8 @@ def test_minimax_m31_flash_never_sends_thinking_disabled():
     for routed in ("minimax/minimax-m3.1-flash", "minimax/MiniMax-M3.1-Flash"):
         assert clamp_reasoning_effort(routed, "none") == "low", routed
     # Plan gateways that list it under a lowercase id resolve to the same body.
-    assert get_extra_body("minimax-m3.1-flash", "https://ollama.com/v1") == body
-    assert get_extra_body("minimax-m3.1-flash", "https://tokenhub.tencentmaas.com/plan/v3") == body
+    assert get_extra_body("minimax-m3.1-flash", "ollama_cloud") == body
+    assert get_extra_body("minimax-m3.1-flash", "tencent_token_plan") == body
     # M3 still turns thinking off; only the Flash floor moved.
     assert get_extra_body("MiniMax-M3") == {"thinking": {"type": "disabled"}}
 
@@ -700,7 +700,7 @@ def test_silicon_preset_slots_send_the_thinking_params_each_model_accepts():
     base_url = shipped["assist_api_providers"]["silicon"]["openrouter_url"]
     decision = json_slots["decision_model"]
     assert decision == py_slots["DECISION_MODEL"]
-    assert infer_decision_protocol(decision, base_url) == "systemone"
+    assert infer_decision_protocol(decision, base_url, dialect="silicon") == "systemone"
     for model in set(json_slots.values()) | set(py_slots.values()):
         if model in (recognition, decision):
             assert model not in MODELS_EXTRA_BODY_MAP

@@ -21,20 +21,27 @@ from services.theater.numeric_v2_runtime import NumericV2Engine, TurnRequestV2
 from utils.llm_client import HumanMessage, SystemMessage
 
 
-CONFIG = {'model': 'qwen3.8-flash', 'base_url': 'https://trial.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'provider_type': 'openai_compatible'}
+CONFIG = {'model': 'qwen3.8-flash', 'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+          'provider_type': 'openai_compatible', 'api_protocol': 'qwen'}
 
 
+# Decided by the slot's request dialect (the chosen provider, or a custom slot's
+# protocol), not by the address.
 @pytest.mark.parametrize('changes,enabled', [
     ({}, True),
     ({'model': 'qwen3.8-max'}, True),
     ({'model': 'qwen3.8-omni-flash'}, True),
     ({'model': 'qwen3.8-flash-2026-09-01'}, True),
-    ({'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1/'}, True),
+    ({'api_protocol': 'qwen_intl'}, True),
+    ({'api_protocol': 'bailian_token_plan'}, True),
+    ({'api_protocol': 'dashscope', 'base_url': 'https://trial.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'}, True),
     ({'model': 'qwen3.5-flash'}, False),
     ({'model': 'gpt-test'}, False),
-    ({'base_url': 'http://localhost:1234/v1'}, False),
-    ({'base_url': 'https://trial.cn-beijing.maas.aliyuncs.com.example.org/compatible-mode/v1'}, False),
-    ({'base_url': 'https://trial.cn-beijing.maas.aliyuncs.com/api/v1'}, False),
+    ({'api_protocol': 'bailian_coding_plan'}, False),
+    ({'api_protocol': 'deepseek'}, False),
+    ({'api_protocol': ''}, False),
+    ({'api_protocol': 'chat_template'}, False),
+    ({'api_protocol': None, 'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1/'}, False),
     ({'provider_type': 'anthropic'}, False),
 ])
 def test_only_supported_provider_and_model_get_schema(changes, enabled):

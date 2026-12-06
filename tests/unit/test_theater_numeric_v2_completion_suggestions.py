@@ -76,7 +76,7 @@ async def _setup(tmp_path, monkeypatch, *, actor_flag=True, author_offer=False,
         return deepcopy(state["candidate"])
 
     async def config(_):
-        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1"}
+        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_protocol": "qwen"}
 
     class Client:
         async def __aenter__(self):

@@ -2594,6 +2594,7 @@ async def test_reinvitation_final_wire_uses_control_schema_without_changing_ordi
                 "https://dashscope.aliyuncs.com/compatible-mode/v1"
                 if schema_supported else "https://example.invalid/v1"
             ),
+            **({"api_protocol": "qwen"} if schema_supported else {}),
         }
 
     async def factory(*_args, **kwargs):

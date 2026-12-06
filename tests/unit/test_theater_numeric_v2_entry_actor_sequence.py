@@ -65,7 +65,7 @@ async def test_entry_actor_generates_one_ordered_draft_around_exact_program_orig
     source = {"performance": "那就过去吧。"} if tail else None
 
     async def config(_):
-        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_key": "test"}
+        return {"model": "qwen3.8-flash", "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1", "api_protocol": "qwen", "api_key": "test"}
 
     class Client:
         async def __aenter__(self): return self

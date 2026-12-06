@@ -98,7 +98,7 @@ def _routes(monkeypatch, *, native: bool, rehost: bool):
 
     monkeypatch.setattr(dc, "ask_site_questions", _ask)
     chat = {"model": "c", "base_url": "https://ark.cn-beijing.volces.com/api/v3" if rehost else "https://x.example/v1",
-            "api_key": "k"}
+            "api_key": "k", **({"api_protocol": "doubao"} if rehost else {})}
     return seen, chat
 
 

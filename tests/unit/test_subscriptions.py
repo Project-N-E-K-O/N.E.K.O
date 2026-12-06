@@ -185,6 +185,7 @@ def test_subscription_takes_its_tiers_and_followers_follow(config_manager):
     assert results["conversation"] == {
         "model": "gpt-x", "api_key": "", "base_url": "https://api.openai.com/v1", "is_custom": True,
         "provider_type": "chatgpt", "api_type": None, "subscription": "chatgpt",
+        "api_protocol": "chatgpt",
     }
     # The minigame chat tier follows the chat tier by default.
     assert results["game_main"]["subscription"] == "chatgpt"
@@ -530,7 +531,6 @@ def test_all_approved_plans_load_with_consistent_defaults():
 def test_plan_default_models_turn_thinking_down():
     """Every default model of a keyed plan gets a thinking-off body, or is a known exception."""
     from config.providers import get_extra_body
-    from utils.subscriptions.plans import plan_base_url
 
     # Kimi Code models are not registered: K3.1 Pro cannot turn thinking off and the
     # kimi-for-coding default behaves as before this change (unchanged provider).
@@ -538,34 +538,38 @@ def test_plan_default_models_turn_thinking_down():
     for plan_id, plan in get_plans().items():
         if plan["auth"] != "api_key":
             continue
-        url = plan_base_url(plan, None)
         for model in set(plan["default_models"].values()) - known_unregistered:
-            assert get_extra_body(model, url), (plan_id, model)
+            # The plan's requests carry its own id as their dialect.
+            assert get_extra_body(model, plan_id), (plan_id, model)
 
 
 def test_gateway_ids_map_onto_registered_models():
     from config.providers import EXTRA_BODY_CLAUDE, get_extra_body
 
-    tencent = "https://tokenhub.tencentmaas.com/plan/v3"
+    tencent = "tencent_token_plan"
     assert get_extra_body("deepseek-v4-pro-0813", tencent) == EXTRA_BODY_CLAUDE
-    assert get_extra_body("minimax-m3", "https://ollama.com/v1") == EXTRA_BODY_CLAUDE
+    assert get_extra_body("minimax-m3", "ollama_cloud") == EXTRA_BODY_CLAUDE
     # Elsewhere the dated or lowercase id stays unknown.
-    assert get_extra_body("deepseek-v4-pro-0813", "https://api.example.com/v1") == {}
+    assert get_extra_body("deepseek-v4-pro-0813", "") == {}
 
 
 def test_opencode_go_requests_carry_one_session_header():
     from config.providers import get_cache_kwargs
 
-    first = get_cache_kwargs("https://opencode.ai/inference/go/openai/v1")["default_headers"]
-    second = get_cache_kwargs("https://opencode.ai/inference/go/openai/v1")["default_headers"]
+    first = get_cache_kwargs("opencode_go")["default_headers"]
+    second = get_cache_kwargs("opencode_go")["default_headers"]
     assert first["x-opencode-session"].startswith("ses_")
     assert first == second
-    assert "x-opencode-session" not in get_cache_kwargs("https://api.openai.com/v1")["default_headers"]
+    assert "x-opencode-session" not in get_cache_kwargs("chatgpt")["default_headers"]
 
 
 def test_kimi_code_overseas_host_is_the_same_service():
-    from utils.llm_client.anthropic_client import _is_kimi_code_anthropic_base_url
+    """Both regions of the Kimi Code plan carry the plan's own dialect, which gets the coding UA."""
+    from utils.llm_client import create_chat_llm
 
-    assert _is_kimi_code_anthropic_base_url("https://api.kimi.ai/coding")
-    assert _is_kimi_code_anthropic_base_url("https://api.kimi.com/coding/")
-    assert not _is_kimi_code_anthropic_base_url("https://api.kimi.ai/v1")
+    for url in ("https://api.kimi.ai/coding", "https://api.kimi.com/coding/"):
+        llm = create_chat_llm("kimi-for-coding", url, "k", provider_type="anthropic", api_protocol="kimi_code")
+        try:
+            assert dict(llm._client.default_headers)["User-Agent"] == "claude-code/0.1.0"
+        finally:
+            llm.close()

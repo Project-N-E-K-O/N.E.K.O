@@ -54,8 +54,8 @@ def fetch_calls(monkeypatch, model_catalog):
     """Replace the network fetch and record where each request would go."""
     calls = []
 
-    async def _fake_fetch(url, api_key, provider_type):
-        calls.append({'url': url, 'api_key': api_key, 'provider_type': provider_type})
+    async def _fake_fetch(url, api_key, provider_type, dialect=''):
+        calls.append({'url': url, 'api_key': api_key, 'provider_type': provider_type, 'dialect': dialect})
         return {'success': True, 'models': [{'id': 'model-a'}], 'resolved_url': url}
 
     monkeypatch.setattr(model_catalog, '_fetch_models', _fake_fetch)
@@ -264,6 +264,7 @@ class TestBuiltinProvider:
             'url': _raw_assist_profile('openrouter')['openrouter_url'],
             'api_key': 'sk-typed',
             'provider_type': 'openai_compatible',
+            'dialect': 'openrouter',
         }]
 
     @pytest.mark.unit
@@ -327,7 +328,7 @@ class TestBuiltinProvider:
         candidates = _raw_assist_profile('qwen_intl')['openrouter_urls']
         tried = []
 
-        async def _fake_fetch(url, api_key, provider_type):
+        async def _fake_fetch(url, api_key, provider_type, dialect=''):
             tried.append(url)
             if url == candidates[0]:
                 return {'success': False, 'error': 'down', 'error_code': 'connection_refused'}
@@ -381,6 +382,7 @@ class TestBuiltinProvider:
         _run(model_catalog, provider_key='claude', api_key='sk-ant-typed')
 
         assert fetch_calls[0]['provider_type'] == 'anthropic'
+        assert fetch_calls[0]['dialect'] == 'claude'
 
 
 class TestCustomEndpoint:
@@ -395,6 +397,7 @@ class TestCustomEndpoint:
             'url': 'http://127.0.0.1:11434/v1',
             'api_key': 'sk-local',
             'provider_type': 'openai_compatible',
+            'dialect': '',
         }]
 
     @pytest.mark.unit
@@ -448,12 +451,15 @@ class TestCustomEndpoint:
         assert fetch_calls == []
 
     @pytest.mark.unit
-    def test_anthropic_url_switches_the_protocol(self, config_manager, model_catalog, fetch_calls):
+    def test_anthropic_protocol_switches_the_protocol(self, config_manager, model_catalog, fetch_calls):
+        """A custom endpoint is listed the way its protocol says, not by its address."""
         _write_core_config(config_manager, {'coreApi': 'qwen'})
 
+        _run(model_catalog, url='https://gateway.example.test/v1', api_key='sk-ant-typed', api_protocol='anthropic')
         _run(model_catalog, url='https://api.anthropic.com/v1', api_key='sk-ant-typed')
 
-        assert fetch_calls[0]['provider_type'] == 'anthropic'
+        assert [(c['provider_type'], c['dialect']) for c in fetch_calls] == [
+            ('anthropic', 'anthropic'), ('openai_compatible', '')]
 
 
 class TestNormalization:
@@ -531,8 +537,9 @@ class TestFetchModels:
     def test_only_the_gemini_endpoint_drops_the_models_prefix(self, model_catalog, monkeypatch):
         _patch_client(monkeypatch, 'ChatOpenAI', raw_models=[{'id': 'models/gemini-2.5-flash'}])
 
+        # Google's own dialect: the named Gemini provider or the custom gemini protocol.
         gemini = asyncio.run(model_catalog._fetch_models(
-            'https://generativelanguage.googleapis.com/v1beta/openai/', 'sk', 'openai_compatible'))
+            'https://generativelanguage.googleapis.com/v1beta/openai/', 'sk', 'openai_compatible', 'gemini'))
         other = asyncio.run(model_catalog._fetch_models('https://x.example.test/v1', 'sk', 'openai_compatible'))
 
         assert gemini['models'] == [{'id': 'gemini-2.5-flash'}]

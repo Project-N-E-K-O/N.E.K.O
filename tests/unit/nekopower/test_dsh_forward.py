@@ -204,7 +204,11 @@ def test_which_models_are_forwarded() -> None:
     assert unsupported_reason(ModelConfig(model="m", base_url="http://10.0.0.5:8080/v1")) is None
     assert "address" in str(unsupported_reason(ModelConfig(model="m")))
     assert "Anthropic" in str(unsupported_reason(ModelConfig(model="m", base_url="https://x.invalid/v1", provider_type="anthropic")))
-    assert "Anthropic" in str(unsupported_reason(ModelConfig(model="claude", base_url="https://api.anthropic.com/v1")))
+    # Claude / Kimi Code / the custom anthropic protocol: by the slot's dialect, not the address.
+    for dialect in ("claude", "kimi_code", "anthropic"):
+        assert "Anthropic" in str(unsupported_reason(ModelConfig(
+            model="claude", base_url="https://api.anthropic.com/v1", api_protocol=dialect)))
+    assert unsupported_reason(ModelConfig(model="claude", base_url="https://api.anthropic.com/v1")) is None
     # The ChatGPT subscription is OAuth + Responses on the host's own client: the
     # built-in runtime takes these sessions instead of dsh.
     assert "ChatGPT" in str(unsupported_reason(ModelConfig(

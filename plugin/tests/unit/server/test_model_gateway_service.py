@@ -906,6 +906,15 @@ def test_openai_headers_never_borrow_the_kimi_code_user_agent():
 DASHSCOPE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 
 
+# The request dialect a followed tier carries on each endpoint: the key of the
+# built-in provider whose own URL it is (get_model_api_config's ``api_protocol``).
+_PROVIDER_OF = {
+    DASHSCOPE: "qwen",
+    "https://api.deepseek.com/v1": "deepseek",
+    "https://api.stepfun.com/v1": "step",
+}
+
+
 def host_follow_slot(model, endpoint, api_key="sk-host"):
     from plugin.server.infrastructure.host_model_slots import materialize_host_slot
 
@@ -913,8 +922,10 @@ def host_follow_slot(model, endpoint, api_key="sk-host"):
         name="Familiar model", source="host_follow", host_api="agent",
         capabilities=["text", "streaming"],
     )
+    dialect = _PROVIDER_OF.get(endpoint)
     return materialize_host_slot(slot, {
         "model": model, "base_url": endpoint, "api_key": api_key, "provider_type": "openai_compatible",
+        **({"api_protocol": dialect} if dialect else {}),
     })
 
 
