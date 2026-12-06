@@ -661,6 +661,12 @@ class SignalsMixin:
         ``conversation_at``: when the turn took place, for the pinned-fact
         section (a turn replayed after a restart is older than now).
         """  # noqa: DOCSTRING_CJK
+        if conversation_at is None:
+            # Received and owner-DM messages are extracted late: the pinned section
+            # resolves offsets against the same clock the prompt states (the latest
+            # timed message), not against the admission.
+            from memory.long_term_sync import conversation_present
+            conversation_at = conversation_present(messages)
         memory_subject = coerce_subject(subject)
         expected_subject_generation = (
             self._subject_forget_generation(lanlan_name, memory_subject)

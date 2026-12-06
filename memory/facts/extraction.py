@@ -229,10 +229,9 @@ class ExtractionMixin:
             master_name = str(name_mapping.get('human') or '').strip() or get_neutral_human_label(prompt_lang)
         name_mapping['human'] = master_name
         from config.prompts.prompts_memory import render_prompt_now
-        from memory.long_term_sync import message_said_at, retirement_source_prompt
+        from memory.long_term_sync import conversation_present, retirement_source_prompt
         wall_clock = datetime.now()
-        said = [at for at in map(message_said_at, messages) if at is not None]
-        now = min(max(said), wall_clock) if said else wall_clock
+        now = conversation_present(messages, wall_clock) or wall_clock
         conversation_text, source_instruction = retirement_source_prompt(
             os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None,
             messages,

@@ -114,6 +114,33 @@ async def test_a_late_extraction_counts_from_the_conversation(captured):
 
 
 @pytest.mark.asyncio
+async def test_late_received_messages_date_the_pinned_section_from_the_conversation(tmp_path, monkeypatch):
+    """Received and owner-DM messages reach ``extract_facts`` without a
+    conversation time and are extracted late by design; the pinned section
+    must resolve offsets against the clock the prompt stated, not the admission."""
+    from datetime import timedelta
+    from unittest.mock import AsyncMock as _AsyncMock
+
+    store = _store(tmp_path)
+    said = (datetime.now() - timedelta(days=1)).replace(hour=23, minute=50, second=0, microsecond=0)
+    messages = _stored_rows_as_messages([(said - timedelta(hours=1), "明天上午考科目二"), (said, "先睡了")])
+    admitted: list = []
+
+    async def _admit(lanlan_name, accepted, *, conversation_at=None, **_kwargs):
+        admitted.append(conversation_at)
+
+    monkeypatch.setattr(store, "_allm_call_with_retries", _AsyncMock(return_value=[]))
+    monkeypatch.setattr(store, "_apersist_new_facts", _AsyncMock(return_value=[]))
+    monkeypatch.setattr(store, "_aadmit_pinned_candidates", _admit)
+    monkeypatch.setattr("memory.facts.get_global_language_full", lambda: "zh-CN")
+
+    await store.extract_facts(messages, "小天", fail_closed=True)
+    await store.extract_facts(messages, "小天", fail_closed=True, conversation_at=said - timedelta(days=3))
+
+    assert admitted == [said, said - timedelta(days=3)], "没给对话时刻时取最后一句的时刻；给了就照给的"
+
+
+@pytest.mark.asyncio
 async def test_a_line_stamped_after_the_wall_clock_does_not_move_now_forward(captured):
     store, prompts = captured
 

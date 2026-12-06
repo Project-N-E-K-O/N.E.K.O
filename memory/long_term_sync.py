@@ -959,6 +959,18 @@ def message_said_at(message) -> datetime | None:
     return datetime.fromisoformat(stamp) if stamp is not None else None
 
 
+def conversation_present(messages, wall_clock: datetime | None = None) -> datetime | None:
+    """When the latest of ``messages`` was said, never after the wall clock; None when none is timed.
+
+    The one clock a fact prompt states as "now" and the pinned section resolves
+    the same ``event_when`` offsets against.
+    """
+    said = [at for at in map(message_said_at, messages or ()) if at is not None]
+    if not said:
+        return None
+    return min(max(said), wall_clock or datetime.now())
+
+
 def retirement_source_prompt(
     directory,
     messages,
