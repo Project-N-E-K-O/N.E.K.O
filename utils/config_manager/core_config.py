@@ -225,11 +225,11 @@ class CoreConfigMixin:
             # (resolution ran in a thread), because callers such as memory recall only call
             # the decision client once the slot already resolved to a native protocol.
             from utils.decision_client.openrouter_catalog import (
-                is_openrouter_url,
+                is_openrouter_dialect,
                 schedule_refresh_if_stale,
             )
 
-            if is_openrouter_url(result.get('decision_url') or result.get('base_url')):
+            if is_openrouter_dialect(result.get('api_protocol')):
                 schedule_refresh_if_stale()
         return result
 

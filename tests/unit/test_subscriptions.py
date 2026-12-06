@@ -573,3 +573,24 @@ def test_kimi_code_overseas_host_is_the_same_service():
             assert dict(llm._client.default_headers)["User-Agent"] == "claude-code/0.1.0"
         finally:
             llm.close()
+
+
+@pytest.mark.asyncio
+async def test_plan_model_list_speaks_the_plans_dialect(config_manager, client_factory, monkeypatch):
+    """The plan's own endpoint is listed in the plan's request dialect, as its connectivity test is."""
+    from main_routers.config_router import model_catalog
+
+    seen = []
+
+    async def _fetch(url, api_key, provider_type, dialect=""):
+        seen.append((url, provider_type, dialect))
+        return {"success": True, "models": [{"id": "m"}], "resolved_url": url}
+
+    monkeypatch.setattr(model_catalog, "_fetch_models", _fetch)
+    _write_core(config_manager, BASE_CORE)
+    _store(config_manager).set_key("opencode_go", "sk-go-test")
+    make, _ = client_factory
+    async with make() as client:
+        response = await client.post("/api/config/subscriptions/opencode_go/models", json={})
+    assert response.status_code == 200, response.text
+    assert seen and seen[0][2] == "opencode_go"

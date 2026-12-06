@@ -35,7 +35,7 @@ from pydantic import BaseModel
 
 from utils.http.url import same_endpoint
 from utils.config_manager import _as_bool
-from utils.decision_client.openrouter_catalog import is_openrouter_url
+from utils.decision_client.openrouter_catalog import is_openrouter_dialect
 
 
 _MODEL_LIST_TIMEOUT_SECONDS = 15.0
@@ -407,7 +407,7 @@ async def list_models(req: ModelListRequest) -> dict:
     # in its default list. Fetch them alongside, so both share one time budget that
     # stays below the page's request timeout.
     decision_task = None
-    if (req.model_type or "").strip() == "decision" and is_openrouter_url(target["urls"][0]):
+    if (req.model_type or "").strip() == "decision" and is_openrouter_dialect(target.get("dialect")):
         decision_task = asyncio.create_task(_fetch_openrouter_decision_entries())
     try:
         result = await race_candidate_requests(

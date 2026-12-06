@@ -81,13 +81,22 @@ ALLOWED: dict[tuple[str, str], str] = {
     **{("utils/dashscope_region.py", lit): "same-provider region selection (DashScope regions)"
        for lit in ("dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com")},
     ("utils/decision_client/client.py", "generativelanguage.googleapis.com"):
-        "URL convention: Google's own chat path derived from its decision path (no provider behaviour)",
+        "host check: a /v1beta/decisions URL maps to /v1beta/openai/ only on Google's own host "
+        "(that service's URL layout; picks the chat fallback endpoint, not provider behaviour)",
+    **{("main_logic/omni_offline_client/_genai_support.py", lit):
+       "host check: Google's own Gemini hosts keep the genai SDK's default endpoint (byte-identical for the "
+       "built-in provider); any other host is the user's proxy and gets base_url"
+       for lit in ("generativelanguage.googleapis.com", "aiplatform.googleapis.com")},
     **{("utils/decision_client/routing.py", lit): _FREE
        for lit in ("lanlan.app", "lanlan.tech", "www.lanlan.app", "www.lanlan.tech")},
     **{("utils/decision_client/workspace.py", lit): "consistency check: Bailian workspace host validation"
        for lit in ("cn-hongkong.dashscope.aliyuncs.com", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com",
                    "dashscope-us.aliyuncs.com")},
     ("utils/meme_moderation.py", "api.gpt.ge"): "meme moderation endpoint (A18)",
+    ("main_logic/omni_realtime_client/_shared.py", "open.bigmodel.cn"):
+        "GLM realtime gateway model remap (A19, realtime per decision 5)",
+    ("utils/decision_client/workspace.py", ".maas.aliyuncs.com"):
+        "consistency check: Bailian workspace host format and region (same provider)",
     **{("utils/openai_tts.py", lit): "TTS (A17)" for lit in ("api.siliconflow.cn", "api.siliconflow.com")},
     **{("utils/qwen_token_plan_tts.py", lit): "TTS (A17)"
        for lit in (".aliyuncs.com", "token-plan.cn-beijing.maas.aliyuncs.com")},
@@ -103,21 +112,56 @@ def _strings(nodes) -> list[str]:
     return [n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)]
 
 
+def _host_constants(tree: ast.Module) -> dict[str, list[str]]:
+    """Module-level names bound to provider-host literals (a string, or a set / tuple / list of them)."""
+    constants: dict[str, list[str]] = {}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign):
+            targets, value = stmt.targets, stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and stmt.value is not None:
+            targets, value = [stmt.target], stmt.value
+        else:
+            continue
+        if isinstance(value, ast.Call) and value.args:  # frozenset({...}) / set([...]) / tuple(...)
+            value = value.args[0]
+        if isinstance(value, (ast.Set, ast.Tuple, ast.List)):
+            values = _strings(value.elts)
+        else:
+            values = _strings([value])
+        hosts = [v for v in values if _provider_host(v)]
+        if hosts:
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    constants[target.id] = hosts
+    return constants
+
+
 def find_address_checks(source: str) -> list[tuple[int, str]]:
-    """``(line, literal)`` of every provider-host literal used to recognise an address."""
+    """``(line, literal)`` of every provider-host literal used to recognise an address.
+
+    Comparisons and ``endswith``-style calls count whether the host is written
+    inline or through a module-level constant bound to it."""
     found: list[tuple[int, str]] = []
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    constants = _host_constants(tree)
+
+    def _named(node) -> list[str]:
+        return constants.get(node.id, []) if isinstance(node, ast.Name) else []
+
+    for node in ast.walk(tree):
         literals: list[str] = []
         if isinstance(node, ast.Compare):
             for side in (node.left, *node.comparators):
-                literals += _strings([side])
+                literals += _strings([side]) + _named(side)
                 if isinstance(side, (ast.Tuple, ast.Set, ast.List)):
                     literals += _strings(side.elts)
+                    for element in side.elts:
+                        literals += _named(element)
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in (
             "endswith", "startswith", "find", "index", "count", "__contains__",
         ):
             for arg in node.args:
-                literals += _strings([arg])
+                literals += _strings([arg]) + _named(arg)
                 if isinstance(arg, ast.Tuple):
                     literals += _strings(arg.elts)
         elif isinstance(node, (ast.Set, ast.Tuple, ast.List)):
@@ -168,6 +212,9 @@ def test_every_allowance_states_a_reason():
     'ROUTERS = {"router.requesty.ai": 1}\n',
     'HOSTS = frozenset({"api.moonshot.cn", "api.stepfun.com"})\n',
     'ok = "generativelanguage.googleapis.com" not in u\n',
+    'HOST = "openrouter.ai"\n\ndef f(h):\n    return h == HOST\n',
+    'HOSTS: frozenset = frozenset({"api.moonshot.cn"})\n\ndef f(h):\n    return h in HOSTS\n',
+    'SUFFIX = ".aliyuncs.com"\n\ndef f(h):\n    return h.endswith(SUFFIX)\n',
 ])
 def test_the_scanner_catches_address_checks(snippet):
     assert find_address_checks(snippet)
@@ -175,6 +222,7 @@ def test_the_scanner_catches_address_checks(snippet):
 
 @pytest.mark.parametrize("snippet", [
     'DEFAULT_URL = "https://api.deepseek.com/v1"\n',
+    'NAME = "deepseek"\n\ndef f(p):\n    return p == NAME\n',
     'if provider == "deepseek":\n    pass\n',
     'msg = "see api.openai.com for details"\n',
 ])

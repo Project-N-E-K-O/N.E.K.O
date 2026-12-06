@@ -840,3 +840,35 @@ def test_production_request_paths_do_not_import_the_legacy_module():
                      r'|from\s+\S+\s+import\s+[^\n]*\blegacy_endpoint_dialect\b)', text, re.M):
             offenders.append(rel)
     assert not offenders, offenders
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('url,expected', [
+    # The built-in Gemini provider (and a custom gemini slot on Google's hosts): SDK default, as before.
+    ('https://generativelanguage.googleapis.com/v1beta/openai/', None),
+    ('https://us-central1-aiplatform.googleapis.com/v1', None),
+    ('', None),
+    # A proxy speaking the Gemini API receives the requests.
+    ('https://gemini-proxy.example.test/v1beta', 'https://gemini-proxy.example.test'),
+    ('http://127.0.0.1:8317/gemini', 'http://127.0.0.1:8317'),
+    ('https://user:secret@proxy.example.test:8443/x', 'https://proxy.example.test:8443'),
+])
+def test_native_gemini_client_honours_a_proxy_url(monkeypatch, url, expected):
+    from types import SimpleNamespace
+
+    from main_logic.omni_offline_client import _genai_support as gs
+
+    made = []
+
+    class _Client:
+        def __init__(self, **kwargs):
+            made.append(kwargs)
+
+    monkeypatch.setattr(gs, '_genai', SimpleNamespace(Client=_Client))
+    monkeypatch.setattr(gs, '_genai_types', SimpleNamespace(HttpOptions=lambda **kw: ('http_options', kw)))
+    holder = SimpleNamespace(_genai_client=None, api_key='k', base_url=url)
+    gs._GenaiMixin._ensure_genai_client(holder)
+    if expected is None:
+        assert made == [{'api_key': 'k'}]
+    else:
+        assert made == [{'api_key': 'k', 'http_options': ('http_options', {'base_url': expected})}]

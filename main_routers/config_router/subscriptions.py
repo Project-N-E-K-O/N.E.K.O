@@ -294,7 +294,7 @@ async def subscription_models(plan_id: str):
     url, key = await asyncio.to_thread(_endpoint, plan, plan_id)
     if plan["auth"] == "api_key" and not key:
         _refuse("missing_key", "Enter this plan's key before listing models.")
-    return await _fetch_models(url, key, plan["provider_type"])
+    return await _fetch_models(url, key, plan["provider_type"], plan_id)
 
 
 @router.post("/subscriptions/{plan_id}/test", dependencies=[Depends(local_only)])
