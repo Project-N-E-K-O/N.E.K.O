@@ -2851,12 +2851,6 @@ def _strip_trailing_bridge_detailed(
     return cleaned, raw_before, stripped_any, stripped_additive, stripped_embedded
 
 
-def _strip_trailing_bridge(text: str, *, edge_punct: str = _ALSO_NEW_CONNECTING_PUNCT) -> tuple[str, bool]:
-    """Strip trailing transition phrases immediately preceding an ``also_new`` span."""
-    cleaned, _raw_before, stripped_any, _add, _emb = _strip_trailing_bridge_detailed(text, edge_punct=edge_punct)
-    return cleaned, stripped_any
-
-
 @functools.lru_cache(maxsize=1)
 def _permission_negation_or_limit_prefixes() -> tuple[str, ...]:
     """Return casefolded negation and limit starters sorted longest-first."""

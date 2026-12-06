@@ -2187,11 +2187,6 @@ class MessagingMixin:
             return source.name, source.kind == "dialogue"
         return (copy.name if copy is not None else commission.name or commission.id), False
 
-    async def _asked_name(self, commission: Commission) -> str:
-        """Return the name of the session a copy answers for (``_cb_session_ask``)."""
-        name, _from_dialogue = await self._asked_source(commission)
-        return name
-
     async def _rule_on_other_session(
         self, commission_id: str, path: str, *, writes: bool, names_only: bool = False, inside: bool = False
     ) -> dict[str, Any] | None:

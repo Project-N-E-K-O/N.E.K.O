@@ -586,15 +586,6 @@ def _image_key(image: ImageContent) -> str:
     return hashlib.sha1(image.data.encode("ascii", errors="replace"), usedforsecurity=False).hexdigest()
 
 
-def _image_keys(messages: Sequence[AgentMessage]) -> set[str]:
-    keys: set[str] = set()
-    for message in messages:
-        content = getattr(message, "content", None)
-        if isinstance(content, list):
-            keys.update(_image_key(block) for block in content if isinstance(block, ImageContent))
-    return keys
-
-
 def _ordered_image_keys(messages: Sequence[AgentMessage]) -> list[str]:
     """Return distinct image keys ordered by their last occurrence, oldest first."""
     ordered: list[str] = []

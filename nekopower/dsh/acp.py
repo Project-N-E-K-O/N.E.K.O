@@ -52,7 +52,6 @@ from utils.asyncio_executor import to_thread_through_cancellation
 logger = logging.getLogger(__name__)
 
 JSONRPC_VERSION = "2.0"
-METHOD_NOT_FOUND = -32601
 INTERNAL_ERROR = -32603
 _CREATE_NO_WINDOW = 0x08000000
 _STOP = object()

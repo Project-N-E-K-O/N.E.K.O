@@ -50,7 +50,6 @@ import dataclasses
 import logging
 import math
 import os
-import shutil
 import stat
 import time
 from pathlib import Path
@@ -67,7 +66,6 @@ from nekopower.host.ledger import (
     Session,
     Tree,
 )
-from nekopower.host.permissions import OPEN_SESSION
 
 logger = logging.getLogger(__name__)
 
