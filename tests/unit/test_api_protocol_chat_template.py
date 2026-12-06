@@ -482,13 +482,20 @@ def test_memory_calls_that_think_are_unchanged_without_a_protocol():
             client.close()
 
 
-def _counting_factory(monkeypatch, configs):
-    """Feed ``configs`` in turn as the slot config; count the clients built."""
+def _counting_factory(monkeypatch, configs, *, per_call=False):
+    """Feed ``configs`` in turn as the slot config; count the clients built.
+
+    By default the next config is served after each build; ``per_call`` serves
+    the next one on every config read instead.
+    """
     built = []
+    reads = []
 
     class _CM:
         def get_model_api_config(self, slot):
-            return dict(configs[min(len(built), len(configs) - 1)])
+            index = len(reads) if per_call else len(built)
+            reads.append(slot)
+            return dict(configs[min(index, len(configs) - 1)])
 
         async def aget_model_api_config(self, slot):
             return self.get_model_api_config(slot)
@@ -587,3 +594,135 @@ def test_named_provider_slot_on_its_own_address_does_not_inherit(config_manager)
     cfg = config_manager.get_model_api_config('game_main')
     assert cfg['base_url'] == 'https://gateway.example.test/v1'
     assert 'api_protocol' not in cfg
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('protocol', ['chat_template', None])
+def test_game_session_carries_the_slot_protocol(monkeypatch, protocol):
+    """The minigame dialogue session is built from char_info and must use its protocol."""
+    import asyncio
+
+    from main_routers.game_router import session_pool
+
+    captured = {}
+
+    class _Stop(Exception):
+        pass
+
+    def _client(**kwargs):
+        captured.update(kwargs)
+        raise _Stop
+
+    monkeypatch.setattr('main_logic.omni_offline_client.OmniOfflineClient', _client)
+    char_info = {'lanlan_name': 'NEKO', 'master_name': 'M', 'model': 'qwen3.5-4b',
+                 'base_url': LOCAL, 'api_key': '', 'provider_type': 'openai_compatible'}
+    if protocol:
+        char_info['api_protocol'] = protocol
+    with pytest.raises(_Stop):
+        asyncio.run(session_pool._build_and_register_game_session('k', 'soccer', 's', char_info))
+    assert captured['api_protocol'] == protocol
+
+
+# ---------------------------------------------------------------------------
+# The Focus marker passed per call (main dialogue) and at creation (proactive)
+# ---------------------------------------------------------------------------
+
+def _client(model, base_url, **kwargs):
+    from utils.llm_client import create_chat_llm
+
+    return create_chat_llm(model, base_url, 'test-key', max_completion_tokens=256, **kwargs)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('protocol', ['chat_template', ''])
+def test_per_call_focus_marker_never_reaches_the_sdk(protocol):
+    """The marker given to one call is consumed by _params, never left in the SDK arguments."""
+    client = _client('qwen3.5-4b', LOCAL, api_protocol=protocol)
+    try:
+        overrides = {'extra_body': focus_extra_body('qwen3.5-4b', LOCAL), 'thinking_on': True}
+        params = client._params(MESSAGES, **overrides)
+        assert 'thinking_on' not in params
+        assert overrides['thinking_on'] is True  # the caller's dict is left alone
+        if protocol:
+            assert params['extra_body'] == {'chat_template_kwargs': {'enable_thinking': True}}
+        else:
+            assert 'chat_template_kwargs' not in json.dumps(params)
+        # The same client on a regular call goes back to the turn default.
+        regular = client._params(MESSAGES)
+        if protocol:
+            assert regular['extra_body'] == {'chat_template_kwargs': {'enable_thinking': False}}
+    finally:
+        client.close()
+
+
+@pytest.mark.unit
+def test_main_dialogue_focus_overrides_turn_thinking_on():
+    """Main dialogue Focus: _focus_stream_overrides output fed per call into _params."""
+    from main_logic.omni_offline_client import OmniOfflineClient as C
+
+    client = _client('local-gguf', LOCAL, api_protocol='chat_template')
+    try:
+        focus = C._focus_stream_overrides(True, 'local-gguf', base_url=LOCAL, api_protocol='chat_template')
+        params = client._params(MESSAGES, **focus)
+        assert params['extra_body'] == {'chat_template_kwargs': {'enable_thinking': True}}
+        assert 'thinking_on' not in params
+        regular = client._params(MESSAGES, **C._focus_stream_overrides(False, 'local-gguf', base_url=LOCAL))
+        assert regular['extra_body'] == {'chat_template_kwargs': {'enable_thinking': False}}
+    finally:
+        client.close()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(('disable_thinking', 'expected'), [(False, True), (True, False)])
+def test_proactive_chat_focus_turn_thinks(disable_thinking, expected):
+    import asyncio
+
+    from main_logic.proactive_chat.generation import ProactiveModelConfig, _make_proactive_llm
+
+    config = ProactiveModelConfig(
+        conversation_model='local-gguf', conversation_base_url=LOCAL, conversation_api_key='test-key',
+        conversation_provider_type='openai_compatible', conversation_api_protocol='chat_template',
+    )
+    llm = asyncio.run(_make_proactive_llm(config, disable_thinking=disable_thinking))
+    try:
+        params = llm._params(MESSAGES)
+        assert params['extra_body'] == {'chat_template_kwargs': {'enable_thinking': expected}}
+        assert 'thinking_on' not in params
+    finally:
+        llm.close()
+
+
+@pytest.mark.unit
+def test_cached_clients_follow_the_protocol_both_ways_and_reuse_when_unchanged(monkeypatch):
+    import asyncio
+
+    from nekopower.host.decision import ConfiguredDecisionLLM
+    from utils.language_utils import TranslationService
+    from utils.turn_check import ConfiguredTurnCheckLLM
+
+    template = {**_SLOT, 'api_protocol': 'chat_template'}
+    configs = [template, template, _SLOT, _SLOT]
+    expected = ['chat_template', None]
+
+    built, _ = _counting_factory(monkeypatch, configs, per_call=True)
+    turn = ConfiguredTurnCheckLLM()
+    for _ in configs:
+        asyncio.run(turn._acquire_client(64, track_in_flight=False))
+    assert built == expected
+
+    # The decision cache keeps one client per key, so switching back reuses
+    # the earlier default client rather than building a third.
+    built, _ = _counting_factory(monkeypatch, configs, per_call=True)
+    decision = ConfiguredDecisionLLM()
+    for _ in configs:
+        asyncio.run(decision._client('emotion', 64))
+    assert built == expected
+    built, _ = _counting_factory(monkeypatch, [template], per_call=True)
+    asyncio.run(decision._client('emotion', 64))
+    assert built == []
+
+    built, cm = _counting_factory(monkeypatch, configs, per_call=True)
+    translation = TranslationService(cm)
+    for _ in configs:
+        asyncio.run(translation._get_llm_client())
+    assert built == expected

@@ -704,7 +704,12 @@ def apply_api_protocol_thinking(
     wins, then an explicit top-level ``enable_thinking`` (a registered model's
     own knob), then ``thinking_on``. Other kwargs entries are kept, the top-level
     ``enable_thinking`` stays where it is, and the input is never mutated. For
-    every other protocol the input object is returned as is."""
+    every other protocol the input object is returned as is.
+
+    A ``thinking_on=True`` caller must also pass the Focus form of the body
+    (``focus_extra_body``): a registered model's top-level ``enable_thinking``
+    outranks ``thinking_on``, so the regular (thinking-off) body would keep
+    thinking off."""
     if normalize_api_protocol(api_protocol) != API_PROTOCOL_CHAT_TEMPLATE:
         return body
     existing = (body or {}).get("chat_template_kwargs")

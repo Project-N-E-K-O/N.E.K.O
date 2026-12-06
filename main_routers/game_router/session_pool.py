@@ -319,6 +319,7 @@ async def _build_and_register_game_session(
         base_url=char_info['base_url'],
         api_key=char_info['api_key'],
         model=char_info['model'],
+        api_protocol=char_info.get('api_protocol'),
         on_text_delta=on_text_delta,
         max_response_length=100,  # Keep game dialogue short
         lanlan_name=char_info['lanlan_name'],

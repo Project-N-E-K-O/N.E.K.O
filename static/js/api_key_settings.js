@@ -40,8 +40,8 @@ const MODEL_TYPES = ['conversation', 'memory', 'recognition', 'omni', 'agent', '
 // 'chat_template' = llama.cpp / vLLM / SGLang (thinking switch in chat_template_kwargs).
 const API_PROTOCOL_MODEL_TYPES = ['conversation', 'memory', 'recognition', 'decision', 'agent', 'agentAdvanced', 'agentSmall', 'gameMain', 'gameSummary', 'gameRecognition'];
 const API_PROTOCOL_OPTIONS = [
-    ['', 'api.apiProtocolOpenAI', 'OpenAI 兼容（默认，不改写）'],
-    ['chat_template', 'api.apiProtocolChatTemplate', 'llama.cpp / vLLM / SGLang（思考开关写进 chat_template_kwargs）'],
+    ['', 'api.apiProtocolOpenAI', 'OpenAI-compatible (default, no rewriting)'],
+    ['chat_template', 'api.apiProtocolChatTemplate', 'llama.cpp / vLLM / SGLang (thinking switch in chat_template_kwargs)'],
 ];
 // Model types that support connectivity testing.
 // All model types including TTS are testable — TTS follows the same
@@ -1759,7 +1759,7 @@ function ensureApiProtocolRow(modelType) {
     const label = document.createElement('label');
     label.setAttribute('for', `${modelType}ModelApiProtocol`);
     label.setAttribute('data-i18n', 'api.apiProtocolLabel');
-    label.textContent = translateOr('api.apiProtocolLabel', '接口协议');
+    label.textContent = translateOr('api.apiProtocolLabel', 'API protocol');
     row.appendChild(label);
 
     const sel = document.createElement('select');
@@ -1780,7 +1780,7 @@ function ensureApiProtocolRow(modelType) {
     hint.style.fontWeight = 'normal';
     hint.style.color = '#888';
     hint.style.fontSize = '0.85em';
-    hint.textContent = translateOr('api.apiProtocolHint', '填官方地址的请直接在服务商下拉里选那家；「自定义 API」只用于中转、自建服务和本地推理引擎');
+    hint.textContent = translateOr('api.apiProtocolHint', 'If you use a provider\'s official URL, pick that provider in the provider list instead; "Custom API" is only for relays, self-hosted services and local inference engines');
     row.appendChild(hint);
 
     providerRow.parentNode.insertBefore(row, providerRow.nextSibling);
