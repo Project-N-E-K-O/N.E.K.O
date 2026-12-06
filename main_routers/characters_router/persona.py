@@ -231,7 +231,6 @@ async def _rollback_character_persona_selection_change(
     # The session may already run the new persona. Rebuild it from the restored
     # config so a later same-value request (which skips the refresh) cannot
     # leave the runtime out of sync with the saved settings.
-    _PERSONA_RUNTIME_UNSYNCED.add(name)
     try:
         await _refresh_session_and_track_runtime_sync(name, previous_characters)
     except Exception as e:
@@ -294,11 +293,14 @@ async def _refresh_character_session_after_persona_change(name: str, characters:
 
 
 async def _refresh_session_and_track_runtime_sync(name: str, characters: dict) -> None:
-    """Refresh the session and record whether the runtime now follows the saved config."""
+    """Refresh the session and record whether the runtime now follows the saved config.
+
+    The character is marked unsynced before the refresh starts, so an exception
+    anywhere (including a failed rollback save afterwards) keeps the shortcuts off.
+    """
+    _PERSONA_RUNTIME_UNSYNCED.add(name)
     if await _refresh_character_session_after_persona_change(name, characters):
         _PERSONA_RUNTIME_UNSYNCED.discard(name)
-    else:
-        _PERSONA_RUNTIME_UNSYNCED.add(name)
 
 
 @router.get('/persona-presets')

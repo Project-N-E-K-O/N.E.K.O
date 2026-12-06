@@ -1854,3 +1854,40 @@ async def test_same_preset_reselect_refreshes_until_manager_is_recreated():
             # The manager has now been rebuilt from config: the shortcut applies.
             await router_module.update_character_persona_selection(name, _DummyRequest(same_request))
             assert init_one_catgirl.await_count == 2
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_same_preset_reselect_refreshes_after_refresh_and_rollback_save_both_failed():
+    with TemporaryDirectory() as td:
+        config_manager = _make_config_manager(Path(td))
+        with patch("utils.config_manager._config_manager", config_manager):
+            router_module, init_one_catgirl, name, recent_path = await _setup_persona_recent_case(config_manager)
+            await router_module.update_character_persona_selection(
+                name,
+                _DummyRequest({"preset_id": "frail_younger_sister", "source": "settings", "i18n_language": "zh-CN"}),
+            )
+            init_one_catgirl.reset_mock()
+            init_one_catgirl.side_effect = RuntimeError("init failed")
+            real_save = config_manager.asave_characters
+            saves = {"n": 0}
+
+            async def _save_then_fail(characters):
+                saves["n"] += 1
+                if saves["n"] > 1:
+                    raise OSError("disk gone")
+                await real_save(characters)
+
+            target = {"preset_id": "empathetic_older_sister", "source": "settings", "i18n_language": "zh-CN"}
+            with patch.object(config_manager, "asave_characters", side_effect=_save_then_fail):
+                with pytest.raises(OSError, match="disk gone"):
+                    await router_module.update_character_persona_selection(name, _DummyRequest(target))
+
+            # B stayed saved (rollback failed) while the runtime never switched.
+            override = config_manager.load_characters()["猫娘"][name]["_reserved"]["persona_override"]
+            assert override["preset_id"] == "empathetic_older_sister"
+            init_one_catgirl.side_effect = None
+            init_one_catgirl.reset_mock()
+
+            await router_module.update_character_persona_selection(name, _DummyRequest(target))
+            init_one_catgirl.assert_awaited_once_with(name, is_new=False)
