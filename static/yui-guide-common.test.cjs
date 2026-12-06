@@ -950,6 +950,10 @@ test('app interpage routes non-guide broadcasts through a shared interpage sende
         "    document.addEventListener('pointerdown'",
         1
     )[0];
+    const voiceChatPayloadHelperBlock = source.split('    function postVoiceChatComposerHiddenPayload(payload) {')[1].split(
+        '    function requestVoiceChatComposerHiddenState(',
+        1
+    )[0];
     const voiceChatBlock = source.split('    function syncVoiceChatComposerHidden(hidden) {')[1].split(
         '    // =====================================================================',
         1
@@ -962,21 +966,32 @@ test('app interpage routes non-guide broadcasts through a shared interpage sende
         '    function relayYuiGuideMessageToNative',
         1
     )[0];
-    const compactStateForwardBlock = source.split("    yuiGuideInterpageResources.addEventListener(window, 'neko:idle-chat-minimized-state', function (evt) {")[1].split(
-        "    if (isStandaloneChatPage()) {",
+    const compactStateForwardBlock = source.split('    function relayIdleChatMinimizedState(evt) {')[1].split(
+        '    if (isStandaloneChatPage()) {',
         1
     )[0];
 
     assert.match(senderBlock, /nekoBroadcastChannel\.postMessage\(message\)/);
     assert.match(senderBlock, /window\.opener\.postMessage\(message,\s*window\.location\.origin\)/);
     assert.match(idleActivityBlock, /postInterpageMessage\(payload,\s*\{ openerFallback: true \}\);/);
-    assert.match(voiceChatBlock, /postInterpageMessage\(\{/);
+    assert.match(voiceChatPayloadHelperBlock, /postInterpageMessage\(payload\)/);
+    assert.doesNotMatch(voiceChatPayloadHelperBlock, /nekoBroadcastChannel\.postMessage/);
+    assert.match(voiceChatBlock, /postVoiceChatComposerHiddenPayload\(\{/);
     assert.doesNotMatch(voiceChatBlock, /nekoBroadcastChannel\.postMessage/);
     assert.match(handoffForwardBlock, /postInterpageMessage\(\{/);
     assert.doesNotMatch(handoffForwardBlock, /window\.addEventListener\('neko:yui-guide:handoff-sent'/);
-    assert.match(icebreakerBlock, /postInterpageMessage\(message\);/);
-    assert.doesNotMatch(icebreakerBlock, /nekoBroadcastChannel\.postMessage/);
-    assert.match(compactStateForwardBlock, /postInterpageMessage\(Object\.assign\(\{/);
+    // Icebreaker bridge fans out across BroadcastChannel, storage, and Electron IPC
+    // independently so delivery survives unavailable BroadcastChannel or isolated windows.
+    assert.match(icebreakerBlock, /nekoBroadcastChannel\.postMessage\(message\)/);
+    assert.match(icebreakerBlock, /localStorage\.setItem\(ICEBREAKER_BRIDGE_STORAGE_KEY,\s*JSON\.stringify\(message\)\)/);
+    assert.match(icebreakerBlock, /window\.nekoElectronIcebreakerBridge[\s\S]*electronBridge\.send\(message\)/);
+    assert.match(compactStateForwardBlock, /var payload = Object\.assign\(\{[\s\S]*action:\s*'idle_chat_minimized_state'/);
+    assert.match(compactStateForwardBlock, /postInterpageMessage\(payload\)/);
+    assert.doesNotMatch(compactStateForwardBlock, /nekoBroadcastChannel\.postMessage/);
+    assert.match(
+        compactStateForwardBlock,
+        /yuiGuideInterpageResources\.addEventListener\(window,\s*'neko:idle-chat-minimized-state',\s*relayIdleChatMinimizedState\)/
+    );
 });
 
 test('app interpage routes Yui guide timers and local listeners through scoped resources', () => {
@@ -997,10 +1012,22 @@ test('app interpage routes Yui guide timers and local listeners through scoped r
         '    function queueIcebreakerBridgeAction(action) {',
         1
     )[0];
-    const relayStorageBlock = source.split(
+    const storageBridgeBlock = source.split(
+        '    function handleYuiGuideRelayedWindowMessage(event) {'
+    )[1].split(
+        '    Object.assign(window.appInterpage, mod || {});',
+        1
+    )[0];
+    const cursorRelayListenerBlock = source.split(
         "    yuiGuideInterpageResources.addEventListener(window, 'neko:tutorial-overlay-relay'"
     )[1].split(
-        '    try {\n        if (typeof BroadcastChannel',
+        '    function clearYuiGuidePcOverlayBridgeState(',
+        1
+    )[0];
+    const relayListenerBlock = source.split(
+        "    if (nekoBroadcastChannel && typeof handleNekoBroadcastMessage === 'function') {"
+    )[1].split(
+        '    function cleanupAppInterpageTransientResources() {',
         1
     )[0];
     const clearSpotlightBlock = source.split('    function clearYuiGuideChatSpotlightTracking() {')[1].split(
@@ -1051,9 +1078,19 @@ test('app interpage routes Yui guide timers and local listeners through scoped r
     assert.match(icebreakerFlushBlock, /_icebreakerBridgeFlushTimer = yuiGuideInterpageResources\.setTimeout\(/);
     assert.match(icebreakerFlushBlock, /yuiGuideInterpageResources\.clearTimeout\(_icebreakerBridgeFlushTimer\)/);
     assert.doesNotMatch(icebreakerFlushBlock, /_icebreakerBridgeFlushTimer = setTimeout\(/);
-    assert.match(relayStorageBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'message'/);
-    assert.match(relayStorageBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'storage',\s*handleYuiGuideChatBridgeStorageEvent\)/);
-    assert.doesNotMatch(relayStorageBlock, /window\.addEventListener\('storage',\s*handleYuiGuideChatBridgeStorageEvent\)/);
+    assert.match(
+        relayListenerBlock,
+        /yuiGuideInterpageResources\.addEventListener\(\s*window,\s*'neko:tutorial-overlay-relay',\s*handleYuiGuideRelayedCustomEvent\s*\)/
+    );
+    assert.match(
+        relayListenerBlock,
+        /yuiGuideInterpageResources\.addEventListener\(\s*window,\s*'message',\s*handleYuiGuideRelayedWindowMessage\s*\)/
+    );
+    assert.doesNotMatch(relayListenerBlock, /window\.addEventListener\(/);
+    assert.match(cursorRelayListenerBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'message'/);
+    assert.doesNotMatch(cursorRelayListenerBlock, /window\.addEventListener\('message'/);
+    assert.match(storageBridgeBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'storage',\s*handleYuiGuideChatBridgeStorageEvent\)/);
+    assert.doesNotMatch(storageBridgeBlock, /window\.addEventListener\('storage',\s*handleYuiGuideChatBridgeStorageEvent\)/);
     assert.match(clearSpotlightBlock, /yuiGuideChatSpotlightResources\.clearInterval\(yuiGuideChatSpotlightTimer\)/);
     assert.match(clearSpotlightBlock, /yuiGuideChatSpotlightResources\.destroy\(\)/);
     assert.match(clearSpotlightBlock, /yuiGuideChatSpotlightResources = createAppInterpageScopedResources\(\);/);
@@ -1075,10 +1112,11 @@ test('app interpage routes Yui guide timers and local listeners through scoped r
     assert.match(scopedListenerBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'chat-avatar-preview-updated'/);
     assert.match(scopedListenerBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'neko:idle-chat-minimized-state'/);
     assert.match(scopedListenerBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'neko:compact-surface-layout-change'/);
-    assert.match(scopedListenerBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'neko:icebreaker-choice-selected'/);
-    assert.match(scopedListenerBlock, /yuiGuideInterpageResources\.addEventListener\(window,\s*'neko:icebreaker-free-text-submitted'/);
-    assert.doesNotMatch(scopedListenerBlock, /window\.addEventListener\('chat-avatar-preview-updated'/);
-    assert.doesNotMatch(scopedListenerBlock, /window\.addEventListener\('neko:icebreaker-choice-selected'/);
+    assert.doesNotMatch(scopedListenerBlock, /window\.addEventListener\(/);
+    assert.match(source, /function postIcebreakerChoiceSelected\(payload\) \{\s*postIcebreakerBridgeEvent\('icebreaker_choice_selected'/);
+    assert.match(source, /function postIcebreakerFreeTextSubmitted\(payload\) \{\s*postIcebreakerBridgeEvent\('icebreaker_free_text_submitted'/);
+    assert.doesNotMatch(source, /window\.addEventListener\('neko:icebreaker-choice-selected'/);
+    assert.doesNotMatch(source, /window\.addEventListener\('neko:icebreaker-free-text-submitted'/);
 });
 
 test('full tutorial pages load common helpers before the director', () => {
@@ -1504,16 +1542,28 @@ test('externalized chat spotlight ownership stops home overlay spotlight trackin
 
 test('new user icebreaker clears and locks choice prompt while advancing branches', () => {
     const source = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/icebreaker/new-user-icebreaker.js'), 'utf8');
-    const handleChoiceBlock = source.split('    function handleChoice(detail) {')[1].split(
-        '\n    function handleFreeText',
-        1
-    )[0];
+    const advanceWithChoiceStart = source.indexOf('    function advanceWithChoice(session, option, choice, label, choiceNodeId) {');
+    assert.notEqual(advanceWithChoiceStart, -1, 'expected advanceWithChoice definition');
+    const advanceWithChoiceBlock = getBalancedBlockFrom(source, advanceWithChoiceStart);
+    const handleChoiceStart = source.indexOf('    function handleChoice(detail) {');
+    assert.notEqual(handleChoiceStart, -1, 'expected handleChoice definition');
+    const handleChoiceBlock = getBalancedBlockFrom(source, handleChoiceStart);
 
-    assert.match(handleChoiceBlock, /if \(session\.choiceInFlight\) return;/);
+    assert.match(handleChoiceBlock, /if \(session\.choiceInFlight \|\| session\.freeTextInFlight\) return;/);
     assert.match(handleChoiceBlock, /session\.choiceInFlight = true;\s*clearChoicePrompt\(\);/);
-    assert.match(handleChoiceBlock, /appendChatMessage\('user'[\s\S]*\)\.then\(function \(\) \{[\s\S]*return deliverNode\(option\.next\);/);
-    assert.match(handleChoiceBlock, /\}\)\.then\(function \(\) \{\s*session\.choiceInFlight = false;/);
-    assert.match(handleChoiceBlock, /\.catch\(function \(error\) \{[\s\S]*session\.choiceInFlight = false;[\s\S]*setChoicePrompt\(node,\s*session\.localeData\);/);
+    assert.match(
+        handleChoiceBlock,
+        /appendChatMessage\('user'[\s\S]*\)\.then\(function \(message\) \{[\s\S]*return advanceWithChoice\(session,\s*option,\s*choice,\s*label,\s*choiceNodeId\);/
+    );
+    assert.match(advanceWithChoiceBlock, /if \(option\.next\) return deliverNode\(option\.next\);/);
+    assert.match(
+        handleChoiceBlock,
+        /\}\)\.then\(function \(result\) \{[\s\S]*if \(activeSession === session\) \{\s*session\.choiceInFlight = false;/
+    );
+    assert.match(
+        handleChoiceBlock,
+        /\.catch\(function \(error\) \{[\s\S]*session\.choiceInFlight = false;\s*setChoicePrompt\(node,\s*session\.localeData\);/
+    );
 });
 
 test('new user icebreaker exports state used by greeting gating', () => {
@@ -1959,7 +2009,7 @@ test('director routes cursor anchor persistence through CursorAnchorStore', () =
         '        getPreviousAvatarFloatingSceneCursorAnchor',
         1
     )[0];
-    const playScenePreamble = orchestratorSource.split('        async playScene(scene, day, index, total) {')[1].split(
+    const playScenePreamble = orchestratorSource.split('        async playScene(scene, day, index, total, roundContext = {}) {')[1].split(
         '            director.clearSceneTimers();',
         1
     )[0];
@@ -1985,7 +2035,7 @@ test('director delegates avatar floating scene operations through OperationRegis
         1
     )[0];
     const operationEntryBlock = source.split(
-        '        async runAvatarFloatingSceneOperation(scene, primaryTarget, narrationStartedAt, narrationPromise) {'
+        '        async runAvatarFloatingSceneOperation(scene, primaryTarget, narrationStartedAt, narrationPromise, operationContext) {'
     )[1].split(
         '        closeChatToolPopover() {',
         1
@@ -1999,7 +2049,7 @@ test('director delegates avatar floating scene operations through OperationRegis
     assert.doesNotMatch(source, /    class OperationRegistry \{/);
     assert.doesNotMatch(source, /runAvatarFloatingSceneOperationLegacy/);
     assert.match(constructorBlock, /this\.operationRegistry = new OperationRegistry\(this,\s*\{\s*registry: this\.targetGeometryRegistry,\s*pluginDashboardWindowName: PLUGIN_DASHBOARD_WINDOW_NAME,\s*resolveGuideLocale: resolveGuideLocale\s*\}\);/);
-    assert.match(operationEntryBlock, /return this\.operationRegistry\.run\(scene,\s*primaryTarget,\s*narrationStartedAt,\s*narrationPromise\);/);
+    assert.match(operationEntryBlock, /return this\.operationRegistry\.run\(scene,\s*primaryTarget,\s*narrationStartedAt,\s*narrationPromise,\s*operationContext\);/);
     assert.match(operationRegistryBlock, /class OperationRegistry/);
     assert.match(operationRegistryBlock, /resolveTargetEntry\(targetKey\) \{/);
     assert.match(operationRegistryBlock, /resolveTarget\(targetKey,\s*fallbackTarget\) \{/);
@@ -2038,7 +2088,8 @@ test('director delegates avatar floating scene operations through OperationRegis
     assert.match(operationRegistryBlock, /captureDay1TakeoverAgentSwitches/);
     assert.match(operationRegistryBlock, /async runCleanup\(scene\) \{/);
     assert.match(operationRegistryBlock, /sceneId === 'day1_takeover_return_control'/);
-    assert.match(operationRegistryBlock, /return await this\.director\.restoreDay1TakeoverAgentSwitches\('day1-return-control'\);/);
+    assert.match(operationRegistryBlock, /sceneId === 'day1_takeover_return_control' \? 'day1-return-control' : ''/);
+    assert.match(operationRegistryBlock, /const restored = await this\.director\.restoreDay1TakeoverAgentSwitches\(day1RestoreReason\);[\s\S]*return restored;/);
     assert.match(operationRegistryBlock, /async runDay6PluginOpenAgentPanelFlow\(scene\) \{/);
     assert.match(operationRegistryBlock, /async runDay6PluginOpenManagementPanelFlow\(scene\) \{/);
     assert.match(operationRegistryBlock, /async runDay6PluginDashboardHandoffFlow\(scene,\s*narrationStartedAt\) \{/);
@@ -2938,7 +2989,7 @@ test('external chat ignores stale guide commands after lifecycle ended', () => {
         '    yuiGuideInterpageResources.addEventListener(window, ',
         1
     )[0];
-    const broadcastStaleGuardBlock = appInterpageSource.split('nekoBroadcastChannel.onmessage = async function (event) {')[1].split(
+    const broadcastStaleGuardBlock = appInterpageSource.split('handleNekoBroadcastMessage = async function (event) {')[1].split(
         '                switch (event.data.action) {',
         1
     )[0];
@@ -2996,6 +3047,7 @@ test('external chat ignores stale guide commands after lifecycle ended', () => {
     assert.match(cursorRelayBlock, /if \(yuiGuidePcOverlayLifecycleClosed\) \{/);
     assert.match(cursorRelayBlock, /if \(isYuiGuidePcOverlayRunEnded\(message\.tutorialRunId\)\) \{/);
     assert.match(cursorRelayBlock, /if \(!isYuiGuideMessageForCurrentLifecycle\(message\)\) \{/);
+    assert.match(appInterpageSource, /nekoBroadcastChannel\.onmessage = handleNekoBroadcastMessage;/);
     assert.match(broadcastStaleGuardBlock, /isYuiGuideLifecycleScopedAction\(message\.action\)/);
     assert.match(broadcastStaleGuardBlock, /yuiGuidePcOverlayLifecycleClosed[\s\S]*isYuiGuideLifecycleScopedAction\(message\.action\)[\s\S]*return;/);
     assert.match(broadcastStaleGuardBlock, /if \(!isYuiGuideMessageForCurrentLifecycle\(message\)\) \{\s*return;/);
@@ -3085,17 +3137,23 @@ test('PC overlay bridges rotate stale run ids and replay current state', () => {
 
     assert.match(externalBridgeBlock, /window\.localStorage\.removeItem\('yuiGuidePcOverlayRunId'\)/);
     assert.match(appInterpageSource, /function getExistingYuiGuidePcOverlayRunId\(\) \{/);
-    assert.match(externalBridgeBlock, /function handleYuiGuidePcOverlayStaleResult\(result, patch, attemptedRunId, retried, attemptedLifecycleEpoch\)/);
+    assert.match(
+        externalBridgeBlock,
+        /function handleYuiGuidePcOverlayStaleResult\(\s*result,\s*patch,\s*attemptedRunId,\s*retried,\s*attemptedLifecycleEpoch,\s*attemptedSequence\s*\)/
+    );
     assert.match(externalBridgeBlock, /var isStaleResponse = !!\(result && result\.stale === true\);/);
     assert.match(externalBridgeBlock, /var attemptedCurrentRun = !!\(attemptedRunId && attemptedRunId === yuiGuidePcOverlayRunIdOverride\);/);
     assert.match(externalBridgeBlock, /var attemptedChatOwnedRun = isYuiGuideChatOwnedPcOverlayRunId\(attemptedRunId\);/);
     assert.match(externalBridgeBlock, /var storedCanonicalRunId = readStoredYuiGuidePcOverlayRunId\(\);/);
     assert.match(externalBridgeBlock, /var attemptedCanonicalRun = !!\(/);
-    assert.match(externalBridgeBlock, /if \(attemptedCanonicalRun\) \{[\s\S]*if \(syncYuiGuidePcOverlayRunIdFromStorage\(\)\) \{[\s\S]*sendYuiGuidePcOverlayPatch\(patch \|\| \{\}, true\);[\s\S]*return;[\s\S]*\}\s*\} else if \(!attemptedCurrentRun \|\| !attemptedChatOwnedRun\) \{/);
+    assert.match(
+        externalBridgeBlock,
+        /if \(attemptedCanonicalRun\) \{[\s\S]*if \(syncYuiGuidePcOverlayRunIdFromStorage\(\)\) \{[\s\S]*sendYuiGuidePcOverlayPatch\(patch \|\| \{\}, retryCount \+ 1\);[\s\S]*return;[\s\S]*\}\s*\} else if \(!attemptedCurrentRun \|\| !attemptedChatOwnedRun\) \{/
+    );
     assert.match(appInterpageSource, /function isYuiGuideChatOwnedPcOverlayRunId\(runId\) \{/);
     assert.doesNotMatch(externalBridgeBlock, /if \(attemptedCanonicalRun\) \{[\s\S]*syncYuiGuidePcOverlayRunIdFromStorage\(\);[\s\S]*return;[\s\S]*\}\s*if \(!attemptedCurrentRun \|\| !attemptedChatOwnedRun\) \{/);
-    assert.match(externalBridgeBlock, /syncYuiGuidePcOverlayRunIdFromStorage\(\)[\s\S]*sendYuiGuidePcOverlayPatch\(patch \|\| \{\}, true\)/);
-    assert.match(externalBridgeBlock, /sendYuiGuidePcOverlayPatch\(patch \|\| \{\}, true\)/);
+    assert.match(externalBridgeBlock, /syncYuiGuidePcOverlayRunIdFromStorage\(\)[\s\S]*sendYuiGuidePcOverlayPatch\(patch \|\| \{\}, retryCount \+ 1\)/);
+    assert.match(externalBridgeBlock, /resetYuiGuidePcOverlayRunForRetry\(\);[\s\S]*sendYuiGuidePcOverlayPatch\(patch \|\| \{\}, retryCount \+ 1\)/);
     assert.match(externalBridgeBlock, /function resolveYuiGuidePcOverlayRunIdForSend\(requestedRunId, allowCreateRun\)/);
     assert.match(externalBridgeBlock, /function sendYuiGuidePcOverlayPatch\(patch, retried, options\)/);
     assert.match(externalBridgeBlock, /resolveYuiGuidePcOverlayRunIdForSend\(/);
@@ -3106,21 +3164,21 @@ test('PC overlay bridges rotate stale run ids and replay current state', () => {
     assert.match(mainBridgeBlock, /const rotateRunId = \(\) => \{/);
     assert.match(mainBridgeBlock, /const adoptRunId = \(nextRunId\) => \{/);
     assert.match(mainBridgeBlock, /const syncRunIdFromStorage = \(\) => adoptRunId\(readStoredRunId\(\)\);/);
-    assert.match(mainBridgeBlock, /const handleStaleResult = \(result, patch, force, retried, attemptedRunId\) => \{/);
+    assert.match(mainBridgeBlock, /const handleStaleResult = \(result, patch, force, retried, attemptedRunId, attemptedSequence\) => \{/);
     assert.match(mainBridgeBlock, /result\.stale !== true/);
-    assert.match(mainBridgeBlock, /if \(syncRunIdFromStorage\(\)\) \{[\s\S]*send\(patch, force, true\)/);
-    assert.match(mainBridgeBlock, /send\(patch, force, true\)/);
+    assert.match(mainBridgeBlock, /if \(syncRunIdFromStorage\(\)\) \{[\s\S]*send\(patch, force, retryCount \+ 1\)/);
+    assert.match(mainBridgeBlock, /rotateRunId\(\);[\s\S]*send\(patch, force, retryCount \+ 1\)/);
     assert.match(mainBridgeBlock, /const send = \(patch, force, retried\) => \{/);
     assert.match(mainBridgeBlock, /const send = \(patch, force, retried\) => \{[\s\S]*syncRunIdFromStorage\(\);[\s\S]*completeStateStore\.applyPatch/);
     assert.match(mainBridgeBlock, /result && result\.stale === true/);
-    assert.match(mainBridgeBlock, /const handleCursorOnlyStaleResult = \(result, cursor, retried, attemptedRunId\) => \{/);
-    assert.match(mainBridgeBlock, /if \(syncRunIdFromStorage\(\)\) \{[\s\S]*sendCursorOnly\(cursor, true\)/);
-    assert.match(mainBridgeBlock, /sendCursorOnly\(cursor, true\)/);
+    assert.match(mainBridgeBlock, /const handleCursorOnlyStaleResult = \(result, cursor, retried, attemptedRunId, attemptedSequence\) => \{/);
+    assert.match(mainBridgeBlock, /if \(syncRunIdFromStorage\(\)\) \{[\s\S]*sendCursorOnly\(cursor, retryCount \+ 1\)/);
+    assert.match(mainBridgeBlock, /rotateRunId\(\);[\s\S]*sendCursorOnly\(cursor, retryCount \+ 1\)/);
     assert.match(mainBridgeBlock, /const sendCursorOnly = \(cursor, retried\) => \{/);
     assert.match(mainBridgeBlock, /const sendCursorOnly = \(cursor, retried\) => \{[\s\S]*syncRunIdFromStorage\(\);[\s\S]*completeStateStore\.applyPatch\(\{ cursor: cursor \}\)/);
     assert.match(mainBridgeBlock, /const payload = completeStateStore\.applyPatch\(\{ cursor: cursor \}\);/);
     assert.doesNotMatch(mainBridgeBlock, /const payload = \{ cursor: cursor \};/);
-    assert.match(mainBridgeBlock, /handleCursorOnlyStaleResult\(result, cursor, retried === true, updateRunId\)/);
+    assert.match(mainBridgeBlock, /handleCursorOnlyStaleResult\(result, cursor, retryCount, updateRunId, updateSequence\)/);
 });
 
 test('director wraps the legacy ghost cursor with GhostCursorController facade', () => {
