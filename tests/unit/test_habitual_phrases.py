@@ -739,7 +739,8 @@ async def test_session_start_injects_the_stored_list_without_mining(tmp_path, mo
     _write(store, ["今天也要加油哦", "真拿你没办法"])
     mined, recorded = _patch_session_start(monkeypatch, store)
 
-    prompt = await NotifyMixin._build_initial_prompt(_session_manager())
+    # The list is part of the head: alike from one session to the next.
+    prompt = (await NotifyMixin._build_initial_prompt_parts(_session_manager())).head
 
     assert prompt.endswith(render_habitual_phrases_block(["今天也要加油哦", "真拿你没办法"], "zh"))
     assert mined == []
@@ -755,7 +756,7 @@ async def test_traditional_chinese_sessions_get_the_traditional_block(tmp_path, 
     _write(store, ["今天也要加油哦"])
     _patch_session_start(monkeypatch, store)
 
-    prompt = await NotifyMixin._build_initial_prompt(_session_manager("zh-TW"))
+    prompt = (await NotifyMixin._build_initial_prompt_parts(_session_manager("zh-TW"))).head
 
     expected = HABITUAL_PHRASE_AVOID_PROMPT_BLOCK["zh-TW"].format(items="- 今天也要加油哦", n=1)
     assert prompt.endswith(expected)
@@ -769,9 +770,9 @@ async def test_session_start_follows_the_natural_expression_switch(tmp_path, mon
     _write(store, ["今天也要加油哦"])
     _mined, recorded = _patch_session_start(monkeypatch, store, enabled=False)
 
-    prompt = await NotifyMixin._build_initial_prompt(_session_manager())
+    parts = await NotifyMixin._build_initial_prompt_parts(_session_manager())
 
-    assert "今天也要加油哦" not in prompt
+    assert "今天也要加油哦" not in parts.head + parts.volatile
     recorded.assert_not_called()
 
 
@@ -780,8 +781,9 @@ async def test_session_start_without_a_file_adds_nothing_and_counts_nothing(tmp_
     from main_logic.core.notify import NotifyMixin
 
     _mined, recorded = _patch_session_start(monkeypatch, _store(tmp_path))
-    prompt = await NotifyMixin._build_initial_prompt(_session_manager())
-    assert prompt.endswith("PROMPT")
+    parts = await NotifyMixin._build_initial_prompt_parts(_session_manager())
+    assert parts.head.endswith("PROMPT")
+    assert parts.volatile == ""
     recorded.assert_not_called()
 
 
@@ -799,7 +801,12 @@ def _function_source(path: Path, name: str) -> str:
      "aretrieve_latest_assistant_texts", "natural_expression_candidates"],
 )
 def test_neither_session_start_nor_the_read_api_reaches_the_miner(forbidden):
-    notify_src = _function_source(_REPO_ROOT / "main_logic" / "core" / "notify.py", "_build_initial_prompt")
+    notify_py = _REPO_ROOT / "main_logic" / "core" / "notify.py"
+    notify_src = _function_source(notify_py, "_build_initial_prompt") + _function_source(
+        notify_py, "_build_initial_prompt_parts"
+    )
+    # The parts builder is where the session-start blocks are read.
+    assert "aprompt_phrases" in notify_src
     assert forbidden not in notify_src
     read_src = inspect.getsource(HabitualPhraseStore.prompt_phrases) + inspect.getsource(
         HabitualPhraseStore.read

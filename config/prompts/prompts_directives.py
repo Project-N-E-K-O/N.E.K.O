@@ -888,7 +888,9 @@ def render_directives_block(terms: List[str], lang: str) -> str:
 # Anti-repeat: inject recent high-frequency topic-word guidance.
 # ---------------------------------------------------------------------------
 # Source: memory.anti_repeat.AntiRepeatCorpus.top_recent_topics. Inject like
-# USER_DIRECTIVES_PROMPT_BLOCK, at _build_initial_prompt's end after the ban list.
+# USER_DIRECTIVES_PROMPT_BLOCK, right after the ban list: both are in the volatile
+# part of the session prompt (NotifyMixin._build_initial_prompt_parts), which goes
+# after the long-term memory and before the inner thoughts.
 # Shared by proactive and regular replies: proactive also uses BM25 total-score thresholds
 # to regenerate/drop, while regular relies only on this soft prompt constraint.
 #
@@ -961,8 +963,9 @@ def render_recent_topics_block(terms: List[str], lang: str) -> str:
 # ---------------------------------------------------------------------------
 # Source: memory.habitual_phrases.HabitualPhraseStore.prompt_phrases, a file the
 # memory server recomputes in the background without any model call. Injected
-# right after RECENT_TOPIC_HINT_PROMPT_BLOCK at session start only: realtime
-# voice swallows a mid-session system injection (see notify.py).
+# at session start only, at the end of the head of the session prompt (after the
+# character card, before the long-term memory; see notify.py): realtime voice
+# swallows a mid-session system injection.
 #
 # Topics are WHAT she talks about; these are HOW she says it. The closing line
 # asks for different wording, never a different meaning, and deliberately

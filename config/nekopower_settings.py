@@ -1074,6 +1074,15 @@ where prompt caching has been observed (``cache_read > 0`` or
 pre-compaction to avoid paying full-price input on sessions that may never
 resume."""
 
+TASK_AGENT_SUMMARY_IMAGES_WARM_SECONDS = 300.0
+"""How long after the session's last reply from its primary model a summary
+request still carries the pictures of the conversation (where prompt caching
+works for the model): the head of the request is then likely still in the
+provider's cache, which most keep for five minutes after the last read, and
+leaving the pictures out would make everything after the first one a miss.
+Later, or before any reply in this opening, they are left out: read at the
+full price, they would only add to the request."""
+
 MODEL_CACHE_TTL_MIN_SECONDS = 180.0
 """Lower floor for learned prompt-cache TTL estimates (3 minutes)."""
 

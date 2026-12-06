@@ -1855,15 +1855,17 @@ class LifecycleMixin:
         )
         next_context = self._snapshot_next_session_context_messages()
         try:
-            initial_prompt = await self._build_initial_prompt()
-            initial_prompt += await self._start_session_fetch_new_dialog(
+            prompt_parts = await self._build_initial_prompt_parts()
+            memory_text = await self._start_session_fetch_new_dialog(
                 self.lanlan_name,
                 self.memory_server_port,
             )
-            # One call for both slices: a screen chain split across them is
-            # judged as one run (see _convert_cache_to_str).
-            initial_prompt += self._convert_cache_to_str(
-                list(next_context) + list(cached_turns)
+            initial_prompt = self._compose_session_prompt(
+                prompt_parts,
+                memory_text,
+                # One call for both slices: a screen chain split across them is
+                # judged as one run (see _convert_cache_to_str).
+                self._convert_cache_to_str(list(next_context) + list(cached_turns)),
             )
             self._bind_session_lifecycle_callbacks(candidate)
             await self._connect_owned_session(candidate, initial_prompt, native_audio=False)
@@ -2405,7 +2407,7 @@ class LifecycleMixin:
         # then passes reflexive B==B CAS and overwrites B, creating another orphan.
         guard_max_length = self._get_text_guard_max_length()
         _lang = normalize_sys_prompt_locale(self.user_language)
-        initial_prompt = await self._build_initial_prompt()
+        prompt_parts = await self._build_initial_prompt_parts()
         self._check_start_operation()
         next_session_context_messages = self._snapshot_next_session_context_messages()
         start_prompt_context_owner = object()
@@ -2418,15 +2420,16 @@ class LifecycleMixin:
         try:
             _nd_text = await new_dialog_task
             self._check_start_operation()
-            initial_prompt += (
-                _nd_text
-                + self._convert_cache_to_str(next_session_context_messages)
+            initial_prompt = self._compose_session_prompt(
+                prompt_parts,
+                _nd_text,
+                self._convert_cache_to_str(next_session_context_messages)
                 # Choose wording for the session's actual mode: text mode previously announced continuing
                 # by voice too, because input_mode branching happened only during client creation
                 # below while this message was assembled unconditionally.
                 + get_context_summary_ready(_lang, input_mode=input_mode).format(
                     name=self.lanlan_name, master=self.master_name,
-                )
+                ),
             )
             logger.info(f"[语音会话诊断] 记忆上下文获取完成 (耗时: {time.time() - mem_start:.2f}秒)")
         except ConnectionError:
@@ -2924,7 +2927,7 @@ class LifecycleMixin:
                 self.pending_session
             )
 
-            initial_prompt = await self._build_initial_prompt()
+            prompt_parts = await self._build_initial_prompt_parts()
             next_session_context_messages = list(getattr(self, "next_session_context_messages", []) or [])
             self.initial_next_session_context_snapshot_len = len(next_session_context_messages)
             self.initial_cache_snapshot_len = len(self.message_cache_for_new_session)
@@ -2957,11 +2960,12 @@ class LifecycleMixin:
                 for entry in list(next_session_context_messages) + list(initial_cache_snapshot)
             ]
             self._primed_context_snapshot = primed_context
-            initial_prompt += (
-                resp.text
+            initial_prompt = self._compose_session_prompt(
+                prompt_parts,
+                resp.text,
                 # One call for both slices: a screen chain split across them
                 # is judged as one run (see _convert_cache_to_str).
-                + self._convert_cache_to_str(primed_context)
+                self._convert_cache_to_str(primed_context),
             )
             self._bind_session_lifecycle_callbacks(self.pending_session)
             await self._connect_owned_session(self.pending_session, initial_prompt, native_audio=not self.pending_use_tts)
