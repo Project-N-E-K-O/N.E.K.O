@@ -204,6 +204,41 @@ def test_windows_lock_refuses_without_a_sid(tmp_path, monkeypatch):
     ]
 
 
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows ACLs')
+def test_windows_lock_directory_inherits_the_temp_acl(tmp_path, monkeypatch):
+    """Not mode=0o700: its owner-only DACL locks normal launches out after one run as administrator.
+
+    A process run as administrator makes the Administrators group the owner of what it
+    creates, and a normal launch of the same account holds that group deny-only.
+    """
+    monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
+    lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
+    with lock:
+        directory = os.path.dirname(lock._file.lock_file)
+    script = ("$a = Get-Acl -LiteralPath $env:NEKO_LOCK_DIR; "
+              "'{0} {1}' -f $a.AreAccessRulesProtected, @($a.Access | Where-Object { -not $_.IsInherited }).Count")
+    result = subprocess.run(
+        ['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
+        capture_output=True, text=True, check=True, env=dict(os.environ, NEKO_LOCK_DIR=directory),
+    )
+    # Every rule inherited from TEMP, none of the protected SYSTEM/Administrators/OWNER RIGHTS set.
+    assert result.stdout.split() == ['False', '0'], result.stdout
+
+
+def test_recent_lock_names_a_file_in_place_of_its_directory(tmp_path, monkeypatch):
+    monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
+    lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
+    directory = Path(lock._file.lock_file).parent
+    directory.write_bytes(b'not a directory')
+    with pytest.raises(recent_file.RecentLockDirectoryError, match='unsafe recent lock directory') as caught:
+        with lock:
+            pytest.fail('lock taken without its directory')
+    assert str(directory) in str(caught.value)
+    assert isinstance(caught.value.__cause__, (FileExistsError, NotADirectoryError))
+    assert not lock.locked() and lock._holder is None
+    assert directory.read_bytes() == b'not a directory'
+
+
 @pytest.mark.parametrize('stage', ['directory', 'lock file'])
 def test_recent_lock_names_an_inaccessible_directory(tmp_path, monkeypatch, stage):
     monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))

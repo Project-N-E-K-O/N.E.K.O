@@ -308,10 +308,23 @@ class _RecentFileLock:
             # path must never recreate its character directory.
             directory = os.path.dirname(self._file.lock_file)
             try:
-                os.makedirs(directory, mode=0o700, exist_ok=True)
+                if hasattr(os, 'getuid'):
+                    os.makedirs(directory, mode=0o700, exist_ok=True)
+                else:
+                    # Windows: inherit the user's TEMP ACL, which names the user. mode=0o700
+                    # there (Python 3.11.10+) grants SYSTEM, Administrators and the owner
+                    # only, and a process run as administrator makes the Administrators
+                    # group the owner, locking every later normal launch of the same
+                    # account out. The per-account name already keeps other accounts out.
+                    os.makedirs(directory, exist_ok=True)
                 info = os.lstat(directory)
             except PermissionError as error:
                 raise _lock_directory_error(directory, error, lock_file=False) from error
+            except (FileExistsError, NotADirectoryError) as error:
+                # A file where the directory should be.
+                raise RecentLockDirectoryError(
+                    error.errno, f'unsafe recent lock directory: {directory} ({type(error).__name__}: {error})',
+                ) from error
             if (not stat.S_ISDIR(info.st_mode) or (hasattr(os, 'getuid')
                     and (info.st_uid != os.getuid() or info.st_mode & 0o077))):
                 raise RecentLockDirectoryError(errno.EACCES, f'unsafe recent lock directory: {directory}')
