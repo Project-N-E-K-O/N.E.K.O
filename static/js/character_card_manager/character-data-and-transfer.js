@@ -446,9 +446,15 @@ function applyWorkshopCurrentCatgirlSnapshot(name, revision) {
             window._workshopSwitchRecoveryRevision = 0;
         }
     }
-    if (window._workshopPendingCrossWindowRetry && window._workshopPendingCrossWindowRetry.name !== nextName) {
-        const pendingRev = window._workshopPendingCrossWindowRetry.revision || 0;
-        if (pendingRev === 0 || incoming >= pendingRev) {
+    if (window._workshopPendingCrossWindowRetry) {
+        const pending = window._workshopPendingCrossWindowRetry;
+        const pendingRev = pending.revision || 0;
+        const supersededByOther = pending.name !== nextName && (pendingRev === 0 || incoming >= pendingRev);
+        const supersededByNewerRevision = pending.name === nextName && pendingRev > 0 && incoming > pendingRev;
+        if (supersededByOther || supersededByNewerRevision) {
+            if (pending.timeoutId) {
+                clearTimeout(pending.timeoutId);
+            }
             window._workshopPendingCrossWindowRetry = null;
         }
     }

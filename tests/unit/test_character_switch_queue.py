@@ -360,7 +360,7 @@ async def test_set_current_catgirl_overlapping_realtime_startup_returns_retryabl
 
 
 @pytest.mark.asyncio
-async def test_set_current_catgirl_marks_runtime_refresh_failed_when_agent_disable_raises(monkeypatch):
+async def test_set_current_catgirl_agent_disable_exception_logs_exc_info_and_still_broadcasts(monkeypatch):
     characters = {'当前猫娘': 'A', '猫娘': {'A': {}, 'B': {}}}
 
     async def save(value):
@@ -368,6 +368,7 @@ async def test_set_current_catgirl_marks_runtime_refresh_failed_when_agent_disab
         characters.update(copy.deepcopy(value))
 
     websocket = SimpleNamespace(send_text=AsyncMock())
+    warning_calls = []
     monkeypatch.setattr(crud, 'character_config_mutation_lock', asyncio.Lock())
     monkeypatch.setattr(crud, '_catgirl_switch_revision', 30)
     monkeypatch.setattr(crud, '_catgirl_switch_revision_target', 'A')
@@ -387,6 +388,7 @@ async def test_set_current_catgirl_marks_runtime_refresh_failed_when_agent_disab
         'force_disable_agent_for_character_switch',
         AsyncMock(side_effect=RuntimeError('agent server down')),
     )
+    monkeypatch.setattr(crud.logger, 'warning', lambda *args, **kwargs: warning_calls.append((args, kwargs)))
     from utils import external_route_registry
     monkeypatch.setattr(external_route_registry, 'finalize_external_routes_for_character', AsyncMock(return_value=0))
 
@@ -395,8 +397,9 @@ async def test_set_current_catgirl_marks_runtime_refresh_failed_when_agent_disab
     )
 
     assert response['success'] is True
-    assert response['runtime_refresh_failed'] is True
+    assert 'runtime_refresh_failed' not in response
     websocket.send_text.assert_awaited_once()
+    assert any(kwargs.get('exc_info') is True for _args, kwargs in warning_calls)
 
 
 @pytest.mark.asyncio
@@ -428,7 +431,7 @@ async def test_set_current_catgirl_409_does_not_advance_uninitialized_switch_rev
 
 
 @pytest.mark.asyncio
-async def test_set_current_catgirl_marks_runtime_refresh_failed_when_agent_disable_returns_false(monkeypatch):
+async def test_set_current_catgirl_agent_disable_false_does_not_set_runtime_refresh_failed(monkeypatch):
     characters = {'当前猫娘': 'A', '猫娘': {'A': {}, 'B': {}}}
 
     async def save(value):
@@ -463,5 +466,5 @@ async def test_set_current_catgirl_marks_runtime_refresh_failed_when_agent_disab
     )
 
     assert response['success'] is True
-    assert response['runtime_refresh_failed'] is True
+    assert 'runtime_refresh_failed' not in response
     websocket.send_text.assert_awaited_once()

@@ -2539,6 +2539,16 @@ function isUnsafeCharacterPathSegment(name) {
 // 主窗口未必握着 session（比如还没点过开始），WebSocket 路径会沉默。BroadcastChannel
 // 兜底覆盖这一情况，且对端 handleCatgirlSwitch 自带 isSwitchingCatgirl/同名跳过的去重。
 let _nekoPageChannelForCharaSwitch = null;
+let _workshopCrossWindowRetrySeq = 0;
+const _WORKSHOP_CROSS_WINDOW_RETRY_TIMEOUT_MS = 60000;
+
+function _clearPendingCrossWindowRetry() {
+    const pending = window._workshopPendingCrossWindowRetry;
+    if (pending && pending.timeoutId) {
+        clearTimeout(pending.timeoutId);
+    }
+    window._workshopPendingCrossWindowRetry = null;
+}
 
 function _getWorkshopRecoveryBySource() {
     if (!window._workshopSwitchRecoveryBySource || typeof window._workshopSwitchRecoveryBySource !== 'object') {
@@ -2579,7 +2589,7 @@ function _syncWorkshopRecoverySummary() {
                 chosenName = entry.name;
                 chosenRev = rev;
             }
-        } else if (chosenName !== current && (!chosenName || rev >= chosenRev)) {
+        } else if ((!current || chosenName !== current) && (!chosenName || rev >= chosenRev)) {
             chosenName = entry.name;
             chosenRev = rev;
         }
@@ -2619,8 +2629,17 @@ function _handleCharaSwitchChannelMessage(event) {
             _refreshOpenCatgirlPanelActions();
         }
         const pendingRetry = window._workshopPendingCrossWindowRetry;
-        if (pendingRetry && pendingRetry.name === catgirlName) {
-            window._workshopPendingCrossWindowRetry = null;
+        const msgReason = typeof msg.reason === 'string' ? msg.reason : '';
+        const msgRetryId = typeof msg.retry_id === 'string' ? msg.retry_id : '';
+        const isFailureOutcomeForPending = !!pendingRetry
+            && pendingRetry.name === catgirlName
+            && msgReason !== 'snapshot'
+            && (
+                (pendingRetry.retryId && msgRetryId === pendingRetry.retryId)
+                || (!msgRetryId && (msgReason === 'retry_failed' || msgReason === 'roll_forward' || msgReason === 'watchdog'))
+            );
+        if (isFailureOutcomeForPending) {
+            _clearPendingCrossWindowRetry();
             showMessage(window.t ? window.t('character.switchFailed') : '切换失败', 'error');
         }
     } else if (!msg.needs_recovery) {
@@ -2638,10 +2657,16 @@ function _handleCharaSwitchChannelMessage(event) {
             _refreshOpenCatgirlPanelActions();
         }
         const pendingRetry = window._workshopPendingCrossWindowRetry;
-        if (pendingRetry && (!catgirlName || pendingRetry.name === catgirlName)
-            && !isCatgirlSwitchRetryable(pendingRetry.name)) {
-            window._workshopPendingCrossWindowRetry = null;
-            if (msg.reason !== 'pagehide') {
+        const msgReason = typeof msg.reason === 'string' ? msg.reason : '';
+        const msgRetryId = typeof msg.retry_id === 'string' ? msg.retry_id : '';
+        const isMatchingRecoveryClear = !!pendingRetry
+            && (!catgirlName || pendingRetry.name === catgirlName)
+            && msgReason !== 'snapshot'
+            && (!msgRetryId || !pendingRetry.retryId || msgRetryId === pendingRetry.retryId)
+            && !isCatgirlSwitchRetryable(pendingRetry.name);
+        if (isMatchingRecoveryClear) {
+            _clearPendingCrossWindowRetry();
+            if (msgReason !== 'pagehide' && msgReason !== 'superseded') {
                 showMessage(window.t ? window.t('character.switchSuccess') : '切换成功', 'success');
             }
         }
@@ -2693,9 +2718,8 @@ function isCatgirlSwitchRetryable(name) {
 
 _ensureCharaSwitchChannel();
 
-function _broadcastCatgirlSwitched(newCatgirl, oldCatgirl, switchRevision = 0, options = {}) {
-    const allowSameTargetRetry = !!options.retryRecovery;
-    if (!newCatgirl || (!allowSameTargetRetry && newCatgirl === oldCatgirl)) return;
+function _broadcastCatgirlSwitched(newCatgirl, oldCatgirl, switchRevision = 0) {
+    if (!newCatgirl || newCatgirl === oldCatgirl) return;
     if (typeof BroadcastChannel === 'undefined') return;
     try {
         const channel = _ensureCharaSwitchChannel();
@@ -2709,12 +2733,34 @@ function _broadcastCatgirlSwitched(newCatgirl, oldCatgirl, switchRevision = 0, o
         if (Number.isSafeInteger(switchRevision) && switchRevision > 0) {
             message.switch_revision = switchRevision;
         }
-        if (allowSameTargetRetry) {
-            message.retry_recovery = true;
-        }
         channel.postMessage(message);
     } catch (e) {
         console.warn('[CharaCardManager] catgirl_switched 广播失败:', e);
+    }
+}
+
+function _broadcastCatgirlRecoveryRetry(catgirlName, switchRevision = 0, retryId = '') {
+    if (!catgirlName) return;
+    if (typeof BroadcastChannel === 'undefined') return;
+    try {
+        const channel = _ensureCharaSwitchChannel();
+        if (!channel) return;
+        const message = {
+            action: 'catgirl_switch_recovery_retry',
+            catgirl_name: catgirlName,
+            new_catgirl: catgirlName,
+            old_catgirl: catgirlName,
+            timestamp: Date.now()
+        };
+        if (Number.isSafeInteger(switchRevision) && switchRevision > 0) {
+            message.switch_revision = switchRevision;
+        }
+        if (retryId) {
+            message.retry_id = retryId;
+        }
+        channel.postMessage(message);
+    } catch (e) {
+        console.warn('[CharaCardManager] catgirl_switch_recovery_retry 广播失败:', e);
     }
 }
 
@@ -2761,7 +2807,10 @@ async function applyCurrentCatgirlSelection(name, options = {}) {
         if (typeof window.handleCatgirlSwitch === 'function') {
             let localSwitchOk = true;
             try {
-                const ok = await window.handleCatgirlSwitch(targetName, oldCatgirl, { switchRevision: retryRevision });
+                const ok = await window.handleCatgirlSwitch(targetName, oldCatgirl, {
+                    switchRevision: retryRevision,
+                    recoveryRetry: true
+                });
                 if (ok === false) localSwitchOk = false;
             } catch (e) {
                 localSwitchOk = false;
@@ -2781,11 +2830,27 @@ async function applyCurrentCatgirlSelection(name, options = {}) {
             }
             renderCharaCardsView();
             _refreshOpenCatgirlPanelActions();
-            _broadcastCatgirlSwitched(targetName, oldCatgirl, retryRevision, { retryRecovery: true });
+            _broadcastCatgirlRecoveryRetry(targetName, retryRevision);
             return localSwitchOk;
         }
-        window._workshopPendingCrossWindowRetry = { name: targetName, revision: retryRevision };
-        _broadcastCatgirlSwitched(targetName, oldCatgirl, retryRevision, { retryRecovery: true });
+        _clearPendingCrossWindowRetry();
+        const retryId = `retry_${Date.now()}_${++_workshopCrossWindowRetrySeq}`;
+        const retryTimeoutMs = Number.isFinite(window._workshopCrossWindowRetryTimeoutMs)
+            && window._workshopCrossWindowRetryTimeoutMs > 0
+            ? window._workshopCrossWindowRetryTimeoutMs
+            : _WORKSHOP_CROSS_WINDOW_RETRY_TIMEOUT_MS;
+        const timeoutId = setTimeout(() => {
+            if (window._workshopPendingCrossWindowRetry?.retryId !== retryId) return;
+            _clearPendingCrossWindowRetry();
+            showMessage(window.t ? window.t('character.switchFailed') : '切换失败', 'error');
+        }, retryTimeoutMs);
+        window._workshopPendingCrossWindowRetry = {
+            name: targetName,
+            revision: retryRevision,
+            retryId,
+            timeoutId
+        };
+        _broadcastCatgirlRecoveryRetry(targetName, retryRevision, retryId);
         showMessage(
             window.t ? window.t('app.switchingCatgirl', { name: targetName }) : `正在切换到 ${targetName}...`,
             'info'
@@ -2804,6 +2869,10 @@ async function applyCurrentCatgirlSelection(name, options = {}) {
             showMessage(result.error || (window.t ? window.t('character.switchFailed') : '切换失败'), 'error');
         }
         return false;
+    }
+
+    if (result.runtime_refresh_failed) {
+        console.warn('[CharaCardManager] 后端运行时刷新未完全成功，继续同步前端切换:', targetName);
     }
 
     const switchRevision = Number.isSafeInteger(result.switch_revision) && result.switch_revision > 0

@@ -329,7 +329,7 @@
         }
     }
 
-    function publishModelRecoveryState(name, needsRecovery, revision = 0, reason = '') {
+    function publishModelRecoveryState(name, needsRecovery, revision = 0, reason = '', retryId = '') {
         if (!name || typeof BroadcastChannel === 'undefined') return;
         try {
             const channel = window.appInterpage?.nekoBroadcastChannel
@@ -346,6 +346,7 @@
                 timestamp: Date.now(),
             };
             if (reason) payload.reason = reason;
+            if (retryId) payload.retry_id = retryId;
             channel.postMessage(payload);
         } catch (err) {
             console.warn('[猫娘切换] 广播模型恢复状态失败:', err);
@@ -360,7 +361,8 @@
         publishModelRecoveryState(
             currentName,
             needsRecovery,
-            needsRecovery ? (failedModelRecovery.switchRevision || 0) : (window.lanlan_config?.switch_revision || 0)
+            needsRecovery ? (failedModelRecovery.switchRevision || 0) : (window.lanlan_config?.switch_revision || 0),
+            'snapshot'
         );
     }
     function getMountedRenderer(type) {
@@ -553,9 +555,14 @@
      */
     async function handleCatgirlSwitch(newCatgirl, oldCatgirl, options = {}) {
         const forceReload = !!options.forceReload;
+        const recoveryRetry = !!options.recoveryRetry;
+        const retryId = typeof options.retryId === 'string' ? options.retryId.trim() : '';
         const switchRevision = Number.isSafeInteger(options.switchRevision) && options.switchRevision > 0
             ? options.switchRevision
             : 0;
+        if (recoveryRetry && !ownsLocalRenderer()) {
+            return true;
+        }
         console.log('[猫娘切换] ========== 开始切换 ==========');
         console.log('[猫娘切换] 从', oldCatgirl, '切换到', newCatgirl);
         console.log('[猫娘切换] isSwitchingCatgirl:', S.isSwitchingCatgirl);
@@ -629,6 +636,9 @@
             const latestRevision = Math.max(pageRevision, stateRevision);
             if (switchRevision < latestRevision) {
                 console.log('[character switch] stale revision ignored:', switchRevision, latestRevision, newCatgirl);
+                if (retryId && ownsLocalRenderer()) {
+                    publishModelRecoveryState(newCatgirl, false, latestRevision, 'superseded', retryId);
+                }
                 return false;
             }
             if (isChatFollower && S._committedChatScopeRevision === undefined) {
@@ -655,7 +665,18 @@
                 // 目标（last intent wins），等当前 attempt 收尾后强制重放一次。
                 const requiresReload = forceReload
                     || (queuedSwitch?.newCatgirl === newCatgirl && !!queuedSwitch.forceReload);
-                S._pendingCatgirlSwitch = { newCatgirl, oldCatgirl, switchRevision, forceReload: requiresReload };
+                const queuedRetryId = retryId
+                    || (queuedSwitch?.newCatgirl === newCatgirl ? (queuedSwitch.retryId || '') : '');
+                const queuedRecoveryRetry = recoveryRetry
+                    || (queuedSwitch?.newCatgirl === newCatgirl && !!queuedSwitch.recoveryRetry);
+                S._pendingCatgirlSwitch = {
+                    newCatgirl,
+                    oldCatgirl,
+                    switchRevision,
+                    forceReload: requiresReload,
+                    recoveryRetry: queuedRecoveryRetry,
+                    retryId: queuedRetryId,
+                };
                 console.log('[猫娘切换] 正在切换中，记录最新待切换目标:', newCatgirl);
             } else {
                 console.log('[猫娘切换] 正在切换中且 newCatgirl 为空，忽略');
@@ -665,6 +686,9 @@
         if (!newCatgirl) return false;
 
         const currentConfig = window.lanlan_config;
+        // Same-character model recovery retries intentionally run the full handleCatgirlSwitch
+        // lifecycle so watchdog/stale isolation, renderer cleanup, socket health, and avatar scope
+        // tracking stay in one path (and P5 voice-session lines reserved for issue 4474 stay intact).
         if (!forceReload && currentConfig?.lanlan_name === newCatgirl && !needsCurrentCharacterRecovery(newCatgirl, { switchRevision })) {
             const bootstrap = window.__nekoPageModelConfigPending;
             if (switchRevision && bootstrap?.name === newCatgirl && !bootstrap.failed && ownsLocalRenderer()) {
@@ -690,6 +714,15 @@
                 window.appChatAvatar?.onCharacterScopeCommitted?.(
                     newCatgirl, switchRevision, queuedModelRecovery || refreshFollowerTypeOnly,
                     undefined, reloadOnTypeChange, refreshFollowerTypeOnly
+                );
+            }
+            if (retryId && ownsLocalRenderer()) {
+                publishModelRecoveryState(
+                    newCatgirl,
+                    false,
+                    switchRevision || currentConfig?.switch_revision || 0,
+                    'recovered',
+                    retryId
                 );
             }
             console.log('[猫娘切换] 已经是当前角色', newCatgirl, '，跳过重复事件');
@@ -723,7 +756,15 @@
             if (failedModelRecovery && failedModelRecovery.name !== previousLanlanConfig.lanlan_name) {
                 const clearedRecovery = failedModelRecovery;
                 _setFailedModelRecovery(null);
-                publishModelRecoveryState(clearedRecovery.name, false, clearedRecovery.switchRevision || 0);
+                publishModelRecoveryState(clearedRecovery.name, false, clearedRecovery.switchRevision || 0, 'recovered');
+            } else if (localModelPage && (retryId || recoveryRetry) && previousLanlanConfig.lanlan_name === newCatgirl) {
+                publishModelRecoveryState(
+                    newCatgirl,
+                    true,
+                    failedModelRecovery?.switchRevision || switchRevision,
+                    'retry_failed',
+                    retryId
+                );
             }
             // A cold switch may time out before VRM has a mounted object to mark.
             if (coldVrmLoad && window.vrmManager === coldVrmLoad.manager
@@ -771,6 +812,9 @@
             const sameCommittedTarget = didCommit && pending.newCatgirl === newCatgirl
                 && (!isChatFollower || (window.lanlan_config?.lanlan_name === newCatgirl && !pending.forceReload));
             if (sameCommittedTarget && (pending.switchRevision || 0) <= switchRevision) {
+                if (pending.retryId && localModelPage) {
+                    publishModelRecoveryState(newCatgirl, false, switchRevision, 'recovered', pending.retryId);
+                }
                 console.log('[character switch] queued target already satisfied:', newCatgirl, queuedReason);
                 return;
             }
@@ -784,6 +828,8 @@
                     forceReload: !isChatFollower || !sameCommittedTarget,
                     queuedReason,
                     switchRevision: pending.switchRevision || 0,
+                    recoveryRetry: !!pending.recoveryRetry,
+                    retryId: pending.retryId || '',
                     // The first lookup may already have resolved a different model path.
                     refreshFollowerModel: isChatFollower && sameCommittedTarget
                 }
@@ -1002,7 +1048,12 @@
                         showStatusToast((window.t && window.t('app.switchCatgirlWatchdog')) || '上次切换似乎卡住了，请再点一次切换', 5000);
                     } catch (_e) { /* ignore toast failures */ }
                 }
-                if (rolledForwardByWatchdog) {
+                if (switchAlreadyCompleted) {
+                    settleSwitchResult(
+                        window.lanlan_config?.lanlan_name === newCatgirl
+                        && (!switchRevision || switchRevision >= (S._latestCatgirlSwitchRevision || 0))
+                    );
+                } else if (rolledForwardByWatchdog) {
                     settleSwitchResult(false);
                 }
                 // 已完成路径下不弹"卡住了"toast——line 1481 已 emit 的"已切换到 newCatgirl"是
@@ -2423,8 +2474,16 @@
             rolledBackPngtuberName = null;
             const prevFailedRecovery = failedModelRecovery;
             _setFailedModelRecovery(null);
-            if (prevFailedRecovery) {
-                publishModelRecoveryState(prevFailedRecovery.name, false, switchRevision, 'recovered');
+            if (prevFailedRecovery && prevFailedRecovery.name !== newCatgirl) {
+                publishModelRecoveryState(
+                    prevFailedRecovery.name,
+                    false,
+                    prevFailedRecovery.switchRevision || switchRevision,
+                    'recovered'
+                );
+            }
+            if ((prevFailedRecovery && prevFailedRecovery.name === newCatgirl) || (retryId && localModelPage)) {
+                publishModelRecoveryState(newCatgirl, false, switchRevision, 'recovered', retryId);
             }
             const mountedType = configuredRenderer(window.lanlan_config);
             if (localModelPage && mountedType !== 'vrm') {
@@ -2680,7 +2739,10 @@
             switchHasCommitted && window.lanlan_config?.lanlan_name === newCatgirl
             && (!switchRevision || switchRevision >= (S._latestCatgirlSwitchRevision || 0))
         );
-        })().catch(() => settleSwitchResult(false));
+        })().catch((err) => {
+            console.error('[猫娘切换] 切换收尾发生未捕获异常:', err);
+            settleSwitchResult(false);
+        });
 
         return await switchOutcomePromise;
 
@@ -2738,10 +2800,13 @@
                 _setFailedModelRecovery(null);
             }
             if (prevRecovery && prevRecovery.name !== newCatgirl) {
-                publishModelRecoveryState(prevRecovery.name, false, prevRecovery.switchRevision || switchRevision);
+                publishModelRecoveryState(prevRecovery.name, false, prevRecovery.switchRevision || switchRevision, 'recovered');
             }
             if (failedModelRecovery) {
-                publishModelRecoveryState(newCatgirl, true, switchRevision);
+                const failureReason = (retryId || recoveryRetry)
+                    ? 'retry_failed'
+                    : (reason === 'watchdog' ? 'watchdog' : 'roll_forward');
+                publishModelRecoveryState(newCatgirl, true, switchRevision, failureReason, retryId);
             }
             const bootstrap = window.__nekoPageModelConfigPending;
             if (bootstrap && bootstrap.name !== newCatgirl && !bootstrap.pinned && switchRevision

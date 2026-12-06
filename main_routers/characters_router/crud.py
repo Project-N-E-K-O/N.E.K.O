@@ -2220,18 +2220,18 @@ async def set_current_catgirl(request: Request):
 
     # Character-card switches reuse the same frontend paw panel and global tool-service state.
     # Reset old state first so the new card cannot inherit the previous card's toggles on refresh.
+    # Agent disable is best-effort (the tool server may not be running), so failures here are
+    # logged without setting runtime_refresh_failed or aborting the catgirl_switched broadcast.
     if old_catgirl != catgirl_name:
         try:
-            agent_disabled = await force_disable_agent_for_character_switch(catgirl_name, old_catgirl)
-            if agent_disabled is False:
-                runtime_refresh_failed = True
+            await force_disable_agent_for_character_switch(catgirl_name, old_catgirl)
         except Exception as exc:
-            runtime_refresh_failed = True
             logger.warning(
                 "Character switch agent disable failed after commit: old=%s new=%s err=%s",
                 old_catgirl,
                 catgirl_name,
                 exc,
+                exc_info=True,
             )
 
     # B8: if the previous character had an active external route (game),

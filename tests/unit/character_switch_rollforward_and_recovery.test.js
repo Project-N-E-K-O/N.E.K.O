@@ -760,6 +760,8 @@ test('3A-甲 card manager: same-window and cross-window retry unlock button on m
         Date,
         Promise,
         JSON,
+        setTimeout,
+        clearTimeout,
     });
     // Load the real snapshot + switch producer helpers from card manager files.
     const snapshotMatch = CARD_DATA_SOURCE.match(/function applyWorkshopCurrentCatgirlSnapshot[\s\S]*?\n\}/);
@@ -890,6 +892,8 @@ test('Card manager review fixes: per-source recovery isolation, revision-safe sn
         Date,
         Promise,
         JSON,
+        setTimeout,
+        clearTimeout,
     });
     const snapshotMatch = CARD_DATA_SOURCE.match(/function applyWorkshopCurrentCatgirlSnapshot[\s\S]*?\n\}/);
     vm.runInContext(snapshotMatch[0], cardCtx);
@@ -913,7 +917,16 @@ test('Card manager review fixes: per-source recovery isolation, revision-safe sn
     assert.equal(retryAdvancesStaleCache, 'requested', 'authoritative B/12 retry must advance stale cache A/11');
     assert.equal(cardWin._workshopCurrentCatgirl, 'CatB');
     assert.equal(cardWin._workshopCurrentCatgirlRevision, 12);
-    assert.equal(sentBroadcasts.some(m => m.action === 'catgirl_switched' && m.new_catgirl === 'CatB' && m.retry_recovery === true), true);
+    assert.equal(
+        sentBroadcasts.some(m => m.action === 'catgirl_switch_recovery_retry' && m.catgirl_name === 'CatB' && !!m.retry_id),
+        true,
+        'same-target retry must broadcast dedicated catgirl_switch_recovery_retry with retry_id'
+    );
+    assert.equal(
+        sentBroadcasts.some(m => m.action === 'catgirl_switched'),
+        false,
+        'same-target retry must not broadcast catgirl_switched (which clears active theater)'
+    );
 
     // 3. Pagehide exit of the broken tab clears pending retry WITHOUT showing false 'success' toast!
     cardMessages.length = 0;
@@ -929,7 +942,7 @@ test('Card manager review fixes: per-source recovery isolation, revision-safe sn
     sentBroadcasts.length = 0;
     const supersededRes = await cardCtx.applyCurrentCatgirlSelection('CatB', { oldCatgirl: 'CatB', oldRevision: 12 });
     assert.equal(supersededRes, false, 'stale B/12 retry must be rejected against C/13');
-    assert.equal(sentBroadcasts.some(m => m.action === 'catgirl_switched'), false, 'must not broadcast superseded retry');
+    assert.equal(sentBroadcasts.some(m => m.action === 'catgirl_switch_recovery_retry' || m.action === 'catgirl_switched'), false, 'must not broadcast superseded retry');
 
     tab1.close();
     tab2.close();
@@ -1018,4 +1031,297 @@ test('3A-甲 card manager: same-window model failure returns false, keeps button
 test('3A-甲 card list views honor isCatgirlSwitchRetryable in both grid and list rendering', () => {
     const matches = CARD_LIST_SOURCE.match(/switchBtn\.disabled = isCurrent && !\(typeof isCatgirlSwitchRetryable === 'function' && isCatgirlSwitchRetryable\(name\)\);/g) || [];
     assert.equal(matches.length, 2, 'both card grid and list views must allow retrying when isCatgirlSwitchRetryable(name) is true');
+});
+
+test('cloud-pr-review #1: recovery retry uses catgirl_switch_recovery_retry and never triggers theater clear', async () => {
+    const theaterRuntimeSrc = fs.readFileSync(path.join(ROOT, 'static/app/app-theater-runtime.js'), 'utf8');
+    const theaterSelectorSrc = fs.readFileSync(path.join(ROOT, 'static/js/theater_selector.js'), 'utf8');
+    assert.ok(theaterRuntimeSrc.includes("else if (message.action === 'catgirl_switched')"));
+    assert.ok(theaterSelectorSrc.includes("else if (message.action === 'catgirl_switched')"));
+    assert.equal(theaterRuntimeSrc.includes('catgirl_switch_recovery_retry'), false);
+    assert.equal(theaterSelectorSrc.includes('catgirl_switch_recovery_retry'), false);
+
+    // Simulate a live theater listener on neko_page_channel alongside card manager retry.
+    const FakeBC = createFakeBroadcastBus();
+    let theaterCleared = false;
+    const theaterCh = new FakeBC('neko_page_channel');
+    theaterCh.addEventListener('message', (ev) => {
+        if (ev.data && ev.data.action === 'catgirl_switched') {
+            theaterCleared = true;
+        }
+    });
+
+    const cardDoc = { getElementById() { return null; }, querySelectorAll() { return []; }, createElement(tag) { return createFakeElement(tag); } };
+    const cardWin = { document: cardDoc, _workshopCurrentCatgirl: 'CatB', _workshopCurrentCatgirlRevision: 20, t: (k) => k };
+    cardWin.window = cardWin;
+    const cardCtx = vm.createContext({
+        window: cardWin,
+        document: cardDoc,
+        BroadcastChannel: FakeBC,
+        console: { log() {}, info() {}, warn() {}, error() {} },
+        showMessage() {},
+        renderCharaCardsView() {},
+        fetch: async () => ({ ok: true, json: async () => ({ success: true }) }),
+        Number,
+        String,
+        Date,
+        Promise,
+        JSON,
+        setTimeout,
+        clearTimeout,
+    });
+    const snapshotMatch = CARD_DATA_SOURCE.match(/function applyWorkshopCurrentCatgirlSnapshot[\s\S]*?\n\}/);
+    vm.runInContext(snapshotMatch[0], cardCtx);
+    const startIdx = CARD_FORM_SOURCE.indexOf('let _nekoPageChannelForCharaSwitch = null;');
+    const endIdx = CARD_FORM_SOURCE.indexOf('// 删除猫娘', startIdx);
+    vm.runInContext(CARD_FORM_SOURCE.slice(startIdx, endIdx), cardCtx);
+
+    const petCh = new FakeBC('neko_page_channel');
+    petCh.postMessage({ action: 'catgirl_switch_recovery_state', source_id: 'pet-1', catgirl_name: 'CatB', needs_recovery: true, switch_revision: 20, reason: 'roll_forward' });
+    const res = await cardCtx.applyCurrentCatgirlSelection('CatB', { oldCatgirl: 'CatB', oldRevision: 20 });
+    assert.equal(res, 'requested');
+    assert.equal(theaterCleared, false, 'same-character recovery retry must not emit catgirl_switched or clear active theater');
+    if (cardWin._workshopPendingCrossWindowRetry?.timeoutId) {
+        clearTimeout(cardWin._workshopPendingCrossWindowRetry.timeoutId);
+    }
+    petCh.close();
+    theaterCh.close();
+});
+
+test('cloud-pr-review #2: cross-window retry ignores snapshot probes, reports pre-WS rollback failure, and times out when unanswered', async () => {
+    const FakeBC = createFakeBroadcastBus();
+    let failCharactersFetch = false;
+    let holdModelLoad = false;
+    let releaseModelLoad = null;
+
+    const pet = createSwitchHarness({
+        initialName: 'CatA',
+        BroadcastChannel: FakeBC,
+        fetchImpl: async (url) => {
+            if (String(url) === '/api/characters') {
+                if (failCharactersFetch) throw new Error('network hiccup');
+                return { ok: true, json: async () => ({ '猫娘': { CatB: { model_type: 'live2d', _reserved: { character_uid: 'uid-b' } } } }) };
+            }
+            if (String(url).startsWith('/api/characters/current_live2d_model')) {
+                return { ok: true, json: async () => ({ success: true, model_info: { path: '/static/live2d/CatB/CatB.model3.json' } }) };
+            }
+            return { ok: true, json: async () => ({ success: true }) };
+        },
+    });
+    let failModel = true;
+    pet.win.live2dManager = {
+        currentModel: null,
+        clearEmotion() {},
+        setModelVisible() {},
+        initPIXI: async () => {},
+        loadUserPreferences: async () => [],
+        getCurrentModel() { return this.currentModel; },
+        removeModel: async () => {},
+        loadModel: async function () {
+            if (holdModelLoad) {
+                await new Promise(resolve => { releaseModelLoad = resolve; });
+            }
+            if (failModel) throw new Error('initial model load failed');
+            this.currentModel = { name: 'CatB' };
+            return this.currentModel;
+        },
+        pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
+    };
+    pet.win.__appInterpageParts = {
+        isIcebreakerBridgeAction: () => false,
+        shouldBypassYuiGuideMessageDedup: () => false,
+        isDuplicateMessage: () => false,
+        isYuiGuideLifecycleStartAction: () => false,
+        isYuiGuideLifecycleScopedAction: () => false,
+        isYuiGuideMessageForCurrentLifecycle: () => true,
+        isHighVolumeBroadcastChannelAction: () => false,
+        getCurrentLanlanName: () => pet.win.lanlan_config.lanlan_name,
+        drainPendingYuiGuideChatBridgeQueue: () => {},
+    };
+    vm.runInContext(GUIDE_RELAY_SOURCE, pet.ctx);
+    pet.win.__appInterpageParts.nekoBroadcastChannel.onmessage = pet.win.__appInterpageParts.handleNekoBroadcastMessage;
+    pet.win.appInterpage.nekoBroadcastChannel = pet.win.__appInterpageParts.nekoBroadcastChannel;
+
+    // Also attach a /chat follower to ensure recovery retry never clears its chat or reconnects.
+    let followerConnects = 0;
+    const follower = createSwitchHarness({
+        initialName: 'CatB',
+        pathname: '/chat',
+        BroadcastChannel: FakeBC,
+        onConnectWebSocket() { followerConnects += 1; },
+    });
+    follower.win.__appInterpageParts = {
+        isIcebreakerBridgeAction: () => false,
+        shouldBypassYuiGuideMessageDedup: () => false,
+        isDuplicateMessage: () => false,
+        isYuiGuideLifecycleStartAction: () => false,
+        isYuiGuideLifecycleScopedAction: () => false,
+        isYuiGuideMessageForCurrentLifecycle: () => true,
+        isHighVolumeBroadcastChannelAction: () => false,
+        getCurrentLanlanName: () => follower.win.lanlan_config.lanlan_name,
+        drainPendingYuiGuideChatBridgeQueue: () => {},
+    };
+    vm.runInContext(GUIDE_RELAY_SOURCE, follower.ctx);
+    follower.win.__appInterpageParts.nekoBroadcastChannel.onmessage = follower.win.__appInterpageParts.handleNekoBroadcastMessage;
+    follower.win.appInterpage.nekoBroadcastChannel = follower.win.__appInterpageParts.nekoBroadcastChannel;
+
+    const cardMessages = [];
+    const cardTimers = [];
+    let cardTimerSeq = 1;
+    const cardDoc = { getElementById() { return null; }, querySelectorAll() { return []; }, createElement(tag) { return createFakeElement(tag); } };
+    const cardWin = {
+        document: cardDoc,
+        _workshopCurrentCatgirl: '',
+        _workshopCurrentCatgirlRevision: 0,
+        _workshopCrossWindowRetryTimeoutMs: 60000,
+        t: (k) => k,
+    };
+    cardWin.window = cardWin;
+    const cardCtx = vm.createContext({
+        window: cardWin,
+        document: cardDoc,
+        BroadcastChannel: FakeBC,
+        console: { log() {}, info() {}, warn() {}, error() {} },
+        showMessage(msg, type) { cardMessages.push({ msg, type }); },
+        renderCharaCardsView() {},
+        fetch: async () => ({ ok: true, json: async () => ({ success: true, switch_revision: 30 }) }),
+        Number,
+        String,
+        Date,
+        Promise,
+        JSON,
+        setTimeout(fn, ms) {
+            const entry = { id: cardTimerSeq++, fn, ms, cleared: false };
+            cardTimers.push(entry);
+            return entry.id;
+        },
+        clearTimeout(id) {
+            const entry = cardTimers.find(t => t.id === id);
+            if (entry) entry.cleared = true;
+        },
+    });
+    const snapshotMatch = CARD_DATA_SOURCE.match(/function applyWorkshopCurrentCatgirlSnapshot[\s\S]*?\n\}/);
+    vm.runInContext(snapshotMatch[0], cardCtx);
+    const startIdx = CARD_FORM_SOURCE.indexOf('let _nekoPageChannelForCharaSwitch = null;');
+    const endIdx = CARD_FORM_SOURCE.indexOf('// 删除猫娘', startIdx);
+    vm.runInContext(CARD_FORM_SOURCE.slice(startIdx, endIdx), cardCtx);
+
+    // Optional #4: Even while _workshopCurrentCatgirl is still empty '', recovery summary must populate!
+    await pet.win.handleCatgirlSwitch('CatB', 'CatA', { switchRevision: 30 });
+    assert.equal(pet.win.appCharacter.needsModelRecovery('CatB'), true);
+    assert.equal(cardWin._workshopSwitchRecoveryTarget, 'CatB', '_syncWorkshopRecoverySummary must pick target even when _workshopCurrentCatgirl is empty');
+    assert.equal(cardCtx.isCatgirlSwitchRetryable('CatB'), true);
+
+    // Sync card manager snapshot to CatB/30.
+    cardCtx.applyWorkshopCurrentCatgirlSnapshot('CatB', 30);
+
+    // Case 2a: Pre-WS failure during cross-window retry must explicitly broadcast retry_failed and settle card manager as error!
+    failCharactersFetch = true;
+    cardMessages.length = 0;
+    const resPreWs = await cardCtx.applyCurrentCatgirlSelection('CatB', { oldCatgirl: 'CatB', oldRevision: 30 });
+    assert.equal(resPreWs, 'requested');
+    for (let i = 0; i < 12; i++) await new Promise(r => setImmediate(r));
+    assert.equal(cardWin._workshopPendingCrossWindowRetry, null, 'pre-WS retry failure must clear pending retry');
+    assert.equal(cardMessages.some(m => m.type === 'error'), true, 'pre-WS retry failure must show error message');
+
+    // Case 2b: While retry is in-flight, another card manager's request_catgirl_switch_recovery_state ('snapshot')
+    // must NOT prematurely report failure; subsequent recovery confirms success!
+    failCharactersFetch = false;
+    failModel = false;
+    holdModelLoad = true;
+    cardMessages.length = 0;
+    const resInFlight = await cardCtx.applyCurrentCatgirlSelection('CatB', { oldCatgirl: 'CatB', oldRevision: 30 });
+    assert.equal(resInFlight, 'requested');
+    for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r));
+    assert.equal(typeof releaseModelLoad, 'function', 'pet retry should be paused inside loadModel');
+
+    const secondCardCh = new FakeBC('neko_page_channel');
+    secondCardCh.postMessage({ action: 'request_catgirl_switch_recovery_state', timestamp: Date.now() });
+    for (let i = 0; i < 4; i++) await new Promise(r => setImmediate(r));
+    assert.notEqual(cardWin._workshopPendingCrossWindowRetry, null, 'snapshot reply must not clear pending retry');
+    assert.equal(cardMessages.some(m => m.type === 'error'), false, 'snapshot reply must not trigger premature switchFailed');
+
+    releaseModelLoad();
+    holdModelLoad = false;
+    for (let i = 0; i < 12; i++) await new Promise(r => setImmediate(r));
+    assert.equal(cardWin._workshopPendingCrossWindowRetry, null, 'recovered receipt clears pending retry');
+    assert.equal(cardMessages.some(m => m.type === 'success'), true, 'recovered receipt shows switchSuccess');
+    assert.equal(followerConnects, 0, '/chat follower must ignore catgirl_switch_recovery_retry');
+    secondCardCh.close();
+
+    // Case 2c: When no renderer responds, 60s timeout clears pending retry and reports error!
+    const ghostCh = new FakeBC('neko_page_channel');
+    ghostCh.postMessage({ action: 'catgirl_switch_recovery_state', source_id: 'gone-tab', catgirl_name: 'CatB', needs_recovery: true, switch_revision: 30, reason: 'roll_forward' });
+    cardMessages.length = 0;
+    cardTimers.length = 0;
+    pet.win.appInterpage.nekoBroadcastChannel.close();
+    follower.win.appInterpage.nekoBroadcastChannel.close();
+    const resUnanswered = await cardCtx.applyCurrentCatgirlSelection('CatB', { oldCatgirl: 'CatB', oldRevision: 30 });
+    assert.equal(resUnanswered, 'requested');
+    const timeoutEntry = cardTimers.find(t => !t.cleared && t.ms === 60000);
+    assert.ok(timeoutEntry, 'cross-window retry must arm 60s timeout');
+    timeoutEntry.fn();
+    assert.equal(cardWin._workshopPendingCrossWindowRetry, null, 'timeout must clear pending retry');
+    assert.equal(cardMessages.some(m => m.type === 'error'), true, 'timeout must show switchFailed');
+    ghostCh.close();
+});
+
+test('cloud-pr-review optional #3: watchdog settles returned Promise in post-commit branch while preserving rollback drain contract', async () => {
+    // 1. Pre-WS rollback branch: watchdog clears lock immediately while letting callers await retired drain.
+    let releaseFetch = null;
+    const hRollback = createSwitchHarness({
+        initialName: 'CatA',
+        fetchImpl: () => new Promise((resolve) => {
+            releaseFetch = () => resolve({ ok: true, json: async () => ({ '猫娘': { CatB: { model_type: 'live2d' } } }) });
+        }),
+    });
+    const rollbackPromise = hRollback.win.handleCatgirlSwitch('CatB', 'CatA', { switchRevision: 40 });
+    await new Promise(r => setImmediate(r));
+    const rollbackWatchdog = hRollback.scheduledTimers.find(t => !t.cleared && t.ms === 45000);
+    assert.ok(rollbackWatchdog);
+    rollbackWatchdog.fn();
+    assert.equal(hRollback.appState.isSwitchingCatgirl, false);
+    assert.equal(hRollback.win.lanlan_config.lanlan_name, 'CatA');
+    releaseFetch();
+    assert.equal(await rollbackPromise, false, 'pre-WS watchdog rollback settles false after retired fetch drains');
+
+    // 2. Post-commit branch (hung unlockAchievement after switchHasCommitted = true)
+    const hCommitted = createSwitchHarness({
+        initialName: 'CatA',
+        fetchImpl: async (url) => {
+            if (String(url) === '/api/characters') {
+                return { ok: true, json: async () => ({ '猫娘': { CatB: { model_type: 'live2d', _reserved: { character_uid: 'uid-b' } } } }) };
+            }
+            if (String(url).startsWith('/api/characters/current_live2d_model')) {
+                return { ok: true, json: async () => ({ success: true, model_info: { path: '/static/live2d/CatB/CatB.model3.json' } }) };
+            }
+            return { ok: true, json: async () => ({ success: true }) };
+        },
+    });
+    hCommitted.win.live2dManager = {
+        currentModel: null,
+        clearEmotion() {},
+        setModelVisible() {},
+        initPIXI: async () => {},
+        loadUserPreferences: async () => [],
+        getCurrentModel() { return this.currentModel; },
+        removeModel: async () => {},
+        loadModel: async function () {
+            this.currentModel = { name: 'CatB' };
+            return this.currentModel;
+        },
+        pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
+    };
+    let achievementCalled = false;
+    hCommitted.win.unlockAchievement = () => {
+        achievementCalled = true;
+        return new Promise(() => {});
+    };
+    const commitPromise = hCommitted.win.handleCatgirlSwitch('CatB', 'CatA', { switchRevision: 41 });
+    for (let i = 0; i < 12; i++) await new Promise(r => setImmediate(r));
+    assert.equal(achievementCalled, true, 'switch should be paused inside unlockAchievement after P8 commit');
+    const commitWatchdog = hCommitted.scheduledTimers.find(t => !t.cleared && t.ms === 45000);
+    assert.ok(commitWatchdog);
+    commitWatchdog.fn();
+    assert.equal(await commitPromise, true, 'post-commit watchdog must immediately settle outer Promise to true');
 });
