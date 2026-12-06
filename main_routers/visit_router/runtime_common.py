@@ -83,9 +83,6 @@ NO_LEAVE_REASONS = frozenset({
 })
 """Finalize reasons that send no ``leave``: the peer or the data channel is already gone."""
 
-PEER_LEFT_REASONS = frozenset({
-    "home", "wrapup", "ended", "character_changed", "error", "shutdown", "visit_disabled",
-})
 _PEER_LEAVE_SAME = frozenset({
     "declined", "goodbye", "delivery_failed", "proto_mismatch", "peer_identity_rejected",
     "peer_protocol_violation",

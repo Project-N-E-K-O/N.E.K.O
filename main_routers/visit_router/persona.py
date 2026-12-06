@@ -90,7 +90,6 @@ logger = get_module_logger(__name__, "Main")
 
 router = APIRouter()
 
-PERSONA_STATES = ("missing", "generating", "unreviewed", "ready")
 PERSONA_FIELDS = (
     "text", "source_card_hash", "generated_at", "edited", "reviewed",
     "private_sections", "scan_card_hash", "scan_complete",

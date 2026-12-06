@@ -672,12 +672,6 @@ async def get_insight_characters():
         if selectable
     }
 
-    # Raw, not selectable: this is compared against directory names on disk,
-    # which carry the character name as configured.
-    configured_names = {
-        name for name in configured if isinstance(name, str) and name
-    }
-
     # Enumerate through the same roots the predicate reads, so a root added
     # there cannot silently become invisible here.
     candidates: set[str] = set()

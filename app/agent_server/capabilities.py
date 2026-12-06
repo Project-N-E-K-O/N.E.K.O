@@ -284,7 +284,7 @@ async def _set_closed_browser_capability(
     runs in a worker thread (it reads the settings and looks at files): the
     switch may have been set anew meanwhile, and that setting's word stands.
     """
-    from nekopower.host.capabilities import BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER
+    from nekopower.host.capabilities import BUILTIN_GROUP_HEADLESS_BROWSER
 
     if track == BUILTIN_GROUP_HEADLESS_BROWSER:
         capabilities = ("headless_browser",)
