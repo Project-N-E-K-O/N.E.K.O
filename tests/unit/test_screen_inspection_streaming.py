@@ -13,6 +13,7 @@ from PIL import Image
 
 from main_logic.omni_offline_client import OmniOfflineClient
 from utils.llm_client import SystemMessage, LLMStreamChunk
+from tests.unit.test_screen_inspection import saved_screen_consent  # noqa: F401
 
 pytestmark = pytest.mark.unit
 
@@ -812,3 +813,80 @@ def test_screen_evidence_after_the_user_message_belongs_to_its_reply(owner):
         assert json.loads(tool_replies[0]["content"])["status"] == "released"
     # The saved history is untouched either way.
     assert "Synthetic Window" in history[3]["content"]
+
+
+def _scripted_tool_round(provider, name, call_id):
+    from tests.unit.test_tool_calling import _GenaiChunk, _GenaiPart, _GenaiFunctionCall
+
+    if provider == "gemini":
+        return [_GenaiChunk([_GenaiPart(function_call=_GenaiFunctionCall(name, id_=call_id))])]
+    return [LLMStreamChunk(content="", finish_reason="tool_calls", tool_call_deltas=[{
+        "index": 0, "id": call_id, "type": "function",
+        "function": {"name": name, "arguments": "{}"},
+    }])]
+
+
+@pytest.mark.parametrize("provider", ["openai", "gemini"])
+@pytest.mark.parametrize("first", ["other_tool", "screen_captured", "screen_declined"])
+async def test_only_a_reply_that_captured_the_screen_gets_extra_tool_rounds(provider, first, monkeypatch):
+    from main_logic.tool_calling import ToolDefinition
+    from tests.unit.test_tool_calling import _GenaiChunk, _GenaiPart
+    from tests.unit.test_offline_turn_cancellation_e2e import _text
+
+    manager, client, captures, requests = _screen_routing_client(provider, monkeypatch)
+    lookups = []
+
+    async def look_up(arguments):
+        lookups.append(arguments)
+        return {"ok": True}
+
+    tool = ToolDefinition(
+        name="look_up", description="synthetic lookup",
+        parameters={"type": "object", "properties": {}},
+        handler=look_up, metadata={"source": "builtin"},
+    )
+    manager.tool_registry.register(tool)
+    client._tool_definitions.append(tool)
+    client.prepare_for_tool_images = AsyncMock(return_value=True)
+    client.max_tool_iterations = 2
+    client.screen_tool_iterations = 4
+    if first == "screen_declined":
+        manager._proactive_vision_enabled = False
+    opening = "look_up" if first == "other_tool" else "read_current_screen"
+    final = ([_GenaiChunk([_GenaiPart(text="Done looking.")])] if provider == "gemini"
+             else [_text("Done looking."), _text("", "stop")])
+    # A model that keeps calling tools until the loop stops it.
+    client.script = [_scripted_tool_round(provider, opening, "c0")] + [
+        _scripted_tool_round(provider, "look_up", f"c{index}") for index in range(1, 6)
+    ] + [final]
+    offered_tools = []
+
+    def answer_forced_final(has_tools):
+        # The forced answer (no tools offered) gets the final text.
+        offered_tools.append(has_tools)
+        if not has_tools:
+            client.script[min(len(client.requests), len(client.script) - 1)] = final
+
+    if provider == "gemini":
+        generate = client._genai_client.aio.models.generate_content_stream
+
+        async def offered(**kwargs):
+            answer_forced_final(bool(getattr(kwargs.get("config"), "tools", None)))
+            return await generate(**kwargs)
+
+        client._genai_client.aio.models.generate_content_stream = offered
+    else:
+        astream = client.llm.astream
+
+        def offered(messages, **kwargs):
+            answer_forced_final(bool(kwargs.get("tools")))
+            return astream(messages, **kwargs)
+
+        client.llm.astream = offered
+
+    await asyncio.wait_for(client.stream_text("Check a few things for me"), 5)
+
+    rounds = 4 if first == "screen_captured" else 2
+    assert offered_tools == [True] * rounds + [False]
+    assert len(captures) == (1 if first == "screen_captured" else 0)
+    assert len(lookups) == rounds - (0 if first == "other_tool" else 1)

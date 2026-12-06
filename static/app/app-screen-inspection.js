@@ -33,6 +33,33 @@ async function applyMask(dataUrl, ctx, session) {
     return mask.maskFrameForModel(dataUrl, ctx, session);
 }
 
+// Stay below the WebSocket transport ceiling, including the JSON envelope.
+const MAX_DATA_URL_LENGTH = 12 * 1024 * 1024;
+// A lossless frame of a large, busy screen (4K/5K) can exceed that ceiling.
+// Re-encode it as JPEG 0.85 at full size, then at half size per step, so
+// small text stays as sharp as the limit allows. Still too large: unchanged,
+// and the caller reports invalid_image.
+async function fitDataUrl(dataUrl) {
+    if (typeof dataUrl !== 'string' || dataUrl.length <= MAX_DATA_URL_LENGTH
+        || !dataUrl.startsWith('data:image/') || typeof Image === 'undefined') return dataUrl;
+    const image = new Image();
+    await new Promise((resolve, reject) => {
+        image.onload = resolve;
+        image.onerror = () => reject(new Error('invalid_image'));
+        image.src = dataUrl;
+    });
+    let width = image.naturalWidth || image.width, height = image.naturalHeight || image.height;
+    for (let step = 0; step < 3 && width > 0 && height > 0; step++) {
+        const canvas = document.createElement('canvas');
+        canvas.width = width; canvas.height = height;
+        canvas.getContext('2d').drawImage(image, 0, 0, width, height);
+        const out = canvas.toDataURL('image/jpeg', 0.85);
+        if (typeof out === 'string' && out.length <= MAX_DATA_URL_LENGTH) return out;
+        width = Math.round(width / 2); height = Math.round(height / 2);
+    }
+    return dataUrl;
+}
+
 // On-demand visual inspection. Native-resolution pixels go only to the owning turn.
 // Source selection is read-only: inspecting a window never changes screen sharing.
 export async function handleScreenInspection(request, state, socket) {
@@ -197,8 +224,9 @@ export async function handleScreenInspection(request, state, socket) {
                 check();
                 if (!dataUrl) throw new Error('capture_failed');
             }
-            // Stay below the WebSocket transport ceiling, including the JSON envelope.
-            if (typeof dataUrl !== 'string' || dataUrl.length > 12 * 1024 * 1024) {
+            dataUrl = await bounded(() => fitDataUrl(dataUrl));
+            check();
+            if (typeof dataUrl !== 'string' || dataUrl.length > MAX_DATA_URL_LENGTH) {
                 throw new Error('invalid_image');
             }
             const avatar = captureType === 'screen' && typeof window.getAvatarScreenPosition === 'function'

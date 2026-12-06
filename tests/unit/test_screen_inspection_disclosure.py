@@ -9,7 +9,7 @@ from config.prompts.prompts_memory import RECALL_MEMORY_TOOL_DESCRIPTION
 from config.prompts.prompts_screen_inspection import TEXT
 from main_logic import screen_inspection as screen
 from main_logic.tool_calling import ToolCall, ToolRegistry
-from tests.unit.test_screen_inspection import fixture
+from tests.unit.test_screen_inspection import fixture, saved_screen_consent  # noqa: F401
 from tests.unit.test_offline_turn_cancellation_e2e import _client
 
 pytestmark = pytest.mark.unit

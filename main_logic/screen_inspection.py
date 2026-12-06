@@ -123,7 +123,9 @@ async def _screen_gates_closed(manager) -> bool:
 
     Privacy mode (``proactiveVisionEnabled``, live value and saved setting)
     and the Screen Share switch (``proactiveVisionChatEnabled``, saved). One
-    strict settings read covers both; unreadable settings decline. Only the
+    strict settings read covers both; unreadable settings decline. Privacy
+    mode never saved counts as on (no screen), matching the frontend default
+    and the proactive-vision kick in ``lifecycle``. Only the
     saved switch value is read, at every check. Switching it off bumps the
     revocation epoch only when the frontend sends proactive_vision_invalidate
     (privacy mode allowed in that window); otherwise an off -> on toggle that
@@ -140,7 +142,7 @@ async def _screen_gates_closed(manager) -> bool:
         logger.warning("[screen-inspection] settings unreadable; declining capture: %s", type(exc).__name__)
         return True
     return (
-        settings.get("proactiveVisionEnabled", True) is not True
+        settings.get("proactiveVisionEnabled") is not True
         or settings.get("proactiveVisionChatEnabled", True) is not True
     )
 
@@ -213,10 +215,12 @@ async def _request(manager, operation, **kwargs):
         if owner != _owner(manager) or manager.websocket is not websocket:
             raise InspectionError("superseded")
         if reply.get("success") is not True:
-            _state(manager)["images"].clear()
-            raise InspectionError(
-                reply.get("error") if reply.get("error") in ERRORS else "capture_failed"
-            )
+            code = reply.get("error") if reply.get("error") in ERRORS else "capture_failed"
+            # Consent or source scope changed: earlier pixels are void. A
+            # closed window or a timeout leaves the retained overview usable.
+            if code in ("disabled", "scope_changed"):
+                _state(manager)["images"].clear()
+            raise InspectionError(code)
         if not isinstance(reply.get("scope"), str) or (
             "scope" in kwargs and reply["scope"] != kwargs["scope"]
         ):

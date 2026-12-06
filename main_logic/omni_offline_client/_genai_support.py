@@ -530,12 +530,14 @@ class _GenaiMixin:
         # Track early exit after zero execution with already streamed text, so logs do not
         # falsely claim iteration exhaustion when cap=3 may stop in round 1.
         zero_exec_break = False
-        for tool_iter in range(self.max_tool_iterations):
+        for tool_iter in range(getattr(self, "screen_tool_iterations", self.max_tool_iterations)):
             if not generation_is_active():
                 return
             await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
             if not generation_is_active():
                 return
+            if self._tool_rounds_spent(tool_iter, tool_image_slots):
+                break
             self._ensure_genai_client()
             system_instruction, contents = _genai_messages_to_contents(
                 _slop_reduced_for_genai(request_view(messages))
@@ -952,7 +954,7 @@ class _GenaiMixin:
                 "(dropped nameless function_call parts); forcing final answer "
                 "without tools",
                 "zero-execution round after streaming text" if zero_exec_break
-                else f"tool iteration cap {self.max_tool_iterations} reached",
+                else f"tool iteration cap {self._tool_round_cap(tool_image_slots)} reached",
             )
         elif zero_exec_break:
             # Prior successful calls followed by a zero-execution visible-text round do not
@@ -973,7 +975,7 @@ class _GenaiMixin:
         else:
             logger.warning(
                 "OmniOfflineClient(genai): tool iteration cap %d reached; forcing final answer without tools",
-                self.max_tool_iterations,
+                self._tool_round_cap(tool_image_slots),
             )
         # Forced-finalize matches OpenAI: remove tools and regenerate final text
         # from accumulated results, preventing total silence at caps.

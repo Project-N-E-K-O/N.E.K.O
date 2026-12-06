@@ -138,7 +138,33 @@ function fixture() {
     await run({operation:'overview',request_id:'large'},f.state,f.socket);
     assert.equal(f.sent[0].error,'invalid_image');assert.equal(f.sent[0].data_url,undefined);
 }
-console.log('Frontend: 16 scenarios passed');
+for (const fits of [true, false]) {
+    // A lossless 5K frame over the transport ceiling is re-encoded as JPEG
+    // (halving the size per step) rather than failing outright.
+    const f=fixture(); const huge='data:image/png;base64,'+'p'.repeat(12*1024*1024);
+    const track={id:'monitor',getSettings:()=>({displaySurface:'monitor'}),stop(){}};
+    f.state.screenCaptureStream={active:true,getVideoTracks:()=>[track]};
+    const video={videoWidth:5120,videoHeight:2880,play:async()=>{},pause(){}};
+    const sizes=[];
+    global.Image=class{set src(v){this.naturalWidth=5120;this.naturalHeight=2880;queueMicrotask(()=>this.onload());}};
+    global.document={createElement:name=>name==='video'?video:{
+        getContext:()=>({drawImage(){}}),
+        toDataURL(type){
+            if(type!=='image/jpeg')return huge;
+            sizes.push([this.width,this.height]);
+            return fits&&this.width<=2560?'data:image/jpeg;base64,small':huge;
+        }}};
+    await run({operation:'overview',request_id:'5k'},f.state,f.socket);
+    delete global.Image;
+    if(fits){
+        assert.equal(f.sent[0].success,true);assert.equal(f.sent[0].data_url,'data:image/jpeg;base64,small');
+        assert.deepEqual(sizes,[[5120,2880],[2560,1440]]);
+    }else{
+        assert.equal(f.sent[0].error,'invalid_image');assert.equal(f.sent[0].data_url,undefined);
+        assert.equal(sizes.length,3);
+    }
+}
+console.log('Frontend: 18 scenarios passed');
 // Legacy Linux bridges must use the shared portal-risk inference.
 {
     const f=fixture(); delete window.electronDesktopCapturer.sourceEnumerationMayPrompt;

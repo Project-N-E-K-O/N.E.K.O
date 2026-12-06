@@ -926,7 +926,7 @@ class _ToolingMixin(_TurnContextMixin):
                     self.record_recalled_memory_ids(memory_ids, anchor=tool_msg)
             # Settle first: it reinserts this round's original result objects.
             # Releasing earlier would resurrect their titles or duplicate replies.
-            self._release_tool_image_slots(revoked_screen_slots)
+            released = self._release_tool_image_slots(revoked_screen_slots)
         # A round that left history with its turn (kept nothing) is not live:
         # its images would be orphaned at the end of history.
         live = round_complete and generation_is_active() and (kept or not tool_results)
@@ -936,6 +936,9 @@ class _ToolingMixin(_TurnContextMixin):
             # round and its images. Never between two replies either, which
             # OpenAI-compat providers reject.
             after = tool_results[-1] if tool_results else None
+            # A revoked screen result last in the batch was just replaced;
+            # anchor on its replacement, or the images land at the end.
+            after = released.get(id(after), after)
             for result, tool_result_message in image_results:
                 added = self._append_tool_result_images(
                     messages,
@@ -1120,8 +1123,10 @@ class _ToolingMixin(_TurnContextMixin):
 
         # Screen inspection needs overview + window + crop + one re-check.
         # Other tools retain their existing image-count and byte budgets.
-        image_limit = (4 if result.name == 'read_current_screen'
-                       else _TOOL_IMAGE_TURN_MAX_COUNT)
+        if result.name == 'read_current_screen':
+            from main_logic.screen_inspection import MAX_IMAGES as image_limit
+        else:
+            image_limit = _TOOL_IMAGE_TURN_MAX_COUNT
         content = []
         omitted_count = 0
         for img in images:
@@ -1230,18 +1235,22 @@ class _ToolingMixin(_TurnContextMixin):
         slots.append((messages, index, message, placeholder))
         return message
 
-    def _release_tool_image_slots(self, slots=None) -> None:
+    def _release_tool_image_slots(self, slots=None) -> dict:
         """Release image turns and transient screen results, keeping call pairing.
 
         Called from the exit of both tool loops (``finally``, so an abandoned
         generator still cleans up). Identity is re-checked before writing:
         another path may have rebuilt or truncated the history underneath us,
         and a blind index write would corrupt an unrelated message.
+
+        Returns ``{id(original): replacement}`` for the messages it replaced,
+        so a caller still holding an original can find its place again.
         """
+        replaced: dict = {}
         if slots is None:
             slots = getattr(self, "_pending_tool_image_slots", None)
         if not slots:
-            return
+            return replaced
         for slot in slots:
             messages, index, message, placeholder = slot[:4]
             try:
@@ -1250,9 +1259,29 @@ class _ToolingMixin(_TurnContextMixin):
                 index = _find_by_identity(messages, index, message)
                 if index >= 0:
                     messages[index] = _released_slot_message(message, placeholder)
+                    replaced[id(message)] = messages[index]
             except Exception as e:
                 logger.warning("Releasing a tool image slot failed (ignored): %s", e)
         slots.clear()
+        return replaced
+
+    def _tool_rounds_spent(self, tool_iter: int, slots) -> bool:
+        """Whether round ``tool_iter`` is past this reply's tool budget.
+
+        ``max_tool_iterations`` for every reply; a reply that captured the
+        screen (a slot with a capture owner) may continue to
+        ``screen_tool_iterations``. Shared by both tool loops.
+        """
+        if tool_iter < self.max_tool_iterations:
+            return False
+        if tool_iter >= getattr(self, "screen_tool_iterations", self.max_tool_iterations):
+            return True
+        return not any(len(slot) > 4 and slot[4] is not None for slot in slots or ())
+
+    def _tool_round_cap(self, slots) -> int:
+        """The cap that ended a tool loop, for its log line."""
+        return (self.max_tool_iterations if self._tool_rounds_spent(self.max_tool_iterations, slots)
+                else getattr(self, "screen_tool_iterations", self.max_tool_iterations))
 
     @staticmethod
     def _has_tool_image_slots(slots) -> bool:
@@ -1586,12 +1615,14 @@ class _ToolingMixin(_TurnContextMixin):
         # Whether zero-execution with already-streamed text exited early, mirroring genai:
         # cap logs must not falsely claim iterations exhausted.
         zero_exec_break = False
-        for tool_iter in range(self.max_tool_iterations):
+        for tool_iter in range(getattr(self, "screen_tool_iterations", self.max_tool_iterations)):
             if not generation_is_active():
                 return
             await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
             if not generation_is_active():
                 return
+            if self._tool_rounds_spent(tool_iter, tool_image_slots):
+                break
             deltas_per_chunk: list = []
             finish_reason: Optional[str] = None
             # Accumulate text yielded upstream this round for assistant history alongside
@@ -1797,7 +1828,7 @@ class _ToolingMixin(_TurnContextMixin):
                 "streamed nameless tool_call fragments); forcing final answer "
                 "without tools",
                 "zero-execution round after streaming text" if zero_exec_break
-                else f"tool iteration cap {self.max_tool_iterations} reached",
+                else f"tool iteration cap {self._tool_round_cap(tool_image_slots)} reached",
             )
         elif zero_exec_break:
             # Earlier rounds executed tools, final zero-execution round already streamed text: loop did not
@@ -1819,7 +1850,7 @@ class _ToolingMixin(_TurnContextMixin):
         else:
             logger.warning(
                 "OmniOfflineClient: tool iteration cap %d reached; forcing final answer without tools",
-                self.max_tool_iterations,
+                self._tool_round_cap(tool_image_slots),
             )
         # Forced finalization: after tool iteration caps, remove tools and call once more for final
         # text based on accumulated results. Otherwise weak models loop tool_calls

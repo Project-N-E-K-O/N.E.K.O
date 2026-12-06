@@ -12,6 +12,17 @@ from main_logic.omni_offline_client import OmniOfflineClient
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture(autouse=True)
+def saved_screen_consent(monkeypatch):
+    """Both gates saved as open; never saved counts as privacy mode on."""
+    import main_logic.core as core_facade
+
+    async def load(*, strict=False):
+        return {"proactiveVisionEnabled": True, "proactiveVisionChatEnabled": True}
+
+    monkeypatch.setattr(core_facade, "aload_global_conversation_settings", load)
+
+
 def fixture():
     image = Image.new("RGB", (2560, 1440), "blue")
     image.paste("red", (1280, 0, 2560, 1440))
@@ -289,6 +300,55 @@ async def test_screen_denial_keeps_other_tool_evidence_and_releases_on_cancel(ca
     replies = [message["tool_call_id"] for message in messages if message.get("role") == "tool"]
     assert replies == ["old", "screen", "other", "denied"]
     assert "private-old-title" in str(prior_request) and "old-screen-pixels" in str(prior_request)
+
+
+async def test_revoked_last_screen_result_still_anchors_other_tool_images():
+    from main_logic.tool_calling import ToolCall, ToolImage, ToolResult
+
+    client = object.__new__(OmniOfflineClient)
+    client._tool_image_locale = lambda: "en"
+    messages, slots, frames = [], [], []
+    consent = {"valid": True}
+
+    async def still_valid(owner):
+        return consent["valid"]
+
+    client.screen_capture_still_valid = still_valid
+    later_turn = {"role": "user", "content": "synthetic later turn"}
+
+    async def handler(call):
+        if call.name == "read_current_screen":
+            # Consent is revoked and another turn saves a message while the
+            # last call of the batch (the screen read) is running.
+            consent["valid"] = False
+            messages.append(later_turn)
+            result = ToolResult(call_id=call.call_id, name=call.name,
+                                output={"title": "private-title"},
+                                images=[ToolImage(data_b64="screen-pixels")])
+            result.screen_capture_owner = "owner"
+            return result
+        return ToolResult(call_id=call.call_id, name=call.name, output={"ok": True},
+                          images=[ToolImage(data_b64="other-pixels")])
+
+    client.on_tool_call = handler
+    calls = [ToolCall(call_id="other", name="recall_memory", arguments={}),
+             ToolCall(call_id="screen", name="read_current_screen", arguments={})]
+    assistant = {
+        "role": "assistant", "content": "",
+        "tool_calls": [{"id": call.call_id, "type": "function",
+                        "function": {"name": call.name, "arguments": "{}"}} for call in calls],
+    }
+    executed, live = await client._run_tool_round(
+        messages, assistant, calls, tool_image_slots=slots, tool_bus_frames=frames,
+        generation_is_active=lambda: True, log_prefix="test",
+    )
+    assert executed == 2 and live
+    saved = str(messages)
+    assert "private-title" not in saved and "screen-pixels" not in saved
+    screen = next(i for i, msg in enumerate(messages) if msg.get("tool_call_id") == "screen")
+    # Right after the released screen reply, before the later turn's message.
+    assert "other-pixels" in str(messages[screen + 1])
+    assert messages[-1] is later_turn
 
 
 def test_child_coordinates_and_source_are_relative_to_parent():
@@ -733,6 +793,8 @@ async def test_nonempty_conflicting_screen_targets_remain_invalid():
 
 @pytest.mark.parametrize("saved", [
     {"proactiveVisionEnabled": False},
+    # Privacy mode never saved: the frontend default is on (no screen).
+    {"proactiveVisionChatEnabled": True},
     {"proactiveVisionChatEnabled": False},
     {"proactiveVisionChatEnabled": "yes"},
     OSError("synthetic unreadable preferences"),
@@ -756,7 +818,7 @@ async def test_screen_share_switch_gates_capture_like_proactive_chat(monkeypatch
 async def test_screen_share_switch_turned_off_mid_capture_drops_the_image(monkeypatch):
     import main_logic.core as core_facade
 
-    switch = {"proactiveVisionChatEnabled": True}
+    switch = {"proactiveVisionEnabled": True, "proactiveVisionChatEnabled": True}
 
     async def load(*, strict=False):
         return dict(switch)
@@ -777,7 +839,7 @@ async def test_screen_share_switch_turned_off_mid_capture_drops_the_image(monkey
     assert "windows" not in result["output"]
 
 
-@pytest.mark.parametrize("kind", ["agent_callback", "response"])
+@pytest.mark.parametrize("kind", ["agent_callback", "response", "avatar_interaction"])
 async def test_only_replies_to_user_input_may_read_the_screen(kind):
     from main_logic.core.tool_calling import ToolCallingMixin
     from main_logic.tool_calling import ToolCall, ToolRegistry
@@ -788,14 +850,21 @@ async def test_only_replies_to_user_input_may_read_the_screen(kind):
     manager._only_looks_up = lambda name: True
     manager._route_tool_images = ToolCallingMixin._route_tool_images.__get__(manager)
     session = manager.session
+    owner = None
+    if kind == "avatar_interaction":
+        # A poke / pat reply: prompt_ephemeral(completion_mode="response")
+        # with a reply turn whose meta names the interaction.
+        from main_logic.core._shared import _ReplyTurn
+
+        owner = _ReplyTurn(speech_id="turn1", meta={"kind": "avatar_interaction"})
     # A proactive / agent-callback reply via prompt_ephemeral has no owner.
-    session._active_reply_owner = None
-    session._active_completion_kind = kind
+    session._active_reply_owner = owner
+    session._active_completion_kind = "agent_callback" if kind == "agent_callback" else "response"
     session.prepare_for_tool_images = lambda **_: asyncio.sleep(0, result=True)
     result = await ToolCallingMixin._on_tool_call(manager, ToolCall(
-        call_id="nudge", name="read_current_screen", arguments={}, reply_owner=None,
+        call_id="nudge", name="read_current_screen", arguments={}, reply_owner=owner,
     ), invoking_session=session)
-    if kind == "agent_callback":
+    if kind != "response":
         assert result.is_error and result.output["reason"] == "not_user_turn"
         assert result.images == [] and not calls
     else:
@@ -903,3 +972,30 @@ async def test_capture_stale_on_return_skips_the_vision_route():
     ), invoking_session=session)
     assert result.is_error and result.output["reason"] == "superseded"
     session.prepare_for_tool_images.assert_not_awaited()
+
+
+@pytest.mark.parametrize("error, voids", [
+    ("window_unavailable", False), ("timeout", False), ("capture_failed", False),
+    ("disabled", True), ("scope_changed", True),
+])
+async def test_only_consent_or_scope_failures_drop_retained_snapshots(error, voids):
+    manager, calls = fixture()
+    first = await m.read_screen(manager, {})
+    sid = first["output"]["snapshot_id"]
+    capture = manager.websocket.send_json
+
+    async def fail(message):
+        calls.append(message)
+        m.resolve_response(manager, manager.websocket, {
+            "request_id": message["request_id"], "success": False, "error": error,
+        })
+
+    manager.websocket.send_json = fail
+    result = await m.read_screen(manager, {"snapshot_id": sid, "window_id": "window:9"})
+    assert result["is_error"] and result["output"]["reason"] == error
+    manager.websocket.send_json = capture
+    crop = await m.read_screen(manager, {"snapshot_id": sid, "region": [0.5, 0, 1, 1]})
+    if voids:
+        assert crop["output"]["reason"] == "stale_snapshot"
+    else:
+        assert not crop.get("is_error") and crop["output"]["kind"] == "region"

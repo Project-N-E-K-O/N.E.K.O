@@ -248,9 +248,16 @@ class ToolCallingMixin:
                                   output=rejected["output"], is_error=True)
             # Only a reply to the user's own input may look. Agent-callback,
             # greeting and other proactive replies run through prompt_ephemeral
-            # with tools too, and complete as "agent_callback".
+            # with tools too, and complete as "agent_callback". An avatar
+            # interaction (poke / pat) completes as "response" but is not a
+            # question about the screen; its reply turn carries that kind.
             turn_session = invoking_session if invoking_session is not None else self.session
-            if getattr(turn_session, "_active_completion_kind", "response") != "response":
+            turn_owner = call.reply_owner if call.reply_owner is not None else getattr(
+                turn_session, "_active_reply_owner", None)
+            turn_meta = getattr(turn_owner, "meta", None)
+            if getattr(turn_session, "_active_completion_kind", "response") != "response" or (
+                isinstance(turn_meta, dict) and turn_meta.get("kind") == "avatar_interaction"
+            ):
                 rejected = failure(self, "not_user_turn")
                 return ToolResult(call_id=call.call_id, name=call.name,
                                   output=rejected["output"], is_error=True)
