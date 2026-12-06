@@ -105,10 +105,8 @@ def test_korean_is_cut_between_words(cap):
 
 
 def test_korean_is_cut_between_words_without_tiktoken(monkeypatch):
-    import utils.tokenize as tok
-
-    monkeypatch.setattr(tok, "_get_encoder", lambda *args, **kwargs: None)
-    assert tok.truncate_to_tokens_at_boundary(_KOREAN, 29) == "나는 다음 주…"
+    monkeypatch.setattr(_tok, "_get_encoder", lambda *args, **kwargs: None)
+    assert _tok.truncate_to_tokens_at_boundary(_KOREAN, 29) == "나는 다음 주…"
 
 
 @_needs_tiktoken
@@ -122,13 +120,11 @@ def test_a_title_period_is_not_a_sentence_end(cap):
 
 def test_a_contraction_is_kept_whole_without_tiktoken(monkeypatch):
     # Heuristic fallback (packaged builds without the encoding file).
-    import utils.tokenize as tok
-
-    monkeypatch.setattr(tok, "_get_encoder", lambda *args, **kwargs: None)
+    monkeypatch.setattr(_tok, "_get_encoder", lambda *args, **kwargs: None)
     text = "My work schedule doesn't allow late calls because I start very early"
-    cut = tok.truncate_to_tokens_at_boundary(text, 25)
+    cut = _tok.truncate_to_tokens_at_boundary(text, 25)
     assert cut == "My work schedule…"
-    assert tok.count_tokens(cut) <= 25
+    assert _tok.count_tokens(cut) <= 25
 
 
 @_needs_tiktoken
