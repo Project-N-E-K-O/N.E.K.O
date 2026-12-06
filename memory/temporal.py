@@ -180,9 +180,18 @@ def _whole_number(value: object) -> int | None:
     if isinstance(value, int):
         return value
     if isinstance(value, str):
+        # Exact decimal: float() would round "-0.99999999999999999" to -1.0.
+        from decimal import Decimal, DecimalException
         try:
-            value = float(value.strip())
-        except ValueError:
+            number = Decimal(value.strip())
+            # Bounded by exponent alone (no arithmetic, which can overflow the
+            # context) before int(): "1e1000000000" would build a billion-digit int.
+            if not number.is_finite() or number.adjusted() > 12:
+                return None
+            if number != number.to_integral_value():
+                return None
+            return int(number)
+        except DecimalException:
             return None
     if isinstance(value, float) and value.is_integer():
         return int(value)

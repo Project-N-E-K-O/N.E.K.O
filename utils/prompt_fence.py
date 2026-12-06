@@ -110,14 +110,17 @@ def fence_safe(value: object) -> str:
 
 
 def fenced_json_string(value: object) -> str:
-    """``value`` made fence-safe, then quoted as one JSON string literal.
+    """``value`` without chat markup, quoted as one JSON string literal that
+    can neither leave its line nor form a fence.
 
-    In this order a line break of any kind -- including U+2028 / U+2029 /
-    U+0085, which ``json.dumps`` leaves raw and ``fence_safe`` turns into a
-    real newline -- ends up escaped inside the quotes, so the value always
-    stays on the one prompt line it was placed on.
+    Markup is stripped first, so a line break of any kind -- including
+    U+2028 / U+2029 / U+0085, which ``json.dumps`` leaves raw and the
+    stripping turns into a real newline -- ends up escaped inside the
+    quotes. A run of ``=`` is escaped as ``\\u003d`` rather than shortened
+    as ``fence_safe`` does, so "a === b" still reads back as written.
     """
-    return json.dumps(fence_safe(value), ensure_ascii=False)
+    quoted = json.dumps(strip_chat_markup(str(value or "")), ensure_ascii=False)
+    return _FENCE_RUN_RE.sub(lambda run: "\\u003d" * len(run.group()), quoted)
 
 
 def render_prompt_template(

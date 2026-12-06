@@ -101,12 +101,25 @@ async def test_legacy_dedup_keeps_one_line_per_pair_whatever_the_line_breaks(mon
 def test_fenced_json_string_stays_on_one_line(text):
     import json
 
-    from utils.prompt_fence import fence_safe, fenced_json_string
+    from utils.prompt_fence import fenced_json_string, strip_chat_markup
 
     quoted = fenced_json_string(text)
 
     assert not any(ch in quoted for ch in "\n\r  \u0085"), quoted
-    assert json.loads(quoted) == fence_safe(text)
+    assert "===" not in quoted, "不能在提示词里拼出水印行"
+    assert json.loads(quoted) == strip_chat_markup(text)
+
+
+def test_fenced_json_string_keeps_what_equals_signs_mean():
+    """Shortening "===" as fence_safe does would make "a === b" and "a == b" the same fact."""
+    import json
+
+    from utils.prompt_fence import fenced_json_string
+
+    strict, loose = fenced_json_string("小满常写 a === b"), fenced_json_string("小满常写 a == b")
+
+    assert strict != loose
+    assert json.loads(strict) == "小满常写 a === b" and json.loads(loose) == "小满常写 a == b"
 
 
 # ── flattened event_when ──
@@ -139,6 +152,9 @@ def test_flattened_event_when_keeps_its_meaning(raw, expected):
     {"start": -2026, "unit": "year"},
     {"start": -0.5, "unit": "day"},  # a fraction is not cut down to a different day
     {"start": "-1.5", "unit": "week"},
+    {"start": "-0.99999999999999999", "unit": "day"},  # float() would round it to -1
+    {"start": "1e1000000000", "unit": "day"},  # refused before any huge int is built
+    {"start": "NaN", "unit": "day"},
     None,
 ])
 def test_unreadable_event_when_is_still_dropped(raw):
@@ -206,6 +222,19 @@ async def test_an_event_when_that_means_no_time_is_not_logged(tmp_path, caplog, 
 
     assert created[0]["event_when_raw"] is None
     assert not [r for r in caplog.records if "event_when 无法解析" in r.getMessage()]
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_key_with_a_null_value_is_still_reported(tmp_path, caplog):
+    store = _store(tmp_path)
+
+    with caplog.at_level(logging.WARNING):
+        await store._apersist_new_facts(NAME, [
+            {"text": "小满去看了牙医", "importance": 6, "entity": "master", "event_when": {"昨天": None}},
+        ], semantic_dedup=False)
+
+    warnings = [r.getMessage() for r in caplog.records if "event_when 无法解析" in r.getMessage()]
+    assert warnings and all("昨天" not in w for w in warnings), "陌生键照样报告，但不记键名"
 
 
 @pytest.mark.asyncio

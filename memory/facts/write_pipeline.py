@@ -45,14 +45,15 @@ def _says_no_time(raw) -> bool:
     """An event_when that means "no time" (null, empty, null bounds) rather than a broken one.
 
     A unit beside null bounds (``{"start": null, "end": null, "unit": "day"}``)
-    still says nothing about when.
+    still says nothing about when. A dict with any other key (``{"yesterday":
+    null}``) is a broken one and is reported.
     """
     if raw is None or raw == [] or raw == {}:
         return True
     if isinstance(raw, str):
         return raw.strip().lower() in ('', 'null', 'none')
     if isinstance(raw, dict):
-        return all(value is None for key, value in raw.items() if key != 'unit')
+        return set(raw) <= {'start', 'end', 'unit'} and raw.get('start') is None and raw.get('end') is None
     return False
 
 
