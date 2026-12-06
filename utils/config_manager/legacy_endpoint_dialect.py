@@ -196,3 +196,82 @@ def legacy_is_native_genai_url(base_url: str | None) -> bool:
     """The address half of the old native-Gemini route test."""
     bl = (base_url or "").lower()
     return any(hint in bl for hint in LEGACY_GENAI_NATIVE_BASE_URL_HINTS)
+
+
+# ── Routing and probe tables that also keyed off the address ──────────────
+
+# Chat endpoints rehosted on first-token logprobs (decision routing), by host + base path.
+LEGACY_LOGPROB_CHAT_ENDPOINTS: dict[str, frozenset[str]] = {
+    "ark.cn-beijing.volces.com": frozenset({"/api/v3"}),
+    "api.deepseek.com": frozenset({"", "/v1"}),
+    "api.moonshot.cn": frozenset({"/v1"}),
+    "api.stepfun.com": frozenset({"/v1"}),
+}
+# Native decision endpoints only some sites use, by host.
+LEGACY_NATIVE_DECISION_SITE_HOSTS: frozenset[str] = frozenset({"ark.cn-beijing.volces.com"})
+# Routers serving the OpenRouter decision catalog on /systemone, by host.
+LEGACY_SYSTEMONE_ROUTER_HOSTS: frozenset[str] = frozenset({
+    "api.orcarouter.ai", "router.requesty.ai", "router.eu.requesty.ai", "api.opper.ai",
+})
+# Hosts whose bare decision model ids are native there.
+LEGACY_HOST_NATIVE_DECISION_MODEL_HOSTS: frozenset[str] = frozenset({"api.siliconflow.cn"})
+# The connectivity probe's larger output budget, by host.
+LEGACY_OPENAI_PROBE_HOST = "api.openai.com"
+
+# CACHE_PROVIDERS row -> the built-in provider key it stands for.
+_LEGACY_ROW_PROVIDER: dict[str, str] = {
+    "qwen": "qwen", "qwen_intl": "qwen_intl", "qwen_us": "qwen_intl",
+    "qwen_coding_intl": "bailian_coding_plan", "qwen_token_plan": "bailian_token_plan",
+    "qwen_token_plan_intl": "bailian_token_plan",
+    "openai": "openai", "glm": "glm", "glm_intl": "glm", "step": "step",
+    "silicon": "silicon", "silicon_intl": "silicon", "deepseek": "deepseek", "gemini": "gemini",
+    "kimi": "kimi", "grok": "grok", "doubao": "doubao", "opencode_go": "opencode_go", "anthropic": "claude",
+}
+# CACHE_PROVIDERS rows that behaved like no row at all for request shaping.
+_LEGACY_NULL_ROWS: frozenset[str] = frozenset({"openai", "step", "gemini", "grok", "doubao"})
+# Router host -> the built-in provider key it stands for.
+_LEGACY_ROUTER_HOST_PROVIDER: dict[str, str] = {
+    "router.requesty.ai": "requesty", "router.eu.requesty.ai": "requesty", "api.opper.ai": "opper",
+    "api.orcarouter.ai": "orcarouter", "api.atlascloud.ai": "atlascloud", "api.martllm.com": "martllm",
+    "tokenhub.tencentmaas.com": "tencent_token_plan", "ollama.com": "ollama_cloud", "opencode.ai": "opencode_go",
+}
+_DASHSCOPE_ROWS: frozenset[str] = frozenset({
+    "qwen", "qwen_intl", "qwen_us", "qwen_coding_intl", "qwen_token_plan", "qwen_token_plan_intl",
+})
+
+
+def legacy_dashscope_row(base_url: str | None) -> bool:
+    """The address picked a DashScope (Bailian) row: host, workspace host or substring relay."""
+    provider = legacy_resolve_cache_provider(base_url)
+    return provider is not None and provider.provider_id in _DASHSCOPE_ROWS
+
+
+def legacy_provider_hint(base_url: str | None) -> str:
+    """Built-in provider key whose special behaviour the address rules gave this URL, or ''.
+
+    Covers every pre-dialect address rule with an effect on requests or routing:
+    cache / token-field / memory-thinking rows (incl. substring relays), router
+    rows, the decision routing and protocol host tables, and the OpenAI probe
+    budget. Rows that behaved exactly like no row give ''.
+    """
+    raw = str(base_url or "").strip()
+    try:
+        parts = urlsplit(raw)
+        host = (parts.hostname or "").lower()
+        path = (parts.path or "").rstrip("/").lower()
+    except ValueError:
+        host, path = "", ""
+    row = legacy_resolve_cache_provider(raw)
+    if row is not None and row.provider_id not in _LEGACY_NULL_ROWS:
+        return _LEGACY_ROW_PROVIDER.get(row.provider_id, row.provider_id)
+    if host in _LEGACY_ROUTER_HOST_PROVIDER:
+        return _LEGACY_ROUTER_HOST_PROVIDER[host]
+    if path in LEGACY_LOGPROB_CHAT_ENDPOINTS.get(host, ()) or (
+        host in LEGACY_NATIVE_DECISION_SITE_HOSTS and path.endswith("/systemone")
+    ):
+        return _LEGACY_ROW_PROVIDER.get(row.provider_id, "") if row is not None else ""
+    if host == "openrouter.ai":
+        return "openrouter"
+    if host == LEGACY_OPENAI_PROBE_HOST:
+        return "openai"
+    return ""

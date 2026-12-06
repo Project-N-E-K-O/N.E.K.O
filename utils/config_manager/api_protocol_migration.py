@@ -1,0 +1,224 @@
+# -*- coding: utf-8 -*-
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""One-time choice of a provider or protocol for old hand-entered ("custom") slots.
+
+Requests used to guess a slot's provider from its URL; they now follow the
+provider the user chose (``config.providers``). A custom slot saved before that
+change has no ``{prefix}ModelApiProtocol`` field and relied on the guess, so
+every reader of the raw ``core_config.json`` runs
+:func:`migrate_custom_slot_protocols` right after ``migrate_renamed_tier_fields``,
+and startup persists the result once. Only a slot whose provider is ``custom``
+and whose protocol field is missing is touched; the field is always written,
+so a slot is migrated at most once and a protocol the user picks later
+(including the default ``""``) is never changed again.
+
+Layer 1: the slot's URL is exactly one of a built-in provider's own URLs and
+the slot would keep its key and model under that provider: the slot becomes
+that named provider (URL, key and model are left as they are).
+
+Layer 2: the old address rules (``legacy_endpoint_dialect``) pick a protocol:
+Anthropic's own host -> ``anthropic``; Google's Gemini hosts -> ``gemini``;
+any DashScope / Bailian address (workspace hosts and relays included) ->
+``dashscope``; Kimi Code's address -> ``anthropic`` plus a notice (its
+User-Agent needs the named provider). Any other address the old rules gave
+special behaviour (DeepSeek, GLM, SiliconFlow, Kimi, OpenCode, the routers,
+...) gets ``""`` and a notice naming the provider to pick; an unrecognised
+address gets ``""`` silently, which is what it got before.
+
+Notices are kept in ``apiProtocolMigrationNotices`` (``[{slot, provider}]``)
+until the settings page shows them and saves the list cleared.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from config.providers import (
+    API_PROTOCOL_ANTHROPIC,
+    API_PROTOCOL_DASHSCOPE,
+    API_PROTOCOL_DEFAULT,
+    API_PROTOCOL_GEMINI,
+    API_PROTOCOL_SLOT_PREFIXES,
+)
+
+NOTICES_FIELD = 'apiProtocolMigrationNotices'
+
+# Profile model key a named slot of each prefix takes its tier default from
+# (ConfigManager._SLOT_PROFILE_MODEL_KEYS).
+_SLOT_PROFILE_MODEL_KEYS = {
+    'conversation': 'CONVERSATION_MODEL',
+    'memory': 'MEMORY_MODEL',
+    'gameMain': 'CONVERSATION_MODEL',
+    'gameSummary': 'MEMORY_MODEL',
+    'recognition': 'RECOGNITION_MODEL',
+    'decision': 'DECISION_MODEL',
+    'agent': 'AGENT_MODEL',
+    'agentSmall': 'RECOGNITION_MODEL',
+    'agentAdvanced': 'AGENT_MODEL',
+    'gameRecognition': 'RECOGNITION_MODEL',
+}
+
+
+def _text(value: Any) -> str:
+    return str(value or '').strip() if isinstance(value, (str, int, float)) else ''
+
+
+def _truthy(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in ('1', 'true', 'yes', 'on')
+    return bool(value)
+
+
+def _candidates(profile: dict) -> list[str]:
+    urls = [profile.get('OPENROUTER_URL')]
+    extra = profile.get('OPENROUTER_URLS')
+    if isinstance(extra, list):
+        urls.extend(extra)
+    seen: list[str] = []
+    for url in urls:
+        url = _text(url)
+        if url and url.lower().startswith(('http://', 'https://')) and url not in seen:
+            seen.append(url)
+    return seen
+
+
+def _slot_choices(prefix: str) -> list[tuple[str, dict, dict]]:
+    """(key, profile, raw profile) of every built-in provider a slot of ``prefix`` may name."""
+    from utils.api_config_loader import get_assist_api_profiles, get_config
+
+    raw_profiles = (get_config() or {}).get('assist_api_providers') or {}
+    choices = []
+    for key, profile in (get_assist_api_profiles() or {}).items():
+        raw = raw_profiles.get(key) if isinstance(raw_profiles.get(key), dict) else {}
+        if not isinstance(profile, dict) or key.startswith('_'):
+            continue
+        if _truthy(raw.get('subscription_panel_only')) or _truthy(raw.get('is_free_version')):
+            continue
+        supported = raw.get('supported_model_types')
+        if isinstance(supported, list) and prefix not in supported:
+            continue
+        choices.append((key, profile, raw))
+    return choices
+
+
+def _named_provider_for(prefix: str, core_cfg: dict, url: str, model: str, key: str) -> str:
+    """Layer 1: the built-in provider this slot is, when it keeps its URL, key and model as that provider.
+
+    A named slot takes its key from the API key book (``assist_api_key_registry``
+    field) whenever that holds one, and the settings page writes the book value
+    into the slot field; so the slot switches only when the book already holds
+    this very key. Its URL is re-pinned to the provider's saved region and, for a
+    fixed-model provider, its model is the provider's own: both must already be
+    the slot's.
+    """
+    from utils.api_config_loader import get_config
+    from utils.http.url import same_endpoint
+
+    if not (url and model and key):
+        return ''
+    registry = (get_config() or {}).get('api_key_registry') or {}
+    resolved = core_cfg.get('resolvedProviderUrls')
+    resolved = resolved if isinstance(resolved, dict) else {}
+    for provider, profile, raw in _slot_choices(prefix):
+        candidates = _candidates(profile)
+        if prefix == 'decision' and _text(profile.get('DECISION_URL')):
+            candidates.append(_text(profile.get('DECISION_URL')))
+        if not any(same_endpoint(url, c) for c in candidates):
+            continue
+        entry = registry.get(provider)
+        book_field = _text(entry.get('config_field')) if isinstance(entry, dict) else ''
+        if not book_field or _text(core_cfg.get(book_field)) != key:
+            continue
+        pinned = _text(resolved.get(f'assist:{provider}'))
+        primary = pinned if pinned in candidates else (candidates[0] if candidates else '')
+        if len(_candidates(profile)) > 1 and not same_endpoint(url, primary):
+            # The page and the runtime would move the slot to the provider's pinned region.
+            continue
+        if _truthy(raw.get('fixed_model')):
+            profile_key = _SLOT_PROFILE_MODEL_KEYS.get(prefix, '')
+            fixed = _text(profile.get(profile_key)) or _text(profile.get('CONVERSATION_MODEL'))
+            if fixed != model:
+                continue
+        return provider
+    return ''
+
+
+def _protocol_for(url: str) -> tuple[str, str]:
+    """Layer 2: ``(protocol, provider to notice or '')`` from the old address rules."""
+    from .legacy_endpoint_dialect import (
+        legacy_dashscope_row,
+        legacy_is_kimi_code_url,
+        legacy_is_native_genai_url,
+        legacy_is_official_anthropic_host,
+        legacy_provider_hint,
+    )
+
+    if not url:
+        return API_PROTOCOL_DEFAULT, ''
+    if legacy_is_official_anthropic_host(url):
+        return API_PROTOCOL_ANTHROPIC, ''
+    if legacy_is_kimi_code_url(url):
+        # The Messages API is kept; Kimi Code's coding User-Agent needs the named provider.
+        return API_PROTOCOL_ANTHROPIC, 'kimi_code'
+    if legacy_is_native_genai_url(url):
+        return API_PROTOCOL_GEMINI, ''
+    if legacy_dashscope_row(url):
+        return API_PROTOCOL_DASHSCOPE, ''
+    return API_PROTOCOL_DEFAULT, legacy_provider_hint(url)
+
+
+def migrate_custom_slot_protocols(core_cfg: dict) -> bool:
+    """Give every old custom text slot a provider or protocol, in place; True when anything changed."""
+    if not isinstance(core_cfg, dict):
+        return False
+    changed = False
+    notices: list[dict[str, str]] = []
+    for prefix in API_PROTOCOL_SLOT_PREFIXES:
+        field = f'{prefix}ModelApiProtocol'
+        if field in core_cfg or _text(core_cfg.get(f'{prefix}ModelProvider')) != 'custom':
+            continue
+        url = _text(core_cfg.get(f'{prefix}ModelUrl'))
+        model = _text(core_cfg.get(f'{prefix}ModelId'))
+        key = _text(core_cfg.get(f'{prefix}ModelApiKey'))
+        provider = _named_provider_for(prefix, core_cfg, url, model, key)
+        if provider:
+            core_cfg[f'{prefix}ModelProvider'] = provider
+            core_cfg[field] = API_PROTOCOL_DEFAULT
+        else:
+            protocol, notice = _protocol_for(url)
+            core_cfg[field] = protocol
+            if notice:
+                notices.append({'slot': prefix, 'provider': notice})
+        changed = True
+    if notices:
+        existing = core_cfg.get(NOTICES_FIELD)
+        existing = [n for n in existing if isinstance(n, dict)] if isinstance(existing, list) else []
+        core_cfg[NOTICES_FIELD] = existing + [n for n in notices if n not in existing]
+    return changed
+
+
+def normalize_migration_notices(value: Any) -> list[dict[str, str]]:
+    """The notices list as saved: ``[{slot, provider}]`` with known slot prefixes only."""
+    if not isinstance(value, list):
+        return []
+    out: list[dict[str, str]] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        slot, provider = _text(item.get('slot')), _text(item.get('provider'))
+        if slot in API_PROTOCOL_SLOT_PREFIXES and provider and {'slot': slot, 'provider': provider} not in out:
+            out.append({'slot': slot, 'provider': provider})
+    return out

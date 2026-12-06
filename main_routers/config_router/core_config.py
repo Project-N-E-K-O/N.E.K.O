@@ -33,6 +33,7 @@ from utils.cloudsave_runtime import MaintenanceModeError
 from utils.config_manager import ensure_default_yui_voice_for_free_api
 from utils.config_manager.core_config import custom_asr_slot_key
 from utils.config_manager.tier_renames import migrate_renamed_tier_fields
+from utils.config_manager.api_protocol_migration import migrate_custom_slot_protocols, normalize_migration_notices
 from utils.decision_client.workspace import (
     InvalidWorkspaceHostError,
     normalize_workspace_host,
@@ -233,6 +234,7 @@ async def get_core_config_api():
             core_cfg = await read_json_async(core_config_path)
             # Old tier names (emotion / summary) are shown under the new ones.
             migrate_renamed_tier_fields(core_cfg)
+            migrate_custom_slot_protocols(core_cfg)
             api_key = core_cfg.get('coreApiKey', '')
             runtime_core_config = await config_manager.aget_core_config()
         except FileNotFoundError:
@@ -391,6 +393,8 @@ async def get_core_config_api():
                 f'{prefix}ModelApiProtocol': normalize_api_protocol(core_cfg.get(f'{prefix}ModelApiProtocol'))
                 for prefix in API_PROTOCOL_SLOT_PREFIXES
             },
+            # Old custom slots whose provider the page should ask the user to pick (shown once).
+            "apiProtocolMigrationNotices": normalize_migration_notices(core_cfg.get('apiProtocolMigrationNotices')),
             "asrModelTransport": core_cfg.get('asrModelTransport', ''),
             "gptsovitsEnabled": core_cfg.get('gptsovitsEnabled'),
             "ttsProvider": core_cfg.get('ttsProvider', ''),
@@ -495,6 +499,10 @@ async def update_core_config(request: Request):
             return {"success": False, "error": "无效的数据"}
         # A settings page opened before the upgrade still posts the old tier names.
         migrate_renamed_tier_fields(data)
+        # Not migrate_custom_slot_protocols(data): a posted body carries masked secrets
+        # (the key match it needs cannot be checked) and only the fields the page sent.
+        # The saved file is migrated below (existing_core_cfg / fresh_cfg), and the
+        # page itself always posts every slot's protocol.
         
         enable_custom_api = data.get('enableCustomApi', False)
 
@@ -529,6 +537,7 @@ async def update_core_config(request: Request):
         # Everything below (connectivity targets included) reads the current tier names;
         # a partial update must see a file restored with the old ones the same way.
         migrate_renamed_tier_fields(existing_core_cfg)
+        migrate_custom_slot_protocols(existing_core_cfg)
         core_cfg = deepcopy(existing_core_cfg)
 
         def _incoming_provider(field, error_message):
@@ -969,6 +978,13 @@ async def update_core_config(request: Request):
             if field in data:
                 # Unknown values are stored as the default, which rewrites nothing.
                 core_cfg[field] = normalize_api_protocol(data[field])
+        if 'apiProtocolMigrationNotices' in data:
+            # The page posts what is left to show (an empty list once the notice was seen).
+            notices = normalize_migration_notices(data['apiProtocolMigrationNotices'])
+            if notices:
+                core_cfg['apiProtocolMigrationNotices'] = notices
+            else:
+                core_cfg.pop('apiProtocolMigrationNotices', None)
         # ChatGPT (subscription) signs in with OAuth and has an account-specific model
         # catalog: only the slots it declares, an explicit model, its fixed endpoint, no key.
         from utils.api_config_loader import get_config as _get_api_config
@@ -1063,6 +1079,7 @@ async def update_core_config(request: Request):
             # Even without changed fields, update_json_config checks the write fence and rejects maintenance-mode writes.
             # Drop the old tier field names, whatever is saved under the new ones below.
             migrate_renamed_tier_fields(fresh_cfg)
+            migrate_custom_slot_protocols(fresh_cfg)
             for key in removed_fields:
                 fresh_cfg.pop(key, None)
             fresh_cfg.update(deepcopy(changed_fields))
