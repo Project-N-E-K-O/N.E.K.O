@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
@@ -78,6 +79,12 @@ logger = get_module_logger(__name__, "Main")
 
 _UNREADABLE = object()  # the disk state could not be read just now: try again next start
 _GONE = object()  # the character the change is about no longer exists (or was replaced)
+_UI_SYNC_META_KEYS = (
+    "synced_character_name",
+    "synced_character_language_from",
+    "synced_character_language_to",
+    "synced_character_uid",
+)
 
 _MEMORY_READY_TIMEOUT_SECONDS = 60.0
 _MISSING = object()
@@ -108,17 +115,31 @@ def _norm_language(value: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 
+def _accepts_kwarg(fn: Any, kwarg: str) -> bool:
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return kwarg in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+async def _aload_characters_strict(cm: Any) -> dict[str, Any]:
+    if _accepts_kwarg(cm.aload_characters, "require_authoritative"):
+        return await cm.aload_characters(require_authoritative=True)
+    return await cm.aload_characters()
+
+
 def _read_locale_file_sync(path: Path) -> Any:
     try:
         with open(path, encoding="utf-8") as handle:
             payload = json.load(handle)
     except FileNotFoundError:
         return None
-    except json.JSONDecodeError:
-        return None
-    except OSError:
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
         return _UNREADABLE
-    candidate = payload.get("language") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict):
+        return _UNREADABLE
+    candidate = payload.get("language")
     return _norm_language(candidate) if isinstance(candidate, str) and candidate else None
 
 
@@ -134,14 +155,37 @@ async def _read_disk_state(spec: SettingSpec, row: dict[str, Any], cm: Any) -> A
     name = str(row.get("lanlan_name") or "")
     meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
     if storage in ("conversation", "proactive_mode"):
-        snap = await _service.aload_global_conversation_settings_snapshot()
+        loader = _service.aload_global_conversation_settings_snapshot
+        snap = await (loader(strict=True) if _accepts_kwarg(loader, "strict") else loader())
         return dict(snap.settings)
     if storage == "screenshot":
-        return bool(await asyncio.to_thread(_service.is_local_save_enabled))
+        reader = _service.is_local_save_enabled
+        if _accepts_kwarg(reader, "strict"):
+            return bool(await asyncio.to_thread(reader, strict=True))
+        return bool(await asyncio.to_thread(reader))
     if storage == "ui_language":
-        return _norm_language(await _service.aload_ui_language_override())
+        ui_loader = _service.aload_ui_language_override
+        ui_val = _norm_language(
+            await (ui_loader(strict=True) if _accepts_kwarg(ui_loader, "strict") else ui_loader())
+        )
+        synced_name = str(meta.get("synced_character_name") or "").strip()
+        if not synced_name:
+            return {"ui": ui_val, "has_synced_char": False}
+        characters = await _aload_characters_strict(cm)
+        payload = _character_payload(characters, synced_name)
+        synced_uid = str(meta.get("synced_character_uid") or "").strip() or None
+        if payload is None or (
+            synced_uid is not None and _service._read_character_uid(payload) != synced_uid
+        ):
+            return {"ui": ui_val, "has_synced_char": True, "char_gone": True, "char_locale": None}
+        char_locale = await asyncio.to_thread(
+            _read_locale_file_sync, Path(cm.memory_dir) / synced_name / "prompt_locale.json"
+        )
+        if char_locale is _UNREADABLE:
+            return _UNREADABLE
+        return {"ui": ui_val, "has_synced_char": True, "char_gone": False, "char_locale": char_locale}
 
-    characters = await cm.aload_characters()
+    characters = await _aload_characters_strict(cm)
     if storage in ("user_profile", "user_rename"):
         profile = characters.get(_service._CHARACTER_USER_KEY)
         return dict(profile) if isinstance(profile, dict) else {}
@@ -194,7 +238,8 @@ def _state_equals(spec: SettingSpec, row: dict[str, Any], actual: Any, which: st
     if storage == "screenshot":
         return bool(actual) == bool(value)
     if storage == "ui_language":
-        return _norm_language(actual) == _norm_language(value)
+        ui_actual = actual["ui"] if isinstance(actual, dict) else actual
+        return _norm_language(ui_actual) == _norm_language(value)
     if storage == "user_profile":
         return _subset_matches(actual, value)
     if storage == "user_rename":
@@ -218,7 +263,7 @@ def _state_equals(spec: SettingSpec, row: dict[str, Any], actual: Any, which: st
 
 
 async def classify_disk_state(spec: SettingSpec, row: dict[str, Any], cm: Any) -> str:
-    """Return ``"new"``, ``"old"``, ``"diverged"`` or ``"unreadable"`` for an in-progress row."""
+    """Return ``"new"``, ``"new_ui_only"``, ``"old"``, ``"diverged"`` or ``"unreadable"``."""
     try:
         actual = await _read_disk_state(spec, row, cm)
     except asyncio.CancelledError:
@@ -229,6 +274,30 @@ async def classify_disk_state(spec: SettingSpec, row: dict[str, Any], cm: Any) -
     if actual is _UNREADABLE:
         return "unreadable"
     if actual is _GONE:
+        return "diverged"
+    if spec.storage == "ui_language" and isinstance(actual, dict) and actual.get("has_synced_char"):
+        meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+        ui_new = _norm_language(actual["ui"]) == _norm_language(row.get("new_value"))
+        ui_old = _norm_language(actual["ui"]) == _norm_language(row.get("old_value"))
+        if actual.get("char_gone"):
+            return "diverged"
+        char_locale = actual.get("char_locale")
+        char_to = _norm_language(meta.get("synced_character_language_to"))
+        char_from = _norm_language(meta.get("synced_character_language_from"))
+        char_matches_to = char_locale == char_to
+        char_matches_from = char_locale == char_from
+        both_new = ui_new and char_matches_to
+        both_old = ui_old and char_matches_from
+        if both_new and both_old:
+            return "new" if row.get("reverts_change_id") else "old"
+        if both_new:
+            return "new"
+        if both_old:
+            return "old"
+        # Forward UI change persisted while synced character still holds its prior locale:
+        # promote as UI-only (stripping synced-character metadata) so normal undo still works.
+        if ui_new and not ui_old and char_matches_from and not row.get("reverts_change_id"):
+            return "new_ui_only"
         return "diverged"
     matches_new = _state_equals(spec, row, actual, "new")
     matches_old = _state_equals(spec, row, actual, "old")
@@ -268,8 +337,9 @@ async def _default_wait_for_memory_ready(
                 return True
         except asyncio.CancelledError:
             raise
-        except Exception:
-            pass
+        except Exception as exc:
+            # Memory server is not ready yet; keep polling with backoff until timeout.
+            logger.debug("self_settings reconcile waiting for memory server /health: %s", exc)
         await asyncio.sleep(delay)
         delay = min(delay * 2, 2.0)
     return False
@@ -309,10 +379,14 @@ def _clear_recent_if_unchanged_sync(
     recent_path: Path,
     baseline: dict[str, Any],
     startup_wall_ts: float,
+    *,
+    is_session_busy: Callable[[], bool] | None = None,
 ) -> str:
-    """Empty ``recent.json`` only if it is exactly what it was when this process started."""
+    """Empty ``recent.json`` only if it is still the exact pre-change history and no session is active."""
     try:
         with recent_file_access(recent_path, expected_generation=baseline["generation"]) as resolved:
+            if callable(is_session_busy) and is_session_busy():
+                return "session_active"
             if not os.path.exists(resolved):
                 return "already_empty"
             if get_recent_content_version_unlocked(resolved) != baseline.get("content_version"):
@@ -337,11 +411,15 @@ def _clear_recent_if_unchanged_sync(
         return "recent_deleted"
 
 
-def _session_busy(session_manager: Any, name: str) -> bool:
+def _resolve_session_mgr(session_manager: Any, name: str) -> Any:
     try:
-        mgr = _service.resolve_session_manager(session_manager).get(name)
+        return _service.resolve_session_manager(session_manager).get(name)
     except Exception:
-        return False
+        return None
+
+
+def _session_busy(session_manager: Any, name: str) -> bool:
+    mgr = _resolve_session_mgr(session_manager, name)
     return bool(
         mgr is not None
         and (getattr(mgr, "is_active", False) or getattr(mgr, "is_starting", False))
@@ -366,6 +444,15 @@ async def _recover_recent_clears(
     for row in rows:
         cid = str(row["change_id"])
         name = str(row.get("lanlan_name") or "")
+        expected_sha = row.get("recent_baseline_sha256")
+        if expected_sha == "":
+            await ledger.clear_pending_recent_clear(cid, reason="already_empty")
+            summary["recent_skipped"] += 1
+            continue
+        if not isinstance(expected_sha, str) or not expected_sha:
+            await ledger.clear_pending_recent_clear(cid, reason="recent_provenance_missing")
+            summary["recent_skipped"] += 1
+            continue
         recent_path = Path(cm.memory_dir) / name / "recent.json"
         try:
             baseline = await asyncio.to_thread(_recent_snapshot_sync, recent_path)
@@ -373,12 +460,16 @@ async def _recover_recent_clears(
             await ledger.clear_pending_recent_clear(cid, reason="recent_deleted")
             summary["recent_skipped"] += 1
             continue
-        except OSError as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             logger.warning("self_settings reconcile could not read recent history of %s: %s", name, exc)
             summary["deferred"] += 1
             continue
         if baseline["is_empty"]:
             await ledger.clear_pending_recent_clear(cid, reason="already_empty")
+            summary["recent_skipped"] += 1
+            continue
+        if baseline["sha256"] != expected_sha:
+            await ledger.clear_pending_recent_clear(cid, reason="recent_provenance_mismatch")
             summary["recent_skipped"] += 1
             continue
         if baseline["mtime"] is not None and baseline["mtime"] > startup_wall_ts:
@@ -402,49 +493,70 @@ async def _recover_recent_clears(
         cid = str(row["change_id"])
         name = str(row.get("lanlan_name") or "")
         meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
-        reason: str | None
+        deferred_row = False
+        reason: str | None = None
+
+        async def _verify_and_clear(*, admission_serialized: bool) -> str | None:
+            nonlocal deferred_row
+            if not admission_serialized and _session_busy(session_manager, name):
+                return "session_active"
+            try:
+                characters = await _aload_characters_strict(cm)
+            except Exception as exc:
+                logger.warning("self_settings reconcile could not read characters: %s", exc)
+                deferred_row = True
+                return None
+            if not admission_serialized and _session_busy(session_manager, name):
+                return "session_active"
+            payload = _character_payload(characters, name)
+            recorded_uid = str(meta.get("character_uid") or "").strip() or None
+            committed = meta.get("committed_persona_override", _MISSING)
+            if payload is None or (
+                recorded_uid is not None and _service._read_character_uid(payload) != recorded_uid
+            ):
+                return "character_changed"
+            if committed is not _MISSING and _service._json_hash(
+                get_reserved(payload, "persona_override", default=None)
+            ) != _service._json_hash(committed):
+                return "persona_changed"
+            try:
+                assert_cloudsave_writable(
+                    cm, operation="save", target=f"memory/{name}/recent.json"
+                )
+            except MaintenanceModeError:
+                # Cloud maintenance is running: leave the flag set for the next start.
+                deferred_row = True
+                return None
+            busy_cb = None if admission_serialized else (lambda: _session_busy(session_manager, name))
+            try:
+                return await asyncio.to_thread(
+                    _clear_recent_if_unchanged_sync,
+                    recent_path,
+                    baseline,
+                    startup_wall_ts,
+                    is_session_busy=busy_cb,
+                )
+            except (OSError, UnicodeDecodeError) as exc:
+                logger.warning(
+                    "self_settings reconcile could not clear recent history of %s: %s", name, exc
+                )
+                deferred_row = True
+                return None
+
         async with _service._PERSONA_PRESET_SETTING_LOCK:
             async with character_config_mutation_lock:
-                reason = None
-                if _session_busy(session_manager, name):
-                    reason = "session_active"
+                mgr = _resolve_session_mgr(session_manager, name)
+                idle_runner = getattr(mgr, "run_while_session_idle", None) if mgr is not None else None
+                if callable(idle_runner):
+                    admitted, outcome = await idle_runner(
+                        lambda: _verify_and_clear(admission_serialized=True)
+                    )
+                    reason = outcome if admitted else "session_active"
                 else:
-                    try:
-                        characters = await cm.aload_characters()
-                    except Exception as exc:
-                        logger.warning("self_settings reconcile could not read characters: %s", exc)
-                        summary["deferred"] += 1
-                        continue
-                    payload = _character_payload(characters, name)
-                    recorded_uid = str(meta.get("character_uid") or "").strip() or None
-                    committed = meta.get("committed_persona_override", _MISSING)
-                    if payload is None or (
-                        recorded_uid is not None and _service._read_character_uid(payload) != recorded_uid
-                    ):
-                        reason = "character_changed"
-                    elif committed is not _MISSING and _service._json_hash(
-                        get_reserved(payload, "persona_override", default=None)
-                    ) != _service._json_hash(committed):
-                        reason = "persona_changed"
-                if reason is None:
-                    try:
-                        assert_cloudsave_writable(
-                            cm, operation="save", target=f"memory/{name}/recent.json"
-                        )
-                    except MaintenanceModeError:
-                        # Cloud maintenance is running: leave the flag set for the next start.
-                        summary["deferred"] += 1
-                        continue
-                    try:
-                        reason = await asyncio.to_thread(
-                            _clear_recent_if_unchanged_sync, recent_path, baseline, startup_wall_ts
-                        )
-                    except OSError as exc:
-                        logger.warning(
-                            "self_settings reconcile could not clear recent history of %s: %s", name, exc
-                        )
-                        summary["deferred"] += 1
-                        continue
+                    reason = await _verify_and_clear(admission_serialized=False)
+        if deferred_row:
+            summary["deferred"] += 1
+            continue
         await ledger.clear_pending_recent_clear(cid, reason=reason)
         if reason == "cleared":
             summary["recent_cleared"] += 1
@@ -455,6 +567,12 @@ async def _recover_recent_clears(
 # ---------------------------------------------------------------------------
 # Entry points
 # ---------------------------------------------------------------------------
+
+
+def _strip_ui_sync_metadata(meta: dict[str, Any] | None) -> dict[str, Any]:
+    cleaned = {k: v for k, v in (meta or {}).items() if k not in _UI_SYNC_META_KEYS}
+    cleaned["partial_ui_only_recovered"] = True
+    return cleaned
 
 
 async def _settle_in_progress(
@@ -475,9 +593,13 @@ async def _settle_in_progress(
     if verdict == "unreadable":
         summary["deferred"] += 1
         return "deferred"
-    if verdict == "new":
+    if verdict in ("new", "new_ui_only"):
+        finalize_kwargs: dict[str, Any] = {"stamp_applied_at": False}
+        if verdict == "new_ui_only":
+            meta = row.get("metadata") if isinstance(row.get("metadata"), dict) else None
+            finalize_kwargs["metadata"] = _strip_ui_sync_metadata(meta)
         try:
-            await ledger.finalize_change(cid)
+            await ledger.finalize_change(cid, **finalize_kwargs)
         except RuntimeError as exc:
             if str(exc) == "revert_target_not_applied":
                 await ledger.mark_abandoned(cid, reason="revert_target_already_reverted")

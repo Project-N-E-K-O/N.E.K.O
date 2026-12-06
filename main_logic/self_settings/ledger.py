@@ -79,7 +79,9 @@ CREATE TABLE IF NOT EXISTS setting_changes (
     created_at TEXT NOT NULL,
     reverts_change_id TEXT,
     pending_recent_clear INTEGER NOT NULL DEFAULT 0,
-    owner_id TEXT
+    owner_id TEXT,
+    applied_at TEXT,
+    recent_baseline_sha256 TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_setting_changes_created_at
     ON setting_changes (created_at DESC);
@@ -98,6 +100,8 @@ _MIGRATED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("reverts_change_id", "TEXT"),
     ("pending_recent_clear", "INTEGER NOT NULL DEFAULT 0"),
     ("owner_id", "TEXT"),
+    ("applied_at", "TEXT"),
+    ("recent_baseline_sha256", "TEXT"),
 )
 
 # Partial index: only the rare rows that still need reconciliation are indexed, so the
@@ -147,6 +151,8 @@ def _row_to_reconcile_dict(row: sqlite3.Row) -> dict[str, Any]:
     data["reverts_change_id"] = row["reverts_change_id"]
     data["pending_recent_clear"] = bool(row["pending_recent_clear"])
     data["owner_id"] = row["owner_id"]
+    data["applied_at"] = row["applied_at"]
+    data["recent_baseline_sha256"] = row["recent_baseline_sha256"]
     return data
 
 
@@ -239,8 +245,8 @@ class SelfSettingsLedger:
                     INSERT INTO setting_changes (
                         change_id, lanlan_name, setting_key, target_scope, risk, via,
                         old_value_json, new_value_json, restarts_session, clears_recent_history,
-                        status, reverted_by_change_id, metadata_json, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)
+                        status, reverted_by_change_id, metadata_json, created_at, applied_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)
                     """,
                     (
                         cid,
@@ -256,6 +262,7 @@ class SelfSettingsLedger:
                         status,
                         meta_json,
                         created_at,
+                        created_at if status == STATUS_APPLIED else None,
                     ),
                 )
                 if reverts_change_id:
@@ -338,6 +345,7 @@ class SelfSettingsLedger:
         metadata: dict[str, Any] | None,
         pending_recent_clear: bool,
         owner_id: str | None,
+        recent_baseline_sha256: str | None,
     ) -> dict[str, Any]:
         cid = change_id or f"sc-{uuid.uuid4().hex[:12]}"
         with closing(self._connect_sync()) as conn:
@@ -361,8 +369,9 @@ class SelfSettingsLedger:
                         change_id, lanlan_name, setting_key, target_scope, risk, via,
                         old_value_json, new_value_json, restarts_session, clears_recent_history,
                         status, reverted_by_change_id, metadata_json, created_at,
-                        reverts_change_id, pending_recent_clear, owner_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', NULL, ?, ?, ?, ?, ?)
+                        reverts_change_id, pending_recent_clear, owner_id, applied_at,
+                        recent_baseline_sha256
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'in_progress', NULL, ?, ?, ?, ?, ?, NULL, ?)
                     """,
                     (
                         cid,
@@ -380,6 +389,7 @@ class SelfSettingsLedger:
                         reverts_change_id or None,
                         1 if pending_recent_clear else 0,
                         owner_id or get_process_owner_id(),
+                        recent_baseline_sha256,
                     ),
                 )
                 conn.commit()
@@ -410,6 +420,7 @@ class SelfSettingsLedger:
         metadata: dict[str, Any] | None = None,
         pending_recent_clear: bool = False,
         owner_id: str | None = None,
+        recent_baseline_sha256: str | None = None,
     ) -> dict[str, Any]:
         """Record an ``in_progress`` row before the setting itself is written.
 
@@ -432,6 +443,61 @@ class SelfSettingsLedger:
             metadata=metadata,
             pending_recent_clear=pending_recent_clear,
             owner_id=owner_id,
+            recent_baseline_sha256=recent_baseline_sha256,
+        )
+
+    def _update_in_progress_values_sync(
+        self,
+        change_id: str,
+        *,
+        old_value: Any,
+        new_value: Any,
+        metadata: Any,
+        recent_baseline_sha256: Any,
+    ) -> bool:
+        sets: list[str] = []
+        params: list[Any] = []
+        if old_value is not _UNSET:
+            sets.append("old_value_json = ?")
+            params.append(_dump_json(old_value))
+        if new_value is not _UNSET:
+            sets.append("new_value_json = ?")
+            params.append(_dump_json(new_value))
+        if metadata is not _UNSET:
+            sets.append("metadata_json = ?")
+            params.append(_dump_json(metadata) if metadata is not None else None)
+        if recent_baseline_sha256 is not _UNSET:
+            sets.append("recent_baseline_sha256 = ?")
+            params.append(recent_baseline_sha256)
+        if not sets:
+            return True
+        params.append(change_id)
+        with closing(self._connect_sync()) as conn:
+            cursor = conn.execute(
+                f"UPDATE setting_changes SET {', '.join(sets)} "
+                "WHERE change_id = ? AND status = 'in_progress'",
+                params,
+            )
+            conn.commit()
+            return cursor.rowcount > 0
+
+    async def update_in_progress_values(
+        self,
+        change_id: str,
+        *,
+        old_value: Any = _UNSET,
+        new_value: Any = _UNSET,
+        metadata: Any = _UNSET,
+        recent_baseline_sha256: Any = _UNSET,
+    ) -> bool:
+        """Refresh an ``in_progress`` row's baseline before a CAS retry write."""
+        return await asyncio.to_thread(
+            self._update_in_progress_values_sync,
+            change_id,
+            old_value=old_value,
+            new_value=new_value,
+            metadata=metadata,
+            recent_baseline_sha256=recent_baseline_sha256,
         )
 
     def _finalize_change_sync(
@@ -444,6 +510,8 @@ class SelfSettingsLedger:
         restarts_session: bool | None,
         clears_recent_history: bool | None,
         pending_recent_clear: bool | None,
+        recent_baseline_sha256: Any,
+        stamp_applied_at: bool,
     ) -> dict[str, Any]:
         with closing(self._connect_sync()) as conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -456,6 +524,9 @@ class SelfSettingsLedger:
                     raise RuntimeError("change_not_in_progress")
                 sets = ["status = 'applied'"]
                 params: list[Any] = []
+                if stamp_applied_at:
+                    sets.append("applied_at = ?")
+                    params.append(_utc_now_iso())
                 if old_value is not _UNSET:
                     sets.append("old_value_json = ?")
                     params.append(_dump_json(old_value))
@@ -474,6 +545,9 @@ class SelfSettingsLedger:
                 if pending_recent_clear is not None:
                     sets.append("pending_recent_clear = ?")
                     params.append(1 if pending_recent_clear else 0)
+                if recent_baseline_sha256 is not _UNSET:
+                    sets.append("recent_baseline_sha256 = ?")
+                    params.append(recent_baseline_sha256)
                 params.append(change_id)
                 conn.execute(
                     f"UPDATE setting_changes SET {', '.join(sets)} "
@@ -513,6 +587,8 @@ class SelfSettingsLedger:
         restarts_session: bool | None = None,
         clears_recent_history: bool | None = None,
         pending_recent_clear: bool | None = None,
+        recent_baseline_sha256: Any = _UNSET,
+        stamp_applied_at: bool = True,
     ) -> dict[str, Any]:
         """Promote an ``in_progress`` row to ``applied`` (and mark its undo target reverted)."""
         return await asyncio.to_thread(
@@ -524,6 +600,8 @@ class SelfSettingsLedger:
             restarts_session=restarts_session,
             clears_recent_history=clears_recent_history,
             pending_recent_clear=pending_recent_clear,
+            recent_baseline_sha256=recent_baseline_sha256,
+            stamp_applied_at=stamp_applied_at,
         )
 
     def _abort_in_progress_sync(self, change_id: str) -> bool:
@@ -552,8 +630,9 @@ class SelfSettingsLedger:
                 parsed = json.loads(raw)
                 if isinstance(parsed, dict):
                     merged.update(parsed)
-            except (ValueError, TypeError):
-                pass
+            except (ValueError, TypeError) as exc:
+                # Ignore corrupt legacy metadata_json and merge new keys onto an empty dict.
+                logger.debug("self_settings ledger ignored corrupt metadata_json during merge: %s", exc)
         merged.update(extra)
         return _dump_json(merged)
 
@@ -775,7 +854,12 @@ class SelfSettingsLedger:
         cutoff_dt = upper_dt - timedelta(seconds=float(within_seconds))
         upper = upper_dt.isoformat(timespec="microseconds").replace("+00:00", "Z")
         cutoff = cutoff_dt.isoformat(timespec="microseconds").replace("+00:00", "Z")
-        clauses = ["status = 'applied'", "setting_key = ?", "created_at >= ?", "created_at <= ?"]
+        clauses = [
+            "status = 'applied'",
+            "setting_key = ?",
+            "COALESCE(applied_at, created_at) >= ?",
+            "COALESCE(applied_at, created_at) <= ?",
+        ]
         params: list[Any] = [setting_key, cutoff, upper]
         if not include_rollbacks:
             clauses.append("via != 'rollback'")
@@ -784,7 +868,7 @@ class SelfSettingsLedger:
             params.append(lanlan_name)
         sql = (
             f"SELECT * FROM setting_changes WHERE {' AND '.join(clauses)} "
-            "ORDER BY created_at DESC, rowid DESC LIMIT 1"
+            "ORDER BY COALESCE(applied_at, created_at) DESC, rowid DESC LIMIT 1"
         )
         with closing(self._connect_sync()) as conn:
             row = conn.execute(sql, params).fetchone()

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -193,7 +194,15 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     async def _persist_ui(normalized: str) -> dict[str, Any]:
         prefs.ui_language = normalized
-        return {"success": True, "language": normalized}
+        path = _locale_file(cm)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"language": normalized}), encoding="utf-8")
+        return {
+            "success": True,
+            "language": normalized,
+            "character_name": "Lanlan",
+            "conversation_sync": {"success": True, "language": normalized, "previous_language": None},
+        }
 
     async def _read_char_lang(_name: str) -> str | None:
         return _read_locale(cm)
@@ -332,7 +341,24 @@ def _recent_content(env: Any) -> Any:
     return json.loads(_recent_path(env).read_text(encoding="utf-8"))
 
 
-async def _begin_persona(env: Any, *, finalize: bool = False, uid: str | None = "uid-1") -> str:
+def _recent_sha256(env: Any) -> str:
+    path = _recent_path(env)
+    if not path.exists():
+        return ""
+    raw = path.read_text(encoding="utf-8")
+    if not raw.strip() or json.loads(raw) == []:
+        return ""
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+async def _begin_persona(
+    env: Any,
+    *,
+    finalize: bool = False,
+    uid: str | None = "uid-1",
+    recent_baseline_sha256: str | None = None,
+    use_current_recent_sha: bool = True,
+) -> str:
     override = _persona_override()
     meta: dict[str, Any] = {
         "previous_persona_override": None,
@@ -340,6 +366,7 @@ async def _begin_persona(env: Any, *, finalize: bool = False, uid: str | None = 
     }
     if uid is not None:
         meta["character_uid"] = uid
+    sha = _recent_sha256(env) if (use_current_recent_sha and recent_baseline_sha256 is None) else recent_baseline_sha256
     row = await _begin(
         env,
         "character.persona_preset",
@@ -349,6 +376,7 @@ async def _begin_persona(env: Any, *, finalize: bool = False, uid: str | None = 
         clears_recent_history=True,
         metadata=meta,
         pending_recent_clear=True,
+        recent_baseline_sha256=sha,
     )
     if finalize:
         await env.ledger.finalize_change(row["change_id"])
@@ -479,7 +507,7 @@ async def test_legacy_schema_migrates_without_losing_rows(tmp_path: Path) -> Non
     columns = {r[1] for r in conn.execute("PRAGMA table_info(setting_changes)")}
     indexes = {r[1] for r in conn.execute("SELECT * FROM sqlite_master WHERE type='index'")}
     conn.close()
-    assert {"metadata_json", "reverts_change_id", "pending_recent_clear", "owner_id"} <= columns
+    assert {"metadata_json", "reverts_change_id", "pending_recent_clear", "owner_id", "applied_at", "recent_baseline_sha256"} <= columns
     assert "idx_setting_changes_pending_reconcile" in indexes
 
     row = await ledger.begin_change(
@@ -752,14 +780,22 @@ async def test_diverged_value_is_abandoned_and_stays_out_of_sight(env: Any) -> N
 
 
 @pytest.mark.asyncio
-async def test_deleted_or_replaced_character_is_abandoned_and_recent_history_is_kept(env: Any) -> None:
+async def test_replaced_character_uid_mismatch_and_deleted_character_are_each_abandoned(env: Any) -> None:
+    # (a) Same-named character still exists, but with a new UID -> abandoned via UID mismatch.
     _set_persona(env, _persona_override(), uid="uid-new")
     seeded = _seed_recent(env)
     stale_uid = await _begin_persona(env, uid="uid-old")
+    summary_replaced = await _reconcile(env)
+    assert summary_replaced["abandoned"] == 1
+    assert [r["change_id"] for r in await _internal(env, "abandoned")] == [stale_uid]
+    assert await env.ledger.list_pending_reconciliation() == []
+    assert json.loads(seeded.read_text(encoding="utf-8")) == _RECENT_PAYLOAD
+
+    # (b) Character removed altogether -> abandoned via missing character.
     del env.cm.characters[CATGIRLS]["Lanlan"]
-    gone = await _begin_persona(env, uid="uid-1")
-    summary = await _reconcile(env)
-    assert summary["abandoned"] == 2
+    gone = await _begin_persona(env, uid="uid-new", use_current_recent_sha=False, recent_baseline_sha256="deadbeef")
+    summary_deleted = await _reconcile(env)
+    assert summary_deleted["abandoned"] == 1
     assert {r["change_id"] for r in await _internal(env, "abandoned")} == {stale_uid, gone}
     assert await env.ledger.list_pending_reconciliation() == []
     assert json.loads(seeded.read_text(encoding="utf-8")) == _RECENT_PAYLOAD
@@ -842,6 +878,7 @@ async def test_persona_recovery_covers_a_revert_to_no_preset(env: Any) -> None:
             "character_uid": "uid-1",
         },
         pending_recent_clear=True,
+        recent_baseline_sha256=_recent_sha256(env),
     )
     summary = await _reconcile(env)
     assert summary["applied"] == 1 and summary["recent_cleared"] == 1
@@ -1083,3 +1120,483 @@ def test_main_server_schedules_after_the_storage_gate_and_stops_before_the_http_
     assert close < source.index("aclose_internal_http_client,", shutdown)
     # It is a lazy, function-local import: nothing is imported at module load.
     assert "\nfrom main_logic.self_settings.reconcile import" not in source
+
+
+# ---------------------------------------------------------------------------
+# 12. Review-hardening invariants (strict reads, provenance, UI sync, admission, CAS)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_latest_recent_applied_uses_completion_time_and_reconcile_preserves_created_at(
+    env: Any,
+) -> None:
+    row = await _begin(env, "subtitleEnabled", old_value=False, new_value=True)
+    # Backdate created_at outside a 60s window while finalizing right now.
+    conn = sqlite3.connect(str(env.ledger.resolve_db_path()))
+    conn.execute(
+        "UPDATE setting_changes SET created_at = '2026-01-01T00:00:00.000000Z' WHERE change_id = ?",
+        (row["change_id"],),
+    )
+    conn.commit()
+    conn.close()
+
+    await env.ledger.finalize_change(row["change_id"])
+    recent = await env.ledger.latest_recent_applied_change(
+        "Lanlan", "subtitleEnabled", within_seconds=60.0
+    )
+    assert recent is not None and recent["change_id"] == row["change_id"]
+
+    # Startup reconciliation promotes with stamp_applied_at=False so an old crash leftover
+    # does not masquerade as a fresh change right after restart.
+    old_crash = await _begin(env, "focusModeEnabled", old_value=False, new_value=True)
+    conn = sqlite3.connect(str(env.ledger.resolve_db_path()))
+    conn.execute(
+        "UPDATE setting_changes SET created_at = '2026-01-01T00:00:00.000000Z' WHERE change_id = ?",
+        (old_crash["change_id"],),
+    )
+    conn.commit()
+    conn.close()
+    env.prefs.settings["focusModeEnabled"] = True
+    assert (await _reconcile(env))["applied"] == 1
+    assert (
+        await env.ledger.latest_recent_applied_change("Lanlan", "focusModeEnabled", within_seconds=60.0)
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_corrupt_preference_screenshot_locale_and_characters_defer_instead_of_dropping_intent(
+    env: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from utils import preferences as prefs_mod, screenshot_store
+
+    # 1. Corrupt user_preferences.json -> strict conversation & UI readers raise -> deferred.
+    bad_prefs = tmp_path / "user_preferences.json"
+    bad_prefs.write_text("{corrupt", encoding="utf-8")
+    monkeypatch.setattr(prefs_mod, "_get_active_preferences_path", lambda: str(bad_prefs))
+    monkeypatch.setattr(
+        service,
+        "aload_global_conversation_settings_snapshot",
+        prefs_mod.aload_global_conversation_settings_snapshot,
+    )
+    monkeypatch.setattr(service, "aload_ui_language_override", prefs_mod.aload_ui_language_override)
+    conv_row = await _begin(env, "subtitleEnabled", old_value=False, new_value=True)
+    ui_row = await _begin(env, "ui.language", old_value=None, new_value="ja")
+
+    # 2. Corrupt screenshot_config.json -> strict screenshot reader raises -> deferred.
+    bad_shot_cm = SimpleNamespace(
+        load_json_config=lambda _fn: (_ for _ in ()).throw(json.JSONDecodeError("bad", "", 0))
+    )
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda: bad_shot_cm)
+    monkeypatch.setattr(service, "is_local_save_enabled", screenshot_store.is_local_save_enabled)
+    shot_row = await _begin(env, "screenshot.local_save_enabled", old_value=False, new_value=True)
+
+    # 3. Corrupt prompt_locale.json -> _read_locale_file_sync returns _UNREADABLE -> deferred.
+    loc_path = _locale_file(env.cm)
+    loc_path.parent.mkdir(parents=True, exist_ok=True)
+    loc_path.write_text("{bad json", encoding="utf-8")
+    char_lang_row = await _begin(
+        env,
+        "character.language_preference",
+        target_scope="character:Lanlan",
+        old_value="zh-CN",
+        new_value="ja",
+        metadata={"previous_explicit_durable": None},
+    )
+
+    # 4. Corrupt characters.json -> strict aload_characters raises -> deferred.
+    orig_aload_chars = env.cm.aload_characters
+
+    async def _corrupt_aload_chars(*, require_authoritative: bool = False) -> dict[str, Any]:
+        if require_authoritative:
+            raise json.JSONDecodeError("bad chars", "", 0)
+        return await orig_aload_chars()
+
+    monkeypatch.setattr(env.cm, "aload_characters", _corrupt_aload_chars)
+    voice_row = await _begin(
+        env,
+        "character.voice_id",
+        target_scope="character:Lanlan",
+        old_value="voice-default",
+        new_value="voice-warm",
+    )
+
+    summary = await _reconcile(env)
+    assert summary["deferred"] == 5
+    assert summary["aborted"] == 0 and summary["applied"] == 0 and summary["abandoned"] == 0
+    remaining = {r["change_id"] for r in await _internal(env, "in_progress")}
+    assert remaining == {
+        conv_row["change_id"],
+        ui_row["change_id"],
+        shot_row["change_id"],
+        char_lang_row["change_id"],
+        voice_row["change_id"],
+    }
+
+
+@pytest.mark.asyncio
+async def test_ui_language_split_write_promotes_ui_only_and_stays_cleanly_undoable(env: Any) -> None:
+    # Seed Lanlan's durable locale to en-US, UI override is already ja-JP (crashed before char sync).
+    loc_path = _locale_file(env.cm)
+    loc_path.parent.mkdir(parents=True, exist_ok=True)
+    loc_path.write_text(json.dumps({"language": "en-US"}), encoding="utf-8")
+    set_reserved(_lanlan(env), "character_uid", "uid-1")
+    env.prefs.ui_language = "ja-JP"
+
+    row = await _begin(
+        env,
+        "ui.language",
+        old_value="en-US",
+        new_value="ja-JP",
+        metadata={
+            "synced_character_name": "Lanlan",
+            "synced_character_language_from": "en-US",
+            "synced_character_language_to": "ja-JP",
+            "synced_character_uid": "uid-1",
+        },
+    )
+    summary = await _reconcile(env)
+    assert summary["applied"] == 1
+    settled = await env.ledger.get_change(row["change_id"])
+    assert settled is not None and settled["status"] == "applied"
+    assert "synced_character_name" not in (settled["metadata"] or {})
+    assert (settled["metadata"] or {}).get("partial_ui_only_recovered") is True
+
+    # Ordinary (non-forced) undo now restores UI cleanly without hitting setting_drifted
+    # and without mutating Lanlan's locale.
+    rb = await service.rollback_change(
+        row["change_id"], force=False, session_manager=env.sm, ledger=env.ledger
+    )
+    assert rb["success"] is True and rb["status_code"] == 200
+    assert env.prefs.ui_language == "en-US"
+    assert _read_locale(env.cm) == "en-US"
+
+
+@pytest.mark.asyncio
+async def test_ui_language_persist_hook_jsonresponse_failed_rollback_retains_in_progress_row(
+    env: Any,
+) -> None:
+    from fastapi.responses import JSONResponse
+
+    env.prefs.ui_language = "en-US"
+    loc_path = _locale_file(env.cm)
+    loc_path.parent.mkdir(parents=True, exist_ok=True)
+    loc_path.write_text(json.dumps({"language": "en-US"}), encoding="utf-8")
+    set_reserved(_lanlan(env), "character_uid", "uid-1")
+
+    async def _split_persist(normalized: str) -> JSONResponse:
+        # UI persisted to normalized, character sync failed, and UI rollback also failed.
+        env.prefs.ui_language = normalized
+        return JSONResponse(
+            {
+                "success": False,
+                "error": "sync failed and rollback failed",
+                "ui_language": normalized,
+                "ui_language_rollback_succeeded": False,
+                "partial_persistence": True,
+            },
+            status_code=500,
+        )
+
+    configure_host(persist_ui_language_and_sync=_split_persist)
+    gen_before = service.get_settings_write_generation("Lanlan")
+    res = await _apply(env, "ui.language", "ja")
+    assert res["success"] is False
+    assert service.get_settings_write_generation("Lanlan") == gen_before + 1
+    leftovers = await _internal(env, "in_progress")
+    assert len(leftovers) == 1
+    # Startup reconciliation settles the split UI write cleanly as UI-only.
+    summary = await _reconcile(env)
+    assert summary["applied"] == 1
+    settled = await env.ledger.get_change(leftovers[0]["change_id"])
+    assert settled is not None and settled["status"] == "applied"
+    assert (settled["metadata"] or {}).get("partial_ui_only_recovered") is True
+
+    # Conversely, when the hook confirms rollback_succeeded=True, the in_progress row IS aborted.
+    env.prefs.ui_language = "en-US"
+
+    async def _rolled_back_persist(_normalized: str) -> JSONResponse:
+        return JSONResponse(
+            {
+                "success": False,
+                "error": "sync failed",
+                "ui_language": "en-US",
+                "ui_language_rollback_succeeded": True,
+            },
+            status_code=500,
+        )
+
+    configure_host(persist_ui_language_and_sync=_rolled_back_persist)
+    res2 = await _apply(env, "ui.language", "ja")
+    assert res2["success"] is False
+    assert await _internal(env, "in_progress") == []
+
+
+@pytest.mark.asyncio
+async def test_corrupt_utf8_recent_file_defers_only_that_character(env: Any) -> None:
+    # Add a second character with a healthy recent.json.
+    env.cm.characters[CATGIRLS]["Mimi"] = {PROFILE_NAME: "Mimi", "_reserved": {}}
+    set_reserved(env.cm.characters[CATGIRLS]["Mimi"], "persona_override", _persona_override())
+    set_reserved(env.cm.characters[CATGIRLS]["Mimi"], "character_uid", "uid-mimi")
+    _set_persona(env, _persona_override())
+
+    bad_path = _recent_path(env)
+    bad_path.parent.mkdir(parents=True, exist_ok=True)
+    bad_path.write_bytes(b"\xff\xfe\xfd")
+
+    good_path = env.cm.memory_dir / "Mimi" / "recent.json"
+    write_recent_payload(good_path, _RECENT_PAYLOAD)
+    good_sha = hashlib.sha256(good_path.read_text(encoding="utf-8").encode("utf-8")).hexdigest()
+
+    await _begin(
+        env,
+        "character.persona_preset",
+        lanlan_name="Lanlan",
+        target_scope="character:Lanlan",
+        new_value="p",
+        metadata={"previous_persona_override": None, "committed_persona_override": _persona_override(), "character_uid": "uid-1"},
+        pending_recent_clear=True,
+        recent_baseline_sha256="deadbeef",
+    )
+    await _begin(
+        env,
+        "character.persona_preset",
+        lanlan_name="Mimi",
+        target_scope="character:Mimi",
+        new_value="p",
+        metadata={"previous_persona_override": None, "committed_persona_override": _persona_override(), "character_uid": "uid-mimi"},
+        pending_recent_clear=True,
+        recent_baseline_sha256=good_sha,
+    )
+    summary = await _reconcile(env)
+    assert summary["deferred"] == 1
+    assert summary["recent_cleared"] == 1
+    assert json.loads(good_path.read_text(encoding="utf-8")) == []
+    pending = await env.ledger.list_pending_reconciliation()
+    assert [r["lanlan_name"] for r in pending] == ["Lanlan"]
+
+
+@pytest.mark.asyncio
+async def test_persona_provenance_protects_new_conversation_after_clear_flag_failure_or_deferral(
+    env: Any,
+) -> None:
+    # Scenario: normal clear succeeded (or recovery deferred), flag stayed set, user completed
+    # a brand-new conversation before restarting -> next startup MUST NOT wipe it.
+    _set_persona(env, _persona_override())
+    _seed_recent(env)
+    cid = await _begin_persona(env, finalize=True)
+
+    # Simulate user having a new conversation before next restart (even predating next startup_wall_ts).
+    new_chat = [{"type": "human", "data": {"content": "brand new chat after preset"}}]
+    write_recent_payload(_recent_path(env), new_chat)
+
+    summary = await _reconcile(env)
+    assert summary["recent_cleared"] == 0 and summary["recent_skipped"] == 1
+    assert _recent_content(env) == new_chat
+    assert await env.ledger.list_pending_reconciliation() == []
+    assert (await env.ledger.get_change(cid))["metadata"]["recent_clear_recovery"] == (
+        "recent_provenance_mismatch"
+    )
+
+
+@pytest.mark.asyncio
+async def test_persona_recovery_serializes_with_session_admission_during_aload_characters(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from main_logic.core.session_lifecycle import SessionOwnershipMixin
+
+    class _RealBarrierMgr(SessionOwnershipMixin):
+        def __init__(self) -> None:
+            self.lock = asyncio.Lock()
+            self.is_active = False
+            self._starting_session_count = 0
+            self.pending_input_data: list[Any] = []
+            self.session = None
+            self._init_session_lifecycle_state()
+
+        @property
+        def is_starting(self) -> bool:
+            return self._starting_session_count > 0
+
+    # (a) Session starts while aload_characters is awaiting -> _wait_session_handoff blocks
+    #     until recovery finishes clearing recent.json, so session sees [] (never torn state).
+    mgr = _RealBarrierMgr()
+    _set_persona(env, _persona_override())
+    _seed_recent(env)
+    await _begin_persona(env, finalize=True)
+
+    aload_entered = asyncio.Event()
+    allow_aload = asyncio.Event()
+    orig_aload = env.cm.aload_characters
+
+    async def _slow_aload() -> dict[str, Any]:
+        aload_entered.set()
+        await allow_aload.wait()
+        return await orig_aload()
+
+    monkeypatch.setattr(env.cm, "aload_characters", _slow_aload)
+    rec_task = asyncio.create_task(_reconcile(env, sm={"Lanlan": mgr}))
+    await asyncio.wait_for(aload_entered.wait(), timeout=2.0)
+
+    # Simulate start_session claiming admission and awaiting _wait_session_handoff.
+    deadline = asyncio.get_running_loop().time() + 5.0
+    op, token = mgr._claim_start_operation(None, "req-1", "text", deadline, advance_generation=False)
+    handoff_done = asyncio.Event()
+
+    async def _handoff() -> None:
+        await mgr._wait_session_handoff(deadline)
+        handoff_done.set()
+
+    handoff_task = asyncio.create_task(_handoff())
+    await asyncio.sleep(0.05)
+    assert not handoff_done.is_set(), "start_session handoff must wait while recovery holds the barrier"
+
+    allow_aload.set()
+    summary = await asyncio.wait_for(rec_task, timeout=2.0)
+    await asyncio.wait_for(handoff_task, timeout=2.0)
+    mgr._finish_start_operation(op, token)
+    assert summary["recent_cleared"] == 1
+    assert _recent_content(env) == []
+
+    # (b) Fallback without run_while_session_idle: session turning starting during aload_characters
+    #     aborts the clear via the post-await / in-lock check.
+    monkeypatch.setattr(env.cm, "aload_characters", orig_aload)
+    _seed_recent(env)
+    cid2 = await _begin_persona(env, finalize=True)
+    plain_mgr = _FakeManager()
+
+    async def _flip_starting_during_aload() -> dict[str, Any]:
+        plain_mgr.is_starting = True
+        return await orig_aload()
+
+    monkeypatch.setattr(env.cm, "aload_characters", _flip_starting_during_aload)
+    summary2 = await _reconcile(env, sm={"Lanlan": plain_mgr})
+    assert summary2["recent_cleared"] == 0 and summary2["recent_skipped"] == 1
+    assert _recent_content(env) == _RECENT_PAYLOAD
+    assert (await env.ledger.get_change(cid2))["metadata"]["recent_clear_recovery"] == "session_active"
+
+
+@pytest.mark.asyncio
+async def test_turn_check_cas_retry_refreshes_in_progress_baseline_and_rechecks_staleness(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. CAS retry on proactive.mode refreshes old_value in the in_progress row before retrying
+    #    when a concurrent writer changes one switch between begin_change and the first save.
+    env.prefs.settings["proactiveChatEnabled"] = True
+    env.prefs.settings["proactiveVisionChatEnabled"] = True
+    initial_rev = env.prefs.revision
+    orig_begin = env.ledger.begin_change
+
+    async def _begin_then_external_edit(**kw: Any) -> dict[str, Any]:
+        row = await orig_begin(**kw)
+        # Concurrent user turns off proactiveChatEnabled after begin_change recorded True.
+        env.prefs.save_versioned({"proactiveChatEnabled": False})
+        return row
+
+    real_finalize = env.ledger.finalize_change
+    monkeypatch.setattr(env.ledger, "begin_change", _begin_then_external_edit)
+    monkeypatch.setattr(env.ledger, "finalize_change", _crash_async)
+    with pytest.raises(_SimulatedCrash):
+        await service._apply_setting_mutation(
+            SETTING_SPECS["proactive.mode"],
+            "off",
+            lanlan_name="Lanlan",
+            lang="en",
+            via="turn_check",
+            cas_revision=initial_rev,
+            turn_check_order=(100.0, 1),
+            session_manager=env.sm,
+            ledger=env.ledger,
+        )
+    monkeypatch.setattr(env.ledger, "begin_change", orig_begin)
+    monkeypatch.setattr(env.ledger, "finalize_change", real_finalize)
+    leftover = (await _internal(env, "in_progress"))[0]
+    # Baseline MUST reflect proactiveChatEnabled=False (not True from before the user's edit!).
+    assert isinstance(leftover["old_value"], dict)
+    assert leftover["old_value"]["proactiveChatEnabled"] is False
+    assert leftover["old_value"]["proactiveVisionChatEnabled"] is True
+
+    # Reconcile and undo -> user's independent proactiveChatEnabled=False MUST stay False.
+    assert (await _reconcile(env))["applied"] == 1
+    rb = await service.rollback_change(
+        leftover["change_id"], force=True, session_manager=env.sm, ledger=env.ledger
+    )
+    assert rb["success"] is True
+    assert env.prefs.settings["proactiveChatEnabled"] is False
+    assert env.prefs.settings["proactiveVisionChatEnabled"] is True
+
+    # 1b. If refreshing the in_progress baseline fails before retry, do NOT dispatch the retry write.
+    env.prefs.settings["proactiveChatEnabled"] = True
+    env.prefs.settings["proactiveVisionChatEnabled"] = True
+    rev_1b = env.prefs.revision
+    orig_update = env.ledger.update_in_progress_values
+
+    async def _boom_update(*_a: Any, **_kw: Any) -> bool:
+        raise RuntimeError("sqlite locked")
+
+    monkeypatch.setattr(env.ledger, "begin_change", _begin_then_external_edit)
+    monkeypatch.setattr(env.ledger, "update_in_progress_values", _boom_update)
+    res_1b = await service._apply_setting_mutation(
+        SETTING_SPECS["proactive.mode"],
+        "off",
+        lanlan_name="Lanlan",
+        lang="en",
+        via="turn_check",
+        cas_revision=rev_1b,
+        turn_check_order=(101.0, 1),
+        session_manager=env.sm,
+        ledger=env.ledger,
+    )
+    monkeypatch.setattr(env.ledger, "begin_change", orig_begin)
+    monkeypatch.setattr(env.ledger, "update_in_progress_values", orig_update)
+    assert res_1b == {"success": False, "error": "ledger_write_failed"}
+    # Retry write was never dispatched: proactiveVisionChatEnabled stayed True.
+    assert env.prefs.settings["proactiveVisionChatEnabled"] is True
+    assert await _internal(env, "in_progress") == []
+
+    # 2. Staleness flipping during begin_change aborts BEFORE dispatching conversation or screenshot write.
+    for key, target in (("subtitleEnabled", True), ("screenshot.local_save_enabled", True)):
+        stale_flag = {"v": False}
+
+        async def _begin_then_stale(**kw: Any) -> dict[str, Any]:
+            row = await orig_begin(**kw)
+            stale_flag["v"] = True
+            return row
+
+        monkeypatch.setattr(env.ledger, "begin_change", _begin_then_stale)
+        res = await service._apply_setting_mutation(
+            SETTING_SPECS[key],
+            target,
+            lanlan_name="Lanlan",
+            lang="en",
+            via="turn_check",
+            abort_if_stale=lambda: stale_flag["v"],
+            session_manager=env.sm,
+            ledger=env.ledger,
+        )
+        monkeypatch.setattr(env.ledger, "begin_change", orig_begin)
+        assert res["stale"] is True
+        assert await _internal(env, "in_progress") == []
+    assert env.prefs.settings["subtitleEnabled"] is False
+    assert env.prefs.screenshot_local_save is False
+
+
+@pytest.mark.asyncio
+async def test_noise_reduction_runtime_hook_still_syncs_when_finalize_fails(
+    env: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    nr_calls: list[bool] = []
+
+    async def _spy_nr(enabled: bool) -> None:
+        nr_calls.append(enabled)
+
+    async def _boom_finalize(*_a: Any, **_kw: Any) -> dict[str, Any]:
+        raise RuntimeError("sqlite busy")
+
+    configure_host(apply_noise_reduction_if_current=_spy_nr)
+    monkeypatch.setattr(env.ledger, "finalize_change", _boom_finalize)
+    res = await _apply(env, "noiseReductionEnabled", False)
+    assert res == {"success": False, "error": "ledger_write_failed"}
+    assert env.prefs.settings["noiseReductionEnabled"] is False
+    assert nr_calls == [False]
