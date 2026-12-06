@@ -485,6 +485,68 @@ def test_the_builtin_running_after_a_plugin_left_still_expires(monkeypatch):
     assert mgr._turn_acted_through_tools is False
 
 
+def _plugin_toolkit(mgr):
+    from main_logic.tool_calling import ToolDefinition
+
+    async def plugin_handler(arguments):
+        return {"ok": True}
+
+    mgr.tool_registry.register(ToolDefinition(
+        name=TOOLKIT_TOOL_NAME, description="p", parameters={}, handler=plugin_handler,
+        metadata={"source": "plugin"},
+    ), replace=True)
+
+
+def test_a_plugin_call_marks_its_turn_before_waiting(monkeypatch):
+    # The reply's turn end may be queued while the wait bubble is being sent.
+    mgr = _manager()
+    _plugin_toolkit(mgr)
+    mgr._turn_has_spoken = False
+    seen = []
+
+    async def bubble(_on):
+        seen.append(mgr._turn_acted_through_tools)
+
+    mgr._push_focus_thinking = bubble
+    _call(mgr, {"component": "music", "action": "status"})
+    assert seen == [True]
+    assert mgr._turn_acted_through_tools is True
+
+
+def test_a_plugin_call_does_not_mark_a_turn_started_while_it_waited(monkeypatch):
+    mgr = _manager()
+    _plugin_toolkit(mgr)
+    mgr._turn_has_spoken = False
+
+    async def bubble(_on):
+        # The user speaks: the old turn closes and a new one starts.
+        mgr._turn_acted_through_tools = False
+        mgr.current_speech_id = "user-2"
+
+    mgr._push_focus_thinking = bubble
+    _call(mgr, {"component": "music", "action": "status"})
+    assert mgr._turn_acted_through_tools is False
+
+
+def test_a_call_with_a_reply_owner_keeps_its_owner_when_an_inject_window_opens(monkeypatch):
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+
+    _resolved(monkeypatch)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr.session = OmniRealtimeClient.__new__(OmniRealtimeClient)
+    mgr.session._proactive_inject_awaiting_outcome = False
+    mgr._turn_has_spoken = False
+
+    async def bubble(_on):
+        # Swapped to voice while the call waited; a nudge opens its window.
+        mgr.session._proactive_inject_awaiting_outcome = True
+
+    mgr._push_focus_thinking = bubble
+    result = _call(mgr, {"component": "music", "action": "play", "song": "晴天"}, owner=_Owner("user-1"))
+    assert result.output["status"] == "handed_to_player"
+
+
 def test_a_response_done_rotation_after_a_tool_call_keeps_the_play(monkeypatch):
     # Realtime without server VAD: the response that called the tool ends,
     # and the speech id rotates, while the song is still being looked up.

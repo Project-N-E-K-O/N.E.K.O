@@ -250,10 +250,20 @@ class ToolCallingMixin:
             # belongs to whoever made this call.
             arrival_owner = self._toolkit_turn_owner(fallback_turn_id)
             self._remember_bounded("_tool_call_turn_ids", fallback_turn_id, arrival_owner)
-        # self_settings and toolkit: whether the call is the built-in one (which
-        # marks the turn itself) is read right before it runs, below.
-        decided_at_run = call.name in (self._self_settings_tool_name(), TOOLKIT_TOOL_NAME)
-        if not decided_at_run and not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
+        elif call.name == TOOLKIT_TOOL_NAME:
+            # A call with a reply owner keeps the ownership of its turn as it
+            # is now, whatever a session swap opens while it waits.
+            arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
+            arrival_owner = "user" if self._toolkit_call_is_user_turn(arrival_turn) else "her"
+        # Marked before any await, so the turn end of this reply carries it
+        # and a turn started meanwhile does not. For self_settings / toolkit
+        # held by another source the mark is provisional: if the built-in one
+        # runs after all (the other source left while we waited), it marks
+        # the turn itself and the provisional mark is taken back below.
+        provisional_mark = False
+        if not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
+            if call.name in (self._self_settings_tool_name(), TOOLKIT_TOOL_NAME):
+                provisional_mark = not getattr(self, "_turn_acted_through_tools", False)
             self._turn_acted_through_tools = True
         light_bubble = getattr(self, "_push_focus_thinking", None)
         if light_bubble is not None and not getattr(self, "_turn_has_spoken", False):
@@ -283,9 +293,14 @@ class ToolCallingMixin:
             # the definition up before its own first await: the one read here
             # is the one that runs.
             builtin_toolkit = call.name == TOOLKIT_TOOL_NAME and self._toolkit_is_builtin()
-            if decided_at_run and not self._defers_acted_mark(call.name):
-                # Another source holds the name: its call is an action.
-                self._turn_acted_through_tools = True
+            if (
+                provisional_mark
+                and self._defers_acted_mark(call.name)
+                and str(getattr(self, "current_speech_id", "") or "") == fallback_turn_id
+            ):
+                # The built-in one runs after all, in the same turn: it marks
+                # the turn itself on a definitive acting outcome.
+                self._turn_acted_through_tools = False
             # The handler keeps the ownership decided on arrival: an inject's
             # call that waited out its outcome window above is still hers.
             owner_at_arrival_token = _toolkit_call_arrival_owner.set(arrival_owner)
