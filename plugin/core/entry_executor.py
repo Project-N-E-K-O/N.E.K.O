@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from contextlib import ExitStack
 from typing import Any
 
+from plugin._types.events import STANDARD_EVENT_TYPES
 from plugin._types.exceptions import (
     OUTPUT_SCHEMA_VIOLATION_CODE,
     PluginEntryNotFoundError,
@@ -49,6 +50,10 @@ _WARN_INTERVAL = 60.0
 _WARN_KEYS_MAX = 1024
 # Keys ok(), fail() and finish() all write (``meta`` is optional).
 _ENVELOPE_KEYS = frozenset({"success", "code", "data", "message", "error", "time", "trace_id"})
+# Standard event types other than plugin_entry (lifecycle, message, timer) are
+# dispatched only by the plugin's own host process. A TRIGGER_CUSTOM (e.g. a
+# cross-plugin call) must not run these handlers.
+_HOST_ONLY_EVENT_TYPES = frozenset(STANDARD_EVENT_TYPES) - {"plugin_entry"}
 
 
 # Default of EntryExecutor(maps_generation=...): the maps reflect the instance's current generation.
@@ -567,6 +572,8 @@ async def execute_entry_command(
     }
     try:
         deadline = request_deadline(message, None)
+        if message.get("type") == "TRIGGER_CUSTOM" and event_type in _HOST_ONLY_EVENT_TYPES:
+            raise PluginEntryNotFoundError(executor.plugin_id, event_id)
         with request_scope(message):
             reply["data"] = await executor.invoke(
                 event_type,
