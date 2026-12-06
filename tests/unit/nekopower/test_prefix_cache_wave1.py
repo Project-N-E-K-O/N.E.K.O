@@ -10,14 +10,20 @@ What is locked here:
 * the static head of the system prompt is kept as message metadata on the
   OpenAI wire, and an endpoint without body-level breakpoints is sent exactly
   the bytes it was sent before;
-* one-shot requests (the summary, the side question) only read: their second
-  breakpoint sits on the message before the request's own last message;
+* one-shot requests write nothing: a summary's second breakpoint sits on the
+  message before the request's own last message, so it only reads; a request
+  with ``tool_choice="none"`` (the side question, a summary retried without
+  tools) carries no breakpoint at all on the OpenAI wire, since DashScope drops
+  the tool definitions for it and its prefix matches nothing the loop wrote;
+  the Anthropic wire, and endpoints without body-level breakpoints, are sent
+  what they were sent before;
 * a summary request keeps pictures while the session's cache is known to work.
 """
 
 from __future__ import annotations
 
 import base64
+import copy
 import json
 import time
 from pathlib import Path
@@ -208,42 +214,144 @@ async def test_dashscope_splits_the_head_and_marks_it_and_the_tail() -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_summary_and_side_question_read_without_writing_on_the_openai_path(tmp_path: Path) -> None:
-    llm = ScriptedLLM(
+class _AnthropicScriptedLLM(ScriptedLLM):
+    wire_dialect = "anthropic"
+
+
+def _scripted_one_shots(cls: type[ScriptedLLM] = ScriptedLLM) -> ScriptedLLM:
+    summary = [say("<summary>## Current Work\n- ok</summary>"), finish()]
+    return cls(
         [
             [say("Main answer."), finish()],
             [say("Side answer."), finish()],
-            [say("<summary>## Current Work\n- ok</summary>"), finish()],
+            [say("Second answer."), finish()],
+            list(summary),
+            list(summary),
         ]
     )
-    session, events = await open_session(make_spec(tmp_path), llm)
-    real = await _client("qwen3.8-flash", _DASHSCOPE, explicit_cache=True)
+
+
+async def _one_shots_around_the_loop(tmp_path: Path, llm: ScriptedLLM) -> None:
+    """Loop turn, side question, loop turn, summary, summary retried without tools.
+
+    The session asks for explicit caching, as a tool loop does in production.
+    """
+    from nekopower.runtime.host import NoHost
+
+    async def factory() -> ScriptedLLM:
+        return llm
+
+    spec = make_spec(tmp_path)
+    provider = LLMClientProvider(spec.model, client_factory=factory, explicit_cache=True)
+    events = Recorder()
+    session = await TaskAgentSession.open(spec, NoHost(), events, model=provider)
     try:
         session.prompt("Do the thing.")
         await events.wait_ended()
         session.ask_ephemeral("ask-1", "What are you doing?")
         await events.wait_for(lambda e: e["type"] == "ephemeral_answer" and e["ask_id"] == "ask-1")
+        start = len(events.events)
+        session.prompt("Go on.")
+        await events.wait_ended(start=start)
         await session._summarize(list(session.harness.message_list), 512)
+        await session._summarize(list(session.harness.message_list), 512, no_tools=True)
+    finally:
+        await session.close()
+    assert len(llm.requests) == 5
 
-        main_req, side_req, summary_req = llm.requests
-        assert llm.overrides[0].get("skip_cache_write") is None
-        for index, request in ((1, side_req), (2, summary_req)):
-            overrides = llm.overrides[index]
-            assert overrides.get("skip_cache_write") is True
+
+def _without_explicit_cache(overrides: dict[str, Any]) -> dict[str, Any]:
+    """The overrides as they were sent before ``tool_choice="none"`` turned explicit caching off."""
+    return {key: value for key, value in overrides.items() if key != "explicit_cache"}
+
+
+def _dump(params: dict[str, Any]) -> str:
+    return json.dumps(params, ensure_ascii=False, sort_keys=True, default=repr)
+
+
+async def test_one_shot_requests_on_dashscope_write_nothing(tmp_path: Path) -> None:
+    llm = _scripted_one_shots()
+    await _one_shots_around_the_loop(tmp_path, llm)
+    main_req, side_req, next_req, summary_req, no_tools_req = llm.requests
+    main_ov, side_ov, next_ov, summary_ov, no_tools_ov = llm.overrides
+    real = await _client("qwen3.8-flash", _DASHSCOPE, explicit_cache=True)
+    # What a session was given before explicit caching: implicit caching only.
+    plain = await _client("qwen3.8-flash", _DASHSCOPE, explicit_cache=False)
+    try:
+        # The loop requests on either side of the side question are untouched:
+        # breakpoint 1 on the head, breakpoint 2 on their own newest message.
+        for request, overrides in ((main_req, main_ov), (next_req, next_ov)):
+            assert "tool_choice" not in overrides
+            assert "explicit_cache" not in overrides
+            assert overrides.get("skip_cache_write") is None
             sent = real._params(request, **overrides)["messages"]
-            # The request's own last message (the question / the summary
-            # instruction) is never written; the breakpoint sits on the turn
-            # before it, which the main request already wrote.
-            assert not _has_marker(sent[-1])
-            assert _has_marker(sent[-2])
-            assert sent[-2]["role"] == "assistant"
-            assert "Main answer." in json.dumps(sent[-2], ensure_ascii=False)
-        # The main request wrote its own tail.
-        main_sent = real._params(main_req, **llm.overrides[0])["messages"]
-        assert _has_marker(main_sent[-1])
+            assert _has_marker(sent[0])
+            assert _has_marker(sent[-1])
+
+        # The summary keeps its tools, so it reads what the loop wrote: its own
+        # last message (the instruction) is never written, the breakpoint sits
+        # on the turn before it.
+        assert "tool_choice" not in summary_ov
+        assert "explicit_cache" not in summary_ov
+        assert summary_ov.get("skip_cache_write") is True
+        sent = real._params(summary_req, **summary_ov)["messages"]
+        assert _has_marker(sent[0])
+        assert not _has_marker(sent[-1])
+        assert _has_marker(sent[-2])
+        assert sent[-2]["role"] == "assistant"
+        assert "Second answer." in json.dumps(sent[-2], ensure_ascii=False)
+
+        # With tool_choice "none" DashScope drops the tool definitions, so
+        # nothing the loop wrote can be read and a breakpoint would only write.
+        # These go out with none, byte for byte as before explicit caching.
+        for request, overrides in ((side_req, side_ov), (no_tools_req, no_tools_ov)):
+            assert overrides["tool_choice"] == "none"
+            assert overrides.get("skip_cache_write") is True
+            sent = real._params(request, **overrides)
+            assert "cache_control" not in _dump(sent)
+            assert _dump(sent) == _dump(plain._params(request, **_without_explicit_cache(overrides)))
+            assert overrides["explicit_cache"] is False
     finally:
         await real.aclose()
-        await session.close()
+        await plain.aclose()
+
+
+async def test_tool_choice_none_changes_no_bytes_where_body_breakpoints_are_not_taken(tmp_path: Path) -> None:
+    llm = _scripted_one_shots()
+    await _one_shots_around_the_loop(tmp_path, llm)
+    for model, base_url in (
+        ("deepseek-chat", "https://api.deepseek.com/v1"),
+        ("gpt-4.1-mini", "https://api.openai.com/v1"),
+        ("qwen-long", _DASHSCOPE),
+    ):
+        client = await _client(model, base_url, explicit_cache=True)
+        try:
+            for index in (1, 4):
+                request, overrides = llm.requests[index], llm.overrides[index]
+                assert overrides["explicit_cache"] is False
+                sent = client._params(request, **overrides)
+                before = client._params(request, **_without_explicit_cache(overrides))
+                assert _dump(sent) == _dump(before), (model, index)
+        finally:
+            await client.aclose()
+
+
+async def test_anthropic_wire_gets_no_override_with_tool_choice_none(tmp_path: Path) -> None:
+    llm = _scripted_one_shots(_AnthropicScriptedLLM)
+    await _one_shots_around_the_loop(tmp_path, llm)
+    # Nothing is added on this path, so the client keeps its own breakpoints.
+    for overrides in llm.overrides:
+        assert "explicit_cache" not in overrides
+    assert llm.overrides[1]["tool_choice"] == "none"
+    assert llm.overrides[4]["tool_choice"] == "none"
+    real = await _client("claude-sonnet-test", "https://api.anthropic.com", explicit_cache=True)
+    try:
+        assert type(real).__name__ == "ChatAnthropic"
+        for index in (1, 4):
+            payload = real._build_payload_for_call(copy.deepcopy(llm.requests[index]), dict(llm.overrides[index]))
+            assert "cache_control" in _dump(payload)
+    finally:
+        await real.aclose()
 
 
 # ---------------------------------------------------------------------------
