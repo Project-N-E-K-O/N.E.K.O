@@ -254,7 +254,7 @@ class ToolCallingMixin:
             # A call with a reply owner keeps the ownership of its turn as it
             # is now, whatever a session swap opens while it waits.
             arrival_turn = str(getattr(call.reply_owner, "speech_id", "") or "") or fallback_turn_id
-            arrival_owner = "user" if self._toolkit_call_is_user_turn(arrival_turn) else "her"
+            arrival_owner = self._toolkit_turn_owner(arrival_turn)
         # Marked before any await, so the turn end of this reply carries it
         # and a turn started meanwhile does not. For self_settings / toolkit
         # held by another source the mark is provisional: if the built-in one
