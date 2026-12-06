@@ -10,9 +10,12 @@ Covers the two defects the lock was introduced for:
 from __future__ import annotations
 
 import asyncio
+import errno
+import hashlib
 import json
 import os
 import re
+import sys
 import threading
 import time
 import subprocess
@@ -116,7 +119,7 @@ def test_recent_lock_rejects_untrusted_directory_without_holding_thread_lock(tmp
                     return SimpleNamespace(st_mode=info.st_mode, st_uid=os.getuid() + 1)
                 return info
             monkeypatch.setattr(recent_file.os, 'lstat', foreign_owner)
-    with pytest.raises(PermissionError, match='unsafe recent lock directory'):
+    with pytest.raises(recent_file.RecentLockDirectoryError, match='unsafe recent lock directory'):
         with lock:
             pytest.fail('unsafe directory was used')
     assert not lock.locked()
@@ -128,11 +131,136 @@ def test_recent_lock_rejects_untrusted_directory_without_holding_thread_lock(tmp
 def test_recent_lock_supports_platform_without_getuid(tmp_path, monkeypatch):
     monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
     monkeypatch.delattr(recent_file.os, 'getuid', raising=False)
+    monkeypatch.setattr(recent_file, '_WINDOWS_ACCOUNT', None)
+    if sys.platform != 'win32':  # No token to read the SID from here.
+        monkeypatch.setattr(recent_file, '_current_token_sid', lambda: 'S-1-5-21-1000-2000-3000-1001')
     lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
-    assert Path(lock._file.lock_file).parent.name == 'neko-recent-locks-user'
+    name = Path(lock._file.lock_file).parent.name
+    assert re.fullmatch(r'neko-recent-locks-[0-9a-f]{16}', name), name
     with lock:
         assert lock.locked()
     assert not lock.locked()
+
+
+def _windows_lock_directory_name(tmp_path, monkeypatch, account):
+    """The lock directory name a Windows account resolves, its SID lookup answering ``account``."""
+    monkeypatch.delattr(recent_file.os, 'getuid', raising=False)
+    monkeypatch.setattr(recent_file, '_WINDOWS_ACCOUNT', None)
+    monkeypatch.setattr(recent_file, '_current_token_sid', lambda: account)
+    recent_file._LOCKS.clear()
+    lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
+    with lock:  # Usable, not only named.
+        assert lock.locked()
+    return Path(lock._file.lock_file).parent.name
+
+
+def test_recent_lock_directory_is_separated_by_windows_account(tmp_path, monkeypatch):
+    """Accounts sharing one TEMP (a sandbox account inherits the user's) never share a lock directory."""
+    monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
+    first = _windows_lock_directory_name(tmp_path, monkeypatch, 'S-1-5-21-1000-2000-3000-1001')
+    second = _windows_lock_directory_name(tmp_path, monkeypatch, 'S-1-5-21-1000-2000-3000-1002')
+    again = _windows_lock_directory_name(tmp_path, monkeypatch, 'S-1-5-21-1000-2000-3000-1001')
+    assert first != second
+    # Every process of one account must land in the same directory, or they stop excluding each other.
+    assert first == again
+    # The name every Windows account used to share.
+    assert 'neko-recent-locks-user' not in {first, second}
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows account SID')
+def test_windows_lock_directory_follows_the_token_not_the_environment(monkeypatch):
+    output = subprocess.run(['whoami', '/user', '/fo', 'csv', '/nh'], capture_output=True, check=True).stdout
+    expected = output.strip().rsplit(b',', 1)[1].strip(b'"').decode('ascii')
+    # A sandbox account started with the user's environment still runs under its own token.
+    monkeypatch.setenv('USERNAME', 'someone-else')
+    monkeypatch.setattr(recent_file, '_WINDOWS_ACCOUNT', None)
+    assert recent_file._current_token_sid() == expected
+    assert recent_file._lock_account() == expected
+    assert recent_file._lock_account_tag() == hashlib.sha256(expected.encode()).hexdigest()[:16]
+
+
+def test_windows_lock_refuses_without_a_sid(tmp_path, monkeypatch):
+    """No fallback lock: a process without its SID would lock apart from the rest of its account."""
+    monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
+    monkeypatch.delattr(recent_file.os, 'getuid', raising=False)
+    monkeypatch.setattr(recent_file, '_WINDOWS_ACCOUNT', None)
+    monkeypatch.setattr(recent_file, '_current_token_sid', lambda: None)
+    path = tmp_path / 'Role/recent.json'
+    with pytest.raises(recent_file.RecentLockDirectoryError, match='Cannot read the account SID') as caught:
+        with recent_file.recent_file_access(path):
+            pytest.fail('entered the critical section without the account lock')
+    assert isinstance(caught.value, PermissionError)
+    # No lock directory of any other name, and no half-registered lock.
+    assert list(tmp_path.iterdir()) == []
+    assert recent_file._LOCKS == {}
+    # A failed lookup is not cached: the next call reads the SID again.
+    assert recent_file._WINDOWS_ACCOUNT is None
+    sid = 'S-1-5-21-1000-2000-3000-1001'
+    monkeypatch.setattr(recent_file, '_current_token_sid', lambda: sid)
+    with recent_file.recent_file_access(path):
+        pass
+    assert [entry.name for entry in tmp_path.iterdir()] == [
+        'neko-recent-locks-' + hashlib.sha256(sid.encode()).hexdigest()[:16]
+    ]
+
+
+@pytest.mark.parametrize('stage', ['directory', 'lock file'])
+def test_recent_lock_names_an_inaccessible_directory(tmp_path, monkeypatch, stage):
+    monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
+    lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
+    directory = os.path.dirname(lock._file.lock_file)
+    denied = PermissionError(errno.EACCES, 'Access is denied', lock._file.lock_file)
+
+    def deny(*args, **kwargs):
+        raise denied
+
+    with monkeypatch.context() as patch:
+        if stage == 'directory':
+            patch.setattr(recent_file.os, 'makedirs', deny)
+        else:
+            patch.setattr(lock, '_acquire_file', deny)
+        with pytest.raises(recent_file.RecentLockDirectoryError) as caught:
+            with lock:
+                pytest.fail('lock taken without a usable directory')
+    message = str(caught.value)
+    where = 'a lock file in the recent lock directory' if stage == 'lock file' else 'the recent lock directory'
+    assert f'Permission denied on {where} {directory} ' in message
+    assert f'(account {recent_file._lock_account()})' in message
+    assert 'Access is denied' in message
+    assert isinstance(caught.value, PermissionError)
+    assert caught.value.errno == errno.EACCES
+    assert caught.value.__cause__ is denied
+    assert not lock.locked() and lock._holder is None
+    with lock:  # Nothing was left half-held.
+        assert lock.locked()
+
+
+@pytest.mark.skipif(sys.platform != 'win32', reason='Windows ACLs')
+def test_recent_lock_names_a_directory_this_account_cannot_create_files_in(tmp_path, monkeypatch):
+    """The failure seen in production: filelock's bare ``[WinError 5]`` on the lock file."""
+    monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
+    lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
+    directory = os.path.dirname(lock._file.lock_file)
+    os.makedirs(directory)
+    sid = recent_file._current_token_sid()
+    assert sid
+    icacls = shutil.which('icacls') or 'icacls'
+    subprocess.run([icacls, directory, '/deny', f'*{sid}:(WD)'], capture_output=True, check=True)
+    try:
+        with pytest.raises(recent_file.RecentLockDirectoryError) as caught:
+            with lock:
+                pytest.fail('lock taken in a directory that refuses new files')
+    finally:
+        subprocess.run([icacls, directory, '/remove:d', f'*{sid}'], capture_output=True, check=True)
+    message = str(caught.value)
+    assert f'recent lock directory {directory} ' in message
+    # The original error keeps the lock file it was refused on.
+    assert 'Original error: PermissionError: [WinError 5] ' in message
+    assert os.path.basename(lock._file.lock_file) in message
+    assert getattr(caught.value.__cause__, 'winerror', None) == 5
+    assert not lock.locked()
+    with lock:
+        assert lock.locked()
 
 
 # ─────────────── fixtures / helpers ───────────────
