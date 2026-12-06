@@ -1032,6 +1032,9 @@ class ChannelService:
         event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         runtime: Any = None
         start_requested = False
+        # True once this turn's prompt was handed to the runtime: only then can a queued
+        # ``taken`` event belong to this turn rather than to an earlier one.
+        prompt_sent = False
         ended_text = ""
         ended_stop_reason: str | None = None
         tools_called: list[str] = []
@@ -1157,7 +1160,7 @@ class ChannelService:
                     usages.append((queued, in_tok, out_tok, cache_r, cache_w))
                 elif qtype == "model_capability":
                     caps.append(queued)
-                elif qtype == "taken":
+                elif qtype == "taken" and prompt_sent:
                     saw_taken = True
             _sync_usage_sink()
             return usages, caps, saw_taken
@@ -1343,7 +1346,7 @@ class ChannelService:
 
             async def _drive_turn() -> None:
                 nonlocal start_requested, ended_text, ended_stop_reason, turn_tokens_used, turn_started_mono
-                nonlocal quota_exhausted, ended_reason, error_reason, first_counted_usage_seen
+                nonlocal quota_exhausted, ended_reason, error_reason, first_counted_usage_seen, prompt_sent
                 start_requested = True
                 turn_started_mono = time.monotonic()
                 if usage_sink is not None:
@@ -1373,6 +1376,7 @@ class ChannelService:
                         error_reason = "images_unsupported"
                         return
                     prompt_kwargs["images"] = images
+                prompt_sent = True
                 await runtime.prompt(session.id, capped_prompt, **prompt_kwargs)
 
                 while True:
@@ -1491,18 +1495,26 @@ class ChannelService:
                 pass
             finally:
                 try:
-                    # Fold and persist any final usage/model_capability events emitted during runtime.close()
-                    # before detaching the listener so DialogueTurnResult, usage_sink, TokenTracker, and
-                    # capability caches all see every event exactly once.
-                    _close_usages, _close_caps, _close_taken = _drain_queued_usage_sync()
-                    if _close_usages or _close_caps or _close_taken:
+                    # Fold and persist any final usage/model_capability/taken events emitted during
+                    # runtime.close(), or arriving while earlier drained events are being flushed,
+                    # before detaching the listener so DialogueTurnResult, usage_sink, TokenTracker,
+                    # and capability caches all see every event exactly once. The whole loop shares
+                    # one cleanup deadline.
+                    cleanup_deadline = time.monotonic() + _STATUS_CLEANUP_TIMEOUT_SECONDS
+                    while True:
+                        _close_usages, _close_caps, _close_taken = _drain_queued_usage_sync()
+                        if not (_close_usages or _close_caps or _close_taken):
+                            break
+                        remaining_cleanup = cleanup_deadline - time.monotonic()
+                        if remaining_cleanup <= 0:
+                            break
                         try:
                             await asyncio.wait_for(
                                 _flush_drained_events(_close_usages, _close_caps, saw_taken=_close_taken),
-                                timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS,
+                                timeout=remaining_cleanup,
                             )
                         except Exception:  # noqa: BLE001 - best-effort bounded flush on close
-                            pass
+                            break
                 finally:
                     if listener_registered:
                         self._task_agents.unregister_dialogue_listener(session.id)

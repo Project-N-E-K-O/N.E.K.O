@@ -3343,3 +3343,74 @@ async def test_a_taken_event_that_arrives_while_the_session_closes_is_still_repo
         assert taken == [res.session_id]
     finally:
         await host.shutdown()
+
+
+class _StartFailsThenLateTakenRuntime(_FakeDialogueRuntime):
+    """Fails to start (so the prompt is never sent), then reports a stale ``taken`` while closing."""
+
+    async def start(self, spec: Any) -> None:
+        self.started_specs.append(spec)
+        self.on_event({"type": "error", "session_id": spec.session_id, "message": "start_failed"})
+
+    async def close(self, session_id: str) -> None:
+        self.on_event({"type": "taken", "session_id": session_id, "inputs": 1})
+        await super().close(session_id)
+
+
+class _UsageOnCloseRuntime(_FakeDialogueRuntime):
+    """Reports one more usage event while its session is being closed."""
+
+    async def close(self, session_id: str) -> None:
+        self.on_event({"type": "usage", "session_id": session_id, "input": 10, "output": 5})
+        await super().close(session_id)
+
+
+@pytest.mark.asyncio
+async def test_a_stale_taken_event_is_ignored_when_the_prompt_was_never_sent(tmp_path: Path) -> None:
+    host = _taken_host(tmp_path, _StartFailsThenLateTakenRuntime)
+    taken: list[str] = []
+
+    async def _on_taken(session_id: str) -> None:
+        taken.append(session_id)
+
+    try:
+        res = await host.channels.run_dialogue_turn(
+            lanlan_name="Xiao8", session_key="main", prompt_text="hello", on_prompt_taken=_on_taken
+        )
+        assert res.ok is False
+        assert taken == []
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_taken_event_that_arrives_while_earlier_close_events_flush_is_still_reported(
+    tmp_path: Path,
+) -> None:
+    host = _taken_host(tmp_path, _UsageOnCloseRuntime)
+    taken: list[str] = []
+    original_record = host.task_agents.record_dialogue_usage
+
+    async def _record(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("input_tokens") == 10 and kwargs.get("output_tokens") == 5:
+            # The close-time usage event is being flushed: the runtime reports ``taken`` now,
+            # after the first drain but before the listener is detached.
+            await asyncio.sleep(0)
+            host.task_agents.dialogue_runtime().on_event(
+                {"type": "taken", "session_id": args[0], "inputs": 1}
+            )
+        return await original_record(*args, **kwargs)
+
+    host.task_agents.record_dialogue_usage = _record  # type: ignore[method-assign]
+
+    async def _on_taken(session_id: str) -> None:
+        taken.append(session_id)
+
+    try:
+        res = await host.channels.run_dialogue_turn(
+            lanlan_name="Xiao8", session_key="main", prompt_text="hello", on_prompt_taken=_on_taken
+        )
+        assert res.ok is True and res.session_id
+        assert taken == [res.session_id]
+    finally:
+        await host.shutdown()
