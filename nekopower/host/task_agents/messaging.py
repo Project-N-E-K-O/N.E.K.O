@@ -1465,6 +1465,12 @@ class MessagingMixin:
         if target.status == "cleared":
             raise RuntimeError(refusals["cleared"].format(name=target.name))
         if not await self._ledger.session_alive(target):
+            if target.kind == "line" and target.adhoc:
+                raise RuntimeError(
+                    refusals["ended_adhoc"].format(
+                        name=target.name, hours=settings.SESSION_ADHOC_MEMBER_LIFETIME_HOURS
+                    )
+                )
             raise RuntimeError(
                 refusals["ended"].format(name=target.name, days=settings.SESSION_SINGLE_LIFETIME_DAYS)
             )
@@ -1931,6 +1937,12 @@ class MessagingMixin:
         if target.status == "cleared":
             raise RuntimeError(refusals["cleared"].format(name=target.name))
         if not await self._ledger.session_alive(target):
+            if target.kind == "line" and target.adhoc:
+                raise RuntimeError(
+                    refusals["ended_adhoc"].format(
+                        name=target.name, hours=settings.SESSION_ADHOC_MEMBER_LIFETIME_HOURS
+                    )
+                )
             raise RuntimeError(
                 refusals["ended"].format(name=target.name, days=settings.SESSION_SINGLE_LIFETIME_DAYS)
             )

@@ -399,8 +399,34 @@ class DelegationMixin:
                 preset=preset,
                 duty=duty,
                 seat=seat,
+                adhoc=1,
             )
-        await self.settle_model(target)
+
+        async def _cleanup_unbriefed_shell() -> bool:
+            try:
+                return await self._ledger.discard_unbriefed_session(target.id)
+            except Exception:  # noqa: BLE001 - best-effort cleanup; caller still sees the real briefing failure
+                logger.warning("discarding unbriefed member session %s failed", target.id, exc_info=True)
+                return False
+
+        try:
+            await self.settle_model(target)
+        except BaseException:
+            await _cleanup_unbriefed_shell()
+            raise
+        send = self._session_action("message_session", self._cb_session_send)
+        try:
+            await send(caller.id, {"to": target.id, "message": brief, "notify_when_done": True})
+        except asyncio.CancelledError:
+            await _cleanup_unbriefed_shell()
+            raise
+        except Exception as exc:  # noqa: BLE001 - remove unbriefed empty shell so it never holds a slot
+            # As a call that failed: nothing was set going that the caller could wait for, and a
+            # turn that ends with nothing said after it came to nothing (``_only_waiting_remains``
+            # of the runtime looks past calls that failed).
+            removed = await _cleanup_unbriefed_shell()
+            template_text = texts.STAFF_OPEN_BRIEF_FAILED if removed else texts.STAFF_OPENED_NOT_BRIEFED
+            raise RuntimeError(template_text.format(name=target.name, reason=exc)) from exc
         try:
             await self._ledger.append_event(
                 commission.id,
@@ -411,16 +437,6 @@ class DelegationMixin:
             raise
         except Exception:  # noqa: BLE001 - the note is for the record; the member is there all the same
             logger.warning("noting that a member was opened for commission %s failed", commission.id, exc_info=True)
-        send = self._session_action("message_session", self._cb_session_send)
-        try:
-            await send(caller.id, {"to": target.id, "message": brief, "notify_when_done": True})
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - the member is there; its opener is told why it has no work
-            # As a call that failed: nothing was set going that the caller could wait for, and a
-            # turn that ends with nothing said after it came to nothing (``_only_waiting_remains``
-            # of the runtime looks past calls that failed).
-            raise RuntimeError(texts.STAFF_OPENED_NOT_BRIEFED.format(name=target.name, reason=exc)) from exc
         said = texts.STAFF_OPENED.format(name=target.name, hours=round(settings.SESSION_NOTICE_WAIT_SECONDS / 3600))
         return {"message": said + (texts.STAFF_OPENED_AFTER_YOUR_TURN if after_the_caller else "")}
 
