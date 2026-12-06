@@ -2581,10 +2581,15 @@ class CoreConfigMixin:
                 core_profile = get_assist_api_profiles().get(core_key)
                 if not isinstance(core_profile, dict):
                     return API_PROTOCOL_DEFAULT
-                return _on_endpoint(
-                    core_key,
-                    self._provider_url_candidates(core_profile, 'OPENROUTER_URL', 'OPENROUTER_URLS'),
-                )
+                candidates = self._provider_url_candidates(core_profile, 'OPENROUTER_URL', 'OPENROUTER_URLS')
+                # The free profile's lanlan.tech address reaches the slot rewritten for the
+                # user's route (lanlan.app overseas, the livestream prefix): those are still
+                # the core provider's own endpoint. Other hosts are left as they are.
+                routed = [
+                    self._adjust_free_api_url(str(c or ''), True, non_mainland=overseas)
+                    for c in candidates for overseas in (False, True)
+                ]
+                return _on_endpoint(core_key, [*candidates, *routed])
 
             def _from_fallback() -> str:
                 fallback_type = model_type_mapping.get(target_model_type, {}).get('fallback_type')

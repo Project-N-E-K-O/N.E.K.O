@@ -786,6 +786,18 @@ def test_follow_core_and_follow_assist(config_manager):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('overseas,host', [(False, 'lanlan.tech'), (True, 'lanlan.app')])
+def test_follow_core_on_free_keeps_the_free_dialect_on_either_route(config_manager, monkeypatch, overseas, host):
+    # The free core address reaches the slot rewritten for the user's route; it is
+    # still the core provider's own endpoint.
+    monkeypatch.setattr(config_manager, '_check_non_mainland', lambda: overseas)
+    _write(config_manager, coreApi='free', assistApi='free', coreApiKey='free-access', enableCustomApi=True,
+           conversationModelProvider='follow_core')
+    conv = config_manager.get_model_api_config('conversation')
+    assert host in conv['base_url'] and conv['api_protocol'] == 'free', conv['base_url']
+
+
+@pytest.mark.unit
 def test_follow_chain_inherits_only_on_the_same_endpoint(config_manager):
     _write(config_manager, enableCustomApi=True, assistApiKeyDeepseek='sk-d',
            conversationModelProvider='deepseek', conversationModelUrl=DEEPSEEK,
