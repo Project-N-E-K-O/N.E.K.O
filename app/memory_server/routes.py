@@ -1831,6 +1831,10 @@ class QueryMemoryRequest(BaseModel):
     # (``hybrid_recall._window_listing``). Only the main chat's recall_memory
     # sets it; callers that keep just a few lines need the ranked results.
     list_window: bool = False
+    # Add ``prior`` to entries that replaced an earlier wording: that wording
+    # and when it was replaced (``memory.recall_prior``). Only the main chat's
+    # recall_memory sets it; every other caller gets the rows as before.
+    with_prior: bool = False
 
 
 @app.post("/query_memory/{lanlan_name}")
@@ -1916,6 +1920,7 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
                         persona_manager=getattr(runtime, "persona_manager", None),
                         experience_store=getattr(runtime, "experience_store", None),
                         list_window=req.list_window,
+                        with_prior=req.with_prior,
                     )
         # query (+ optional time_window) → semantic retrieval; nonempty time_window combines semantic +
         # temporal search (query ranking within window).
@@ -1933,6 +1938,7 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
                 budget_ms=req.budget_ms,
                 experience_store=getattr(runtime, "experience_store", None),
                 list_window=req.list_window,
+                with_prior=req.with_prior,
             )
     except Exception as exc:
         # Never let recall failure kill a tool call: return empty results; main_server

@@ -980,6 +980,21 @@ def test_custom_anthropic_gateway_drops_only_a_bare_v1(url, expected):
 
 
 @pytest.mark.unit
+def test_malformed_anthropic_address_is_left_to_the_sdk():
+    # Same as any other protocol: the SDK reports the bad address, not our URL helper.
+    from utils.llm_client.anthropic_client import (
+        _anthropic_sdk_base_url_query,
+        _normalize_anthropic_sdk_base_url,
+        _parse_base_url,
+    )
+
+    bad = 'http://[::1:8080/v1'
+    assert _parse_base_url(bad) is None
+    assert _normalize_anthropic_sdk_base_url(bad, 'anthropic') == bad
+    assert _anthropic_sdk_base_url_query(bad, 'anthropic') == {}
+
+
+@pytest.mark.unit
 def test_custom_anthropic_gateway_query_goes_out_as_request_query():
     # The SDK appends /v1/messages to the base URL: a query left on it would swallow
     # the path. The tenant query is sent with every request instead.

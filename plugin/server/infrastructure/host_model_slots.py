@@ -39,7 +39,7 @@ def host_protocol(config: dict[str, Any]) -> str:
 
 
 def _is_official_anthropic_url(base_url: str) -> bool:
-    """Anthropic's own host; kept for manual ``anthropic_messages`` slots as for Kimi Code above."""
+    """Anthropic's own host; kept for manual ``anthropic_messages`` slots (Kimi Code is ``config.providers.is_kimi_code_coding_url``)."""
     from urllib.parse import urlparse
 
     raw = str(base_url or "").strip()
@@ -177,10 +177,13 @@ def adapt_host_follow_request(slot: ModelSlot, request: dict[str, Any]) -> tuple
       request already carries and never adding tools;
     - provider cache headers (``get_cache_kwargs``) are returned for the send.
 
-    Manual slots and the Messages protocol pass through unchanged. The result
-    is deterministic, so the stream_options retry re-derives the same request.
+    A manual slot's request passes through unchanged; it gets its protocol's
+    cache headers (``dashscope``: the DashScope session cache, as the main app
+    sends for that protocol). The Messages protocol passes through unchanged.
+    The result is deterministic, so the stream_options retry re-derives the
+    same request.
     """
-    if slot.source != "host_follow" or wire_protocol(slot.protocol) != "openai_chat":
+    if wire_protocol(slot.protocol) != "openai_chat":
         return request, {}
     from config.providers import (
         get_agent_extra_body,
@@ -188,6 +191,9 @@ def adapt_host_follow_request(slot: ModelSlot, request: dict[str, Any]) -> tuple
         get_token_limit_field,
         rewrite_router_reasoning,
     )
+
+    if slot.source != "host_follow":
+        return request, _cache_headers(get_cache_kwargs(manual_slot_dialect(slot.protocol, slot.base_url)))
 
     dialect = slot.api_dialect
     adapted = dict(request)
@@ -212,11 +218,11 @@ def adapt_host_follow_request(slot: ModelSlot, request: dict[str, Any]) -> tuple
         # here the plugin's explicit request wins over provider defaults.
         if key not in adapted:
             adapted[key] = copy.deepcopy(value)
-    headers = {
-        str(name): str(value)
-        for name, value in (get_cache_kwargs(dialect).get("default_headers") or {}).items()
-    }
-    return adapted, headers
+    return adapted, _cache_headers(get_cache_kwargs(dialect))
+
+
+def _cache_headers(cache_kwargs: dict[str, Any]) -> dict[str, str]:
+    return {str(name): str(value) for name, value in (cache_kwargs.get("default_headers") or {}).items()}
 
 
 def is_free_host_key(api_key: str) -> bool:

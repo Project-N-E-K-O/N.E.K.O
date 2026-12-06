@@ -306,6 +306,35 @@ def test_coding_plan_host_notice_names_the_coding_plan():
     assert cfg[NOTICES_FIELD] == [{'slot': 'conversation', 'provider': 'bailian_coding_plan'}]
 
 
+@pytest.mark.parametrize('url', [
+    'https://open.bigmodel.cn/api/coding/paas/v4',
+    'https://api.z.ai/api/coding/paas/v4',
+])
+@pytest.mark.parametrize('prefix,notice', [
+    ('memory', 'glm_coding_plan'),
+    ('agent', 'glm_coding_plan'),
+    # GLM Coding Plan has no conversation / game_main tier: no notice, and never
+    # the general GLM provider (its pay-as-you-go address).
+    ('conversation', None),
+    ('gameMain', None),
+])
+def test_glm_coding_plan_addresses_notice_the_plan_only_where_it_has_the_tier(url, prefix, notice):
+    cfg = _custom(prefix=prefix, url=url, model='glm-5')
+    migrate_custom_slot_protocols(cfg)
+    assert cfg[f'{prefix}ModelProvider'] == 'custom'
+    assert cfg[f'{prefix}ModelApiProtocol'] == ''
+    expected = [{'slot': prefix, 'provider': notice}] if notice else []
+    assert cfg.get(NOTICES_FIELD, []) == expected
+
+
+def test_plan_notice_skips_a_slot_the_plan_does_not_cover():
+    # No plan has a decision tier.
+    cfg = _custom(prefix='decision', url='https://coding.dashscope.aliyuncs.com/v1', model='qwen3.8-flash')
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['decisionModelApiProtocol'] == 'dashscope'
+    assert NOTICES_FIELD not in cfg
+
+
 def test_every_legacy_router_host_names_its_provider():
     from utils.config_manager.legacy_endpoint_dialect import (
         LEGACY_ROUTER_REASONING_BY_HOST,
@@ -491,6 +520,28 @@ def test_settings_page_shows_the_notice_once_and_save_clears_it(config_manager, 
     assert saved['conversationModelApiProtocol'] == '' and saved['conversationModelApiKey'] == 'sk-slot'
     # A user's "" is never migrated again, and no notice comes back.
     assert asyncio.run(core_config_router.get_core_config_api())['apiProtocolMigrationNotices'] == []
+
+
+def test_save_drops_the_notice_once_the_slot_left_custom(config_manager, core_config_router):
+    # The user picked the suggested provider; the notice box was hidden so it was
+    # posted back unseen. It must not come back if the slot is custom again later.
+    _write(config_manager, {**_BASE, **_custom(url='https://api.moonshot.cn/v1', model='kimi-k3')})
+    shown = asyncio.run(core_config_router.get_core_config_api())
+    assert shown['apiProtocolMigrationNotices'] == [{'slot': 'conversation', 'provider': 'kimi'}]
+    payload = {k: v for k, v in shown.items() if k not in ('success', 'error')}
+    payload['conversationModelProvider'] = 'kimi'
+    assert asyncio.run(core_config_router.update_core_config(_FakeRequest(payload)))['success'] is True
+    assert NOTICES_FIELD not in config_manager.load_json_config('core_config.json', {})
+
+    # A save that leaves the notices out (an older page) still drops the stale one.
+    _write(config_manager, {**_BASE, **_custom(url='https://api.moonshot.cn/v1', model='kimi-k3'),
+                            'apiProtocolMigrationVersion': 1,
+                            NOTICES_FIELD: [{'slot': 'conversation', 'provider': 'kimi'}],
+                            'conversationModelProvider': 'kimi'})
+    shown = asyncio.run(core_config_router.get_core_config_api())
+    payload = {k: v for k, v in shown.items() if k not in ('success', 'error', NOTICES_FIELD)}
+    assert asyncio.run(core_config_router.update_core_config(_FakeRequest(payload)))['success'] is True
+    assert NOTICES_FIELD not in config_manager.load_json_config('core_config.json', {})
 
 
 def test_save_accepts_the_new_protocol_values(config_manager, core_config_router):

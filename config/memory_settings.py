@@ -473,6 +473,21 @@ RECALL_RENDER_WINDOW_LIST_MAX_TOKENS = 4000
 # in between (a day rolling over) must not push the last line out.
 RECALL_RENDER_WINDOW_LIST_SLACK_TOKENS = 50
 
+# ── What a recalled entry replaced ("prior" lines) ──────────────────────────
+# A recalled reflection or persona entry that replaced an earlier wording shows that wording,
+# with the day it was replaced, on a line of its own under the entry (memory.recall_prior
+# picks them, memory.recall_render lays them out). The lines come out of the entry's own
+# allowance (RECALL_RENDER_ENTRY_MAX_TOKENS + RECALL_RENDER_LINE_OVERHEAD_TOKENS): the entry's
+# line is laid out first, and a prior line that no longer fits is cut or left out, so an entry
+# with prior lines is never longer than one without could already be.
+RECALL_PRIOR_MAX_LINES = 2
+# Cap on one earlier wording. Reflections and persona entries run 30-80 tokens; 160 holds a
+# long merged one whole without letting it take over the entry.
+RECALL_PRIOR_TEXT_MAX_TOKENS = 160
+# A prior line is left out rather than cut below this much of its wording: a label followed
+# by three words tells the model nothing.
+RECALL_PRIOR_TEXT_MIN_TOKENS = 12
+
 # ── Scoped batch extraction (segments form of write path /scoped_history) ────
 # Member memory extraction previously scaled with speaker count: one subject = one LLM
 # extraction, costing the same for one or 150 messages. Batching combines multiple (subject, speaker, messages)

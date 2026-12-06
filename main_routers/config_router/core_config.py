@@ -985,7 +985,15 @@ async def update_core_config(request: Request):
                 core_cfg[field] = normalize_api_protocol(data[field])
         if 'apiProtocolMigrationNotices' in data:
             # The page posts what is left to show (an empty list once the notice was seen).
-            notices = normalize_migration_notices(data['apiProtocolMigrationNotices'])
+            core_cfg['apiProtocolMigrationNotices'] = data['apiProtocolMigrationNotices']
+        if 'apiProtocolMigrationNotices' in core_cfg:
+            # A notice only concerns a slot that is still custom: once the user picked
+            # a provider (e.g. the suggested one) it would be stale if the slot later
+            # went back to custom with another address.
+            notices = [
+                n for n in normalize_migration_notices(core_cfg['apiProtocolMigrationNotices'])
+                if str(core_cfg.get(f"{n['slot']}ModelProvider") or '').strip() == 'custom'
+            ]
             if notices:
                 core_cfg['apiProtocolMigrationNotices'] = notices
             else:

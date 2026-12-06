@@ -318,6 +318,10 @@ async def ack_owner_inbox(
         return False
 
 
+# Tokens set aside for the blank line between the fixed rules and what follows.
+_RULES_JOINER_TOKENS = 2
+
+
 def build_messenger_prompt_text(
     *,
     prompt_context: Any | None,
@@ -338,10 +342,13 @@ def build_messenger_prompt_text(
     screen_section while keeping non-screen activity state intact. Optional
     ``for_owner_block`` (already bounded to ``PROACTIVE_FOR_OWNER_QUEUE_MAX_TOKENS``)
     is placed between ``rendered`` and ``trigger`` so it sits inside the 70%
-    protected tail and survives ``privacy_mode``. Uses head+tail token truncation
-    so closing directives, format tags, and [PASS] rules survive.
+    protected tail and survives ``privacy_mode``. The fixed rules (decision
+    rules, format tags, [PASS] rules) lead the rendered prompt and are kept
+    whole; head+tail token truncation applies to what follows them, so the
+    trigger at the end survives too.
     """
     omit_screen = bool(privacy_mode or strip_screen)
+    fixed_rules = ""
     if prompt_context is not None:
         safe_state = "" if privacy_mode else prompt_context.state_section
         safe_screen = "" if omit_screen else prompt_context.screen_section
@@ -372,10 +379,14 @@ def build_messenger_prompt_text(
             source_instruction=source_instruction,
             output_format_section=output_format_section,
         )
-        rendered = turn_context.render(
+        head, material_rules, rounds = turn_context.render_parts(
             proactive_lang=proactive_lang,
             master_name=master_name,
-        ).strip()
+        )
+        # All the rules, through the output format, whichever part of them
+        # depends on this round's material.
+        fixed_rules = (head + material_rules).strip() if rounds else ""
+        rendered = rounds.strip() if rounds else (head + material_rules).strip()
     else:
         rendered = (fallback_system_prompt or "").strip()
 
@@ -388,14 +399,25 @@ def build_messenger_prompt_text(
     parts = [part for part in (rendered, bounded_for_owner, trigger) if part]
     combined = "\n\n".join(parts)
 
-    head_budget = max(1, PROACTIVE_MESSENGER_PROMPT_MAX_TOKENS * 3 // 10)
-    tail_budget = max(1, PROACTIVE_MESSENGER_PROMPT_MAX_TOKENS - head_budget)
+    budget = PROACTIVE_MESSENGER_PROMPT_MAX_TOKENS
+    if fixed_rules:
+        rules_tokens = count_tokens(fixed_rules)
+        if rules_tokens + _RULES_JOINER_TOKENS < budget:
+            budget -= rules_tokens + _RULES_JOINER_TOKENS
+        else:
+            # Rules alone reach the cap: bound the whole text as one piece.
+            combined = "\n\n".join(part for part in (fixed_rules, combined) if part)
+            fixed_rules = ""
+    head_budget = max(1, budget * 3 // 10)
+    tail_budget = max(1, budget - head_budget)
     bounded = truncate_head_tail_tokens(
         combined,
         head_budget,
         tail_budget,
         separator="\n...\n",
     ).strip()
+    if fixed_rules:
+        bounded = f"{fixed_rules}\n\n{bounded}" if bounded else fixed_rules
     return bounded or trigger or "Begin proactive check."
 
 

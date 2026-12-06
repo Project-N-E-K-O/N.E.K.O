@@ -154,6 +154,78 @@ def loose_surface(value: object) -> str:
     return "".join(ch for ch in core if ch.isalnum())
 
 
+_CJK_SPLIT_RE = re.compile(rf"([{_CJK_RANGES}]+)")
+
+
+def split_cjk(value: str) -> list[tuple[str, bool]]:
+    """Cut already-normalized text (see ``search_view``) into its CJK runs and
+    the stretches between them, in order, as ``(piece, is_cjk)``.
+
+    Hangul is not cut out: ``search_view`` has decomposed its syllables into
+    jamo, which match as whole words like Latin text, and Korean is written
+    with spaces.
+    """
+    pieces = _CJK_SPLIT_RE.split(value)
+    return [(piece, index % 2 == 1) for index, piece in enumerate(pieces) if piece]
+
+
+def _opens(ch: str) -> bool:
+    return ch in _EDGE_QUOTES or unicodedata.category(ch) in ("Ps", "Pi")
+
+
+def _closes(ch: str) -> bool:
+    return ch in _EDGE_QUOTES or ch in _TRAILING_PUNCT or unicodedata.category(ch) in ("Pe", "Pf")
+
+
+def plain_between_cjk(stretch: str, *, after_cjk: bool, before_cjk: bool) -> bool:
+    """Whether a stretch between CJK runs may name anything.
+
+    The stretch is judged as the word it would be between spaces
+    (``loose_surface``): ".net", "c++" and "at&t" are other names here too.
+    Only toward a CJK run is whatever lies outside its words a separator,
+    as it is inside a word ("re:zero"): the comma of "<CJK>,python" or the
+    dash of "python-<CJK>" does not make "python" another name. Brackets
+    and quotes facing the words are tried with them first, so that a pair
+    around the stretch still goes as a pair. A symbol set aside this way
+    may still touch a word; the caller takes unglued runs.
+
+    A lone period right before the first word stays with it on either side:
+    "<CJK>.net" is ".net", not a sentence end followed by "net" (CJK
+    sentences end in their own full stop, and an ellipsis is several).
+
+    At an end of the sentence the word rule holds, except that whatever
+    follows the words' own closing punctuation or bracket is no longer
+    theirs: the tilde of "<CJK>(python)~" or "python!~" is set aside, the
+    one of "python~" is not. Likewise before an opening bracket or quote.
+    """
+    letters = [index for index, ch in enumerate(stretch) if ch.isalnum()]
+    if not letters:
+        return False
+    first, last = letters[0], letters[-1] + 1
+    starts = [0]
+    if after_cjk:
+        if stretch[first - 1:first] == "." and stretch[first - 2:first - 1] != ".":
+            first -= 1
+        start = first
+        while start > 0 and _opens(stretch[start - 1]):
+            start -= 1
+        starts = [start, first]
+    else:
+        start = first
+        while start > 0 and _opens(stretch[start - 1]):
+            start -= 1
+        if start < first:
+            starts = [0, start]
+    end = last
+    while end < len(stretch) and _closes(stretch[end]):
+        end += 1
+    if before_cjk:
+        ends = [end, last]
+    else:
+        ends = [len(stretch), end] if end > last else [len(stretch)]
+    return any(loose_surface(stretch[start:end]) for start in starts for end in ends)
+
+
 def _strip_marks(value: str) -> str:
     decomposed = unicodedata.normalize("NFKD", value)
     return "".join(ch for ch in decomposed if not unicodedata.combining(ch))
@@ -176,13 +248,15 @@ def _is_name_symbol(ch: str) -> bool:
     return ch in _NAME_SYMBOLS or unicodedata.category(ch).startswith("S")
 
 
-def _unglued_runs(text: str) -> list[str]:
+def _unglued_runs(text: str, gap: str | None = None) -> list[str]:
     runs = []
     for match in _TOKEN_RE.finditer(text):
         start, end = match.span()
         if (start > 0 and _is_name_symbol(text[start - 1])) or (
             end < len(text) and _is_name_symbol(text[end])
         ):
+            if gap is not None:
+                runs.append(gap)
             continue
         runs.append(match.group())
     return runs
@@ -201,13 +275,14 @@ def unglued_tokens(value: object, *, unigrams: bool = True) -> list[str]:
     return tokens
 
 
-def ordered_runs(value: object, *, unglued: bool = False) -> list[str]:
+def ordered_runs(value: object, *, unglued: bool = False, gap: str | None = None) -> list[str]:
     """Word runs of ``value`` in order, normalized like ``search_view``.
 
-    ``unglued`` leaves out runs touching a symbol (see ``unglued_tokens``).
+    ``unglued`` leaves out runs touching a symbol (see ``unglued_tokens``);
+    with ``gap`` each left-out run is replaced by it, keeping its place.
     """
     text = search_view(value)
-    return _unglued_runs(text) if unglued else _TOKEN_RE.findall(text)
+    return _unglued_runs(text, gap) if unglued else _TOKEN_RE.findall(text)
 
 
 def unglued_word_runs(value: str) -> set[str]:

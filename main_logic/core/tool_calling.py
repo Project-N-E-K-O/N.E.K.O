@@ -1065,6 +1065,10 @@ class ToolCallingMixin:
             "language": self.user_language,
             # If the server exceeds this budget, use keyword results only instead of timing out completely and reporting "not found."
             "budget_ms": RECALL_MEMORY_TOOL_BUDGET_MS,
+            # An entry that replaced an earlier wording brings that wording
+            # and the day it was replaced; the renderer shows it under the
+            # entry, inside the entry's own token allowance.
+            "with_prior": True,
         }
         if time_arg:
             post_body["time"] = time_arg
