@@ -310,6 +310,17 @@ def test_official_fast_forward_uses_full_ref_and_falls_back_after_mirror_diverge
     fetches = []
     mirror_merges = []
     real_git = gitops.run_git
+    real_run = subprocess.run
+    monkeypatch.setenv("LC_ALL", "zh_CN.UTF-8")
+    monkeypatch.setenv("LANGUAGE", "zh_CN")
+
+    def run_subprocess(command, **kwargs):
+        if command[:3] == ["git", "merge", "--ff-only"]:
+            assert kwargs["env"]["LC_ALL"] == "C"
+            assert kwargs["env"]["LANGUAGE"] == "C"
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run_subprocess)
 
     def run(repo, args, **kwargs):
         if args[0] == "fetch":

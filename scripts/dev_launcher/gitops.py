@@ -8,10 +8,11 @@ Local integration branches belong to ``scripts/maintain_local.py``.
 from __future__ import annotations
 
 import dataclasses
+import os
 import socket
 import subprocess
 import urllib.parse
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 from scripts.maintain_local import official_required
@@ -43,8 +44,9 @@ def run_git(
     *,
     timeout: float,
     extra_config: Sequence[tuple[str, str]] = (),
+    env: Mapping[str, str] | None = None,
 ) -> GitResult:
-    """Run git with per-command ``-c`` options only; global config is never touched."""
+    """Run git with per-command options; global config is never touched."""
     command = ["git"]
     for key, value in extra_config:
         command.extend(["-c", f"{key}={value}"])
@@ -55,6 +57,7 @@ def run_git(
             cwd=str(repo),
             capture_output=True,
             timeout=timeout,
+            env=env,
         )
     except subprocess.TimeoutExpired:
         return GitResult(124, "", f"超时 {timeout:g}s", timed_out=True)
@@ -308,10 +311,13 @@ def update_checkout(
                 summary = summary.replace(proxy, redact_url_credentials(proxy, bare_proxy=True))
             bus.write(f"该路线失败：{summary}")
             continue
+        # Divergence is classified from Git's diagnostic, not its generic exit code.
+        # Keep that diagnostic stable without changing the user's own Git settings.
         merged = run_git(
             repo,
             ["merge", "--ff-only", route.merge_ref],
             timeout=config.update.timeout_seconds,
+            env={**os.environ, "LC_ALL": "C", "LANGUAGE": "C"},
         )
         if merged.ok:
             outcome.route = route.label
