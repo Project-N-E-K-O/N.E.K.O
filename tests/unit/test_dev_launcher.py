@@ -2730,3 +2730,49 @@ def test_run_once_relaunches_backend_after_storage_migration_restart(
 
     assert code == 0
     assert events == ["run", "wait:gen1", "relaunch", "wait:gen2", "stop_dev_servers"]
+
+
+def test_duplicate_exit_fails_when_reuse_existing_is_disabled(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """reuse_existing=False must not wait for or attach to another starting instance."""
+    class DuplicateBackend:
+        ports: dict = {}
+        instance_id = ""
+
+        def saw_ready_event(self) -> bool:
+            return False
+
+        def healthy(self):
+            return backend_mod.HealthSnapshot(False, "", {}, backend_mod.SERVICE_PORTS)
+
+        def saw_failure_event(self) -> bool:
+            return False
+
+        def exited(self) -> bool:
+            return True
+
+        def duplicate_owner(self) -> dict:
+            return {"instance_id": "winner-1"}
+
+        @property
+        def exit_code(self) -> int:
+            return 0
+
+    def explode(*_args, **_kwargs):
+        raise AssertionError("reuse_existing=False must not probe or wait for another instance")
+
+    monkeypatch.setattr(backend_mod, "read_runtime_record", explode)
+    monkeypatch.setattr(backend_mod, "probe_services", explode)
+
+    result = backend_mod.wait_until_ready(
+        DuplicateBackend(),
+        _config(
+            tmp_path,
+            startup=StartupConfig(timeout_seconds=5, slow_seconds=5, reuse_existing=False),
+        ),
+    )
+
+    assert result.ready is False
+    assert result.attached is False
+    assert "reuse_existing = false" in result.reason

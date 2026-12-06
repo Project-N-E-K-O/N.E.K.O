@@ -485,6 +485,12 @@ def wait_until_ready(
             owner_of = getattr(backend, "duplicate_owner", None)
             owner = owner_of() if callable(owner_of) else None
             if owner is not None:
+                if not config.startup.reuse_existing:
+                    return ReadyResult(
+                        ready=False,
+                        reason="已有 N.E.K.O 实例占用单实例锁（reuse_existing = false，未复用）",
+                        exit_code=backend.exit_code,
+                    )
                 # Another runtime already held the single-instance lock and is still
                 # starting; ours exited on purpose. That is not a startup failure.
                 return _wait_for_existing_instance(
