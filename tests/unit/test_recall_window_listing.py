@@ -232,10 +232,19 @@ def test_listing_gets_its_own_header_and_budget():
     assert len(ranked_kept) < len(rows)
 
 
+@pytest.fixture(params=["tiktoken", "byte_fallback"])
+def token_counting(request, monkeypatch):
+    """Run with the real tokenizer and with utils.tokenize's byte-count
+    fallback (tiktoken or its data missing), where labels and dates cost more."""
+    if request.param == "byte_fallback":
+        monkeypatch.setattr("utils.tokenize._get_encoder", lambda *_args, **_kwargs: None)
+    return request.param
+
+
 @pytest.mark.parametrize("lang", ALL_LANGS)
-def test_a_window_the_server_lists_is_rendered_without_dropping_a_line(lang):
-    """The server's estimate must be conservative in every locale: find the
-    longest entries it still lists, then render them as the main side does."""
+def test_a_window_the_server_lists_is_rendered_without_dropping_a_line(lang, token_counting):
+    """Find the longest entries the server still lists, then render them as
+    the main side does, in each locale: no line may be dropped."""
     best = None
     for hint in range(1, 60):
         listing = hr._window_listing(_rows(HYBRID_RECALL_WINDOW_LIST_MAX, hint))
@@ -250,6 +259,27 @@ def test_a_window_the_server_lists_is_rendered_without_dropping_a_line(lang):
     )
     assert block.dropped == 0
     assert block.kept == HYBRID_RECALL_WINDOW_LIST_MAX
+
+
+def test_byte_count_fallback_never_lists_a_window_it_cannot_render_whole(monkeypatch):
+    """Review case: with the byte-count fallback, 20 ASCII entries of 145
+    characters passed a fixed per-line estimate, yet the Chinese render dropped
+    the last one under the 4000-token budget."""
+    monkeypatch.setattr("utils.tokenize._get_encoder", lambda *_args, **_kwargs: None)
+    rows = [
+        {"id": f"a{i}", "text": f"{i:02d} " + "x" * 142, "tier": "fact", "entity": "master",
+         "event_start_at": "2026-05-02"}
+        for i in range(20)
+    ]
+    listing = hr._window_listing(rows)
+    if listing is not None:
+        for lang in ALL_LANGS:
+            block = render_recall_block(
+                listing, lang,
+                header_template=RECALL_MEMORY_WINDOW_LIST_HEADER[lang],
+                total_max_tokens=RECALL_RENDER_WINDOW_LIST_MAX_TOKENS,
+            )
+            assert block.dropped == 0, lang
 
 
 def test_window_list_header_covers_every_locale():

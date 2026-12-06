@@ -120,11 +120,8 @@ from config import (
     HYBRID_RECALL_TOKEN_CACHE_MAX_BYTES,
     HYBRID_RECALL_VEC_CACHE_MAX_BYTES,
     HYBRID_RECALL_WINDOW_LIST_MAX,
-    RECALL_RENDER_ENTRY_MAX_TOKENS,
-    RECALL_RENDER_LINE_OVERHEAD_TOKENS,
-    RECALL_RENDER_LINE_SEPARATOR_TOKENS,
-    RECALL_RENDER_WINDOW_LIST_HEADER_RESERVE_TOKENS,
     RECALL_RENDER_WINDOW_LIST_MAX_TOKENS,
+    RECALL_RENDER_WINDOW_LIST_SLACK_TOKENS,
 )
 from memory._embeddings.schema import EmbeddingPurpose
 from memory.evidence import evidence_score
@@ -1534,30 +1531,21 @@ def _window_listing(in_window: list[dict]) -> list[dict] | None:
     """Every in-window entry, oldest first, or None to rank as before.
 
     Lists a window of at most ``HYBRID_RECALL_WINDOW_LIST_MAX`` entries whose
-    rendered block surely fits ``RECALL_RENDER_WINDOW_LIST_MAX_TOKENS``: each
-    entry is charged its capped text plus the full per-line overhead and
-    separator, and the overview line gets a fixed reserve. A window over that
-    budget is ranked as before rather than cut, so the model is never handed
-    part of a day as all of it. Runs in a worker thread (token counting).
+    block fits ``RECALL_RENDER_WINDOW_LIST_MAX_TOKENS``. The main side renders
+    it with ``render_recall_block`` under its own overview line, in the
+    caller's locale; the same render runs here in every locale, against that
+    budget less ``RECALL_RENDER_WINDOW_LIST_SLACK_TOKENS``, and a listing that
+    loses a line in any of them is ranked instead. So an overview saying
+    "all N" never sits above fewer lines, whichever locale the caller uses
+    and whether token counts come from tiktoken or its byte-count fallback.
+    Runs in a worker thread (token counting).
     """
     if not in_window or len(in_window) > HYBRID_RECALL_WINDOW_LIST_MAX:
         return None
-    from utils.tokenize import count_tokens
-
-    budget = RECALL_RENDER_WINDOW_LIST_MAX_TOKENS - RECALL_RENDER_WINDOW_LIST_HEADER_RESERVE_TOKENS
-    cost = 0
     rows: list[tuple[tuple, int, dict]] = []
     for position, d in enumerate(in_window):
-        text = str(d.get('text') or '').strip()
-        if not text:
+        if not str(d.get('text') or '').strip():
             continue
-        cost += (
-            min(count_tokens(text), RECALL_RENDER_ENTRY_MAX_TOKENS)
-            + RECALL_RENDER_LINE_OVERHEAD_TOKENS
-            + RECALL_RENDER_LINE_SEPARATOR_TOKENS
-        )
-        if cost > budget:
-            return None
         win = _entry_event_window(d)
         if win is None:
             continue
@@ -1565,7 +1553,19 @@ def _window_listing(in_window: list[dict]) -> list[dict] | None:
     if not rows:
         return None
     rows.sort(key=lambda row: (row[0], row[1]))
-    return [_recall_row(d, None) for _win, _position, d in rows]
+    listing = [_recall_row(d, None) for _win, _position, d in rows]
+
+    from config.prompts.prompts_turn_context import RECALL_MEMORY_WINDOW_LIST_HEADER
+    from memory.recall_render import render_recall_block
+
+    budget = RECALL_RENDER_WINDOW_LIST_MAX_TOKENS - RECALL_RENDER_WINDOW_LIST_SLACK_TOKENS
+    for lang, header in RECALL_MEMORY_WINDOW_LIST_HEADER.items():
+        block = render_recall_block(
+            listing, lang, header_template=header, total_max_tokens=budget,
+        )
+        if block.dropped:
+            return None
+    return listing
 
 
 def _embedding_service_state() -> str:

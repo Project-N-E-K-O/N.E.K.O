@@ -453,12 +453,14 @@ RECALL_RENDER_LINE_OVERHEAD_TOKENS = 40
 RECALL_RENDER_LINE_SEPARATOR_TOKENS = 1  # "\n": gap cost in take_lines_within_token_budget.
 RECALL_RENDER_TOTAL_MAX_TOKENS = 2204
 # Budget for a whole-window listing (HYBRID_RECALL_WINDOW_LIST_MAX), header included.
-# The memory server lists a window only when its conservative estimate (each entry at
-# min(text, ENTRY) + OVERHEAD + SEPARATOR, plus HEADER_RESERVE for the overview line) fits,
-# and ranks it as before otherwise, so the cap never cuts a day in half. The three recorded
-# windowed calls (18-24 entries) rendered to 766-962 tokens; 4000 leaves room for 30 longer ones.
+# The memory server renders the listing in every locale against this budget less the slack
+# below and ranks the window as before when any locale would drop a line, so the cap never
+# cuts a day in half. The three recorded windowed calls (18-24 entries) rendered to 766-962
+# tokens; 4000 leaves room for 30 longer ones.
 RECALL_RENDER_WINDOW_LIST_MAX_TOKENS = 4000
-RECALL_RENDER_WINDOW_LIST_HEADER_RESERVE_TOKENS = 100
+# The main side renders a moment after the server's check; a relative-date label changing
+# in between (a day rolling over) must not push the last line out.
+RECALL_RENDER_WINDOW_LIST_SLACK_TOKENS = 50
 
 # ── Scoped batch extraction (segments form of write path /scoped_history) ────
 # Member memory extraction previously scaled with speaker count: one subject = one LLM
