@@ -2221,17 +2221,25 @@ async def _guard_phase2_output(
             )
 
         cleaned = (regen_text or "").strip()
+        # Unwrapping drops envelope fields such as ``"source":"[PASS]"``, so
+        # the raw reply is checked for the opt-out marker first.
+        raw_regen_pass = "[PASS]" in cleaned.upper()
         cleaned, regen_source_tag = _parse_proactive_phase2_prefix(cleaned, final=True)
         cleaned, regen_leak_tag = _strip_proactive_screen_tag_leak(cleaned)
         if regen_leak_tag == "PASS" or not regen_source_tag:
             regen_source_tag = regen_leak_tag
         cleaned = _clean_proactive_reply(cleaned)
         if (
-            regen_source_tag == "PASS"
+            raw_regen_pass
+            or regen_source_tag == "PASS"
             or (expects_source_tag and not regen_source_tag)
             or not cleaned.strip()
             or "[PASS]" in cleaned.upper()
             or _text_is_pass_sentinel(cleaned)
+            # Same fence and length limit as the stream path; decoding can
+            # surface pipes the raw text only held as escapes.
+            or sum(cleaned.count(mark) for mark in ("|", "｜")) >= 2
+            or count_tokens(cleaned) > PROACTIVE_PHASE2_OUTPUT_MAX_TOKENS
         ):
             record_regen_effect("regen_failed")
             active_logger.info(
@@ -2672,7 +2680,9 @@ _PROACTIVE_BRACKET_TAG_RE = re.compile(
 
 
 # Markdown link target right after a ``[label]``; matched at an explicit pos.
-_PROACTIVE_LINK_TARGET_RE = re.compile(r"\([^()\s]+\)")
+# Only URL-like targets count, so ``[屏幕](笑)`` is still a leaked label.
+_PROACTIVE_LINK_TARGET_PATTERN = r"\((?:[a-z][a-z0-9+.-]*://|www\.|/|#)[^()\s]*\)"
+_PROACTIVE_LINK_TARGET_RE = re.compile(_PROACTIVE_LINK_TARGET_PATTERN, re.I)
 
 
 _PROACTIVE_LEGAL_TAG_RE = re.compile(
@@ -3332,7 +3342,9 @@ _PROACTIVE_RESIDUAL_FRAMING_RE = re.compile(
     re.I,
 )
 # ``[屏幕/设置](https://...)`` is a Markdown link label, not leftover source framing.
-_PROACTIVE_MARKDOWN_LINK_RE = re.compile(r"^\s*\[[^\[\]\r\n]+\]\([^()\s]+\)")
+_PROACTIVE_MARKDOWN_LINK_RE = re.compile(
+    r"^\s*\[[^\[\]\r\n]+\]" + _PROACTIVE_LINK_TARGET_PATTERN, re.I
+)
 _PROACTIVE_HISTORY_PREFIX_RE = re.compile(
     r"^(?:刚刚|剛剛|\d+\s*(?:分钟|分鐘|小时|小時)前)\s*[·・]\s*"
 )
