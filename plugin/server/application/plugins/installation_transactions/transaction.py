@@ -770,7 +770,15 @@ class PluginInstallationTransaction:
                                 popped = installs.pop(k, None)
                                 if isinstance(popped, dict):
                                     displaced_installs.append((k, copy.deepcopy(popped)))
+                deferred_other_active = {
+                    k: installs.pop(k)
+                    for k, _inst in iter_installs_in_doc(
+                        draft, root_id="user", include_removed=False, plugin_id=plugin_id
+                    )
+                    if k != new_install_key and k in installs
+                }
                 installs[new_install_key] = new_install
+                installs.update(deferred_other_active)
 
                 if request.autostart_approved is not None:
                     entry = draft["plugins"].setdefault(
@@ -974,7 +982,15 @@ class PluginInstallationTransaction:
                         rollback_new_key = make_install_key("user", new_rel_code_path)
                         installs.pop(rollback_new_key, None)
                         if old_install_key is not None and old_install is not None:
+                            deferred_after_old = {
+                                k: installs.pop(k)
+                                for k, _inst in iter_installs_in_doc(
+                                    draft, root_id="user", include_removed=False, plugin_id=plugin_id
+                                )
+                                if k != old_install_key and k in installs
+                            }
                             installs[old_install_key] = copy.deepcopy(old_install)
+                            installs.update(deferred_after_old)
                         for disp_key, disp_inst in displaced_installs:
                             if disp_key != rollback_new_key and disp_key not in installs:
                                 installs[disp_key] = copy.deepcopy(disp_inst)

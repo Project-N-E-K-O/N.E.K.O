@@ -1572,7 +1572,11 @@ async def test_rollback_restores_duplicate_normalized_install_record_for_same_pl
     distinct_dir = catalog.user_exec_root / ".g" / "11111111" / "cafe\u0301"
     distinct_dir.mkdir(parents=True, exist_ok=True)
     if distinct_dir.exists() and not _same_phys(nfc_dir, distinct_dir):
-        await tx.install_or_replace(
+        (distinct_dir / "plugin.toml").write_text(
+            '[plugin]\nid = "demo"\nname = "Demo"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
+            encoding="utf-8",
+        )
+        result = await tx.install_or_replace(
             InstallTransactionRequest(
                 plugin_id="demo",
                 channel="market",
@@ -1584,6 +1588,7 @@ async def test_rollback_restores_duplicate_normalized_install_record_for_same_pl
         assert nfc_key not in final_installs
         assert dup_key in final_installs
         assert distinct_dir.is_dir()
+        assert catalog.resolve_active_dir("demo") == result.plugin_dir
 
 
 @pytest.mark.asyncio
