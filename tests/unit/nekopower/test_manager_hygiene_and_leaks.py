@@ -124,6 +124,42 @@ async def test_side_ask_uses_host_dir_and_cleans_up_when_close_is_cancelled(host
     assert not created_cancel_dirs[0].exists()
     assert host.task_agents._side_ask_dirs == set()
 
+    # 3. Cancelling side_ask while _make_side_ask_dir is still running in its worker thread
+    # waits for directory creation to finish before rmtree, leaving no orphan directory on disk.
+    import threading
+    import nekopower.host.task_agents.manager as mgr_mod
+
+    started_evt = threading.Event()
+    release_evt = threading.Event()
+    orig_to_thread = mgr_mod.asyncio.to_thread
+
+    async def blocking_mkdir_to_thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        if getattr(fn, "__name__", "") == "_make_side_ask_dir":
+            def _delayed() -> None:
+                started_evt.set()
+                release_evt.wait(timeout=5.0)
+                fn(*args, **kwargs)
+
+            return await orig_to_thread(_delayed)
+        return await orig_to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr(mgr_mod.asyncio, "to_thread", blocking_mkdir_to_thread)
+    ask_task = asyncio.create_task(
+        host.task_agents.side_ask(
+            done.session_id, "third question?", model_override=_CapturingFakeModel("third answer")
+        )
+    )
+    await asyncio.to_thread(started_evt.wait, 5.0)
+    assert started_evt.is_set()
+    ask_task.cancel()
+    await asyncio.sleep(0.05)
+    release_evt.set()
+    with pytest.raises(asyncio.CancelledError):
+        await ask_task
+    side_root = host.paths.side_ask_temp_dir()
+    assert not side_root.exists() or list(side_root.iterdir()) == []
+    assert host.task_agents._side_ask_dirs == set()
+
 
 async def test_reconcile_orphan_dirs_runs_lazily_and_protects_live_and_work_dirs(hosts, tmp_path):
     """Orphan dir cleanup never runs at startup, sweeps crash leftovers, and preserves live/recorded/work dirs."""
@@ -191,6 +227,43 @@ async def test_reconcile_orphan_dirs_runs_lazily_and_protects_live_and_work_dirs
     # Cleanup test guards and verify _first_use schedules the background sweep once.
     host.task_agents._side_ask_dirs.clear()
     host.task_agents._registering_forks.clear()
+
+    # Race check (Codex P1): a fork created during disk scan that finishes registering and
+    # leaves _registering_forks while known_session_dir_refs runs must still be protected by live_mid.
+    race_fork_id = "race-fork-mid"
+    race_fork_dir = host.paths.session_dir(race_fork_id, "_daily")
+    orig_known = host.ledger.known_session_dir_refs
+    orig_to_thread = asyncio.to_thread
+
+    async def racing_to_thread(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        if getattr(fn, "__name__", "") == "_scan_candidates":
+            race_fork_dir.mkdir(parents=True, exist_ok=True)
+            (race_fork_dir / "transcript.jsonl").write_text("{}\n", encoding="utf-8")
+            host.task_agents._registering_forks.add(race_fork_id)
+        return await orig_to_thread(fn, *args, **kwargs)
+
+    async def racing_known() -> tuple[set[str], set[str]]:
+        # Snapshot ledger BEFORE registration commits, then clear _registering_forks
+        # before reconcile_orphan_dirs resumes to capture live_after.
+        res = await orig_known()
+        host.task_agents._registering_forks.discard(race_fork_id)
+        return res
+
+    host.ledger.known_session_dir_refs = racing_known  # type: ignore[method-assign]
+    try:
+        import nekopower.host.task_agents.manager as mgr_mod
+
+        orig_mgr_to_thread = mgr_mod.asyncio.to_thread
+        mgr_mod.asyncio.to_thread = racing_to_thread  # type: ignore[assignment]
+        try:
+            race_report = await host.task_agents.reconcile_orphan_dirs()
+        finally:
+            mgr_mod.asyncio.to_thread = orig_mgr_to_thread  # type: ignore[assignment]
+    finally:
+        host.ledger.known_session_dir_refs = orig_known  # type: ignore[method-assign]
+    assert str(race_fork_dir) not in race_report["fork_removed"]
+    assert race_fork_dir.exists()
+
     host._first_use()
     assert host._orphan_dirs_looked_at is not None
     await host._orphan_dirs_looked_at
@@ -326,6 +399,35 @@ async def test_requeueing_and_answering_closed_clean_up_on_cancellation_and_rele
     assert len(spawned_tasks) == 1
     await asyncio.gather(*spawned_tasks, return_exceptions=True)
     assert comm.id not in mgr._answering_closed
+
+    # 4. _answering_closed: once an old handoff releases its claim, its queued done_callback
+    # must NOT clear a newer claim acquired by a subsequent _answer_closed call.
+    monkeypatch.setattr(mgr, "_spawn", real_spawn)
+    reclaimed = asyncio.Event()
+
+    async def fake_answer_closed_with_reclaim(
+        cid: str,
+        _text: str,
+        *,
+        claimed: bool = False,
+        release_claim: Any = None,
+        **_kw: Any,
+    ) -> bool:
+        assert claimed and release_claim is not None
+        # Release old claim, then immediately simulate a newer caller re-claiming cid
+        # BEFORE the old task's done_callback runs on the event loop.
+        release_claim()
+        assert cid not in mgr._answering_closed
+        mgr._answering_closed.add(cid)
+        reclaimed.set()
+        return False
+
+    monkeypatch.setattr(mgr, "_answer_closed", fake_answer_closed_with_reclaim)
+    assert await mgr._release_and_handoff_closed_answer(comm.id, kept="old answer") is True
+    await asyncio.wait_for(reclaimed.wait(), timeout=5.0)
+    await asyncio.sleep(0)  # allow old handoff's done_callback to fire
+    assert comm.id in mgr._answering_closed
+    mgr._answering_closed.discard(comm.id)
 
 
 async def test_memory_tables_prune_on_terminal_settle_and_keep_owed_usage_locks(hosts, tmp_path, monkeypatch):

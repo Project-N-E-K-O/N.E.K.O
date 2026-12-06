@@ -851,12 +851,17 @@ class TaskAgentManager(
             side_ask_candidates, fork_candidates = await asyncio.to_thread(_scan_candidates)
             if self._closed or (not side_ask_candidates and not fork_candidates):
                 return result
+            # Snapshot live registrations AFTER the disk scan and BEFORE querying
+            # the ledger so a fork or side-ask created during `_scan_candidates`
+            # that finishes registering while `known_session_dir_refs` runs cannot
+            # slip between `live_ids_before`, `known_ids`, and `live_ids_after`.
+            live_ids_mid, live_dirs_mid = self._live_session_dir_snapshot()
             known_ids, known_dirs = await self._ledger.known_session_dir_refs()
             if self._closed:
                 return result
             live_ids_after, live_dirs_after = self._live_session_dir_snapshot()
-            protected_ids = known_ids | live_ids_before | live_ids_after
-            protected_dirs = known_dirs | live_dirs_before | live_dirs_after
+            protected_ids = known_ids | live_ids_before | live_ids_mid | live_ids_after
+            protected_dirs = known_dirs | live_dirs_before | live_dirs_mid | live_dirs_after
 
             for cand in side_ask_candidates:
                 if self._closed:
@@ -5950,6 +5955,13 @@ class TaskAgentManager(
         cancelled before entering ``_answer_closed`` / ``_answer_untaken``.
         """
         claimed = (kept is not None or unloaded is not None or untaken is not None) and not self._closed
+        claim_owned = [claimed]
+
+        def _release_claim(_done: Any = None) -> None:
+            if claim_owned[0]:
+                claim_owned[0] = False
+                self._answering_closed.discard(commission_id)
+
         if claimed:
             # Claimed synchronously before ``_release``, so an answer arriving
             # before it is handed on is refused rather than taking its place.
@@ -5960,25 +5972,30 @@ class TaskAgentManager(
             if not claimed:
                 return False
             if kept is not None:
-                handoff = self._spawn(self._answer_closed(commission_id, kept, claimed=True))
+                handoff = self._spawn(
+                    self._answer_closed(commission_id, kept, claimed=True, release_claim=_release_claim)
+                )
             elif unloaded is not None:
                 handoff = self._spawn(
                     self._answer_closed(
                         commission_id,
                         unloaded[0],
                         claimed=True,
+                        release_claim=_release_claim,
                         question_id=unloaded[1],
                         selected=unloaded[2],
                         replied_in_chat=unloaded[3],
                     )
                 )
             else:
-                handoff = self._spawn(self._answer_untaken(commission_id, str(untaken)))
-            handoff.add_done_callback(lambda _done: self._answering_closed.discard(commission_id))
+                handoff = self._spawn(
+                    self._answer_untaken(commission_id, str(untaken), release_claim=_release_claim)
+                )
+            handoff.add_done_callback(_release_claim)
             return True
         except BaseException:
-            if claimed and handoff is None:
-                self._answering_closed.discard(commission_id)
+            if handoff is None:
+                _release_claim()
             raise
 
     async def _close_session(self, session: _Session) -> None:
@@ -7153,16 +7170,30 @@ class TaskAgentManager(
         # Marked at once, before anything is awaited, so a sentence arriving
         # meanwhile joins this one (and a closing old session's ``_release``
         # keeps ``from_copy`` in ``_notes`` instead of discarding it).
+        requeue_owned = [True]
+
+        def _release_requeue(_done: Any = None) -> None:
+            if requeue_owned[0]:
+                requeue_owned[0] = False
+                self._requeueing.discard(commission_id)
+
         self._requeueing.add(commission_id)
         try:
             self._new_round_of(commission_id, same_round=same_round, excerpt=excerpt)
             if from_copy:
                 self._notes.setdefault(commission_id, [])[0:0] = from_copy
-            queueing = self._spawn(self._requeue(commission_id, text, still_wanted=still_wanted))
+            queueing = self._spawn(
+                self._requeue(
+                    commission_id,
+                    text,
+                    still_wanted=still_wanted,
+                    release_requeue=_release_requeue,
+                )
+            )
         except BaseException:
-            self._requeueing.discard(commission_id)
+            _release_requeue()
             raise
-        queueing.add_done_callback(lambda _done: self._requeueing.discard(commission_id))
+        queueing.add_done_callback(_release_requeue)
         self._note_under_way(commission_id, still_wanted, queueing)
         return await asyncio.shield(queueing)
 
@@ -7227,7 +7258,12 @@ class TaskAgentManager(
         return under_way[1]
 
     async def _requeue(
-        self, commission_id: str, text: str, *, still_wanted: Callable[[], bool] | None = None
+        self,
+        commission_id: str,
+        text: str,
+        *,
+        still_wanted: Callable[[], bool] | None = None,
+        release_requeue: Callable[[], None] | None = None,
     ) -> bool:
         # Marked (by the caller) while the status is written: the old
         # session's end meanwhile then keeps the candidate plugins and notes
@@ -7236,7 +7272,10 @@ class TaskAgentManager(
         try:
             moved = await self._ledger.transition(commission_id, "queued", reason="taken up again; waiting for a place")
         finally:
-            self._requeueing.discard(commission_id)
+            if release_requeue is not None:
+                release_requeue()
+            else:
+                self._requeueing.discard(commission_id)
         stopped = False
         if moved.applied and self._closed:
             # Shutting down emptied the queue while the status was written.
@@ -7350,6 +7389,7 @@ class TaskAgentManager(
         text: str,
         *,
         claimed: bool = False,
+        release_claim: Callable[[], None] | None = None,
         question_id: str | None = None,
         selected: dict[str, list[str]] | None = None,
         replied_in_chat: bool = False,
@@ -7392,7 +7432,10 @@ class TaskAgentManager(
             await self._ledger.append_event(commission_id, "answered", {"text": resumed_text, "resumed": True})
             return await self._take_up_again(commission_id, resumed_text, same_round=True)
         finally:
-            self._answering_closed.discard(commission_id)
+            if release_claim is not None:
+                release_claim()
+            else:
+                self._answering_closed.discard(commission_id)
 
     async def redirect(
         self,
@@ -7781,14 +7824,20 @@ class TaskAgentManager(
         # mistakes this live side-ask directory for a crash leftover.
         self._side_ask_dirs.add(norm_temp_dir)
         session_obj: TaskAgentSession | None = None
+        make_dir_task: asyncio.Future[Any] | None = None
+        fork_task: asyncio.Future[Any] | None = None
         try:
             def _make_side_ask_dir() -> None:
                 side_ask_root.mkdir(parents=True, exist_ok=True)
                 temp_dir.mkdir(parents=True, exist_ok=False)
 
-            await asyncio.to_thread(_make_side_ask_dir)
+            make_dir_task = asyncio.ensure_future(asyncio.to_thread(_make_side_ask_dir))
+            make_dir_task.add_done_callback(lambda done: done.cancelled() or done.exception())
+            await asyncio.shield(make_dir_task)
+            fork_task = asyncio.ensure_future(asyncio.to_thread(fork_record, source_dir, temp_dir))
+            fork_task.add_done_callback(lambda done: done.cancelled() or done.exception())
             try:
-                await asyncio.to_thread(fork_record, source_dir, temp_dir)
+                await asyncio.shield(fork_task)
             except ForkError as exc:
                 raise LookupError(str(exc)) from exc
 
@@ -7968,8 +8017,25 @@ class TaskAgentManager(
                 except Exception:  # noqa: BLE001 - best-effort flush of fork usage accounting
                     logger.warning("flushing side-ask usage tasks failed", exc_info=True)
             finally:
-                rm_task = asyncio.ensure_future(asyncio.to_thread(shutil.rmtree, temp_dir, True))
-                rm_task.add_done_callback(lambda _done: self._side_ask_dirs.discard(norm_temp_dir))
+                async def _cleanup_side_ask_dir() -> None:
+                    try:
+                        # Wait for any in-flight dir creation or fork copy worker thread to
+                        # settle before deleting ``temp_dir`` so cancellation mid-setup cannot
+                        # race ``rmtree`` ahead of directory creation or open file handles.
+                        for pending_io in (make_dir_task, fork_task):
+                            if pending_io is not None and not pending_io.done():
+                                try:
+                                    await pending_io
+                                except Exception:  # noqa: BLE001 - best-effort wait before rmtree
+                                    pass
+                                except asyncio.CancelledError:
+                                    if not pending_io.cancelled():
+                                        raise
+                        await asyncio.to_thread(shutil.rmtree, temp_dir, True)
+                    finally:
+                        self._side_ask_dirs.discard(norm_temp_dir)
+
+                rm_task = asyncio.ensure_future(_cleanup_side_ask_dir())
                 rm_task.add_done_callback(lambda done: done.cancelled() or done.exception())
                 await asyncio.shield(rm_task)
 
@@ -8209,7 +8275,13 @@ class TaskAgentManager(
         if self._sessions.get(commission_id) is None:
             await self._handoff_preserved_notes(commission_id)
 
-    async def _answer_untaken(self, commission_id: str, text: str) -> None:
+    async def _answer_untaken(
+        self,
+        commission_id: str,
+        text: str,
+        *,
+        release_claim: Callable[[], None] | None = None,
+    ) -> None:
         """Take a commission up again with an answer its session closed before taking.
 
         The answer moved it to ``working``; it goes back to waiting for that
@@ -8234,7 +8306,10 @@ class TaskAgentManager(
                 # it for shutting down to end. It ends here, as they do.
                 await self._ledger.transition(commission_id, "failed", reason=_SHUT_DOWN_REASON)
         finally:
-            self._answering_closed.discard(commission_id)
+            if release_claim is not None:
+                release_claim()
+            else:
+                self._answering_closed.discard(commission_id)
 
     # Returns the limit the user set on the page about the runtime, in
     # tokens, or None while the setting of the build holds

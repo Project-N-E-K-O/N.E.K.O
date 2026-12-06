@@ -2257,10 +2257,15 @@ class MessagingMixin:
         from nekopower.runtime.snapshot import SYSTEM_FILE
 
         own = self._session_of.get(commission_id)
+        caller_comm: Commission | None = None
+        if own is None:
+            caller_comm = await self._ledger.get(commission_id)
+            own = caller_comm.session_id if caller_comm is not None and caller_comm.session_id else commission_id
         places = [item for item in await self._ledger.session_places() if item[0] != own]
         caller_workdir: Path | None = None
         if writes:
-            caller_comm = await self._ledger.get(commission_id)
+            if caller_comm is None:
+                caller_comm = await self._ledger.get(commission_id)
             if caller_comm is not None and caller_comm.workdir:
                 caller_workdir = Path(caller_comm.workdir)
             else:
