@@ -1049,3 +1049,18 @@ async def test_manual_slot_request_is_not_provider_adapted():
     assert "enable_thinking" not in body
     assert body["max_completion_tokens"] == 1024
     assert "x-dashscope-session-cache" not in headers
+
+
+@pytest.mark.parametrize("protocol,session_cache", [
+    ("dashscope", True), ("openai_chat", False), ("chat_template", False),
+])
+async def test_manual_slot_sends_its_protocol_cache_headers(protocol, session_cache):
+    # The protocol decides, not the address: a gateway speaking DashScope gets the
+    # session cache header the main app sends for that protocol.
+    gateway, sent = capture_gateway()
+    await gateway.complete(make_slot(protocol, model="qwen3.8-flash"), request_body())
+    body, headers = sent[0]
+    assert (headers.get("x-dashscope-session-cache") == "enable") is session_cache
+    # The request itself is not provider-adapted.
+    assert "enable_thinking" not in body or protocol == "chat_template"
+    assert body["max_completion_tokens"] == 1024
