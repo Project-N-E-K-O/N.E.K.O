@@ -153,7 +153,8 @@ function loadModelHost(responses, reloadModel) {
       lanlan_config: { lanlan_name: 'Lan' },
       handleModelReload: async (name, options) => {
         reloads.push(name);
-        if (reloadModel) await reloadModel(options || {});
+        // Like the real helper: true once the model is applied.
+        return reloadModel ? reloadModel(options || {}) : true;
       },
     },
     globals: {
@@ -260,6 +261,55 @@ test('a model reload that failed is retried on the next promotion', async () => 
     await until(() => reloads.length === 2);
     assert.deepEqual(reloads, ['Lan', 'Lan']);
     assert.ok(fetches.length >= 2);
+  } finally {
+    stop();
+  }
+});
+
+test('a model reload that ends up not applied is retried on the next promotion', async () => {
+  // handleModelReload resolves false instead of throwing when it joined
+  // another caller's reload that failed, or when a newer reload replaced it.
+  let firstCall = true;
+  const { control, reloads, stop } = loadModelHost(
+    [pageConfig('m1'), pageConfig('m2'), pageConfig('m2'), pageConfig('m2')],
+    async () => {
+      if (!firstCall) return true;
+      firstCall = false;
+      return false;
+    },
+  );
+  try {
+    setRole(control, 'readonly');
+    setRole(control, 'controller');
+    await until(() => reloads.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    setRole(control, 'readonly');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    setRole(control, 'controller');
+    await until(() => reloads.length === 2);
+  } finally {
+    stop();
+  }
+});
+
+// ---- Demotion stops this page's own input --------------------------------------
+
+test('losing control cancels a microphone that is still starting', () => {
+  // The permission prompt or the device is still opening, so S.isRecording is
+  // not set yet: only the start's cancellation stops it from capturing later.
+  const invalidated = [];
+  const stopped = [];
+  const { control, stop } = loadModule({}, {
+    window: {
+      invalidatePendingMicStart: () => invalidated.push(true),
+      stopRecording: () => stopped.push(true),
+    },
+  });
+  try {
+    setRole(control, 'readonly');
+    assert.equal(invalidated.length, 1);
+    assert.deepEqual(stopped, []);  // nothing was recording yet
   } finally {
     stop();
   }

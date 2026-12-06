@@ -303,7 +303,14 @@ def _enqueue(terminal: Terminal, text: str) -> None:
     except asyncio.QueueFull:
         if terminal.role == ROLE_READONLY:
             _kick(terminal, "queue full")
-        # The controller's queue only ever carries rare control frames.
+        elif terminal.role == ROLE_CONTROLLER:
+            # Its own frames are rare control frames, but a page just promoted
+            # may still hold its backlog of copies. A lost role or check frame
+            # would leave the page out of step with the roster: close it, as
+            # for a send timeout, and it comes back as the same page.
+            logger.warning("[%s] controller terminal disconnected (queue full)", terminal.lanlan_name)
+            _stop_pump(terminal)
+            _spawn(_close_quietly(terminal.websocket))
 
 
 def _send_control(terminal: Terminal | None, event: str, **fields: Any) -> None:

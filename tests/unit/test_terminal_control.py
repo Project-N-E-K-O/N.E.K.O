@@ -441,6 +441,44 @@ async def test_stalled_readonly_terminal_is_disconnected_instead_of_losing_frame
     await _close((a, a_task), (b, b_task))
 
 
+@pytest.mark.asyncio
+async def test_promoted_terminal_with_a_full_queue_is_disconnected_not_left_locked(monkeypatch) -> None:
+    # A read-only page that fell behind is promoted with its copy queue full.
+    # Its role frame cannot be queued: rather than dropping it (the page would
+    # stay locked while the roster counts it as the controller), the socket is
+    # closed and the page comes back as itself.
+    monkeypatch.setattr(terminal_control, "QUEUE_MAX", 2)
+    manager, _ids, a, a_task, b, b_task = await _two_terminals(monkeypatch)
+    await _settle()
+    _request(b)
+    await _until(lambda: a.control("check"))
+    await _until(lambda: b.control("queue"))
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: len(a.control("check")) == 2)
+
+    stuck = asyncio.Event()
+
+    async def never_sends(_payload):
+        await stuck.wait()
+
+    b.send_text = never_sends
+    roster = terminal_control._rosters["Lan"]
+    reader = next(t for t in roster.terminals if t.websocket is b)
+    filler = json.dumps({"type": "gemini_response", "text": "backlog"})
+    terminal_control._enqueue(reader, filler)  # taken by the pump, stuck sending
+    await _settle()
+    while not reader.queue.full():
+        reader.queue.put_nowait(filler)
+
+    _answer(a, "ok", a.control("check")[-1])
+    await _until(lambda: b.closed)
+
+    assert b.close_code == terminal_control.CLOSE_CODE_TRY_AGAIN
+    assert a.control("role")[-1]["role"] == "readonly"  # the handover did happen
+    stuck.set()
+    await _close((a, a_task), (b, b_task))
+
+
 # ---------------------------------------------------------------------------
 # Asking for control
 # ---------------------------------------------------------------------------

@@ -656,6 +656,12 @@
 
     function stopLocalInput() {
         var S = appState();
+        // A microphone still starting (permission prompt, device opening) has
+        // not set S.isRecording yet: cancel it, or it would start capturing
+        // after the page is locked and the user could not turn it off.
+        try {
+            if (typeof window.invalidatePendingMicStart === 'function') window.invalidatePendingMicStart();
+        } catch (_) { /* noop */ }
         try {
             if (typeof window.cancelPendingSessionStart === 'function') {
                 window.cancelPendingSessionStart('Terminal became read-only');
@@ -758,8 +764,10 @@
         try {
             // Without throwOnError the helper reports a failure itself and
             // returns normally, which would clear the flag below.
-            await window.handleModelReload(name, { throwOnError: true });
-            modelUnverified = false;
+            var reloaded = await window.handleModelReload(name, { throwOnError: true });
+            // false: it joined a reload that failed, or was superseded by a
+            // newer one. Neither shows this model for sure, so check again.
+            modelUnverified = reloaded === false;
         } catch (error) {
             modelUnverified = true;
             console.warn('[terminal-control] model reload after gaining control failed:', error);
