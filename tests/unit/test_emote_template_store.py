@@ -1271,17 +1271,36 @@ async def test_wardrobe_vision_uses_same_region_for_configured_dashscope(provide
     class Config:
         async def aget_model_api_config(self, kind):
             if kind == "vision":
-                return {"model": "free-vision-model", "api_key": "free-key"}
+                return {"model": "", "api_key": ""}
             assert kind == "image"
             return {"enabled": True, "provider": provider, "base_url": f"https://{host}", "api_key": "image-key"}
 
-    selected = await routes._wardrobe_vision_config(Config())
     if provider == "custom":
-        assert selected == {"model": "free-vision-model", "api_key": "free-key"}
+        with pytest.raises(routes.WardrobeError, match="wardrobe_vision_unavailable"):
+            await routes._wardrobe_vision_config(Config())
         return
+    selected = await routes._wardrobe_vision_config(Config())
     assert selected["model"] == "qwen3.8-flash"
     assert selected["base_url"] == f"https://{host}/compatible-mode/v1"
     assert selected["api_key"] == "image-key"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("vision", [
+    {"model": "free-model", "api_key": "free-access", "api_protocol": "free"},
+    {"model": "free-vision-model", "api_key": "free-key"},
+    {"model": "qwen3.8-omni-flash", "api_key": "k", "api_protocol": "qwen"},
+])
+async def test_wardrobe_uses_a_configured_vision_model_whatever_its_name(vision):
+    """The model name does not pick the provider: a configured vision slot is used as is."""
+    import main_routers.emote_template_router as routes
+
+    class Config:
+        async def aget_model_api_config(self, kind):
+            assert kind == "vision", "the image slot is only a stand-in for a missing vision model"
+            return dict(vision)
+
+    assert await routes._wardrobe_vision_config(Config()) == vision
 
 
 def test_router_rejects_texture_escape_and_missing_archive(client):

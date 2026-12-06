@@ -3284,6 +3284,33 @@ async def test_silence_timeout_still_reaches_the_recorder_when_nothing_moved():
     mgr.end_session.assert_awaited_once()
 
 
+@pytest.mark.parametrize(("api_type", "model", "reason"), [
+    ("free", "free-model", "free_api_silence_timeout"),
+    ("FREE", "", "free_api_silence_timeout"),
+    ("qwen", "qwen3.8-omni-flash-realtime", "silence_timeout"),
+    # The model name never makes a session the free service (it used to).
+    ("local", "free-model", "silence_timeout"),
+    ("openai", "gpt-realtime-free", "silence_timeout"),
+])
+async def test_silence_timeout_reason_follows_the_session_type(api_type, model, reason):
+    recorder, chat = _fake_socket_pair()
+    mgr = _make_routable_audio_manager(True)
+    mgr._begin_voice_input_connection("socket-a")
+    _authorize_core_lease(mgr)
+    mgr._set_voice_input_websocket("socket-a", recorder)
+    mgr.websocket = chat
+    mgr.pending_session = None
+    mgr.hot_swap_audio_cache = _InertHotSwapCache()
+    mgr.core_api_type = "paid"
+    mgr.session = SimpleNamespace(_api_type=api_type, _model_lower=model.lower(), model=model)
+    mgr.end_session = AsyncMock()
+    mgr.send_status = AsyncMock()
+
+    await LLMSessionManager.handle_silence_timeout(mgr, expected_session=mgr.session)
+
+    assert [json.loads(x)["reason_code"] for x in recorder.sent] == [reason]
+
+
 async def test_unreadable_settings_fail_closed_instead_of_selecting_native():
     # Codex P2. load_global_conversation_settings() swallowed every IO/JSON
     # error and returned the SAME empty dict as a file with no settings yet, so
