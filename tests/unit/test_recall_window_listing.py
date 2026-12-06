@@ -22,6 +22,7 @@ from config import (
     RECALL_RENDER_TOTAL_MAX_TOKENS,
     RECALL_RENDER_WINDOW_LIST_MAX_TOKENS,
 )
+from config.prompts.prompts_memory import RECALL_MEMORY_TOOL_FOUND_HEADER
 from config.prompts.prompts_turn_context import RECALL_MEMORY_WINDOW_LIST_HEADER
 from main_logic.core.tool_calling import ToolCallingMixin
 from memory.recall_render import render_recall_block
@@ -115,6 +116,20 @@ async def test_small_window_comes_back_whole_and_oldest_first(tmp_path):
     ranked = await _hybrid(tmp_path, "我那天干啥来着", day + _out_of_window(), list_window=False)
     assert "window_listing" not in ranked
     assert len(ranked["results"]) < 20
+
+
+@pytest.mark.asyncio
+async def test_an_entry_spanning_days_sits_with_the_date_its_line_shows(tmp_path):
+    """Lines carry the event's end date: an entry that began the evening
+    before and ended late in the window is listed after the morning one."""
+    spanning = {"id": "span", "text": "从前一晚一直加班到第二天深夜", "score": 1.0,
+                "event_start_at": (DAY - timedelta(hours=4)).isoformat(),
+                "event_end_at": (DAY + timedelta(hours=22)).isoformat()}
+    morning = {"id": "morning", "text": "早上九点去上班", "score": 1.0,
+               "event_start_at": (DAY + timedelta(hours=9)).isoformat()}
+    res = await _hybrid(tmp_path, "那天干啥了", [spanning, morning])
+    assert res["window_listing"] is True
+    assert [r["id"] for r in res["results"]] == ["morning", "span"]
 
 
 @pytest.mark.asyncio
@@ -280,6 +295,16 @@ def test_byte_count_fallback_never_lists_a_window_it_cannot_render_whole(monkeyp
                 total_max_tokens=RECALL_RENDER_WINDOW_LIST_MAX_TOKENS,
             )
             assert block.dropped == 0, lang
+
+
+def test_a_listing_that_loses_a_line_on_the_main_side_drops_the_all_claim(monkeypatch):
+    """Should a listing still not fit when the main side renders it, the
+    block falls back to the ordinary overview instead of "all N"."""
+    monkeypatch.setattr("config.RECALL_RENDER_WINDOW_LIST_MAX_TOKENS", 300)
+    rows = _rows(HYBRID_RECALL_WINDOW_LIST_MAX, 12)
+    text, kept = ToolCallingMixin._render_recall_block_with_ids(rows, "zh", window_listing=True)
+    assert 0 < len(kept) < len(rows)
+    assert text.splitlines()[0] == RECALL_MEMORY_TOOL_FOUND_HEADER["zh"].format(n=len(kept))
 
 
 def test_window_list_header_covers_every_locale():

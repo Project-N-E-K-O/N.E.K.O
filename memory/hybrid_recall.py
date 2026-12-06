@@ -1552,7 +1552,10 @@ def _window_listing(in_window: list[dict]) -> list[dict] | None:
         rows.append((win, position, d))
     if not rows:
         return None
-    rows.sort(key=lambda row: (row[0], row[1]))
+    # By the date each line shows (recall_render labels an entry by its event
+    # end before its start, as ``_entry_event_window`` anchors it), then start:
+    # an entry spanning several days sits with the day its label names.
+    rows.sort(key=lambda row: (row[0][1], row[0][0], row[1]))
     listing = [_recall_row(d, None) for _win, _position, d in rows]
 
     from config.prompts.prompts_turn_context import RECALL_MEMORY_WINDOW_LIST_HEADER
@@ -1961,14 +1964,14 @@ def _rank_recall_by_time(
         # rank it first. Primary 0/1 guarantees in-window before outside (Codex).
         scored.append((0 if in_window else 1, dist, s, d))
 
-    # Secondary distance ascending; tertiary (win_start - s) timedelta ascending = s descending,
-    # putting recent events first without datetime.timestamp() (naive local time, ambiguous DST,
-    # pre-1970 Windows OSError). Exclude doc from key to avoid dict comparison.
     if list_window:
         listing = _window_listing([d for outside, _, _, d in scored if outside == 0])
         if listing is not None:
             return listing, len(pool), len(listing), True
 
+    # Secondary distance ascending; tertiary (win_start - s) timedelta ascending = s descending,
+    # putting recent events first without datetime.timestamp() (naive local time, ambiguous DST,
+    # pre-1970 Windows OSError). Exclude doc from key to avoid dict comparison.
     scored.sort(key=lambda t: (t[0], t[1], win_start - t[2]))
     top = scored[:HYBRID_RECALL_TIME_BUDGET]
     in_window_count = sum(1 for outside, _, _, _ in top if outside == 0)

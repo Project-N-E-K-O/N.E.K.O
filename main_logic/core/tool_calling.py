@@ -1202,6 +1202,15 @@ class ToolCallingMixin:
             header_template=_loc(header_table, _lang),
             total_max_tokens=budget,
         )
+        if window_listing and block.dropped:
+            # The memory server checked the listing fits; should a line still
+            # fall out (a relative-date label changing in between), the block
+            # must not claim to be the whole window.
+            block = render_recall_block(
+                results, _lang,
+                header_template=_loc(RECALL_MEMORY_TOOL_FOUND_HEADER, _lang),
+                total_max_tokens=budget,
+            )
         if block.dropped:
             logger.info(
                 "[recall_memory] rendered block over %d tok budget; dropped "
