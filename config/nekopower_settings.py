@@ -518,7 +518,10 @@ there. As many as the leader is told of (``LEADER_ROSTER_MEMBERS``)."""
 # ---------------------------------------------------------------------------
 
 TASK_AGENT_MAX_CONCURRENT = 10
-"""Task agents at work at the same time; further commissions wait in the queue."""
+"""Task agents at work at the same time; further commissions wait in the queue.
+The default of the registered limit ``task_agent_max_concurrent``, which
+temporary ``limit_bonuses`` can raise by at most 5: kept below
+``DSH_SESSION_SLOTS``."""
 
 TASK_AGENT_MAX_TOOL_CALLS_PER_TURN = 100
 """Maximum number of tool calls executed from a single assistant reply.
@@ -2806,6 +2809,14 @@ MESSENGER_APPROVAL_TTL_SECONDS = 24 * 3600
 
 MESSENGER_APPROVAL_REQUESTS_PER_CHANNEL_HOUR = 6
 """Per-channel hourly cap on newly created external ``Q<id>`` approval requests (anti-spam)."""
+
+MESSENGER_HOST_LIMIT_RAISE_FRACTION = 0.5
+"""Share of a budget rule's limit the host asks for when that rule holds an external message back.
+
+When a message is stopped by a budget before the model is called, the host opens one
+temporary limit-raise card for the owner: the larger of this share of the rule's limit
+and twice the blocked batch's estimated usage, capped by the limit's ``max_bonus``.
+"""
 
 MESSENGER_DIALOGUE_EXTERNAL_MAX_REQUESTS_BONUS = 15
 """Hard maximum cumulative bonus above ``DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS`` allowed via ``limit_bonuses``."""

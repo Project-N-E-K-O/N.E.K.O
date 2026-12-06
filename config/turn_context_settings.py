@@ -83,6 +83,8 @@ of the user's content words must appear in a memory, which must also include a r
 # Automatic threshold calibration: built-in small-talk probes score the material using the current semantic model to obtain
 # an irrelevant-small-talk score distribution. Threshold = upper background quantile + k × background spread (upper quantile − median),
 # then take the maximum with the tool threshold. Changing models/dimensions automatically recalibrates.
+# Exception: the memory rare-term route already has a shared rare term as evidence, so its bar is only the background
+# median (the base quantile), again never below the tool threshold.
 TURN_CONTEXT_CALIBRATION_HIGH_QUANTILE = 0.99
 TURN_CONTEXT_CALIBRATION_BASE_QUANTILE = 0.5
 TURN_CONTEXT_CALIBRATION_MIN_SAMPLES = 32

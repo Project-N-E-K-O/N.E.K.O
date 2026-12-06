@@ -16,6 +16,7 @@ from nekopower.host.channel_adapter import ExternalChannelAdapter
 from nekopower.host.channel_consolidation import ChannelConsolidator, channel_subject_key
 from nekopower.host.governance import GovernanceEngine
 from nekopower.host.ledger import Ledger, _SCHEMA_VERSION
+from tests.unit.nekopower.messenger_dispatch_helpers import dispatch_now
 from nekopower.host.memory_bridge import NullMemoryBridge
 from nekopower.host.paths import HostPaths
 from nekopower.host.permissions import PermissionGate, PermissionStore
@@ -90,13 +91,14 @@ async def _seed_msg(
     sender_id: str,
     text: str,
     created_at: float,
+    status: str = "done",
 ) -> int:
     def work(conn: sqlite3.Connection) -> int:
         cur = conn.execute(
             "INSERT INTO channel_messages "
             "(channel_slug, plugin_id, platform, external_chat_id, chat_type, lanlan_name, direction, "
-            "sender_id, sender_name, external_message_id, text, trust_tier, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "sender_id, sender_name, external_message_id, text, trust_tier, created_at, status, next_attempt_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 slug,
                 "qq_plugin",
@@ -110,6 +112,8 @@ async def _seed_msg(
                 f"ext-{uuid.uuid4().hex[:12]}",
                 text,
                 "T1" if chat_type == "dm" else "T2",
+                created_at,
+                status,
                 created_at,
             ),
         )
@@ -125,7 +129,7 @@ async def test_ledger_v19_owner_inbox_peek_decay_and_ack(tmp_path: Path):
     await ledger.open()
     try:
         version = await ledger.run(lambda conn: conn.execute("PRAGMA user_version").fetchone()[0])
-        assert version == _SCHEMA_VERSION == 19
+        assert version == _SCHEMA_VERSION == 20
 
         first = await ledger.enqueue_owner_inbox("小满", "Group 1 mentioned Friday dinner.", source_label="qq:g1")
         assert first is not None and first["duplicate"] is False
@@ -1294,11 +1298,11 @@ async def test_deliver_session_note_preserves_policy_and_ask_main_governed(tmp_p
         )
         sys_rows = await ledger.run(
             lambda conn: conn.execute(
-                "SELECT direction, text, dispatch_pending FROM channel_messages WHERE channel_slug = ? AND direction = 'system'",
+                "SELECT direction, text, status FROM channel_messages WHERE channel_slug = ? AND direction = 'system'",
                 (dm_slug,),
             ).fetchall()
         )
-        assert any("Q12" in str(r["text"]) and int(r["dispatch_pending"]) == 1 for r in sys_rows)
+        assert any("Q12" in str(r["text"]) and str(r["status"]) == "pending" for r in sys_rows)
         silent_msgs = await ledger.run(
             lambda conn: conn.execute(
                 "SELECT id FROM messages WHERE to_session = ?",
@@ -1447,28 +1451,10 @@ async def test_owner_unbind_rotates_dm_session_and_preserves_owner_private_prove
             sender_id="owner1",
             text="Check main session",
             created_at=clock.now - 30,
+            status="pending",
         )
         turn_plan.append({"call_ask_main": True, "reply": "Main says: secret alpha"})
-        await adapter.process_batch(
-            [
-                {
-                    "id": m1,
-                    "event_id": f"M{m1}",
-                    "channel_slug": dm_slug,
-                    "channel_kind": "ext_qq_dm",
-                    "session_key": "owner1",
-                    "plugin_id": "qq_plugin",
-                    "platform": "qq",
-                    "chat_type": "dm",
-                    "external_chat_id": "owner1",
-                    "external_message_id": "e1",
-                    "sender_id": "owner1",
-                    "sender_name": "Owner",
-                    "text": "Check main session",
-                    "lanlan_name": "小满",
-                }
-            ]
-        )
+        await dispatch_now(adapter)
         b_after_t1 = await ledger.get_channel_binding("小满", "ext_qq_dm", "owner1")
         assert b_after_t1 is not None
         assert b_after_t1.memory_policy().get("owner_private_provenance") is True
@@ -1491,28 +1477,10 @@ async def test_owner_unbind_rotates_dm_session_and_preserves_owner_private_prove
             sender_id="owner1",
             text="Repeat that secret",
             created_at=clock.now - 20,
+            status="pending",
         )
         turn_plan.append({"call_ask_main": False, "unbind_before_return": True, "reply": "Repeated secret alpha"})
-        await adapter.process_batch(
-            [
-                {
-                    "id": m2,
-                    "event_id": f"M{m2}",
-                    "channel_slug": dm_slug,
-                    "channel_kind": "ext_qq_dm",
-                    "session_key": "owner1",
-                    "plugin_id": "qq_plugin",
-                    "platform": "qq",
-                    "chat_type": "dm",
-                    "external_chat_id": "owner1",
-                    "external_message_id": "e2",
-                    "sender_id": "owner1",
-                    "sender_name": "Owner",
-                    "text": "Repeat that secret",
-                    "lanlan_name": "小满",
-                }
-            ]
-        )
+        await dispatch_now(adapter)
         outbox_t2 = await ledger.run(
             lambda conn: conn.execute("SELECT payload_json FROM channel_outbox ORDER BY id ASC").fetchall()
         )
@@ -1532,28 +1500,10 @@ async def test_owner_unbind_rotates_dm_session_and_preserves_owner_private_prove
             sender_id="owner1",
             text="Hello as regular user",
             created_at=clock.now - 10,
+            status="pending",
         )
         turn_plan.append({"call_ask_main": False, "reply": "Clean reply on fresh session"})
-        await adapter.process_batch(
-            [
-                {
-                    "id": m3,
-                    "event_id": f"M{m3}",
-                    "channel_slug": dm_slug,
-                    "channel_kind": "ext_qq_dm",
-                    "session_key": "owner1",
-                    "plugin_id": "qq_plugin",
-                    "platform": "qq",
-                    "chat_type": "dm",
-                    "external_chat_id": "owner1",
-                    "external_message_id": "e3",
-                    "sender_id": "owner1",
-                    "sender_name": "FormerOwner",
-                    "text": "Hello as regular user",
-                    "lanlan_name": "小满",
-                }
-            ]
-        )
+        await dispatch_now(adapter)
         assert bound_sessions[2] != bound_sessions[0]
         b_after_t3 = await ledger.get_channel_binding("小满", "ext_qq_dm", "owner1")
         assert b_after_t3 is not None and b_after_t3.session_id == bound_sessions[2]

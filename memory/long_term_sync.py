@@ -1214,10 +1214,14 @@ async def verify_retired_assertions(retirements, extracted, messages, request, *
     cites_correction = set()
 
     async def review(pairs):
-        lines = '\n'.join(f'[{index}] candidate: {json.dumps(fact["text"], ensure_ascii=False)} | existing: {json.dumps(row["text"], ensure_ascii=False)}'
+        from utils.prompt_fence import fenced_json_string, render_prompt_template
+        lines = '\n'.join(f'[{index}] candidate: {fenced_json_string(fact["text"])} | existing: {fenced_json_string(row["text"])}'
                           for index, (fact, row) in enumerate(pairs))
-        prompt = get_fact_dedup_prompt(_detect_fact_dedup_prompt_language(lines, ui_language=get_global_language_full()))
-        prompt = prompt.replace('{COUNT}', str(len(pairs))).replace('{PAIRS}', lines)
+        # One pass, as memory/fact_dedup.py and the legacy dedup render the same prompt.
+        prompt = render_prompt_template(
+            get_fact_dedup_prompt(_detect_fact_dedup_prompt_language(lines, ui_language=get_global_language_full())),
+            {'PAIRS': lines, 'COUNT': str(len(pairs))},
+        )
         if await acount_tokens(prompt) > 8000:
             if len(pairs) == 1:
                 raise FactExtractionFailed('retired_assertion_context_exceeds_budget')

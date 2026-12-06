@@ -171,6 +171,16 @@ def _entries(path: Path, max_bytes: int) -> Iterator[tuple[int, str, str]]:
         raise RecordError(f"the record of this session cannot be read ({type(exc).__name__})") from exc
 
 
+def prompts_given(path: Path, *, max_bytes: int) -> Iterator[str]:
+    """Yield the text of every entry that was said to the session (its prompts), oldest first.
+
+    Raises ``RecordError`` like the other readers when the record cannot be read.
+    """
+    for _position, label, text in _entries(path, max_bytes):
+        if label == "said to it":
+            yield text
+
+
 def _words(query: str) -> list[str]:
     return [word.casefold() for word in str(query or "").split() if word]
 
