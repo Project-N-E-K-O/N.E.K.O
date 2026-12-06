@@ -920,8 +920,11 @@ def test_reconcile_missing_record_soft_deletes_and_alias_rename_migrates_profile
     assert doc["installs"][nfd_key]["channel"] == "manual"
     assert doc["installs"][nfd_key]["vendor_key"] is None
 
-    # 2. Physical alias rename migrates _profile_dirs AFTER mutate() commits.
-    alias_dir = user_root / "alias_demo"
+    # 2. Physical alias rename (NFC <-> NFD, identical under normalize_rel_key on all OSes)
+    # migrates _profile_dirs AFTER mutate() commits.
+    alias_nfc = "reconcile_caf\u00e9"
+    alias_nfd = "reconcile_cafe\u0301"
+    alias_dir = user_root / alias_nfc
     alias_dir.mkdir()
     (alias_dir / "plugin.toml").write_text(
         '[plugin]\nid = "alias_plugin"\nname = "Alias"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
@@ -933,14 +936,14 @@ def test_reconcile_missing_record_soft_deletes_and_alias_rename_migrates_profile
         package_sha256="22" * 32,
         profile_dir=str(tmp_path / "profiles" / "alias"),
     )
-    assert ("user", "alias_demo") in manager._profile_dirs
+    assert ("user", alias_nfc) in manager._profile_dirs
 
-    alias_upper = user_root / "Alias_Demo"
-    alias_upper.mkdir(exist_ok=True)
+    alias_nfd_dir = user_root / alias_nfd
+    alias_nfd_dir.mkdir(exist_ok=True)
     monkeypatch.setattr(
         mgr_mod,
         "_same_physical_path",
-        lambda a, b: {a.name, b.name} <= {"alias_demo", "Alias_Demo"}
+        lambda a, b: {a.name, b.name} <= {alias_nfc, alias_nfd}
         and a.parent == b.parent,
     )
     monkeypatch.setattr(
@@ -949,8 +952,8 @@ def test_reconcile_missing_record_soft_deletes_and_alias_rename_migrates_profile
         lambda: [
             DiscoveredPlugin(
                 root_id="user",
-                directory_name="Alias_Demo",
-                directory_path=alias_upper,
+                directory_name=alias_nfd,
+                directory_path=alias_nfd_dir,
                 plugin_id="alias_plugin",
             ),
             DiscoveredPlugin(
@@ -976,18 +979,18 @@ def test_reconcile_missing_record_soft_deletes_and_alias_rename_migrates_profile
     monkeypatch.setattr(store, "mutate", _write_fail_mutate)
     manager.reconcile()
     assert manager.is_degraded is True
-    assert ("user", "alias_demo") in manager._profile_dirs
-    assert ("user", "Alias_Demo") not in manager._profile_dirs
+    assert ("user", alias_nfc) in manager._profile_dirs
+    assert ("user", alias_nfd) not in manager._profile_dirs
 
     fail_once["on"] = False
     manager.snapshot()
     reconciled = manager.reconcile()
     assert manager.is_degraded is False
-    assert ("user", "alias_demo") not in manager._profile_dirs
-    assert manager._profile_dirs[("user", "Alias_Demo")] == str(
+    assert ("user", alias_nfc) not in manager._profile_dirs
+    assert manager._profile_dirs[("user", alias_nfd)] == str(
         tmp_path / "profiles" / "alias"
     )
-    migrated = next(e for e in reconciled.entries if e.directory_name == "Alias_Demo")
+    migrated = next(e for e in reconciled.entries if e.directory_name == alias_nfd)
     assert migrated.channel == "imported"
     assert migrated.profile_dir == str(tmp_path / "profiles" / "alias")
 
