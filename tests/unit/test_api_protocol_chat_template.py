@@ -24,10 +24,11 @@ import pytest
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), '../../')))
 
-import config.providers as P
 from config.providers import (
     API_PROTOCOL_CHAT_TEMPLATE,
     API_PROTOCOL_SLOT_PREFIXES,
+    API_PROTOCOLS,
+    MODELS_EXTRA_BODY_MAP,
     apply_api_protocol_thinking,
     focus_extra_body,
     get_extra_body,
@@ -155,7 +156,7 @@ _ENDPOINTS = [
 
 @pytest.mark.unit
 @pytest.mark.parametrize('base_url', _ENDPOINTS)
-@pytest.mark.parametrize('model', sorted(P.MODELS_EXTRA_BODY_MAP))
+@pytest.mark.parametrize('model', sorted(MODELS_EXTRA_BODY_MAP))
 def test_default_protocol_sends_what_it_sent_before(model, base_url):
     """Without chat_template the body equals the pre-existing computation, regular and Focus turns alike.
 
@@ -420,7 +421,7 @@ def test_frontend_slot_list_matches_backend():
     frontend = tuple(re.findall(r"'([A-Za-z]+)'", match.group(1)))
     assert set(frontend) == set(API_PROTOCOL_SLOT_PREFIXES)
     values = re.findall(r"\['([a-z_]*)', 'api\.apiProtocol", source)
-    assert tuple(values) == P.API_PROTOCOLS
+    assert tuple(values) == API_PROTOCOLS
 
 
 @pytest.mark.unit
@@ -483,9 +484,6 @@ def test_memory_calls_that_think_are_unchanged_without_a_protocol():
 
 def _counting_factory(monkeypatch, configs):
     """Feed ``configs`` in turn as the slot config; count the clients built."""
-    import utils.config_manager as cm_mod
-    import utils.llm_client as llm_mod
-
     built = []
 
     class _CM:
@@ -506,11 +504,9 @@ def _counting_factory(monkeypatch, configs):
         built.append(kwargs.get('api_protocol'))
         return _Client()
 
-    monkeypatch.setattr(cm_mod, 'get_config_manager', lambda *a, **k: _CM())
-    import utils.language_utils as lang_mod
-
-    monkeypatch.setattr(llm_mod, 'create_chat_llm_async', _create)
-    monkeypatch.setattr(lang_mod, 'create_chat_llm_async', _create)
+    monkeypatch.setattr('utils.config_manager.get_config_manager', lambda *a, **k: _CM())
+    monkeypatch.setattr('utils.llm_client.create_chat_llm_async', _create)
+    monkeypatch.setattr('utils.language_utils.create_chat_llm_async', _create)
     return built, _CM()
 
 
@@ -557,8 +553,37 @@ def test_focus_headroom_on_a_chat_template_slot():
     assert so['max_completion_tokens'] == 500 + FOCUS_THINKING_EXTRA_TOKENS
     assert so['thinking_on'] is True
     # Without a protocol nothing changes for the same model.
+    # The marker is set on every Focus turn (a tool loop may switch to a
+    # chat_template vision slot); clients drop it, see the default-protocol test.
     assert C._focus_stream_overrides(True, 'my-qwen3-gguf', base_max_tokens=500, base_url=LOCAL) == {
-        'extra_body': focus_extra_body('my-qwen3-gguf', LOCAL)}
+        'extra_body': focus_extra_body('my-qwen3-gguf', LOCAL), 'thinking_on': True}
     # Regular turns never get headroom.
     assert C._focus_stream_overrides(False, 'my-qwen3-gguf', base_max_tokens=500, base_url=LOCAL,
                                      api_protocol='chat_template') == {}
+
+
+@pytest.mark.unit
+def test_follow_slot_does_not_inherit_a_protocol_its_source_does_not_use(config_manager):
+    """memory picked custom + chat_template but left the URL empty, so it runs on assist:
+    a game slot following it must not send chat_template_kwargs to assist either."""
+    _write_core_config(config_manager, _base(
+        memoryModelProvider='custom', memoryModelUrl='', memoryModelId='qwen3.5-4b',
+        memoryModelApiProtocol='chat_template',
+        gameMainModelProvider='follow_memory',
+    ))
+    assert 'api_protocol' not in config_manager.get_model_api_config('memory')
+    assert 'api_protocol' not in config_manager.get_model_api_config('game_main')
+
+
+@pytest.mark.unit
+def test_named_provider_slot_on_its_own_address_does_not_inherit(config_manager):
+    """A named-provider slot whose saved address is not that provider's keeps its own
+    address and model, so it must not take the fallback slot's chat_template."""
+    _write_core_config(config_manager, _base(
+        conversationModelApiProtocol='chat_template',
+        gameMainModelProvider='qwen', gameMainModelUrl='https://gateway.example.test/v1',
+        gameMainModelId='some-model',
+    ))
+    cfg = config_manager.get_model_api_config('game_main')
+    assert cfg['base_url'] == 'https://gateway.example.test/v1'
+    assert 'api_protocol' not in cfg

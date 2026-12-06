@@ -827,11 +827,12 @@ class _StreamingMixin:
             normalize_api_protocol,
         )
         fb = focus_extra_body(model, base_url)
-        overrides: dict = {"extra_body": fb}
-        if api_protocol:
-            # Tells the slot's interface protocol (chat_template) that this is a
-            # thinking-on turn; absent for every other slot, whose calls stay as they were.
-            overrides["thinking_on"] = True
+        # ``thinking_on`` tells a chat_template slot that this is a thinking-on
+        # turn. It is set on every Focus turn, not only when the current slot has
+        # a protocol: a tool loop can switch to a vision slot mid-turn and reuses
+        # these overrides. Every client drops the marker before the request is
+        # built, so slots without a protocol send exactly what they sent before.
+        overrides: dict = {"extra_body": fb, "thinking_on": True}
         # Headroom only when Focus actually enables thinking for this provider:
         # ``fb is None`` ⇒ no thinking-enable override at all (unknown model);
         # ``fb == get_extra_body(model)`` ⇒ focus form equals the regular

@@ -2476,13 +2476,21 @@ class CoreConfigMixin:
                 return _normalize_provider_type_value(core_config.get('PROVIDER_TYPE'))
             return _provider_type_from_assist_key(provider)
 
-        def _resolved_api_protocol_for_model(target_model_type: str, _seen: frozenset[str] = frozenset()) -> str:
+        def _resolved_api_protocol_for_model(
+            target_model_type: str, effective_url: str = '', _seen: frozenset[str] = frozenset(),
+        ) -> str:
             """Interface protocol of the slot, resolved along the same chain as its provider type.
 
             Only a slot whose provider is 'custom' has one of its own; follow_* slots and
             empty slots take the protocol of the slot they fall back to, exactly where
             _resolved_provider_type_for_model takes the provider type from. Named
             providers (and follow_core / follow_assist) have none: '' rewrites nothing.
+
+            The protocol travels with the endpoint it was chosen for: an inherited one
+            applies only while ``effective_url`` (where this slot's requests go) is the
+            same endpoint as the source slot's own complete custom config. A followed
+            slot that itself fell back elsewhere (empty URL), or a slot that kept its
+            own address, sends nothing extra.
             """
             from config.providers import (
                 API_PROTOCOL_DEFAULT,
@@ -2496,24 +2504,32 @@ class CoreConfigMixin:
             prefix = _slot_prefix_by_type.get(target_model_type, target_model_type)
             provider = str(core_config.get(f'{prefix}ModelProvider') or '').strip()
 
+            def _inherit(source_type: str) -> str:
+                return _resolved_api_protocol_for_model(source_type, effective_url, seen)
+
             def _from_fallback() -> str:
                 fallback_type = model_type_mapping.get(target_model_type, {}).get('fallback_type')
                 if fallback_type in ('conversation', 'memory', 'recognition', 'agent'):
-                    return _resolved_api_protocol_for_model(fallback_type, seen)
+                    return _inherit(fallback_type)
                 return API_PROTOCOL_DEFAULT
 
             if provider == 'custom':
                 if prefix not in API_PROTOCOL_SLOT_PREFIXES:
                     return API_PROTOCOL_DEFAULT
+                source = model_type_mapping.get(target_model_type, {})
+                source_url = str(core_config.get(source.get('custom_url', '')) or '').strip()
+                source_model = str(core_config.get(source.get('custom_model', '')) or '').strip()
+                if not (source_url and source_model and same_endpoint(source_url, effective_url)):
+                    return API_PROTOCOL_DEFAULT
                 return normalize_api_protocol(core_config.get(f'{prefix}ModelApiProtocol'))
             if provider == 'follow_conversation':
                 if target_model_type == 'conversation':
                     return API_PROTOCOL_DEFAULT
-                return _resolved_api_protocol_for_model('conversation', seen)
+                return _inherit('conversation')
             if provider == 'follow_memory':
                 if target_model_type == 'memory':
                     return API_PROTOCOL_DEFAULT
-                return _resolved_api_protocol_for_model('memory', seen)
+                return _inherit('memory')
             if provider in ('follow_core', 'follow_assist'):
                 return API_PROTOCOL_DEFAULT
             if not provider:
@@ -2776,7 +2792,7 @@ class CoreConfigMixin:
                     # Present only when a protocol is set, so a slot without one
                     # resolves to exactly the dict it resolved to before.
                     **_api_protocol_field(
-                        _resolved_api_protocol_for_model(model_type) if treat_as_custom else ''
+                        _resolved_api_protocol_for_model(model_type, custom_url) if treat_as_custom else ''
                     ),
                 })
         

@@ -13,7 +13,7 @@ import logging
 import re
 from typing import Any, Callable, Mapping, Sequence
 
-from config.providers import focus_extra_body
+from config.providers import API_PROTOCOL_CHAT_TEMPLATE, focus_extra_body, normalize_api_protocol
 from config.prompts.prompts_theater import NUMERIC_V2_CONTEXT_READING_INSTRUCTION
 
 from utils.llm_client import HumanMessage, create_chat_llm_async
@@ -822,7 +822,12 @@ class NumericV2MetricEvaluator:
         config = await _model_config(self.config_manager)
         # Override registered thinking parameters for this call only, without changing ordinary chat/later quick-review settings.
         extra_body = focus_extra_body(str(config["model"]), str(config["base_url"])) if dispute_review else None
-        if dispute_review and extra_body is None:
+        # A chat_template slot turns thinking on through chat_template_kwargs
+        # (thinking_on below), so it needs no registered focus form.
+        if (
+            dispute_review and extra_body is None
+            and normalize_api_protocol(config.get("api_protocol")) != API_PROTOCOL_CHAT_TEMPLATE
+        ):
             raise NumericV2EvaluatorUnavailableError("numeric_v2_dispute_review_unavailable")
         default_timeout = NUMERIC_V2_DISPUTE_JUDGE_TIMEOUT_SECONDS if dispute_review else NUMERIC_V2_TRANSITION_JUDGE_TIMEOUT_SECONDS
         timeout = default_timeout if timeout_seconds is None else min(default_timeout, max(0.05, float(timeout_seconds)))
