@@ -359,11 +359,12 @@ class SynthesisMixin:
              (_reflection_id_from_facts).
           2. Before the LLM call, check: if the id for this batch of unabsorbed
              facts already exists in reflections.json → skip the LLM and only
-             re-run mark_absorbed (idempotent).
+             replay the batch's accounting from the saved lines (idempotent).
           3. save_reflections also dedups by id, guarding against concurrent
              synth double-writes.
-          4. Always amark_absorbed at the end, so a restart re-run after "save
-             succeeded but mark failed" really flips the facts' absorbed to True.
+          4. Always account for the batch at the end (absorb the facts a
+             landed line rests on, carry the rest once), so a restart re-run
+             after "save succeeded but mark failed" still settles the facts.
 
         Concurrency (C3 refactor + thinking): the LLM call is outside the lock.
         The lock only guards the tens-of-milliseconds critical section of
@@ -915,7 +916,7 @@ class SynthesisMixin:
             'entity': draft['entity'],
             'status': 'pending',  # pending | confirmed | denied | promoted | archived
             # The facts this line rests on (``based_on``, else the whole
-            # batch); the whole batch is absorbed either way.
+            # batch); the batch absorbs these, the rest are carried once.
             'source_fact_ids': supporting_ids,
             # The batch it was synthesized from: lines of one batch share it,
             # and the idempotency checks look for it.
