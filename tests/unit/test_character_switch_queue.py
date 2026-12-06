@@ -159,3 +159,164 @@ async def test_missing_socket_redirect_uses_the_confirmed_current_character(monk
         'type': 'catgirl_switched', 'old_catgirl': 'retired',
         'new_catgirl': current['current_catgirl'], 'switch_revision': current['switch_revision'],
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mgr_kwargs",
+    [
+        {"is_starting": True, "is_active": False, "starting_input_mode": "audio", "input_mode": "text", "session": None},
+        {"is_starting": True, "is_active": True, "starting_input_mode": "audio", "input_mode": "text", "session": object()},
+        {"is_starting": True, "is_active": False, "starting_input_mode": None, "input_mode": "audio", "session": None},
+    ],
+)
+async def test_set_current_catgirl_blocks_while_voice_session_is_starting(monkeypatch, mgr_kwargs):
+    characters = {'当前猫娘': 'A', '猫娘': {'A': {}, 'B': {}}}
+    save = AsyncMock()
+    fast_switch = AsyncMock()
+    monkeypatch.setattr(crud, 'character_config_mutation_lock', asyncio.Lock())
+    monkeypatch.setattr(crud, '_catgirl_switch_revision', 10)
+    monkeypatch.setattr(crud, '_catgirl_switch_revision_target', 'A')
+    monkeypatch.setattr(
+        crud,
+        'get_config_manager',
+        lambda: SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: copy.deepcopy(characters)), asave_characters=save),
+    )
+    monkeypatch.setattr(crud, 'get_session_manager', lambda: {'A': SimpleNamespace(**mgr_kwargs)})
+    monkeypatch.setattr(crud, 'get_switch_current_catgirl_fast', lambda: fast_switch)
+
+    response = await crud.set_current_catgirl(
+        SimpleNamespace(json=AsyncMock(return_value={'catgirl_name': 'B'}))
+    )
+
+    assert response.status_code == 409
+    payload = json.loads(response.body)
+    assert payload['success'] is False
+    assert payload['code'] == 'VOICE_SESSION_STARTING'
+    assert payload['retryable'] is True
+    assert characters['当前猫娘'] == 'A'
+    assert crud._catgirl_switch_revision == 10
+    save.assert_not_awaited()
+    fast_switch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_set_current_catgirl_allows_switch_while_text_session_is_starting(monkeypatch):
+    characters = {'当前猫娘': 'A', '猫娘': {'A': {}, 'B': {}}}
+
+    async def save(value):
+        characters.clear()
+        characters.update(copy.deepcopy(value))
+
+    monkeypatch.setattr(crud, 'character_config_mutation_lock', asyncio.Lock())
+    monkeypatch.setattr(crud, '_catgirl_switch_revision', 10)
+    monkeypatch.setattr(crud, '_catgirl_switch_revision_target', 'A')
+    monkeypatch.setattr(
+        crud,
+        'get_config_manager',
+        lambda: SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: copy.deepcopy(characters)), asave_characters=save),
+    )
+    monkeypatch.setattr(
+        crud,
+        'get_session_manager',
+        lambda: {
+            'A': SimpleNamespace(
+                is_starting=True,
+                is_active=False,
+                starting_input_mode='text',
+                input_mode='text',
+                session=None,
+                websocket=None,
+            )
+        },
+    )
+    monkeypatch.setattr(crud, 'get_switch_current_catgirl_fast', lambda: AsyncMock())
+    monkeypatch.setattr(crud, 'force_disable_agent_for_character_switch', AsyncMock())
+    from utils import external_route_registry
+    monkeypatch.setattr(external_route_registry, 'finalize_external_routes_for_character', AsyncMock(return_value=0))
+
+    response = await crud.set_current_catgirl(
+        SimpleNamespace(json=AsyncMock(return_value={'catgirl_name': 'B'}))
+    )
+
+    assert response['success'] is True
+    assert characters['当前猫娘'] == 'B'
+    assert response['switch_revision'] > 10
+
+
+@pytest.mark.asyncio
+async def test_set_current_catgirl_broadcasts_even_if_fast_runtime_refresh_fails(monkeypatch):
+    characters = {'当前猫娘': 'A', '猫娘': {'A': {}, 'B': {}}}
+
+    async def save(value):
+        characters.clear()
+        characters.update(copy.deepcopy(value))
+
+    websocket = SimpleNamespace(send_text=AsyncMock())
+    disabled = AsyncMock()
+    finalized = AsyncMock(return_value=0)
+    monkeypatch.setattr(crud, 'character_config_mutation_lock', asyncio.Lock())
+    monkeypatch.setattr(crud, '_catgirl_switch_revision', 20)
+    monkeypatch.setattr(crud, '_catgirl_switch_revision_target', 'A')
+    monkeypatch.setattr(
+        crud,
+        'get_config_manager',
+        lambda: SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: copy.deepcopy(characters)), asave_characters=save),
+    )
+    monkeypatch.setattr(
+        crud,
+        'get_session_manager',
+        lambda: {'A': SimpleNamespace(is_active=False, is_starting=False, session=None, websocket=websocket)},
+    )
+    monkeypatch.setattr(
+        crud,
+        'get_switch_current_catgirl_fast',
+        lambda: AsyncMock(side_effect=RuntimeError('fast runtime refresh exploded')),
+    )
+    monkeypatch.setattr(crud, 'force_disable_agent_for_character_switch', disabled)
+    from utils import external_route_registry
+    monkeypatch.setattr(external_route_registry, 'finalize_external_routes_for_character', finalized)
+
+    response = await crud.set_current_catgirl(
+        SimpleNamespace(json=AsyncMock(return_value={'catgirl_name': 'B'}))
+    )
+
+    assert response['success'] is True
+    assert response['runtime_refresh_failed'] is True
+    assert response['switch_revision'] > 20
+    assert characters['当前猫娘'] == 'B'
+    disabled.assert_awaited_once_with('B', 'A')
+    finalized.assert_awaited_once_with('A')
+    websocket.send_text.assert_awaited_once()
+    frame = json.loads(websocket.send_text.await_args.args[0])
+    assert frame['type'] == 'catgirl_switched'
+    assert frame['new_catgirl'] == 'B'
+    assert frame['old_catgirl'] == 'A'
+    assert frame['switch_revision'] == response['switch_revision']
+
+
+@pytest.mark.asyncio
+async def test_set_current_catgirl_does_not_swallow_cancelled_error_from_fast_refresh(monkeypatch):
+    characters = {'当前猫娘': 'A', '猫娘': {'A': {}, 'B': {}}}
+
+    async def save(value):
+        characters.clear()
+        characters.update(copy.deepcopy(value))
+
+    monkeypatch.setattr(crud, 'character_config_mutation_lock', asyncio.Lock())
+    monkeypatch.setattr(
+        crud,
+        'get_config_manager',
+        lambda: SimpleNamespace(aload_characters=AsyncMock(side_effect=lambda: copy.deepcopy(characters)), asave_characters=save),
+    )
+    monkeypatch.setattr(crud, 'get_session_manager', lambda: {})
+    monkeypatch.setattr(
+        crud,
+        'get_switch_current_catgirl_fast',
+        lambda: AsyncMock(side_effect=asyncio.CancelledError()),
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await crud.set_current_catgirl(
+            SimpleNamespace(json=AsyncMock(return_value={'catgirl_name': 'B'}))
+        )

@@ -2814,8 +2814,12 @@ for (const rolledBack of [false, true]) {
         if (rolledBack) {
             failTargetB = true;
             await w.handleCatgirlSwitch('B', 'A', { switchRevision: 702 });
-            assert.equal(w.lanlan_config.lanlan_name, 'A');
+            // Post-connection model failure rolls forward to B (matching the opened B socket)
+            // and marks B's model as needing recovery, avoiding the A-name/B-socket split brain.
+            assert.equal(w.lanlan_config.lanlan_name, 'B');
             assert.equal(w.appState.socket.name, 'B', 'the target socket already opened before the load failed');
+            assert.equal(w.appCharacter.needsCurrentCharacterRecovery('B'), true);
+            assert.equal(w.appCharacter.needsModelRecovery('B'), true);
             revision = 703;
         } else {
             active = 'B'; revision = 702;
@@ -2824,9 +2828,10 @@ for (const rolledBack of [false, true]) {
         assert.equal(w.appState.socket.name, active, 'the HTTP snapshot alone must repair the connection');
         await w.handleCatgirlSwitch(active, rolledBack ? 'B' : 'A', { switchRevision: revision });
         assert.equal(reads, 2);
-        assert.deepEqual(calls.map(c => c[0]), rolledBack ? ['begin', 'rollback', 'begin', 'commit'] : ['begin', 'commit']);
+        assert.deepEqual(calls.map(c => c[0]), rolledBack ? ['begin', 'commit', 'begin', 'commit'] : ['begin', 'commit']);
         assert.equal(w.appState.socket.name, active);
         assert.equal(w.lanlan_config.lanlan_name, active);
+        assert.equal(w.appCharacter.needsModelRecovery('B'), false);
         assert.equal(mounts, 1);
         assert.equal(w.retryInits, 0, 'central already owns the mounted model; do not boot it again');
     });

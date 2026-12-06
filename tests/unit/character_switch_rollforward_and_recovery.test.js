@@ -1,0 +1,888 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const ROOT = path.resolve(__dirname, '../..');
+const APP_CHARACTER_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-character.js'), 'utf8');
+const GUIDE_RELAY_SOURCE = fs.readFileSync(path.join(ROOT, 'static/app/app-interpage/guide-message-relay.js'), 'utf8');
+const CARD_FORM_SOURCE = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/card-form-and-actions.js'), 'utf8');
+const CARD_LIST_SOURCE = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/card-list-and-panel.js'), 'utf8');
+const CARD_DATA_SOURCE = fs.readFileSync(path.join(ROOT, 'static/js/character_card_manager/character-data-and-transfer.js'), 'utf8');
+
+function createClassList(initial = []) {
+    const set = new Set(initial);
+    return {
+        add(...names) { names.forEach(n => set.add(n)); },
+        remove(...names) { names.forEach(n => set.delete(n)); },
+        contains(name) { return set.has(name); },
+        toggle(name, force) {
+            const next = force === undefined ? !set.has(name) : !!force;
+            if (next) set.add(name);
+            else set.delete(name);
+            return next;
+        },
+        toString() { return Array.from(set).join(' '); },
+    };
+}
+
+function createFakeElement(tag = 'div', id = '') {
+    const attrs = new Map();
+    const styleProps = new Map();
+    const el = {
+        tagName: String(tag).toUpperCase(),
+        id,
+        className: '',
+        classList: createClassList(),
+        dataset: {},
+        style: {
+            setProperty(k, v) { styleProps.set(k, v); this[k] = v; },
+            removeProperty(k) { styleProps.delete(k); delete this[k]; },
+            getPropertyValue(k) { return styleProps.get(k) || ''; },
+        },
+        children: [],
+        childNodes: [],
+        textContent: '',
+        innerHTML: '',
+        disabled: false,
+        title: '',
+        onclick: null,
+        appendChild(child) {
+            this.children.push(child);
+            this.childNodes.push(child);
+            child.parentNode = this;
+            return child;
+        },
+        insertBefore(child, ref) {
+            const idx = this.children.indexOf(ref);
+            if (idx >= 0) {
+                this.children.splice(idx, 0, child);
+                this.childNodes.splice(idx, 0, child);
+            } else {
+                this.appendChild(child);
+            }
+            child.parentNode = this;
+            return child;
+        },
+        remove() {
+            if (!this.parentNode) return;
+            const p = this.parentNode;
+            p.children = p.children.filter(c => c !== this);
+            p.childNodes = p.childNodes.filter(c => c !== this);
+            this.parentNode = null;
+        },
+        removeAttribute(name) { attrs.delete(name); },
+        setAttribute(name, val) { attrs.set(name, String(val)); },
+        getAttribute(name) { return attrs.get(name) ?? null; },
+        addEventListener() {},
+        removeEventListener() {},
+        querySelector(sel) {
+            if (sel === '.card-panel-actions .switch-btn' || sel === '.switch-btn') {
+                return findFirst(this, n => n.className.includes('switch-btn'));
+            }
+            if (sel === '.card-panel-actions .delete-btn' || sel === '.delete-btn') {
+                return findFirst(this, n => n.className.includes('delete-btn'));
+            }
+            if (sel.startsWith('#')) {
+                const targetId = sel.slice(1);
+                return findFirst(this, n => n.id === targetId);
+            }
+            return null;
+        },
+        querySelectorAll(sel) {
+            const results = [];
+            const parts = sel.split(',').map(s => s.trim());
+            const walk = node => {
+                for (const child of node.children || []) {
+                    const matched = parts.some(part => {
+                        if (part.startsWith('.')) return child.className.split(/\s+/).includes(part.slice(1));
+                        if (part.startsWith('#')) return child.id === part.slice(1);
+                        return false;
+                    });
+                    if (matched) results.push(child);
+                    walk(child);
+                }
+            };
+            walk(this);
+            return results;
+        },
+    };
+    return el;
+}
+
+function findFirst(root, predicate) {
+    for (const child of root.children || []) {
+        if (predicate(child)) return child;
+        const nested = findFirst(child, predicate);
+        if (nested) return nested;
+    }
+    return null;
+}
+
+function createFakeBroadcastBus() {
+    const channels = new Map();
+    class FakeBroadcastChannel {
+        constructor(name) {
+            this.name = name;
+            this.onmessage = null;
+            this._listeners = [];
+            if (!channels.has(name)) channels.set(name, new Set());
+            channels.get(name).add(this);
+        }
+        addEventListener(type, fn) {
+            if (type === 'message') this._listeners.push(fn);
+        }
+        removeEventListener(type, fn) {
+            if (type === 'message') this._listeners = this._listeners.filter(x => x !== fn);
+        }
+        postMessage(data) {
+            const peers = channels.get(this.name);
+            if (!peers) return;
+            const cloned = JSON.parse(JSON.stringify(data));
+            for (const peer of peers) {
+                if (peer === this) continue;
+                const ev = { data: cloned };
+                if (typeof peer.onmessage === 'function') peer.onmessage(ev);
+                for (const fn of peer._listeners.slice()) fn(ev);
+            }
+        }
+        close() {
+            channels.get(this.name)?.delete(this);
+        }
+    }
+    return FakeBroadcastChannel;
+}
+
+function createSwitchHarness(opts = {}) {
+    const elements = new Map();
+    const ensureEl = (id, tag = 'div') => {
+        if (!elements.has(id)) elements.set(id, createFakeElement(tag, id));
+        return elements.get(id);
+    };
+    const chatLegacy = ensureEl('chatContainer');
+    const chatComposer = ensureEl('chat-container');
+    chatComposer.classList.add('minimized');
+    const textInputArea = ensureEl('text-input-area');
+    textInputArea.classList.add('hidden');
+    const doc = {
+        title: `${opts.initialName || 'CatA'} Terminal - Project N.E.K.O.`,
+        getElementById(id) { return elements.get(id) || null; },
+        querySelectorAll() { return []; },
+        createElement(tag) { return createFakeElement(tag); },
+        addEventListener() {},
+        removeEventListener() {},
+    };
+
+    const sockets = [];
+    const oldSocket = {
+        name: opts.initialName || 'CatA',
+        url: `ws://127.0.0.1:48911/ws/${encodeURIComponent(opts.initialName || 'CatA')}`,
+        readyState: 1,
+        closed: false,
+        close() { this.closed = true; this.readyState = 3; },
+    };
+    sockets.push(oldSocket);
+
+    const appState = {
+        isSwitchingCatgirl: false,
+        _currentSwitchAttemptId: null,
+        _switchAttemptCounter: 0,
+        socket: opts.initialSocket === undefined ? oldSocket : opts.initialSocket,
+        heartbeatInterval: null,
+        autoReconnectTimeoutId: null,
+        incomingAudioEpoch: 0,
+        incomingAudioBlobQueue: [],
+        pendingAudioChunkMetaQueue: [],
+        isRecording: false,
+        isTextSessionActive: false,
+    };
+
+    const scheduledTimers = [];
+    let nextTimerId = 1;
+    const toasts = [];
+    const achievements = [];
+    const composerCalls = [];
+    const avatarCalls = [];
+    const agentResets = [];
+    let reactMessages = (opts.initialMessages || [
+        { id: 'old-1', role: 'assistant', text: 'from CatA' },
+    ]).slice();
+
+    const win = {
+        document: doc,
+        location: { pathname: opts.pathname || '/' },
+        appState,
+        lanlan_config: Object.assign(
+            { lanlan_name: opts.initialName || 'CatA', model_type: opts.initialModelType || 'live2d', live3d_sub_type: opts.initialSubType || '', switch_revision: 1 },
+            opts.lanlanConfig || {}
+        ),
+        invalidatePendingMusicSearch() {},
+        showStatusToast(msg, ms) { toasts.push({ msg, ms }); },
+        clearAudioQueue: async () => {
+            if (opts.onClearAudioQueue) return opts.onClearAudioQueue();
+        },
+        connectWebSocket() {
+            if (opts.onConnectWebSocket) return opts.onConnectWebSocket(appState, sockets);
+            const name = win.lanlan_config.lanlan_name;
+            const s = {
+                name,
+                url: `ws://127.0.0.1:48911/ws/${encodeURIComponent(name)}`,
+                readyState: 1,
+                closed: false,
+                close() { this.closed = true; this.readyState = 3; },
+            };
+            sockets.push(s);
+            appState.socket = s;
+            return s;
+        },
+        syncVoiceChatComposerHidden(hidden) { composerCalls.push(hidden); },
+        resetAgentUiForCharacterSwitch: async (name) => { agentResets.push(name); },
+        unlockAchievement: async (id) => { achievements.push(id); },
+        appChatAvatarState: {
+            beginCharacterSwitch(id) { avatarCalls.push(['begin', id]); },
+            commitCharacterSwitch(id, info) { avatarCalls.push(['commit', id, info]); },
+            rollbackCharacterSwitch(id) { avatarCalls.push(['rollback', id]); },
+        },
+        appChatAvatar: {
+            onCharacterScopeCommitted(name, rev) { avatarCalls.push(['scope', name, rev]); },
+            resumeRestoredOwnerAvatar() { avatarCalls.push(['resumeOwner']); },
+            resumeRestoredFollowerAvatar() { avatarCalls.push(['resumeFollower']); },
+        },
+        reactChatWindowHost: {
+            getState: () => ({ messages: reactMessages.slice() }),
+            clearMessages: () => { reactMessages = []; },
+            setMessages: (msgs) => { reactMessages = msgs.slice(); },
+            appendMessage: (msg) => { reactMessages.push(msg); },
+            setGoodbyeComposerHidden() {},
+        },
+        _resetReactChatSwitchState() {},
+        addEventListener() {},
+        removeEventListener() {},
+        dispatchEvent() { return true; },
+        innerWidth: 1280,
+    };
+    win.window = win;
+
+    const ctx = vm.createContext({
+        window: win,
+        document: doc,
+        location: win.location,
+        fetch: opts.fetchImpl || (async () => ({ ok: true, json: async () => ({ success: true }) })),
+        WebSocket: { CONNECTING: 0, OPEN: 1, CLOSING: 2, CLOSED: 3 },
+        Event: class { constructor(type) { this.type = type; } },
+        CustomEvent: class { constructor(type, o = {}) { this.type = type; this.detail = o.detail; } },
+        BroadcastChannel: opts.BroadcastChannel,
+        console: { log() {}, info() {}, warn() {}, error() {} },
+        setTimeout(fn, ms) {
+            const id = nextTimerId++;
+            if (ms === 100) {
+                queueMicrotask(fn);
+                return id;
+            }
+            scheduledTimers.push({ id, fn, ms, cleared: false });
+            return id;
+        },
+        clearTimeout(id) {
+            const t = scheduledTimers.find(x => x.id === id);
+            if (t) t.cleared = true;
+        },
+        clearInterval() {},
+        cancelAnimationFrame() {},
+        encodeURIComponent,
+        decodeURIComponent,
+    });
+
+    vm.runInContext(APP_CHARACTER_SOURCE, ctx);
+
+    return {
+        win,
+        ctx,
+        doc,
+        appState,
+        sockets,
+        oldSocket,
+        chatLegacy,
+        chatComposer,
+        textInputArea,
+        scheduledTimers,
+        toasts,
+        achievements,
+        composerCalls,
+        avatarCalls,
+        agentResets,
+        getReactMessages: () => reactMessages,
+        ensureEl,
+    };
+}
+
+for (const rendererSpec of [
+    {
+        label: 'live2d',
+        config: { model_type: 'live2d', live2d: 'CatB', _reserved: { character_uid: 'uid-b' } },
+        attach(h, state) {
+            h.win.live2dManager = {
+                currentModel: null,
+                clearEmotion() {},
+                setModelVisible() {},
+                initPIXI: async () => {},
+                loadUserPreferences: async () => [],
+                getCurrentModel() { return this.currentModel; },
+                removeModel: async function () { this.currentModel = null; },
+                loadModel: async function () {
+                    // Simulate live CatB greeting arriving on the new WebSocket during model load.
+                    h.win.reactChatWindowHost.appendMessage({ id: 'catb-greeting', role: 'assistant', text: 'hi from CatB' });
+                    if (state.fail) throw new Error('live2d asset missing');
+                    this.currentModel = { name: 'CatB' };
+                    return this.currentModel;
+                },
+                pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
+            };
+        },
+        extraFetch(url) {
+            if (String(url).startsWith('/api/characters/current_live2d_model')) {
+                return { ok: true, json: async () => ({ success: true, model_info: { path: '/static/live2d/CatB/CatB.model3.json', name: 'CatB' } }) };
+            }
+            return null;
+        },
+    },
+    {
+        label: 'vrm',
+        config: { model_type: 'live3d', live3d_sub_type: 'vrm', vrm: '/static/vrm/CatB.vrm', _reserved: { character_uid: 'uid-b' } },
+        attach(h, state) {
+            h.win.VRMManager = function VRMManager() {};
+            h.win.VRMCore = function VRMCore() {};
+            h.win.vrmManager = {
+                currentModel: null,
+                _activeLoadToken: 0,
+                scene: {},
+                renderer: { clear() {} },
+                pauseRendering() {},
+                resumeRendering() {},
+                cleanupUI() {},
+                disposeVRM() {},
+                initThreeJS: async () => {},
+                loadModel: async function (url) {
+                    this._activeLoadToken += 1;
+                    h.win.reactChatWindowHost.appendMessage({ id: 'catb-greeting', role: 'assistant', text: 'hi from CatB' });
+                    if (state.fail) throw new Error('vrm download failed');
+                    this.currentModel = { url, vrm: { scene: {} } };
+                    return this.currentModel;
+                },
+            };
+        },
+    },
+    {
+        label: 'mmd',
+        config: { model_type: 'live3d', live3d_sub_type: 'mmd', mmd: '/static/mmd/CatB/CatB.pmx', _reserved: { character_uid: 'uid-b' } },
+        attach(h, state) {
+            h.win.initMMDModel = async () => {
+                h.win.mmdManager = {
+                    currentModel: null,
+                    scene: {},
+                    renderer: {},
+                    core: { _clearModel() {}, setLocked() {} },
+                    dispose() { this._isDisposed = true; this.currentModel = null; },
+                    loadModel: async function (url) {
+                        h.win.reactChatWindowHost.appendMessage({ id: 'catb-greeting', role: 'assistant', text: 'hi from CatB' });
+                        if (state.fail) throw new Error('mmd pmx missing');
+                        this.currentModel = { url, mesh: { name: 'CatB' } };
+                        return this.currentModel;
+                    },
+                };
+                return h.win.mmdManager;
+            };
+        },
+    },
+    {
+        label: 'pngtuber',
+        config: { model_type: 'pngtuber', pngtuber: { idle_image: '/static/png/CatB.png' }, _reserved: { character_uid: 'uid-b' } },
+        attach(h, state) {
+            h.win.PNGTuberManager = function PNGTuberManager() {};
+            h.win.loadPNGTuberAvatar = async () => {
+                h.win.reactChatWindowHost.appendMessage({ id: 'catb-greeting', role: 'assistant', text: 'hi from CatB' });
+                if (state.fail) throw new Error('pngtuber image 404');
+                h.win.pngtuberManager = { image: { style: {} }, _goodbyeClicked: false, hide() {}, show() {} };
+                return h.win.pngtuberManager;
+            };
+        },
+    },
+]) {
+    test(`3A-甲: post-WS ${rendererSpec.label} model failure rolls forward to CatB without split-brain and recovers on retry`, async () => {
+        const state = { fail: true };
+        let deferredMmdDisposed = false;
+        const h = createSwitchHarness({
+            initialName: 'CatA',
+            initialModelType: 'live3d',
+            initialSubType: 'mmd',
+            fetchImpl: async (url) => {
+                if (String(url) === '/api/characters') {
+                    return {
+                        ok: true,
+                        json: async () => ({
+                            '猫娘': {
+                                CatA: { model_type: 'live3d', live3d_sub_type: 'mmd', mmd: '/static/mmd/CatA.pmx', _reserved: { character_uid: 'uid-a' } },
+                                CatB: rendererSpec.config,
+                            },
+                        }),
+                    };
+                }
+                const extra = rendererSpec.extraFetch?.(url);
+                if (extra) return extra;
+                return { ok: true, json: async () => ({ success: false }) };
+            },
+        });
+        // Seed an outgoing MMD instance when switching to non-MMD to verify deferred MMD disposal on roll-forward.
+        if (rendererSpec.label !== 'mmd') {
+            h.win.mmdManager = {
+                currentModel: { mesh: {} },
+                dispose() { deferredMmdDisposed = true; this.currentModel = null; },
+            };
+        }
+        rendererSpec.attach(h, state);
+
+        const firstResult = await h.win.handleCatgirlSwitch('CatB', 'CatA', { switchRevision: 10 });
+        assert.equal(firstResult, false, 'failed model load returns false');
+        assert.equal(h.win.lanlan_config.lanlan_name, 'CatB', 'must stay on CatB matching switched socket');
+        assert.equal(h.win.lanlan_config.switch_revision, 10, 'revision must advance on roll-forward');
+        assert.equal(h.doc.title, 'CatB Terminal - Project N.E.K.O.');
+        assert.equal(h.appState.socket.name, 'CatB');
+        assert.equal(h.oldSocket.closed, true, 'old socket must be closed');
+        assert.deepEqual(
+            h.getReactMessages().map(m => m.id),
+            ['catb-greeting'],
+            'must preserve new-character greeting without mixing old CatA messages'
+        );
+        assert.equal(h.win.appCharacter.needsCurrentCharacterRecovery('CatB'), true);
+        assert.equal(h.win.appCharacter.needsModelRecovery('CatB'), true);
+        assert.equal(h.achievements.length, 0, 'must not unlock achievement on incomplete switch');
+        assert.equal(h.toasts.some(t => String(t.msg).includes('已切换到')), false, 'must not show switched success toast');
+        assert.equal(h.chatComposer.classList.contains('minimized'), false, 'chat composer must stay usable after roll-forward');
+        assert.equal(h.textInputArea.classList.contains('hidden'), false);
+        assert.ok(h.agentResets.includes('CatB'), 'agent UI must reset for CatB on roll-forward');
+        assert.ok(h.avatarCalls.some(c => c[0] === 'commit' && c[2]?.name === 'CatB'), 'avatar state must commit to CatB');
+        if (rendererSpec.label !== 'mmd') {
+            assert.equal(deferredMmdDisposed, true, 'deferred old MMD must be disposed on roll-forward');
+        }
+
+        // Retry same target with same revision: must bypass same-name dedupe and recover cleanly.
+        state.fail = false;
+        const retryResult = await h.win.handleCatgirlSwitch('CatB', 'CatB', { switchRevision: 10 });
+        assert.equal(retryResult, true, 'retry must succeed and commit');
+        assert.equal(h.win.lanlan_config.lanlan_name, 'CatB');
+        assert.equal(h.win.appCharacter.needsModelRecovery('CatB'), false, 'recovery flag must clear after commit');
+        assert.equal(h.win.appCharacter.needsCurrentCharacterRecovery('CatB'), false);
+        assert.ok(h.achievements.includes('ACH_CHANGE_SKIN'), 'achievement unlocks once switch commits');
+    });
+}
+
+test('G5: socket closed while isSwitchingCatgirl=true schedules 3s auto-reconnect after commit, roll-forward, and watchdog', async () => {
+    for (const mode of ['commit', 'rollforward', 'watchdog']) {
+        let connectCalls = 0;
+        let modelCallCount = 0;
+        const h = createSwitchHarness({
+            initialName: 'CatA',
+            onConnectWebSocket(appState, sockets) {
+                connectCalls += 1;
+                const s = {
+                    name: 'CatB',
+                    url: 'ws://127.0.0.1:48911/ws/CatB',
+                    readyState: 1,
+                    close() { this.readyState = 3; },
+                };
+                sockets.push(s);
+                appState.socket = s;
+                return s;
+            },
+            fetchImpl: async (url) => {
+                if (String(url) === '/api/characters') {
+                    return { ok: true, json: async () => ({ '猫娘': { CatB: { model_type: 'live2d', _reserved: { character_uid: 'uid-b' } } } }) };
+                }
+                if (String(url).startsWith('/api/characters/current_live2d_model')) {
+                    return { ok: true, json: async () => ({ success: true, model_info: { path: '/static/live2d/CatB/CatB.model3.json' } }) };
+                }
+                return { ok: true, json: async () => ({ success: true }) };
+            },
+        });
+        h.win.live2dManager = {
+            currentModel: null,
+            clearEmotion() {},
+            setModelVisible() {},
+            initPIXI: async () => {},
+            loadUserPreferences: async () => [],
+            getCurrentModel() { return this.currentModel; },
+            removeModel: async () => {},
+            loadModel: async function () {
+                modelCallCount += 1;
+                // Simulate new WS dropping (readyState = CLOSED) while isSwitchingCatgirl is still true.
+                h.appState.socket.readyState = 3;
+                if (mode === 'rollforward') throw new Error('model failed after socket drop');
+                if (mode === 'watchdog') return new Promise(() => {});
+                this.currentModel = { name: 'CatB' };
+                return this.currentModel;
+            },
+            pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
+        };
+
+        if (mode === 'watchdog') {
+            void h.win.handleCatgirlSwitch('CatB', 'CatA', { switchRevision: 20 });
+            await new Promise(r => setImmediate(r));
+            await new Promise(r => setImmediate(r));
+            const watchdog = h.scheduledTimers.find(t => !t.cleared && t.ms === 45000);
+            assert.ok(watchdog, 'watchdog timer must be armed');
+            watchdog.fn();
+        } else {
+            await h.win.handleCatgirlSwitch('CatB', 'CatA', { switchRevision: 20 });
+        }
+
+        assert.equal(modelCallCount, 1);
+        assert.equal(h.appState.isSwitchingCatgirl, false);
+        const reconnectTimer = h.scheduledTimers.find(t => !t.cleared && t.ms === 3000);
+        assert.ok(reconnectTimer, `G5 (${mode}): must schedule 3s reconnect when socket closed mid-switch`);
+        assert.equal(h.appState.autoReconnectTimeoutId, reconnectTimer.id);
+        const beforeReconnect = connectCalls;
+        reconnectTimer.fn();
+        assert.equal(connectCalls, beforeReconnect + 1, `G5 (${mode}): firing timer reconnects socket`);
+        assert.equal(h.appState.autoReconnectTimeoutId, null);
+    }
+});
+
+test('G5: healthy OPEN or CLOSING socket does not schedule duplicate reconnect; closed old socket on pre-WS rollback does', async () => {
+    for (const readyState of [1, 2]) {
+        const h = createSwitchHarness({
+            initialName: 'CatA',
+            fetchImpl: async (url) => {
+                if (String(url) === '/api/characters') {
+                    return { ok: true, json: async () => ({ '猫娘': { CatB: { model_type: 'live2d' } } }) };
+                }
+                if (String(url).startsWith('/api/characters/current_live2d_model')) {
+                    return { ok: true, json: async () => ({ success: true, model_info: { path: '/static/live2d/CatB/CatB.model3.json' } }) };
+                }
+                return { ok: true, json: async () => ({ success: true }) };
+            },
+        });
+        h.win.live2dManager = {
+            currentModel: null,
+            clearEmotion() {},
+            setModelVisible() {},
+            initPIXI: async () => {},
+            loadUserPreferences: async () => [],
+            getCurrentModel() { return this.currentModel; },
+            removeModel: async () => {},
+            loadModel: async function () {
+                h.appState.socket.readyState = readyState;
+                this.currentModel = { name: 'CatB' };
+                return this.currentModel;
+            },
+            pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
+        };
+        await h.win.handleCatgirlSwitch('CatB', 'CatA');
+        assert.equal(
+            h.scheduledTimers.some(t => !t.cleared && t.ms === 3000),
+            false,
+            `readyState=${readyState} must not schedule duplicate reconnect`
+        );
+    }
+
+    // Pre-WS rollback where old socket closed while retired (S.socket === null) must also reconnect.
+    const hRollback = createSwitchHarness({
+        initialName: 'CatA',
+        onClearAudioQueue: async () => {
+            hRollback.oldSocket.readyState = 3;
+            throw new Error('pre-ws abort');
+        },
+        fetchImpl: async (url) => {
+            if (String(url) === '/api/characters') {
+                return { ok: true, json: async () => ({ '猫娘': { CatB: { model_type: 'live2d' } } }) };
+            }
+            return { ok: true, json: async () => ({ success: true }) };
+        },
+    });
+    await hRollback.win.handleCatgirlSwitch('CatB', 'CatA');
+    assert.equal(hRollback.win.lanlan_config.lanlan_name, 'CatA');
+    assert.equal(hRollback.appState.socket, null);
+    assert.ok(hRollback.scheduledTimers.some(t => !t.cleared && t.ms === 3000), 'closed old socket on pre-WS rollback must schedule reconnect');
+});
+
+test('G9: PNGTuber switch restores chat composer symmetrically unless model manager hides main UI', async () => {
+    for (const hiddenByModelManager of [false, true]) {
+        const h = createSwitchHarness({
+            initialName: 'CatA',
+            fetchImpl: async (url) => {
+                if (String(url) === '/api/characters') {
+                    return {
+                        ok: true,
+                        json: async () => ({
+                            '猫娘': {
+                                CatB: { model_type: 'pngtuber', pngtuber: { idle_image: '/static/png/CatB.png' } },
+                            },
+                        }),
+                    };
+                }
+                return { ok: true, json: async () => ({ success: true }) };
+            },
+        });
+        h.win.__NEKO_MAIN_UI_HIDDEN_BY_MODEL_MANAGER = hiddenByModelManager;
+        h.win.PNGTuberManager = function PNGTuberManager() {};
+        h.win.loadPNGTuberAvatar = async () => {
+            h.win.pngtuberManager = { image: { style: {} }, _goodbyeClicked: false, hide() {}, show() {} };
+            return h.win.pngtuberManager;
+        };
+
+        const ok = await h.win.handleCatgirlSwitch('CatB', 'CatA', { switchRevision: 5 });
+        assert.equal(ok, true);
+        if (hiddenByModelManager) {
+            assert.equal(h.chatComposer.classList.contains('minimized'), true);
+            assert.equal(h.textInputArea.classList.contains('hidden'), true);
+            assert.deepEqual(h.composerCalls, []);
+        } else {
+            assert.equal(h.chatComposer.classList.contains('minimized'), false, 'G9: chat-container unminimized');
+            assert.equal(h.textInputArea.classList.contains('hidden'), false, 'G9: text-input-area shown');
+            assert.deepEqual(h.composerCalls, [false], 'G9: syncVoiceChatComposerHidden(false) invoked');
+        }
+    }
+});
+
+test('3A-甲 card manager: same-window and cross-window retry unlock button on model failure and re-lock on recovery', async () => {
+    const FakeBC = createFakeBroadcastBus();
+    let failModel = true;
+
+    // 1. Main (pet) window with app-character.js + guide-message-relay.js
+    const pet = createSwitchHarness({
+        initialName: 'CatA',
+        BroadcastChannel: FakeBC,
+        fetchImpl: async (url) => {
+            if (String(url) === '/api/characters') {
+                return { ok: true, json: async () => ({ '猫娘': { CatB: { model_type: 'live2d', _reserved: { character_uid: 'uid-b' } } } }) };
+            }
+            if (String(url).startsWith('/api/characters/current_live2d_model')) {
+                return { ok: true, json: async () => ({ success: true, model_info: { path: '/static/live2d/CatB/CatB.model3.json' } }) };
+            }
+            return { ok: true, json: async () => ({ success: true }) };
+        },
+    });
+    pet.win.live2dManager = {
+        currentModel: null,
+        clearEmotion() {},
+        setModelVisible() {},
+        initPIXI: async () => {},
+        loadUserPreferences: async () => [],
+        getCurrentModel() { return this.currentModel; },
+        removeModel: async () => {},
+        loadModel: async function () {
+            if (failModel) throw new Error('network error loading CatB');
+            this.currentModel = { name: 'CatB' };
+            return this.currentModel;
+        },
+        pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
+    };
+    pet.win.__appInterpageParts = {
+        isIcebreakerBridgeAction: () => false,
+        shouldBypassYuiGuideMessageDedup: () => false,
+        isDuplicateMessage: () => false,
+        isYuiGuideLifecycleStartAction: () => false,
+        isYuiGuideLifecycleScopedAction: () => false,
+        isYuiGuideMessageForCurrentLifecycle: () => true,
+        isHighVolumeBroadcastChannelAction: () => false,
+        getCurrentLanlanName: () => pet.win.lanlan_config.lanlan_name,
+        drainPendingYuiGuideChatBridgeQueue: () => {},
+    };
+    vm.runInContext(GUIDE_RELAY_SOURCE, pet.ctx);
+    pet.win.__appInterpageParts.nekoBroadcastChannel.onmessage = pet.win.__appInterpageParts.handleNekoBroadcastMessage;
+    pet.win.appInterpage.nekoBroadcastChannel = pet.win.__appInterpageParts.nekoBroadcastChannel;
+
+    // Also attach a /chat follower window to ensure it NEVER clobbers pet window's recovery flag!
+    const follower = createSwitchHarness({
+        initialName: 'CatB',
+        pathname: '/chat',
+        BroadcastChannel: FakeBC,
+    });
+    follower.win.__appInterpageParts = {
+        isIcebreakerBridgeAction: () => false,
+        shouldBypassYuiGuideMessageDedup: () => false,
+        isDuplicateMessage: () => false,
+        isYuiGuideLifecycleStartAction: () => false,
+        isYuiGuideLifecycleScopedAction: () => false,
+        isYuiGuideMessageForCurrentLifecycle: () => true,
+        isHighVolumeBroadcastChannelAction: () => false,
+        getCurrentLanlanName: () => follower.win.lanlan_config.lanlan_name,
+        drainPendingYuiGuideChatBridgeQueue: () => {},
+    };
+    vm.runInContext(GUIDE_RELAY_SOURCE, follower.ctx);
+    follower.win.__appInterpageParts.nekoBroadcastChannel.onmessage = follower.win.__appInterpageParts.handleNekoBroadcastMessage;
+    follower.win.appInterpage.nekoBroadcastChannel = follower.win.__appInterpageParts.nekoBroadcastChannel;
+
+    // 2. Separate Character Card Manager window
+    const panelWrapper = createFakeElement('div', 'catgirl-panel-wrapper');
+    panelWrapper.dataset.catgirlName = 'CatB';
+    const panelActions = createFakeElement('div');
+    panelActions.className = 'card-panel-actions';
+    const panelSwitchBtn = createFakeElement('button');
+    panelSwitchBtn.className = 'card-panel-action-btn switch-btn';
+    const panelDeleteBtn = createFakeElement('button');
+    panelDeleteBtn.className = 'card-panel-action-btn delete-btn';
+    panelActions.appendChild(panelSwitchBtn);
+    panelActions.appendChild(panelDeleteBtn);
+    panelWrapper.appendChild(panelActions);
+
+    const cardDoc = {
+        getElementById(id) { return id === 'catgirl-panel-wrapper' ? panelWrapper : null; },
+        querySelectorAll() { return []; },
+        createElement(tag) { return createFakeElement(tag); },
+    };
+    let postSwitchCount = 0;
+    let renderCalls = 0;
+    const cardWin = {
+        document: cardDoc,
+        _workshopCurrentCatgirl: 'CatA',
+        _workshopCurrentCatgirlRevision: 1,
+        t: (k) => k,
+    };
+    cardWin.window = cardWin;
+    const cardCtx = vm.createContext({
+        window: cardWin,
+        document: cardDoc,
+        BroadcastChannel: FakeBC,
+        console: { log() {}, info() {}, warn() {}, error() {} },
+        showMessage() {},
+        renderCharaCardsView() { renderCalls += 1; },
+        fetch: async (url, init = {}) => {
+            if (url === '/api/characters/current_catgirl' && init.method === 'POST') {
+                postSwitchCount += 1;
+                return { ok: true, json: async () => ({ success: true, switch_revision: 12 }) };
+            }
+            return { ok: true, json: async () => ({ current_catgirl: cardWin._workshopCurrentCatgirl, switch_revision: 12 }) };
+        },
+        Number,
+        String,
+        Date,
+        Promise,
+        JSON,
+    });
+    // Load the real snapshot + switch producer helpers from card manager files.
+    const snapshotMatch = CARD_DATA_SOURCE.match(/function applyWorkshopCurrentCatgirlSnapshot[\s\S]*?\n\}/);
+    assert.ok(snapshotMatch, 'applyWorkshopCurrentCatgirlSnapshot must exist');
+    vm.runInContext(snapshotMatch[0], cardCtx);
+
+    const startIdx = CARD_FORM_SOURCE.indexOf('let _nekoPageChannelForCharaSwitch = null;');
+    const endIdx = CARD_FORM_SOURCE.indexOf('// 删除猫娘', startIdx);
+    assert.ok(startIdx >= 0 && endIdx > startIdx, 'card switch helpers block must exist');
+    vm.runInContext(CARD_FORM_SOURCE.slice(startIdx, endIdx), cardCtx);
+
+    // Step A: Card manager switches CatA -> CatB. Backend commits rev 12; pet window fails model load & rolls forward.
+    await cardCtx.applyCurrentCatgirlSelection('CatB', { oldCatgirl: 'CatA', oldRevision: 1 });
+    assert.equal(postSwitchCount, 1);
+    assert.equal(cardWin._workshopCurrentCatgirl, 'CatB');
+    // Wait for pet window's BroadcastChannel handler + handleCatgirlSwitch to settle.
+    for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r));
+
+    assert.equal(pet.win.lanlan_config.lanlan_name, 'CatB');
+    assert.equal(pet.win.appCharacter.needsModelRecovery('CatB'), true);
+    assert.equal(cardWin._workshopSwitchRecoveryTarget, 'CatB', 'pet roll-forward broadcasts recovery state to card manager');
+    assert.equal(cardCtx.isCatgirlSwitchRetryable('CatB'), true);
+    assert.equal(panelSwitchBtn.disabled, false, 'panel switch button must be re-enabled for retry');
+
+    // Step B: Even if a newly opened card manager asks for current recovery state, follower /chat must not overwrite pet!
+    cardWin._workshopSwitchRecoveryTarget = '';
+    const probeChannel = new FakeBC('neko_page_channel');
+    probeChannel.postMessage({ action: 'request_catgirl_switch_recovery_state', timestamp: Date.now() });
+    assert.equal(cardWin._workshopSwitchRecoveryTarget, 'CatB', 'late request recovers true state without /chat clobber');
+    probeChannel.close();
+
+    // Step C: User clicks retry on CatB (oldCatgirl === targetName === 'CatB'). Must NOT POST again, must recover pet model!
+    failModel = false;
+    const retryOk = await cardCtx.applyCurrentCatgirlSelection('CatB', { oldCatgirl: 'CatB', oldRevision: 12 });
+    assert.equal(retryOk, true);
+    assert.equal(postSwitchCount, 1, 'same-target recovery retry must not POST /api/characters/current_catgirl again');
+    for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r));
+
+    assert.equal(pet.win.appCharacter.needsModelRecovery('CatB'), false);
+    assert.equal(cardWin._workshopSwitchRecoveryTarget, '', 'successful recovery clears card manager recovery target');
+    assert.equal(cardCtx.isCatgirlSwitchRetryable('CatB'), false);
+    assert.equal(panelSwitchBtn.disabled, true, 'panel switch button disables again once model recovers');
+    assert.ok(renderCalls >= 2);
+});
+
+test('3A-甲 card manager: same-window model failure returns false, keeps button retryable, and clears on retry', async () => {
+    let failModel = true;
+    const h = createSwitchHarness({
+        initialName: 'CatA',
+        fetchImpl: async (url) => {
+            if (String(url) === '/api/characters') {
+                return { ok: true, json: async () => ({ '猫娘': { CatB: { model_type: 'live2d', _reserved: { character_uid: 'uid-b' } } } }) };
+            }
+            if (String(url).startsWith('/api/characters/current_live2d_model')) {
+                return { ok: true, json: async () => ({ success: true, model_info: { path: '/static/live2d/CatB/CatB.model3.json' } }) };
+            }
+            return { ok: true, json: async () => ({ success: true }) };
+        },
+    });
+    h.win.live2dManager = {
+        currentModel: null,
+        clearEmotion() {},
+        setModelVisible() {},
+        initPIXI: async () => {},
+        loadUserPreferences: async () => [],
+        getCurrentModel() { return this.currentModel; },
+        removeModel: async () => {},
+        loadModel: async function () {
+            if (failModel) throw new Error('local asset load error');
+            this.currentModel = { name: 'CatB' };
+            return this.currentModel;
+        },
+        pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
+    };
+
+    const panelWrapper = createFakeElement('div', 'catgirl-panel-wrapper');
+    panelWrapper.dataset.catgirlName = 'CatB';
+    const panelActions = createFakeElement('div');
+    panelActions.className = 'card-panel-actions';
+    const panelSwitchBtn = createFakeElement('button');
+    panelSwitchBtn.className = 'card-panel-action-btn switch-btn';
+    panelActions.appendChild(panelSwitchBtn);
+    panelWrapper.appendChild(panelActions);
+
+    const origGetById = h.doc.getElementById;
+    h.doc.getElementById = (id) => (id === 'catgirl-panel-wrapper' ? panelWrapper : origGetById.call(h.doc, id));
+
+    let postCount = 0;
+    const origFetch = h.ctx.fetch;
+    h.ctx.fetch = async (url, init = {}) => {
+        if (url === '/api/characters/current_catgirl' && init.method === 'POST') {
+            postCount += 1;
+            return { ok: true, json: async () => ({ success: true, switch_revision: 15 }) };
+        }
+        return origFetch(url, init);
+    };
+    h.win._workshopCurrentCatgirl = 'CatA';
+    h.win._workshopCurrentCatgirlRevision = 1;
+    h.ctx.showMessage = () => {};
+    h.ctx.renderCharaCardsView = () => {};
+
+    const snapshotMatch = CARD_DATA_SOURCE.match(/function applyWorkshopCurrentCatgirlSnapshot[\s\S]*?\n\}/);
+    vm.runInContext(snapshotMatch[0], h.ctx);
+    const startIdx = CARD_FORM_SOURCE.indexOf('let _nekoPageChannelForCharaSwitch = null;');
+    const endIdx = CARD_FORM_SOURCE.indexOf('// 删除猫娘', startIdx);
+    vm.runInContext(CARD_FORM_SOURCE.slice(startIdx, endIdx), h.ctx);
+
+    const firstOk = await h.ctx.applyCurrentCatgirlSelection('CatB', { oldCatgirl: 'CatA', oldRevision: 1 });
+    assert.equal(firstOk, false, 'same-window model failure must return false so workshopSwitchCatgirl skips success toast');
+    assert.equal(postCount, 1);
+    assert.equal(h.win.lanlan_config.lanlan_name, 'CatB');
+    assert.equal(h.win._workshopCurrentCatgirl, 'CatB');
+    assert.equal(h.ctx.isCatgirlSwitchRetryable('CatB'), true);
+    assert.equal(panelSwitchBtn.disabled, false, 'same-window panel switch button must stay retryable');
+
+    failModel = false;
+    const retryOk = await h.ctx.applyCurrentCatgirlSelection('CatB', { oldCatgirl: 'CatB', oldRevision: 15 });
+    assert.equal(retryOk, true);
+    assert.equal(postCount, 1, 'same-window retry must not re-POST /api/characters/current_catgirl');
+    assert.equal(h.win.appCharacter.needsModelRecovery('CatB'), false);
+    assert.equal(h.ctx.isCatgirlSwitchRetryable('CatB'), false);
+    assert.equal(panelSwitchBtn.disabled, true);
+});
+
+test('3A-甲 card list views honor isCatgirlSwitchRetryable in both grid and list rendering', () => {
+    const matches = CARD_LIST_SOURCE.match(/switchBtn\.disabled = isCurrent && !\(typeof isCatgirlSwitchRetryable === 'function' && isCatgirlSwitchRetryable\(name\)\);/g) || [];
+    assert.equal(matches.length, 2, 'both card grid and list views must allow retrying when isCatgirlSwitchRetryable(name) is true');
+});

@@ -80,11 +80,14 @@
                 // Only the switch handler knows whether a stamped receipt is already satisfied
                 // or must retry a failed load. Keep legacy and other message dedupe unchanged.
                 var stampedSwitch = message.action === 'catgirl_switched'
-                    && Number.isSafeInteger(message.switch_revision) && message.switch_revision > 0;
+                    && ((Number.isSafeInteger(message.switch_revision) && message.switch_revision > 0)
+                        || message.retry_recovery === true);
+                var switchRecoverySync = message.action === 'request_catgirl_switch_recovery_state'
+                    || message.action === 'catgirl_switch_recovery_state';
                 const scopedAvatar = message.avatar_scope != null
                     && (message.action === 'request_avatar' || message.action === 'avatar_updated');
                 if (
-                    !stampedSwitch && !scopedAvatar &&
+                    !stampedSwitch && !switchRecoverySync && !scopedAvatar &&
                     !I.isIcebreakerBridgeAction(message.action)
                     &&
                     !I.shouldBypassYuiGuideMessageDedup(message.action, message)
@@ -161,6 +164,10 @@
                                     : 0
                             });
                         }
+                        break;
+                    }
+                    case 'request_catgirl_switch_recovery_state': {
+                        window.appCharacter?.publishCurrentModelRecoveryState?.();
                         break;
                     }
                     case 'model_manager_window_state':

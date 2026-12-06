@@ -2539,13 +2539,68 @@ function isUnsafeCharacterPathSegment(name) {
 // 主窗口未必握着 session（比如还没点过开始），WebSocket 路径会沉默。BroadcastChannel
 // 兜底覆盖这一情况，且对端 handleCatgirlSwitch 自带 isSwitchingCatgirl/同名跳过的去重。
 let _nekoPageChannelForCharaSwitch = null;
-function _broadcastCatgirlSwitched(newCatgirl, oldCatgirl, switchRevision = 0) {
-    if (!newCatgirl || newCatgirl === oldCatgirl) return;
+function _handleCharaSwitchChannelMessage(event) {
+    const msg = event && event.data;
+    if (!msg || msg.action !== 'catgirl_switch_recovery_state') return;
+    const catgirlName = String(msg.catgirl_name || '').trim();
+    if (msg.needs_recovery && catgirlName) {
+        if (window._workshopSwitchRecoveryTarget !== catgirlName) {
+            window._workshopSwitchRecoveryTarget = catgirlName;
+            if (typeof renderCharaCardsView === 'function') renderCharaCardsView();
+            _refreshOpenCatgirlPanelActions();
+        }
+    } else if (!msg.needs_recovery) {
+        if (!catgirlName || window._workshopSwitchRecoveryTarget === catgirlName) {
+            if (window._workshopSwitchRecoveryTarget) {
+                window._workshopSwitchRecoveryTarget = '';
+                if (typeof renderCharaCardsView === 'function') renderCharaCardsView();
+                _refreshOpenCatgirlPanelActions();
+            }
+        }
+    }
+}
+
+function _ensureCharaSwitchChannel() {
+    if (typeof BroadcastChannel === 'undefined') return null;
+    if (!_nekoPageChannelForCharaSwitch) {
+        try {
+            _nekoPageChannelForCharaSwitch = new BroadcastChannel('neko_page_channel');
+            if (typeof _nekoPageChannelForCharaSwitch.addEventListener === 'function') {
+                _nekoPageChannelForCharaSwitch.addEventListener('message', _handleCharaSwitchChannelMessage);
+            } else {
+                _nekoPageChannelForCharaSwitch.onmessage = _handleCharaSwitchChannelMessage;
+            }
+            _nekoPageChannelForCharaSwitch.postMessage({
+                action: 'request_catgirl_switch_recovery_state',
+                timestamp: Date.now()
+            });
+        } catch (e) {
+            console.warn('[CharaCardManager] 初始化 BroadcastChannel 失败:', e);
+            _nekoPageChannelForCharaSwitch = null;
+        }
+    }
+    return _nekoPageChannelForCharaSwitch;
+}
+
+function isCatgirlSwitchRetryable(name) {
+    const target = String(name || '').trim();
+    if (!target) return false;
+    if (typeof window.appCharacter?.needsModelRecovery === 'function'
+        && window.appCharacter.needsModelRecovery(target)) {
+        return true;
+    }
+    return (window._workshopSwitchRecoveryTarget || '') === target;
+}
+
+_ensureCharaSwitchChannel();
+
+function _broadcastCatgirlSwitched(newCatgirl, oldCatgirl, switchRevision = 0, options = {}) {
+    const allowSameTargetRetry = !!options.retryRecovery;
+    if (!newCatgirl || (!allowSameTargetRetry && newCatgirl === oldCatgirl)) return;
     if (typeof BroadcastChannel === 'undefined') return;
     try {
-        if (!_nekoPageChannelForCharaSwitch) {
-            _nekoPageChannelForCharaSwitch = new BroadcastChannel('neko_page_channel');
-        }
+        const channel = _ensureCharaSwitchChannel();
+        if (!channel) return;
         const message = {
             action: 'catgirl_switched',
             new_catgirl: newCatgirl,
@@ -2555,7 +2610,10 @@ function _broadcastCatgirlSwitched(newCatgirl, oldCatgirl, switchRevision = 0) {
         if (Number.isSafeInteger(switchRevision) && switchRevision > 0) {
             message.switch_revision = switchRevision;
         }
-        _nekoPageChannelForCharaSwitch.postMessage(message);
+        if (allowSameTargetRetry) {
+            message.retry_recovery = true;
+        }
+        channel.postMessage(message);
     } catch (e) {
         console.warn('[CharaCardManager] catgirl_switched 广播失败:', e);
     }
@@ -2580,9 +2638,37 @@ async function applyCurrentCatgirlSelection(name, options = {}) {
         }
     }
 
-    if (oldCatgirl === targetName) {
+    const retrySameTarget = oldCatgirl === targetName && isCatgirlSwitchRetryable(targetName);
+    if (oldCatgirl === targetName && !retrySameTarget) {
         // A no-op preflight is still a read and may predate a newer switch POST.
         return applyWorkshopCurrentCatgirlSnapshot(targetName, oldRevision);
+    }
+
+    if (retrySameTarget) {
+        const retryRevision = Number.isSafeInteger(oldRevision) && oldRevision > 0
+            ? oldRevision
+            : (Number.isSafeInteger(window._workshopCurrentCatgirlRevision) && window._workshopCurrentCatgirlRevision > 0
+                ? window._workshopCurrentCatgirlRevision
+                : 0);
+        let localSwitchOk = true;
+        if (typeof window.handleCatgirlSwitch === 'function') {
+            try {
+                const ok = await window.handleCatgirlSwitch(targetName, oldCatgirl, { switchRevision: retryRevision });
+                if (ok === false) localSwitchOk = false;
+            } catch (e) {
+                localSwitchOk = false;
+                console.warn('[CharaCardManager] 同页重试角色切换失败:', e);
+            }
+            if (localSwitchOk) {
+                window._workshopSwitchRecoveryTarget = '';
+            } else {
+                window._workshopSwitchRecoveryTarget = targetName;
+            }
+            renderCharaCardsView();
+            _refreshOpenCatgirlPanelActions();
+        }
+        _broadcastCatgirlSwitched(targetName, oldCatgirl, retryRevision, { retryRecovery: true });
+        return localSwitchOk;
     }
 
     const response = await fetch('/api/characters/current_catgirl', {
@@ -2605,16 +2691,33 @@ async function applyCurrentCatgirlSelection(name, options = {}) {
     renderCharaCardsView();
     _refreshOpenCatgirlPanelActions();
 
+    let localSwitchOk = true;
     if (typeof window.handleCatgirlSwitch === 'function') {
         const currentName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-        if (currentName !== targetName) {
-            await Promise.resolve(window.handleCatgirlSwitch(targetName, oldCatgirl, { switchRevision })).catch(e => {
+        const needsLocalRecovery = typeof window.appCharacter?.needsCurrentCharacterRecovery === 'function'
+            && window.appCharacter.needsCurrentCharacterRecovery(targetName, { switchRevision });
+        if (currentName !== targetName || needsLocalRecovery) {
+            try {
+                const ok = await window.handleCatgirlSwitch(targetName, oldCatgirl, { switchRevision });
+                if (ok === false) localSwitchOk = false;
+            } catch (e) {
+                localSwitchOk = false;
                 console.warn('[CharaCardManager] 同页角色切换失败:', e);
-            });
+            }
+            if (!localSwitchOk && typeof window.appCharacter?.needsModelRecovery === 'function'
+                && window.appCharacter.needsModelRecovery(targetName)) {
+                window._workshopSwitchRecoveryTarget = targetName;
+                renderCharaCardsView();
+                _refreshOpenCatgirlPanelActions();
+            } else if (localSwitchOk && window._workshopSwitchRecoveryTarget === targetName) {
+                window._workshopSwitchRecoveryTarget = '';
+                renderCharaCardsView();
+                _refreshOpenCatgirlPanelActions();
+            }
         }
     }
     _broadcastCatgirlSwitched(targetName, oldCatgirl, switchRevision);
-    return true;
+    return localSwitchOk;
 }
 
 // 角色卡详情面板（modal）目前只读取 _workshopCurrentCatgirl 的初始值来决定按钮态，
@@ -2631,7 +2734,7 @@ function _refreshOpenCatgirlPanelActions() {
     const isCurrent = (window._workshopCurrentCatgirl || '') === panelName;
     const switchBtn = wrapper.querySelector('.card-panel-actions .switch-btn');
     if (switchBtn) {
-        switchBtn.disabled = isCurrent;
+        switchBtn.disabled = isCurrent && !isCatgirlSwitchRetryable(panelName);
     }
     const deleteBtn = wrapper.querySelector('.card-panel-actions .delete-btn');
     if (deleteBtn) {

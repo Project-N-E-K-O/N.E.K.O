@@ -423,6 +423,9 @@ function applyWorkshopCurrentCatgirlSnapshot(name, revision) {
     if (incoming < (window._workshopCurrentCatgirlRevision || 0)) return false;
     window._workshopCurrentCatgirl = name || '';
     window._workshopCurrentCatgirlRevision = incoming;
+    if (window._workshopSwitchRecoveryTarget && window._workshopSwitchRecoveryTarget !== (name || '')) {
+        window._workshopSwitchRecoveryTarget = '';
+    }
     return true;
 }
 
