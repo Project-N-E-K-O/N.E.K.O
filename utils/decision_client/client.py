@@ -102,7 +102,7 @@ def native_decision_in_cooldown(config: Mapping[str, Any] | None) -> bool:
     decision_url = str(config.get("decision_url") or "").strip()
     protocol = str(config.get("decision_protocol") or "").strip().lower()
     if not protocol:
-        protocol = infer_decision_protocol(model, decision_url or base_url)
+        protocol = infer_decision_protocol(model, decision_url or base_url, dialect=config.get("api_protocol"))
     if not is_native_decision_protocol(protocol):
         return False
     endpoint = resolve_decision_endpoint(protocol, base_url, decision_url)
@@ -294,7 +294,7 @@ class DecisionClient:
 
         protocol = str(cfg.get("decision_protocol") or "").strip().lower()
         if not protocol:
-            protocol = infer_decision_protocol(model, decision_url or base_url)
+            protocol = infer_decision_protocol(model, decision_url or base_url, dialect=cfg.get("api_protocol"))
         if is_openrouter_url(decision_url or base_url):
             # Keeps the decision model list current for later calls; never awaited here.
             schedule_refresh_if_stale()

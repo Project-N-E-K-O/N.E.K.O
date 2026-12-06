@@ -451,7 +451,7 @@ async def structured_json_completion(cfg, system_prompt, content, job, validate,
     """Run one isolated JSON completion; text blocks share one token budget."""
     from utils.llm_client import create_chat_llm_async
     from utils.llm_client.anthropic_client import _is_anthropic_endpoint
-    options = {} if _is_anthropic_endpoint(cfg.get('base_url'), cfg.get('provider_type')) else {"response_format": {"type": "json_object"}}
+    options = {} if _is_anthropic_endpoint(provider_type=cfg.get('provider_type'), dialect=cfg.get('api_protocol')) else {"response_format": {"type": "json_object"}}
     from main_logic.mini_game_sdk.structured_output import (
         run_isolated_structured_output, StructuredOutputContentError,
     )

@@ -234,32 +234,30 @@ def _parse_base_url(base_url: str | None):
         raw = f"//{raw}"
     return urlparse(raw)
 
-def _is_kimi_code_anthropic_base_url(base_url: str | None) -> bool:
-    parsed = _parse_base_url(base_url)
-    if parsed is None:
-        return False
-    # api.kimi.ai is the overseas host of the same Kimi Code service.
-    return (parsed.hostname or "").lower() in ("api.kimi.com", "api.kimi.ai") and parsed.path.rstrip("/") == "/coding"
+def _normalize_anthropic_sdk_base_url(base_url: str | None, dialect: str | None = None) -> str | None:
+    """Drop a bare ``/v1`` path in Anthropic's own dialect: the SDK appends ``/v1/messages``."""
+    from config.providers import is_anthropic_official_dialect
 
-def _normalize_anthropic_sdk_base_url(base_url: str | None) -> str | None:
+    if not is_anthropic_official_dialect(dialect):
+        return base_url
     parsed = _parse_base_url(base_url)
     if parsed is None:
         return base_url
-    if (parsed.hostname or "").lower() == "api.anthropic.com" and parsed.path.rstrip("/") == "/v1":
+    if parsed.path.rstrip("/") == "/v1":
         scheme = parsed.scheme or "https"
         return f"{scheme}://{parsed.netloc}"
     return base_url
 
-def _is_anthropic_endpoint(base_url: str | None, provider_type: str | None = None) -> bool:
-    """Detect endpoints that speak the Anthropic Messages API format."""
+def _is_anthropic_endpoint(*, provider_type: str | None = None, dialect: str | None = None) -> bool:
+    """Whether a slot speaks the Anthropic Messages API format.
+
+    Decided by the slot's provider type and request dialect (the chosen
+    provider or protocol), never by the address."""
+    from config.providers import is_anthropic_messages_dialect
+
     if provider_type and str(provider_type).lower() == "anthropic":
         return True
-    parsed = _parse_base_url(base_url)
-    if parsed is None:
-        return False
-    if (parsed.hostname or "").lower() == "api.anthropic.com":
-        return True
-    return _is_kimi_code_anthropic_base_url(base_url)
+    return is_anthropic_messages_dialect(dialect)
 
 def _detect_image_media_type(image_bytes: bytes) -> str:
     """Guess image media type from magic bytes."""
@@ -943,19 +941,27 @@ class ChatAnthropic:
         tool_choice: str | dict | None = None,
         keepalive_expiry: float | None = None,
         use_shared_http_pool: bool = True,
+        api_protocol: str | None = None,
         **_kwargs: Any,
     ):
         """``keepalive_expiry`` keeps idle connections open that many seconds
         (httpx closes them after 5 s by default), for a client kept and reused
-        across calls that come further apart than that."""
+        across calls that come further apart than that.
+
+        ``api_protocol`` is the slot's request dialect
+        (``config.providers.normalize_api_dialect``): Anthropic's own dialect
+        and Kimi Code are told apart by it, not by the address."""
         anthropic_cls, async_anthropic_cls = Anthropic, AsyncAnthropic
         if anthropic_cls is None or async_anthropic_cls is None:
             try:
                 from anthropic import Anthropic as anthropic_cls, AsyncAnthropic as async_anthropic_cls
             except Exception as exc:
                 raise RuntimeError("anthropic package is required for Anthropic-compatible providers") from exc
+        from config.providers import normalize_api_dialect
+
         self.model = model
-        self.base_url = _normalize_anthropic_sdk_base_url(base_url)
+        self.api_protocol = normalize_api_dialect(api_protocol)
+        self.base_url = _normalize_anthropic_sdk_base_url(base_url, self.api_protocol)
         self.extra_body = dict(extra_body) if extra_body else {}
         self._max_tokens = _coerce_anthropic_max_tokens(
             max_tokens if max_tokens is not None else max_completion_tokens
@@ -1335,8 +1341,10 @@ class ChatAnthropic:
         instance_conv = bool(getattr(self, "cache_conversation", True))
         if explicit_override is _SENTINEL and conv_override is _SENTINEL:
             return instance_enable, bool(instance_conv and instance_enable)
+        from config.providers import is_kimi_code_dialect
+
         if (
-            _is_kimi_code_anthropic_base_url(getattr(self, "base_url", None))
+            is_kimi_code_dialect(getattr(self, "api_protocol", ""))
             and not instance_enable
         ):
             return False, False
@@ -1466,9 +1474,14 @@ class ChatAnthropic:
             return False
         if getattr(self, "_cache_control_probed", False):
             return False
+        from config.providers import normalize_api_dialect
+
         parsed = _parse_base_url(getattr(self, "base_url", None))
         host = (parsed.hostname or "").lower() if parsed is not None else ""
-        if not host or host == "api.anthropic.com":
+        # The named Claude provider is Anthropic's own endpoint, which names the
+        # field it rejects. A custom slot with the ``anthropic`` protocol may be
+        # any gateway speaking that protocol, so it keeps the probe.
+        if not host or normalize_api_dialect(getattr(self, "api_protocol", "")) == "claude":
             return False
         low = str(exc).lower()
         if any(

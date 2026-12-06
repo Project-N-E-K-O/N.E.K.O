@@ -26,6 +26,7 @@ from plugin.server.domain.errors import ServerDomainError
 from plugin.server.domain.model_config import ModelSlot, PluginModelsConfig
 from plugin.server.infrastructure.host_model_slots import (
     client_headers,
+    slot_dialect,
     is_free_host_key,
     resolve_host_slot,
 )
@@ -194,7 +195,7 @@ def resolve_model_slot(
             capabilities=tuple(slot.capabilities),
             timeout_seconds=slot.timeout_seconds,
             free=is_free_host_key(resolved.api_key),
-            headers=client_headers(protocol, resolved.base_url),
+            headers=client_headers(protocol, slot_dialect(resolved)),
             api_key=resolved.api_key,
         )
 

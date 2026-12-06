@@ -318,4 +318,6 @@ async def subscription_test(plan_id: str, body: TestRequest):
     url, key = await asyncio.to_thread(_endpoint, plan, plan_id)
     if plan["auth"] == "api_key" and not key:
         _refuse("missing_key", "Enter this plan's key before testing.")
-    return await _test_connectivity_candidates([url], key, model, plan["provider_type"], is_free=False)
+    return await _test_connectivity_candidates(
+        [url], key, model, plan["provider_type"], is_free=False, dialect=plan_id,
+    )

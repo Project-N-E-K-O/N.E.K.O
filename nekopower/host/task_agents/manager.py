@@ -3204,6 +3204,7 @@ class TaskAgentManager(
                 ttl_info = await self._model_capabilities.cache_ttl_info(
                     getattr(model, "base_url", None),
                     model.model,
+                    dialect=getattr(model, "api_protocol", None),
                 )
                 cache_supported = ttl_info.get("cache_supported") is True
             except asyncio.CancelledError:

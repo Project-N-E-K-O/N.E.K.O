@@ -127,7 +127,6 @@ from .anthropic_client import (
     _detect_image_media_type,
     _drop_unanswered_anthropic_tool_uses,
     _is_anthropic_endpoint,
-    _is_kimi_code_anthropic_base_url,
     _merge_anthropic_usage,
     _normalize_anthropic_sdk_base_url,
     _normalize_messages_to_anthropic,

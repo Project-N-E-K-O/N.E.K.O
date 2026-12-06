@@ -96,7 +96,7 @@ class IdleCompactMixin:
                 config = await self._idle_model(session_id)
                 if config is not None:
                     ttl_info = await self._model_capabilities.cache_ttl_info(
-                        config.get("base_url"), config.get("model")
+                        config.get("base_url"), config.get("model"), dialect=config.get("api_protocol"),
                     )
                     if ttl_info.get("source") in ("user", "learned", "anthropic_prior"):
                         return float(ttl_info["idle_after"])
@@ -130,7 +130,9 @@ class IdleCompactMixin:
 
         if self._model_capabilities is None or not config or not config.get("model"):
             return (not TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE), False, None
-        info = await self._model_capabilities.cache_ttl_info(config.get("base_url"), config.get("model"))
+        info = await self._model_capabilities.cache_ttl_info(
+            config.get("base_url"), config.get("model"), dialect=config.get("api_protocol"),
+        )
         supported = info.get("cache_supported")
         source = info.get("source")
         est_ttl = float(info.get("estimated_ttl") or TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS)

@@ -323,13 +323,14 @@ def _genai_parts_from_content(content: Any) -> list:
         return parts or [types.Part(text="")]
     return [types.Part(text=str(content))]
 
-def _should_use_genai_sdk(model: str, base_url: str | None) -> bool:
+def _should_use_genai_sdk(model: str, base_url: str | None, *, dialect: str | None) -> bool:
     """Decide whether to route this Gemini-flavoured offline call through
     the native google-genai SDK instead of the OpenAI-compat endpoint.
 
     Returns True only when:
       1. ``google-genai`` is importable in the running env, AND
-      2. base_url points at Google's native Gemini endpoint OR
+      2. the slot's request dialect is Google's own Gemini one (the named
+         provider or the custom ``gemini`` protocol) OR
          the model name contains "gemini" AND base_url is empty/None
          (i.e. caller wants direct genai with no proxy).
 
@@ -344,7 +345,7 @@ def _should_use_genai_sdk(model: str, base_url: str | None) -> bool:
     # imports; actual native users need it immediately afterward anyway.
     from utils.genai_route import is_native_genai_route
 
-    if not is_native_genai_route(model, base_url):
+    if not is_native_genai_route(model, base_url, dialect=dialect):
         return False
     # Route checks need only availability booleans; respect known/forced flags, including tests
     # forcing _GENAI_AVAILABLE without google-genai, and import lazily only when unknown.
@@ -399,7 +400,7 @@ def _resolve_genai_extra_body(
 
     return get_extra_body(
         getattr(client, "model", "") or "",
-        getattr(client, "base_url", None),
+        getattr(client, "api_protocol", None),
     )
 
 

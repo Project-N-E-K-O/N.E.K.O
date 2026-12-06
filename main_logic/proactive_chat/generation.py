@@ -37,6 +37,7 @@ from config import (
     focus_extra_body,
     leaks_thinking_in_content,
 )
+from config.providers import API_PROTOCOL_CHAT_TEMPLATE, normalize_api_protocol
 from config.prompts.prompts_directives import (
     render_format_fix_instruction,
     render_regen_avoid_instruction,
@@ -394,8 +395,9 @@ async def _make_proactive_llm(
     if api_protocol:
         kwargs["api_protocol"] = api_protocol
     if not disable_thinking:
-        kwargs["extra_body"] = focus_extra_body(model, base_url)
-        if api_protocol:
+        kwargs["extra_body"] = focus_extra_body(model, api_protocol)
+        if normalize_api_protocol(api_protocol) == API_PROTOCOL_CHAT_TEMPLATE:
+            # Focus turn marker; only the chat_template protocol reads it.
             kwargs["thinking_on"] = True
     llm = await create_chat_llm_async(  # noqa: LLM_OUTPUT_BUDGET
         model,

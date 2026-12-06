@@ -589,9 +589,11 @@ class ModelCapabilityStore:
     # -- self-learning prompt-cache TTL (Decision 1 Option A) ---------------
 
     @staticmethod
-    def _is_native_anthropic_url(base_url: Any) -> bool:
-        address = str(base_url or "").strip().lower()
-        return "api.anthropic.com" in address
+    def _is_native_anthropic(dialect: Any) -> bool:
+        """Anthropic's own dialect (the named Claude provider or the custom ``anthropic`` protocol)."""
+        from config.providers import is_anthropic_official_dialect
+
+        return is_anthropic_official_dialect(dialect)
 
     @staticmethod
     def _fresh_ttl_bounds(entry: dict[str, Any] | None, *, now: float | None = None) -> tuple[float | None, float | None]:
@@ -719,8 +721,13 @@ class ModelCapabilityStore:
             await self._save(models)
         return True
 
-    async def cache_ttl_info(self, base_url: Any, model: Any, *, now: float | None = None) -> dict[str, Any]:
-        """Return cache support status, learned ``[ttl_low, ttl_high]``, and warm sidecar schedule."""
+    async def cache_ttl_info(
+        self, base_url: Any, model: Any, *, dialect: Any = None, now: float | None = None,
+    ) -> dict[str, Any]:
+        """Return cache support status, learned ``[ttl_low, ttl_high]``, and warm sidecar schedule.
+
+        ``dialect`` is the slot's request dialect (``api_protocol``); Anthropic's
+        own gets its documented cache lifetime as the prior."""
         from config.nekopower_settings import (
             MODEL_CACHE_TTL_ANTHROPIC_1H_SECONDS,
             MODEL_CACHE_TTL_ANTHROPIC_5M_SECONDS,
@@ -785,7 +792,7 @@ class ModelCapabilityStore:
                 "idle_after": round(idle_after, 1),
                 "source": "learned",
             }
-        if self._is_native_anthropic_url(base_url):
+        if self._is_native_anthropic(dialect):
             prior = (
                 MODEL_CACHE_TTL_ANTHROPIC_1H_SECONDS
                 if (entry or {}).get("cache_write_1h_seen") is True
