@@ -97,14 +97,6 @@ def bundled_pvad() -> Path:
     return verify_asset(Path(__file__).resolve().parent / "models", PVAD)
 
 
-def ecapa_available(directory: Path) -> bool:
-    try:
-        _verify_bundle(Path(directory) / ECAPA_RESOURCE_REVISION)
-    except Exception:
-        return False
-    return True
-
-
 class EcapaDownload:
     """Own one cancellable download; status reads never touch disk or network."""
 

@@ -1827,9 +1827,6 @@ class _RealtimeAsrSessionImpl:
             if isinstance(item, _AsrWorkerRequest) and item.kind == "audio"
         )
 
-    def _queued_audio_ms(self) -> int:
-        return self._queued_audio_bytes() * 1_000 // (16_000 * 2)
-
     def _queued_audio_items(self) -> int:
         queue = self._request_queue
         if queue is None:

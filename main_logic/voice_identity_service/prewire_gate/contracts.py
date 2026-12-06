@@ -138,12 +138,6 @@ class OriginalAsrMapping:
                 "original and ASR mappings must have equal length"
             )
 
-    def map_original(self, sample_range: SampleRange) -> SampleRange:
-        if not self.original_range.contains(sample_range):
-            raise PrewireContractError("mapped range is outside original ownership")
-        offset = self.asr_range.start - self.original_range.start
-        return SampleRange(sample_range.start + offset, sample_range.end + offset)
-
 
 @dataclass(frozen=True, slots=True)
 class PrewireIntervalSpec:

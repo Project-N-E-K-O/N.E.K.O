@@ -769,7 +769,7 @@ class IndependentAsrRuntime:
 
         self._ensure_asr_runtime_state()
         self._asr_session_epoch += 1
-        pending = self._connect_cleanup_tasks_for_epoch(self._asr_session_epoch)
+        self._connect_cleanup_tasks_for_epoch(self._asr_session_epoch)
         # Completed historical ledgers are no longer needed.  Keep non-empty
         # ledgers until their callbacks remove the last owned task.
         ledgers = self._asr_connect_cleanup_tasks_by_epoch

@@ -13,7 +13,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol, TextIO, TypeAlias
+from typing import Protocol, TextIO, TypeAlias
 
 from .smart_turn_reasons import (
     COMPLETE_REASONS,
@@ -28,25 +28,6 @@ _DEFAULT_RELATIVE_PATH = Path("data/smart_turn/runtime-diagnostics.jsonl")
 _SCHEMA = "neko.smart_turn.runtime_diagnostics.v1"
 _ACK_TIMEOUT_SECONDS = 0.05
 _ENABLED_VALUES = frozenset({"1", "true", "yes", "on"})
-
-EvaluationOutcome: TypeAlias = Literal[
-    "complete",
-    "incomplete",
-    "stale",
-    "unavailable",
-    "error",
-    "discarded",
-    "superseded",
-    "unknown",
-]
-FailureKind: TypeAlias = Literal["unavailable", "runtime_error", "unknown"]
-FailureStage: TypeAlias = Literal[
-    "vad_load",
-    "vad_feed",
-    "smart_turn",
-    "consumer",
-    "unknown",
-]
 
 _EVALUATION_OUTCOMES = frozenset(
     {

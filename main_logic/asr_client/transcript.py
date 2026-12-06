@@ -76,9 +76,6 @@ class SegmentAggregator:
         turn = self._turns.get(turn_id)
         return bool(turn and turn.segment_ids)
 
-    def turn_for_segment(self, segment_id: SegmentId) -> int | None:
-        return self._segment_turns.get(segment_id)
-
     def record_transcript(self, segment_id: SegmentId, text: str) -> bool:
         turn_id = self._segment_turns.get(segment_id)
         if turn_id is None:

@@ -21,8 +21,6 @@ TSE_ENCODER_IDENTITY = SpeakerModelIdentity(
     "6eb9e96eed042cc59b875631deb448ea8b11a7b40918a8424d0aa0161be70e99",
     EMBEDDING_DIM,
 )
-TSE_PREPROCESSING_REVISION = PREPROCESSING_REVISION
-TSE_REFERENCE_METHOD = REFERENCE_METHOD
 
 
 class TseModelError(RuntimeError):
@@ -67,10 +65,6 @@ class TseExtractionResult:
         if not isinstance(self.reason, str):
             raise TypeError("reason must be a string")
         object.__setattr__(self, "chunks", chunks)
-
-    @classmethod
-    def target_audio(cls, chunks: list["TseAudioChunk"] | tuple["TseAudioChunk", ...]) -> "TseExtractionResult":
-        return cls(TseOutputStatus.TARGET_AUDIO, tuple(chunks), "target_audio")
 
     @classmethod
     def target_absent(cls, reason: str = "target_absent") -> "TseExtractionResult":

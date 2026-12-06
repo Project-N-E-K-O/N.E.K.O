@@ -94,9 +94,6 @@ class TurnCoordinator:
             elif event is SpeechActivityEvent.CANDIDATE_PAUSE:
                 self._state = CoordinatorState.PAUSE_CANDIDATE
 
-    async def on_speech_started(self) -> None:
-        await self.on_activity_event(SpeechActivityEvent.SPEECH_STARTED)
-
     async def evaluate_buffered(self) -> TurnEvaluation:
         return await self.evaluate(self._buffer.snapshot_bytes())
 

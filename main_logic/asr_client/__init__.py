@@ -591,10 +591,6 @@ def _resolve_asr_selection(
     )
 
 
-def _get_default_endpointing_mode(core_type: str) -> _AsrEndpointingMode:
-    return _resolve_asr_selection(core_type).endpointing_mode
-
-
 def _get_asr_worker(
     core_type: str,
     endpointing_mode: _AsrEndpointingMode = "manual",
