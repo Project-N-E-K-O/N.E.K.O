@@ -6,8 +6,6 @@ from .admission import SpeechEvidence
 
 from dataclasses import dataclass
 from enum import Enum
-from collections.abc import Awaitable, Callable
-from typing import TypeAlias
 
 
 class TurnDecision(Enum):
@@ -171,11 +169,6 @@ class AsrSubmitResult:
             AsrDeliveryStage.LOCAL_ACCEPTED if self.status is AsrSubmitStatus.ACCEPTED else None,
         )
 
-
-VoiceTranscriptCallback: TypeAlias = Callable[
-    [VoiceTranscriptEvent],
-    Awaitable[None],
-]
 
 @dataclass(frozen=True, slots=True)
 class TurnEvaluation:

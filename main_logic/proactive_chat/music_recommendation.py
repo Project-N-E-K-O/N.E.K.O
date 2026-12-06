@@ -28,7 +28,6 @@ from config.prompts.prompts_proactive import (
     get_proactive_music_unknown_track_name,
 )
 from main_logic.music_requests import (
-    MusicRequest as _MusicRequest,
     fetch_music_request,
     mark_music_request_query,
     parse_music_request as _parse_music_request,

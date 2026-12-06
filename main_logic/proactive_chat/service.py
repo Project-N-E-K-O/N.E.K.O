@@ -2031,7 +2031,6 @@ async def handle_proactive_chat(
 
         # Collect Phase1 results.
         phase1_topics: list[tuple[str, str]] = []  # [(channel, topic_summary), ...]
-        source_links: list[dict] = []  # [{"title": ..., "url": ..., "source": ...}]
         selected_web_link = None
         selected_web_topic_key = None
         selected_music_link = None

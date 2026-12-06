@@ -444,10 +444,6 @@ def is_turn_check_superseded_by_order(
     return False
 
 
-record_turn_check_noop_order = record_turn_check_order
-is_turn_check_superseded_by_noop = is_turn_check_superseded_by_order
-
-
 def bump_settings_write_generation(
     lanlan_name: str | None = None,
     *,
