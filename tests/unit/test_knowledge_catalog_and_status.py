@@ -7,6 +7,7 @@ cleanup contracts. Shared factories live outside collected test modules.
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 
 import pytest
@@ -59,6 +60,37 @@ async def test_status_keeps_broken_flags_with_the_counts_captured_before_repair(
         repaired.set()
         if pending is not None:
             await asyncio.gather(pending, return_exceptions=True)
+        await service.stop()
+
+
+async def test_unreadable_retained_source_leaves_other_packs_and_overview_available(tmp_path):
+    service = await _started(tmp_path)
+    unreadable = tmp_path / "sources" / "retained-broken" / "manifest.json"
+    healthy = tmp_path / "sources" / "retained-healthy" / "manifest.json"
+    try:
+        await _import(service, _pack())
+        # A directory at the manifest path causes a real OS read error.
+        unreadable.mkdir(parents=True)
+        healthy.parent.mkdir(parents=True)
+        healthy.write_text(json.dumps({"pack_id": "retained-healthy", "name": "Healthy", "retained": True}),
+                           encoding="utf-8")
+
+        packs = await service.list_packs()
+        assert {pack["pack_id"]: pack["retained"] for pack in packs} == {
+            "demo-memes": False, "retained-healthy": True,
+        }
+        overview = await service.status()
+        assert overview["state"] == "ready" and overview["packs"] == 2
+        assert {item["pack_id"] for item in overview["sources"]} == {"demo-memes", "retained-healthy"}
+        assert unreadable.is_dir()
+
+        unreadable.rmdir()
+        unreadable.write_text(json.dumps({"pack_id": "retained-broken", "name": "Restored", "retained": True}),
+                              encoding="utf-8")
+        assert {pack["pack_id"] for pack in await service.list_packs()} == {
+            "demo-memes", "retained-healthy", "retained-broken",
+        }
+    finally:
         await service.stop()
 
 
