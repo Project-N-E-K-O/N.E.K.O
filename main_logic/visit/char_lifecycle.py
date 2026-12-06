@@ -71,7 +71,6 @@ from main_logic.visit.subjects import (
     promote_roster_marker,
     prune_roster_marker_items,
     read_roster_marker,
-    read_roster_marker_sync,
     read_roster_markers,
     read_roster_markers_sync,
     rename_marker_names,

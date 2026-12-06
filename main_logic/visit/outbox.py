@@ -424,11 +424,6 @@ class VisitOutbox:
         """True while any pause reason is active."""
         return bool(self._pause_reasons)
 
-    @property
-    def pause_reasons(self) -> frozenset[str]:
-        """The active pause reasons."""
-        return frozenset(self._pause_reasons)
-
     def active_time(self, now: float) -> float:
         """Total running (unpaused) time since construction."""
         if self._active_since is None:
@@ -454,11 +449,6 @@ class VisitOutbox:
         """
         line = self._lines.get(ln)
         return (line.next_i + line.queued) if line is not None else 0
-
-    @property
-    def hello_payload(self) -> Optional[dict]:
-        """A copy of the last ``hello`` payload kept in memory (never on disk), or None."""
-        return copy.deepcopy(self._hello.payload) if self._hello is not None else None
 
     # ------------------------------------------------------------------
     # Pause / resume.

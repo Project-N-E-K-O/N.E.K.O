@@ -466,17 +466,9 @@ class TopicHookPool:
             self._signal_store.flush()
         return changed
 
-    async def _purge_accumulated_signals_async(self, name: str) -> None:
-        if self._purge_accumulated_signals(name, flush=False):
-            await asyncio.to_thread(self._signal_store.flush)
-
     def purge_accumulated_signals(self, lanlan_name: str) -> None:
         """Public hook for explicit candidate-evidence cleanup."""
         self._purge_accumulated_signals(str(lanlan_name or "default"))
-
-    async def purge_accumulated_signals_async(self, lanlan_name: str) -> None:
-        """Async hook for explicit candidate-evidence cleanup."""
-        await self._purge_accumulated_signals_async(str(lanlan_name or "default"))
 
     def purge_all_accumulated_signals(self) -> None:
         """Drop accumulated candidate evidence for every known character."""
@@ -525,20 +517,6 @@ class TopicHookPool:
         self._consume_accumulated_signals(name, flush=False)
         await asyncio.to_thread(self._signal_store.flush)
 
-    def _discard_delivered_signals(
-        self,
-        name: str,
-        material: Mapping[str, Any] | None = None,
-        *,
-        flush: bool = True,
-    ) -> None:
-        """Drop durable evidence once the pending hook is done."""
-        cutoff = None
-        if material is not None:
-            cutoff = material.get("_signal_cutoff_at")
-        if self._signal_store.clear_until(name, timestamp=cutoff) and flush:
-            self._signal_store.flush()
-
     async def _discard_delivered_signals_async(
         self,
         name: str,
@@ -549,18 +527,6 @@ class TopicHookPool:
             cutoff = material.get("_signal_cutoff_at")
         if self._signal_store.clear_until(name, timestamp=cutoff):
             await asyncio.to_thread(self._signal_store.flush)
-
-    def _discard_analyzed_signals(
-        self,
-        name: str,
-        cutoff: float | None,
-        *,
-        flush: bool = True,
-    ) -> None:
-        """Drop durable evidence after analysis proves no hook is pending."""
-        if self._signal_store.clear_until(name, timestamp=cutoff) and flush:
-            self._signal_store.flush()
-        self._dirty.discard(name)
 
     async def _discard_analyzed_signals_async(self, name: str, cutoff: float | None) -> None:
         changed = self._signal_store.clear_until(name, timestamp=cutoff)
@@ -746,12 +712,6 @@ class TopicHookPool:
         # process_ready_topics(). Keep this method as a compatibility no-op so
         # note_turn stays tiny and no topic-private sleep loop is created.
         return
-
-    async def _run_later(self, name: str) -> None:
-        # Deprecated: the private debounce loop was replaced by the activity
-        # heartbeat. Kept for compatibility with older tests/imports.
-        if name in self._dirty:
-            await self.process_now(name)
 
     async def process_ready_topics(
         self,
