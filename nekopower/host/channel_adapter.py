@@ -174,17 +174,16 @@ _CLAIM_SELECT_SQL = (
 def _rendered_lead_lines(items: Sequence[dict[str, Any]]) -> set[str]:
     """Every line ``_prepare_turn`` may have put right under the intro for some of these rows.
 
-    Messages come before wakes, so the lead line is a message's first line, or a wake's when
-    the rows hold no message. As the retention ends the oldest rows, any later message may
-    have led a prompt given since, so each of them counts.
+    Messages come before wakes, so the lead line is a message's first line, or a wake's once
+    no message was left. As the retention ends the oldest rows, any row may have led a prompt
+    given since (a wake, once the messages before it expired), so each of them counts.
     """
-    regular = [it for it in items if not it.get("is_system_wake")]
     lines: set[str] = set()
-    for it in regular or list(items):
-        if regular:
-            rendered = f"[{it['event_id']}] {it.get('sender_name') or it['sender_id']}: {it['text'] or ''}"
-        else:
+    for it in items:
+        if it.get("is_system_wake"):
             rendered = f"[Governance update] {it['text'] or ''}"
+        else:
+            rendered = f"[{it['event_id']}] {it.get('sender_name') or it['sender_id']}: {it['text'] or ''}"
         lines.add((rendered.splitlines() or [""])[0])
     return lines
 

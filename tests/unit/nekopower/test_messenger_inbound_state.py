@@ -1532,3 +1532,33 @@ async def test_a_claim_is_recognised_from_a_prompt_led_by_a_message_that_expired
         assert (await message_state(host.ledger, c))["outcome"] == "replied"
     finally:
         await host.shutdown()
+
+
+
+@pytest.mark.asyncio
+async def test_a_claim_left_with_only_its_notice_is_recognised_from_the_prompt_the_notice_led(
+    tmp_path: Path,
+) -> None:
+    """A carried a later notice N; A expired, a resume gave N alone (led by its own line), cut off
+    again: the next resume only continues, and A is not given again."""
+    root = tmp_path / "host"
+    now = [_START]
+    turns = _Turns(record="full")
+    host = await _open_host(root, now, turns)
+    try:
+        old = now[0] - float(settings.MESSENGER_OUTBOX_TTL_SECONDS) - 60.0
+        a = await store_message(host.ledger, external_message_id="m_lead_a", text="message gone",
+                                status="done", outcome="interrupted", lease_token="tok_lead", interruptions=1,
+                                created_at=old, **_DM_COMMON)
+        notice_text = "Approval Qlead0001 (note) resolved: approved."
+        n = await store_message(host.ledger, external_message_id="approval_resolved:Qlead0001", direction="system",
+                                text=notice_text, lease_token="tok_lead", interruptions=2, created_at=now[0],
+                                **_DM_COMMON)
+        await _seed_record(root, host, [f"{_DM_INTRO}{chr(10)}[Governance update] {notice_text}"])
+        await host.channel_adapter.kick_pending_channels()
+        await host.channel_adapter.drain_pending_dispatches()
+        assert turns.prompts == [CHANNEL_TURN_INTERRUPTED_NOTICE]
+        assert (await message_state(host.ledger, a))["status"] == "done"
+        assert (await message_state(host.ledger, n))["status"] == "done"
+    finally:
+        await host.shutdown()
