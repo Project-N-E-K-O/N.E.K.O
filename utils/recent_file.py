@@ -200,9 +200,10 @@ def _windows_account() -> str:
 
     No fallback name: a process locking in a directory named any other way would
     not exclude the processes of its account that did read the SID. The lookup
-    needs only ctypes, advapi32 and kernel32, which filelock itself locks with on
-    Windows, so a lookup failing for good leaves no usable lock anyway, and one
-    failing once fails that call only: the caller caches successes alone.
+    reads this process's own token through basic advapi32 calls, which do not fail
+    on a working Windows; where they do, refusing the lock is the safe side of
+    taking one apart from the rest of the account. A lookup failing once fails that
+    call only: the caller caches successes alone.
     """
     sid = _current_token_sid()
     if sid is None:
