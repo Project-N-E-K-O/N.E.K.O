@@ -311,7 +311,9 @@ async def test_what_is_gone_or_was_retired_for_another_reason_is_not_brought_bac
 async def test_a_private_recall_never_shows_a_group_line_as_prior(tmp_path):
     reflections = [
         _retired("old", OLD_TEXT, "new", **GROUP_A.as_entry_fields()),
-        _current("new", NEW_TEXT, ["old"]),
+        # A partial subject descriptor is not private either: it belongs to no scope.
+        _retired("broken", "残缺范围的周三去杭州", "new", subject_kind="group_chat"),
+        _current("new", NEW_TEXT, ["old", "broken"]),
     ]
     res = await _hybrid(tmp_path, "杭州出差", reflections=reflections)
     assert [row["id"] for row in res["results"]] == ["new"]
@@ -512,6 +514,26 @@ def test_a_few_tokens_of_room_are_not_spent_on_a_prior_line():
         [_entry(text, prior=[{"text": old, "replaced_at": REPLACED_AT}])], "zh",
     ).text
     assert rendered == plain
+
+
+def test_the_whole_entry_is_measured_not_the_sum_of_its_parts():
+    """Token counts do not add up across a join; a counter that charges the
+    joined text more than its parts must not push the entry over its cap."""
+    from memory.recall_render import _with_prior_lines
+
+    def count(text):
+        return len(text) + (7 if "\n" in text and len(text) > 1 else 0)
+
+    def cut(text, max_tokens):
+        return text[:max(max_tokens, 0)]
+
+    line = "1. [印象/关于用户] 现在的说法"
+    cap = count(line) + 60
+    unit = _with_prior_lines(
+        line, [(REPLACED_DAY, "旧" * 200)], "zh", cap, truncate_fn=cut, count_fn=count,
+    )
+    assert unit.startswith(line)
+    assert count(unit) <= cap
 
 
 def test_an_old_wording_with_line_breaks_stays_on_its_one_line():
