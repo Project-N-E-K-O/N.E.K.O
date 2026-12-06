@@ -1,7 +1,6 @@
 """Translate private learned memory, without opening original chat databases."""
 
 from contextlib import contextmanager
-from collections import Counter
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import hashlib

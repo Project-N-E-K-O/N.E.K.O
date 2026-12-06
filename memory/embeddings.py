@@ -65,7 +65,6 @@ import logging
 import os
 import platform
 import re
-import sys
 import threading
 import time
 from typing import Any

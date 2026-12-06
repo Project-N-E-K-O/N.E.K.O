@@ -142,7 +142,6 @@ from memory.temporal import compute_event_timestamps, normalize_event_when
 from memory.text_matching import (
     extract_mention_keywords,
     extract_ordered_tokens,
-    extract_spaced_words,
     is_text_mentioned,
     is_wide_char as _is_wide,
     matches_mention_keywords,
@@ -315,11 +314,6 @@ def _mention_keywords(text: str, stop_names: Optional[List[str]]) -> set[str]:
     return extract_mention_keywords(
         text, stop_names, min_word_chars=_MENTION_MIN_WORD_CHARS,
     )
-
-
-def _mention_spaced_words(text_key: str) -> set[str]:
-    """Whole non-wide words extracted from a normalized reply or entry key."""
-    return extract_spaced_words(text_key)
 
 
 def _mentions(

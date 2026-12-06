@@ -70,24 +70,6 @@ class PersistenceMixin:
             epochs.get((name, memory_subject.key, memory_subject.scope), 0)
         )
 
-    async def abump_subject_forget_epoch(self, name: str, subject) -> int:
-        """Invalidate scoped synthesis work that overlaps a forget request."""
-        from memory.scopes import coerce_subject
-
-        memory_subject = coerce_subject(subject)
-        if memory_subject is None:
-            raise ValueError(
-                "abump_subject_forget_epoch requires an explicit subject"
-            )
-        key = (name, memory_subject.key, memory_subject.scope)
-        async with self._get_alock(name):
-            epochs = getattr(self, "_subject_forget_epochs", None)
-            if epochs is None:
-                epochs = {}
-                self._subject_forget_epochs = epochs
-            epochs[key] = int(epochs.get(key, 0)) + 1
-            return epochs[key]
-
     def _subject_forget_is_active(self, name: str, subject) -> bool:
         """Return whether the complete scoped-forget route is still open."""
         from memory.scopes import coerce_subject

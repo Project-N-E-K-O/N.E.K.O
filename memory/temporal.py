@@ -72,10 +72,6 @@ _MAX_OFFSET_SECONDS = 200 * _UNIT_TO_SECONDS['year']
 LEGACY_TEMPORAL_SCOPES = frozenset({'current', 'ongoing'})
 # Schema v2 active labels that the LLM may emit explicitly
 ACTIVE_TEMPORAL_SCOPES = frozenset({'pattern', 'state', 'episode'})
-# All valid temporal_scope values, including derived past / legacy / new + None
-ALL_TEMPORAL_SCOPES = (
-    ACTIVE_TEMPORAL_SCOPES | LEGACY_TEMPORAL_SCOPES | {'past'}
-)
 
 
 def cooldown_elapsed(

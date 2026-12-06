@@ -469,15 +469,6 @@ def normalize_refine_merge(action: dict, fact_ids) -> dict:
     }
 
 
-def strip_refine_metadata(entry: dict) -> dict:
-    """Return a copy with refine internal markers removed. Manager apply
-    paths use this just before persisting produced entries."""
-    copy = dict(entry)
-    copy.pop(REFINE_TYPE_KEY, None)
-    copy.pop(REFINE_ENTITY_KEY, None)
-    return copy
-
-
 # ── Public engine class ───────────────────────────────────────────────
 
 
