@@ -763,6 +763,9 @@ class TurnMixin:
             dispatcher.set_language(language)
 
     def _note_user_turn(self, *, text: str | None = None, now: float | None = None) -> None:
+        note_input_turn = getattr(self, "_note_user_input_turn", None)
+        if callable(note_input_turn):
+            note_input_turn()
         # Master emotion profile: asynchronously analyze this user turn; tracker owns throttles/switches.
         # Shared voice-transcription/text-input choke point. Fire-and-forget, best-effort,
         # never blocking turn records or propagating analysis failures.
