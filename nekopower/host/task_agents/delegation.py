@@ -404,10 +404,30 @@ class DelegationMixin:
 
         async def _cleanup_unbriefed_shell() -> bool:
             try:
-                return await self._ledger.discard_unbriefed_session(target.id)
+                async with self.families.placing:
+                    if self.on_its_way_to(target.id):
+                        return False
+                    return await self._ledger.discard_unbriefed_session(target.id)
             except Exception:  # noqa: BLE001 - best-effort cleanup; caller still sees the real briefing failure
                 logger.warning("discarding unbriefed member session %s failed", target.id, exc_info=True)
                 return False
+
+        async def _note_member_opened() -> None:
+            try:
+                await self._ledger.append_event(
+                    commission.id,
+                    "member_opened",
+                    {
+                        "session": target.id,
+                        "name": target.name,
+                        "preset": preset,
+                        "changes_files": bool(template.changes_files),
+                    },
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - the note is for the record; the member is there all the same
+                logger.warning("noting that a member was opened for commission %s failed", commission.id, exc_info=True)
 
         try:
             await self.settle_model(target)
@@ -425,18 +445,11 @@ class DelegationMixin:
             # turn that ends with nothing said after it came to nothing (``_only_waiting_remains``
             # of the runtime looks past calls that failed).
             removed = await _cleanup_unbriefed_shell()
+            if not removed:
+                await _note_member_opened()
             template_text = texts.STAFF_OPEN_BRIEF_FAILED if removed else texts.STAFF_OPENED_NOT_BRIEFED
             raise RuntimeError(template_text.format(name=target.name, reason=exc)) from exc
-        try:
-            await self._ledger.append_event(
-                commission.id,
-                "member_opened",
-                {"session": target.id, "name": target.name, "preset": preset, "changes_files": bool(template.changes_files)},
-            )
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - the note is for the record; the member is there all the same
-            logger.warning("noting that a member was opened for commission %s failed", commission.id, exc_info=True)
+        await _note_member_opened()
         said = texts.STAFF_OPENED.format(name=target.name, hours=round(settings.SESSION_NOTICE_WAIT_SECONDS / 3600))
         return {"message": said + (texts.STAFF_OPENED_AFTER_YOUR_TURN if after_the_caller else "")}
 

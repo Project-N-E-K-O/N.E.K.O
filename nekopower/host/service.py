@@ -2465,8 +2465,7 @@ class NekoPowerHost:
         ``at_work`` (it is to have a new session while a commission is
         under way in a copy of the one it has).
         """
-        from config.nekopower_settings import PROJECT_MEMBERS_MAX
-        from nekopower.host.ledger import session_idle_lifetime
+        from config.nekopower_settings import PROJECT_MEMBERS_MAX, SESSION_SINGLE_LIFETIME_DAYS
         from nekopower.host.ledger import AGENT_KINDS
 
         self._first_use()
@@ -2540,7 +2539,7 @@ class NekoPowerHost:
             # before it would have been shelved anyway): what was said there is at hand. Longer
             # ago, a new one: nothing of that is cached with the model's provider any more, and
             # reading it all again costs more than it is worth by then.
-            lifetime = session_idle_lifetime(kept)
+            lifetime = SESSION_SINGLE_LIFETIME_DAYS * 86400.0
             anew = moving or self.ledger._clock() - kept.last_active_at >= lifetime
             if anew and not moving and kept.workdir:
                 # Where its files are by now. The data folder may have been moved by hand since

@@ -26,17 +26,10 @@ import pytest
 
 import config.nekopower_settings as settings
 from nekopower.host.families import _idle_seconds
-from nekopower.host.ledger import Ledger, session_idle_lifetime
+from nekopower.host.ledger import Ledger, MessageLimits, session_idle_lifetime
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, more, say
-from tests.unit.nekopower.host_fakes import (
-    FakeDecisionLLM,
-    fake_model,
-    let_go,
-    make_host,
-    scripted_runtime,
-    wait_status,
-)
-from tests.unit.nekopower.test_host_tree_work import _by_role, _hand_over, _shop
+from tests.unit.nekopower.host_fakes import let_go, wait_status
+from tests.unit.nekopower.test_host_tree_work import _by_role, _shop
 
 
 HOUR = 3600.0
@@ -86,7 +79,7 @@ async def test_staff_open_marks_member_adhoc_and_shelves_after_24h_freeing_slot(
     monkeypatch.setattr(settings, "PROJECT_MEMBERS_MAX", 2)
     clock = Clock()
     open_args = {"description": "finds the fonts", "brief": "Find which fonts are used. PART-FONTS", "preset": "scout"}
-    lead = ScriptedLLM(_hand_over(description="fixes the header", brief="Fix it. PART-HEADER"))
+    # Project has no leader configured, so the first commission opens a standing "general" member directly.
     worker = ScriptedLLM(
         [
             [more("open", open_args), finish("tool_calls")],
@@ -96,7 +89,7 @@ async def test_staff_open_marks_member_adhoc_and_shelves_after_24h_freeing_slot(
     )
     scout = ScriptedLLM([_report("Inter and Lora")])
     host, _workdir = await _make_project_host(
-        hosts, tmp_path, _by_role(lead, {"PART-FONTS": scout, "header": worker}), clock
+        hosts, tmp_path, _by_role(ScriptedLLM([]), {"PART-FONTS": scout, "header": worker}), clock
     )
 
     receipt = await host.dispatch("fix the header of the shop site", lanlan_name="Lan", lang="en")
@@ -153,7 +146,7 @@ async def test_staff_open_briefing_failure_and_cancellation_cleanup_shell_immedi
     monkeypatch.setattr(settings, "PROJECT_MEMBERS_MAX", 2)
     clock = Clock()
     open_args = {"description": "finds the fonts", "brief": "Find fonts. PART-FONTS", "preset": "scout"}
-    lead = ScriptedLLM(_hand_over(description="fixes the header", brief="Fix it. PART-HEADER"))
+    # Project has no leader configured, so the first commission opens a standing "general" member directly.
     worker = ScriptedLLM(
         [
             [more("open", open_args), finish("tool_calls")],
@@ -164,7 +157,7 @@ async def test_staff_open_briefing_failure_and_cancellation_cleanup_shell_immedi
     )
     scout = ScriptedLLM([_report("Inter and Lora")])
     host, _workdir = await _make_project_host(
-        hosts, tmp_path, _by_role(lead, {"PART-FONTS": scout, "header": worker}), clock
+        hosts, tmp_path, _by_role(ScriptedLLM([]), {"PART-FONTS": scout, "header": worker}), clock
     )
 
     original_send = host.task_agents._cb_session_send
@@ -227,21 +220,25 @@ async def test_staff_open_briefing_failure_and_cancellation_cleanup_shell_immedi
     after_ids = {item.id for item in await host.ledger.members("Lan", "Shop site")}
     assert after_ids == before_ids
 
-    # Fallback: if cleanup could not remove the shell (returns False), error still reports STAFF_OPENED_NOT_BRIEFED.
+    # Fallback: if an in-flight handover selected the new shell (on_its_way_to is True),
+    # cleanup preserves the shell, records member_opened, and reports STAFF_OPENED_NOT_BRIEFED.
     async def noop_settle(_target: Any) -> None:
         return None
 
     async def fail_send(_sid: str, _payload: dict[str, Any], _action: Any = None) -> dict[str, Any]:
         raise RuntimeError("briefing rejected")
 
-    async def keep_shell(_sid: str) -> bool:
-        return False
-
     monkeypatch.setattr(host.task_agents, "settle_model", noop_settle)
     monkeypatch.setattr(host.task_agents, "_cb_session_send", fail_send)
-    monkeypatch.setattr(host.ledger, "discard_unbriefed_session", keep_shell)
+    monkeypatch.setattr(host.task_agents, "on_its_way_to", lambda _sid: True)
+    before_fallback = {item.id for item in await host.ledger.members("Lan", "Shop site")}
     with pytest.raises(RuntimeError, match="It is a member of your project now and has no work"):
         await host.task_agents._staff_open(live_comm, worker_session, open_args, False)
+    after_fallback = {item.id for item in await host.ledger.members("Lan", "Shop site")}
+    assert len(after_fallback - before_fallback) == 1
+    kept_id = next(iter(after_fallback - before_fallback))
+    fallback_events = [e.payload for e in await host.ledger.events(live_comm.id) if e.type == "member_opened"]
+    assert len(fallback_events) == 1 and fallback_events[0]["session"] == kept_id
     host.task_agents._sessions.pop(live_comm.id, None)
 
 
@@ -275,6 +272,19 @@ async def test_discard_unbriefed_session_guards_non_adhoc_and_referenced_session
             await ledger.run(lambda c: c.execute("SELECT 1 FROM agents WHERE id = ?", (empty_adhoc.agent_id,)).fetchone())
             is None
         )
+        # Sending to a just-discarded session with require_target=True is refused inside the same transaction.
+        msg, refusal, _wait = await ledger.message_add(
+            from_session=regular.id,
+            from_commission=None,
+            to_session=empty_adhoc.id,
+            body="too late",
+            depth=1,
+            notify_when_done=False,
+            notice_after=3600.0,
+            limits=MessageLimits(target_interval=0.0, per_hour=10, queue_max=5, dedup_seconds=60.0),
+            require_target=True,
+        )
+        assert msg is None and refusal == "unknown"
 
         # Ad-hoc member with a commission attached is NOT removed.
         with_commission = await ledger.create_session(
@@ -326,12 +336,12 @@ async def test_discard_unbriefed_session_guards_non_adhoc_and_referenced_session
 
 
 async def test_recalling_adhoc_member_promotes_to_standing_lifetime(hosts, tmp_path):
-    """Recalling an ad-hoc member (after 24h idle or after early dismiss) clears adhoc and uses 7-day lifetime."""
+    """Recalling an ad-hoc member keeps its session within 7d, opens a fresh one after 7d, and clears adhoc."""
     clock = Clock()
     host, workdir = await _make_project_host(hosts, tmp_path, ScriptedLLM([]), clock)
 
-    # Case 1: Ad-hoc member shelved after 24h idle -> recalled -> new session has adhoc=0 and survives 25h idle.
-    expired_adhoc = await host.ledger.create_session(
+    # Case 1: Ad-hoc member shelved after 25h idle (< 7d) -> recalled in place, keeps transcript, adhoc cleared to 0.
+    recent_adhoc = await host.ledger.create_session(
         name="Temp scout",
         lanlan_name="Lan",
         kind="line",
@@ -341,16 +351,38 @@ async def test_recalling_adhoc_member_promotes_to_standing_lifetime(hosts, tmp_p
         adhoc=1,
     )
     clock.now += 25 * HOUR
-    assert await host.ledger.shelved(expired_adhoc) == "idle"
+    assert await host.ledger.shelved(recent_adhoc) == "idle"
 
-    recalled_new = await host.recall(expired_adhoc.id)
-    assert recalled_new["session_id"] != expired_adhoc.id
+    recalled_same = await host.recall(recent_adhoc.id)
+    assert recalled_same["session_id"] == recent_adhoc.id
+    promoted = await host.ledger.get_session(recent_adhoc.id)
+    assert promoted is not None and promoted.adhoc == 0
+    clock.now += 48 * HOUR
+    assert await host.ledger.session_alive(promoted) is True
+
+    # Case 2: Ad-hoc member shelved after 8 days (>= 7d) -> recalled into a new session; both old and new have adhoc=0.
+    old_adhoc = await host.ledger.create_session(
+        name="Old temp scout",
+        lanlan_name="Lan",
+        kind="line",
+        project="Shop site",
+        workdir=str(workdir),
+        preset="scout",
+        adhoc=1,
+    )
+    clock.now += 8 * DAY
+    assert await host.ledger.shelved(old_adhoc) == "idle"
+
+    recalled_new = await host.recall(old_adhoc.id)
+    assert recalled_new["session_id"] != old_adhoc.id
     new_session = await host.ledger.get_session(recalled_new["session_id"])
+    past_session = await host.ledger.get_session(old_adhoc.id)
     assert new_session is not None and new_session.adhoc == 0
+    assert past_session is not None and past_session.adhoc == 0
     clock.now += 48 * HOUR
     assert await host.ledger.session_alive(new_session) is True
 
-    # Case 2: Ad-hoc member dismissed after 2h -> recalled in place -> adhoc cleared to 0 and survives 48h idle.
+    # Case 3: Ad-hoc member dismissed after 2h -> recalled in place -> adhoc cleared to 0 and survives 48h idle.
     early_adhoc = await host.ledger.create_session(
         name="Temp helper",
         lanlan_name="Lan",
@@ -362,16 +394,16 @@ async def test_recalling_adhoc_member_promotes_to_standing_lifetime(hosts, tmp_p
     )
     clock.now += 2 * HOUR
     await host.ledger.dismiss_agent(early_adhoc.id)
-    recalled_same = await host.recall(early_adhoc.id)
-    assert recalled_same["session_id"] == early_adhoc.id
-    promoted = await host.ledger.get_session(early_adhoc.id)
-    assert promoted is not None and promoted.adhoc == 0
+    recalled_dismissed = await host.recall(early_adhoc.id)
+    assert recalled_dismissed["session_id"] == early_adhoc.id
+    promoted_dismissed = await host.ledger.get_session(early_adhoc.id)
+    assert promoted_dismissed is not None and promoted_dismissed.adhoc == 0
     clock.now += 48 * HOUR
-    assert await host.ledger.session_alive(promoted) is True
+    assert await host.ledger.session_alive(promoted_dismissed) is True
 
 
-async def test_messaging_and_asking_expired_adhoc_member_reports_adhoc_hours(hosts, tmp_path):
-    """Messaging or asking an expired ad-hoc member reports the ad-hoc hour lifetime accurately."""
+async def test_messaging_and_asking_expired_adhoc_member_reports_adhoc_hours(hosts, tmp_path, monkeypatch):
+    """Messaging or asking an expired ad-hoc member reports the effective ad-hoc hour lifetime accurately."""
     clock = Clock()
     host, workdir = await _make_project_host(hosts, tmp_path, ScriptedLLM([]), clock)
     caller_sess = await host.ledger.create_session(
@@ -405,6 +437,15 @@ async def test_messaging_and_asking_expired_adhoc_member_reports_adhoc_hours(hos
     clock.now += 25 * HOUR
     assert await host.ledger.session_alive(adhoc_target) is False
 
+    with pytest.raises(RuntimeError, match="24 hours"):
+        await host.task_agents._cb_session_send(caller_sess.id, {"to": adhoc_target.id, "message": "hello"})
+    with pytest.raises(RuntimeError, match="24 hours"):
+        await host.task_agents._cb_session_ask(caller_sess.id, {"session": adhoc_target.id, "question": "status?"})
+
+    # When SESSION_ADHOC_MEMBER_LIFETIME_HOURS exceeds SESSION_SINGLE_LIFETIME_DAYS * 24,
+    # refusal wording uses the clamped effective hours from session_idle_lifetime.
+    monkeypatch.setattr(settings, "SESSION_SINGLE_LIFETIME_DAYS", 1)
+    monkeypatch.setattr(settings, "SESSION_ADHOC_MEMBER_LIFETIME_HOURS", 72)
     with pytest.raises(RuntimeError, match="24 hours"):
         await host.task_agents._cb_session_send(caller_sess.id, {"to": adhoc_target.id, "message": "hello"})
     with pytest.raises(RuntimeError, match="24 hours"):

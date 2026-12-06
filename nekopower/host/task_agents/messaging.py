@@ -1466,11 +1466,10 @@ class MessagingMixin:
             raise RuntimeError(refusals["cleared"].format(name=target.name))
         if not await self._ledger.session_alive(target):
             if target.kind == "line" and target.adhoc:
-                raise RuntimeError(
-                    refusals["ended_adhoc"].format(
-                        name=target.name, hours=settings.SESSION_ADHOC_MEMBER_LIFETIME_HOURS
-                    )
-                )
+                from nekopower.host.ledger import session_idle_lifetime
+
+                hours = int(round(session_idle_lifetime(target) / 3600.0))
+                raise RuntimeError(refusals["ended_adhoc"].format(name=target.name, hours=hours))
             raise RuntimeError(
                 refusals["ended"].format(name=target.name, days=settings.SESSION_SINGLE_LIFETIME_DAYS)
             )
@@ -1512,6 +1511,7 @@ class MessagingMixin:
                 dedup_seconds=settings.SESSION_MESSAGE_DEDUP_SECONDS,
             ),
             forbid_tainted_sender=(target.kind == "dialogue"),
+            require_target=True,
         )
         if message is None:
             if refusal == "tainted":
@@ -1938,11 +1938,10 @@ class MessagingMixin:
             raise RuntimeError(refusals["cleared"].format(name=target.name))
         if not await self._ledger.session_alive(target):
             if target.kind == "line" and target.adhoc:
-                raise RuntimeError(
-                    refusals["ended_adhoc"].format(
-                        name=target.name, hours=settings.SESSION_ADHOC_MEMBER_LIFETIME_HOURS
-                    )
-                )
+                from nekopower.host.ledger import session_idle_lifetime
+
+                hours = int(round(session_idle_lifetime(target) / 3600.0))
+                raise RuntimeError(refusals["ended_adhoc"].format(name=target.name, hours=hours))
             raise RuntimeError(
                 refusals["ended"].format(name=target.name, days=settings.SESSION_SINGLE_LIFETIME_DAYS)
             )

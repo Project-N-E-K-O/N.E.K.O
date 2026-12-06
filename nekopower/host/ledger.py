@@ -5551,9 +5551,9 @@ class Ledger:
                 (session.id, *sorted(TREE_STATES_PENDING)),
             ).fetchone():
                 raise ValueError("tree_not_landed")
-            # The name is the task agent's: the session it leaves gives it up.
+            # The name is the task agent's: the session it leaves gives it up (and any ad-hoc mark).
             conn.execute(
-                "UPDATE sessions SET name = ? WHERE id = ?",
+                "UPDATE sessions SET name = ?, adhoc = 0 WHERE id = ?",
                 (self._free_name(conn, session.lanlan_name, f"{session.name} (past)"), session.id),
             )
             made = self._insert_session(
@@ -5942,6 +5942,7 @@ class Ledger:
         notice_after: float,
         limits: MessageLimits,
         forbid_tainted_sender: bool = False,
+        require_target: bool = False,
     ) -> tuple[Message | None, str, float]:
         """Put a note of one session for another on record, to be handed over; ``(message, refusal, wait)``.
 
@@ -5965,6 +5966,11 @@ class Ledger:
 
         def work(conn: sqlite3.Connection) -> tuple[Message | None, str, float]:
             now = self._clock()
+            if require_target and conn.execute(
+                "SELECT 1 FROM sessions WHERE id = ? LIMIT 1",
+                (to_session,),
+            ).fetchone() is None:
+                return None, "unknown", 0.0
             if from_commission is not None:
                 # As it stands now, in this transaction, and not as it stood
                 # when the call came in.
