@@ -103,8 +103,10 @@ def _prepare(
     request = prepare_chat_request(slot, body)
     # Host-follow slots send what the main app sends for the same model.
     request, provider_headers = adapt_host_follow_request(slot, request)
-    # The slot's interface protocol, as the main app's client applies it; a
-    # thinking switch the plugin sent itself is the explicit one.
+    # The slot's interface protocol, as the main app's client applies it.
+    # prepare_chat_request does not accept enable_thinking or
+    # chat_template_kwargs from plugins, so a chat_template plugin slot always
+    # sends thinking off.
     from config.providers import apply_api_protocol_thinking
 
     request = apply_api_protocol_thinking(slot.protocol, request) or request

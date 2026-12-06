@@ -1797,6 +1797,8 @@ function ensureApiProtocolRow(modelType) {
     row.appendChild(hint);
 
     providerRow.parentNode.insertBefore(row, providerRow.nextSibling);
+    // Built after initProviderSelectDropdowns(), so enhance it here to match the provider dropdowns.
+    initProviderSelectDropdown(sel);
     return sel;
 }
 
@@ -3506,7 +3508,10 @@ async function loadCurrentApiKey() {
 
             API_PROTOCOL_MODEL_TYPES.forEach(mt => {
                 const protocolSel = ensureApiProtocolRow(mt);
-                if (protocolSel) protocolSel.value = normalizeApiProtocol(data[`${mt}ModelApiProtocol`]);
+                if (protocolSel) {
+                    protocolSel.value = normalizeApiProtocol(data[`${mt}ModelApiProtocol`]);
+                    syncProviderSelectDropdowns(protocolSel);
+                }
             });
             applyApiProtocolMigrationNotices(data.apiProtocolMigrationNotices);
 
@@ -4017,7 +4022,10 @@ function confirmClearCustomApi() {
         if (urlEl) urlEl.value = '';
         if (idEl) idEl.value = '';
         const protocolEl = document.getElementById(`${mt}ModelApiProtocol`);
-        if (protocolEl) protocolEl.value = '';
+        if (protocolEl) {
+            protocolEl.value = '';
+            syncProviderSelectDropdowns(protocolEl);
+        }
         if (keyEl) {
             keyEl.value = '';
             // 清除遮蔽状态（如果有）
