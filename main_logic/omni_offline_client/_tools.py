@@ -144,7 +144,9 @@ class _ToolingMixin(_TurnContextMixin):
             messages = self._with_instruction(messages, instruction, own_rounds)
         # The synthetic context blocks are not the user's turn: the screen
         # projection still cuts its head right after the real user message.
-        projected = self._projected_dialog_messages(messages, context_ids=context_ids)
+        projected = self._projected_dialog_messages(
+            messages, context_ids=context_ids, own_rounds=own_rounds,
+        )
         return self._seat_tool_rounds(projected)
 
     def _turn_request_view(self, overrides):
@@ -239,7 +241,7 @@ class _ToolingMixin(_TurnContextMixin):
             seated.append(message)
         return messages if stand_in is None else seated
 
-    def _projected_dialog_messages(self, messages, *, context_ids=frozenset()):
+    def _projected_dialog_messages(self, messages, *, context_ids=frozenset(), own_rounds=None):
         """Pair tool rounds and project screen comments (see
         ``_dialog_messages_for_provider``). ``context_ids`` are synthetic
         turn-context messages, which never count as the turn's user message.
@@ -255,10 +257,42 @@ class _ToolingMixin(_TurnContextMixin):
              and not _is_screen_image_message(paired[index])),
             0,
         )
-        if any(_is_screen_image_message(message) or (
-            isinstance(message, dict) and message.get("role") == "tool"
-            and message.get("name") == "read_current_screen"
-        ) for message in paired[:last_user]):
+        def is_screen_evidence(message):
+            return _is_screen_image_message(message) or (
+                isinstance(message, dict) and message.get("role") == "tool"
+                and message.get("name") == "read_current_screen"
+            )
+
+        released = {
+            index for index, message in enumerate(paired[:last_user])
+            if is_screen_evidence(message)
+        }
+        if own_rounds is not None:
+            # After the user message, keep only this reply's own screen
+            # evidence. Another reply's rounds can land there while this one
+            # waits to start; its window list and pixels are not this reply's
+            # to send, and its consent is not rechecked by this reply.
+            # Pairing may copy a partly answered round with a shorter call
+            # list, so match call IDs as well as the list itself.
+            own_calls = [
+                round_.get("tool_calls") for round_ in own_rounds
+                if isinstance(round_, dict) and round_.get("tool_calls") is not None
+            ]
+            own_ids = {
+                call.get("id") for calls in own_calls for call in calls
+                if isinstance(call, dict) and call.get("id")
+            }
+            own = False
+            for index in range(last_user + 1, len(paired)):
+                message = paired[index]
+                calls = message.get("tool_calls") if isinstance(message, dict) else None
+                if calls is not None:
+                    own = any(calls is own_call for own_call in own_calls) or any(
+                        isinstance(call, dict) and call.get("id") in own_ids for call in calls
+                    )
+                elif not own and is_screen_evidence(message):
+                    released.add(index)
+        if released:
             from config.prompts.prompts_screen_inspection import text as screen_text
 
             receipt = self._released_screen_result_content()
@@ -266,11 +300,10 @@ class _ToolingMixin(_TurnContextMixin):
             paired = [
                 {"role": "user", "content": placeholder,
                  "metadata": {"screen_inspection_image": True}}
-                if index < last_user and _is_screen_image_message(message)
+                if index in released and _is_screen_image_message(message)
                 else
                 {**message, "content": receipt}
-                if index < last_user and isinstance(message, dict)
-                and message.get("role") == "tool" and message.get("name") == "read_current_screen"
+                if index in released
                 else message
                 for index, message in enumerate(paired)
             ]

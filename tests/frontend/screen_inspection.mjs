@@ -553,4 +553,30 @@ for (const scenario of [
         if (!scenario.allowed) assert.equal(f.sent.at(-1).error, 'scope_changed');
     });
 }
+for (const renamed of [false, true]) {
+    await test(`real module rechecks the remembered window on the second enumeration: ${renamed ? 'ID reused' : 'unchanged'}`, async () => {
+        const sources = [{id: 'window:2', name: 'Editor'}, {id: 'window:4', name: 'Music'}];
+        const f = sharingFixture({sources, storage: {selectedScreenSourceId: 'window:2',
+            screenSourceTitleMatchEnabled: 'true', selectedScreenWindowTitle: 'editor'}});
+        const list = f.provider.getSources;
+        let calls = 0;
+        f.provider.getSources = async options => {
+            const result = await list(options);
+            // The pre-check sees "Editor"; by the second list the same ID may name another window.
+            return ++calls > 1 && renamed
+                ? result.map(source => source.id === 'window:2' ? {...source, name: 'Private'} : source)
+                : result;
+        };
+        await run({operation: 'overview', request_id: 'second-list'}, f.state, f.socket);
+        assert.equal(calls, 2);
+        if (renamed) {
+            assert.equal(f.sent.at(-1).error, 'scope_changed');
+            assert.equal(f.sent.at(-1).data_url, undefined);
+            assert.deepEqual(f.captures, []);
+        } else {
+            assert.equal(f.sent.at(-1).success, true);
+            assert.deepEqual(f.captures, ['window:2']);
+        }
+    });
+}
 completed = true;

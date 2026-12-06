@@ -767,3 +767,44 @@ async def test_tools_refusal_flag_judges_the_projected_request(current_image, mo
     # The old screen image is a receipt in the request; only a real image
     # in the request keeps the provider's no-tools-with-images rule.
     assert seen == [(not current_image, current_image)]
+
+
+@pytest.mark.parametrize("owner", ["other_reply", "this_reply", "this_reply_copy"])
+def test_screen_evidence_after_the_user_message_belongs_to_its_reply(owner):
+    """Reply A's round can land after reply B's user message while B waits to start."""
+    from tests.unit.test_offline_turn_cancellation_e2e import _client
+    from utils.llm_client import HumanMessage
+
+    client = _client()
+    a_round = {"role": "assistant", "content": "", "tool_calls": [{
+        "id": "a-overview", "type": "function",
+        "function": {"name": "read_current_screen", "arguments": "{}"},
+    }]}
+    history = [
+        SystemMessage(content="sys"),
+        HumanMessage(content="what is on my screen?"),
+        a_round,
+        {"role": "tool", "tool_call_id": "a-overview", "name": "read_current_screen",
+         "content": json.dumps({"status": "captured", "snapshot_id": "snap-a",
+                                "windows": [{"id": "window:4", "title": "Synthetic Window"}]})},
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}],
+         "metadata": {"screen_inspection_image": True}},
+    ]
+    # Reply B's own rounds: none yet, or (as a control) A's round is its own.
+    # A partly answered own round reaches the view as a copy with a new list.
+    own_rounds = (
+        [a_round] if owner == "this_reply"
+        else [{**a_round, "tool_calls": list(a_round["tool_calls"])}] if owner == "this_reply_copy"
+        else []
+    )
+    view = client._dialog_messages_for_provider(history, own_rounds=own_rounds)
+    text = json.dumps(view, ensure_ascii=False, default=repr)
+    if owner != "other_reply":
+        assert "Synthetic Window" in text and "image_url" in text
+    else:
+        assert "Synthetic Window" not in text and "snap-a" not in text and "image_url" not in text
+        tool_replies = [m for m in view if isinstance(m, dict) and m.get("role") == "tool"]
+        assert [m["tool_call_id"] for m in tool_replies] == ["a-overview"]
+        assert json.loads(tool_replies[0]["content"])["status"] == "released"
+    # The saved history is untouched either way.
+    assert "Synthetic Window" in history[3]["content"]
