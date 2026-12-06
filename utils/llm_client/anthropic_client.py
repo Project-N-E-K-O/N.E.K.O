@@ -1287,6 +1287,9 @@ class ChatAnthropic:
         overrides.pop("explicit_cache", None)
         overrides.pop("cache_conversation", None)
         overrides.pop("rolling_tail", None)
+        # Focus-turn marker for the OpenAI-side chat_template protocol; the
+        # thinking knob of this API already travels in the Focus extra_body.
+        overrides.pop("thinking_on", None)
         extra_body = overrides.pop("extra_body", _SENTINEL)
         if extra_body:
             _apply_anthropic_body_fields(payload, extra_body)

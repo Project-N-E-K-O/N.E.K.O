@@ -520,3 +520,22 @@ def test_a_collected_reaction_cancels_its_timer(em, monkeypatch):
 
     token, got = asyncio.run(_run())
     assert got == {"emoji": "🫠", "author": "NEKO"} and token not in em.ed._expiry
+
+
+@pytest.mark.parametrize("protocol", ["chat_template", None])
+def test_fast_path_carries_the_slot_api_protocol(em, monkeypatch, protocol):
+    # The fast path must see the same api_protocol as the slow path, or a
+    # chat_template slot would think on the emotion calls only.
+    em.chat_config = {**OTHER, "provider_type": "openai_compatible"}
+    if protocol:
+        em.chat_config["api_protocol"] = protocol
+    seen: list = []
+
+    async def _fast(text, messages, lanlan_name, *, chat_config, config_manager):
+        seen.append(dict(chat_config))
+        return {"emotion": "happy", "confidence": 0.9}
+
+    monkeypatch.setattr(em.module, "_fast_emotion", _fast)
+    resp = _analyze(em)
+    assert resp["emotion"] == "happy"
+    assert seen and seen[0]["api_protocol"] == protocol

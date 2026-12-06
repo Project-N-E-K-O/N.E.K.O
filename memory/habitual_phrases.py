@@ -1210,6 +1210,7 @@ async def areview_candidates(
         timeout=MEMORY_LLM_HARD_TIMEOUT_SECONDS, max_retries=0,
         max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; the answer is one short verdict per candidate
         provider_type=api_config.get('provider_type'),
+        api_protocol=api_config.get('api_protocol'),
     )
     try:
         response = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # build_review_prompt cuts candidates to HABITUAL_PHRASE_REVIEW_INPUT_MAX_TOKENS and the card to HABITUAL_PHRASE_REVIEW_CARD_MAX_TOKENS.

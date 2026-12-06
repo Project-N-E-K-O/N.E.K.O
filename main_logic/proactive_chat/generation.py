@@ -214,6 +214,9 @@ class ProactiveModelConfig:
     vision_is_custom: bool = False
     # utils.legacy_vision.ImageModelChoice behind the vision_* fields, if any.
     image_choice: Any = None
+    # Interface protocol of each route (config.providers.API_PROTOCOLS).
+    conversation_api_protocol: str | None = None
+    vision_api_protocol: str | None = None
 
     @property
     def has_vision_model(self) -> bool:
@@ -372,11 +375,13 @@ async def _make_proactive_llm(
         base_url = model_config.vision_base_url
         api_key = model_config.vision_api_key
         provider_type = model_config.vision_provider_type
+        api_protocol = model_config.vision_api_protocol
     else:
         model = model_config.conversation_model
         base_url = model_config.conversation_base_url
         api_key = model_config.conversation_api_key
         provider_type = model_config.conversation_provider_type
+        api_protocol = model_config.conversation_api_protocol
 
     from config import DIALOG_LLM_STREAM_TIMEOUT_SECONDS
 
@@ -386,8 +391,12 @@ async def _make_proactive_llm(
         "timeout": DIALOG_LLM_STREAM_TIMEOUT_SECONDS,
         "provider_type": provider_type,
     }
+    if api_protocol:
+        kwargs["api_protocol"] = api_protocol
     if not disable_thinking:
         kwargs["extra_body"] = focus_extra_body(model, base_url)
+        if api_protocol:
+            kwargs["thinking_on"] = True
     llm = await create_chat_llm_async(  # noqa: LLM_OUTPUT_BUDGET
         model,
         base_url,

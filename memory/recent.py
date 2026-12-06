@@ -1756,6 +1756,7 @@ class CompressedRecentHistoryManager:
             timeout=30, max_retries=0,
             max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; generous so variable-length summary/JSON isn't truncated
             provider_type=api_config.get('provider_type'),
+            api_protocol=api_config.get('api_protocol'),
         )
 
     def _get_review_llm(self, max_completion_tokens: int = MEMORY_THINKING_OUTPUT_MAX_TOKENS):
@@ -1783,6 +1784,10 @@ class CompressedRecentHistoryManager:
             max_completion_tokens=max_completion_tokens,  # thinking shares this budget with the corrected-dialogue JSON
             extra_body=memory_thinking_extra_body(api_config['base_url'], max_completion_tokens),
             provider_type=api_config.get('provider_type'),
+            api_protocol=api_config.get('api_protocol'),
+            # Review thinks on purpose: a chat_template slot must send
+            # enable_thinking=true, not the normal-turn false.
+            thinking_on=True,
         )
 
     def _append_and_persist_locked(

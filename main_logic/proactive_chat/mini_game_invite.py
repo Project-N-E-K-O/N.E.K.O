@@ -403,7 +403,7 @@ async def _compose_theater_invite_line(
         async with asyncio.timeout(8):
             api = await get_config_manager().aget_model_api_config("conversation")
             async with await create_chat_llm_async(
-                api["model"], api["base_url"], api["api_key"], provider_type=api.get("provider_type"),
+                api["model"], api["base_url"], api["api_key"], provider_type=api.get("provider_type"), api_protocol=api.get("api_protocol"),
                 # Room for models that always think (the cap covers reasoning + answer;
                 # MiniMax-M3.1-Flash used up to 145 of 200 here, 2026-12-04). The line's
                 # length is checked against ``limit`` below.

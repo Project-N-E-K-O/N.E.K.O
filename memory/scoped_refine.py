@@ -621,6 +621,7 @@ class ScopedLiteRefineEngine:
             max_retries=0,
             max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,
             provider_type=api_config.get('provider_type'),
+            api_protocol=api_config.get('api_protocol'),
         )
         try:
             resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # cluster bounded by SCOPED_REFINE_CLUSTER_SIZE_MAX short entries

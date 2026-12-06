@@ -478,6 +478,7 @@ async def _run_pregame_context_ai(
             char_info["base_url"],
             char_info["api_key"],
             provider_type=char_info.get("provider_type"),
+            api_protocol=char_info.get("api_protocol"),
             max_completion_tokens=900,
             timeout=20,
         )

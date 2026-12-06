@@ -383,6 +383,7 @@ def _get_character_info(lanlan_name: str | None = None) -> Dict[str, Any]:
         'base_url': conversation_config.get('base_url', ''),
         'api_type': conversation_config.get('api_type', ''),
         'provider_type': conversation_config.get('provider_type', ''),
+        'api_protocol': conversation_config.get('api_protocol', ''),
         'api_key': conversation_config.get('api_key', ''),
         'user_language': normalize_language_code(prompt_locale, format="short") or "en",
         'user_language_full': prompt_locale,
@@ -411,6 +412,8 @@ def _get_game_route_tier_llm_info(lanlan_name: str | None, model_type: str) -> D
         "base_url": base_url,
         "api_type": tier_config.get("api_type") or info.get("api_type", ""),
         "provider_type": tier_config.get("provider_type") or info.get("provider_type", ""),
+        # The tier's own protocol, not the conversation slot's: the endpoint is the tier's.
+        "api_protocol": tier_config.get("api_protocol", ""),
         "api_key": api_key,
     })
     return info

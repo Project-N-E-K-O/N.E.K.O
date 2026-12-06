@@ -341,10 +341,10 @@ def test_focus_overrides_follow_router_host():
     overrides = OmniOfflineClient._focus_stream_overrides(
         True, 'anthropic/claude-sonnet-5.5', base_max_tokens=500, base_url=ORCAROUTER,
     )
-    assert overrides == {'extra_body': P.EXTRA_BODY_ANTHROPIC_BETWEEN_TOOLS}
+    assert overrides == {'extra_body': P.EXTRA_BODY_ANTHROPIC_BETWEEN_TOOLS, 'thinking_on': True}
     assert OmniOfflineClient._focus_stream_overrides(
         True, 'gemini/gemini-2.5-flash', base_max_tokens=500,
-    ) == {'extra_body': None}
+    ) == {'extra_body': None, 'thinking_on': True}
 
 
 @pytest.mark.unit

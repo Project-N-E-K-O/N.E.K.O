@@ -2022,6 +2022,7 @@ class PinnedFactStore:
                 timeout=MEMORY_LLM_HARD_TIMEOUT_SECONDS, max_retries=0,
                 max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; the answer is a short JSON list
                 provider_type=api_config.get("provider_type"),
+                api_protocol=api_config.get("api_protocol"),
             )
             try:
                 resp = await llm.ainvoke(prompt)  # noqa: LLM_INPUT_BUDGET  # prompt built by _build_review_prompt: entries capped at PINNED_FACT_TEXT_MAX_TOKENS, conversation at PINNED_FACT_REVIEW_CONVERSATION_MAX_TOKENS.
