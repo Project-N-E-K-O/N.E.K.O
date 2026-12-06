@@ -2587,7 +2587,7 @@ def test_wait_attaches_to_an_existing_instance_that_was_still_starting(
             backend_mod.RuntimeRecord("winner-1", "ready", owner_ports),
         ]
     )
-    monkeypatch.setattr(backend_mod, "read_runtime_record", lambda path=None: next(records, None))
+    monkeypatch.setattr(backend_mod, "read_runtime_record", lambda path=None, **_kwargs: next(records, None))
     monkeypatch.setattr(
         backend_mod,
         "probe_services",
@@ -2847,3 +2847,86 @@ def test_startup_relaunch_loop_is_capped(tmp_path: Path, monkeypatch) -> None:
 
     assert result.ok is False
     assert len(spawns) == 4
+
+
+# --------------------------------------------------------------------------- #
+# Checkout .env NEKO_RUNTIME_STATE_DIR isolates attach lookups (round-13 item 3)
+# --------------------------------------------------------------------------- #
+
+
+def _write_runtime_record(directory: Path, instance_id: str, port: int = 48911) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    record = directory / "launcher.json"
+    record.write_text(
+        json.dumps(
+            {
+                "app": "N.E.K.O",
+                "instance_id": instance_id,
+                "state": "ready",
+                "ports": {
+                    "MAIN_SERVER_PORT": port,
+                    "MEMORY_SERVER_PORT": port + 1,
+                    "TOOL_SERVER_PORT": port + 2,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    return record
+
+
+def test_try_attach_respects_isolated_runtime_state_dir_in_repo_dotenv(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """An isolated NEKO_RUNTIME_STATE_DIR in .env must not attach to the default dir's instance."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    default_dir = tmp_path / "default_state"
+    isolated_dir = tmp_path / "isolated_state"
+    isolated_dir.mkdir()
+    _write_runtime_record(default_dir, "default-inst")
+    (repo / ".env").write_text(f'NEKO_RUNTIME_STATE_DIR="{isolated_dir}"\n', encoding="utf-8")
+
+    monkeypatch.delenv("NEKO_RUNTIME_STATE_DIR", raising=False)
+    monkeypatch.setattr(backend_mod, "official_record_path", lambda: default_dir / "launcher.json")
+    monkeypatch.setattr(backend_mod, "legacy_state_dirs", lambda: [])
+    monkeypatch.setattr(
+        backend_mod,
+        "probe_services",
+        lambda ports, timeout=1.0: backend_mod.HealthSnapshot(
+            True, "default-inst", {"MAIN_SERVER_PORT": "main"}, ()
+        ),
+    )
+
+    backend = backend_mod.Backend(_config(repo), LogBus())
+    assert backend.try_attach() is None
+
+    # Once the isolated state dir itself has a healthy instance, attach uses that one.
+    _write_runtime_record(isolated_dir, "isolated-inst", port=49100)
+    monkeypatch.setattr(
+        backend_mod,
+        "probe_services",
+        lambda ports, timeout=1.0: backend_mod.HealthSnapshot(
+            True, "isolated-inst", {"MAIN_SERVER_PORT": "main"}, ()
+        ),
+    )
+    snapshot = backend.try_attach()
+    assert snapshot is not None
+    assert snapshot.instance_id == "isolated-inst"
+    assert backend.ports["MAIN_SERVER_PORT"] == 49100
+
+
+def test_shell_env_wins_over_repo_dotenv_runtime_state_dir(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Match launcher.py's override=False: caller env beats .env."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    shell_dir = tmp_path / "shell_state"
+    dotenv_dir = tmp_path / "dotenv_state"
+    (repo / ".env").write_text(f"NEKO_RUNTIME_STATE_DIR={dotenv_dir}\n", encoding="utf-8")
+
+    monkeypatch.setenv("NEKO_RUNTIME_STATE_DIR", str(shell_dir))
+    candidates = backend_mod.runtime_record_candidates(repo)
+
+    assert candidates == [shell_dir / "launcher.json"]

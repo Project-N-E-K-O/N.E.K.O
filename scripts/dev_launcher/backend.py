@@ -33,13 +33,60 @@ PLUGIN_SERVER_PORT_KEY = "USER_PLUGIN_SERVER_PORT"
 #: Tells ``launcher.py`` that we will spawn the next generation ourselves after a
 #: storage-location migration instead of letting it self-spawn under ``uv run``.
 OWNER_RELAUNCH_ENV = "NEKO_OWNER_RELAUNCH"
+#: Runtime state directory override shared with ``utils.single_instance``.
+RUNTIME_STATE_DIR_ENV = "NEKO_RUNTIME_STATE_DIR"
 
 #: Local probes must never go through a system/HTTP proxy.
 _HEALTH_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-def runtime_record_candidates() -> list[Path]:
-    """Current record plus the legacy locations older builds may have written."""
+def _read_dotenv(path: Path) -> dict[str, str]:
+    """Minimal ``.env`` parser (KEY=VALUE, comments, quotes) without requiring python-dotenv."""
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    values: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export ") and len(line) > 7:
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, raw_value = line.split("=", 1)
+        key = key.strip()
+        if not key:
+            continue
+        value = raw_value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            value = value[1:-1]
+        else:
+            # Strip inline comments on unquoted values (dotenv convention: whitespace + '#').
+            for idx, ch in enumerate(value):
+                if ch == "#" and idx > 0 and value[idx - 1].isspace():
+                    value = value[:idx].rstrip()
+                    break
+        values[key] = value
+    return values
+
+
+def runtime_record_candidates(repo: Path | None = None) -> list[Path]:
+    """Current record plus the legacy locations older builds may have written.
+
+    Aligns with ``launcher.py``'s ``load_dotenv(..., override=False)``: when the
+    caller's environment does not set ``NEKO_RUNTIME_STATE_DIR`` but the checkout's
+    ``.env`` does, look only in that isolated directory so we never attach to an
+    unrelated N.E.K.O instance in the default state directory.
+    """
+    if not os.environ.get(RUNTIME_STATE_DIR_ENV, "").strip() and repo is not None:
+        override = _read_dotenv(repo / ".env").get(RUNTIME_STATE_DIR_ENV, "").strip()
+        if override:
+            state_dir = Path(override).expanduser()
+            if not state_dir.is_absolute():
+                state_dir = (repo / state_dir).resolve()
+            return [state_dir / "launcher.json"]
     paths = [official_record_path()]
     paths.extend(directory / "launcher.json" for directory in legacy_state_dirs())
     return paths
@@ -87,8 +134,8 @@ def _parse_record(path: Path) -> RuntimeRecord | None:
     )
 
 
-def read_runtime_record(path: Path | None = None) -> RuntimeRecord | None:
-    candidates = [path] if path is not None else runtime_record_candidates()
+def read_runtime_record(path: Path | None = None, *, repo: Path | None = None) -> RuntimeRecord | None:
+    candidates = [path] if path is not None else runtime_record_candidates(repo)
     for candidate in candidates:
         record = _parse_record(candidate)
         if record is not None:
@@ -213,7 +260,7 @@ class Backend:
         """
         if not self.config.startup.reuse_existing:
             return None
-        record = read_runtime_record()
+        record = read_runtime_record(repo=self.config.repo.path)
         if record is None or not record.alive_state:
             return None
         snapshot = probe_services(record.ports, timeout=1.0)
@@ -368,6 +415,7 @@ class ReadyResult:
 def _wait_for_existing_instance(
     owner: dict,
     *,
+    repo: Path | None = None,
     deadline: float,
     on_progress: Callable[[str], None] | None,
     should_stop: Callable[[], bool] | None,
@@ -384,7 +432,7 @@ def _wait_for_existing_instance(
     while True:
         if should_stop is not None and should_stop():
             return ReadyResult(ready=False, reason="用户取消了启动")
-        record = read_runtime_record()
+        record = read_runtime_record(repo=repo)
         ports: dict[str, int] = {}
         record_id = ""
         if record is not None and record.alive_state and (
@@ -507,6 +555,7 @@ def wait_until_ready(
                 # starting; ours exited on purpose. That is not a startup failure.
                 return _wait_for_existing_instance(
                     owner,
+                    repo=config.repo.path,
                     deadline=hard_deadline,
                     on_progress=on_progress,
                     should_stop=should_stop,
