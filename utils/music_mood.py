@@ -214,6 +214,7 @@ async def infer_text(track: MoodTrack, lyrics: str) -> dict:
         config.get("base_url"),
         config.get("api_key"),
         provider_type=config.get("provider_type"),
+        api_protocol=config.get("api_protocol"),
         timeout=MUSIC_MOOD_MODEL_TIMEOUT_SECONDS,
         max_completion_tokens=MUSIC_MOOD_OUTPUT_MAX_TOKENS,
     )

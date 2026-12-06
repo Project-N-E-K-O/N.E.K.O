@@ -556,6 +556,7 @@ async def icebreaker_free_text_interpret(request: Request):
             (api_config or {}).get("base_url"),
             (api_config or {}).get("api_key"),
             provider_type=(api_config or {}).get("provider_type"),
+            api_protocol=(api_config or {}).get("api_protocol"),
             timeout=ICEBREAKER_FREE_TEXT_INTERPRETER_TIMEOUT_SECONDS,
             max_retries=1,
             max_completion_tokens=ICEBREAKER_FREE_TEXT_OUTPUT_MAX_TOKENS,

@@ -1650,6 +1650,10 @@
         "customModelProviderFollowEmotion": "인식 모델 따르기",
         "customModelProviderFollowAgent": "사역마 모델·범용 따르기",
         "customModelProviderCustom": "사용자 지정 API",
+        "apiProtocolLabel": "API 프로토콜",
+        "apiProtocolOpenAI": "OpenAI 호환(기본값, 변환 없음)",
+        "apiProtocolChatTemplate": "llama.cpp / vLLM / SGLang(생각 스위치를 chat_template_kwargs에 기록)",
+        "apiProtocolHint": "공식 주소를 사용한다면 제공업체 목록에서 해당 업체를 직접 선택하세요. \"사용자 지정 API\"는 중계, 자체 호스팅 서비스, 로컬 추론 엔진 전용입니다",
         "keyAutoFilledFromModel": "Key는 선택한 모델 구성을 따릅니다",
         "keyBook": {
             "qwen": "Alibaba 백련(Qwen)",

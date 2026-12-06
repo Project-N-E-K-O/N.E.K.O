@@ -235,6 +235,8 @@ def _proactive_model_config(
         vision_provider_type=image_config.get("provider_type"),
         vision_is_custom=bool(image_config.get("is_custom")),
         image_choice=image_choice,
+        conversation_api_protocol=conversation_config.get("api_protocol"),
+        vision_api_protocol=image_config.get("api_protocol"),
     )
     return image_choice, model_config
 

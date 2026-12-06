@@ -351,6 +351,7 @@ async def arun_deep_conflict_check(
         max_retries=0,
         max_completion_tokens=DEEP_CONFLICT_CHECK_MAX_TOKENS,
         provider_type=api_config.get("provider_type"),
+        api_protocol=api_config.get("api_protocol"),
     )
     try:
         resp = await llm.ainvoke(prompt)

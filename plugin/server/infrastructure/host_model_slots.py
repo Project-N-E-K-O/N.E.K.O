@@ -9,7 +9,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from plugin.server.domain.model_config import HOST_API_MODEL_TYPES, ModelSlot
+from plugin.server.domain.model_config import HOST_API_MODEL_TYPES, ModelSlot, wire_protocol
 from plugin.server.model_gateway.errors import ModelGatewayError
 
 
@@ -28,9 +28,14 @@ def host_protocol(config: dict[str, Any]) -> str:
     """
     from utils.llm_client.anthropic_client import _is_anthropic_endpoint
 
+    from config.providers import API_PROTOCOL_CHAT_TEMPLATE, normalize_api_protocol
+
     base_url = str(config.get("base_url") or "").strip()
     if _is_anthropic_endpoint(base_url, config.get("provider_type")):
         return "anthropic_messages"
+    if normalize_api_protocol(config.get("api_protocol")) == API_PROTOCOL_CHAT_TEMPLATE:
+        # The tier's custom slot picked the chat_template interface protocol.
+        return "chat_template"
     return "openai_chat"
 
 
@@ -130,7 +135,7 @@ def adapt_host_follow_request(slot: ModelSlot, request: dict[str, Any]) -> tuple
     Manual slots and the Messages protocol pass through unchanged. The result
     is deterministic, so the stream_options retry re-derives the same request.
     """
-    if slot.source != "host_follow" or slot.protocol != "openai_chat":
+    if slot.source != "host_follow" or wire_protocol(slot.protocol) != "openai_chat":
         return request, {}
     from config.providers import (
         get_agent_extra_body,

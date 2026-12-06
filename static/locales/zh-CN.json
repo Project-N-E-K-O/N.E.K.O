@@ -1650,6 +1650,10 @@
         "customModelProviderFollowEmotion": "跟随识别模型",
         "customModelProviderFollowAgent": "跟随使魔模型·通用",
         "customModelProviderCustom": "自定义 API",
+        "apiProtocolLabel": "接口协议",
+        "apiProtocolOpenAI": "OpenAI 兼容（默认，不改写）",
+        "apiProtocolChatTemplate": "llama.cpp / vLLM / SGLang（思考开关写进 chat_template_kwargs）",
+        "apiProtocolHint": "填官方地址的请直接在服务商下拉里选那家；「自定义 API」只用于中转、自建服务和本地推理引擎",
         "keyAutoFilledFromModel": "Key 跟随已选择的模型配置",
         "keyBook": {
             "qwen": "阿里百炼（Qwen）",

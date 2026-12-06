@@ -1650,6 +1650,10 @@
         "customModelProviderFollowEmotion": "Seguir el modelo de reconocimiento",
         "customModelProviderFollowAgent": "Seguir el modelo del familiar (general)",
         "customModelProviderCustom": "API personalizada",
+        "apiProtocolLabel": "Protocolo de API",
+        "apiProtocolOpenAI": "Compatible con OpenAI (predeterminado, sin reescritura)",
+        "apiProtocolChatTemplate": "llama.cpp / vLLM / SGLang (interruptor de razonamiento en chat_template_kwargs)",
+        "apiProtocolHint": "Si usas la dirección oficial de un proveedor, elígelo directamente en la lista de proveedores; \"API personalizada\" es solo para retransmisores, servicios autoalojados y motores de inferencia locales",
         "keyAutoFilledFromModel": "La clave sigue la configuración del modelo seleccionado",
         "keyBook": {
             "qwen": "Alibaba Bailián (Qwen)",

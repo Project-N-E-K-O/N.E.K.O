@@ -108,7 +108,7 @@
         </template>
         <template v-else>
         <div class="form-pair">
-          <el-form-item :label="t('modelApi.protocol')" required><el-select v-model="form.protocol" :disabled="saving"><el-option label="OpenAI Chat Completions" value="openai_chat" /><el-option label="Anthropic Messages" value="anthropic_messages" /></el-select></el-form-item>
+          <el-form-item :label="t('modelApi.protocol')" required><el-select v-model="form.protocol" :disabled="saving"><el-option label="OpenAI Chat Completions" value="openai_chat" /><el-option label="Anthropic Messages" value="anthropic_messages" /><el-option label="llama.cpp / vLLM / SGLang (chat_template_kwargs)" value="chat_template" /></el-select></el-form-item>
           <el-form-item :label="t('modelApi.model')" required><el-input v-model="form.model" data-testid="slot-model" maxlength="256" :disabled="saving" /></el-form-item>
         </div>
         <el-form-item :label="t('modelApi.endpoint')" required><el-input v-model="form.base_url" data-testid="slot-endpoint" :placeholder="endpointPlaceholder" :disabled="saving" /><p class="field-hint">{{ t('modelApi.endpointHint') }}</p></el-form-item>
@@ -165,7 +165,12 @@ const unbindingId = ref('')
 const testResults = reactive<Record<string, { ok: boolean; message: string }>>({})
 const capabilities: ModelCapability[] = ['text', 'image_input', 'tool_calling', 'streaming']
 // Worked out here and not in the template: compared there, vue-tsc 3.3 takes `form` for a ref in what follows.
-const endpointPlaceholder = computed(() => form.protocol === 'openai_chat' ? 'https://api.openai.com/v1' : 'https://api.anthropic.com')
+const ENDPOINT_PLACEHOLDERS: Record<string, string> = {
+  openai_chat: 'https://api.openai.com/v1',
+  anthropic_messages: 'https://api.anthropic.com',
+  chat_template: 'http://127.0.0.1:8080/v1',
+}
+const endpointPlaceholder = computed(() => ENDPOINT_PLACEHOLDERS[form.protocol] ?? 'https://api.openai.com/v1')
 const keyUpdateRequired = computed(() => needsModelKeyUpdate(form, editingSlot.value))
 const fallbackSlots = computed(() => slots.value.filter(slot => slot.id !== editingSlot.value?.id && form.capabilities.every(capability => slot.capabilities.includes(capability))))
 const knownTokens = computed(() => {
@@ -174,7 +179,12 @@ const knownTokens = computed(() => {
   return summary && (summary.usage_counts.reported > 0 || summary.tokens.total_tokens > 0) ? summary.tokens.total_tokens.toLocaleString() : '—'
 })
 const errorMessage = (error: unknown) => formatHttpError(error) || t('messages.requestFailed')
-const protocolLabel = (protocol: string) => protocol === 'openai_chat' ? 'OpenAI Chat' : 'Anthropic'
+const PROTOCOL_LABELS: Record<string, string> = {
+  openai_chat: 'OpenAI Chat',
+  anthropic_messages: 'Anthropic',
+  chat_template: 'llama.cpp / vLLM / SGLang',
+}
+const protocolLabel = (protocol: string) => PROTOCOL_LABELS[protocol] ?? 'OpenAI Chat'
 const hostSlotModelLabel = (slot: ModelSlot) => {
   if (slot.host_status?.configured) return slot.host_status.model
   const code = slot.host_status?.error_code

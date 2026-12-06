@@ -40,6 +40,7 @@ from utils.decision_client.workspace import (
     workspace_id_of,
 )
 from config.api_profiles import ASSIST_WORKSPACE_HOST_FIELDS, TTS_KEY_BOOK_FIELDS
+from config.providers import API_PROTOCOL_SLOT_PREFIXES, normalize_api_protocol
 
 
 CORE_CONFIG_SECRET_SENTINEL = "__NEKO_SECRET_MASKED__"
@@ -386,6 +387,11 @@ async def get_core_config_api():
                 f'{mt}Model{suffix}': core_cfg.get(f'{mt}Model{suffix}', '')
                 for mt in CORE_CONFIG_MODEL_TYPES
                 for suffix in ('Provider', 'Url', 'Id', 'ApiKey')
+            },
+            # Interface protocol of each text slot ('' = OpenAI-compatible, no rewriting).
+            **{
+                f'{prefix}ModelApiProtocol': normalize_api_protocol(core_cfg.get(f'{prefix}ModelApiProtocol'))
+                for prefix in API_PROTOCOL_SLOT_PREFIXES
             },
             "asrModelTransport": core_cfg.get('asrModelTransport', ''),
             "gptsovitsEnabled": core_cfg.get('gptsovitsEnabled'),
@@ -960,6 +966,11 @@ async def update_core_config(request: Request):
                         apply_core_config_secret_update(core_cfg, data, field)
                     else:
                         core_cfg[field] = data[field]
+        for prefix in API_PROTOCOL_SLOT_PREFIXES:
+            field = f'{prefix}ModelApiProtocol'
+            if field in data:
+                # Unknown values are stored as the default, which rewrites nothing.
+                core_cfg[field] = normalize_api_protocol(data[field])
         # ChatGPT (subscription) signs in with OAuth and has an account-specific model
         # catalog: only the slots it declares, an explicit model, its fixed endpoint, no key.
         from utils.api_config_loader import get_config as _get_api_config

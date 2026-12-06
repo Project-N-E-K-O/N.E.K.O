@@ -694,6 +694,64 @@ def rewrite_router_reasoning(
     return extra_body, clamp_reasoning_effort(model, effort)
 
 
+# Interface protocol a user picks for a hand-entered ("custom") API slot.
+# The empty value is the plain OpenAI-compatible default and rewrites nothing.
+# ``chat_template`` is the local inference engines (llama.cpp ``--jinja``,
+# vLLM, SGLang) that read the thinking switch only from the chat template's
+# kwargs, ``{"chat_template_kwargs": {"enable_thinking": ...}}``; the top-level
+# knobs of hosted providers are ignored there. The protocol comes only from the
+# user's explicit choice, never from the address or the model name.
+API_PROTOCOL_DEFAULT = ""
+API_PROTOCOL_CHAT_TEMPLATE = "chat_template"
+API_PROTOCOLS: tuple[str, ...] = (API_PROTOCOL_DEFAULT, API_PROTOCOL_CHAT_TEMPLATE)
+# Text-model slots (core_config.json field prefixes) that carry
+# ``{prefix}ModelApiProtocol``; the realtime, TTS, image and ASR slots speak
+# other wire protocols and have no such field.
+API_PROTOCOL_SLOT_PREFIXES: tuple[str, ...] = (
+    "conversation", "memory", "recognition", "decision", "agent", "agentAdvanced",
+    "agentSmall", "gameMain", "gameSummary", "gameRecognition",
+)
+
+
+def normalize_api_protocol(value: Any) -> str:
+    """Return a known protocol value; anything unknown is the default (no rewriting)."""
+    protocol = str(value or "").strip().lower()
+    return protocol if protocol in API_PROTOCOLS else API_PROTOCOL_DEFAULT
+
+
+def apply_api_protocol_thinking(
+    api_protocol: Any, body: dict | None, *, thinking_on: bool = False,
+) -> dict | None:
+    """Write the thinking switch the way the slot's protocol expects it.
+
+    Only ``chat_template`` changes anything: ``chat_template_kwargs.enable_thinking``
+    is set to ``thinking_on`` (False on regular turns, True on Focus turns). An
+    ``enable_thinking`` the caller already put inside ``chat_template_kwargs``
+    wins, then an explicit top-level ``enable_thinking`` (a registered model's
+    own knob), then ``thinking_on``. Other kwargs entries are kept, the top-level
+    ``enable_thinking`` stays where it is, and the input is never mutated. For
+    every other protocol the input object is returned as is.
+
+    A ``thinking_on=True`` caller must also pass the Focus form of the body
+    (``focus_extra_body``): a registered model's top-level ``enable_thinking``
+    outranks ``thinking_on``, so the regular (thinking-off) body would keep
+    thinking off."""
+    if normalize_api_protocol(api_protocol) != API_PROTOCOL_CHAT_TEMPLATE:
+        return body
+    existing = (body or {}).get("chat_template_kwargs")
+    if existing is not None and not isinstance(existing, dict):
+        # A caller-supplied value of another shape is theirs to keep.
+        return body
+    kwargs = dict(existing or {})
+    if "enable_thinking" not in kwargs:
+        kwargs["enable_thinking"] = (
+            body["enable_thinking"] if body and "enable_thinking" in body else bool(thinking_on)
+        )
+    rewritten = dict(body or {})
+    rewritten["chat_template_kwargs"] = kwargs
+    return rewritten
+
+
 # Background memory calls intentionally enabling thinking (review, signal detection, refine, reflection synthesis, etc.) normally omit
 # extra_body to use native reasoning, which often runs unbounded until output limits or timeout; therefore
 # explicitly reduce effort per endpoint (CacheProviderConfig.memory_thinking_extra_body).

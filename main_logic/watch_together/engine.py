@@ -476,7 +476,7 @@ async def structured_json_completion(cfg, system_prompt, content, job, validate,
             else:
                 bounded.append(block)
         client = await create_chat_llm_async(model=cfg['model'], api_key=cfg.get('api_key'),
-            base_url=cfg.get('base_url'), provider_type=cfg.get('provider_type'),
+            base_url=cfg.get('base_url'), provider_type=cfg.get('provider_type'), api_protocol=cfg.get('api_protocol'),
             timeout=120, max_retries=0, max_completion_tokens=max_completion_tokens, **cache_flags)
         try:
             response = await client.ainvoke(

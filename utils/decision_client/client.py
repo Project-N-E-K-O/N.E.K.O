@@ -212,6 +212,8 @@ class DecisionClient:
         base_url = str(primary_cfg.get("base_url") or "").strip()
         api_key = str(primary_cfg.get("api_key") or "").strip()
         provider_type = primary_cfg.get("provider_type")
+        # The fallback built from the primary keeps the primary endpoint, so its protocol too.
+        protocol_field = {"api_protocol": primary_cfg["api_protocol"]} if primary_cfg.get("api_protocol") else {}
         is_complete_native_url = _is_complete_native_decision_url(base_url)
 
         if fallback_model and base_url and not is_complete_native_url:
@@ -220,6 +222,7 @@ class DecisionClient:
                 "base_url": base_url,
                 "api_key": api_key,
                 "provider_type": provider_type,
+                **protocol_field,
             }
 
         cm = config_manager or self._config_manager
@@ -250,6 +253,7 @@ class DecisionClient:
                     "base_url": derived_base,
                     "api_key": api_key,
                     "provider_type": provider_type,
+                    **protocol_field,
                 }
         return None
 
@@ -413,6 +417,7 @@ class DecisionClient:
                 base_url=str(fb_cfg.get("base_url") or ""),
                 api_key=str(fb_cfg.get("api_key") or ""),
                 provider_type=fb_cfg.get("provider_type"),
+                api_protocol=fb_cfg.get("api_protocol"),
                 timeout=timeout,
             )
             return DecisionResponse(
@@ -430,6 +435,7 @@ class DecisionClient:
         chat_base_url = base_url
         chat_api_key = api_key
         chat_provider_type = provider_type
+        chat_api_protocol = cfg.get("api_protocol")
         if not (chat_model and chat_base_url) or _is_complete_native_decision_url(chat_base_url):
             fb_cfg = await self._resolve_fallback_chat_config(cfg, config_manager)
             if not fb_cfg:
@@ -441,6 +447,7 @@ class DecisionClient:
             chat_base_url = str(fb_cfg.get("base_url") or "")
             chat_api_key = str(fb_cfg.get("api_key") or "")
             chat_provider_type = fb_cfg.get("provider_type")
+            chat_api_protocol = fb_cfg.get("api_protocol")
 
         adapter = ChatFallbackDecisionAdapter()
         return await adapter.execute(
@@ -450,6 +457,7 @@ class DecisionClient:
             base_url=chat_base_url,
             api_key=chat_api_key,
             provider_type=chat_provider_type,
+            api_protocol=chat_api_protocol,
             timeout=timeout,
         )
 

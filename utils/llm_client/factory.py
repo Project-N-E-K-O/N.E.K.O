@@ -41,6 +41,8 @@ def create_chat_llm(
     tools: list[dict] | None = None,
     tool_choice: str | dict | None = None,
     provider_type: str | None = None,
+    api_protocol: str | None = None,
+    thinking_on: bool = False,
     explicit_cache: Any = _SENTINEL,
     cache_conversation: Any = _SENTINEL,
     rolling_tail: bool = False,
@@ -62,6 +64,14 @@ def create_chat_llm(
         api_key: API key.
         provider_type: Optional provider type hint ("anthropic" selects the
             Anthropic Messages API path).
+        api_protocol: Interface protocol of a custom API slot
+            (``config.providers.API_PROTOCOLS``), passed along the same chain
+            as ``provider_type``. Empty / None rewrites nothing;
+            ``"chat_template"`` writes the thinking switch into
+            ``chat_template_kwargs`` on the OpenAI-compatible client.
+        thinking_on: The client is made for a Focus (thinking-on) turn, as
+            its ``focus_extra_body`` says; only ``chat_template`` reads it.
+            A call can also pass ``thinking_on`` itself.
         extra_body: Override auto-resolved extra_body.  ``_SENTINEL`` (default)
             means "auto-resolve from model name"; ``None`` means "no extra_body".
         explicit_cache: Opt in/out of body-level explicit ``cache_control``
@@ -210,6 +220,8 @@ def create_chat_llm(
         model_kwargs=model_kwargs,
         tools=tools,
         tool_choice=tool_choice,
+        api_protocol=api_protocol,
+        thinking_on=thinking_on,
         **merged_openai_kw,
     )
     client._provider_supports_cache_control = bool(

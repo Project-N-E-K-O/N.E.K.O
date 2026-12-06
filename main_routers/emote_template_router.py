@@ -324,7 +324,7 @@ async def _read_wardrobe_appearance(
         async with asyncio.timeout(30):
             llm = await create_chat_llm_async(
                 model=config["model"], base_url=config.get("base_url") or None,
-                api_key=config.get("api_key") or None, provider_type=config.get("provider_type") or None,
+                api_key=config.get("api_key") or None, provider_type=config.get("provider_type") or None, api_protocol=config.get("api_protocol") or None,
                 max_retries=0, max_completion_tokens=384, timeout=30,
             )
             with llm_call_context("vision"):

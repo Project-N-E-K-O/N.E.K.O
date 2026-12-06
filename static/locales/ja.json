@@ -1650,6 +1650,10 @@
         "customModelProviderFollowEmotion": "認識モデルに従う",
         "customModelProviderFollowAgent": "使い魔モデル・汎用に従う",
         "customModelProviderCustom": "カスタム API",
+        "apiProtocolLabel": "API プロトコル",
+        "apiProtocolOpenAI": "OpenAI 互換（既定・書き換えなし）",
+        "apiProtocolChatTemplate": "llama.cpp / vLLM / SGLang（思考スイッチを chat_template_kwargs に書き込む）",
+        "apiProtocolHint": "公式の URL を使う場合は、プロバイダー一覧からそのプロバイダーを直接選んでください。「カスタム API」は中継、セルフホスト、ローカル推論エンジン専用です",
         "keyAutoFilledFromModel": "Key は選択したモデル設定に従います",
         "keyBook": {
             "qwen": "Alibaba百炼（Qwen）",

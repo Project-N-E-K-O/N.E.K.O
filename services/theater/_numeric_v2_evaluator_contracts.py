@@ -503,6 +503,7 @@ async def _verify_contract_boundaries(
             str(config["base_url"]),
             config.get("api_key"),
             provider_type=config.get("provider_type"),
+            api_protocol=config.get("api_protocol"),
             timeout=(_ev.NUMERIC_V2_SINGLE_PASS_CONTRACT_TIMEOUT_SECONDS if compact
                      else _ev.NUMERIC_V2_CONTRACT_CHECK_TIMEOUT_SECONDS),
             max_retries=0,
