@@ -89,7 +89,7 @@ def build_limit_registry() -> dict[str, LimitSpec]:
     """Build the PR 3/4 registry of runtime-wired raisable numeric limits.
 
     ``dialogue_external_max_requests`` (``enforced_by="always"``) enforces its default
-    directly on every external turn in ``ExternalChannelAdapter.process_batch``.
+    directly on every external turn (``ExternalChannelAdapter._admit_dialogue_turn``).
     ``channel_daily_*`` (``enforced_by="budget_rule"``) provide temporary additive bonuses
     on top of enabled ``budget_rules`` matching that dimension in
     ``GovernanceEngine._check_budgets_conn`` (when no budget rule is configured for a
@@ -230,7 +230,8 @@ CREATE TABLE IF NOT EXISTS budget_usage_ledger (
     dimension TEXT NOT NULL,
     amount REAL NOT NULL,
     recorded_at REAL NOT NULL,
-    reference_id TEXT NOT NULL DEFAULT ''
+    reference_id TEXT NOT NULL DEFAULT '',
+    lease_token TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS budget_usage_window ON budget_usage_ledger (dimension, scope_key, recorded_at);
 
