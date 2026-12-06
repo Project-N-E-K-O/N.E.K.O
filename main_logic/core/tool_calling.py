@@ -250,7 +250,10 @@ class ToolCallingMixin:
             # belongs to whoever made this call.
             arrival_owner = "user" if self._toolkit_call_is_user_turn(fallback_turn_id) else "her"
             self._remember_bounded("_tool_call_turn_ids", fallback_turn_id, arrival_owner)
-        if not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
+        # self_settings and toolkit: whether the call is the built-in one (which
+        # marks the turn itself) is read right before it runs, below.
+        decided_at_run = call.name in (self._self_settings_tool_name(), TOOLKIT_TOOL_NAME)
+        if not decided_at_run and not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
             self._turn_acted_through_tools = True
         light_bubble = getattr(self, "_push_focus_thinking", None)
         if light_bubble is not None and not getattr(self, "_turn_has_spoken", False):
@@ -280,6 +283,9 @@ class ToolCallingMixin:
             # the definition up before its own first await: the one read here
             # is the one that runs.
             builtin_toolkit = call.name == TOOLKIT_TOOL_NAME and self._toolkit_is_builtin()
+            if decided_at_run and not self._defers_acted_mark(call.name):
+                # Another source holds the name: its call is an action.
+                self._turn_acted_through_tools = True
             # The handler keeps the ownership decided on arrival: an inject's
             # call that waited out its outcome window above is still hers.
             owner_at_arrival_token = _toolkit_call_arrival_owner.set(arrival_owner)
@@ -609,8 +615,12 @@ class ToolCallingMixin:
             current = links.get(current, "")
         return lineage
 
-    def _toolkit_call_is_user_turn(self, origin_turn_id: str) -> bool:
+    def _toolkit_call_is_user_turn(self, origin_turn_id: str, *, owner: str = "") -> bool:
         """Whether a call of turn ``origin_turn_id`` comes from a turn the user started.
+
+        ``owner`` is the ownership decided when the call arrived ("user" /
+        "her"); when given it stands, as an inject window opened or closed
+        while the call waited does not change whose call it is.
 
         Turns she starts herself rotate to an id recorded in
         ``_assistant_turn_speech_id``. A realtime proactive inject refuses
@@ -624,6 +634,8 @@ class ToolCallingMixin:
         """
         if not origin_turn_id:
             return False
+        if owner in ("user", "her"):
+            return owner == "user"
         session = getattr(self, "session", None)
         realtime = isinstance(session, OmniRealtimeClient)
         if realtime and getattr(session, "_proactive_inject_awaiting_outcome", False):
@@ -695,8 +707,7 @@ class ToolCallingMixin:
             return self._toolkit_call_is_stale(origin_turn_id)
 
         if (
-            _toolkit_call_arrival_owner.get() == "her"
-            or not self._toolkit_call_is_user_turn(origin_turn_id)
+            not self._toolkit_call_is_user_turn(origin_turn_id, owner=_toolkit_call_arrival_owner.get())
             or _is_stale()
         ):
             logger.info(

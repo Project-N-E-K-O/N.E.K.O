@@ -446,6 +446,8 @@ def test_a_plugin_holding_the_name_keeps_its_results(monkeypatch):
     ))
     result = _call(mgr, {"component": "music", "action": "status"})
     assert result.expires_with_reply is False
+    # Another source's call is an action.
+    assert mgr._turn_acted_through_tools is True
 
 
 def test_the_builtin_running_after_a_plugin_left_still_expires(monkeypatch):
@@ -475,6 +477,8 @@ def test_the_builtin_running_after_a_plugin_left_still_expires(monkeypatch):
     result = _call(mgr, {"component": "music", "action": "status"})
     assert "晴天" in result.output["observation"]
     assert result.expires_with_reply is True
+    # A lookup by the built-in one: the turn is still checked afterwards.
+    assert mgr._turn_acted_through_tools is False
 
 
 def test_a_response_done_rotation_after_a_tool_call_keeps_the_play(monkeypatch):
@@ -633,6 +637,20 @@ def test_an_inject_under_a_users_continuation_is_refused_while_it_awaits(monkeyp
     # No inject awaiting: the user's continuation goes through.
     mgr.session._proactive_inject_awaiting_outcome = False
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
+
+
+def test_a_user_call_keeps_its_owner_when_an_inject_window_opens_mid_call(monkeypatch):
+    # Without server VAD: the user's call arrives with no inject awaiting,
+    # and a nudge opens its window while the wait bubble is being sent.
+    mgr = _no_vad_inject(monkeypatch, inject_id="p-0")
+    mgr.current_speech_id = "u-1"
+    mgr._turn_has_spoken = False
+
+    async def bubble(_on):
+        mgr.session._proactive_inject_awaiting_outcome = True
+
+    mgr._push_focus_thinking = bubble
+    assert _call(mgr, {"component": "music", "action": "play", "song": "晴天"}).output["status"] == "handed_to_player"
 
 
 def test_a_user_call_refused_in_an_unrelated_inject_window_does_not_taint_the_turn(monkeypatch):
