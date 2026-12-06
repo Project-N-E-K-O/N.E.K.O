@@ -131,18 +131,23 @@ def record_music_playback(
             manager._toolkit_music_handed_name = None
 
 
+def _cut_utf16(text: str, units: int) -> str:
+    """``text`` cut at ``units`` UTF-16 code units, as JavaScript's ``slice`` cuts it."""
+    # A character split in half is dropped, also when a transport already
+    # replaced the half with U+FFFD.
+    cut = text.encode("utf-16-le", "surrogatepass")[: units * 2].decode("utf-16-le", "ignore")
+    return cut.rstrip("\ufffd")
+
+
 def _same_track_name(handed: str, reported: str) -> bool:
-    handed_text = " ".join(handed.split()).casefold()
-    reported_text = " ".join(reported.split()).casefold()
-    if not reported_text:
-        return False
-    if handed_text == reported_text:
-        return True
-    # The player cuts the raw name at 120 UTF-16 units (possibly inside a
-    # character) before the whitespace is collapsed, so a long name comes
-    # back as a prefix. Short names must match whole: "晴天" is not
-    # "晴天 (Live)".
-    return len(reported_text) >= 60 and handed_text.startswith(reported_text[:-1])
+    # The player cuts the raw name it was handed at 120 UTF-16 units
+    # (music_ui.js); the receipt is then whitespace-collapsed here. Cut the
+    # handed name the same way so both sides compare alike.
+    def _norm(text: str) -> str:
+        return " ".join(text.split()).casefold()
+
+    reported_text = _norm(_cut_utf16(reported, 120))
+    return bool(reported_text) and _norm(_cut_utf16(handed, 120)) == reported_text
 
 
 def adopt_music_playback_connection(manager: Any, websocket: Any) -> None:

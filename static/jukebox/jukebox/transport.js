@@ -1533,6 +1533,9 @@ Object.assign(window.Jukebox, {
       // 接班者；若上面的待机恢复又推进了世代，以推进后的值为准。
       const requestId = Jukebox.State.playRequestId;
       const scheduledMode = Jukebox.State.playbackMode;
+      // A stop that only voids pending plays (voidPendingPlay) moves the
+      // cancel epoch, not playRequestId: it must void this auto-advance too.
+      const scheduledCancelEpoch = Jukebox.State.playCancelEpoch;
       const fromQueue = scheduledMode === 'random';
       // 上面的 stopVMD(!!nextAction) 若跳过了待机恢复，那笔账已经记在
       // State.idleRestorePending 上。下面每个放弃的出口都只管 return：接不上动画
@@ -1553,6 +1556,11 @@ Object.assign(window.Jukebox, {
         // 模式在这一个宏任务的空档里变了，这次自动续播就作废 —— 尤其是改成
         // none 之后不该再自动播下一首。
         if (Jukebox.State.playbackMode !== scheduledMode) {
+          restoreRandomQueue();
+          Jukebox.settleIdleRestore();
+          return;
+        }
+        if (!Jukebox.isPlayCancelEpochCurrent(scheduledCancelEpoch)) {
           restoreRandomQueue();
           Jukebox.settleIdleRestore();
           return;
