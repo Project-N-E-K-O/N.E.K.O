@@ -27,8 +27,12 @@ import asyncio
 from contextlib import nullcontext
 import copy
 from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
 from fastapi import Request
 from fastapi.responses import JSONResponse
+from services.chat_sync import host as _chat_sync_host
 from ..shared_state import (
     get_config_manager,
     get_session_manager,
@@ -51,6 +55,19 @@ from utils.persona_presets import (
     build_persona_override_payload,
     get_persona_preset,
     list_persona_presets,
+)
+from utils.recent_file import (
+    RETIRED_KEYS_FILENAME,
+    capture_recent_generation,
+    get_recent_pending_unlocked,
+    keyed_entry_keys,
+    read_recent_text_unlocked,
+    read_retired_keys_unlocked,
+    recent_file_access,
+    recent_sidecar_path,
+    set_recent_pending_unlocked,
+    write_recent_payload_unlocked,
+    write_recent_sidecar_unlocked,
 )
 
 
@@ -142,11 +159,22 @@ _PERSONA_SELECTION_BOOKKEEPING_KEYS = ("selected_at", "source")
 _PERSONA_SOURCES_WITHOUT_SHORTCUT = frozenset({"chat_sync", "self_settings"})
 
 # Characters whose live session may not match the saved persona: a rollback
-# could not rebuild it, or the manager was kept instead of recreated (session
-# still starting, or ending it failed). Same-value shortcuts are disabled for
-# them until a refresh recreates the manager. In-process only: a restart
-# rebuilds from config.
+# could not rebuild it, the manager was kept instead of recreated (session
+# still starting, or ending it failed), or chat_sync cleared an override without
+# restarting an active session. Same-value shortcuts are disabled for them until
+# a refresh recreates the manager. In-process only: a restart rebuilds from config.
 _PERSONA_RUNTIME_UNSYNCED: set[str] = set()
+
+
+def _mark_persona_runtime_unsynced(name: str) -> None:
+    """Record that ``name``'s live runtime may not match its saved persona."""
+    if name:
+        _PERSONA_RUNTIME_UNSYNCED.add(name)
+
+
+_chat_sync_host.install_persona_runtime_unsynced_marker(
+    mark_persona_runtime_unsynced=lambda name: _mark_persona_runtime_unsynced(name),
+)
 
 
 def _is_same_persona_reselection(
@@ -218,15 +246,120 @@ def _clear_stale_generated_persona_prompt(character_payload: dict) -> None:
             delete_reserved(character_payload, "system_prompt")
 
 
+async def _snapshot_character_recent_history(
+    config_manager,
+    character_name: str,
+) -> dict | None:
+    """Capture ``recent.json`` (plus pending and retired-key state) before clearing so rollback can restore it."""
+    memory_dir = getattr(config_manager, "memory_dir", None)
+    if memory_dir is None:
+        return None
+    recent_path = Path(memory_dir) / character_name / "recent.json"
+
+    def _read_snapshot() -> dict | None:
+        expected_generation = capture_recent_generation(recent_path)
+        with recent_file_access(
+            recent_path, expected_generation=expected_generation
+        ) as resolved_path:
+            if not os.path.exists(resolved_path):
+                return None
+            payload = json.loads(read_recent_text_unlocked(resolved_path))
+            pending = copy.deepcopy(get_recent_pending_unlocked(resolved_path))
+            if not payload and not pending:
+                return None
+            try:
+                retired_before: set[str] | None = set(read_retired_keys_unlocked(resolved_path))
+            except (OSError, ValueError, RecursionError):
+                retired_before = None
+            return {
+                "payload": payload,
+                "pending": pending,
+                "expected_generation": expected_generation,
+                "retired_before": retired_before,
+            }
+
+    try:
+        return await asyncio.to_thread(_read_snapshot)
+    except FileNotFoundError:
+        return None
+    except Exception as exc:
+        logger.warning("快照角色近期对话失败，跳过回滚恢复: name=%s err=%s", character_name, exc)
+        return None
+
+
+async def _restore_character_recent_history(
+    config_manager,
+    character_name: str,
+    snapshot: dict | None,
+) -> None:
+    """Restore a pre-clear ``recent.json`` snapshot when a persona update rolls back."""
+    if snapshot is None:
+        return
+    memory_dir = getattr(config_manager, "memory_dir", None)
+    if memory_dir is None:
+        return
+    recent_path = Path(memory_dir) / character_name / "recent.json"
+    payload = snapshot["payload"]
+    pending = snapshot["pending"]
+    expected_generation = snapshot["expected_generation"]
+    retired_before = snapshot["retired_before"]
+
+    def _write_restore() -> None:
+        with recent_file_access(
+            recent_path, expected_generation=expected_generation
+        ) as resolved_path:
+            if os.path.exists(resolved_path):
+                try:
+                    current = json.loads(read_recent_text_unlocked(resolved_path))
+                except (OSError, ValueError, RecursionError):
+                    current = None
+                # Only restore when the file still holds the empty list written by our clear
+                # and no newer pending messages have arrived since.
+                if current != [] or get_recent_pending_unlocked(resolved_path):
+                    return
+            write_recent_payload_unlocked(resolved_path, payload)
+            if pending:
+                set_recent_pending_unlocked(resolved_path, pending)
+            if retired_before is not None:
+                restored_keys = keyed_entry_keys(payload) - retired_before
+                if restored_keys:
+                    sidecar = recent_sidecar_path(resolved_path, RETIRED_KEYS_FILENAME)
+                    if os.path.exists(sidecar):
+                        try:
+                            retired_now = read_retired_keys_unlocked(resolved_path)
+                        except (OSError, ValueError, RecursionError):
+                            retired_now = None
+                        if retired_now is not None:
+                            changed = False
+                            for key in restored_keys:
+                                if retired_now.pop(key, None) is not None:
+                                    changed = True
+                            if changed:
+                                write_recent_sidecar_unlocked(
+                                    resolved_path, RETIRED_KEYS_FILENAME, retired_now
+                                )
+
+    try:
+        await asyncio.to_thread(_write_restore)
+    except Exception as exc:
+        logger.error("回滚人格设定时恢复近期对话失败: name=%s err=%s", character_name, exc)
+
+
 async def _rollback_character_persona_selection_change(
     config_manager,
     previous_characters: dict,
     *,
     name: str = "",
     runtime_touched: bool = False,
+    was_runtime_unsynced: bool = True,
+    recent_snapshot: dict | None = None,
 ) -> None:
     await config_manager.asave_characters(previous_characters)
+    if name and recent_snapshot is not None:
+        await _restore_character_recent_history(config_manager, name, recent_snapshot)
     if not runtime_touched:
+        if name and not was_runtime_unsynced:
+            _PERSONA_RUNTIME_UNSYNCED.discard(name)
         return
     # The session may already run the new persona. Rebuild it from the restored
     # config so a later same-value request (which skips the refresh) cannot
@@ -474,12 +607,17 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
     set_reserved(character_payload, "persona_override", override_payload)
     _clear_stale_generated_persona_prompt(character_payload)
     runtime_touched = False
+    recent_cleared = False
+    recent_snapshot: dict | None = None
+    was_runtime_unsynced = name in _PERSONA_RUNTIME_UNSYNCED
     # From the first save until a confirmed refresh, the saved persona may not
     # match the live session; keep the shortcuts off for the whole window.
     _PERSONA_RUNTIME_UNSYNCED.add(name)
     try:
         await config_manager.asave_characters(characters)
+        recent_snapshot = await _snapshot_character_recent_history(config_manager, name)
         await _clear_character_recent_history(config_manager, name)
+        recent_cleared = True
         runtime_touched = True
         await _refresh_session_and_track_runtime_sync(name, characters)
         if source == "manual_reselect":
@@ -499,6 +637,8 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
             previous_characters,
             name=name,
             runtime_touched=runtime_touched,
+            was_runtime_unsynced=was_runtime_unsynced,
+            recent_snapshot=recent_snapshot if recent_cleared else None,
         )
         raise
 
@@ -538,12 +678,17 @@ async def _clear_character_persona_selection_serialized(name: str):
     delete_reserved(character_payload, "persona_override")
     _clear_stale_generated_persona_prompt(character_payload)
     runtime_touched = False
+    recent_cleared = False
+    recent_snapshot: dict | None = None
+    was_runtime_unsynced = name in _PERSONA_RUNTIME_UNSYNCED
     # From the first save until a confirmed refresh, the saved persona may not
     # match the live session; keep the shortcuts off for the whole window.
     _PERSONA_RUNTIME_UNSYNCED.add(name)
     try:
         await config_manager.asave_characters(characters)
+        recent_snapshot = await _snapshot_character_recent_history(config_manager, name)
         await _clear_character_recent_history(config_manager, name)
+        recent_cleared = True
         runtime_touched = True
         await _refresh_session_and_track_runtime_sync(name, characters)
     except Exception:
@@ -552,6 +697,8 @@ async def _clear_character_persona_selection_serialized(name: str):
             previous_characters,
             name=name,
             runtime_touched=runtime_touched,
+            was_runtime_unsynced=was_runtime_unsynced,
+            recent_snapshot=recent_snapshot if recent_cleared else None,
         )
         raise
 

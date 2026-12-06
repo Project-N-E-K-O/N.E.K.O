@@ -340,7 +340,7 @@ class DesktopProfileAdapter:
     async def apply(self, uid, status, commit, *, confirm_rename=False, before_apply=None):
         """Preserve identity/avatar/preferences and bypass greeting/recent-clear paths."""
         from utils.character_memory import character_config_mutation_lock
-        from utils.config_manager import delete_reserved, set_reserved
+        from utils.config_manager import delete_reserved, get_reserved, set_reserved
 
         async with character_config_mutation_lock:
             if before_apply is not None:
@@ -391,6 +391,13 @@ class DesktopProfileAdapter:
                 # spelling already matches, avoiding unrelated local rewrites.
                 previous = previous_raw.get(key)
                 raw[key] = previous if type(previous) in {int, bool, float} and _field_text(previous) == value else value
+            prev_system_prompt = get_reserved(
+                previous_raw, "system_prompt", default=None, legacy_keys=("system_prompt",)
+            )
+            cleared_persona_state = target["persona"] is None and (
+                get_reserved(previous_raw, "persona_override", default=None) is not None
+                or (isinstance(prev_system_prompt, str) and "<NEKO_PERSONA_SELECTION>" in prev_system_prompt)
+            )
             raw["昵称"] = target["nickname"]
             set_reserved(raw, "field_order", [field["key"] for field in target["fields"]] + ["昵称"])
             set_reserved(raw, "system_prompt", target["systemPrompt"])
@@ -403,6 +410,10 @@ class DesktopProfileAdapter:
                              "profile": {item["key"]: item["value"] for item in persona["fields"]}, "source": "chat_sync", "selected_at": ""})
             characters["猫娘"][target["name"]] = raw
             await commit(self.config.save_characters, characters)
+            if cleared_persona_state:
+                # Active sessions only receive a hot update below instead of a restart,
+                # so mark the runtime unsynced to keep stale persona DELETEs from short-circuiting.
+                _host.mark_persona_runtime_unsynced(target["name"])
         # The existing fast edit refresh does not call a model, mark a greeting,
         # clear recent history, or restart an existing active session.
         await _host.get_init_one_catgirl()(target["name"], is_new=False)

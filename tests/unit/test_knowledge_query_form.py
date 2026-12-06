@@ -121,14 +121,26 @@ async def test_one_query_entry_alone_leaves_message_and_probes_in_the_card_form(
             if service._vectors is not None and all(p["vector_state"] == "complete" for p in listed):
                 break
             await asyncio.sleep(0.02)
+        else:
+            raise AssertionError("vectors never finished")
         text = "今天好热啊，空调都不管用"
         for _ in range(100):
             await service.turn_context(text=text)
             if service._calibration.probes(embedder.model_id()) is not None:
                 break
             await asyncio.sleep(0.01)
-        assert service._calibration.probes(embedder.model_id()) is not None
+        else:
+            raise AssertionError("calibration probes never finished")
         assert embedder.query == []
         assert text in embedder.generic and set(PROBES) <= set(embedder.generic)
+    finally:
+        await service.stop()
+
+
+async def test_start_query_embedding_without_embedder_returns_none(tmp_path):
+    service = await _started(tmp_path, embedder=None)
+    try:
+        assert service._start_query_embedding("rubber duck", limit=4) is None
+        assert service._start_query_embedding("rubber duck", limit=4, probe_model_id="m") is None
     finally:
         await service.stop()

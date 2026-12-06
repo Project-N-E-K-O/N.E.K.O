@@ -1174,6 +1174,7 @@ class ChannelService:
             try:
                 await on_prompt_taken(session.id)
             except asyncio.CancelledError:
+                prompt_taken_notified = False
                 raise
             except Exception as exc:  # noqa: BLE001 - a marker that cannot be kept must not fail the turn
                 prompt_taken_notified = False
@@ -1216,18 +1217,21 @@ class ChannelService:
             """Flush events still queued when the runtime session closes, within one cleanup deadline.
 
             Covers events emitted during ``runtime.close()`` or arriving while earlier drained events
-            are being flushed, so DialogueTurnResult, usage_sink, TokenTracker, and capability caches
-            all see every event exactly once. Kept out of the turn's ``finally`` on purpose: Nuitka
+            are being flushed, folding and persisting each drained event at most once within the
+            cleanup budget (events left queued once the deadline expires are not drained; a mid-flush
+            timeout or write error stops persistence while keeping already-drained usage in
+            DialogueTurnResult and usage_sink). Kept out of the turn's ``finally`` on purpose: Nuitka
             loses a pending ``return`` value when that ``finally`` contains a ``while`` loop
             (tests/unit/test_no_return_through_looping_finally.py).
             """
             cleanup_deadline = time.monotonic() + _STATUS_CLEANUP_TIMEOUT_SECONDS
             while True:
-                close_usages, close_caps, close_taken = _drain_queued_usage_sync()
-                if not (close_usages or close_caps or close_taken):
-                    return
                 remaining_cleanup = cleanup_deadline - time.monotonic()
                 if remaining_cleanup <= 0:
+                    _sync_usage_sink()
+                    return
+                close_usages, close_caps, close_taken = _drain_queued_usage_sync()
+                if not (close_usages or close_caps or close_taken):
                     return
                 try:
                     await asyncio.wait_for(
