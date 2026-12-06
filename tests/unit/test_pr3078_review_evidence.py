@@ -4,13 +4,16 @@ import asyncio
 import functools
 import inspect
 import json
+import os
 import re
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from types import MethodType, ModuleType
 from unittest.mock import AsyncMock
 
 import pytest
+from websockets import exceptions as web_exceptions
 from websockets.exceptions import ConnectionClosedOK
 from websockets.frames import Close
 
@@ -22,6 +25,7 @@ import main_logic.voice_identity_service.service as service_module
 from app.main_server.voice_identity_runtime import OwnerVoiceRuntimeRegistry
 from tests.support.asr_fakes import _Runtime
 from tests.support.voice_identity_fakes import _service, _pcm, _embedding
+from main_logic.voice_turn.audio_input import ProcessedVoiceFrame
 from main_logic.voice_turn.contracts import AsrSubmitResult, AsrSubmitStatus
 from tests.unit.voice_identity_service.test_profile_store import _TestKeyProtector
 from main_logic.voice_identity.contracts import SpeakerModelIdentity
@@ -117,6 +121,19 @@ def swap_method(revision):
     return revision_method(revision, "main_logic/core/lifecycle.py", "LifecycleMixin", "_perform_final_swap_sequence", vars(lifecycle_module))
 
 
+def _asr_historical_namespace():
+    # Pinned BASE/HEAD revisions of _route_microphone_audio and its helpers
+    # reference globals that have since been removed from current asr_runtime.py.
+    return {
+        **vars(asr_module),
+        "os": os,
+        "replace": replace,
+        "web_exceptions": web_exceptions,
+        "AsrSubmitStatus": AsrSubmitStatus,
+        "ProcessedVoiceFrame": ProcessedVoiceFrame,
+    }
+
+
 def manager():
     mgr = _make_swap_manager()
     mgr._init_asr_runtime_state()
@@ -160,7 +177,7 @@ async def test_c1_closed_gemini_then_real_swap_differential():
         old = GeminiSession("old", revision, closed=True)
         new = GeminiSession("new", revision)
         mgr.session, mgr.pending_session = old, new
-        route = revision_method(revision, "main_logic/core/asr_runtime.py", "AsrRuntimeMixin", "_route_microphone_audio", vars(asr_module))
+        route = revision_method(revision, "main_logic/core/asr_runtime.py", "AsrRuntimeMixin", "_route_microphone_audio", _asr_historical_namespace())
         try:
             await route(mgr, b"\x10\x00" * 160, sample_rate_hz=16000)
             latched = mgr.session_closed_by_server
@@ -345,7 +362,7 @@ async def test_ordinary_ingress_payload_and_status_differential(route):
         mgr._asr_route_mode = route
         mgr.session.stream_audio = AsyncMock()
         mgr._asr_runtime.submit = AsyncMock(return_value=AsrSubmitResult(AsrSubmitStatus.ACCEPTED))
-        submit = revision_method(revision, "main_logic/core/asr_runtime.py", "AsrRuntimeMixin", "_route_microphone_audio", vars(asr_module))
+        submit = revision_method(revision, "main_logic/core/asr_runtime.py", "AsrRuntimeMixin", "_route_microphone_audio", _asr_historical_namespace())
         for frame in frames:
             await submit(mgr, frame, sample_rate_hz=16000)
         if route == "native":
@@ -370,7 +387,7 @@ async def test_current_head_c1_successful_swap_clears_close_latch():
     await mgr._perform_final_swap_sequence()
     assert mgr.session is new
     assert mgr.session_closed_by_server is False
-    route = revision_method(HEAD, "main_logic/core/asr_runtime.py", "AsrRuntimeMixin", "_route_microphone_audio", vars(asr_module))
+    route = revision_method(HEAD, "main_logic/core/asr_runtime.py", "AsrRuntimeMixin", "_route_microphone_audio", _asr_historical_namespace())
     await route(mgr, b"\x20\x00" * 160, sample_rate_hz=16000)
     assert sum(map(len, new.sent)) == 320
 
