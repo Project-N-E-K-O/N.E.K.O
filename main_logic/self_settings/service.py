@@ -32,6 +32,7 @@ import inspect
 import json
 from pathlib import Path
 from typing import Any, Callable, Mapping
+import uuid
 
 from config.prompts.prompts_self_settings import (
     BOOL_OFF_LABEL,
@@ -178,22 +179,88 @@ async def _check_rollback_target_still_applied(
     return None
 
 
-async def _record_ledger_change_shielded(
+async def _abort_ledger_change_shielded(
     active_ledger: SelfSettingsLedger,
-    *,
-    turn_check_order: tuple[float, int] | None = None,
-    watermark_target_value: Any = _MISSING,
+    change_id: str | None,
+) -> None:
+    """Drop an in-progress ledger row whose setting write never happened (best effort).
+
+    Only ``Exception`` is swallowed: anything else (a process dying) must leave the row
+    behind, because startup reconciliation settles it from what the disk actually holds.
+    """
+    if not change_id:
+        return
+    try:
+        await _run_cancellation_shielded(active_ledger.abort_in_progress_change(change_id))
+    except Exception as exc:
+        logger.warning("self_settings could not drop unused in-progress ledger row %s: %s", change_id, exc)
+
+
+async def _abort_and_return(
+    active_ledger: SelfSettingsLedger,
+    change_id: str | None,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Drop the in-progress ledger row, then hand back ``payload`` unchanged."""
+    await _abort_ledger_change_shielded(active_ledger, change_id)
+    return payload
+
+
+async def _begin_ledger_change_shielded(
+    active_ledger: SelfSettingsLedger,
     **kwargs: Any,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Persist a ledger record shielded from cancellation, surfacing revert races and write errors cleanly."""
+    """Record an in-progress ledger row BEFORE the setting is written.
+
+    Nothing has been written yet when this fails, so the caller simply stops: no disk
+    change, no write-generation bump. Returns ``(row, None)`` or ``(None, error_code)``.
+    """
+    change_id = str(kwargs.pop("change_id", None) or f"sc-{uuid.uuid4().hex[:12]}")
     try:
-        change = await _run_cancellation_shielded(active_ledger.record_change(**kwargs))
+        change = await _run_cancellation_shielded(active_ledger.begin_change(change_id=change_id, **kwargs))
+    except asyncio.CancelledError:
+        # The row may have been written before the cancellation landed; nothing else
+        # will ever write the setting for it.
+        await _abort_ledger_change_shielded(active_ledger, change_id)
+        raise
     except RuntimeError as exc:
         if str(exc) == "revert_target_not_applied":
             return None, "already_reverted"
         logger.error("self_settings ledger write failed: %s", exc)
         return None, "ledger_write_failed"
     except Exception as exc:
+        logger.error("self_settings ledger write failed: %s", exc)
+        return None, "ledger_write_failed"
+    return change, None
+
+
+async def _finalize_ledger_change_shielded(
+    active_ledger: SelfSettingsLedger,
+    change_id: str,
+    *,
+    lanlan_name: str,
+    setting_key: str,
+    target_scope: str = "global",
+    turn_check_order: tuple[float, int] | None = None,
+    watermark_target_value: Any = _MISSING,
+    **kwargs: Any,
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Promote an in-progress ledger row to ``applied`` once the setting is on disk.
+
+    Shielded from cancellation. When this fails the setting is already written: the
+    write generation still advances (the disk did change), the row stays ``in_progress``,
+    and startup reconciliation promotes it from what the disk holds.
+    """
+    try:
+        change = await _run_cancellation_shielded(active_ledger.finalize_change(change_id, **kwargs))
+    except RuntimeError as exc:
+        bump_settings_write_generation(lanlan_name, scope=target_scope)
+        if str(exc) == "revert_target_not_applied":
+            return None, "already_reverted"
+        logger.error("self_settings ledger write failed: %s", exc)
+        return None, "ledger_write_failed"
+    except Exception as exc:
+        bump_settings_write_generation(lanlan_name, scope=target_scope)
         logger.error("self_settings ledger write failed: %s", exc)
         return None, "ledger_write_failed"
     # Advance the concurrency fence inside the cancellation-shielded commit unit immediately
@@ -203,22 +270,36 @@ async def _record_ledger_change_shielded(
     # advance ``settings_write_generation``.
     if turn_check_order is not None:
         record_turn_check_order(
-            kwargs.get("lanlan_name"),
-            scope=str(kwargs.get("target_scope") or "global"),
-            setting_key=str(kwargs.get("setting_key") or ""),
+            lanlan_name,
+            scope=target_scope,
+            setting_key=setting_key,
             order=turn_check_order,
             target_value=(
-                kwargs.get("new_value")
+                (change or {}).get("new_value")
                 if watermark_target_value is _MISSING
                 else watermark_target_value
             ),
         )
     else:
-        bump_settings_write_generation(
-            kwargs.get("lanlan_name"),
-            scope=str(kwargs.get("target_scope") or "global"),
-        )
+        bump_settings_write_generation(lanlan_name, scope=target_scope)
     return change, None
+
+
+async def _clear_pending_recent_clear_shielded(
+    active_ledger: SelfSettingsLedger,
+    change_id: str | None,
+    *,
+    reason: str | None = None,
+) -> None:
+    """Record that the recent-history clear a change owed is done (best effort)."""
+    if not change_id:
+        return
+    try:
+        await _run_cancellation_shielded(
+            active_ledger.clear_pending_recent_clear(change_id, reason=reason)
+        )
+    except Exception as exc:
+        logger.warning("self_settings could not clear pending-recent-clear flag %s: %s", change_id, exc)
 
 
 def _global_authoritative_write_generation() -> int:
@@ -1134,12 +1215,66 @@ async def _apply_setting_mutation(
             return {"success": False, "stale": True, "error": "stale"}
 
         async def _commit_conversation_unit() -> dict[str, Any]:
+            pending_cid: str | None = None
+            disk_touched = False
+
+            def _conversation_values(
+                prev_settings: dict[str, Any], next_settings: dict[str, Any]
+            ) -> tuple[Any, Any]:
+                if spec.storage == "proactive_mode":
+                    prev_mode = infer_proactive_mode(prev_settings)
+                    prev_preset_keys = set(PROACTIVE_PRESETS.get(prev_mode, ()))
+                    if prev_mode != "custom" and set(fields_payload) == prev_preset_keys:
+                        old_val: Any = prev_mode
+                    else:
+                        old_val = {
+                            k: effective_conversation_value(prev_settings, k)
+                            for k in fields_payload
+                        }
+                    new_val: Any = target_value if isinstance(target_value, str) else dict(fields_payload)
+                    return old_val, new_val
+                return (
+                    effective_conversation_value(prev_settings, spec.key),
+                    effective_conversation_value(next_settings, spec.key),
+                )
+
             try:
                 rb_err = await _check_rollback_target_still_applied(active_ledger, rollback_change_id)
                 if rb_err:
                     return {"success": False, "error": rb_err}
                 if callable(abort_if_stale) and abort_if_stale():
                     return {"success": False, "stale": True, "error": "stale"}
+
+                # Record the intent first: a crash between the write below and the
+                # ledger promotion is settled at the next startup from what is on disk.
+                pre_snap = await aload_global_conversation_settings_snapshot()
+                if (
+                    cas_revision is not None
+                    and pre_snap.revision != cas_revision
+                    and not (via == "turn_check" and turn_check_order is not None and not rollback_change_id)
+                ):
+                    if callable(abort_if_stale) and abort_if_stale():
+                        return {"success": False, "stale": True, "error": "stale"}
+                    return {"success": False, "drifted": True}
+                pre_settings = dict(pre_snap.settings)
+                begin_old, begin_new = _conversation_values(pre_settings, {**pre_settings, **fields_payload})
+                pending, ledger_err = await _begin_ledger_change_shielded(
+                    active_ledger,
+                    lanlan_name=lanlan_name,
+                    setting_key=spec.key,
+                    target_scope="global",
+                    risk=spec.risk.value,
+                    via=via,
+                    old_value=begin_old,
+                    new_value=begin_new,
+                    restarts_session=spec.restarts_session,
+                    clears_recent_history=spec.clears_recent_history,
+                    reverts_change_id=rollback_change_id,
+                )
+                if ledger_err or pending is None:
+                    return {"success": False, "error": ledger_err or "ledger_write_failed"}
+                pending_cid = str(pending["change_id"])
+
                 with suppress_preferences_write_generation_bump():
                     write_result = await asyncio.to_thread(
                         save_global_conversation_settings_versioned,
@@ -1154,7 +1289,9 @@ async def _apply_setting_mutation(
                     and not rollback_change_id
                 ):
                     if callable(abort_if_stale) and abort_if_stale():
-                        return {"success": False, "stale": True, "error": "stale"}
+                        return await _abort_and_return(
+                            active_ledger, pending_cid, {"success": False, "stale": True, "error": "stale"}
+                        )
                     latest_settings = dict(write_result.snapshot.settings)
                     if all(
                         value_matches(effective_conversation_value(latest_settings, k), v)
@@ -1172,7 +1309,11 @@ async def _apply_setting_mutation(
                             if spec.storage == "proactive_mode"
                             else effective_conversation_value(latest_settings, spec.key)
                         )
-                        return {"success": True, "unchanged": True, "value": unchanged_val}
+                        return await _abort_and_return(
+                            active_ledger,
+                            pending_cid,
+                            {"success": True, "unchanged": True, "value": unchanged_val},
+                        )
                     with suppress_preferences_write_generation_bump():
                         write_result = await asyncio.to_thread(
                             save_global_conversation_settings_versioned,
@@ -1182,76 +1323,39 @@ async def _apply_setting_mutation(
                         )
                 if write_result.conflict:
                     if callable(abort_if_stale) and abort_if_stale():
-                        return {"success": False, "stale": True, "error": "stale"}
-                    return {"success": False, "drifted": True}
+                        return await _abort_and_return(
+                            active_ledger, pending_cid, {"success": False, "stale": True, "error": "stale"}
+                        )
+                    return await _abort_and_return(
+                        active_ledger, pending_cid, {"success": False, "drifted": True}
+                    )
                 if not write_result.success:
-                    return {"success": False, "error": "save_failed"}
+                    return await _abort_and_return(
+                        active_ledger, pending_cid, {"success": False, "error": "save_failed"}
+                    )
+                disk_touched = True
 
                 prev_settings = dict(write_result.previous.settings) if write_result.previous is not None else {}
                 next_settings = dict(write_result.snapshot.settings)
+                old_val, new_val = _conversation_values(prev_settings, next_settings)
 
-                if spec.storage == "proactive_mode":
-                    prev_mode = infer_proactive_mode(prev_settings)
-                    prev_preset_keys = set(PROACTIVE_PRESETS.get(prev_mode, ()))
-                    if prev_mode != "custom" and set(fields_payload) == prev_preset_keys:
-                        old_val: Any = prev_mode
-                    else:
-                        old_val = {
-                            k: effective_conversation_value(prev_settings, k)
-                            for k in fields_payload
-                        }
-                    new_val: Any = target_value if isinstance(target_value, str) else dict(fields_payload)
-                else:
-                    old_val = effective_conversation_value(prev_settings, spec.key)
-                    new_val = effective_conversation_value(next_settings, spec.key)
-
-                change, ledger_err = await _record_ledger_change_shielded(
+                change, ledger_err = await _finalize_ledger_change_shielded(
                     active_ledger,
+                    pending_cid,
                     turn_check_order=turn_check_order,
                     watermark_target_value=target_value,
                     lanlan_name=lanlan_name,
                     setting_key=spec.key,
                     target_scope="global",
-                    risk=spec.risk.value,
-                    via=via,
                     old_value=old_val,
                     new_value=new_val,
-                    restarts_session=spec.restarts_session,
-                    clears_recent_history=spec.clears_recent_history,
-                    reverts_change_id=rollback_change_id,
                 )
                 if ledger_err:
-                    restore_payload = {
-                        k: effective_conversation_value(prev_settings, k)
-                        for k in fields_payload
-                    }
-                    restored_conv = False
-                    try:
-                        with suppress_preferences_write_generation_bump():
-                            comp_res = await asyncio.to_thread(
-                                save_global_conversation_settings_versioned,
-                                restore_payload,
-                                expected_revision=write_result.snapshot.revision,
-                                audit_origin="system",
-                            )
-                        if comp_res.conflict or not comp_res.success:
-                            logger.error(
-                                "self_settings conversation ledger-failure compensation incomplete "
-                                "(conflict=%s, success=%s, written_revision=%s)",
-                                comp_res.conflict,
-                                comp_res.success,
-                                write_result.snapshot.revision,
-                            )
-                        else:
-                            restored_conv = True
-                    except Exception as comp_exc:
-                        logger.error(
-                            "self_settings conversation ledger-failure compensation failed: %s",
-                            comp_exc,
-                        )
-                    if not restored_conv:
-                        bump_settings_write_generation(lanlan_name, scope="global")
                     return {"success": False, "error": ledger_err}
+            except Exception:
+                if pending_cid is not None and not disk_touched:
+                    await _abort_ledger_change_shielded(active_ledger, pending_cid)
+                raise
             finally:
                 conv_lock.release()
 
@@ -1339,12 +1443,8 @@ async def _apply_setting_mutation(
                         return {"success": False, "drifted": True}
                 if callable(abort_if_stale) and abort_if_stale():
                     return {"success": False, "stale": True, "error": "stale"}
-                with suppress_screenshot_write_generation_bump():
-                    await asyncio.to_thread(set_local_save_enabled, new_bool)
-                change, ledger_err = await _record_ledger_change_shielded(
+                pending, ledger_err = await _begin_ledger_change_shielded(
                     active_ledger,
-                    turn_check_order=turn_check_order,
-                    watermark_target_value=new_bool,
                     lanlan_name=lanlan_name,
                     setting_key=spec.key,
                     target_scope="global",
@@ -1354,20 +1454,25 @@ async def _apply_setting_mutation(
                     new_value=new_bool,
                     reverts_change_id=rollback_change_id,
                 )
+                if ledger_err or pending is None:
+                    return {"success": False, "error": ledger_err or "ledger_write_failed"}
+                pending_cid = str(pending["change_id"])
+                try:
+                    with suppress_screenshot_write_generation_bump():
+                        await asyncio.to_thread(set_local_save_enabled, new_bool)
+                except Exception:
+                    await _abort_ledger_change_shielded(active_ledger, pending_cid)
+                    raise
+                change, ledger_err = await _finalize_ledger_change_shielded(
+                    active_ledger,
+                    pending_cid,
+                    turn_check_order=turn_check_order,
+                    watermark_target_value=new_bool,
+                    lanlan_name=lanlan_name,
+                    setting_key=spec.key,
+                    target_scope="global",
+                )
                 if ledger_err:
-                    restored_shot = False
-                    try:
-                        if await asyncio.to_thread(is_local_save_enabled) == new_bool:
-                            with suppress_screenshot_write_generation_bump():
-                                await asyncio.to_thread(set_local_save_enabled, current_enabled)
-                            restored_shot = True
-                    except Exception as comp_exc:
-                        logger.error(
-                            "self_settings screenshot ledger-failure compensation failed: %s",
-                            comp_exc,
-                        )
-                    if not restored_shot:
-                        bump_settings_write_generation(lanlan_name, scope="global")
                     return {"success": False, "error": ledger_err}
                 return {
                     "success": True,
@@ -1387,6 +1492,32 @@ async def _apply_setting_mutation(
 
         async def _commit_ui_language_unit() -> dict[str, Any]:
             partial_sync_failed = False
+            pending_cid: str | None = None
+
+            async def _begin_ui_change(
+                prev_value: Any, planned_meta: dict[str, Any] | None
+            ) -> dict[str, Any] | None:
+                """Record the in-progress row before the first write; an error payload if it fails."""
+                nonlocal pending_cid
+                pending, begin_err = await _begin_ledger_change_shielded(
+                    active_ledger,
+                    lanlan_name=lanlan_name,
+                    setting_key=spec.key,
+                    target_scope="global",
+                    risk=spec.risk.value,
+                    via=via,
+                    old_value=prev_value,
+                    new_value=target_value,
+                    restarts_session=True,
+                    clears_recent_history=True,
+                    reverts_change_id=rollback_change_id,
+                    metadata=planned_meta,
+                )
+                if begin_err or pending is None:
+                    return {"success": False, "error": begin_err or "ledger_write_failed"}
+                pending_cid = str(pending["change_id"])
+                return None
+
             async with lock:
                 rollback_record: dict[str, Any] | None = None
                 if rollback_change_id:
@@ -1576,10 +1707,30 @@ async def _apply_setting_mutation(
                                     apply_hook, "expected_language"
                                 ):
                                     return {"success": False, "error": "character_language_read_failed"}
-                    with suppress_preferences_write_generation_bump():
-                        saved = await asave_ui_language_override(target_value)
+                    planned_char_meta: dict[str, Any] | None = None
+                    if callable(apply_hook) and target_char and target_char_lang:
+                        planned_char_meta = {
+                            "synced_character_name": target_char,
+                            "synced_character_language_from": prev_char_lang,
+                            "synced_character_language_to": target_char_lang,
+                        }
+                        if target_char_uid is not None:
+                            planned_char_meta["synced_character_uid"] = target_char_uid
+                    begin_failure = await _begin_ui_change(prev_override, planned_char_meta)
+                    if begin_failure is not None:
+                        return begin_failure
+                    try:
+                        with suppress_preferences_write_generation_bump():
+                            saved = await asave_ui_language_override(target_value)
+                    except Exception:
+                        await _abort_ledger_change_shielded(active_ledger, pending_cid)
+                        raise
                     if not saved:
-                        return {"success": False, "error": "ui_language_save_failed"}
+                        return await _abort_and_return(
+                            active_ledger,
+                            pending_cid,
+                            {"success": False, "error": "ui_language_save_failed"},
+                        )
                     if callable(apply_hook) and target_char and target_char_lang:
                         ok, sync_res, err_msg, sync_drifted = await _sync_character_with_compensation(
                             target_char,
@@ -1608,9 +1759,24 @@ async def _apply_setting_mutation(
                                     )
                                 except Exception:
                                     pass
-                            return drift_resp
+                            return await _abort_and_return(active_ledger, pending_cid, drift_resp)
                         if not ok:
-                            return {"success": False, "error": err_msg}
+                            if err_msg == "ui_language_compensation_failed":
+                                # The override could not be put back: the disk is split and
+                                # no longer matches either value.
+                                try:
+                                    await active_ledger.mark_abandoned(
+                                        str(pending_cid), reason="ui_language_compensation_failed"
+                                    )
+                                except Exception as mark_exc:
+                                    logger.warning(
+                                        "self_settings could not mark ui_language change abandoned: %s",
+                                        mark_exc,
+                                    )
+                                return {"success": False, "error": err_msg}
+                            return await _abort_and_return(
+                                active_ledger, pending_cid, {"success": False, "error": err_msg}
+                            )
                         if isinstance(sync_res, dict) and (
                             sync_res.get("partial_success") is True
                             or sync_res.get("success") is not True
@@ -1646,6 +1812,19 @@ async def _apply_setting_mutation(
                                     type(read_exc).__name__,
                                 )
                                 char_lang_before = None
+                        planned_persist_meta: dict[str, Any] | None = None
+                        if current_name and current_name in catgirls:
+                            planned_persist_meta = {
+                                "synced_character_name": current_name,
+                                "synced_character_language_from": char_lang_before,
+                                "synced_character_language_to": target_value,
+                            }
+                            planned_uid = _read_character_uid(catgirls.get(current_name))
+                            if planned_uid is not None:
+                                planned_persist_meta["synced_character_uid"] = planned_uid
+                        begin_failure = await _begin_ui_change(prev_override, planned_persist_meta)
+                        if begin_failure is not None:
+                            return begin_failure
                         with suppress_preferences_write_generation_bump():
                             res = await persist_hook(target_value)
                         status_code = getattr(res, "status_code", 200)
@@ -1656,7 +1835,9 @@ async def _apply_setting_mutation(
                             ok = 200 <= status_code < 300
                             err_msg = f"ui_language_sync_status_{status_code}"
                         if not ok:
-                            return {"success": False, "error": err_msg}
+                            return await _abort_and_return(
+                                active_ledger, pending_cid, {"success": False, "error": err_msg}
+                            )
                         conv_sync = res.get("conversation_sync") if isinstance(res, dict) else None
                         if isinstance(res, dict) and (
                             res.get("partial_success") is True
@@ -1696,10 +1877,21 @@ async def _apply_setting_mutation(
                             elif resolved_char in catgirls:
                                 synced_char_uid = _read_character_uid(catgirls.get(resolved_char))
                     else:
-                        with suppress_preferences_write_generation_bump():
-                            saved = await asave_ui_language_override(target_value)
+                        begin_failure = await _begin_ui_change(prev_override, None)
+                        if begin_failure is not None:
+                            return begin_failure
+                        try:
+                            with suppress_preferences_write_generation_bump():
+                                saved = await asave_ui_language_override(target_value)
+                        except Exception:
+                            await _abort_ledger_change_shielded(active_ledger, pending_cid)
+                            raise
                         if not saved:
-                            return {"success": False, "error": "ui_language_save_failed"}
+                            return await _abort_and_return(
+                                active_ledger,
+                                pending_cid,
+                                {"success": False, "error": "ui_language_save_failed"},
+                            )
 
                 ledger_metadata: dict[str, Any] | None = None
                 if synced_char_name:
@@ -1711,78 +1903,17 @@ async def _apply_setting_mutation(
                     if synced_char_uid is not None:
                         ledger_metadata["synced_character_uid"] = synced_char_uid
 
-                change, ledger_err = await _record_ledger_change_shielded(
+                change, ledger_err = await _finalize_ledger_change_shielded(
                     active_ledger,
+                    str(pending_cid),
                     turn_check_order=turn_check_order,
                     watermark_target_value=target_value,
                     lanlan_name=lanlan_name,
                     setting_key=spec.key,
                     target_scope="global",
-                    risk=spec.risk.value,
-                    via=via,
-                    old_value=prev_override,
-                    new_value=target_value,
-                    restarts_session=True,
-                    clears_recent_history=True,
-                    reverts_change_id=rollback_change_id,
                     metadata=ledger_metadata,
                 )
                 if ledger_err:
-                    ui_restored = False
-                    char_sync_needed = bool(
-                        synced_char_name
-                        and synced_char_from
-                        and callable(apply_hook)
-                        and is_supported_language_code(synced_char_from)
-                    )
-                    char_restored = not synced_char_name
-                    try:
-                        if await aload_ui_language_override() == target_value:
-                            with suppress_preferences_write_generation_bump():
-                                restored_ui = await asave_ui_language_override(prev_override)
-                            if restored_ui:
-                                ui_restored = True
-                            else:
-                                logger.error(
-                                    "self_settings ui_language ledger-failure compensation failed to restore override %r",
-                                    prev_override,
-                                )
-                        if char_sync_needed:
-                            comp_sync_kwargs: dict[str, Any] = {}
-                            if synced_char_to and _hook_accepts_kwarg(apply_hook, "expected_language"):
-                                comp_sync_kwargs["expected_language"] = synced_char_to
-                            if synced_char_uid is not None and _hook_accepts_kwarg(
-                                apply_hook, "expected_character_uid"
-                            ):
-                                comp_sync_kwargs["expected_character_uid"] = synced_char_uid
-                            comp_sync = await apply_hook(
-                                synced_char_name,
-                                synced_char_from,
-                                **comp_sync_kwargs,
-                            )
-                            if not isinstance(comp_sync, dict) or (
-                                comp_sync.get("drifted") is True
-                                or comp_sync.get("conflict") is True
-                                or (
-                                    comp_sync.get("success") is not True
-                                    and not comp_sync.get("partial_success")
-                                )
-                            ):
-                                logger.error(
-                                    "[%s] self_settings ui_language ledger-failure character compensation incomplete: %r",
-                                    synced_char_name,
-                                    comp_sync,
-                                )
-                            else:
-                                char_restored = True
-                    except Exception as comp_exc:
-                        ui_restored = False
-                        logger.error(
-                            "self_settings ui_language ledger-failure compensation failed: %s",
-                            comp_exc,
-                        )
-                    if not (ui_restored and char_restored):
-                        bump_settings_write_generation(lanlan_name, scope="global")
                     return {"success": False, "error": ledger_err}
                 global _UI_LANGUAGE_BROADCAST_REVISION
                 _UI_LANGUAGE_BROADCAST_REVISION += 1
@@ -1828,6 +1959,7 @@ async def _apply_setting_mutation(
             return {"success": False, "stale": True, "error": "stale"}
 
         async def _commit_character_language_unit() -> dict[str, Any]:
+            pending_cid: str | None = None
             try:
                 rb_err = await _check_rollback_target_still_applied(active_ledger, rollback_change_id)
                 if rb_err:
@@ -1861,6 +1993,28 @@ async def _apply_setting_mutation(
                 apply_hook = _HOST_HOOKS.get("apply_character_language_preference")
                 runtime_sync_failed = False
                 written_uid = current_uid
+                # Record the intent first. ``previous_explicit_durable`` lets startup
+                # reconciliation tell "never written" from "written" for this setting.
+                begin_meta: dict[str, Any] = {"previous_explicit_durable": previous_explicit_durable}
+                if current_uid is not None:
+                    begin_meta["character_uid"] = current_uid
+                pending, begin_err = await _begin_ledger_change_shielded(
+                    active_ledger,
+                    lanlan_name=lanlan_name,
+                    setting_key=spec.key,
+                    target_scope=f"character:{lanlan_name}",
+                    risk=spec.risk.value,
+                    via=via,
+                    old_value=old_lang,
+                    new_value=effective_target,
+                    restarts_session=True,
+                    clears_recent_history=True,
+                    reverts_change_id=rollback_change_id,
+                    metadata=begin_meta,
+                )
+                if begin_err or pending is None:
+                    return {"success": False, "error": begin_err or "ledger_write_failed"}
+                pending_cid = str(pending["change_id"])
                 if callable(apply_hook):
                     apply_kwargs: dict[str, Any] = {}
                     if cas_hash is not None and _hook_accepts_kwarg(apply_hook, "expected_language"):
@@ -1880,16 +2034,28 @@ async def _apply_setting_mutation(
                         res = await apply_hook(lanlan_name, effective_target, **apply_kwargs)
                     except Exception as exc:
                         if type(exc).__name__ == "LanguagePreferenceConflictError":
-                            return {"success": False, "drifted": True}
-                        return {"success": False, "error": str(exc)}
+                            return await _abort_and_return(
+                                active_ledger, pending_cid, {"success": False, "drifted": True}
+                            )
+                        return await _abort_and_return(
+                            active_ledger, pending_cid, {"success": False, "error": str(exc)}
+                        )
                     if isinstance(res, dict) and (res.get("drifted") is True or res.get("conflict") is True):
-                        return {
-                            "success": False,
-                            "drifted": True,
-                            "current_value": res.get("current_value"),
-                        }
+                        return await _abort_and_return(
+                            active_ledger,
+                            pending_cid,
+                            {
+                                "success": False,
+                                "drifted": True,
+                                "current_value": res.get("current_value"),
+                            },
+                        )
                     if not isinstance(res, dict) or (res.get("success") is not True and not res.get("partial_success")):
-                        return {"success": False, "error": str((res or {}).get("error") or "language_apply_failed")}
+                        return await _abort_and_return(
+                            active_ledger,
+                            pending_cid,
+                            {"success": False, "error": str((res or {}).get("error") or "language_apply_failed")},
+                        )
                     if res.get("success") is not True and res.get("partial_success") is True:
                         runtime_sync_failed = True
                     res_uid = str(res.get("character_uid") or "").strip() or None
@@ -1919,70 +2085,19 @@ async def _apply_setting_mutation(
                         setter(effective_target)
 
                 char_lang_metadata = {"character_uid": written_uid} if written_uid is not None else None
-                change, ledger_err = await _record_ledger_change_shielded(
+                change, ledger_err = await _finalize_ledger_change_shielded(
                     active_ledger,
+                    str(pending_cid),
                     turn_check_order=turn_check_order,
                     watermark_target_value=effective_target,
                     lanlan_name=lanlan_name,
                     setting_key=spec.key,
                     target_scope=f"character:{lanlan_name}",
-                    risk=spec.risk.value,
-                    via=via,
                     old_value=old_lang,
                     new_value=effective_target,
-                    restarts_session=True,
-                    clears_recent_history=True,
-                    reverts_change_id=rollback_change_id,
                     metadata=char_lang_metadata,
                 )
                 if ledger_err:
-                    try:
-                        if callable(apply_hook):
-                            if previous_explicit_durable is None:
-                                clear_char_lang_hook = _HOST_HOOKS.get("clear_character_language_preference")
-                                if callable(clear_char_lang_hook):
-                                    clear_res = await clear_char_lang_hook(lanlan_name)
-                                    if isinstance(clear_res, dict) and clear_res.get("success") is False:
-                                        logger.error(
-                                            "[%s] self_settings character_language ledger-failure clear compensation failed: %r",
-                                            lanlan_name,
-                                            clear_res,
-                                        )
-                                else:
-                                    logger.error(
-                                        "[%s] self_settings character_language ledger-failure compensation skipped: "
-                                        "no prior explicit override existed and no clear hook is registered",
-                                        lanlan_name,
-                                    )
-                            elif is_supported_language_code(previous_explicit_durable):
-                                comp_kwargs: dict[str, Any] = {}
-                                if _hook_accepts_kwarg(apply_hook, "expected_language"):
-                                    comp_kwargs["expected_language"] = effective_target
-                                if written_uid is not None and _hook_accepts_kwarg(
-                                    apply_hook, "expected_character_uid"
-                                ):
-                                    comp_kwargs["expected_character_uid"] = written_uid
-                                comp_res = await apply_hook(lanlan_name, previous_explicit_durable, **comp_kwargs)
-                                if not isinstance(comp_res, dict) or (
-                                    comp_res.get("drifted") is True
-                                    or comp_res.get("conflict") is True
-                                    or (comp_res.get("success") is not True and not comp_res.get("partial_success"))
-                                ):
-                                    logger.error(
-                                        "[%s] self_settings character_language ledger-failure compensation incomplete: %r",
-                                        lanlan_name,
-                                        comp_res,
-                                    )
-                        else:
-                            mgr = sm.get(lanlan_name)
-                            setter = getattr(mgr, "set_user_language", None) if mgr is not None else None
-                            if callable(setter) and old_lang:
-                                setter(old_lang)
-                    except Exception as comp_exc:
-                        logger.error(
-                            "self_settings character_language ledger-failure compensation failed: %s",
-                            comp_exc,
-                        )
                     return {"success": False, "error": ledger_err}
                 lang_result: dict[str, Any] = {
                     "success": True,
@@ -2005,6 +2120,7 @@ async def _apply_setting_mutation(
         clearing_voice = voice_str == ""
 
         async def _commit_voice_unit() -> dict[str, Any]:
+            pending_cid: str | None = None
             async with character_config_mutation_lock:
                 if callable(abort_if_stale) and abort_if_stale():
                     return {"success": False, "stale": True, "error": "stale"}
@@ -2046,15 +2162,9 @@ async def _apply_setting_mutation(
                         else voice_str
                     )
                 )
-                set_reserved(catgirls[lanlan_name], "voice_id", storage_val)
-                await cm.asave_characters(characters)
-                is_current = lanlan_name == characters.get(_CHARACTER_CURRENT_KEY, "")
-
                 voice_metadata = {"character_uid": current_uid} if current_uid is not None else None
-                change, ledger_err = await _record_ledger_change_shielded(
+                pending, begin_err = await _begin_ledger_change_shielded(
                     active_ledger,
-                    turn_check_order=turn_check_order,
-                    watermark_target_value=voice_str,
                     lanlan_name=lanlan_name,
                     setting_key=spec.key,
                     target_scope=f"character:{lanlan_name}",
@@ -2067,15 +2177,27 @@ async def _apply_setting_mutation(
                     reverts_change_id=rollback_change_id,
                     metadata=voice_metadata,
                 )
+                if begin_err or pending is None:
+                    return {"success": False, "error": begin_err or "ledger_write_failed"}
+                pending_cid = str(pending["change_id"])
+                set_reserved(catgirls[lanlan_name], "voice_id", storage_val)
+                try:
+                    await cm.asave_characters(characters)
+                except Exception:
+                    await _abort_ledger_change_shielded(active_ledger, pending_cid)
+                    raise
+                is_current = lanlan_name == characters.get(_CHARACTER_CURRENT_KEY, "")
+
+                change, ledger_err = await _finalize_ledger_change_shielded(
+                    active_ledger,
+                    pending_cid,
+                    turn_check_order=turn_check_order,
+                    watermark_target_value=voice_str,
+                    lanlan_name=lanlan_name,
+                    setting_key=spec.key,
+                    target_scope=f"character:{lanlan_name}",
+                )
                 if ledger_err:
-                    try:
-                        if prev_voice_raw is _MISSING:
-                            delete_reserved(catgirls[lanlan_name], "voice_id")
-                        else:
-                            set_reserved(catgirls[lanlan_name], "voice_id", copy.deepcopy(prev_voice_raw))
-                        await cm.asave_characters(characters)
-                    except Exception as comp_exc:
-                        logger.error("self_settings voice ledger-failure compensation failed: %s", comp_exc)
                     return {"success": False, "error": ledger_err}
 
             runtime_sync_failed = False
@@ -2125,6 +2247,7 @@ async def _apply_setting_mutation(
             return {"success": False, "error": "invalid_profile_patch"}
 
         async def _commit_user_profile_unit() -> dict[str, Any]:
+            pending_cid: str | None = None
             async with character_config_mutation_lock:
                 rb_err = await _check_rollback_target_still_applied(active_ledger, rollback_change_id)
                 if rb_err:
@@ -2145,13 +2268,8 @@ async def _apply_setting_mutation(
                     else:
                         merged[field_name] = field_val
                         new_subset[field_name] = field_val
-                characters[_CHARACTER_USER_KEY] = merged
-                await cm.asave_characters(characters)
-
-                change, ledger_err = await _record_ledger_change_shielded(
+                pending, begin_err = await _begin_ledger_change_shielded(
                     active_ledger,
-                    turn_check_order=turn_check_order,
-                    watermark_target_value=new_subset,
                     lanlan_name=lanlan_name,
                     setting_key=spec.key,
                     target_scope="user",
@@ -2161,12 +2279,26 @@ async def _apply_setting_mutation(
                     new_value=new_subset,
                     reverts_change_id=rollback_change_id,
                 )
+                if begin_err or pending is None:
+                    return {"success": False, "error": begin_err or "ledger_write_failed"}
+                pending_cid = str(pending["change_id"])
+                characters[_CHARACTER_USER_KEY] = merged
+                try:
+                    await cm.asave_characters(characters)
+                except Exception:
+                    await _abort_ledger_change_shielded(active_ledger, pending_cid)
+                    raise
+
+                change, ledger_err = await _finalize_ledger_change_shielded(
+                    active_ledger,
+                    pending_cid,
+                    turn_check_order=turn_check_order,
+                    watermark_target_value=new_subset,
+                    lanlan_name=lanlan_name,
+                    setting_key=spec.key,
+                    target_scope="user",
+                )
                 if ledger_err:
-                    try:
-                        characters[_CHARACTER_USER_KEY] = copy.deepcopy(prev_dict)
-                        await cm.asave_characters(characters)
-                    except Exception as comp_exc:
-                        logger.error("self_settings user_profile ledger-failure compensation failed: %s", comp_exc)
                     return {"success": False, "error": ledger_err}
 
             runtime_sync_failed = False
@@ -2201,6 +2333,7 @@ async def _apply_setting_mutation(
             return {"success": False, "error": "empty_profile_name"}
 
         async def _commit_user_rename_unit() -> dict[str, Any]:
+            pending_cid: str | None = None
             async with AsyncExitStack() as lock_stack:
                 await lock_stack.enter_async_context(character_config_mutation_lock)
                 ugc_lock = _get_ugc_sync_lock()
@@ -2216,19 +2349,8 @@ async def _apply_setting_mutation(
                 old_name = str(profile.get(_PROFILE_NAME_KEY) or "").strip()
                 if cas_hash is not None and _json_hash(old_name) != cas_hash:
                     return {"success": False, "drifted": True}
-                prev_profile_snapshot = copy.deepcopy(profile)
-                profile[_PROFILE_NAME_KEY] = new_name
-                rename_event_hook = _HOST_HOOKS.get("append_profile_rename_event")
-                if callable(rename_event_hook):
-                    rename_event_hook(profile, old_name, new_name)
-                else:
-                    _append_profile_rename_event_fallback(profile, old_name, new_name)
-                await cm.asave_characters(characters)
-
-                change, ledger_err = await _record_ledger_change_shielded(
+                pending, begin_err = await _begin_ledger_change_shielded(
                     active_ledger,
-                    turn_check_order=turn_check_order,
-                    watermark_target_value=new_name,
                     lanlan_name=lanlan_name,
                     setting_key=spec.key,
                     target_scope="user",
@@ -2238,12 +2360,31 @@ async def _apply_setting_mutation(
                     new_value=new_name,
                     reverts_change_id=rollback_change_id,
                 )
+                if begin_err or pending is None:
+                    return {"success": False, "error": begin_err or "ledger_write_failed"}
+                pending_cid = str(pending["change_id"])
+                profile[_PROFILE_NAME_KEY] = new_name
+                rename_event_hook = _HOST_HOOKS.get("append_profile_rename_event")
+                if callable(rename_event_hook):
+                    rename_event_hook(profile, old_name, new_name)
+                else:
+                    _append_profile_rename_event_fallback(profile, old_name, new_name)
+                try:
+                    await cm.asave_characters(characters)
+                except Exception:
+                    await _abort_ledger_change_shielded(active_ledger, pending_cid)
+                    raise
+
+                change, ledger_err = await _finalize_ledger_change_shielded(
+                    active_ledger,
+                    pending_cid,
+                    turn_check_order=turn_check_order,
+                    watermark_target_value=new_name,
+                    lanlan_name=lanlan_name,
+                    setting_key=spec.key,
+                    target_scope="user",
+                )
                 if ledger_err:
-                    try:
-                        characters[_CHARACTER_USER_KEY] = prev_profile_snapshot
-                        await cm.asave_characters(characters)
-                    except Exception as comp_exc:
-                        logger.error("self_settings user_rename ledger-failure compensation failed: %s", comp_exc)
                     return {"success": False, "error": ledger_err}
 
             runtime_sync_failed = False
@@ -2273,6 +2414,7 @@ async def _apply_setting_mutation(
     # 8. Character persona preset (memory-settlement barrier + init_one success gate).
     if spec.storage == "persona_preset":
         async def _commit_persona_preset_unit() -> dict[str, Any]:
+            pending_cid: str | None = None
             async with _PERSONA_PRESET_SETTING_LOCK:
                 async with character_config_mutation_lock:
                     if callable(abort_if_stale) and abort_if_stale():
@@ -2390,10 +2532,41 @@ async def _apply_setting_mutation(
                     recent_path = Path(cm.memory_dir) / lanlan_name / "recent.json"
                     admission_generation = capture_recent_generation(recent_path)
                     is_current = lanlan_name == characters.get(_CHARACTER_CURRENT_KEY, "")
+                    persona_metadata: dict[str, Any] = {
+                        "previous_persona_override": (
+                            copy.deepcopy(prev_override) if isinstance(prev_override, dict) else None
+                        ),
+                        "committed_persona_override": (
+                            copy.deepcopy(written_override) if isinstance(written_override, dict) else None
+                        ),
+                    }
+                    if current_uid is not None:
+                        persona_metadata["character_uid"] = current_uid
+                    # The change owes a recent-history clear: ``pending_recent_clear`` stays set
+                    # until it is done, so a crash after the write is made good at startup.
+                    pending, begin_err = await _begin_ledger_change_shielded(
+                        active_ledger,
+                        lanlan_name=lanlan_name,
+                        setting_key=spec.key,
+                        target_scope=f"character:{lanlan_name}",
+                        risk=spec.risk.value,
+                        via=via,
+                        old_value=old_preset_id,
+                        new_value=target_value,
+                        restarts_session=True,
+                        clears_recent_history=True,
+                        reverts_change_id=rollback_change_id,
+                        metadata=persona_metadata,
+                        pending_recent_clear=True,
+                    )
+                    if begin_err or pending is None:
+                        return {"success": False, "error": begin_err or "ledger_write_failed"}
+                    pending_cid = str(pending["change_id"])
                     try:
                         await cm.asave_characters(characters)
                     except Exception as exc:
                         logger.warning("[%s] self_settings persona_preset save failed: %s", lanlan_name, exc)
+                        await _abort_ledger_change_shielded(active_ledger, pending_cid)
                         return {"success": False, "error": "persona_preset_apply_failed"}
                     ownership_seq = _PERSONA_PRESET_OWNERSHIP_SEQ.get(lanlan_name, 0) + 1
                     _PERSONA_PRESET_OWNERSHIP_SEQ[lanlan_name] = ownership_seq
@@ -2408,10 +2581,20 @@ async def _apply_setting_mutation(
                 recent_cleared = False
                 recent_clear_failed = False
 
+                clear_outcome: dict[str, str | None] = {"reason": None}
+
                 async def _do_clear_recent() -> None:
+                    clear_outcome["reason"] = None
+                    await _do_clear_recent_locked()
+                    if clear_outcome["reason"]:
+                        # Outside the locks: the owed clear is settled (done or superseded).
+                        await _clear_pending_recent_clear_shielded(active_ledger, pending_cid)
+
+                async def _do_clear_recent_locked() -> None:
                     nonlocal recent_cleared, recent_clear_failed
                     async with recent_clear_lock, character_config_mutation_lock:
                         if _PERSONA_PRESET_OWNERSHIP_SEQ.get(lanlan_name) != ownership_seq:
+                            clear_outcome["reason"] = "superseded"
                             return
                         try:
                             latest_chars = await cm.aload_characters()
@@ -2430,11 +2613,14 @@ async def _apply_setting_mutation(
                             else None
                         )
                         if not isinstance(latest_char, dict):
+                            clear_outcome["reason"] = "superseded"
                             return
                         if _read_character_uid(latest_char) != current_uid:
+                            clear_outcome["reason"] = "superseded"
                             return
                         current_override = get_reserved(latest_char, "persona_override", default=None)
                         if _json_hash(current_override) != expected_override_hash:
+                            clear_outcome["reason"] = "superseded"
                             return
 
                         clear_hook = _HOST_HOOKS.get("clear_character_recent_history")
@@ -2467,9 +2653,11 @@ async def _apply_setting_mutation(
                                     expected_generation=admission_generation,
                                 )
                         except RecentFileDeletedError:
+                            clear_outcome["reason"] = "recent_deleted"
                             return
                         recent_clear_failed = False
                         recent_cleared = True
+                        clear_outcome["reason"] = "cleared"
 
                 async def _on_memory_settled() -> None:
                     nonlocal memory_settled
@@ -2622,7 +2810,8 @@ async def _apply_setting_mutation(
                     if expected_session is None:
                         live_mgr = sm.get(lanlan_name) or mgr
                         if live_mgr is not None and getattr(live_mgr, "is_starting", False):
-                            await _rollback_persona_override_surgically()
+                            if await _rollback_persona_override_surgically():
+                                await _abort_ledger_change_shielded(active_ledger, pending_cid)
                             return {"success": False, "error": "session_starting"}
 
                     init_one_hook = _HOST_HOOKS.get("get_init_one_catgirl")
@@ -2651,48 +2840,24 @@ async def _apply_setting_mutation(
                                         new_mgr._reload_pending = True
                 except (Exception, asyncio.CancelledError) as exc:
                     logger.warning("[%s] self_settings persona_preset apply failed: %s", lanlan_name, exc)
-                    await _rollback_persona_override_surgically()
+                    if await _rollback_persona_override_surgically():
+                        await _abort_ledger_change_shielded(active_ledger, pending_cid)
                     if isinstance(exc, Exception):
                         return {"success": False, "error": "persona_preset_apply_failed"}
                     raise
 
-                persona_metadata: dict[str, Any] = {
-                    "previous_persona_override": (
-                        copy.deepcopy(prev_override) if isinstance(prev_override, dict) else None
-                    ),
-                    "committed_persona_override": (
-                        copy.deepcopy(written_override) if isinstance(written_override, dict) else None
-                    ),
-                }
-                if current_uid is not None:
-                    persona_metadata["character_uid"] = current_uid
-                change, ledger_err = await _record_ledger_change_shielded(
+                change, ledger_err = await _finalize_ledger_change_shielded(
                     active_ledger,
+                    str(pending_cid),
                     turn_check_order=turn_check_order,
                     watermark_target_value=target_value,
                     lanlan_name=lanlan_name,
                     setting_key=spec.key,
                     target_scope=f"character:{lanlan_name}",
-                    risk=spec.risk.value,
-                    via=via,
                     old_value=old_preset_id,
                     new_value=target_value,
-                    restarts_session=True,
-                    clears_recent_history=True,
-                    reverts_change_id=rollback_change_id,
-                    metadata=persona_metadata,
                 )
                 if ledger_err:
-                    restored_disk = await _rollback_persona_override_surgically()
-                    if restored_disk and callable(init_one):
-                        try:
-                            await init_one(lanlan_name, is_new=False)
-                        except Exception as reinit_exc:
-                            logger.error(
-                                "[%s] self_settings persona_preset ledger-failure init_one compensation failed: %s",
-                                lanlan_name,
-                                reinit_exc,
-                            )
                     return {"success": False, "error": ledger_err}
 
                 ledger_committed = True
