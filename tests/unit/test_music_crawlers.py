@@ -2207,3 +2207,70 @@ async def test_real_itunes_integration():
         raise e
     finally:
         await crawler.close()
+
+
+async def _race_one_vs_one_more_time(strict_title: bool):
+    import asyncio as _asyncio
+
+    def crawler(rows, delay=0.0):
+        mock = MagicMock()
+        mock._cookie_invalid = False
+
+        async def search(*_args, **_kwargs):
+            if delay:
+                await _asyncio.sleep(delay)
+            return rows
+
+        mock.search = search
+        return mock
+
+    empty = []
+    crawlers = {
+        'netease': crawler(empty),
+        'qqmusic': crawler(empty),
+        'itunes': crawler([{'name': 'One', 'artist': 'Metallica', 'url': 'https://example.test/one.m4a'}], delay=0.05),
+        'soundcloud': crawler([{'name': 'One More Time', 'artist': 'Metallica', 'url': 'https://example.test/omt.mp3'}]),
+        'fma': crawler(empty),
+        'bandcamp': crawler(empty),
+    }
+    with (
+        patch('utils.music_crawlers.get_music_crawlers', return_value=crawlers),
+        patch('utils.music_crawlers.is_china_region', return_value=False),
+    ):
+        return await fetch_music_content(
+            'One Metallica', limit=1, requested_song='One', requested_artist='Metallica',
+            bypass_recommendation_dedupe=True, strict_title=strict_title,
+        )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_strict_title_request_is_not_won_by_a_longer_title_found_first():
+    response = await _race_one_vs_one_more_time(strict_title=True)
+    assert response['success'] is True
+    assert [row['name'] for row in response['data']] == ['One']
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_without_strict_title_the_search_keeps_its_own_matching():
+    # Default callers are unchanged: the search's own pick may take a longer title.
+    response = await _race_one_vs_one_more_time(strict_title=False)
+    assert response['success'] is True
+    assert response['data'][0]['name'] == 'One More Time'
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("requested, candidate, ok", [
+    ("One", "One", True),
+    ("One", "One (Remastered)", True),
+    ("One", "One - Live", True),
+    ("One", "One More Time", False),
+    ("One", "One-Eyed", False),
+    ("Don't Look Back in Anger", "Don’t Look Back in Anger (Live)", True),
+    ("", "One", False),
+])
+def test_requested_title_matches(requested, candidate, ok):
+    from utils.music_crawlers import requested_title_matches
+
+    assert requested_title_matches(requested, candidate) is ok

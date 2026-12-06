@@ -1196,6 +1196,19 @@
     // voids a play that is still waiting for that arbitration.
     var _musicCommandStopGeneration = 0;
 
+    // Whether the jukebox may be making sound: its own player exists here, or
+    // its standalone window announced itself as the control owner. A stop is
+    // not sent otherwise, so it never loads the jukebox just to stop nothing.
+    function isJukeboxPlaying() {
+        try {
+            var loader = window.__nekoJukeboxLoader;
+            if (loader && typeof loader.hasControlOwner === 'function' && loader.hasControlOwner()) return true;
+            return !!(window.Jukebox && window.Jukebox.State && window.Jukebox.State.player);
+        } catch (_) {
+            return false;
+        }
+    }
+
     function handleMusicCommandResponse(response) {
         if (!response || typeof response !== 'object') return;
         if (response.op === 'play') {
@@ -1216,6 +1229,12 @@
             var player = typeof window.getMusicPlayerInstance === 'function' ? window.getMusicPlayerInstance() : null;
             if (player && typeof window.destroyMusicPlayer === 'function') {
                 window.destroyMusicPlayer(true, true, true);
+            }
+            // The jukebox runs a player of its own (Jukebox.State.player), or
+            // lives in its own window: stop it through its control path,
+            // which forwards to the owner and dedupes across windows.
+            if (isJukeboxPlaying()) {
+                handleJukeboxControlResponse({ type: 'jukebox_control', command: { action: 'stop' } });
             }
         }
     }
