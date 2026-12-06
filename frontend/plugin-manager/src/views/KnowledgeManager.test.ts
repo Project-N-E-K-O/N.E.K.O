@@ -284,6 +284,44 @@ describe('KnowledgeManager overview', () => {
     expect(tag.classList.contains('el-tag--danger')).toBe(true)
   })
 
+  it('retries the same catalog page after a failed page request', async () => {
+    const first = { pack_id: 'imp.test', title: 'First page', disabled: false, material_type: 'knowledge' }
+    const second = { ...first, title: 'Second page' }
+    api.entries.mockResolvedValueOnce({ ok: true, total: 51, offset: 0, has_more: true, items: [first] })
+      .mockRejectedValueOnce(new KnowledgeApiError('knowledge_error'))
+      .mockResolvedValueOnce({ ok: true, total: 51, offset: 50, has_more: false, items: [second] })
+    const container = await mount()
+    await openTab('catalog')
+    const pager = container.querySelector('.pager')!
+    const next = [...pager.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.trim() === enUS.knowledge.next)!
+    const initialRange = pager.textContent
+
+    next.click()
+    await flush()
+    expect(container.textContent).toContain('First page')
+    expect(pager.textContent).toBe(initialRange)
+
+    next.click()
+    await flush()
+    expect(api.entries.mock.calls.map(([request]) => request.offset)).toEqual([0, 50, 50])
+    expect(container.textContent).toContain('Second page')
+
+    let finishSearch!: (value: object) => void
+    api.entries.mockReturnValueOnce(new Promise(resolve => { finishSearch = resolve }))
+      .mockResolvedValueOnce({ ok: true, total: 1, offset: 0, has_more: false, items: [first] })
+    const search = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.trim() === enUS.common.search)!
+    search.click()
+    await flush()
+    container.querySelector<HTMLButtonElement>('.page-heading button')!.click()
+    await flush()
+    finishSearch({ ok: true, total: 0, offset: 0, has_more: false, items: [] })
+    await flush()
+    expect(api.entries.mock.calls.slice(-2).map(([request]) => request.offset)).toEqual([0, 0])
+    expect(container.textContent).toContain('First page')
+  })
+
   it.each([
     { operation: 'new', outcome: 'active', staleFirst: false },
     { operation: 'append', outcome: 'active', staleFirst: false },
