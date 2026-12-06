@@ -39,7 +39,7 @@ def host_protocol(config: dict[str, Any]) -> str:
 
 
 def _is_official_anthropic_url(base_url: str) -> bool:
-    """Anthropic's own host; kept for manual ``anthropic_messages`` slots as for Kimi Code above."""
+    """Anthropic's own host; kept for manual ``anthropic_messages`` slots (Kimi Code is ``config.providers.is_kimi_code_coding_url``)."""
     from urllib.parse import urlparse
 
     raw = str(base_url or "").strip()

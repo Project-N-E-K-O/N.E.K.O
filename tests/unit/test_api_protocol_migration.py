@@ -493,6 +493,28 @@ def test_settings_page_shows_the_notice_once_and_save_clears_it(config_manager, 
     assert asyncio.run(core_config_router.get_core_config_api())['apiProtocolMigrationNotices'] == []
 
 
+def test_save_drops_the_notice_once_the_slot_left_custom(config_manager, core_config_router):
+    # The user picked the suggested provider; the notice box was hidden so it was
+    # posted back unseen. It must not come back if the slot is custom again later.
+    _write(config_manager, {**_BASE, **_custom(url='https://api.moonshot.cn/v1', model='kimi-k3')})
+    shown = asyncio.run(core_config_router.get_core_config_api())
+    assert shown['apiProtocolMigrationNotices'] == [{'slot': 'conversation', 'provider': 'kimi'}]
+    payload = {k: v for k, v in shown.items() if k not in ('success', 'error')}
+    payload['conversationModelProvider'] = 'kimi'
+    assert asyncio.run(core_config_router.update_core_config(_FakeRequest(payload)))['success'] is True
+    assert NOTICES_FIELD not in config_manager.load_json_config('core_config.json', {})
+
+    # A save that leaves the notices out (an older page) still drops the stale one.
+    _write(config_manager, {**_BASE, **_custom(url='https://api.moonshot.cn/v1', model='kimi-k3'),
+                            'apiProtocolMigrationVersion': 1,
+                            NOTICES_FIELD: [{'slot': 'conversation', 'provider': 'kimi'}],
+                            'conversationModelProvider': 'kimi'})
+    shown = asyncio.run(core_config_router.get_core_config_api())
+    payload = {k: v for k, v in shown.items() if k not in ('success', 'error', NOTICES_FIELD)}
+    assert asyncio.run(core_config_router.update_core_config(_FakeRequest(payload)))['success'] is True
+    assert NOTICES_FIELD not in config_manager.load_json_config('core_config.json', {})
+
+
 def test_save_accepts_the_new_protocol_values(config_manager, core_config_router):
     _write(config_manager, {**_BASE, **_custom(url='https://gateway.example.test/v1', model='m')})
     shown = asyncio.run(core_config_router.get_core_config_api())

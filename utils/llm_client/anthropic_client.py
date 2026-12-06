@@ -232,7 +232,12 @@ def _parse_base_url(base_url: str | None):
         return None
     if "://" not in raw:
         raw = f"//{raw}"
-    return urlparse(raw)
+    try:
+        return urlparse(raw)
+    except ValueError:
+        # A malformed hand-entered address (e.g. an unclosed IPv6 bracket) is
+        # passed to the SDK as typed instead of failing client construction.
+        return None
 
 def _normalize_anthropic_sdk_base_url(base_url: str | None, dialect: str | None = None) -> str | None:
     """Drop a bare ``/v1`` path in Anthropic's own dialect: the SDK appends ``/v1/messages``."""
@@ -262,6 +267,8 @@ def _anthropic_sdk_base_url_query(base_url: str | None, dialect: str | None = No
     if _normalize_anthropic_sdk_base_url(base_url, dialect) == base_url:
         return {}
     parsed = _parse_base_url(base_url)
+    # A mapping, as the SDK's default_query takes; a repeated key keeps its last
+    # value (the SDK would send a list value as ``key[]=``).
     return dict(parse_qsl(parsed.query, keep_blank_values=True)) if parsed is not None else {}
 
 def _is_anthropic_endpoint(*, provider_type: str | None = None, dialect: str | None = None) -> bool:
