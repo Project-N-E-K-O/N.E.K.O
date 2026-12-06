@@ -334,6 +334,10 @@ def test_incremental_synthesis_respects_cold_start_watermark_cooldown_and_guards
     assert res_run["added"] == 4
     assert res_run["rejected"] == 2
     assert len(llm_calls) == 1
+    # Today's weekday rides along, so "this Friday" in the evidence can be placed.
+    from config.prompts.prompts_user_profile import format_user_profile_today
+    today = format_user_profile_today(datetime.fromtimestamp(_T0).date(), "zh")
+    assert f"当前日期：{today}" in str(llm_calls[0])
 
     profile = store.load_profile(now=_T0 + 60)
     assert len(profile["interests"]) == 2
@@ -432,6 +436,123 @@ def test_weekly_calibration_refines_weakens_and_expires_entries(tmp_path, monkey
     assert res2["skipped"] == "cooldown"
     assert len(thinking_calls) == 1
     assert USER_PROFILE_WEEKLY_INTERVAL_DAYS == 7
+
+
+def test_overlong_entry_is_cut_at_a_clause_and_the_prompt_date_carries_the_weekday(
+    tmp_path, monkeypatch,
+):
+    # Recorded long runs stored entries over the cap as half sentences
+    # ("...曾在对局中以21比17的") that went into the dialog prompt verbatim.
+    from config import USER_PROFILE_ITEM_TEXT_MAX_TOKENS
+    from config.prompts.prompts_user_profile import format_user_profile_today
+
+    store = _make_store(tmp_path)
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {"facts": [{"id": "m_trip", "text": "外出期间拜托阿宁和妹妹喂汤圆"}]},
+    })
+    ev_list, _ = store.collect_private_user_evidence()
+    ev_trip = ev_list[0]["id"]
+    seed = {
+        "version": 1,
+        "identity": [],
+        "interests": [],
+        "communication_style": [],
+        "active_concerns": [{
+            "id": "con_1", "text": "外出期间安排人喂汤圆", "ttl_days": 14,
+            "created_at": _T0, "expires_at": _T0 + 14 * _DAY,
+            "evidence_ids": ["ev_1"], "updated_at": _T0,
+        }],
+        "activity_rhythm": {"weekday_hours": [0] * 24, "weekend_hours": [0] * 24, "total_samples": 0, "last_recorded_at": None},
+        "meta": {"last_incremental_at": _T0, "last_weekly_at": None, "last_evidence_fingerprint": "abc", "last_evidence_count": 1},
+    }
+    with open(store.profile_path, "w", encoding="utf-8") as f:
+        json.dump(seed, f, ensure_ascii=False)
+    long_text = (
+        "外出两晚期间，除拜托阿宁帮忙喂养仓鼠汤圆外，也联系了在读大三的妹妹协助喂汤圆，"
+        "目前正等待妹妹的回复，还打算回来以后请两个人一起吃顿饭表示感谢，"
+        "顺便把下个月的出差安排也提前跟她们说清楚"
+    )
+    assert count_tokens(long_text) > USER_PROFILE_ITEM_TEXT_MAX_TOKENS
+    prompts: list[str] = []
+
+    async def fake_thinking(api_config, prompt, **kwargs):
+        prompts.append(prompt)
+        ops = [{
+            "section": "active_concerns", "op": "refine", "target_id": "con_1",
+            "text": long_text, "evidence_ids": [ev_trip],
+        }]
+        return SimpleNamespace(content=json.dumps(ops, ensure_ascii=False)), 2048
+
+    monkeypatch.setattr("memory.thinking_llm.ainvoke_thinking", fake_thinking)
+
+    res = asyncio.run(store.amaintain_weekly(now=_T0 + _DAY))
+
+    assert res["refined"] == 1
+    stored = store.load_profile(now=_T0 + _DAY + 10)["active_concerns"][0]["text"]
+    assert count_tokens(stored) <= USER_PROFILE_ITEM_TEXT_MAX_TOKENS
+    # Cut at the last clause break inside the cap, the comma dropped, marked.
+    assert stored.endswith("…")
+    body = stored[:-1]
+    assert long_text.startswith(body) and long_text[len(body)] == "，"
+    # The model sees today's weekday, so it can place "this Friday".
+    [prompt] = prompts
+    today = datetime.fromtimestamp(_T0 + _DAY).date()
+    assert f"当前日期：{format_user_profile_today(today, 'zh')}" in prompt
+
+
+def test_long_evidence_keeps_its_plain_cut_so_existing_provenance_still_matches(tmp_path):
+    # Evidence text is hashed into the source_key profile entries cite; cutting
+    # it differently would orphan every entry resting on a long fact.
+    from utils.tokenize import truncate_to_tokens
+
+    store = _make_store(tmp_path)
+    long_fact = "，".join(["小满每周四晚上和同事老周去体育馆打羽毛球"] * 6)
+    assert count_tokens(long_fact) > 60
+    _write_char_json(tmp_path, "小天", "persona.json", {
+        "master": {"facts": [{"id": "m_long", "text": long_fact}]},
+    })
+    ev_list, _ = store.collect_private_user_evidence()
+    [ev] = ev_list
+    assert ev["text"] == truncate_to_tokens(long_fact, 60).strip()
+
+
+def test_synthesis_prompts_ask_for_short_entries_and_anchor_relative_dates():
+    from datetime import date
+
+    from config.prompts import prompts_user_profile as pup
+
+    for lang in _LOCALES:
+        for prompt in (
+            pup.USER_PROFILE_INCREMENTAL_PROMPT[lang],
+            pup.USER_PROFILE_WEEKLY_CALIBRATION_PROMPT[lang],
+        ):
+            # The relative-date rule names the evidence header fields it
+            # anchors to; the old prompts never mentioned them.
+            assert "recorded" in prompt and "event" in prompt, lang
+    assert set(pup.USER_PROFILE_TODAY_FORMAT) == set(_LOCALES)
+    assert set(pup.USER_PROFILE_WEEKDAY_NAMES) == set(_LOCALES)
+    for lang in _LOCALES:
+        names = pup.USER_PROFILE_WEEKDAY_NAMES[lang]
+        assert len(names) == 7 and len(set(names)) == 7, lang
+        rendered = pup.format_user_profile_today(date(2027, 3, 8), lang)  # a Monday
+        assert rendered.startswith("2027-03-08") and names[0] in rendered, lang
+    assert pup.format_user_profile_today(date(2027, 3, 12), "zh") == "2027-03-12（星期五）"
+    assert pup.format_user_profile_today(date(2027, 3, 12), "zh_CN") == "2027-03-12（星期五）"
+
+
+def test_render_squeezes_a_long_first_entry_at_a_boundary():
+    entry = (
+        "有固定的羽毛球运动习惯，常规球搭子为老周，每周四晚间会和老周打球，"
+        "曾在对局中以21比17的比分战胜对方"
+    )
+    rendered = UserProfileStore._render_grouped_section(
+        "dialog", [("背景", [entry])], lang="zh", max_tokens=40,
+    )
+    line = rendered.splitlines()[-1]
+    assert count_tokens(rendered) <= 40
+    assert line.endswith("…")
+    body = line.split(": ", 1)[1][:-1]
+    assert entry.startswith(body) and entry[len(body)] == "，"
 
 
 # ── 6. Consumer slices, token caps, routes & proactive integration ───
