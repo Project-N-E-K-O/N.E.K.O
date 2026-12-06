@@ -355,6 +355,8 @@ def test_a_realtime_proactive_inject_is_refused(monkeypatch):
     mgr = _manager()
     mgr._register_toolkit_tool()
     mgr.session = OmniRealtimeClient.__new__(OmniRealtimeClient)
+    # The inject records the id it speaks under when it is queued.
+    mgr.session._proactive_inject_turn_id = mgr.current_speech_id
     mgr.session._proactive_inject_awaiting_outcome = True
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
     mgr.session._proactive_inject_awaiting_outcome = False
@@ -590,20 +592,25 @@ def test_without_server_vad_the_users_continuation_under_the_inject_id_is_allowe
 
 
 def test_an_inject_queued_under_one_id_and_run_under_another_is_still_refused(monkeypatch):
-    # Read when queued (a-1), the inject's reply runs under b-1 (server VAD):
-    # its call in the outcome window marks b-1, so b-1 stays hers after the
-    # window, and so does its continuation.
+    # Read when queued (a-1), the inject's reply runs under b-1: its call in
+    # the outcome window is hers, and so is the response continuing it.
     mgr = _no_vad_inject(monkeypatch, inject_id="a-1")
-    mgr.session._has_server_vad = True
     mgr.current_speech_id = "b-1"
     mgr.session._proactive_inject_awaiting_outcome = True
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
     mgr.session._proactive_inject_awaiting_outcome = False
-    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
     _continue_after_tool_call(mgr, "b-2")
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
-    # The user's next words rotate the id.
-    mgr.current_speech_id = "u-9"
+
+
+def test_a_user_call_refused_in_an_unrelated_inject_window_does_not_taint_the_turn(monkeypatch):
+    # Server VAD: the user's own id u-1, an inject window open elsewhere.
+    mgr = _no_vad_inject(monkeypatch, inject_id="p-1")
+    mgr.session._has_server_vad = True
+    mgr.current_speech_id = "u-1"
+    mgr.session._proactive_inject_awaiting_outcome = True
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+    mgr.session._proactive_inject_awaiting_outcome = False
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
 
 

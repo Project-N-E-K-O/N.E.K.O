@@ -605,11 +605,12 @@ class ToolCallingMixin:
         Turns she starts herself rotate to an id recorded in
         ``_assistant_turn_speech_id``. A realtime proactive inject refuses
         calls while it awaits its outcome; with server VAD it keeps the id it
-        speaks under (``_proactive_inject_turn_id``, or the id a call was
-        refused under in that window) for its whole reply. A continuation
-        after a tool call belongs to whoever made the call it continues
-        (``_tool_call_turn_ids``), so a user's continuation under an id an
-        inject once spoke under is the user's, and the inject's is hers.
+        speaks under (``_proactive_inject_turn_id``) for its whole reply, as
+        only the user's words rotate it. A continuation after a tool call
+        belongs to whoever made the call it continues (``_tool_call_turn_ids``),
+        so a user's continuation under an id an inject once spoke under is
+        the user's, and the inject's is hers even if its reply ran under
+        another id than the one read when it was queued.
         """
         if not origin_turn_id:
             return False
@@ -625,15 +626,8 @@ class ToolCallingMixin:
         if isinstance(session, OmniRealtimeClient):
             vad = getattr(session, "_has_server_vad", True)
             if getattr(session, "_proactive_inject_awaiting_outcome", False):
-                if vad:
-                    # The id its reply actually runs under, whatever was read
-                    # when it was queued; only the user's next words rotate it.
-                    self._remember_bounded("_proactive_inject_turn_ids", origin_turn_id, True)
                 return False
-            if vad and (
-                origin_turn_id == str(getattr(session, "_proactive_inject_turn_id", "") or "")
-                or origin_turn_id in (getattr(self, "_proactive_inject_turn_ids", None) or {})
-            ):
+            if vad and origin_turn_id == str(getattr(session, "_proactive_inject_turn_id", "") or ""):
                 # Without server VAD the inject speaks under the id kept for
                 # the user's next words, so past the outcome window that id
                 # may be the user's turn.

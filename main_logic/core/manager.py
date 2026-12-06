@@ -333,9 +333,6 @@ class LLMSessionManager(
         # after such a call (ToolCallingMixin._link_tool_continuation).
         self._tool_call_turn_ids = {}
         self._tool_continued_from = {}
-        # Ids a realtime proactive inject's reply was seen running under
-        # (calls refused in its outcome window, server VAD only).
-        self._proactive_inject_turn_ids = {}
         # Bumped by every toolkit music stop: a play still resolving drops.
         self._toolkit_music_stop_generation = 0
         # When the toolkit last handed a track to the player (monotonic).
