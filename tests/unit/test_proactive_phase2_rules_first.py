@@ -332,18 +332,34 @@ def test_messenger_prompt_is_unchanged_when_nothing_needs_cutting():
     assert prompt == f"{rendered.strip()}\n\nTRIGGER"
 
 
-def test_messenger_prompt_keeps_the_rules_whole_when_it_has_to_cut():
-    filler = "记忆里的一句话。" * 4000
-    context = _context(memory_context=filler)
+@pytest.mark.parametrize("lang", ["ja", "ru"])
+def test_messenger_prompt_keeps_the_rules_whole_when_it_has_to_cut(lang, monkeypatch: pytest.MonkeyPatch):
+    # Real rules with every channel on, under a cap small enough that they are
+    # longer than the 30% head a plain head+tail cut of the whole prompt would
+    # keep: cutting the whole prompt would lose the end of the rules (the
+    # output format).
+    monkeypatch.setattr(messenger, "PROACTIVE_MESSENGER_PROMPT_MAX_TOKENS", 2000)
+    source_instruction, format_section = P.get_proactive_format_sections(
+        has_screen=True, has_web=True, has_music=True, has_meme=True, lang=lang
+    )
+    filler = "記憶の一文です。" * 4000
+    context = _context(
+        memory_context=filler, music_section="MUSIC-TEXT", meme_section="MEME-TEXT",
+        source_instruction=source_instruction, output_format_section=format_section,
+    )
     prompt = messenger.build_messenger_prompt_text(
-        prompt_context=context, fallback_system_prompt="", proactive_lang="zh",
+        prompt_context=context, fallback_system_prompt="", proactive_lang=lang,
         master_name=MASTER, human_text="TRIGGER", privacy_mode=False,
     )
-    assert count_tokens(filler) > messenger.PROACTIVE_MESSENGER_PROMPT_MAX_TOKENS
-    rules_only = _context(character_prompt="").render(proactive_lang="zh", master_name=MASTER)
+    cap = messenger.PROACTIVE_MESSENGER_PROMPT_MAX_TOKENS
+    assert count_tokens(filler) > cap
+    rules_only = Phase2PromptContext(
+        **{**{f: getattr(context, f) for f in context.__dataclass_fields__}, "character_prompt": ""}
+    ).render(proactive_lang=lang, master_name=MASTER)
     rules = rules_only[: rules_only.static_prefix_len].strip()
+    assert cap * 3 // 10 < count_tokens(rules) < cap, "the case must have rules longer than a 30% head"
     assert prompt.startswith(rules)
-    assert "FORMAT-TEXT" in prompt and DECISION_CLOSE.format(master_name=MASTER) in prompt
+    assert format_section.strip() in prompt and DECISION_CLOSE.format(master_name=MASTER) in prompt
     assert prompt.endswith("TRIGGER")
     assert "STATE-TEXT" in prompt  # the tail of the round blocks survives next to the trigger
     assert count_tokens(prompt) <= messenger.PROACTIVE_MESSENGER_PROMPT_MAX_TOKENS + 16
