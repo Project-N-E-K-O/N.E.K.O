@@ -325,7 +325,7 @@ class _KnowledgeVectorsMixin:
         """
         if len(self._query_embeddings) >= limit:
             return None
-        if probe_model_id is not None and self.embedder is None:
+        if self.embedder is None:
             return None
         embed_one, embed_many = _query_form(self.embedder)
         if probe_model_id is not None:

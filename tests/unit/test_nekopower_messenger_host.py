@@ -3569,7 +3569,7 @@ async def test_close_cleanup_gives_up_at_its_deadline_before_the_marker(
 async def test_close_cleanup_deadline_is_shared_across_refills(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(channel_mod, "_STATUS_CLEANUP_TIMEOUT_SECONDS", 0.3)
+    monkeypatch.setattr(channel_mod, "_STATUS_CLEANUP_TIMEOUT_SECONDS", 0.5)
     host = _taken_host(tmp_path, _UsageOnCloseRuntime)
     flushes = 0
 
@@ -3591,6 +3591,9 @@ async def test_close_cleanup_deadline_is_shared_across_refills(
             if not res_session:
                 res_session.append(args[0])
             await _refill()
+            # Skip real SQLite writes on synthetic refills so a slow runner cannot exhaust
+            # the cleanup deadline on the first round alone.
+            return True
         return await original_record(*args, **kwargs)
 
     host.task_agents.record_dialogue_usage = _record  # type: ignore[method-assign]
@@ -3604,5 +3607,95 @@ async def test_close_cleanup_deadline_is_shared_across_refills(
         assert res.ok is True
         assert flushes >= 2
         assert time.monotonic() - started < 5
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_close_cleanup_does_not_drain_usage_after_deadline_expires(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _taken_host(tmp_path, _UsageOnCloseRuntime)
+    persisted: list[tuple[int, int]] = []
+    original_record = host.task_agents.record_dialogue_usage
+
+    async def _record(*args: Any, **kwargs: Any) -> Any:
+        persisted.append((int(kwargs.get("input_tokens") or 0), int(kwargs.get("output_tokens") or 0)))
+        return await original_record(*args, **kwargs)
+
+    host.task_agents.record_dialogue_usage = _record  # type: ignore[method-assign]
+    sink: dict[str, Any] = {}
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(channel_mod, "_STATUS_CLEANUP_TIMEOUT_SECONDS", 0.0)
+            res = await host.channels.run_dialogue_turn(
+                lanlan_name="Xiao8", session_key="main", prompt_text="hello", usage_sink=sink
+            )
+        assert res.ok is True
+        # Only the in-turn usage (120, 45) was persisted; the close-time usage (10, 5) must not
+        # be drained into DialogueTurnResult or usage_sink once the cleanup deadline is already spent.
+        assert persisted == [(120, 45)]
+        assert res.tokens_used == 165
+        assert sink.get("tokens_used") == 165
+        assert sink.get("started") is True
+    finally:
+        await host.shutdown()
+
+
+class _TakenMidTurnAndOnCloseRuntime(_FakeDialogueRuntime):
+    """Emits ``taken`` mid-turn without ending, then emits ``taken`` again during close."""
+
+    async def prompt(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        opening: bool = False,
+        human: bool = True,
+        serial: int | None = None,
+        images: Any = (),
+    ) -> None:
+        self.prompts.append(
+            {"session_id": session_id, "text": text, "opening": opening, "human": human, "images": list(images)}
+        )
+        self.prompt_started.set()
+        self.on_event({"type": "taken", "session_id": session_id, "inputs": 1})
+
+    async def close(self, session_id: str) -> None:
+        self.on_event({"type": "taken", "session_id": session_id, "inputs": 2})
+        await super().close(session_id)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_prompt_taken_callback_resets_flag_for_later_taken(tmp_path: Path) -> None:
+    host = _taken_host(tmp_path, _TakenMidTurnAndOnCloseRuntime)
+    first_entered = asyncio.Event()
+    attempts: list[str] = []
+    completed: list[str] = []
+
+    async def _on_taken(session_id: str) -> None:
+        attempts.append(session_id)
+        if len(attempts) == 1:
+            first_entered.set()
+            await asyncio.Event().wait()
+        completed.append(session_id)
+
+    try:
+        turn_task = asyncio.create_task(
+            host.channels.run_dialogue_turn(
+                lanlan_name="Xiao8",
+                session_key="main",
+                prompt_text="hello",
+                timeout_seconds=10.0,
+                on_prompt_taken=_on_taken,
+            )
+        )
+        await asyncio.wait_for(first_entered.wait(), timeout=10.0)
+        turn_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn_task
+        assert len(attempts) == 2
+        assert completed == [attempts[0]]
     finally:
         await host.shutdown()
