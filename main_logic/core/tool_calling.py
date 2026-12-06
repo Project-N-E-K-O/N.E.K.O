@@ -28,7 +28,12 @@ from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic import public_knowledge
 from main_logic import nekopower_enable
 from main_logic.activity.system_signals import is_remote_backend_deployment
-from main_logic.core._shared import _recall_memory_ids_sink, _reply_observation_owner, _tool_call_fallback_turn_id
+from main_logic.core._shared import (
+    _recall_memory_ids_sink,
+    _reply_observation_owner,
+    _tool_call_fallback_turn_id,
+    _toolkit_call_arrival_owner,
+)
 from main_logic.tool_calling import ToolCall, ToolDefinition, ToolOwnerCheck, ToolResult
 from config.prompts.prompts_sys import _loc
 from config.turn_context_settings import (
@@ -238,12 +243,13 @@ class ToolCallingMixin:
         # while the wait-bubble send is in flight.
         fallback_turn_id = str(getattr(self, "current_speech_id", "") or "")
         builtin_toolkit = False
+        arrival_owner = ""
         if call.reply_owner is None and fallback_turn_id:
             # A realtime response that called a tool is continued after its
             # response.done (see _link_tool_continuation); the continuation
             # belongs to whoever made this call.
-            owner = "user" if self._toolkit_call_is_user_turn(fallback_turn_id) else "her"
-            self._remember_bounded("_tool_call_turn_ids", fallback_turn_id, owner)
+            arrival_owner = "user" if self._toolkit_call_is_user_turn(fallback_turn_id) else "her"
+            self._remember_bounded("_tool_call_turn_ids", fallback_turn_id, arrival_owner)
         if not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
             self._turn_acted_through_tools = True
         light_bubble = getattr(self, "_push_focus_thinking", None)
@@ -274,9 +280,13 @@ class ToolCallingMixin:
             # the definition up before its own first await: the one read here
             # is the one that runs.
             builtin_toolkit = call.name == TOOLKIT_TOOL_NAME and self._toolkit_is_builtin()
+            # The handler keeps the ownership decided on arrival: an inject's
+            # call that waited out its outcome window above is still hers.
+            owner_at_arrival_token = _toolkit_call_arrival_owner.set(arrival_owner)
             try:
                 result = await self.tool_registry.execute(call)
             finally:
+                _toolkit_call_arrival_owner.reset(owner_at_arrival_token)
                 _tool_call_fallback_turn_id.reset(turn_token)
                 _reply_observation_owner.reset(owner_token)
         elif call.name == "recall_memory":
@@ -614,6 +624,13 @@ class ToolCallingMixin:
         """
         if not origin_turn_id:
             return False
+        session = getattr(self, "session", None)
+        realtime = isinstance(session, OmniRealtimeClient)
+        if realtime and getattr(session, "_proactive_inject_awaiting_outcome", False):
+            # An inject awaiting its outcome speaks now, even under an id a
+            # user's call is being continued under (a nudge without server
+            # VAD does not rotate it): checked before any inherited owner.
+            return False
         links = getattr(self, "_tool_continued_from", None) or {}
         parent = links.get(origin_turn_id)
         if parent:
@@ -622,11 +639,8 @@ class ToolCallingMixin:
                 return owner == "user"
         if origin_turn_id == str(getattr(self, "_assistant_turn_speech_id", "") or ""):
             return False
-        session = getattr(self, "session", None)
-        if isinstance(session, OmniRealtimeClient):
+        if realtime:
             vad = getattr(session, "_has_server_vad", True)
-            if getattr(session, "_proactive_inject_awaiting_outcome", False):
-                return False
             if vad and origin_turn_id == str(getattr(session, "_proactive_inject_turn_id", "") or ""):
                 # Without server VAD the inject speaks under the id kept for
                 # the user's next words, so past the outcome window that id
@@ -680,7 +694,11 @@ class ToolCallingMixin:
         def _is_stale() -> bool:
             return self._toolkit_call_is_stale(origin_turn_id)
 
-        if not self._toolkit_call_is_user_turn(origin_turn_id) or _is_stale():
+        if (
+            _toolkit_call_arrival_owner.get() == "her"
+            or not self._toolkit_call_is_user_turn(origin_turn_id)
+            or _is_stale()
+        ):
             logger.info(
                 "[%s] toolkit %s.%s refused: not the user's current turn",
                 self.lanlan_name, component.name, action.name,

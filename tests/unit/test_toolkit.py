@@ -603,6 +603,38 @@ def test_an_inject_queued_under_one_id_and_run_under_another_is_still_refused(mo
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
 
 
+def test_an_inject_call_keeps_its_owner_after_its_window_closes_mid_call(monkeypatch):
+    # Without server VAD: the inject's call arrives in its outcome window,
+    # and the window closes while the wait bubble is being sent.
+    mgr = _no_vad_inject(monkeypatch)
+    mgr.session._proactive_inject_awaiting_outcome = True
+    mgr._turn_has_spoken = False
+
+    async def bubble(_on):
+        mgr.session._proactive_inject_awaiting_outcome = False
+
+    mgr._push_focus_thinking = bubble
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+    assert mgr.websocket.sent == []
+    # A user's call arriving after the window, under the same id, goes through.
+    mgr._turn_has_spoken = True
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
+
+
+def test_an_inject_under_a_users_continuation_is_refused_while_it_awaits(monkeypatch):
+    # Without server VAD: the user's call under u-1 is continued under u-2,
+    # and a nudge then speaks under u-2 without rotating it.
+    mgr = _no_vad_inject(monkeypatch, inject_id="p-0")
+    mgr.current_speech_id = "u-1"
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
+    _continue_after_tool_call(mgr, "u-2")
+    mgr.session._proactive_inject_awaiting_outcome = True
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+    # No inject awaiting: the user's continuation goes through.
+    mgr.session._proactive_inject_awaiting_outcome = False
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
+
+
 def test_a_user_call_refused_in_an_unrelated_inject_window_does_not_taint_the_turn(monkeypatch):
     # Server VAD: the user's own id u-1, an inject window open elsewhere.
     mgr = _no_vad_inject(monkeypatch, inject_id="p-1")

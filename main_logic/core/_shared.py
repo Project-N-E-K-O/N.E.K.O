@@ -388,6 +388,12 @@ _tool_call_fallback_turn_id: contextvars.ContextVar[str] = contextvars.ContextVa
     "tool_call_fallback_turn_id",
     default="",
 )
+# Whose a running toolkit call is ("user" / "her"), decided when it arrived
+# (ToolCallingMixin._on_tool_call); "" outside a toolkit call.
+_toolkit_call_arrival_owner: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "toolkit_call_arrival_owner",
+    default="",
+)
 # Per-call sink populated by ``_handle_recall_memory_call`` so ``_on_tool_call``
 # can attach budget-surviving memory ids onto ``ToolResult`` and let
 # ``OmniOfflineClient._run_tool_round`` anchor them strictly to persisted tool
