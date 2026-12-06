@@ -84,7 +84,8 @@
                     && message.switch_revision > 0;
                 var switchRecoverySync = message.action === 'request_catgirl_switch_recovery_state'
                     || message.action === 'catgirl_switch_recovery_state'
-                    || message.action === 'catgirl_switch_recovery_retry';
+                    || message.action === 'catgirl_switch_recovery_retry'
+                    || message.action === 'catgirl_switch_recovery_retry_superseded';
                 const scopedAvatar = message.avatar_scope != null
                     && (message.action === 'request_avatar' || message.action === 'avatar_updated');
                 if (

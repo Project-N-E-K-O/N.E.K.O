@@ -2613,7 +2613,16 @@ function _isRetryTargetStillCurrent(targetName, retryRevision) {
 
 function _handleCharaSwitchChannelMessage(event) {
     const msg = event && event.data;
-    if (!msg || msg.action !== 'catgirl_switch_recovery_state') return;
+    if (!msg) return;
+    if (msg.action === 'catgirl_switch_recovery_retry_superseded') {
+        const msgRetryId = typeof msg.retry_id === 'string' ? msg.retry_id : '';
+        const pendingRetry = window._workshopPendingCrossWindowRetry;
+        if (pendingRetry && msgRetryId && pendingRetry.retryId === msgRetryId) {
+            _clearPendingCrossWindowRetry();
+        }
+        return;
+    }
+    if (msg.action !== 'catgirl_switch_recovery_state') return;
     const catgirlName = String(msg.catgirl_name || '').trim();
     const sourceId = String(msg.source_id || '__legacy__').trim() || '__legacy__';
     const msgRev = Number.isSafeInteger(msg.switch_revision) && msg.switch_revision > 0 ? msg.switch_revision : 0;
@@ -2621,6 +2630,10 @@ function _handleCharaSwitchChannelMessage(event) {
 
     if (msg.needs_recovery && catgirlName) {
         const existing = bySource[sourceId];
+        const existingRev = Number.isSafeInteger(existing?.revision) && existing.revision > 0 ? existing.revision : 0;
+        if (existingRev > 0 && msgRev > 0 && msgRev < existingRev) {
+            return;
+        }
         const changedEntry = !existing || existing.name !== catgirlName || existing.revision !== msgRev;
         bySource[sourceId] = { name: catgirlName, revision: msgRev };
         const summaryChanged = _syncWorkshopRecoverySummary();
@@ -2646,7 +2659,12 @@ function _handleCharaSwitchChannelMessage(event) {
         let deleted = false;
         if (Object.prototype.hasOwnProperty.call(bySource, sourceId)) {
             const entry = bySource[sourceId];
-            if (!catgirlName || !entry || entry.name === catgirlName || sourceId !== '__legacy__') {
+            const entryRev = Number.isSafeInteger(entry?.revision) && entry.revision > 0 ? entry.revision : 0;
+            const sameCharacter = !catgirlName || !entry || entry.name === catgirlName;
+            const revisionCoversEntry = entryRev === 0 || msgRev === 0 || msgRev >= entryRev;
+            const otherCharacterCovered = sourceId !== '__legacy__'
+                && (entryRev === 0 || (msgRev > 0 && msgRev >= entryRev));
+            if (sameCharacter ? revisionCoversEntry : otherCharacterCovered) {
                 delete bySource[sourceId];
                 deleted = true;
             }
@@ -2666,7 +2684,7 @@ function _handleCharaSwitchChannelMessage(event) {
             && !isCatgirlSwitchRetryable(pendingRetry.name);
         if (isMatchingRecoveryClear) {
             _clearPendingCrossWindowRetry();
-            if (msgReason !== 'pagehide' && msgReason !== 'superseded') {
+            if (msgReason !== 'pagehide') {
                 showMessage(window.t ? window.t('character.switchSuccess') : '切换成功', 'success');
             }
         }

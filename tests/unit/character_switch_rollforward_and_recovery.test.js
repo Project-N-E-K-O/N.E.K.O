@@ -1325,3 +1325,120 @@ test('cloud-pr-review optional #3: watchdog settles returned Promise in post-com
     commitWatchdog.fn();
     assert.equal(await commitPromise, true, 'post-commit watchdog must immediately settle outer Promise to true');
 });
+
+test('Codex P2 & CodeRabbit: rejecting a stale retry clears only pending retry and preserves active recovery state', async () => {
+    const FakeBC = createFakeBroadcastBus();
+    const pet = createSwitchHarness({
+        initialName: 'CatA',
+        BroadcastChannel: FakeBC,
+        fetchImpl: async (url) => {
+            if (String(url) === '/api/characters') {
+                return {
+                    ok: true,
+                    json: async () => ({
+                        '猫娘': {
+                            CatB: { model_type: 'live2d', _reserved: { character_uid: 'uid-b' } },
+                            CatC: { model_type: 'live2d', _reserved: { character_uid: 'uid-c' } },
+                        },
+                    }),
+                };
+            }
+            if (String(url).startsWith('/api/characters/current_live2d_model')) {
+                return { ok: true, json: async () => ({ success: true, model_info: { path: '/static/live2d/x.model3.json' } }) };
+            }
+            return { ok: true, json: async () => ({ success: true }) };
+        },
+    });
+    pet.win.live2dManager = {
+        currentModel: null,
+        clearEmotion() {},
+        setModelVisible() {},
+        initPIXI: async () => {},
+        loadUserPreferences: async () => [],
+        getCurrentModel() { return this.currentModel; },
+        removeModel: async () => {},
+        loadModel: async () => { throw new Error('model failed'); },
+        pixi_app: { renderer: {}, ticker: { started: true, stop() {}, start() {}, update() {} } },
+    };
+    pet.win.__appInterpageParts = {
+        isIcebreakerBridgeAction: () => false,
+        shouldBypassYuiGuideMessageDedup: () => false,
+        isDuplicateMessage: () => false,
+        isYuiGuideLifecycleStartAction: () => false,
+        isYuiGuideLifecycleScopedAction: () => false,
+        isYuiGuideMessageForCurrentLifecycle: () => true,
+        isHighVolumeBroadcastChannelAction: () => false,
+        getCurrentLanlanName: () => pet.win.lanlan_config.lanlan_name,
+        drainPendingYuiGuideChatBridgeQueue: () => {},
+    };
+    vm.runInContext(GUIDE_RELAY_SOURCE, pet.ctx);
+    pet.win.__appInterpageParts.nekoBroadcastChannel.onmessage = pet.win.__appInterpageParts.handleNekoBroadcastMessage;
+    pet.win.appInterpage.nekoBroadcastChannel = pet.win.__appInterpageParts.nekoBroadcastChannel;
+
+    const cardMessages = [];
+    const cardDoc = { getElementById() { return null; }, querySelectorAll() { return []; }, createElement(tag) { return createFakeElement(tag); } };
+    const cardWin = {
+        document: cardDoc,
+        _workshopCurrentCatgirl: 'CatB',
+        _workshopCurrentCatgirlRevision: 10,
+        t: (k) => k,
+    };
+    cardWin.window = cardWin;
+    const cardCtx = vm.createContext({
+        window: cardWin,
+        document: cardDoc,
+        BroadcastChannel: FakeBC,
+        console: { log() {}, info() {}, warn() {}, error() {} },
+        showMessage(msg, type) { cardMessages.push({ msg, type }); },
+        renderCharaCardsView() {},
+        fetch: async () => ({ ok: true, json: async () => ({ success: true }) }),
+        Number,
+        String,
+        Date,
+        Promise,
+        JSON,
+        setTimeout,
+        clearTimeout,
+    });
+    const snapshotMatch = CARD_DATA_SOURCE.match(/function applyWorkshopCurrentCatgirlSnapshot[\s\S]*?\n\}/);
+    vm.runInContext(snapshotMatch[0], cardCtx);
+    const startIdx = CARD_FORM_SOURCE.indexOf('let _nekoPageChannelForCharaSwitch = null;');
+    const endIdx = CARD_FORM_SOURCE.indexOf('// 删除猫娘', startIdx);
+    vm.runInContext(CARD_FORM_SOURCE.slice(startIdx, endIdx), cardCtx);
+
+    // Case 1 (CodeRabbit): Pet fails on CatB at rev 12; stale preflight retry for CatB at rev 10 arrives.
+    // Must end pending retry cleanly WITHOUT clearing Pet's CatB/12 recovery state!
+    await pet.win.handleCatgirlSwitch('CatB', 'CatA', { switchRevision: 12 });
+    assert.equal(pet.win.appCharacter.needsModelRecovery('CatB'), true);
+    assert.equal(cardCtx.isCatgirlSwitchRetryable('CatB'), true);
+    cardMessages.length = 0;
+    const resStaleSame = await cardCtx.applyCurrentCatgirlSelection('CatB', { oldCatgirl: 'CatB', oldRevision: 10 });
+    assert.equal(resStaleSame, 'requested');
+    for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r));
+    assert.equal(cardWin._workshopPendingCrossWindowRetry, null, 'superseded retry must clear pending retry');
+    assert.equal(cardMessages.some(m => m.type === 'success'), false, 'superseded retry must not show false success');
+    assert.equal(cardCtx.isCatgirlSwitchRetryable('CatB'), true, 'CatB/12 recovery state must remain retryable');
+
+    // Case 2 (Codex P2): Pet fails on CatC at rev 13; delayed retry for CatB at rev 12 arrives.
+    // Must end CatB pending retry WITHOUT deleting Pet's CatC/13 recovery entry!
+    await pet.win.handleCatgirlSwitch('CatC', 'CatB', { switchRevision: 13 });
+    assert.equal(pet.win.appCharacter.needsModelRecovery('CatC'), true);
+    assert.equal(cardCtx.isCatgirlSwitchRetryable('CatC'), true);
+    cardMessages.length = 0;
+    const staleSender = new FakeBC('neko_page_channel');
+    cardWin._workshopPendingCrossWindowRetry = { name: 'CatB', revision: 12, retryId: 'stale-b-12', timeoutId: null };
+    staleSender.postMessage({
+        action: 'catgirl_switch_recovery_retry',
+        catgirl_name: 'CatB',
+        new_catgirl: 'CatB',
+        old_catgirl: 'CatB',
+        switch_revision: 12,
+        retry_id: 'stale-b-12',
+        timestamp: Date.now(),
+    });
+    for (let i = 0; i < 6; i++) await new Promise(r => setImmediate(r));
+    assert.equal(cardWin._workshopPendingCrossWindowRetry, null, 'superseded CatB/12 retry clears its pending state');
+    assert.equal(cardMessages.some(m => m.type === 'success'), false, 'must not show false success');
+    assert.equal(cardCtx.isCatgirlSwitchRetryable('CatC'), true, 'CatC/13 recovery state must NOT be deleted by CatB/12 rejection');
+    staleSender.close();
+});

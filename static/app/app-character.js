@@ -353,6 +353,27 @@
         }
     }
 
+    function publishModelRecoveryRetrySuperseded(name, latestRevision, retryId) {
+        if (!name || !retryId || typeof BroadcastChannel === 'undefined') return;
+        try {
+            const channel = window.appInterpage?.nekoBroadcastChannel
+                || (_recoveryBroadcastChannel || (_recoveryBroadcastChannel = new BroadcastChannel('neko_page_channel')));
+            if (!channel || typeof channel.postMessage !== 'function') return;
+            channel.postMessage({
+                action: 'catgirl_switch_recovery_retry_superseded',
+                source_id: MODEL_RECOVERY_SOURCE_ID,
+                catgirl_name: name,
+                switch_revision: Number.isSafeInteger(latestRevision) && latestRevision > 0
+                    ? latestRevision
+                    : (window.lanlan_config?.switch_revision || 0),
+                retry_id: retryId,
+                timestamp: Date.now(),
+            });
+        } catch (err) {
+            console.warn('[猫娘切换] 广播重试已过期失败:', err);
+        }
+    }
+
     function publishCurrentModelRecoveryState() {
         if (!ownsLocalRenderer()) return;
         const currentName = window.lanlan_config?.lanlan_name || '';
@@ -637,7 +658,8 @@
             if (switchRevision < latestRevision) {
                 console.log('[character switch] stale revision ignored:', switchRevision, latestRevision, newCatgirl);
                 if (retryId && ownsLocalRenderer()) {
-                    publishModelRecoveryState(newCatgirl, false, latestRevision, 'superseded', retryId);
+                    publishModelRecoveryRetrySuperseded(newCatgirl, latestRevision, retryId);
+                    publishCurrentModelRecoveryState();
                 }
                 return false;
             }
