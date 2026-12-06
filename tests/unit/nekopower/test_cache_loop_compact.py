@@ -86,7 +86,7 @@ from utils.llm_client.messages import LLMStreamChunk
 
 
 def test_anthropic_provider_registers_body_cache_control() -> None:
-    kw = get_cache_kwargs("https://api.anthropic.com/v1")
+    kw = get_cache_kwargs("claude")
     assert kw["enable_cache_control"] is True
 
 

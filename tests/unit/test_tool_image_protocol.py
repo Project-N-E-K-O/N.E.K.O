@@ -429,6 +429,30 @@ async def test_offline_session_already_on_the_vision_model_does_not_switch():
 
 
 @pytest.mark.asyncio
+async def test_offline_session_same_route_but_another_protocol_is_not_already_there(monkeypatch):
+    # Same id, URL, key and provider type, but the vision slot picked the gemini
+    # protocol: the chat client is not the vision client, so the transport check runs.
+    from main_logic.omni_offline_client import _tools as tools_module
+
+    monkeypatch.setattr(tools_module, "_should_use_genai_sdk", lambda *a, dialect="": dialect == "gemini")
+    session = _offline_session(model="shared-1", vision_model="shared-1")
+    session.base_url = session.vision_base_url
+    session.api_protocol = ""
+    session.vision_api_protocol = "gemini"
+
+    out = await _dispatch(
+        _result(output={"ok": True}, images=[ToolImage(data_b64="IMG")]),
+        session,
+    )
+
+    # The vision slot sits on the other transport mid tool loop: refused, not switched,
+    # and the pixels are dropped with a warning (the fast path would have kept them).
+    assert session.switched == []
+    assert out.images == []
+    assert any("not shown to the model" in warning for warning in out.output["_image_warnings"])
+
+
+@pytest.mark.asyncio
 async def test_offline_session_same_id_on_the_conversation_endpoint_still_switches():
     # The vision slot may reuse the conversation model id on another endpoint
     # (e.g. a local multimodal box); matching ids alone must not skip the move.

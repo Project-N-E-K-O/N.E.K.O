@@ -84,7 +84,7 @@ def unsupported_reason(model: ModelConfig) -> str | None:
 
     if not model.base_url:
         return "the model has no address to forward its requests to"
-    if _is_anthropic_endpoint(model.base_url, model.provider_type):
+    if _is_anthropic_endpoint(provider_type=model.provider_type, dialect=model.api_protocol):
         return "the model is reached through the Anthropic Messages API, which is not forwarded for dsh"
     if str(model.provider_type or "").strip().lower() == "chatgpt":
         # Sign in with ChatGPT: OAuth plus the Responses API, held by the host's
@@ -151,7 +151,9 @@ def follows_final_report(messages: Any, report_tool: str) -> bool:
 def prepare_request(payload: dict[str, Any], model: ModelConfig) -> tuple[str, dict[str, str], dict[str, Any]]:
     """Return the address, headers and body of a request as the real endpoint gets it.
 
-    Mirrors what ``utils.llm_client.ChatOpenAI`` does for the same endpoint.
+    Mirrors what ``utils.llm_client.ChatOpenAI`` does for the same slot:
+    provider-specific shaping is looked up by the slot's request dialect
+    (``model.api_protocol``), not by the address.
     """
     from config.providers import (
         apply_api_protocol_thinking,
@@ -163,20 +165,21 @@ def prepare_request(payload: dict[str, Any], model: ModelConfig) -> tuple[str, d
     from utils.http_client import ensure_user_agent
 
     base_url = str(model.base_url or "")
+    dialect = model.api_protocol
     body = dict(payload)
     body["model"] = model.model
     limit = body.pop("max_completion_tokens", None)
     older = body.pop("max_tokens", None)
     limit = limit if limit is not None else older
     if limit is not None:
-        body[get_token_limit_field(base_url)] = limit
+        body[get_token_limit_field(dialect)] = limit
     if model.extra_body is not None:
         extra: dict[str, Any] | None = dict(model.extra_body)
     elif model.auto_extra_body:
-        extra = get_extra_body(model.model, base_url) or None
+        extra = get_extra_body(model.model, dialect) or None
     else:
         extra = None
-    extra, effort = rewrite_router_reasoning(base_url, model.model, extra)
+    extra, effort = rewrite_router_reasoning(dialect, model.model, extra)
     if effort is not None:
         body["reasoning_effort"] = effort
     if extra:
@@ -198,14 +201,9 @@ def prepare_request(payload: dict[str, Any], model: ModelConfig) -> tuple[str, d
             else message
             for message in messages
         ]
-    headers: dict[str, Any] = dict(get_cache_kwargs(base_url).get("default_headers") or {})
+    headers: dict[str, Any] = dict(get_cache_kwargs(dialect).get("default_headers") or {})
     headers = ensure_user_agent(headers)
     key = model.api_key if model.api_key is not None else "sk-placeholder"
-    if "api.anthropic.com" in base_url:
-        # Its chat-completions endpoint takes the key in a header of its own.
-        headers["x-api-key"] = model.api_key or ""
-        headers["anthropic-version"] = "2023-06-01"
-        key = "anthropic-via-header"
     headers["Authorization"] = f"Bearer {key}"
     headers["Content-Type"] = "application/json"
     # Uncompressed: the answer is passed on as it arrives and read for its usage.

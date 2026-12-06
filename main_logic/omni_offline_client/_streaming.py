@@ -386,7 +386,7 @@ class _StreamingMixin:
             # a leak, but closing early releases connections promptly. Responses use its .aio half,
             # which synchronous close() cannot close; close both halves (_close_genai_client).
             old_genai = self._genai_client
-            self._use_genai_sdk = _should_use_genai_sdk(self.model, self.base_url)
+            self._use_genai_sdk = _should_use_genai_sdk(self.model, self.base_url, dialect=self.api_protocol)
             self._genai_client = None
             self._genai_tools_unsupported = False
             # Give tools another chance after switching: tools rejection was the prior model's capability limit.
@@ -787,7 +787,7 @@ class _StreamingMixin:
     @staticmethod
     def _focus_stream_overrides(
         thinking_on: bool, model: str, base_max_tokens: int | None = None,
-        base_url: str | None = None, api_protocol: str | None = None,
+        api_protocol: str | None = None,
     ) -> dict:
         """Per-call streaming overrides for a Focus turn.
 
@@ -831,7 +831,7 @@ class _StreamingMixin:
             get_extra_body,
             normalize_api_protocol,
         )
-        fb = focus_extra_body(model, base_url)
+        fb = focus_extra_body(model, api_protocol)
         # ``thinking_on`` tells a chat_template slot that this is a thinking-on
         # turn. It is set on every Focus turn, not only when the current slot has
         # a protocol: a tool loop can switch to a vision slot mid-turn and reuses
@@ -845,7 +845,7 @@ class _StreamingMixin:
         # preserving their own extras). Either way there's no reasoning to
         # reserve for, and a needless +800 could push a request past a model's
         # output ceiling.
-        thinking_engaged = fb is not None and fb != get_extra_body(model, base_url)
+        thinking_engaged = fb is not None and fb != get_extra_body(model, api_protocol)
         if not thinking_engaged and normalize_api_protocol(api_protocol) == API_PROTOCOL_CHAT_TEMPLATE:
             # A chat_template slot turns thinking on through chat_template_kwargs
             # even for an unregistered model (fb None), unless the model's own
@@ -1922,7 +1922,7 @@ class _StreamingMixin:
                         # summary-mode lift / vision switch), ``None`` stays
                         # uncapped.
                         _focus_overrides = self._focus_stream_overrides(
-                            thinking_on, self.model, base_url=getattr(self, "base_url", None),
+                            thinking_on, self.model,
                             api_protocol=getattr(self, "api_protocol", None),
                             base_max_tokens=(
                                 getattr(getattr(self, "llm", None), "max_completion_tokens", None)

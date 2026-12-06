@@ -79,6 +79,10 @@ class ConnectivityTestRequest(BaseModel):
     # loaded before hosts were accepted still sends.
     workspace_host: Optional[str] = ""
     workspace_id: Optional[str] = ""
+    # Custom mode only: the slot's interface protocol (config.providers.API_PROTOCOLS),
+    # which decides how the probe speaks (e.g. ``anthropic``). Built-in mode
+    # uses the provider key itself.
+    api_protocol: Optional[str] = ""
 
 
 class ConnectivityTestResponse(BaseModel):
@@ -88,7 +92,9 @@ class ConnectivityTestResponse(BaseModel):
     resolved_url: Optional[str] = None
 
 
-async def _test_openai_compatible(url: str, api_key: str, model: str = "gpt-3.5-turbo", is_free: bool = False) -> dict:
+async def _test_openai_compatible(
+    url: str, api_key: str, model: str = "gpt-3.5-turbo", is_free: bool = False, dialect: str = "",
+) -> dict:
     """Test an OpenAI-compatible REST API endpoint.
 
     Uses the project's ChatOpenAI client (same as actual conversations) to send
@@ -103,6 +109,8 @@ async def _test_openai_compatible(url: str, api_key: str, model: str = "gpt-3.5-
                this comes from api_providers.json (e.g. "qwen3.6-plus", "glm-4.5-air").
                For custom APIs, this comes from the frontend.
         is_free: If True, 400 Bad Request is treated as success.
+        dialect: Request dialect (provider key for built-ins, the protocol for
+               custom APIs), as real requests use it.
 
     Future: TTS/GPT-SoVITS connectivity testing is not yet supported here;
     those use different protocols and will need dedicated test paths.
@@ -111,9 +119,10 @@ async def _test_openai_compatible(url: str, api_key: str, model: str = "gpt-3.5-
     from config import CONNECTIVITY_TEST_MAX_TOKENS, OPENAI_CONNECTIVITY_TEST_MAX_TOKENS
 
     try:
-        endpoint = urllib.parse.urlsplit(url)
+        from config.providers import normalize_api_dialect
+
         max_tokens = CONNECTIVITY_TEST_MAX_TOKENS
-        if endpoint.scheme.lower() == "https" and endpoint.hostname == "api.openai.com":
+        if normalize_api_dialect(dialect) == "openai":
             max_tokens = max(max_tokens, OPENAI_CONNECTIVITY_TEST_MAX_TOKENS)
         client = _ChatOpenAI(
             model=model,
@@ -122,6 +131,7 @@ async def _test_openai_compatible(url: str, api_key: str, model: str = "gpt-3.5-
             max_completion_tokens=max_tokens,
             timeout=10.0,
             max_retries=0,
+            api_protocol=dialect,
         )
         try:
             await client.ainvoke([{"role": "user", "content": "hi"}])
@@ -191,23 +201,23 @@ def _classify_openai_error(e: Exception, is_free: bool = False) -> dict:
     return {"success": False, "error": str(e), "error_code": "unknown"}
 
 
-async def _test_anthropic(url: str, api_key: str, model: str = "", is_free: bool = False) -> dict:
+async def _test_anthropic(
+    url: str, api_key: str, model: str = "", is_free: bool = False, dialect: str = "",
+) -> dict:
     """Test an Anthropic Messages API endpoint (Kimi Code / Anthropic)."""
-    from utils.llm_client import ChatAnthropic as _ChatAnthropic, _is_kimi_code_anthropic_base_url
+    from utils.llm_client import ChatAnthropic as _ChatAnthropic
     from config import CONNECTIVITY_TEST_MAX_TOKENS
+    from config.providers import is_kimi_code_dialect
 
     try:
+        kimi_code = is_kimi_code_dialect(dialect)
         test_model = str(model or "").strip()
         if not test_model:
-            if _is_kimi_code_anthropic_base_url(url):
+            if kimi_code:
                 test_model = "kimi-for-coding"
             else:
                 return {"success": False, "error": "缺少模型 ID", "error_code": "missing_params"}
-        default_headers = (
-            {"User-Agent": "claude-code/0.1.0"}
-            if _is_kimi_code_anthropic_base_url(url)
-            else None
-        )
+        default_headers = {"User-Agent": "claude-code/0.1.0"} if kimi_code else None
         client = _ChatAnthropic(
             model=test_model,
             base_url=url,
@@ -216,6 +226,7 @@ async def _test_anthropic(url: str, api_key: str, model: str = "", is_free: bool
             timeout=10.0,
             max_retries=0,
             default_headers=default_headers,
+            api_protocol=dialect,
         )
         try:
             await client.ainvoke([{"role": "user", "content": "hi"}])
@@ -608,25 +619,18 @@ def _normalize_provider_url_candidates(profile: dict[str, Any], primary_field: s
     return result
 
 
-def _looks_like_anthropic_messages_url(url: str | None) -> bool:
-    if not url:
-        return False
-    try:
-        parsed = urllib.parse.urlsplit(str(url))
-    except Exception:
-        return False
-    host = (parsed.hostname or "").lower()
-    path = parsed.path.rstrip("/").lower()
-    if host == "api.anthropic.com":
-        return True
-    return host == "api.kimi.com" and path == "/coding"
+def _speaks_anthropic_messages(dialect: str | None) -> bool:
+    """The request dialect (provider key or protocol) uses the Anthropic Messages API."""
+    from config.providers import is_anthropic_messages_dialect
+
+    return is_anthropic_messages_dialect(dialect)
 
 
-def _normalize_provider_type(profile: dict[str, Any] | None, url: str | None = None) -> str:
+def _normalize_provider_type(profile: dict[str, Any] | None, dialect: str | None = None) -> str:
     provider_type = str((profile or {}).get("provider_type") or "openai_compatible").strip().lower()
     if provider_type not in ("openai_compatible", "anthropic", "websocket", "tts", "decision", "chatgpt"):
         return "openai_compatible"
-    if provider_type == "openai_compatible" and _looks_like_anthropic_messages_url(url):
+    if provider_type == "openai_compatible" and _speaks_anthropic_messages(dialect):
         return "anthropic"
     return provider_type
 
@@ -639,6 +643,7 @@ async def _test_decision_endpoint(
     is_free: bool = False,
     profile_protocol: str = "",
     profile_model: str = "",
+    dialect: str = "",
 ) -> dict:
     """Test a native Decisions API endpoint with a minimal single-question probe."""
     import httpx
@@ -655,13 +660,14 @@ async def _test_decision_endpoint(
         resolved_protocol = infer_decision_protocol(
             model,
             url,
+            dialect=dialect,
             profile_protocol=profile_protocol,
             profile_model=profile_model,
         )
     if not is_native_decision_protocol(resolved_protocol):
-        if _looks_like_anthropic_messages_url(url):
-            return await _test_anthropic(url, api_key, model=model, is_free=is_free)
-        return await _test_openai_compatible(url, api_key, model=model, is_free=is_free)
+        if _speaks_anthropic_messages(dialect):
+            return await _test_anthropic(url, api_key, model=model, is_free=is_free, dialect=dialect)
+        return await _test_openai_compatible(url, api_key, model=model, is_free=is_free, dialect=dialect)
 
     if not str(model or "").strip():
         return {"success": False, "error": "缺少模型 ID", "error_code": "missing_params"}
@@ -677,6 +683,7 @@ async def _test_decision_endpoint(
                 "api_key": api_key,
                 "decision_protocol": resolved_protocol,
                 "decision_url": url if url.rstrip("/").lower().endswith(("/systemone", "/decisions")) else "",
+                **({"api_protocol": dialect} if dialect else {}),
             },
             timeout=10.0,
             allow_fallback=False,
@@ -733,8 +740,12 @@ async def _test_connectivity_candidates(
     voice_id: str = "",
     profile_protocol: str = "",
     profile_model: str = "",
+    dialect: str = "",
 ) -> dict:
     """Probe the candidate URLs concurrently; return the first that succeeds.
+
+    ``dialect`` is the request dialect real requests use: the provider (or
+    subscription plan) key for built-ins, the protocol for a custom API.
 
     When sub_type='vllm_omni_tts' the OpenAI Realtime session.update probe in
     _test_websocket is bypassed in favour of a lightweight handshake-and-close
@@ -792,7 +803,7 @@ async def _test_connectivity_candidates(
             finally:
                 await client.aclose()
         elif provider_type == "anthropic":
-            result = await _test_anthropic(candidate_url, api_key, model=model, is_free=is_free)
+            result = await _test_anthropic(candidate_url, api_key, model=model, is_free=is_free, dialect=dialect)
         elif provider_type == "decision":
             result = await _test_decision_endpoint(
                 candidate_url,
@@ -802,9 +813,12 @@ async def _test_connectivity_candidates(
                 is_free=is_free,
                 profile_protocol=profile_protocol,
                 profile_model=profile_model,
+                dialect=dialect,
             )
         else:
-            result = await _test_openai_compatible(candidate_url, api_key, model=model, is_free=is_free)
+            result = await _test_openai_compatible(
+                candidate_url, api_key, model=model, is_free=is_free, dialect=dialect,
+            )
         return result
 
     result = await race_candidate_requests(urls, _run_one)
@@ -874,7 +888,7 @@ def _build_save_connectivity_targets(core_cfg: dict, api_config: dict) -> dict[s
                 return
             urls = _normalize_provider_url_candidates(profile, "openrouter_url")
             model = profile.get("conversation_model", "")
-            provider_type = _normalize_provider_type(profile, urls[0] if urls else profile.get("openrouter_url", ""))
+            provider_type = _normalize_provider_type(profile, provider_key)
 
         # A single URL does not need candidate-region resolution; the page-wide check handles normal connectivity status.
         if len(urls) < 2:
@@ -893,6 +907,7 @@ def _build_save_connectivity_targets(core_cfg: dict, api_config: dict) -> dict[s
             "provider_type": provider_type,
             "is_free": profile.get("is_free_version", False),
             "label": profile.get("name", provider_key),
+            "dialect": provider_key,
         }
 
     core_provider = str(core_cfg.get("coreApi") or "qwen").strip()
@@ -1000,6 +1015,7 @@ async def _auto_resolve_provider_urls_for_save(
             target["model"],
             target["provider_type"],
             target["is_free"],
+            dialect=target.get("dialect", ""),
         )
         return target_key, result
 
@@ -1073,6 +1089,8 @@ async def test_connectivity(req: ConnectivityTestRequest) -> dict:
         provider_key = req.provider_key.strip()
         scope = req.provider_scope.strip().lower()
         url_candidates: list[str] = []
+        # Built-in providers speak their own dialect (config.providers tables).
+        probe_dialect = provider_key
 
         if scope == "core":
             providers = api_config.get("core_api_providers", {})
@@ -1090,7 +1108,7 @@ async def test_connectivity(req: ConnectivityTestRequest) -> dict:
             url_candidates = _normalize_provider_url_candidates(profile, "openrouter_url")
             # Use conversation_model as the test model (most representative)
             model = profile.get("conversation_model", "")
-            provider_type = _normalize_provider_type(profile, url_stripped)
+            provider_type = _normalize_provider_type(profile, provider_key)
             if provider_type == "chatgpt":
                 model = (req.model or "").strip()
             is_free = profile.get("is_free_version", False)
@@ -1121,6 +1139,7 @@ async def test_connectivity(req: ConnectivityTestRequest) -> dict:
             resolved_protocol = infer_decision_protocol(
                 model,
                 profile_openrouter_url,
+                dialect=provider_key,
                 profile_protocol=profile_protocol,
                 profile_model=profile_model,
             )
@@ -1195,7 +1214,7 @@ async def test_connectivity(req: ConnectivityTestRequest) -> dict:
                     if regional_url and profile_openrouter_url
                     else _normalize_provider_url_candidates(profile, "openrouter_url")
                 )
-                provider_type = _normalize_provider_type(profile, url_stripped)
+                provider_type = _normalize_provider_type(profile, provider_key)
         else:
             return {"success": False, "error": "无效的 provider_scope", "error_code": "missing_params"}
 
@@ -1212,7 +1231,7 @@ async def test_connectivity(req: ConnectivityTestRequest) -> dict:
                 url_stripped = fallback_url
                 url_candidates = _normalize_provider_url_candidates(assist_profile, "openrouter_url")
                 model = fallback_model
-                provider_type = _normalize_provider_type(assist_profile, url_stripped)
+                provider_type = _normalize_provider_type(assist_profile, provider_key)
                 _source_label = assist_profile.get("name", profile.get("name", provider_key)) + "（通过辅助端点验证）"
             else:
                 return {"success": False, "error": f"供应商 {_source_label} 暂不支持连通测试", "error_code": "missing_params"}
@@ -1230,7 +1249,11 @@ async def test_connectivity(req: ConnectivityTestRequest) -> dict:
 
         url_stripped = req.url.strip()
         url_candidates = [url_stripped]
-        provider_type = _normalize_provider_type({"provider_type": req.provider_type}, url_stripped)
+        from config.providers import custom_slot_dialect
+
+        # The same dialect the slot's real requests use (Kimi Code's endpoint included).
+        probe_dialect = custom_slot_dialect(req.api_protocol, url_stripped)
+        provider_type = _normalize_provider_type({"provider_type": req.provider_type}, probe_dialect)
         model = (req.model or ("" if provider_type == "chatgpt" else "gpt-3.5-turbo")).strip()
         is_free = bool(req.is_free)
         _source_label = _identify_provider_label(url_stripped, is_free)
@@ -1256,6 +1279,7 @@ async def test_connectivity(req: ConnectivityTestRequest) -> dict:
             voice_id=(req.voice_id or "").strip(),
             profile_protocol=profile_protocol,
             profile_model=profile_model,
+            dialect=probe_dialect,
         )
     except Exception as e:
         logger.exception("[ConnectivityTest] 未预期的异常")

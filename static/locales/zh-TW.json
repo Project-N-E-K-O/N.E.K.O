@@ -1653,6 +1653,12 @@
         "apiProtocolLabel": "介面協定",
         "apiProtocolOpenAI": "OpenAI 相容（預設，不改寫）",
         "apiProtocolChatTemplate": "llama.cpp / vLLM / SGLang（思考開關寫進 chat_template_kwargs）",
+        "apiProtocolAnthropic": "Anthropic Messages",
+        "apiProtocolGemini": "Google Gemini（原生）",
+        "apiProtocolDashscope": "阿里雲百煉（DashScope）",
+        "apiProtocolMigrationNotice": "這一格以前是依網址當作 {{provider}} 處理的。想保留 {{provider}} 的專屬設定，請在服務商下拉選單選「{{provider}}」。",
+        "apiProtocolMigrationNoticePlan": "這一格以前是依網址當作 {{provider}} 處理的。想保留 {{provider}} 的專屬設定，請在「訂閱與方案」裡啟用 {{provider}}。",
+        "apiProtocolMigrationDismiss": "知道了",
         "apiProtocolHint": "填官方網址的請直接在服務商下拉選單裡選那家；「自訂 API」只用於中轉、自架服務和本機推理引擎",
         "keyAutoFilledFromModel": "Key 跟隨已選擇的模型配置",
         "keyBook": {

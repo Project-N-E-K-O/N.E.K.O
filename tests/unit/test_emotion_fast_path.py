@@ -12,9 +12,11 @@ import pytest
 
 pytestmark = pytest.mark.unit
 
+# Slots carry the chosen provider as their request dialect (api_protocol).
 DOUBAO = {"model": "doubao-seed-2-0-mini-260428", "base_url": "https://ark.cn-beijing.volces.com/api/v3",
-          "api_key": "ak", "provider_type": "openai_compatible"}
-OTHER = {"model": "glm-4.7-flash", "base_url": "https://open.bigmodel.cn/api/paas/v4", "api_key": "k"}
+          "api_key": "ak", "provider_type": "openai_compatible", "api_protocol": "doubao"}
+OTHER = {"model": "glm-4.7-flash", "base_url": "https://open.bigmodel.cn/api/paas/v4", "api_key": "k",
+         "api_protocol": "glm"}
 
 
 class _Request:
@@ -95,8 +97,12 @@ def test_first_token_candidates_merge_by_label(em):
 def test_first_token_reading_is_doubao_chat_only(em):
     assert em.ed.first_token_reading_usable(DOUBAO)
     assert not em.ed.first_token_reading_usable(OTHER)
-    assert not em.ed.first_token_reading_usable({**DOUBAO, "base_url": "https://ark.cn-beijing.volces.com/api/coding/v3"})
-    assert not em.ed.first_token_reading_usable({**DOUBAO, "base_url": "https://www.lanlan.tech/text/v1"})
+    assert not em.ed.first_token_reading_usable({**DOUBAO, "base_url": "https://ark.cn-beijing.volces.com/api/coding/v3",
+                                                 "api_protocol": "ark_coding_plan"})
+    assert not em.ed.first_token_reading_usable({**DOUBAO, "base_url": "https://www.lanlan.tech/text/v1",
+                                                 "api_protocol": "free"})
+    # A custom slot on Ark's address is not the Doubao provider.
+    assert not em.ed.first_token_reading_usable({**DOUBAO, "api_protocol": ""})
 
 
 # ── decision question (D21) ──────────────────────────────────────────
@@ -522,11 +528,12 @@ def test_a_collected_reaction_cancels_its_timer(em, monkeypatch):
     assert got == {"emoji": "🫠", "author": "NEKO"} and token not in em.ed._expiry
 
 
-@pytest.mark.parametrize("protocol", ["chat_template", None])
+@pytest.mark.parametrize("protocol", ["chat_template", "glm", None])
 def test_fast_path_carries_the_slot_api_protocol(em, monkeypatch, protocol):
     # The fast path must see the same api_protocol as the slow path, or a
     # chat_template slot would think on the emotion calls only.
-    em.chat_config = {**OTHER, "provider_type": "openai_compatible"}
+    em.chat_config = {k: v for k, v in OTHER.items() if k != "api_protocol"}
+    em.chat_config["provider_type"] = "openai_compatible"
     if protocol:
         em.chat_config["api_protocol"] = protocol
     seen: list = []

@@ -184,6 +184,7 @@ class TestSchemaValidation:
             "https://api.kimi.com/coding",
             "sk-test",
             model="kimi-for-coding",
+            dialect="kimi_code",
         )
 
         assert result["success"] is True
@@ -207,7 +208,7 @@ class TestSchemaValidation:
         """With multiple built-in assist-provider URL candidates, any successful candidate returns an available URL."""
         calls = []
 
-        async def fake_test(url, api_key, model="gpt-3.5-turbo", is_free=False):
+        async def fake_test(url, api_key, model="gpt-3.5-turbo", is_free=False, dialect=""):
             calls.append(url)
             if "dashscope-us.aliyuncs.com" in url:
                 return {"success": True}
@@ -243,7 +244,7 @@ class TestSchemaValidation:
         assert "https://dashscope-us.aliyuncs.com/compatible-mode/v1" in calls
 
     async def test_builtin_assist_infers_anthropic_probe_from_url(self):
-        """Built-in Anthropic URLs without provider_type still use the Anthropic probe."""
+        """The built-in Claude provider uses the Anthropic probe even without provider_type (by its key)."""
         fake_config = {
             "assist_api_providers": {
                 "claude": {
@@ -274,49 +275,44 @@ class TestSchemaValidation:
             "sk-anthropic",
             model="claude-sonnet-test",
             is_free=False,
+            dialect="claude",
         )
         mock_openai.assert_not_awaited()
 
-    async def test_builtin_assist_keeps_kimi_coding_v1_on_openai_probe(self):
-        """Kimi's documented /coding/v1 OpenAI-compatible URL must not be treated as Messages API."""
-        fake_config = {
-            "assist_api_providers": {
-                "kimi_code": {
-                    "name": "Kimi Code",
-                    "openrouter_url": "https://api.kimi.com/coding/v1",
-                    "conversation_model": "kimi-for-coding",
-                }
-            }
-        }
+    async def test_custom_kimi_coding_v1_without_protocol_uses_openai_probe(self):
+        """A custom URL is probed the way its protocol says, never by the address: Kimi's
+        documented /coding/v1 OpenAI-compatible URL (and even /coding) with the default
+        protocol gets the OpenAI probe; the anthropic protocol gets the Messages probe."""
+        for url, protocol, anthropic, dialect in (
+            ("https://api.kimi.com/coding/v1", "", False, ""),
+            ("https://api.kimi.com/coding", "", False, ""),
+            ("https://api.anthropic.com/v1", "", False, ""),
+            ("https://gateway.example.test/v1", "anthropic", True, "anthropic"),
+            # The anthropic protocol on Kimi Code's coding endpoint probes as Kimi Code
+            # (its User-Agent), like the slot's real requests.
+            ("https://api.kimi.ai/coding", "anthropic", True, "kimi_code"),
+        ):
+            with patch(
+                "main_routers.config_router.connectivity._test_anthropic",
+                new=AsyncMock(return_value={"success": True}),
+            ) as mock_anthropic, patch(
+                "main_routers.config_router.connectivity._test_openai_compatible",
+                new=AsyncMock(return_value={"success": True}),
+            ) as mock_openai:
+                req = ConnectivityTestRequest(url=url, api_key="sk-kimi", model="kimi-for-coding",
+                                              api_protocol=protocol)
+                result = await _endpoint_test_connectivity(req)
 
-        with patch("utils.api_config_loader.get_config", return_value=fake_config), patch(
-            "main_routers.config_router.connectivity._test_anthropic",
-            new=AsyncMock(return_value={"success": True}),
-        ) as mock_anthropic, patch(
-            "main_routers.config_router.connectivity._test_openai_compatible",
-            new=AsyncMock(return_value={"success": True}),
-        ) as mock_openai:
-            req = ConnectivityTestRequest(
-                provider_key="kimi_code",
-                provider_scope="assist",
-                api_key="sk-kimi",
-            )
-            result = await _endpoint_test_connectivity(req)
-
-        assert result["success"] is True
-        mock_openai.assert_awaited_once_with(
-            "https://api.kimi.com/coding/v1",
-            "sk-kimi",
-            model="kimi-for-coding",
-            is_free=False,
-        )
-        mock_anthropic.assert_not_awaited()
+            assert result["success"] is True
+            probe, other = (mock_anthropic, mock_openai) if anthropic else (mock_openai, mock_anthropic)
+            probe.assert_awaited_once_with(url, "sk-kimi", model="kimi-for-coding", is_free=False, dialect=dialect)
+            other.assert_not_awaited()
 
     async def test_builtin_mimo_assist_accepts_token_plan_url_override(self):
         """MiMo Token Plan may override the built-in MiMo assist endpoint."""
         calls = []
 
-        async def fake_test(url, api_key, model="gpt-3.5-turbo", is_free=False):
+        async def fake_test(url, api_key, model="gpt-3.5-turbo", is_free=False, dialect=""):
             calls.append((url, api_key, model))
             return {"success": True}
 
@@ -489,7 +485,7 @@ class TestSchemaValidation:
         """Saving configuration automatically probes URL candidates and persists the successful URL."""
         calls = []
 
-        async def fake_test(url, api_key, model="gpt-3.5-turbo", is_free=False):
+        async def fake_test(url, api_key, model="gpt-3.5-turbo", is_free=False, dialect=""):
             calls.append((url, api_key, model))
             if "dashscope-us.aliyuncs.com" in url:
                 return {"success": True}
@@ -967,17 +963,18 @@ class TestOpenAICompatibleErrors:
     """
 
     @pytest.mark.parametrize(
-        ("url", "official_openai"),
+        ("url", "dialect", "official_openai"),
         [
-            ("https://api.openai.com/v1", True),
-            ("https://API.OPENAI.COM/v1/", True),
-            ("https://api.example.com/v1", False),
-            ("https://api.openai.com.example.com/v1", False),
-            ("https://api.openai.com@api.example.com/v1", False),
-            ("http://api.openai.com/v1", False),
+            # The OpenAI provider's budget follows the provider, not the address.
+            ("https://api.openai.com/v1", "openai", True),
+            ("https://API.OPENAI.COM/v1/", "openai", True),
+            ("https://api.example.com/v1", "", False),
+            ("https://api.openai.com/v1", "", False),
+            ("https://api.example.com/v1", "qwen", False),
+            ("http://api.openai.com/v1", "", False),
         ],
     )
-    async def test_probe_output_budget_on_wire(self, url, official_openai):
+    async def test_probe_output_budget_on_wire(self, url, dialect, official_openai):
         """Exercise the real project client and SDK against a local transport.
 
         The simulated OpenAI response reproduces #3640 when a one-token
@@ -1006,7 +1003,7 @@ class TestOpenAICompatibleErrors:
 
         transport = httpx.MockTransport(handle)
         with patch("openai.DefaultAsyncHttpxClient", side_effect=lambda **_: httpx.AsyncClient(transport=transport)):
-            result = await _test_openai_compatible(url, "sk-test-only", "gpt-5.6-luna")
+            result = await _test_openai_compatible(url, "sk-test-only", "gpt-5.6-luna", dialect=dialect)
 
         assert result["success"] is True
         assert len(requests) == 1
@@ -1278,7 +1275,7 @@ class TestConcurrency:
         """Multiple openai_compatible requests run concurrently via asyncio.gather."""
         call_count = 0
 
-        async def mock_test_openai(url, api_key, model="", is_free=False):
+        async def mock_test_openai(url, api_key, model="", is_free=False, dialect=""):
             nonlocal call_count
             call_count += 1
             await asyncio.sleep(0.05)  # simulate network latency
@@ -1334,7 +1331,7 @@ class TestConcurrency:
 
     async def test_concurrent_mixed_requests(self):
         """Mixed openai_compatible and websocket requests run concurrently."""
-        async def mock_test_openai(url, api_key, model="", is_free=False):
+        async def mock_test_openai(url, api_key, model="", is_free=False, dialect=""):
             await asyncio.sleep(0.05)
             return {"success": True}
 
@@ -1376,7 +1373,7 @@ class TestConcurrency:
         """Concurrent requests where some fail — failures don't block others."""
         call_order = []
 
-        async def mock_test_openai(url, api_key, model="", is_free=False):
+        async def mock_test_openai(url, api_key, model="", is_free=False, dialect=""):
             call_order.append(url)
             await asyncio.sleep(0.05)
             if "fail" in url:
@@ -1464,7 +1461,7 @@ class TestEndpointExceptionHandling:
             await _endpoint_test_connectivity(req)
             # Verify is_free=True was passed
             mock_http.assert_awaited_once_with(
-                "https://api.example.com/v1", "sk-free", model="gpt-3.5-turbo", is_free=True
+                "https://api.example.com/v1", "sk-free", model="gpt-3.5-turbo", is_free=True, dialect=""
             )
 
 

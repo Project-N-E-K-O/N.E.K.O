@@ -148,8 +148,9 @@ class ModelConfig(_Strict):
     # Travels inside the start command only; never read from argv or the environment.
     api_key: str | None = Field(default=None, repr=False)
     provider_type: str | None = None
-    # Interface protocol of a custom API slot (config.providers.API_PROTOCOLS);
-    # left out of the start command when unset, which then reads as before.
+    # Request dialect of the slot (config.providers.normalize_api_dialect): the
+    # chosen provider key, or a custom slot's protocol; provider-specific request
+    # shaping is looked up by it. Left out of the start command when unset.
     api_protocol: str | None = Field(default=None, exclude_if=lambda value: value is None)
     context_window: int = Field(default=128_000, ge=MIN_CONTEXT_WINDOW)
     # The length of the conversation from which it is summed up, for the

@@ -458,7 +458,7 @@ async def structured_json_completion(cfg, system_prompt, content, job, validate,
     """
     from utils.llm_client import create_chat_llm_async
     from utils.llm_client.anthropic_client import _is_anthropic_endpoint
-    options = {} if _is_anthropic_endpoint(cfg.get('base_url'), cfg.get('provider_type')) else {"response_format": {"type": "json_object"}}
+    options = {} if _is_anthropic_endpoint(provider_type=cfg.get('provider_type'), dialect=cfg.get('api_protocol')) else {"response_format": {"type": "json_object"}}
     cache_flags = {} if cache_system_prompt is None else {
         "explicit_cache": bool(cache_system_prompt), "cache_conversation": False}
     from main_logic.mini_game_sdk.structured_output import (
