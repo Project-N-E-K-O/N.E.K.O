@@ -171,6 +171,18 @@ _CLAIM_SELECT_SQL = (
 )
 
 
+def _rendered_first_line(items: Sequence[dict[str, Any]]) -> str:
+    """The line ``_prepare_turn`` puts right under the intro for these rows: the first message, else the first wake."""
+    ordered = sorted(items, key=lambda it: int(it["id"]))
+    regular = [it for it in ordered if not it.get("is_system_wake")]
+    first = regular[0] if regular else ordered[0]
+    if regular:
+        rendered = f"[{first['event_id']}] {first.get('sender_name') or first['sender_id']}: {first['text'] or ''}"
+    else:
+        rendered = f"[Governance update] {first['text'] or ''}"
+    return (rendered.splitlines() or [""])[0]
+
+
 class _LeaseLostError(RuntimeError):
     """The rows of a claim are no longer running under its lease (taken back meanwhile)."""
 
@@ -4858,30 +4870,26 @@ class ExternalChannelAdapter:
                 }
                 for r in ended
             )
-        members.sort(key=lambda it: int(it["id"]))
-        regular = [it for it in members if not it.get("is_system_wake")]
-        first = regular[0] if regular else members[0]
-        if regular:
-            rendered = f"[{first['event_id']}] {first.get('sender_name') or first['sender_id']}: {first['text'] or ''}"
-        else:
-            rendered = f"[Governance update] {first['text'] or ''}"
-        # The batch's own first line as the prompt rendered it (``_prepare_turn``), right under
-        # the incoming section's intro line: a regular batch holds no wakes, so its first
-        # regular message is the line the builder put there.
-        first_line = (rendered.splitlines() or [""])[0]
-        intro_line = CHANNEL_INCOMING_INTRO_TEMPLATE.format(chat_type=first["chat_type"], platform=first["platform"])
+        # The batch's first line as a prompt rendered it (``_prepare_turn``), right under the
+        # incoming section's intro line: messages come before wakes, so a batch's first message
+        # is the line the builder put there. Two renderings may have reached the record: the
+        # claim as first given (with rows the retention ended since), and the rows still in it
+        # (given again after a restart that found nothing recorded).
+        first_lines = {_rendered_first_line(members), _rendered_first_line(list(claim.items))}
+        sample = claim.items[0]
+        intro_line = CHANNEL_INCOMING_INTRO_TEMPLATE.format(chat_type=sample["chat_type"], platform=sample["platform"])
         path = Path(session_dir) / TRANSCRIPT_NAME
         max_bytes = int(settings.SESSION_RECORD_MAX_BYTES)
 
         def scan() -> bool:
             # Only a prompt given to the session counts, and in it only the intro line followed
-            # by a whole line equal to the batch's first line: a tool result (a channel search),
-            # an older message that mentions the same id or carries a line of the same shape in
-            # its text does not. A first line cut by the prompt's token budget does not match
-            # either: the batch is then given again, the side that loses nothing.
+            # by a whole line equal to one of the batch's first lines: a tool result (a channel
+            # search), an older message that mentions the same id or carries a line of the same
+            # shape in its text does not. A first line cut by the prompt's token budget does not
+            # match either: the batch is then given again, the side that loses nothing.
             for text in records.prompts_given(path, max_bytes=max_bytes):
                 lines = text.splitlines()
-                if any(lines[i] == first_line and lines[i - 1] == intro_line for i in range(1, len(lines))):
+                if any(lines[i] in first_lines and lines[i - 1] == intro_line for i in range(1, len(lines))):
                     return True
             return False
 

@@ -1470,3 +1470,33 @@ async def test_a_claim_whose_first_message_expired_is_still_recognised_after_a_s
         assert (await message_state(host2.ledger, b))["outcome"] == "replied"
     finally:
         await host2.shutdown()
+
+
+
+@pytest.mark.asyncio
+async def test_a_claim_given_again_without_its_expired_first_message_is_recognised_after_a_second_interruption(
+    tmp_path: Path,
+) -> None:
+    """Nothing recorded and the first message expired: the rest is given again (under its own first
+    line), cut off again, and the second restart recognises that prompt."""
+    root = tmp_path / "host"
+    now = [_START]
+    turns1 = _Turns(block=True, record="full")
+    host1 = await _open_host(root, now, turns1)
+    old = now[0] - float(settings.MESSENGER_OUTBOX_TTL_SECONDS) - 60.0
+    a = await store_message(host1.ledger, external_message_id="m_gone_a", text="old first", lease_token="tok_gone",
+                            interruptions=1, created_at=old, **_DM_COMMON)
+    b = await store_message(host1.ledger, external_message_id="m_gone_b", text="newer second",
+                            lease_token="tok_gone", interruptions=1, created_at=now[0], **_DM_COMMON)
+    await host1.channel_adapter.kick_pending_channels()
+    await _wait_for(turns1.started)
+    assert len(turns1.prompts) == 1 and "newer second" in turns1.prompts[0] and "old first" not in turns1.prompts[0]
+
+    turns2 = _Turns(record="full")
+    host2 = await _restart(host1, root, now, turns2)
+    try:
+        assert turns2.prompts == [CHANNEL_TURN_INTERRUPTED_NOTICE]
+        assert (await message_state(host2.ledger, a))["status"] == "done"
+        assert (await message_state(host2.ledger, b))["outcome"] == "replied"
+    finally:
+        await host2.shutdown()
