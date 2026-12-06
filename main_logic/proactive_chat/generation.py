@@ -2681,7 +2681,11 @@ _PROACTIVE_BRACKET_TAG_RE = re.compile(
 
 # Markdown link target right after a ``[label]``; matched at an explicit pos.
 # Only URL-like targets count, so ``[屏幕](笑)`` is still a leaked label.
-_PROACTIVE_LINK_TARGET_PATTERN = r"\((?:[a-z][a-z0-9+.-]*://|www\.|/|#)[^()\s]*\)"
+# One level of balanced parentheses is allowed inside the URL, as in
+# ``https://en.wikipedia.org/wiki/Plug-in_(computing)``.
+_PROACTIVE_LINK_TARGET_PATTERN = (
+    r"\((?:[a-z][a-z0-9+.-]*://|www\.|/|#)(?:[^()\s]|\([^()\s]*\))*\)"
+)
 _PROACTIVE_LINK_TARGET_RE = re.compile(_PROACTIVE_LINK_TARGET_PATTERN, re.I)
 
 

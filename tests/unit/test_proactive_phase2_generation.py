@@ -292,6 +292,10 @@ def test_phase2_replays_model_parenthesized_source_label():
         ("[Screen](lol) still up?", "(lol) still up?"),
         ("[屏幕/设置](www.example.org) 里能改。", "[屏幕/设置](www.example.org) 里能改。"),
         ("[屏幕/插件](/settings) 里能改。", "[屏幕/插件](/settings) 里能改。"),
+        (
+            "[屏幕/插件](https://en.wikipedia.org/wiki/Plug-in_(computing)) 看看这个。",
+            "[屏幕/插件](https://en.wikipedia.org/wiki/Plug-in_(computing)) 看看这个。",
+        ),
         ("给你推荐一首歌：", "给你推荐一首歌："),
         ("Guess what:", "Guess what:"),
         ("（屏幕）看起来有点亮。\n插件安装好了。", "（屏幕）看起来有点亮。\n插件安装好了。"),
@@ -358,16 +362,17 @@ async def test_phase2_pass_revealed_by_unwrapping_is_not_delivered(monkeypatch, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("tag", ["[CHAT]", ""])
 @pytest.mark.parametrize(
-    "raw",
+    "body",
     [
-        "[CHAT][屏幕/插件](https://example.org) 里能改。",
         "[屏幕/插件](https://example.org) 里能改。",
+        "[屏幕/插件](https://en.wikipedia.org/wiki/Plug-in_(computing)) 看看这个。",
     ],
 )
-async def test_phase2_keeps_first_line_markdown_link(monkeypatch, raw):
+async def test_phase2_keeps_first_line_markdown_link(monkeypatch, tag, body):
     _patch_runtime_guards(monkeypatch)
-    body = "[屏幕/插件](https://example.org) 里能改。"
+    raw = tag + body
     for chunks in ([raw], list(raw)):
         generated = await _generate(
             _FakeManager(), chunks, expects_source_tag=raw.startswith("[CHAT]"),
