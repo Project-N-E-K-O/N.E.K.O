@@ -51,6 +51,9 @@ async function setup(page: Page) {
   await page.route('**/console/waits*', (route) =>
     route.fulfill({ json: { success: true, waits: [], more: false } })
   )
+  await page.route('**/console/commissions?*', (route) =>
+    route.fulfill({ json: { success: true, commissions: [] } })
+  )
 }
 
 test('registered artwork keeps the original hit boxes, shows distinct work actions, and retains SVG fallback', async ({
@@ -99,6 +102,12 @@ test('registered artwork keeps the original hit boxes, shows distinct work actio
     const figure = page.locator(`[data-cat="${role}"] .figure`)
     const size = await figure.evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight }))
     expect(size).toEqual({ width: role === 'boss' ? 54 : 42, height: role === 'boss' ? 54 : 42 })
+    for (const selector of ['.body-motion', '.visual-stack', '[data-layer="base"]']) {
+      const innerSize = await figure
+        .locator(selector)
+        .evaluate((el) => ({ width: el.clientWidth, height: el.clientHeight }))
+      expect(innerSize).toEqual(size)
+    }
     expect(
       await figure
         .locator('.visual-stack')
@@ -163,8 +172,10 @@ test('questions start as labels, expand one across territories, close with Escap
     .poll(() => page.locator('[data-cat="one"]').evaluate((el) => (el as HTMLElement).style.top))
     .toBe('80%')
   await expect(page.locator('[data-ask-bubble]')).toHaveCount(0)
-  await label('one').click()
+  await label('one').focus()
+  await page.keyboard.press('Enter')
   await expect(page.locator('[data-ask-of="one"] [data-ask-bubble]')).toBeVisible()
+  await expect(page.locator('[data-ask-of="one"] [data-testid="bubble-close"]')).toBeFocused()
   const bounds = await page.locator('[data-ask-of="one"] [data-ask-bubble]').evaluate((el) => {
     const box = el.getBoundingClientRect()
     const land = el.closest('[data-territory]')!.getBoundingClientRect()
@@ -204,6 +215,54 @@ test('questions start as labels, expand one across territories, close with Escap
       .locator('[data-testid="colony-field"]')
       .evaluate((el) => el.scrollWidth <= el.clientWidth + 1)
   ).toBe(true)
+})
+
+test('a crowded question keeps a focusable local entrance that opens the full dialog on demand', async ({
+  page,
+}) => {
+  await setup(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const middle = { ...askCard('middle'), avatar: 'worker', preset: 'worker', leader: false }
+  await page.route('**/console/board*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        revision: 'column',
+        projects: [project('Column', [card('top', 'worker'), middle, card('bottom', 'general')])],
+        loose: [],
+      },
+    })
+  )
+  await page.route('**/console/colony/layout*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        positions: { top: { x: 50, y: 30 }, middle: { x: 50, y: 50 }, bottom: { x: 50, y: 70 } },
+      },
+    })
+  )
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  const entrance = page.locator('[data-ask-fallback="middle"]')
+  await expect(entrance).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  const overlapsCat = await entrance.evaluate((el) => {
+    const box = el.getBoundingClientRect()
+    return [...el.closest('[data-territory]')!.querySelectorAll('[data-cat]')].some((cat) => {
+      const other = cat.getBoundingClientRect()
+      return (
+        box.left < other.right &&
+        box.right > other.left &&
+        box.top < other.bottom &&
+        box.bottom > other.top
+      )
+    })
+  })
+  expect(overlapsCat).toBe(false)
+  await entrance.focus()
+  await expect(entrance).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.locator('[data-ask-bubble]')).toHaveCount(0)
 })
 
 test('an oversized question opens the existing full dialog only after a label click', async ({

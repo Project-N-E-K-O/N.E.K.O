@@ -2,7 +2,7 @@
   <ColonyFigure
     v-if="!kind || failed"
     :avatar="avatar"
-    :look="look"
+    :look="look === 'landing' || look === 'resolving' ? 'working' : look"
     :leader="leader"
     :style="look === 'unborn' ? { opacity: 0.45, filter: 'grayscale(1)' } : undefined"
   />

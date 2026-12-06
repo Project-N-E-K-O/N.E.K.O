@@ -41,7 +41,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { BoardAsk } from '@/api/console'
 import {
@@ -60,8 +60,9 @@ import type { GivenAnswer } from '../ask'
 // `room`: how wide it may be, where the territory is narrower than it draws itself. `shift`: how far it is moved sideways from above the familiar, to stay within the territory; its pointer stays above the familiar.
 /** `place`: the commission that asks, where the page keeps which question each showed last (`rememberAsks`). */
 const props = defineProps<{ ask: BoardAsk; name: string; busy: string; error: string; below?: boolean; shift?: number; room?: number; place?: string | null; collapsible?: boolean }>()
-const emit = defineEmits<{ answer: [given: GivenAnswer]; more: []; close: [] }>()
+const emit = defineEmits<{ answer: [given: GivenAnswer]; more: []; close: []; ready: [] }>()
 const { t, te } = useI18n()
+onMounted(() => emit('ready'))
 function onKeydown(event: KeyboardEvent) {
   if (props.collapsible && event.key === 'Escape') { event.preventDefault(); emit('close') }
 }

@@ -475,6 +475,25 @@ describe('where the cards are shown', () => {
     expect(container.querySelector('[data-ask-bubble]')).toBeNull()
   })
 
+  it('keeps a crowded question reachable through its own territory fallback button', async () => {
+    const more: string[] = []
+    const members = [member({ id: 'top', look: 'idle' }), member({ ask: permission(), commission: 'c1' }), member({ id: 'bottom', look: 'idle' })]
+    const { container } = await mount(ColonyTerritory, {
+      territory: { key: 'project:column', name: 'column', loose: false, members },
+      hostPositions: { top: { x: 0.5, y: 0.3 }, s1: { x: 0.5, y: 0.5 }, bottom: { x: 0.5, y: 0.7 } },
+      onAsk: (id: string) => more.push(id),
+    })
+    const entrance = container.querySelector<HTMLButtonElement>('[data-ask-fallback="s1"]')!
+    expect(entrance).toBeTruthy()
+    expect(entrance.closest('[data-territory]')).toBeTruthy()
+    entrance.focus()
+    expect(document.activeElement).toBe(entrance)
+    expect(more).toEqual([])
+    await press(entrance)
+    expect(more).toEqual(['s1'])
+    expect(container.querySelector('[data-ask-bubble]')).toBeNull()
+  })
+
   it('folds a replacement question instead of reopening it under an old click', async () => {
     const one = member({ ask: permission(), commission: 'c1' })
     const { container, state } = await mount(ColonyTerritory, {

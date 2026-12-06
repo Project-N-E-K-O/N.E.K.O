@@ -57,6 +57,7 @@ interface Member {
 }
 interface Placement {
   labels: Record<string, AskSpot>
+  fallbacks: string[]
   card: { id: string; spot: AskSpot; width: number; anchor: number } | null
 }
 
@@ -70,7 +71,7 @@ export function useAskPlacement(options: {
   size: () => Bounds
   noRoom: (id: string) => void
 }) {
-  const placement = ref<Placement>({ labels: {}, card: null })
+  const placement = ref<Placement>({ labels: {}, fallbacks: [], card: null })
   let frame = 0
   let last = 0
   let fingerprint = ''
@@ -112,6 +113,7 @@ export function useAskPlacement(options: {
       )
     }
     const labels: Record<string, AskSpot> = {}
+    const fallbacks: string[] = []
     const occupied: AskRect[] = []
     for (const member of options.asking.value) {
       const node = [...host.querySelectorAll<HTMLElement>('[data-ask-label]')].find(
@@ -129,7 +131,7 @@ export function useAskPlacement(options: {
       if (spot) {
         labels[member.id] = spot
         occupied.push(spot)
-      }
+      } else fallbacks.push(member.id)
     }
     let card: Placement['card'] = null
     const id = options.opened.value
@@ -153,7 +155,7 @@ export function useAskPlacement(options: {
         else options.noRoom(id)
       }
     }
-    const next = { labels, card }
+    const next = { labels, fallbacks, card }
     const key = JSON.stringify(next)
     if (key !== fingerprint) {
       fingerprint = key

@@ -23,6 +23,7 @@
 }
 .body-motion {
   position: relative;
+  display: block;
   width: 100%;
   height: 100%;
   filter: drop-shadow(0 3px 2px #23345218);

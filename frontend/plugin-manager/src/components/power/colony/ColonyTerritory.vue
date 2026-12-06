@@ -2,7 +2,7 @@
   <section
     ref="land"
     class="land"
-    :class="{ 'land--loose': territory.loose }"
+    :class="{ 'land--loose': territory.loose, 'land--ask-overflow': fallbackAsks.length }"
     :style="{ width: `${size.width}px`, height: `${size.height}px` }"
     :data-territory="territory.key"
   >
@@ -64,13 +64,20 @@
         :ask="member.ask!" :name="member.name" :busy="answering?.[member.commission ?? ''] ?? ''" :error="failed?.[member.commission ?? ''] ?? ''"
         :below="askPlacement.card?.spot.below" :room="room" :place="member.commission"
         :style="askStyle(member.id, false)"
-        @answer="emit('answer', member.id, $event)" @more="showQuestion(member.id)" @close="closeCard(member.id)"
+        @answer="emit('answer', member.id, $event)" @more="showQuestion(member.id)" @close="closeCard(member.id)" @ready="focusCard(member.id)"
       />
       <!-- Questions stay compact until explicitly opened. -->
       <button
         v-show="askPlacement.card?.id !== member.id" type="button" :style="{ ...ASK_LABEL, ...askStyle(member.id, true) }" data-testid="ask-label" :data-ask-label="member.id"
         :aria-label="t('power.colony.askLabel', { name: member.name })" :aria-controls="opened === member.id ? `colony-question-${member.id}` : undefined" :aria-expanded="askPlacement.card?.id === member.id" @pointerdown.stop @click.stop="openCard(member.id)"
       >{{ t('power.colony.waitingBubble') }}</button>
+    </div>
+    <!-- A local, keyboard-accessible question entrance when the ellipse has no clear label slot. -->
+    <div v-if="fallbackAsks.length" class="ask-overflow">
+      <button
+        v-for="member in fallbackAsks" :key="member.id" type="button" :data-ask-fallback="member.id"
+        :aria-label="t('power.colony.askLabel', { name: member.name })" @pointerdown.stop @click.stop="showQuestion(member.id)"
+      >{{ member.name }} · {{ t('power.colony.waitingBubble') }}</button>
     </div>
   </section>
 </template>
@@ -257,11 +264,21 @@ const { placement: askPlacement, measure: measureAsks, style: askStyle } = useAs
   land, members: shown, asking, opened, origin: at, size: () => size.value,
   noRoom: showQuestion,
 })
+const fallbackAsks = computed(() => asking.value.filter(member => askPlacement.value.fallbacks.includes(member.id) && askPlacement.value.card?.id !== member.id))
 function showQuestion(id: string) { opened.value = ''; emit('ask', id) }
 async function openCard(id: string) {
   opened.value = id
   await nextTick()
   measureAsks()
+}
+async function focusCard(id: string) {
+  await nextTick()
+  if (opened.value !== id) return
+  measureAsks()
+  await nextTick()
+  if (opened.value !== id || askPlacement.value.card?.id !== id) return
+  const card = [...land.value?.querySelectorAll<HTMLElement>('[data-ask-of]') ?? []].find(el => el.dataset.askOf === id)
+  card?.querySelector<HTMLButtonElement>('[data-testid="bubble-close"]')?.focus({ preventScroll: true })
 }
 async function closeCard(id: string) {
   opened.value = ''
@@ -538,6 +555,10 @@ onBeforeUnmount(() => {
 <style scoped>
 .land { position: relative; flex: none; max-width: 100%; border-radius: 50%; border: 1.5px dashed var(--el-border-color); background: var(--el-fill-color-lighter); touch-action: none; user-select: none; }
 .land--loose { border-style: dotted; }
+.land--ask-overflow { margin-bottom: 56px; }
+.ask-overflow { position: absolute; top: calc(100% + 6px); left: 0; right: 0; display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; max-height: 48px; overflow: auto; }
+.ask-overflow button { max-width: 100%; padding: 1px 7px; border: 1px solid var(--el-color-warning); border-radius: 9px; background: var(--el-color-warning-light-9); color: var(--el-text-color-primary); font: inherit; font-size: 11px; cursor: pointer; overflow-wrap: anywhere; }
+.ask-overflow button:focus-visible { outline: 2px solid var(--el-color-primary); outline-offset: -2px; }
 .land-name { position: absolute; top: 6px; left: 50%; transform: translateX(-50%); margin: 0; padding: 0 10px; font-size: 13px; font-weight: 600; white-space: nowrap; max-width: 70%; overflow: hidden; text-overflow: ellipsis; color: var(--el-text-color-secondary); background: var(--el-bg-color); border-radius: 10px; }
 .lines { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .lines line { stroke: var(--el-color-primary); stroke-width: 2; stroke-dasharray: 5 5; }

@@ -30,6 +30,19 @@ afterEach(() => {
 })
 
 describe('familiar artwork', () => {
+  it.each(['landing', 'resolving'] as const)(
+    'preserves the original work animation when %s falls back to SVG',
+    async (look) => {
+      const { host, state } = await mount()
+      state.look = look
+      await nextTick()
+      expect(host.querySelector('.pose-delivering')).toBeTruthy()
+      host.querySelector('img')!.dispatchEvent(new Event('error'))
+      await nextTick()
+      expect(host.querySelector('svg.cat-svg')).toBeTruthy()
+      expect(host.querySelector('.figure--working')).toBeTruthy()
+    }
+  )
   it('falls back to the retained SVG when an image fails, and retries for a different avatar', async () => {
     const { host, state } = await mount()
     expect(host.querySelector('[data-layer="hardhat"]')).toBeTruthy()
