@@ -6,8 +6,6 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from typing import Any, Deque, Dict, Optional
 
-from plugin.logging_config import logger
-
 
 @dataclass
 class TopicStore:

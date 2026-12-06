@@ -20,9 +20,8 @@ Access paths:
 import asyncio
 import json
 import mimetypes
-import os
 import re
-from collections.abc import Awaitable, Mapping
+from collections.abc import Awaitable
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlparse

@@ -2,10 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-try:
-    import tomllib
-except ModuleNotFoundError:  # pragma: no cover - Python < 3.11
-    import tomli as tomllib  # type: ignore[no-redef]
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Mapping

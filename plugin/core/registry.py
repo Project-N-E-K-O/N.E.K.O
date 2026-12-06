@@ -7,7 +7,6 @@ import hashlib
 from types import SimpleNamespace
 import inspect
 import os
-import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Callable, Mapping, Type, Optional, Iterable, cast

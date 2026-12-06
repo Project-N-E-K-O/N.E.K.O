@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
 
 from plugin.core.call_registry import CallLink, Origin, delivery_link
 from plugin.server.application.plugins.dispatch_service import PluginDispatchService

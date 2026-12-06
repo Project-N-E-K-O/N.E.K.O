@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, unquote
 
-from plugin._types.models import PluginUiSurface, PluginUiWarning
+from plugin._types.models import PluginUiWarning
 from plugin.utils import parse_bool_config
 
 SURFACE_KINDS = {"panel", "guide", "docs"}
