@@ -15,7 +15,7 @@ Covers:
 5. Two-tier dialectic synthesis (watermark-gated incremental 24h update with
    cold-start conservatism, clinical-label rejection, evidence_id validation,
    TTL expiry, weaken/expire removal; weekly thinking-on calibration).
-6. Consumer token-budgeted slices (dialog <= 250 tok, proactive_p1 <= 200 tok,
+6. Consumer token-budgeted slices (dialog <= 400 tok, proactive_p1 <= 200 tok,
    proactive_p2 <= 200 tok), /new_dialog and /user_profile routes, post_turn
    activity hook, idle maintenance hook, and proactive Phase 1 / Phase 2 /
    Messenger Cat integration.
@@ -28,6 +28,8 @@ import os
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+
+import pytest
 
 from config import (
     USER_PROFILE_COLD_START_MIN_EVIDENCE,
@@ -538,6 +540,28 @@ def test_synthesis_prompts_ask_for_short_entries_and_anchor_relative_dates():
         assert rendered.startswith("2027-03-08") and names[0] in rendered, lang
     assert pup.format_user_profile_today(date(2027, 3, 12), "zh") == "2027-03-12（星期五）"
     assert pup.format_user_profile_today(date(2027, 3, 12), "zh_CN") == "2027-03-12（星期五）"
+
+
+@pytest.mark.parametrize("template,min_shown", [
+    # About 27 tokens each, a little over the recorded average (about 24).
+    ("第{i}件事：最近常在{place}和同事老周聊起周末去哪里打羽毛球的安排", 12),
+    # About 20 tokens each, what the one-short-sentence rule asks for.
+    ("第{i}件事：常在{place}和老周聊周末去哪打羽毛球", 16),
+])
+def test_dialog_budget_fits_most_of_a_full_profile(template, min_shown):
+    # Recorded long runs held 15 to 21 entries in these three groups; the old
+    # 250-token budget showed only 8 to 10 of them.
+    places = ["公司", "楼下", "地铁上", "健身房", "家里", "超市", "公园"]
+    entries = [template.format(i=i, place=places[i % len(places)]) for i in range(19)]
+    groups = [("基础背景", entries[:10]), ("交流习惯", entries[10:15]), ("近期在忙", entries[15:])]
+
+    rendered = UserProfileStore._render_grouped_section(
+        "dialog", groups, lang="zh", max_tokens=USER_PROFILE_DIALOG_RENDER_MAX_TOKENS,
+    )
+
+    assert count_tokens(rendered) <= USER_PROFILE_DIALOG_RENDER_MAX_TOKENS
+    shown = sum(1 for e in entries if e in rendered)
+    assert shown >= min_shown, shown
 
 
 def test_render_squeezes_a_long_first_entry_at_a_boundary():
