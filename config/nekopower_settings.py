@@ -1282,7 +1282,9 @@ that conversation. The default of the registered limit
 SESSION_ASK_MAX_REQUESTS = 8
 """Model requests the copy that answers such a question may make; with them
 used up its run ends, and the asker is told what came of it. A question is
-cut to ``SESSION_MESSAGE_MAX_TOKENS`` like a note."""
+cut to ``SESSION_MESSAGE_MAX_TOKENS`` like a note. The default of the
+registered limit ``session_ask_max_requests``, which temporary
+``limit_bonuses`` can raise."""
 
 SESSION_MESSAGE_QUEUE_MAX = 50
 """Notes that may wait to be handed to one session at a time; with that many

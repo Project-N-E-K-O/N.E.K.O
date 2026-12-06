@@ -125,6 +125,22 @@ async def _at_rest(host: Any, scripts: dict[str, ScriptedLLM]) -> Any:
     return await host.ledger.get(photos)
 
 
+_REGISTERED = {
+    "SESSION_ASKS_PER_HOUR": "session_asks_per_hour",
+    "SESSION_MESSAGES_PER_HOUR": "session_messages_per_hour",
+    "SESSION_ASK_MAX_REQUESTS": "session_ask_max_requests",
+}
+
+
+def _set_limit(monkeypatch: pytest.MonkeyPatch, setting: str, value: int) -> None:
+    """Set a limit that may be raised for a while: the setting, and the default it is registered with."""
+    from nekopower.host.governance_schema import LIMIT_REGISTRY
+
+    key = _REGISTERED[setting]
+    monkeypatch.setattr(f"config.nekopower_settings.{setting}", value)
+    monkeypatch.setitem(LIMIT_REGISTRY, key, dataclasses.replace(LIMIT_REGISTRY[key], default=float(value)))
+
+
 async def test_a_session_is_asked_a_question_that_a_copy_of_it_answers_and_it_is_not_disturbed(hosts, tmp_path):
     scripts = {
         # The copy's first: its opening message names the session that asks as well.
@@ -268,7 +284,7 @@ async def test_the_copy_that_answers_has_nothing_that_writes_or_reaches_other_se
 
 
 async def test_a_copy_that_uses_up_its_requests_ends_and_the_asker_is_told(hosts, tmp_path, monkeypatch):
-    monkeypatch.setattr("config.nekopower_settings.SESSION_ASK_MAX_REQUESTS", 2)
+    _set_limit(monkeypatch, "SESSION_ASK_MAX_REQUESTS", 2)
     reading = [[call("glob", {"pattern": "*"}, f"call-{index}"), finish("tool_calls")] for index in range(5)]
     scripts = {
         QUESTION: ScriptedLLM(reading),
@@ -408,13 +424,9 @@ def test_a_session_asks_ten_questions_an_hour_and_writes_twenty_notes_counted_ap
 
 
 def _hourly_caps(monkeypatch: pytest.MonkeyPatch, *, asks: int, notes: int) -> None:
-    """Set what a session may ask and write within the hour, as the settings and as the registered limits."""
-    from nekopower.host.governance_schema import LIMIT_REGISTRY
-
-    monkeypatch.setattr("config.nekopower_settings.SESSION_ASKS_PER_HOUR", asks)
-    monkeypatch.setattr("config.nekopower_settings.SESSION_MESSAGES_PER_HOUR", notes)
-    for key, value in (("session_asks_per_hour", asks), ("session_messages_per_hour", notes)):
-        monkeypatch.setitem(LIMIT_REGISTRY, key, dataclasses.replace(LIMIT_REGISTRY[key], default=float(value)))
+    """Set what a session may ask and write within the hour."""
+    _set_limit(monkeypatch, "SESSION_ASKS_PER_HOUR", asks)
+    _set_limit(monkeypatch, "SESSION_MESSAGES_PER_HOUR", notes)
 
 
 def _in_two_hours(host: Any) -> None:
@@ -493,15 +505,64 @@ async def test_a_raise_of_the_hourly_notes_lets_more_be_written_until_it_runs_ou
     release.set()
 
 
-async def test_the_hourly_caps_are_listed_with_the_limits_that_may_be_raised(hosts, tmp_path):
+async def test_a_raise_of_the_requests_of_a_copy_that_answers_holds_for_what_is_asked_until_it_runs_out(
+    hosts, tmp_path, monkeypatch
+):
+    _set_limit(monkeypatch, "SESSION_ASK_MAX_REQUESTS", 2)
+    release, held = _held()
+    scripts = {
+        QUESTION: ScriptedLLM([[say("An answer."), finish()]] * 2),
+        PHOTOS: _photos(),
+        BUILD: held,
+        "paint the fence": ScriptedLLM([[say("Painting."), *_rests()]]),
+    }
+    host = _host(hosts, tmp_path, scripts, max_task_agents=6)
+    specs: list[Any] = []
+    spec_of = host.task_agents._spec
+
+    async def noting(*args: Any, **kwargs: Any) -> Any:
+        spec = await spec_of(*args, **kwargs)
+        specs.append(spec)
+        return spec
+
+    monkeypatch.setattr(host.task_agents, "_spec", noting)
+    asker = await _fence_and_photos(host, scripts)
+
+    await host.governance.apply_limit_bonus(
+        limit_key="session_ask_max_requests", delta=1.0, duration_hours=1.0, reason="a long question"
+    )
+    assert (await _ask(host, asker))["message"].startswith('Asked "photos"')
+    # The raise has run out: the next copy makes no more requests than was set.
+    _in_two_hours(host)
+    assert (await _ask(host, asker, "fence"))["message"].startswith('Asked "fence"')
+
+    async def most_requests() -> dict[str, Any]:
+        copies = {child.name: child.session_id for child in await host.ledger.select(parent_id=asker.id)}
+        return {
+            name: spec.limits.max_turns
+            for name, session_id in copies.items()
+            for spec in specs
+            if spec.session_id == session_id
+        }
+
+    async def both_opened() -> bool:
+        return len(await most_requests()) == 2
+
+    await wait_until(both_opened, what="both copies opened")
+    assert await most_requests() == {"ask-1": 3, "ask-2": 2}
+    release.set()
+
+
+async def test_the_session_caps_are_listed_with_the_limits_that_may_be_raised(hosts, tmp_path):
     host = _host(hosts, tmp_path, {})
     snapshot = await host.governance.get_limit_snapshot("global")
     listed = {entry["key"]: entry for entry in snapshot["limits"]}
     assert listed["session_messages_per_hour"]["effective"] == 20.0
     assert listed["session_asks_per_hour"]["effective"] == 10.0
+    assert listed["session_ask_max_requests"]["effective"] == 8.0
 
 
-async def test_the_hourly_caps_hold_when_governance_cannot_be_read(hosts, tmp_path, monkeypatch):
+async def test_the_session_caps_hold_when_governance_cannot_be_read(hosts, tmp_path, monkeypatch):
     host = _host(hosts, tmp_path, {})
 
     async def broken(*_args: Any, **_kwargs: Any) -> float:

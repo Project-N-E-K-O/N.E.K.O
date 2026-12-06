@@ -2062,6 +2062,12 @@ class MessagingMixin:
                         except Exception:  # noqa: BLE001 - fall back to static default
                             pass
                     self._ask_dialogue_fork_max_requests[child.id] = dialogue_req_cap
+                else:
+                    # Kept in the same table, which opening the copy reads before
+                    # ``SESSION_ASK_MAX_REQUESTS``: the ceiling in force when it was asked.
+                    self._ask_dialogue_fork_max_requests[child.id] = await self._governed_count_limit(
+                        "session_ask_max_requests", settings.SESSION_ASK_MAX_REQUESTS
+                    )
                 # As for a task agent it starts (``_cb_subagent_start``):
                 # one that was stopped meanwhile starts nothing.
                 current = await self._ledger.get(caller.id)
