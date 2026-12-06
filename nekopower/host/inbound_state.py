@@ -88,6 +88,10 @@ INBOUND_STATE_COLUMNS: tuple[tuple[str, str], ...] = (
     ("approval_id", "TEXT NOT NULL DEFAULT ''"),
     ("turn_approved_by", "TEXT NOT NULL DEFAULT ''"),
     ("prefilter_approved_by", "TEXT NOT NULL DEFAULT ''"),
+    # The dialogue session whose record the runtime wrote the claim's prompt into (set when the
+    # runtime reports the prompt as taken). A resumed claim only continues, instead of being
+    # given again, when this names the session it resumes in.
+    ("prompt_taken_session", "TEXT NOT NULL DEFAULT ''"),
 )
 
 # Created after the columns exist (an older ledger gets them from ``_add_columns``).
