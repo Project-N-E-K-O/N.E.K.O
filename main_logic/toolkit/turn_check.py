@@ -129,12 +129,17 @@ def bind_grant(mgr: Any, callbacks: Any, turn: str) -> bool:
 
 def grant_allows(
     mgr: Any,
-    origin_turn_id: str,
+    origin_turn: Any,
     *,
     realtime_inject: bool = False,
     now: Optional[float] = None,
 ) -> bool:
-    """Whether the turn ``origin_turn_id`` she started may use the toolkit for a follow-up."""
+    """Whether the turn she started may use the toolkit for a follow-up.
+
+    ``origin_turn`` is the call's turn id, or its lineage (the id first, then
+    the turns it continues after tool calls).
+    """
+    lineage = [origin_turn] if isinstance(origin_turn, str) else [str(t) for t in (origin_turn or ())]
     grant = _grant(mgr)
     if grant is None:
         return False
@@ -148,7 +153,7 @@ def grant_allows(
         return False
     if bound == REALTIME_INJECT:
         return realtime_inject
-    return bool(origin_turn_id) and bound == origin_turn_id
+    return bound in [turn for turn in lineage if turn]
 
 
 def consume_grant(mgr: Any) -> None:

@@ -596,6 +596,8 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # signal_user_activity_end) could content-match a lingering — already
         # succeeded — proactive handler and wrongly re-enqueue its cb.
         self._proactive_inject_awaiting_outcome = False
+        # Host speech id of the latest proactive inject (main_logic/core/tool_calling.py).
+        self._proactive_inject_turn_id: str | None = None
         self._proactive_inject_outcome_token: Optional[str] = None
         self._gemini_proactive_outcome: Optional[tuple] = None
         # The task currently parked inside Gemini's proactive SDK send. A new

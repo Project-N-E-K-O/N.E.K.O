@@ -293,3 +293,18 @@ def test_the_gate_lets_music_requests_in_and_dinner_out(lang, hit, miss):
 
 def test_the_gate_covers_every_locale():
     assert set(TOOLKIT_TURN_CHECK_CUES) == set(LOCALES)
+
+
+def test_a_bound_grant_covers_the_turns_tool_continuation(monkeypatch):
+    _resolved(monkeypatch)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr.current_speech_id = mgr._assistant_turn_speech_id = "callback-1"
+    mgr._toolkit_followup_grant = (getattr(mgr, "_user_turn_serial", 0), float("inf"), "callback-1")
+    # Realtime without server VAD: the response that called a tool ends and
+    # the follow-up response runs under a new id continuing it.
+    mgr._tool_call_turn_ids = {"callback-1": True}
+    mgr._link_tool_continuation("callback-1", "callback-1-cont")
+    mgr.current_speech_id = "callback-1-cont"
+    assert tc.grant_allows(mgr, mgr._toolkit_turn_lineage("callback-1-cont"))
+    assert _call(mgr, {"component": "music", "action": "play", "song": "晴天"}).output["status"] == "handed_to_player"

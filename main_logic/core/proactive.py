@@ -2523,6 +2523,10 @@ class ProactiveMixin:
                 if voice_sess.on_sid_rotate is not None:
                     try:
                         await voice_sess.on_sid_rotate()
+                        # This rotation starts her turn; it does not continue
+                        # a tool call of the turn before it.
+                        if isinstance(getattr(self, "_tool_continued_from", None), dict):
+                            self._tool_continued_from.pop(str(self.current_speech_id or ""), None)
                     except asyncio.CancelledError:
                         raise
                     except Exception as exc:

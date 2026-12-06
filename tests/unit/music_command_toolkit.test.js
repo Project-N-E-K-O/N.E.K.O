@@ -92,3 +92,15 @@ test('a toolkit play carries its request id in the cross-window claim key', () =
     assert.notEqual(key({ url: '/u', name: 'n', artist: 'a', request_id: 'r1' }), key({ url: '/u', name: 'n', artist: 'a', request_id: 'r2' }));
     assert.equal(key({ url: '/u', name: 'n', artist: 'a' }), JSON.stringify(['/u', 'n', 'a']));
 });
+
+test('a new connection voids a toolkit play still waiting for the arbitration timers', () => {
+    const body = slice('    function connectWebSocket() {', 'S._conversationLanguageHydration = hydrateConversationLanguage(');
+    const cancelAt = body.indexOf('window.cancelQueuedMusicDispatch();');
+    const voidAt = body.indexOf('_musicCommandStopGeneration++;');
+    assert.ok(cancelAt > 0 && voidAt > cancelAt, 'the connection switch bumps the toolkit play generation');
+    // The bump is what the arrival check compares against.
+    const { handle, calls } = commandHarness();
+    handle({ op: 'play', url: '/u' });
+    const { isCurrent } = calls.plays[0].options;
+    assert.equal(isCurrent(), true);
+});

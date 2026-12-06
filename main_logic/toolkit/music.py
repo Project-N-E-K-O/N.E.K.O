@@ -69,6 +69,30 @@ async def _send(connections: list, payload: dict) -> bool:
     return sent
 
 
+# What may follow the requested title in a candidate's name: a version or
+# edition tag such as "晴天 (Live)" or "Song - Remastered 2011".
+_VERSION_TAG_OPENERS = "-—–_·([（【「『《〈"
+
+
+def _title_matches(requested: str, candidate: str) -> bool:
+    """Whether ``candidate`` is the requested song itself, possibly with a version tag.
+
+    Stricter than the search's own pick: "One" does not match "One More Time".
+    """
+    from utils.music_crawlers import _normalize_song_match_text
+
+    if not _normalize_song_match_text(requested):
+        return False
+    if _normalize_song_match_text(requested) == _normalize_song_match_text(candidate):
+        return True
+    wanted = requested.strip().casefold()
+    name = candidate.strip().casefold()
+    if not name.startswith(wanted) or len(name) == len(wanted):
+        return False
+    rest = name[len(wanted):].lstrip()
+    return rest[:1] in _VERSION_TAG_OPENERS or rest.startswith(("feat.", "feat ", "ft.", "ft "))
+
+
 async def _resolve_track(song: str, artist: str) -> tuple[str, dict | None]:
     """Strictly resolve one named song. Returns ``(status, track)``."""
     from main_logic.music_requests import MusicRequest, fetch_music_request
@@ -98,20 +122,27 @@ async def _resolve_track(song: str, artist: str) -> tuple[str, dict | None]:
         return "unavailable", None
     if not playable:
         return "unavailable", None
-    return "ok", playable[0]
+    # The search already checked the artist when one was given; the title
+    # is checked again here, as it may accept a longer title.
+    named = [track for track in playable if isinstance(track, dict) and _title_matches(song, str(track.get("name") or ""))]
+    if not named:
+        return "not_found", None
+    return "ok", named[0]
 
 
 async def play(manager: Any, params: dict, is_stale: Callable[[], bool]) -> ActionOutcome:
     song = str(params.get("song") or "").strip()[:200]
     artist = str(params.get("artist") or "").strip()[:200]
-    if not _player_connections(manager, include_playback=False):
+    if not _player_connections(manager, include_playback=True):
         return ActionOutcome("no_player")
+    stop_generation = getattr(manager, "_toolkit_music_stop_generation", 0)
     status, track = await _resolve_track(song, artist)
     if status == "not_found":
         return ActionOutcome("not_found", definitive=True)
     if status != "ok" or not isinstance(track, dict):
         return ActionOutcome("unavailable")
-    if is_stale():
+    if is_stale() or getattr(manager, "_toolkit_music_stop_generation", 0) != stop_generation:
+        # The turn moved on, or a stop came while the song was looked up.
         return ActionOutcome("stale")
     name = str(track.get("name") or song)[:200]
     track_artist = str(track.get("artist") or artist)[:200]
@@ -126,7 +157,10 @@ async def play(manager: Any, params: dict, is_stale: Callable[[], bool]) -> Acti
     }
     if not payload["url"]:
         return ActionOutcome("unavailable")
-    if not await _send(_player_connections(manager, include_playback=False), payload):
+    # The window that already plays music takes the new song itself; the
+    # others keep music_play_url's arbitration (a window seeing another one
+    # play leaves it to that one).
+    if not await _send(_player_connections(manager, include_playback=True), payload):
         return ActionOutcome("no_player")
     manager._toolkit_music_handed_at = time.monotonic()
     return ActionOutcome(
@@ -148,6 +182,9 @@ async def stop(manager: Any, params: dict, is_stale: Callable[[], bool]) -> Acti
         return ActionOutcome("no_player")
     if is_stale():
         return ActionOutcome("stale")
+    # A play of this or an earlier turn still looking up its song must not
+    # start after this stop.
+    manager._toolkit_music_stop_generation = getattr(manager, "_toolkit_music_stop_generation", 0) + 1
     payload = {"type": "music_command", "op": "stop", "request_id": uuid.uuid4().hex}
     if live and state.get("playback_id"):
         payload["playback_id"] = str(state.get("playback_id"))[:200]

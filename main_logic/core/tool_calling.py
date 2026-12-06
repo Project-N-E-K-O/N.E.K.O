@@ -237,6 +237,13 @@ class ToolCallingMixin:
         # unowned calls (reply_owner=None) still detect a turn switch that happens
         # while the wait-bubble send is in flight.
         fallback_turn_id = str(getattr(self, "current_speech_id", "") or "")
+        # A plugin may hold the name "toolkit"; only the built-in one's results expire.
+        _toolkit_def = self.tool_registry.get(TOOLKIT_TOOL_NAME) if call.name == TOOLKIT_TOOL_NAME else None
+        builtin_toolkit = bool(_toolkit_def is not None and (_toolkit_def.metadata or {}).get("source") == "builtin")
+        if call.reply_owner is None and fallback_turn_id:
+            # A realtime response that called a tool is continued after its
+            # response.done; see _link_tool_continuation.
+            self._remember_bounded("_tool_call_turn_ids", fallback_turn_id, True)
         if not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
             self._turn_acted_through_tools = True
         light_bubble = getattr(self, "_push_focus_thinking", None)
@@ -278,7 +285,7 @@ class ToolCallingMixin:
                 result.recalled_memory_ids = tuple(recalled_ids)
         else:
             result = await self.tool_registry.execute(call)
-        if call.name == TOOLKIT_TOOL_NAME and self._toolkit_result_expires(call):
+        if call.name == TOOLKIT_TOOL_NAME and builtin_toolkit and self._toolkit_result_expires(call):
             result.expires_with_reply = True
         if result.images:
             await self._route_tool_images(
@@ -550,30 +557,84 @@ class ToolCallingMixin:
             return owner_speech_id
         return _tool_call_fallback_turn_id.get() or ""
 
+    def _remember_bounded(self, attr: str, key: str, value) -> None:
+        table = getattr(self, attr, None)
+        if not isinstance(table, dict):
+            table = {}
+            setattr(self, attr, table)
+        table.pop(key, None)
+        table[key] = value
+        # A few recent realtime turns are enough: a continuation follows its call within seconds.
+        while len(table) > 32:
+            table.pop(next(iter(table)))
+
+    def _link_tool_continuation(self, previous_turn_id, new_turn_id) -> None:
+        """Record that ``new_turn_id`` continues ``previous_turn_id`` after a tool call.
+
+        A realtime provider without server VAD rotates the speech id at every
+        response.done (``rotate_speech_id_for_response_done``), including the
+        one of a response that called a tool and is answered by a follow-up
+        response. Called under ``self.lock``; must not await.
+        """
+        previous = str(previous_turn_id or "")
+        if previous and previous in (getattr(self, "_tool_call_turn_ids", None) or {}):
+            self._remember_bounded("_tool_continued_from", str(new_turn_id or ""), previous)
+
+    def _toolkit_turn_lineage(self, turn_id: str) -> list[str]:
+        """``turn_id`` and the turns it continues after tool calls, newest first."""
+        lineage: list[str] = []
+        links = getattr(self, "_tool_continued_from", None) or {}
+        current = str(turn_id or "")
+        while current and current not in lineage and len(lineage) <= 32:
+            lineage.append(current)
+            current = links.get(current, "")
+        return lineage
+
     def _toolkit_call_is_user_turn(self, origin_turn_id: str) -> bool:
         """Whether a call of turn ``origin_turn_id`` comes from a turn the user started.
 
         Turns she starts herself rotate to an id recorded in
-        ``_assistant_turn_speech_id``. A realtime proactive nudge speaks
-        without rotating, so a realtime call is refused while one awaits its
-        outcome.
+        ``_assistant_turn_speech_id``; a realtime proactive inject records
+        the id it speaks under (``_proactive_inject_turn_id``) and, while it
+        awaits its outcome, refuses calls outright. A continuation of such a
+        turn after a tool call is the same turn (``_toolkit_turn_lineage``).
         """
         if not origin_turn_id:
             return False
-        if origin_turn_id == str(getattr(self, "_assistant_turn_speech_id", "") or ""):
-            return self._toolkit_followup_granted(origin_turn_id)
+        lineage = self._toolkit_turn_lineage(origin_turn_id)
+        assistant_turn = str(getattr(self, "_assistant_turn_speech_id", "") or "")
+        if assistant_turn and assistant_turn in lineage:
+            return self._toolkit_followup_granted(lineage)
         session = getattr(self, "session", None)
-        if isinstance(session, OmniRealtimeClient) and getattr(
-            session, "_proactive_inject_awaiting_outcome", False
-        ):
-            return self._toolkit_followup_granted(origin_turn_id, realtime_inject=True)
+        if isinstance(session, OmniRealtimeClient):
+            if getattr(session, "_proactive_inject_awaiting_outcome", False):
+                return self._toolkit_followup_granted(lineage, realtime_inject=True)
+            inject_turn = str(getattr(session, "_proactive_inject_turn_id", "") or "")
+            if inject_turn and inject_turn in lineage[1:]:
+                # A continuation of the inject after a tool call.
+                return self._toolkit_followup_granted(lineage, realtime_inject=True)
+            if inject_turn == origin_turn_id and getattr(session, "_has_server_vad", True):
+                # With server VAD the inject keeps its id for its whole reply
+                # (the user's next words rotate it). Without, the inject
+                # speaks under the id kept for the user's next words, so
+                # past the outcome window that id may be the user's turn.
+                return self._toolkit_followup_granted(lineage, realtime_inject=True)
         return True
 
-    def _toolkit_followup_granted(self, origin_turn_id: str, *, realtime_inject: bool = False) -> bool:
+    def _toolkit_followup_granted(self, lineage: list[str], *, realtime_inject: bool = False) -> bool:
         """Whether this turn she started delivers a builtin post-turn follow-up (main_logic.toolkit.turn_check)."""
         from main_logic.toolkit.turn_check import grant_allows
 
-        return grant_allows(self, origin_turn_id, realtime_inject=realtime_inject)
+        return grant_allows(self, lineage, realtime_inject=realtime_inject)
+
+    def _toolkit_call_is_stale(self, origin_turn_id: str) -> bool:
+        """Whether the turn moved on since a call of ``origin_turn_id`` started.
+
+        A rotation that only continues the same turn after a tool call (see
+        ``_link_tool_continuation``) does not count.
+        """
+        current = str(getattr(self, "current_speech_id", "") or "")
+        return origin_turn_id not in self._toolkit_turn_lineage(current)
 
     def _toolkit_result_expires(self, call) -> bool:
         from main_logic.toolkit import registry as toolkit_registry
@@ -611,7 +672,7 @@ class ToolCallingMixin:
         origin_turn_id = self._toolkit_call_turn_id()
 
         def _is_stale() -> bool:
-            return str(getattr(self, "current_speech_id", "") or "") != origin_turn_id
+            return self._toolkit_call_is_stale(origin_turn_id)
 
         if not self._toolkit_call_is_user_turn(origin_turn_id) or _is_stale():
             logger.info(

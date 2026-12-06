@@ -44,44 +44,48 @@ TOOLKIT_COMPONENT_SECTIONS = {
         "zh": (
             "music：play 点名放一首（填 song，知道歌手就填 artist；歌名歌手对得上才放，"
             "返回已交给播放器不等于已在放）；stop 停歌；status 只读当前播放和你的听歌表情，"
-            "只在用户这句话谈到音乐时用，聊别的时回复里也别提歌。"
+            "只在用户这句话谈到音乐或问你刚才的表情时用，聊别的时回复里也别提歌。"
         ),
         "zh-TW": (
             "music：play 點名播一首（填 song，知道歌手就填 artist；歌名歌手對得上才播，"
             "回傳已交給播放器不等於已在播）；stop 停歌；status 唯讀目前播放和你的聽歌表情，"
-            "只在使用者這句話談到音樂時用，聊別的時回覆裡也別提歌。"
+            "只在使用者這句話談到音樂或問你剛才的表情時用，聊別的時回覆裡也別提歌。"
         ),
         "en": (
             "music: play plays one named song (give song, and artist if known; it plays only when they match, "
             "and \"handed to the player\" does not mean it is playing yet); stop stops the music; status reads "
-            "what is playing and your listening expression, only when the user's message is about music; "
+            "what is playing and your listening expression, only when the user's message is about music or asks "
+            "about your recent expression; "
             "otherwise do not mention songs."
         ),
         "ja": (
             "music：play は指名した一曲を流す（song を必ず、分かれば artist も。曲名と歌手が一致したときだけ流し、"
             "プレイヤーに渡したは再生中という意味ではない）；stop は止める；status は再生中の曲とあなたの聴いている表情を"
-            "読むだけで、ユーザーの発言が音楽の話のときだけ使い、別の話題では曲に触れない。"
+            "読むだけで、ユーザーの発言が音楽の話か、さっきのあなたの表情を聞いているときだけ使い、別の話題では曲に触れない。"
         ),
         "ko": (
             "music: play는 지정한 한 곡을 튼다(song 필수, 알면 artist도; 곡명과 가수가 맞을 때만 틀며 "
             "플레이어에 넘김은 재생 중이라는 뜻이 아님); stop은 멈춤; status는 지금 곡과 너의 감상 표정을 읽기만 하고, "
-            "사용자 말이 음악 얘기일 때만 쓰며 다른 주제면 곡을 언급하지 않는다."
+            "사용자 말이 음악 얘기이거나 방금 네 표정을 물을 때만 쓰며 다른 주제면 곡을 언급하지 않는다."
         ),
         "ru": (
             "music: play включает одну названную песню (song обязательно, artist если знаешь; играет только при "
             "совпадении, «передано плееру» не значит, что уже играет); stop останавливает; status только читает, "
-            "что играет, и твоё выражение при прослушивании, — только если пользователь говорит о музыке; иначе "
+            "что играет, и твоё выражение при прослушивании, — только если пользователь говорит о музыке или "
+            "спрашивает о твоём недавнем выражении; иначе "
             "не упоминай песни."
         ),
         "es": (
             "music: play pone una canción concreta (da song, y artist si lo sabes; solo suena si coinciden, y "
             "«entregada al reproductor» no significa que ya suene); stop la para; status solo lee lo que suena y "
-            "tu expresión al escuchar, únicamente si el usuario habla de música; si no, no menciones canciones."
+            "tu expresión al escuchar, únicamente si el usuario habla de música o pregunta por tu expresión reciente; "
+            "si no, no menciones canciones."
         ),
         "pt": (
             "music: play toca uma música específica (informe song, e artist se souber; só toca se coincidirem, e "
             "\"entregue ao player\" não quer dizer que já está tocando); stop para; status só lê o que está "
-            "tocando e sua expressão ao ouvir, apenas quando o usuário fala de música; senão, não mencione músicas."
+            "tocando e sua expressão ao ouvir, apenas quando o usuário fala de música ou pergunta pela sua expressão "
+            "recente; senão, não mencione músicas."
         ),
     },
 }

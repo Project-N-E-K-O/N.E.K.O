@@ -308,6 +308,29 @@ def test_a_result_no_live_reply_owns_is_expired_at_once(generation):
     assert message["content"] == CONTEXT_TOOL_EXPIRED
 
 
+def test_a_newer_reply_expires_what_the_one_it_displaced_recorded():
+    import contextvars
+
+    manager = _Manager()
+    handle_music_playback_state(manager, _receipt())
+    client = _Client(manager)
+    message = {"role": "tool", "tool_call_id": "x", "content": str(_status(manager))}
+
+    def older_reply():
+        client._active_response_generation = 1
+        client._open_context_tool_turn(1)
+        client._record_context_tool_result(message)
+
+    # The displaced reply runs in its own task context and has not closed yet.
+    contextvars.copy_context().run(older_reply)
+    assert message["content"] != CONTEXT_TOOL_EXPIRED
+    client._active_response_generation = 2
+    newer = client._open_context_tool_turn(2)
+    assert message["content"] == CONTEXT_TOOL_EXPIRED
+    client._close_context_tool_turn(newer)
+    assert client._open_context_tool_turns == []
+
+
 def test_only_registered_tools_ride_a_request():
     from main_logic.tool_calling import ToolDefinition
 

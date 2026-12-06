@@ -129,8 +129,20 @@ class _TurnContextMixin:
     # ---- reply-scoped tool results (one reply each) ----
     def _open_context_tool_turn(self, generation: int) -> _ContextToolTurn:
         """Open this reply's record of reply-scoped results; called once the
-        reply's generation began, in the task that runs the reply."""
+        reply's generation began, in the task that runs the reply.
+
+        A reply it supersedes may not have reached its own close yet while its
+        results already sit in the history: they expire here, before this
+        reply builds a request."""
+        open_turns = getattr(self, "_open_context_tool_turns", None)
+        if not isinstance(open_turns, list):
+            open_turns = []
+            self._open_context_tool_turns = open_turns
+        for older in list(open_turns):
+            if older.generation != generation:
+                self._close_context_tool_turn(older)
         turn = _ContextToolTurn(self, generation)
+        open_turns.append(turn)
         _context_tool_turn.set(turn)
         return turn
 
@@ -142,6 +154,9 @@ class _TurnContextMixin:
         for message in turn.results:
             message["content"] = CONTEXT_TOOL_EXPIRED
         turn.results.clear()
+        open_turns = getattr(self, "_open_context_tool_turns", None)
+        if isinstance(open_turns, list) and turn in open_turns:
+            open_turns.remove(turn)
         if _context_tool_turn.get() is turn:
             _context_tool_turn.set(None)
 
