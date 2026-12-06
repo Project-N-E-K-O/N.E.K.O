@@ -7095,7 +7095,7 @@ MEMORY_INTROSPECTION_PROMPT = {
 3. 空洞的关系定性：例如「形成了……默契／模式／纽带」「体现了／意味着……」，放到任何两个人身上都成立，读不出这两人具体是怎样相处的 [hollow]
 4. 把 {AI_NAME} 对 {MASTER_NAME} 的迁就、默许、让步写成恒定规律（例如「{AI_NAME}总是默许……」），或写出与角色卡性格相悖的反应；{AI_NAME} 正常的性格与反应方式不算问题 [self_rule]
 5. 主语或指代不清：读不出是谁做的、谁说的 [unclear]
-6. 过期或明显已经失效，或含无锚点相对时间词（如「昨天」「上周」「下周」「最近这几天」等，按这一行的日期算出指的是哪天，对照今天 {TODAY} 已过期或失去时间参照：若只剩过期时效就 suppress，若去掉相对时间词后仍有长期信息就 rewrite 为时间中性表述） [stale]
+6. 过期或明显已经失效，或含无锚点相对时间词（如「昨天」「上周」「下周」「最近这几天」等，按这一行的日期算出指的是哪天，对照今天 {TODAY} 已过期或失去时间参照：若只剩过期时效就 suppress，若去掉相对时间词后仍有长期信息就 rewrite 为时间中性表述，不要换算成具体日期写进去） [stale]
 7. 和角色卡（RO 行）核心设定冲突（注意：仅针对违背角色卡设定的错误印象，不要把近期真实发生的生活或喜好变动误判为冲突而压制） [card_conflict]
 8. 游戏局内过程或作品内部细节：仅限于单局游戏内的具体操作（资源采集、合成制造、坐标装备、关卡与 Boss 打法、对局积分进程、掉线重登或单局邀约），或影视／小说／动画／书籍的具体剧情桥段与台词；真实生活中的单次日常插曲（如点餐配送、外出琐事）、软件／AI 开发测试流程以及性格、偏好、习惯与长期活动的概括一律保留 [ingame_or_plot_detail]
 
@@ -7136,7 +7136,7 @@ MEMORY_INTROSPECTION_PROMPT = {
 3. 空洞的關係定性：例如「形成了……默契／模式／紐帶」「體現了／意味著……」，放到任何兩個人身上都成立，讀不出這兩人具體是怎樣相處的 [hollow]
 4. 把 {AI_NAME} 對 {MASTER_NAME} 的遷就、默許、讓步寫成恆定規律（例如「{AI_NAME}總是默許……」），或寫出與角色卡性格相悖的反應；{AI_NAME} 正常的性格與反應方式不算問題 [self_rule]
 5. 主語或指代不清：讀不出是誰做的、誰說的 [unclear]
-6. 過期或明顯已經失效，或含無錨點相對時間詞（如「昨天」「上週」「下週」「最近這幾天」等，按這一行的日期算出指的是哪天，對照今天 {TODAY} 已過期或失去時間參照：若只剩過期時效就 suppress，若去掉相對時間詞後仍有長期資訊就 rewrite 為時間中性表述） [stale]
+6. 過期或明顯已經失效，或含無錨點相對時間詞（如「昨天」「上週」「下週」「最近這幾天」等，按這一行的日期算出指的是哪天，對照今天 {TODAY} 已過期或失去時間參照：若只剩過期時效就 suppress，若去掉相對時間詞後仍有長期資訊就 rewrite 為時間中性表述，不要換算成具體日期寫進去） [stale]
 7. 和角色卡（RO 行）核心設定衝突（注意：僅針對違背角色卡設定的錯誤印象，不要把近期真實發生的生活或喜好變動誤判為衝突而壓制） [card_conflict]
 8. 遊戲局內過程或作品內部細節：僅限於單局遊戲內的具體操作（資源採集、合成製造、座標裝備、關卡與 Boss 打法、對局積分進程、斷線重登或單局邀約），或影視／小說／動畫／書籍的具體劇情橋段與台詞；真實生活中的單次日常插曲（如點餐配送、外出瑣事）、軟體／AI 開發測試流程以及性格、偏好、習慣與長期活動的概括一概保留 [ingame_or_plot_detail]
 
@@ -7177,7 +7177,7 @@ Read every entry and find the problematic ones:
 3. Hollow relationship labels: e.g. "they have formed a tacit understanding / pattern / bond", "this reflects / means ...", which would fit any two people and say nothing about how these two actually get along [hollow]
 4. {AI_NAME} giving in, going along or yielding to {MASTER_NAME} written up as a fixed rule (e.g. "{AI_NAME} always goes along with ..."), or a reaction that contradicts the card's personality; {AI_NAME}'s ordinary traits and ways of reacting are not a problem [self_rule]
 5. Unclear subject or reference: you cannot tell who did or said it [unclear]
-6. Outdated, clearly no longer true, or carrying unanchored relative time words (e.g. "yesterday", "last week", "next week", "these past few days") that, counted from the line's date, are expired or ungrounded as of {TODAY}: suppress if only stale timing remains, or rewrite into time-neutral wording if a lasting insight remains [stale]
+6. Outdated, clearly no longer true, or carrying unanchored relative time words (e.g. "yesterday", "last week", "next week", "these past few days") that, counted from the line's date, are expired or ungrounded as of {TODAY}: suppress if only stale timing remains, or rewrite into time-neutral wording if a lasting insight remains, without turning the relative word into a calendar date [stale]
 7. Conflicts with core traits in the character card (RO lines) — only for impressions contradicting the card itself; do not suppress genuine recent life or preference changes as card conflicts [card_conflict]
 8. In-game gameplay or fictional story details: limited strictly to specific gameplay within a single session (resource gathering, crafting, coordinates, gear, stage or Boss tactics, match scoring, disconnect/relog, or an immediate single-session game invite), or specific plot scenes and lines from a film, series, novel, anime, or book; keep real-life everyday episodes (e.g., delivery delays, errands), software or AI development debugging processes, and lasting traits, preferences, habits, or recurring activities [ingame_or_plot_detail]
 
@@ -7218,7 +7218,7 @@ Output only a JSON array:
 3. 中身のない関係づけ：「……という暗黙の了解／パターン／絆が生まれた」「……を表している／意味している」など、どの二人にも当てはまり、この二人が実際にどう接しているのかが読み取れない [hollow]
 4. {AI_NAME} の {MASTER_NAME} への譲歩・黙認・迎合を不変の法則として書いている（例「{AI_NAME}はいつも……を黙認する」）、またはキャラクターカードの性格に反する反応を書いている。{AI_NAME} の普通の性格や反応の仕方は問題ではない [self_rule]
 5. 主語や指示対象が不明：誰がしたのか、誰が言ったのか読み取れない [unclear]
-6. 古くなった・明らかにもう当てはまらない、または基準のない相対時間表現（「昨日」「先週」「来週」「ここ数日」など）を含み、その行の日付から数えると今日 {TODAY} 時点で期限切れ・時間基準不明になっている（期限切れの内容だけなら suppress、相対時間表現を除いても長期的な情報が残るなら時間に依存しない表現へ rewrite） [stale]
+6. 古くなった・明らかにもう当てはまらない、または基準のない相対時間表現（「昨日」「先週」「来週」「ここ数日」など）を含み、その行の日付から数えると今日 {TODAY} 時点で期限切れ・時間基準不明になっている（期限切れの内容だけなら suppress、相対時間表現を除いても長期的な情報が残るなら時間に依存しない表現へ rewrite。具体的な日付に換算して書き込まない） [stale]
 7. キャラクターカード（RO 行）の核となる設定と矛盾する（カード設定に反する誤った印象のみ対象。最近実際に起きた生活や好みの変化をカードとの矛盾と誤認して抑制しないこと） [card_conflict]
 8. ゲームのプレイ中の細部や作中ストーリーの詳細：1回のゲームセッション内の具体的な操作（資源採取、クラフト、座標や装備、ステージ・Boss 攻略、勝敗経過、切断・再ログイン、その場限りのゲーム誘い）、または映像・小説・アニメ・書籍の具体的なあらすじや台詞に限る。実生活の一回限りの日常の出来事（出前・配達の遅れや外出の用事など）、ソフトウェアや AI 開発・検証の工程、および性格・好み・習慣・長期的な活動の要約はすべて残す [ingame_or_plot_detail]
 
@@ -7259,7 +7259,7 @@ JSON 配列だけを出力：
 3. 내용 없는 관계 규정: 예) 「……한 암묵적 이해/패턴/유대가 형성되었다」「……을(를) 보여 준다/의미한다」처럼 어떤 두 사람에게도 들어맞아, 이 두 사람이 실제로 어떻게 지내는지 알 수 없음 [hollow]
 4. {AI_NAME}이(가) {MASTER_NAME}에게 맞춰 주거나 묵인하거나 양보하는 것을 변하지 않는 규칙처럼 씀 (예: 「{AI_NAME}은(는) 늘 ……을(를) 묵인한다」), 또는 캐릭터 카드의 성격과 어긋나는 반응을 씀. {AI_NAME}의 평범한 성격과 반응 방식은 문제가 아님 [self_rule]
 5. 주어나 지시 대상이 불분명: 누가 했는지, 누가 말했는지 알 수 없음 [unclear]
-6. 오래되었거나 이미 맞지 않음이 분명함, 또는 기준 없는 상대 시간 표현("어제", "지난주", "다음 주", "요즘 며칠" 등)이 그 줄의 날짜부터 세어 오늘 {TODAY} 기준으로 만료되었거나 시점이 불분명함(만료된 내용만 남으면 suppress, 상대 시간 표현을 빼도 장기 정보가 남으면 시간 중립 표현으로 rewrite) [stale]
+6. 오래되었거나 이미 맞지 않음이 분명함, 또는 기준 없는 상대 시간 표현("어제", "지난주", "다음 주", "요즘 며칠" 등)이 그 줄의 날짜부터 세어 오늘 {TODAY} 기준으로 만료되었거나 시점이 불분명함(만료된 내용만 남으면 suppress, 상대 시간 표현을 빼도 장기 정보가 남으면 시간 중립 표현으로 rewrite하되 구체적인 날짜로 바꿔 적지 않음) [stale]
 7. 캐릭터 카드(RO 줄)의 핵심 설정과 충돌함(카드 설정에 어긋나는 잘못된 인상만 대상이며, 최근 실제로 일어난 생활이나 취향 변화를 카드 충돌로 오판해 억제하지 말 것) [card_conflict]
 8. 게임 플레이 과정이나 작품 내부 세부 내용: 단일 게임 세션 안의 구체적 조작(자원 채집, 제작·합성, 좌표·장비, 스테이지·Boss 공략, 점수 진행, 튕김 재접속, 즉석 한 판 초대)이나 영상·소설·애니메이션·책의 구체적 줄거리·대사에만 해당한다. 실제 생활의 일회성 일상 에피소드(배달 지연, 외출 용무 등), 소프트웨어·AI 개발 및 테스트 과정, 그리고 성격·취향·습관·장기 활동에 대한 요약은 모두 유지한다 [ingame_or_plot_detail]
 
@@ -7300,7 +7300,7 @@ JSON 배열만 출력:
 3. Пустые характеристики отношений: например, «между ними сложилось молчаливое понимание / закономерность / связь», «это отражает / означает …» — подходят к любой паре и ничего не говорят о том, как эти двое на самом деле общаются [hollow]
 4. Уступчивость, молчаливое согласие или уступки {AI_NAME} перед {MASTER_NAME}, записанные как неизменное правило (например, «{AI_NAME} всегда молча соглашается с …»), или реакция, противоречащая характеру из карточки; обычные черты и реакции {AI_NAME} проблемой не являются [self_rule]
 5. Неясный субъект или отсылка: нельзя понять, кто это сделал или сказал [unclear]
-6. Устарело, явно неактуально или содержит непривязанные относительные маркеры времени («вчера», «на прошлой неделе», «на следующей неделе», «в последние дни»), которые, если отсчитать от даты строки, утратили актуальность на {TODAY}: если осталась только устаревшая привязка — suppress; если без неё сохраняется устойчивый смысл — rewrite в нейтральную по времени формулировку [stale]
+6. Устарело, явно неактуально или содержит непривязанные относительные маркеры времени («вчера», «на прошлой неделе», «на следующей неделе», «в последние дни»), которые, если отсчитать от даты строки, утратили актуальность на {TODAY}: если осталась только устаревшая привязка — suppress; если без неё сохраняется устойчивый смысл — rewrite в нейтральную по времени формулировку, не превращая относительное слово в календарную дату [stale]
 7. Противоречит базовым чертам в карточке персонажа (строкам RO) — только для ошибочных впечатлений, противоречащих самой карточке; не подавляйте реальные недавние изменения в жизни или предпочтениях [card_conflict]
 8. Игровой процесс или сюжетные детали произведений: относится только к конкретным действиям внутри игровой партии (сбор ресурсов, крафт, координаты, снаряжение, тактика на уровне или Boss, ход счёта, вылет и перезаход, разовое приглашение сыграть прямо сейчас) либо к конкретным сценам и репликам из фильмов, сериалов, книг, аниме; разовые бытовые случаи в реальной жизни (например, задержка доставки или повседневные дела), процессы разработки и отладки ПО/ИИ, а также обобщения о характере, предпочтениях, привычках и долговременных занятиях всегда сохраняйте [ingame_or_plot_detail]
 
@@ -7341,7 +7341,7 @@ Lee cada entrada y localiza las problemáticas:
 3. Etiquetas de relación vacías: p. ej. «han desarrollado una complicidad / un patrón / un vínculo», «esto refleja / significa …», que valdrían para cualquier par de personas y no dicen cómo se tratan realmente estos dos [hollow]
 4. Que {AI_NAME} ceda, consienta o se pliegue ante {MASTER_NAME}, escrito como una regla fija (p. ej. «{AI_NAME} siempre consiente …»), o una reacción que contradiga la personalidad de la ficha; los rasgos y reacciones normales de {AI_NAME} no son un problema [self_rule]
 5. Sujeto o referencia poco claros: no se entiende quién lo hizo o lo dijo [unclear]
-6. Desactualizado, claramente ya no vigente o con expresiones temporales relativas sin ancla ("ayer", "la semana pasada", "la próxima semana", "estos últimos días") que, contadas desde la fecha de la línea, están caducadas o sin referencia a fecha de {TODAY}: usa suppress si solo queda lo caducado, o rewrite en forma neutra en el tiempo si sigue habiendo información duradera [stale]
+6. Desactualizado, claramente ya no vigente o con expresiones temporales relativas sin ancla ("ayer", "la semana pasada", "la próxima semana", "estos últimos días") que, contadas desde la fecha de la línea, están caducadas o sin referencia a fecha de {TODAY}: usa suppress si solo queda lo caducado, o rewrite en forma neutra en el tiempo si sigue habiendo información duradera, sin convertir la expresión relativa en una fecha concreta [stale]
 7. Choca con rasgos centrales de la ficha del personaje (líneas RO) — solo para impresiones que contradicen la ficha en sí; no suprimas cambios reales recientes de vida o preferencias como conflicto con la ficha [card_conflict]
 8. Detalles de partida dentro de un juego o trama interna de una obra: se limita estrictamente a acciones concretas de una partida (recolección, fabricación, coordenadas, equipo, tácticas de nivel o Boss, progreso de puntuación, desconexión y reconexión, o invitación puntual a jugar una partida) o a escenas y diálogos concretos de series, películas, libros o anime; conserva siempre episodios cotidianos reales (p. ej., retrasos de reparto o recados), procesos de desarrollo y depuración de software/IA, así como rasgos, preferencias, hábitos y actividades duraderas [ingame_or_plot_detail]
 
@@ -7382,7 +7382,7 @@ Leia cada entrada e encontre as problemáticas:
 3. Rótulos de relação vazios: ex. «desenvolveram uma cumplicidade / um padrão / um vínculo», «isso reflete / significa …», que serviriam para quaisquer duas pessoas e não dizem como esses dois realmente se tratam [hollow]
 4. {AI_NAME} cedendo, consentindo ou se dobrando a {MASTER_NAME}, escrito como regra fixa (ex. «{AI_NAME} sempre consente com …»), ou uma reação que contradiz a personalidade da ficha; os traços e reações normais de {AI_NAME} não são problema [self_rule]
 5. Sujeito ou referência pouco claros: não dá para saber quem fez ou disse [unclear]
-6. Desatualizado, claramente não mais válido ou com expressões temporais relativas sem âncora ("ontem", "semana passada", "próxima semana", "nos últimos dias") que, contadas a partir da data da linha, estão expiradas ou sem referência na data {TODAY}: use suppress se só restar o prazo expirado, ou rewrite de forma neutra no tempo se ainda houver informação duradoura [stale]
+6. Desatualizado, claramente não mais válido ou com expressões temporais relativas sem âncora ("ontem", "semana passada", "próxima semana", "nos últimos dias") que, contadas a partir da data da linha, estão expiradas ou sem referência na data {TODAY}: use suppress se só restar o prazo expirado, ou rewrite de forma neutra no tempo se ainda houver informação duradoura, sem converter a expressão relativa em uma data concreta [stale]
 7. Conflita com traços centrais da ficha do personagem (linhas RO) — apenas para impressões que contradizem a própria ficha; não suprima mudanças reais recentes de vida ou preferências como conflito com a ficha [card_conflict]
 8. Detalhes internos de partida em jogo ou de enredo em obra: limita-se estritamente a ações concretas de uma partida (coleta, fabricação, coordenadas, equipamento, táticas de fase ou Boss, andamento da pontuação, queda e reconexão, ou convite pontual para jogar agora) ou a cenas e falas específicas de filmes, séries, livros ou animes; mantenha sempre episódios cotidianos reais (ex.: atraso na entrega ou tarefas fora de casa), processos de desenvolvimento e depuração de software/IA, e resumos sobre personalidade, preferências, hábitos ou atividades duradouras [ingame_or_plot_detail]
 
@@ -7441,7 +7441,7 @@ MEMORY_INTROSPECTION_SCOPED_PROMPT = {
 3. 空洞的定性：例如「形成了……默契／纽带」「成为……的庇护所」「体现了……共鸣」，放到任何群、任何人身上都成立，读不出这个群或这个人具体是怎样的 [hollow]
 4. 把 {AI_NAME} 自己说的话、自己的事或自己的看法，当成了这个群或这个人的特点（例如把 {AI_NAME} 讲自己家里的布置，写成对方的喜好） [self_words]
 5. 主语或指代不清：读不出是谁做的、谁说的 [unclear]
-6. 过期或明显已经失效，或含无锚点相对时间词（如「昨天」「上周」「下周」「最近这几天」等，按这一行的日期算出指的是哪天，对照今天 {TODAY} 已过期或失去时间参照：若只剩过期时效就 suppress，若去掉相对时间词后仍有长期信息就 rewrite 为时间中性表述） [stale]
+6. 过期或明显已经失效，或含无锚点相对时间词（如「昨天」「上周」「下周」「最近这几天」等，按这一行的日期算出指的是哪天，对照今天 {TODAY} 已过期或失去时间参照：若只剩过期时效就 suppress，若去掉相对时间词后仍有长期信息就 rewrite 为时间中性表述，不要换算成具体日期写进去） [stale]
 7. 游戏局内过程或作品内部细节：仅限于单局游戏内的具体操作（资源采集、合成制造、坐标装备、关卡与 Boss 打法、对局积分进程、掉线重登或单局邀约），或影视／小说／动画／书籍的具体剧情桥段与台词；真实生活中的单次日常插曲、软件／AI 开发测试流程以及性格、偏好、习惯与长期活动的概括一律保留 [ingame_or_plot_detail]
 
 可用操作：
@@ -7481,7 +7481,7 @@ MEMORY_INTROSPECTION_SCOPED_PROMPT = {
 3. 空洞的定性：例如「形成了……默契／紐帶」「成為……的庇護所」「體現了……共鳴」，放到任何群組、任何人身上都成立，讀不出這個群組或這個人具體是怎樣的 [hollow]
 4. 把 {AI_NAME} 自己說的話、自己的事或自己的看法，當成了這個群組或這個人的特點（例如把 {AI_NAME} 講自己家裡的佈置，寫成對方的喜好） [self_words]
 5. 主語或指代不清：讀不出是誰做的、誰說的 [unclear]
-6. 過期或明顯已經失效，或含無錨點相對時間詞（如「昨天」「上週」「下週」「最近這幾天」等，按這一行的日期算出指的是哪天，對照今天 {TODAY} 已過期或失去時間參照：若只剩過期時效就 suppress，若去掉相對時間詞後仍有長期資訊就 rewrite 為時間中性表述） [stale]
+6. 過期或明顯已經失效，或含無錨點相對時間詞（如「昨天」「上週」「下週」「最近這幾天」等，按這一行的日期算出指的是哪天，對照今天 {TODAY} 已過期或失去時間參照：若只剩過期時效就 suppress，若去掉相對時間詞後仍有長期資訊就 rewrite 為時間中性表述，不要換算成具體日期寫進去） [stale]
 7. 遊戲局內過程或作品內部細節：僅限於單局遊戲內的具體操作（資源採集、合成製造、座標裝備、關卡與 Boss 打法、對局積分進程、斷線重登或單局邀約），或影視／小說／動畫／書籍的具體劇情橋段與台詞；真實生活中的單次日常插曲、軟體／AI 開發測試流程以及性格、偏好、習慣與長期活動的概括一概保留 [ingame_or_plot_detail]
 
 可用操作：
@@ -7521,7 +7521,7 @@ Read every entry and find the problematic ones:
 3. Hollow labels: e.g. "they have formed a tacit understanding / bond", "it has become a refuge for ...", "this reflects a resonance ...", which would fit any group or any person and say nothing about what this group or person is actually like [hollow]
 4. {AI_NAME}'s own words, own affairs or own opinions taken for a trait of this group or this person (e.g. how {AI_NAME} describes {AI_NAME}'s own home written up as the other side's taste) [self_words]
 5. Unclear subject or reference: you cannot tell who did or said it [unclear]
-6. Outdated, clearly no longer true, or carrying unanchored relative time words (e.g. "yesterday", "last week", "next week", "these past few days") that, counted from the line's date, are expired or ungrounded as of {TODAY}: suppress if only stale timing remains, or rewrite into time-neutral wording if a lasting insight remains [stale]
+6. Outdated, clearly no longer true, or carrying unanchored relative time words (e.g. "yesterday", "last week", "next week", "these past few days") that, counted from the line's date, are expired or ungrounded as of {TODAY}: suppress if only stale timing remains, or rewrite into time-neutral wording if a lasting insight remains, without turning the relative word into a calendar date [stale]
 7. In-game gameplay or fictional story details: limited strictly to specific gameplay within a single session (resource gathering, crafting, coordinates, gear, stage or Boss tactics, match scoring, disconnect/relog, or an immediate single-session game invite), or specific plot scenes and lines from a film, series, novel, anime, or book; keep real-life everyday episodes, software or AI development debugging processes, and lasting traits, preferences, habits, or recurring activities [ingame_or_plot_detail]
 
 Available actions:
@@ -7561,7 +7561,7 @@ Output only a JSON array:
 3. 中身のない性格づけ：「……という暗黙の了解／絆が生まれた」「……の避難所になった」「……の共鳴を表している」など、どのグループ・どの人にも当てはまり、このグループやこの人が実際にどうなのかが読み取れない [hollow]
 4. {AI_NAME} 自身の発言・自分のこと・自分の考えを、このグループやこの人物の特徴として書いている（例：{AI_NAME} が自分の家の様子を話したことを、相手の好みとして書いている） [self_words]
 5. 主語や指示対象が不明：誰がしたのか、誰が言ったのか読み取れない [unclear]
-6. 古くなった・明らかにもう当てはまらない、または基準のない相対時間表現（「昨日」「先週」「来週」「ここ数日」など）を含み、その行の日付から数えると今日 {TODAY} 時点で期限切れ・時間基準不明になっている（期限切れの内容だけなら suppress、相対時間表現を除いても長期的な情報が残るなら時間に依存しない表現へ rewrite） [stale]
+6. 古くなった・明らかにもう当てはまらない、または基準のない相対時間表現（「昨日」「先週」「来週」「ここ数日」など）を含み、その行の日付から数えると今日 {TODAY} 時点で期限切れ・時間基準不明になっている（期限切れの内容だけなら suppress、相対時間表現を除いても長期的な情報が残るなら時間に依存しない表現へ rewrite。具体的な日付に換算して書き込まない） [stale]
 7. ゲームのプレイ中の細部や作中ストーリーの詳細：1回のゲームセッション内の具体的な操作（資源採取、クラフト、座標や装備、ステージ・Boss 攻略、勝敗経過、切断・再ログイン、その場限りのゲーム誘い）、または映像・小説・アニメ・書籍の具体的なあらすじや台詞に限る。実生活の一回限りの日常の出来事、ソフトウェアや AI 開発・検証の工程、および性格・好み・習慣・長期的な活動の要約はすべて残す [ingame_or_plot_detail]
 
 使える操作：
@@ -7601,7 +7601,7 @@ JSON 配列だけを出力：
 3. 내용 없는 규정: 예) 「……한 암묵적 이해/유대가 형성되었다」「……의 안식처가 되었다」「……의 공명을 보여 준다」처럼 어떤 그룹, 어떤 사람에게도 들어맞아, 이 그룹이나 이 사람이 실제로 어떤지 알 수 없음 [hollow]
 4. {AI_NAME} 자신의 말, 자기 일, 자기 생각을 이 그룹이나 이 사람의 특징으로 씀 (예: {AI_NAME}이(가) 자기 집 모습을 이야기한 것을 상대의 취향으로 씀) [self_words]
 5. 주어나 지시 대상이 불분명: 누가 했는지, 누가 말했는지 알 수 없음 [unclear]
-6. 오래되었거나 이미 맞지 않음이 분명함, 또는 기준 없는 상대 시간 표현("어제", "지난주", "다음 주", "요즘 며칠" 등)이 그 줄의 날짜부터 세어 오늘 {TODAY} 기준으로 만료되었거나 시점이 불분명함(만료된 내용만 남으면 suppress, 상대 시간 표현을 빼도 장기 정보가 남으면 시간 중립 표현으로 rewrite) [stale]
+6. 오래되었거나 이미 맞지 않음이 분명함, 또는 기준 없는 상대 시간 표현("어제", "지난주", "다음 주", "요즘 며칠" 등)이 그 줄의 날짜부터 세어 오늘 {TODAY} 기준으로 만료되었거나 시점이 불분명함(만료된 내용만 남으면 suppress, 상대 시간 표현을 빼도 장기 정보가 남으면 시간 중립 표현으로 rewrite하되 구체적인 날짜로 바꿔 적지 않음) [stale]
 7. 게임 플레이 과정이나 작품 내부 세부 내용: 단일 게임 세션 안의 구체적 조작(자원 채집, 제작·합성, 좌표·장비, 스테이지·Boss 공략, 점수 진행, 튕김 재접속, 즉석 한 판 초대)이나 영상·소설·애니메이션·책의 구체적 줄거리·대사에만 해당한다. 실제 생활의 일회성 일상 에피소드, 소프트웨어·AI 개발 및 테스트 과정, 그리고 성격·취향·습관·장기 활동에 대한 요약은 모두 유지한다 [ingame_or_plot_detail]
 
 사용할 수 있는 작업:
@@ -7641,7 +7641,7 @@ JSON 배열만 출력:
 3. Пустые характеристики: например, «сложилось молчаливое понимание / связь», «стало убежищем для …», «это отражает созвучие …» — подходят к любой группе и любому человеку и ничего не говорят о том, какие на самом деле эта группа или этот человек [hollow]
 4. Собственные слова, дела или мнения {AI_NAME}, принятые за черту этой группы или этого человека (например, рассказ {AI_NAME} об обстановке у {AI_NAME} дома записан как вкус собеседника) [self_words]
 5. Неясный субъект или отсылка: нельзя понять, кто это сделал или сказал [unclear]
-6. Устарело, явно неактуально или содержит непривязанные относительные маркеры времени («вчера», «на прошлой неделе», «на следующей неделе», «в последние дни»), которые, если отсчитать от даты строки, утратили актуальность на {TODAY}: если осталась только устаревшая привязка — suppress; если без неё сохраняется устойчивый смысл — rewrite в нейтральную по времени формулировку [stale]
+6. Устарело, явно неактуально или содержит непривязанные относительные маркеры времени («вчера», «на прошлой неделе», «на следующей неделе», «в последние дни»), которые, если отсчитать от даты строки, утратили актуальность на {TODAY}: если осталась только устаревшая привязка — suppress; если без неё сохраняется устойчивый смысл — rewrite в нейтральную по времени формулировку, не превращая относительное слово в календарную дату [stale]
 7. Игровой процесс или сюжетные детали произведений: относится только к конкретным действиям внутри игровой партии (сбор ресурсов, крафт, координаты, снаряжение, тактика на уровне или Boss, ход счёта, вылет и перезаход, разовое приглашение сыграть прямо сейчас) либо к конкретным сценам и репликам из фильмов, сериалов, книг, аниме; разовые бытовые случаи в реальной жизни, процессы разработки и отладки ПО/ИИ, а также обобщения о характере, предпочтениях, привычках и долговременных занятиях всегда сохраняйте [ingame_or_plot_detail]
 
 Доступные действия:
@@ -7681,7 +7681,7 @@ Lee cada entrada y localiza las problemáticas:
 3. Etiquetas vacías: p. ej. «han desarrollado una complicidad / un vínculo», «se ha convertido en un refugio para …», «esto refleja una sintonía …», que valdrían para cualquier grupo o persona y no dicen cómo es realmente este grupo o esta persona [hollow]
 4. Las propias palabras, asuntos u opiniones de {AI_NAME} tomados como rasgo de este grupo o de esta persona (p. ej. lo que {AI_NAME} cuenta de la decoración de la casa de {AI_NAME} anotado como gusto del otro) [self_words]
 5. Sujeto o referencia poco claros: no se entiende quién lo hizo o lo dijo [unclear]
-6. Desactualizado, claramente ya no vigente o con expresiones temporales relativas sin ancla ("ayer", "la semana pasada", "la próxima semana", "estos últimos días") que, contadas desde la fecha de la línea, están caducadas o sin referencia a fecha de {TODAY}: usa suppress si solo queda lo caducado, o rewrite en forma neutra en el tiempo si sigue habiendo información duradera [stale]
+6. Desactualizado, claramente ya no vigente o con expresiones temporales relativas sin ancla ("ayer", "la semana pasada", "la próxima semana", "estos últimos días") que, contadas desde la fecha de la línea, están caducadas o sin referencia a fecha de {TODAY}: usa suppress si solo queda lo caducado, o rewrite en forma neutra en el tiempo si sigue habiendo información duradera, sin convertir la expresión relativa en una fecha concreta [stale]
 7. Detalles de partida dentro de un juego o trama interna de una obra: se limita estrictamente a acciones concretas de una partida (recolección, fabricación, coordenadas, equipo, tácticas de nivel o Boss, progreso de puntuación, desconexión y reconexión, o invitación puntual a jugar una partida) o a escenas y diálogos concretos de series, películas, libros o anime; conserva siempre episodios cotidianos reales, procesos de desarrollo y depuración de software/IA, así como rasgos, preferencias, hábitos y actividades duraderas [ingame_or_plot_detail]
 
 Acciones disponibles:
@@ -7721,7 +7721,7 @@ Leia cada entrada e encontre as problemáticas:
 3. Rótulos vazios: ex. «desenvolveram uma cumplicidade / um vínculo», «tornou-se um refúgio para …», «isso reflete uma sintonia …», que serviriam para qualquer grupo ou pessoa e não dizem como este grupo ou esta pessoa realmente é [hollow]
 4. As próprias palavras, assuntos ou opiniões de {AI_NAME} tomados como traço deste grupo ou desta pessoa (ex. o que {AI_NAME} conta sobre a decoração da casa de {AI_NAME} registrado como gosto do outro) [self_words]
 5. Sujeito ou referência pouco claros: não dá para saber quem fez ou disse [unclear]
-6. Desatualizado, claramente não mais válido ou com expressões temporais relativas sem âncora ("ontem", "semana passada", "próxima semana", "nos últimos dias") que, contadas a partir da data da linha, estão expiradas ou sem referência na data {TODAY}: use suppress se só restar o prazo expirado, ou rewrite de forma neutra no tempo se ainda houver informação duradoura [stale]
+6. Desatualizado, claramente não mais válido ou com expressões temporais relativas sem âncora ("ontem", "semana passada", "próxima semana", "nos últimos dias") que, contadas a partir da data da linha, estão expiradas ou sem referência na data {TODAY}: use suppress se só restar o prazo expirado, ou rewrite de forma neutra no tempo se ainda houver informação duradoura, sem converter a expressão relativa em uma data concreta [stale]
 7. Detalhes internos de partida em jogo ou de enredo em obra: limita-se estritamente a ações concretas de uma partida (coleta, fabricação, coordenadas, equipamento, táticas de fase ou Boss, andamento da pontuação, queda e reconexão, ou convite pontual para jogar agora) ou a cenas e falas específicas de filmes, séries, livros ou animes; mantenha sempre episódios cotidianos reais, processos de desenvolvimento e depuração de software/IA, e resumos sobre personalidade, preferências, hábitos ou atividades duradouras [ingame_or_plot_detail]
 
 Ações disponíveis:

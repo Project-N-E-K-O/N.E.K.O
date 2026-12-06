@@ -482,21 +482,34 @@ def prompt_clock(at: datetime, *, today: date) -> str:
 def entry_written_at(entry: dict) -> datetime | None:
     """When a memory line's wording dates from, or None when nothing parses.
 
-    The earlier of ``event_start_at`` and ``created_at`` (``added_at`` on
-    legacy rows). A merge stamps ``created_at`` with the merge time but keeps
-    the earliest source's event start; an upcoming event ("next Wednesday")
-    has its start after the day it was written down. Either way the relative
-    words in the text were said on the earlier of the two.
+    Relative words in a line ("yesterday", "next Wednesday") were said when
+    the facts behind it were noted, so ``source_facts_oldest_at`` comes first.
+    Without it, a line is dated by its own ``created_at`` (``added_at`` on
+    legacy rows) -- not by its event start: a line written on the 3rd about
+    "yesterday" has its event on the 2nd. The one exception is a merge result
+    that lost that provenance: its ``created_at`` is the merge time, while its
+    wording was copied from older lines, so it takes the earlier of its event
+    start and ``created_at``.
     """
     if not isinstance(entry, dict):
         return None
-    times = [
-        to_naive_local(_parse_iso_safe(entry.get(key)))
-        for key in ('event_start_at', 'created_at', 'added_at')
-        if isinstance(entry.get(key), str)
-    ]
-    times = [at for at in times if at is not None]
-    return min(times) if times else None
+
+    def _at(key: str) -> datetime | None:
+        value = entry.get(key)
+        return to_naive_local(_parse_iso_safe(value)) if isinstance(value, str) else None
+
+    oldest_fact = _at('source_facts_oldest_at')
+    if oldest_fact is not None:
+        return oldest_fact
+    written = _at('created_at') or _at('added_at')
+    start = _at('event_start_at')
+    merged = bool(entry.get('merged_from_ids')) or any(
+        isinstance(change, dict) and change.get('merged_from_id')
+        for change in entry.get('modification_history') or ()
+    )
+    if merged and start is not None and (written is None or start < written):
+        return start
+    return written or start
 
 
 # ── Time-window parsing (recall_memory time parameter / historical reflection lookup) ────────

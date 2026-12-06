@@ -2055,10 +2055,12 @@ def test_prompt_has_all_locales_with_paired_delimiters():
 
 
 def test_tag_carries_the_day_the_wording_dates_from():
-    """A line's relative words ("next Wednesday") were said on the day it was
-    written. A merge keeps the earliest source's event start but is stamped
-    with the merge time, and an upcoming event starts after it was noted, so
-    the earlier of the two is the day. Pinned lines print their own date."""
+    """A line's relative words ("next Wednesday", "yesterday") were said when
+    the facts behind it were noted, else when the line was written -- never
+    on its event day: a line written on the 3rd about "yesterday" has its
+    event on the 2nd. A merge result that lost the facts' time is stamped
+    with the merge time over older wording, so it takes its earlier event
+    start. Pinned lines print their own date."""
     from datetime import date
 
     from memory.introspection import KIND_PERSONA, KIND_PINNED, KIND_REFLECTION, RenderAnnotator
@@ -2067,6 +2069,10 @@ def test_tag_carries_the_day_the_wording_dates_from():
     untimed = {'id': 'm1', 'text': '小满怕冷'}
     card = {'id': 'm2', 'text': '性格: 傲娇', 'protected': True, 'created_at': '2027-03-01T09:00:00'}
     annotator.bind_persona({'master': {'facts': [untimed, card]}})
+    merged_on_review_day = [
+        {'old_text': '小满打算拜托阿宁照顾汤圆', 'modified_at': '2027-03-15T07:37:12', 'merged_from_id': 'ref_a'},
+        {'old_text': '小满下周三要去杭州出差', 'modified_at': '2027-03-15T07:37:12', 'merged_from_id': 'ref_b'},
+    ]
 
     tags = [
         annotator.tag(KIND_REFLECTION, {
@@ -2074,8 +2080,9 @@ def test_tag_carries_the_day_the_wording_dates_from():
             'created_at': '2027-03-02T12:33:41', 'event_start_at': '2027-03-02T12:33:41',
         }),
         annotator.tag(KIND_REFLECTION, {
-            'id': 'r2', 'text': '小满打算拜托阿宁照顾汤圆', 'entity': 'master',
+            'id': 'r2', 'text': '小满下周三出差时拜托阿宁照顾汤圆', 'entity': 'master',
             'created_at': '2027-03-15T07:37:12', 'event_start_at': '2027-03-02T12:33:41',
+            'modification_history': merged_on_review_day,
         }),
         annotator.tag(KIND_REFLECTION, {
             'id': 'r3', 'text': '小满下周三去杭州见供应商', 'entity': 'master',
@@ -2091,6 +2098,20 @@ def test_tag_carries_the_day_the_wording_dates_from():
         annotator.tag(KIND_REFLECTION, {
             'id': 'r5', 'text': '小满常熬夜', 'entity': 'master', 'created_at': 'yesterday',
         }),
+        annotator.tag(KIND_REFLECTION, {
+            'id': 'r6', 'text': '小满的仓鼠昨晚越狱，今早在鞋柜后找到', 'entity': 'master',
+            'created_at': '2027-03-03T21:00:00', 'event_start_at': '2027-03-02T21:00:00',
+        }),
+        annotator.tag(KIND_REFLECTION, {
+            'id': 'r7', 'text': '小满下周三要去杭州出差', 'entity': 'master',
+            'created_at': '2027-03-04T02:31:04', 'event_start_at': '2027-03-02T12:33:41',
+            'source_facts_oldest_at': '2027-03-01T20:12:00',
+        }),
+        annotator.tag(KIND_REFLECTION, {
+            'id': 'r8', 'text': '小满对出差感到厌烦', 'entity': 'master',
+            'created_at': '2027-03-15T07:37:40', 'event_start_at': '2027-03-02T12:33:41',
+            'modification_history': [{'old_text': '小满对出差烦', 'modified_at': '2027-03-15T07:37:40'}],
+        }),
     ]
 
     assert tags == [
@@ -2102,6 +2123,9 @@ def test_tag_carries_the_day_the_wording_dates_from():
         '[6 RO · 03-01] ',
         '[7 RO] ',
         '[8] ',
+        '[9 · 03-03] ',  # written on the 3rd about the night before: not the event day
+        '[10 · 03-01] ',  # the oldest fact behind it was noted on the 1st
+        '[11 · 03-15] ',  # rewritten in place, not merged: its own time
     ]
 
     scoped = RenderAnnotator(mark_persona=True, today=date(2027, 3, 15))
@@ -2141,8 +2165,8 @@ async def test_review_prompt_dates_each_line_and_explains_the_date(tmp_path):
     stamp = written.isoformat(timespec='seconds')
     await _seed_reflections(env.engine, [
         _reflection('t1', '小满下周三要去杭州出差', created_at=stamp, event_start_at=stamp),
-        # Merged today from lines noted 13 days ago.
-        _reflection('t2', '小满打算拜托阿宁照顾汤圆', event_start_at=stamp),
+        # Merged today from lines whose facts were noted 13 days ago.
+        _reflection('t2', '小满打算拜托阿宁照顾汤圆', event_start_at=stamp, source_facts_oldest_at=stamp),
     ])
     fake = _FakeThinking('[]')
 
@@ -2166,9 +2190,15 @@ def test_both_review_prompts_count_relative_words_from_the_line_date():
         'ja': 'その行の日付から数え', 'ko': '그 줄의 날짜부터', 'ru': 'от даты строки',
         'es': 'desde la fecha de la línea', 'pt': 'a partir da data da linha',
     }
+    no_dates = {
+        'zh': '不要换算成具体日期', 'zh-TW': '不要換算成具體日期', 'en': 'without turning the relative word into a calendar date',
+        'ja': '具体的な日付に換算して書き込まない', 'ko': '구체적인 날짜로 바꿔 적지 않음', 'ru': 'не превращая относительное слово в календарную дату',
+        'es': 'sin convertir la expresión relativa en una fecha concreta', 'pt': 'sem converter a expressão relativa em uma data concreta',
+    }
     for table in (MEMORY_INTROSPECTION_PROMPT, MEMORY_INTROSPECTION_SCOPED_PROMPT):
         assert set(table) == set(from_line_date)
         for lang, template in table.items():
             assert template.count('[5 · 03-02]') == 1, lang
             stale = next(line for line in template.splitlines() if line.endswith('[stale]'))
             assert from_line_date[lang] in stale, lang
+            assert no_dates[lang] in stale, "相对时间词不换算成日期写进条目，日期差一天也不会被存下来"
