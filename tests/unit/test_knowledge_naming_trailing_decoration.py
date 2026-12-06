@@ -41,6 +41,13 @@ HOURGLASS = chr(0x231B)
 ALARM = chr(0x23F0)
 # A black flag and the tag characters that make it England's.
 ENGLAND = chr(0x1F3F4) + "".join(map(chr, (0xE0067, 0xE0062, 0xE0065, 0xE006E, 0xE0067, 0xE007F)))
+# Emoji whose base NFKC turns into letters or punctuation before naming
+# sees them, leaving the selector behind.
+INFORMATION = chr(0x2139) + VS16              # becomes "i"
+CIRCLED_M = chr(0x24C2) + VS16                # becomes "m"
+TRADE_MARK = chr(0x2122) + VS16               # becomes "tm"
+DOUBLE_BANG = chr(0x203C) + VS16              # becomes "!!"
+KEYCAP_ONE = "1" + VS16 + chr(0x20E3)
 
 
 def _stored(title, *, alias=(), recognition=()):
@@ -80,6 +87,7 @@ def _passive(text, title):
         ("yyds" + PLAY, "yyds"),
         ("yyds" + HOURGLASS, "yyds"),
         ("yyds" + ENGLAND, "yyds"),
+        ("I love python" + DOUBLE_BANG, "Python"),
         ("python" + SMILE + " is fun", "Python"),
         ("python~ is fun", "Python"),
         ("trip to new york~", "New York"),
@@ -272,6 +280,27 @@ def test_a_decoration_between_words_or_in_front_of_one_is_left_as_it_was(text, t
     assert names_in_query(text, _stored(title)) is False
 
 
+@pytest.mark.parametrize(
+    "text, title",
+    [
+        # Dropping the selector left behind would make a word nobody typed.
+        ("I love python" + INFORMATION, "PythonI"),
+        ("I love python" + CIRCLED_M, "PythonM"),
+        ("I love python" + TRADE_MARK, "PythonTM"),
+        ("我在学python" + INFORMATION, "PythonI"),
+        ("我在学python" + CIRCLED_M, "PythonM"),
+        ("他真的是yyds" + KEYCAP_ONE, "yyds1"),
+        ("他真的是yyds" + KEYCAP_ONE, "yyds"),
+        # Nor is the word before them named: as on main, normalization has
+        # already glued them to it as letters.
+        ("I love python" + INFORMATION, "Python"),
+        ("我在学python" + CIRCLED_M, "Python"),
+    ],
+)
+def test_an_emoji_normalized_into_letters_makes_no_new_name(text, title):
+    assert names_in_query(text, _stored(title)) is False
+
+
 def test_a_short_name_still_needs_the_whole_message():
     assert _passive("猫~", "猫") is False
     assert _passive("ai~", "AI") is False
@@ -357,7 +386,7 @@ def test_shapes_without_a_trailing_decoration_behave_as_before(text, title, expe
         ("python" + HOURGLASS, "python"),
         ("python" + ALARM + JOY, "python"),
         ("python" + ENGLAND, "python"),
-        ("python" + VS16, "python"),
+        ("python!!" + VS16, "python!!"),                  # the double bang, normalized
         ("python!~", "python!"),
         ("python~!", "python!"),
         ("(python~)", "(python)"),
@@ -376,6 +405,12 @@ def test_shapes_without_a_trailing_decoration_behave_as_before(text, title, expe
         ("python" + ENGLAND + "java", "python" + ENGLAND + "java"),
         (ENGLAND + "python", ENGLAND + "python"),
         ("python" + STOPWATCH + "java", "python" + STOPWATCH + "java"),
+        # A selector right after a letter or digit: what it drew is letters
+        # by now, or it draws a keycap.
+        ("python" + VS16, "python" + VS16),
+        ("pythoni" + VS16, "pythoni" + VS16),
+        ("pythoni" + VS16 + "~", "pythoni" + VS16 + "~"),
+        ("yyds" + KEYCAP_ONE, "yyds" + KEYCAP_ONE),
         # Not decorations at all, drawn as emoji or not.
         ("python" + chr(0x23F1), "python" + chr(0x23F1)),  # stopwatch drawn as text
         ("x" + chr(0x2194), "x" + chr(0x2194)),

@@ -265,6 +265,7 @@ _EMOJI_ELSEWHERE = frozenset(
     map(chr, (0x231A, 0x231B, 0x23E9, 0x23EA, 0x23EB, 0x23EC, 0x23F0, 0x23F3, 0x25FD, 0x25FE))
 )
 _EMOJI_JOINERS = frozenset(map(chr, (0x200D, 0xFE0E, 0xFE0F)))
+_VARIATION_SELECTORS = frozenset(map(chr, (0xFE0E, 0xFE0F)))
 _EMOJI_TAGS = (0xE0020, 0xE007F)
 # Asks for the symbol before it to be drawn as an emoji (a stopwatch, an arrow).
 _EMOJI_PRESENTATION = chr(0xFE0F)
@@ -301,7 +302,11 @@ def drop_trailing_decoration(value: str) -> str:
     emoji (a stopwatch, an arrow), never an ASCII one. Everything else
     stays and is judged as before: a run in front of a word ("~python"),
     one between two words ("3~5", "a~b"), and every other symbol, so
-    "c++~" is "c++" and still not "c".
+    "c++~" is "c++" and still not "c". So does a run that opens with a
+    variation selector right after a letter or digit: NFKC has already
+    turned the emoji it drew into letters (the information sign into
+    "i", the circled M into "m"), or it draws a keycap, and dropping it
+    would leave a word nobody typed.
 
     ``value`` is one stretch without CJK text, normalized like
     ``search_view``.
@@ -319,7 +324,11 @@ def drop_trailing_decoration(value: str) -> str:
         end = index + 1
         while end < len(value) and _decoration_at(value, end):
             end += 1
-        if not after_word or (end < len(value) and value[end].isalnum()):
+        if (
+            not after_word
+            or (end < len(value) and value[end].isalnum())
+            or (ch in _VARIATION_SELECTORS and value[index - 1].isalnum())
+        ):
             kept.append(value[index:end])
         index = end
     return "".join(kept)
