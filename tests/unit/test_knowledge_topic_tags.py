@@ -2,12 +2,11 @@
 
 import pytest
 
-from services.knowledge.passive import PASSIVE_SEMANTIC_CANDIDATES, recognition_candidate, select_hits
+from services.knowledge.passive import PASSIVE_PACK_LEADERS, PackEvidence, PackThresholds, recognition_candidate, select_hits
 from services.knowledge.retrieval import SemanticMatch
 from services.knowledge.store import NAMED_CANDIDATES, StoredEntry
 from services.knowledge.topics import TopicGroups, choice_group, resolve_choices
 from tests.knowledge_fixtures import _import, _pack, _started
-from utils.semantic_calibration import PassiveThresholds
 
 pytestmark = pytest.mark.unit
 
@@ -86,10 +85,12 @@ def test_semantic_evidence_and_runner_up_are_scoped_to_distinct_topics():
     topics = TopicGroups(entries)
 
     def pick(scores, lexical=()):
+        matches = [SemanticMatch(i, score, 0) for i, score in enumerate(scores)]
         hits = select_hits(
             "lend", entries=entries, usable=set(entries), exact_ids=[], lexical_ids=lexical,
-            semantic=[SemanticMatch(i, score, 0) for i, score in enumerate(scores)],
-            thresholds=PassiveThresholds(dual=0.7, semantic=0.8, lead=0.05),
+            packs={"library": PackEvidence(PackThresholds(dual=0.7, semantic=0.8, lead=0.05, passage=0.5),
+                                           lexical=lexical, leaders=matches)},
+            scores={m.entry_id: m for m in matches},
             topics=topics, language="fr",
         )
         return [(hit.entry_id, hit.strength) for hit in hits]
@@ -97,6 +98,28 @@ def test_semantic_evidence_and_runner_up_are_scoped_to_distinct_topics():
     assert pick([0.91, 0.90, 0.80]) == [(1, 1)]
     assert pick([0.91, 0.90, 0.89]) == []
     assert pick([0.6, 0.75, 0.60], lexical=[0]) == [(1, 2)]
+
+
+def test_rare_passages_use_the_pack_threshold_before_choosing_a_translation():
+    entries = {
+        i: StoredEntry(i, pack, str(i), {}, [f"translation:desk:{lang}"], "", "", False)
+        for i, (pack, lang) in enumerate([("library", "en"), ("library", "fr"), ("workshop", "fr")])
+    }
+    packs = {
+        pack: PackEvidence(PackThresholds(dual=0.8, semantic=0.9, lead=0.05, passage=minimum))
+        for pack, minimum in [("library", 0.6), ("workshop", 0.7)]
+    }
+
+    def pick(workshop_score):
+        hits = select_hits(
+            "opening hours", entries=entries, usable=set(entries), exact_ids=[], lexical_ids=[], packs=packs,
+            scores={i: SemanticMatch(i, score, 0) for i, score in enumerate([0.67, 0.65, workshop_score])},
+            passages={i: 2 for i in entries}, language="fr",
+        )
+        return [hit.entry_id for hit in hits]
+
+    assert pick(0.69) == [1]
+    assert pick(0.71) == [2, 1]
 
 
 def test_ambiguous_or_missing_translation_metadata_keeps_cards_independent():
@@ -107,11 +130,13 @@ def test_ambiguous_or_missing_translation_metadata_keeps_cards_independent():
 
 def test_full_window_of_translations_cannot_hide_a_near_tied_runner_up():
     entries = {i: StoredEntry(i, "library", str(i), {}, ["translation:hours:fr"], "", "", False)
-               for i in range(PASSIVE_SEMANTIC_CANDIDATES)}
+               for i in range(PASSIVE_PACK_LEADERS)}
+    matches = [SemanticMatch(i, 0.90 - i * 0.001, 0) for i in entries]
     assert select_hits(
         "opening times", entries=entries, usable=set(entries), exact_ids=[], lexical_ids=[],
-        semantic=[SemanticMatch(i, 0.90 - i * 0.001, 0) for i in entries],
-        thresholds=PassiveThresholds(dual=0.7, semantic=0.8, lead=0.05),
+        packs={"library": PackEvidence(PackThresholds(dual=0.7, semantic=0.8, lead=0.05, passage=0.5),
+                                       leaders=matches)},
+        scores={m.entry_id: m for m in matches},
         topics=TopicGroups(entries),
     ) == []
 

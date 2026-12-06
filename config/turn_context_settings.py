@@ -81,6 +81,12 @@ TURN_CONTEXT_RARE_TERM_MAX_DOCS = 2
 """Exact rare-proper-term memory route: the user utterance and memory share a term of at least
 3 Han characters or 4 letters, present in at most 2 memories across the recall pool."""
 
+TURN_CONTEXT_KNOWLEDGE_RARE_PASSAGES = 2
+"""Knowledge/corpus "close to the card's text" route: the user utterance and a card share at least this
+many rare passages (every 3 consecutive Han/kana/Hangul characters, or a word of 4+ letters, held by at
+most 2 enabled cards of the same material type), and the card's cosine reaches its pack's background
+median. One shared passage let 1.5% of unrelated small talk through on a meme pack; two let none."""
+
 TURN_CONTEXT_MEMORY_BM25_MIN_COVERAGE = 0.8
 """Keyword fallback coverage when semantic models are unavailable: at least this proportion
 of the user's content words must appear in a memory, which must also include a rare term."""
@@ -89,7 +95,9 @@ of the user's content words must appear in a memory, which must also include a r
 # an irrelevant-small-talk score distribution. Threshold = upper background quantile + k × background spread (upper quantile − median),
 # then take the maximum with the tool threshold. Changing models/dimensions automatically recalibrates.
 # Exception: the memory rare-term route already has a shared rare term as evidence, so its bar is only the background
-# median (the base quantile), again never below the tool threshold.
+# median (the base quantile), again never below the tool threshold. The knowledge rare-passage route does the same.
+# Knowledge and corpus are calibrated one pack at a time: small talk scores far higher against colloquial packs
+# than against manuals, so bars shared by every enabled pack would shut the manuals out.
 TURN_CONTEXT_CALIBRATION_HIGH_QUANTILE = 0.99
 TURN_CONTEXT_CALIBRATION_BASE_QUANTILE = 0.5
 TURN_CONTEXT_CALIBRATION_MIN_SAMPLES = 32
