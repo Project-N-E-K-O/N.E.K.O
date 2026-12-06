@@ -89,7 +89,7 @@ class GitInspectionError(RuntimeError):
 
 
 def workspace_is_dirty(repo: Path) -> bool:
-    result = run_git(repo, ["status", "--porcelain", "--untracked-files=all"], timeout=30)
+    result = run_git(repo, ["--no-optional-locks", "status", "--porcelain", "--untracked-files=all"], timeout=30)
     if not result.ok:
         raise GitInspectionError(f"git status: {result.summary()}")
     return bool(result.stdout)
@@ -168,14 +168,15 @@ class PullRoute:
     fetch_refspec: str
     merge_ref: str
     extra_config: tuple[tuple[str, str], ...] = ()
+    is_mirror: bool = False
 
 
 def build_pull_routes(
     branch: str, *, mirrors: Iterable[str], proxy: str | None, remote: str = "origin"
 ) -> list[PullRoute]:
     """FastGithub proxy -> configured mirrors -> direct, in that order."""
-    official_ref = f"{remote}/{branch}"
-    official_refspec = f"+refs/heads/{branch}:refs/remotes/{official_ref}"
+    official_ref = f"refs/remotes/{remote}/{branch}"
+    official_refspec = f"+refs/heads/{branch}:{official_ref}"
     routes: list[PullRoute] = []
     if proxy:
         routes.append(
@@ -194,6 +195,7 @@ def build_pull_routes(
                 fetch_source=mirror,
                 fetch_refspec=f"+refs/heads/{branch}:refs/dev-launcher/mirror-{branch}",
                 merge_ref=f"refs/dev-launcher/mirror-{branch}",
+                is_mirror=True,
             )
         )
     routes.append(
@@ -315,6 +317,9 @@ def update_checkout(
             outcome.route = route.label
             break
         if _diverged(merged):
+            if route.is_mirror:
+                bus.write("该镜像与本地分支分叉，尝试下一条路线")
+                continue
             outcome.diverged = True
             outcome.route = route.label
             bus.write("分支已分叉，不会自动合并，请手动处理（本次仍用本地版本启动）")
@@ -329,6 +334,9 @@ def update_checkout(
     elif outcome.updated:
         bus.write(f"已更新：{outcome.before[:9]} -> {outcome.after[:9]}（{outcome.route}）")
     elif not outcome.diverged:
-        bus.write(f"已是最新：{outcome.after[:9]}")
+        if outcome.route:
+            bus.write(f"已是最新：{outcome.after[:9]}")
+        else:
+            bus.write("未能确认远端更新，继续使用本地版本")
     return outcome
 

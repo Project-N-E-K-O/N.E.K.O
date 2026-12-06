@@ -61,6 +61,8 @@ def apply_overrides(config: LauncherConfig, args: argparse.Namespace) -> Launche
         config = dataclasses.replace(config, repo=dataclasses.replace(config.repo, branch=args.branch))
     if args.no_update:
         config = dataclasses.replace(config, update=dataclasses.replace(config.update, enabled=False))
+    if getattr(args, "recover_update", False):
+        config = dataclasses.replace(config, recover_update=True)
     if args.no_launch:
         config = dataclasses.replace(config, launch=dataclasses.replace(config.launch, enabled=False))
     return config
@@ -152,6 +154,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--repo", help="覆盖 repo.path")
     parser.add_argument("--branch", help="覆盖 repo.branch")
     parser.add_argument("--no-update", action="store_true", help="跳过 git 更新")
+    parser.add_argument(
+        "--recover-update",
+        action="store_true",
+        help="更新基准无法找回时跳过 git 更新，重新同步依赖并构建当前检出",
+    )
     parser.add_argument("--no-launch", action="store_true", help="只更新，不启动")
     parser.add_argument("--dry-run", action="store_true", help="只报告将要做什么，不改任何文件")
     parser.add_argument(

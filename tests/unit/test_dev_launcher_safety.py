@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import os
 import shlex
 import subprocess
 import sys
@@ -35,7 +36,7 @@ def test_status_timeout_does_not_attempt_an_update(work, monkeypatch):
 
     def run(repo, args, **kwargs):
         assert args[0] not in {"fetch", "merge"}
-        if args[0] == "status":
+        if args[:2] == ["--no-optional-locks", "status"]:
             return gitops.GitResult(124, "", "timed out", timed_out=True)
         return real_git(repo, args, **kwargs)
 
@@ -279,3 +280,97 @@ def test_route_status_redacts_credentials_without_changing_git_inputs(work, monk
     routes = gitops.build_pull_routes("main", mirrors=(mirror,), proxy=proxy)
     assert dict(routes[0].extra_config)["https.proxy"] == proxy
     assert routes[1].fetch_source == mirror
+
+
+def test_status_does_not_refresh_index_when_a_file_mtime_changes(work):
+    tracked = work / "track.txt"
+    tracked.write_text("unchanged", encoding="utf-8")
+    _commit_all(work, "track file")
+    index = work / ".git" / "index"
+    original = index.read_bytes()
+    stat = tracked.stat()
+    os.utime(tracked, (stat.st_atime, stat.st_mtime - 60))
+
+    assert not gitops.workspace_is_dirty(work)
+    assert index.read_bytes() == original
+
+    assert _git(work, "status", "--porcelain") == ""
+    assert index.read_bytes() != original  # The ordinary status would refresh it.
+
+
+@pytest.mark.parametrize("mirror", [False, True])
+def test_official_fast_forward_uses_full_ref_and_falls_back_after_mirror_diverges(work, monkeypatch, mirror):
+    mirror_url = "https://example.invalid/mirror.git"
+    before = gitops.current_head(work)
+    _git(work, "branch", "origin/main", before)
+    official = _git(work, "commit-tree", "HEAD^{tree}", "-p", before, "-m", "official")
+    divergent = _git(work, "commit-tree", "HEAD^{tree}", "-m", "mirror")
+    fetches = []
+    real_git = gitops.run_git
+
+    def run(repo, args, **kwargs):
+        if args[0] == "fetch":
+            _, source, refspec = args
+            fetches.append(source)
+            commit = divergent if source == mirror_url else official
+            return real_git(repo, ["update-ref", refspec.split(":", 1)[1], commit], timeout=10)
+        return real_git(repo, args, **kwargs)
+
+    monkeypatch.setattr(gitops, "run_git", run)
+    monkeypatch.setattr(gitops, "official_origin_problem", lambda repo: None)
+    update = UpdateConfig(mirrors=(mirror_url,) if mirror else ())
+    result = gitops.update_checkout(_config(work, update=update), LogBus(), dry_run=False)
+
+    assert fetches == ([mirror_url, "origin"] if mirror else ["origin"])
+    assert result.updated and not result.diverged
+    assert gitops.current_head(work) == official
+    assert _git(work, "rev-parse", "refs/heads/origin/main") == before
+
+
+def test_explicit_recovery_replaces_missing_base_with_durable_work(work, tmp_path, monkeypatch):
+    record = tmp_path / "recovery.json"
+    missing = "f" * len(gitops.current_head(work))
+    LaunchState(pending_update_base=missing).save(record)
+    config = _config(work, state_path=record, update=UpdateConfig(enabled=False))
+    package = work / "frontend" / "plugin-manager" / "package.json"
+    package.parent.mkdir(parents=True)
+    package.write_text("{}", encoding="utf-8")
+
+    bus = LogBus()
+    assert not Pipeline(config, bus).run().ok
+    assert "--recover-update" in bus.text()
+    assert LaunchState.load(record).pending_update_base == missing
+
+    args = cli.build_parser().parse_args(["--recover-update", "--no-update"])
+    recovery = cli.apply_overrides(config, args)
+    monkeypatch.setattr(gitops, "update_checkout", lambda *a, **k: pytest.fail("recovery must skip Git update"))
+    save = LaunchState.save
+    saved = []
+
+    def save_state(state, path):
+        save(state, path)
+        saved.append(LaunchState.load(path))
+
+    def sync(*_args, dry_run):
+        if not dry_run:
+            current = LaunchState.load(record)
+            assert current.deps_pending and current.frontend_pending
+            assert current.node_deps_pending == {"frontend/plugin-manager": True}
+            assert not current.pending_update_base
+        return True
+
+    monkeypatch.setattr(LaunchState, "save", save_state)
+    monkeypatch.setattr(frontend, "sync_dependencies", sync)
+    monkeypatch.setattr(frontend, "ensure_node_dependencies", lambda *a, **k: False)
+    assert Pipeline(recovery, LogBus()).run(dry_run=True).ok
+    assert saved == []
+    assert LaunchState.load(record).pending_update_base == missing
+
+    assert Pipeline(recovery, LogBus()).run().ok
+    assert saved[0].pending_update_base == missing
+    assert saved[0].deps_pending and saved[0].frontend_pending
+    assert saved[0].node_deps_pending == {"frontend/plugin-manager": True}
+    pending = LaunchState.load(record)
+    assert not pending.pending_update_base
+    assert not pending.deps_pending  # Successful sync is recorded independently.
+    assert pending.frontend_pending  # Failed preparation still needs a retry.

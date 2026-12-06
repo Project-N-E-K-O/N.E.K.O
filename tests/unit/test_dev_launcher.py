@@ -274,7 +274,7 @@ def test_pull_routes_prefer_proxy_then_mirrors_then_direct() -> None:
         "直连 origin",
     ]
     assert routes[0].extra_config[0] == ("http.proxy", "http://127.0.0.1:38457")
-    assert routes[0].merge_ref == "origin/main"
+    assert routes[0].merge_ref == routes[-1].merge_ref == "refs/remotes/origin/main"
     assert routes[1].merge_ref.startswith("refs/dev-launcher/mirror-")
     assert routes[-1].extra_config == ()
 

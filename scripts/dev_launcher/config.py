@@ -96,6 +96,8 @@ class LauncherConfig:
     startup: StartupConfig = dataclasses.field(default_factory=StartupConfig)
     state_path: Path | None = None
     config_path: Path | None = None
+    # Explicit CLI recovery; never enabled by TOML.
+    recover_update: bool = False
 
 
 def _table(raw: dict, key: str) -> dict:

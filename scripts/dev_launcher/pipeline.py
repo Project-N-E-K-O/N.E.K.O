@@ -304,35 +304,48 @@ class Pipeline:
             self.bus.write(f"注意：当前检出的是 {actual}，不是配置里的 {branch}")
 
         self.state("同步代码", f"{branch} · {report.before[:9]}")
-        # Persist the pre-update HEAD before the fast-forward. A signal between the
-        # fast-forward and _record_plan() would otherwise lose the work the pull
-        # owes: the next run sees HEAD already moved and diffs an empty range.
-        if not dry_run and report.before and not self._state.pending_update_base:
-            self._state.pending_update_base = report.before
-            self._save_state()
-        outcome = gitops.update_checkout(
-            config,
-            self.bus,
-            dry_run=dry_run,
-            on_progress=lambda text: self.state("同步代码", text),
-        )
-        report.after = outcome.after
-        report.updated = outcome.updated
-        report.route = outcome.route
-        report.diverged = outcome.diverged
-        # A failed sync/build from the previous run must be retried even though
-        # this run has no new commits to diff against.
-        #
-        # Record what the pull owes before honouring cancel: the fast-forward already
-        # happened, so the next run must still sync/build what it brought in.
-        diff_base = self._state.pending_update_base or outcome.before
-        try:
-            paths = gitops.changed_paths(repo, diff_base, outcome.after)
-        except gitops.GitInspectionError as exc:
-            # An unknown diff is not an empty one. Retain the base so a retry
-            # can still detect changes even though the checkout has moved.
-            return self._fail(report, f"无法读取更新差异，请重试：{exc}", kind=KIND_REPO)
-        plan = self._plan_work(paths)
+        if config.recover_update:
+            if not self._state.pending_update_base or self._state_file is None:
+                return self._fail(report, "没有可恢复的更新基准", kind=KIND_REPO)
+            self.bus.write("恢复更新待办：跳过 Git 更新，重新准备当前检出的依赖和前端")
+            report.after = report.before
+            paths: list[str] = []
+            projects = frontend_mod.BUILD_INSTALL_PROJECTS
+            if config.frontend.mode == "dev":
+                projects = (*projects, *config.frontend.dev_servers)
+            plan = WorkPlan(
+                deps=True,
+                frontend=True,
+                node_projects=frontend_mod.dev_server_projects(repo, projects),
+            )
+        else:
+            # Persist the pre-update HEAD before the fast-forward. A signal between the
+            # fast-forward and _record_plan() would otherwise lose the work it brought in.
+            if not dry_run and not self._state.pending_update_base:
+                self._state.pending_update_base = report.before
+                self._save_state()
+            outcome = gitops.update_checkout(
+                config,
+                self.bus,
+                dry_run=dry_run,
+                on_progress=lambda text: self.state("同步代码", text),
+            )
+            report.after = outcome.after
+            report.updated = outcome.updated
+            report.route = outcome.route
+            report.diverged = outcome.diverged
+            diff_base = self._state.pending_update_base or outcome.before
+            try:
+                paths = gitops.changed_paths(repo, diff_base, outcome.after)
+            except gitops.GitInspectionError as exc:
+                # Keep the base on any ordinary failure. Only an explicit recovery
+                # request can replace it with a conservative plan.
+                return self._fail(
+                    report,
+                    f"无法读取更新差异，请重试；若旧基准无法找回，可用 --recover-update：{exc}",
+                    kind=KIND_REPO,
+                )
+            plan = self._plan_work(paths)
         if not dry_run:
             # Written before the first step runs: whatever comes next may never happen
             # (reused backend, --no-launch, Ctrl+C), and a lost flag is never retried.
@@ -355,7 +368,7 @@ class Pipeline:
             if not dry_run:
                 self._state.deps_pending = not report.deps_synced
                 self._save_state()
-        elif outcome.updated:
+        elif report.updated:
             self.bus.write("依赖文件无变化，跳过 uv sync")
 
         if config.frontend.mode == "dev":
