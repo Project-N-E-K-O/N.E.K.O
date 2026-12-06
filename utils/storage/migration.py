@@ -1817,62 +1817,88 @@ def _is_strict_schema_version(value: Any, expected: int = 1) -> bool:
 _LEGAL_HOST_STATE_AUTOSTART_GATES = frozenset({"none", "pending", "approved"})
 
 
-def _read_plugin_autostart_settings(root: Path) -> dict[str, dict[str, bool | None]] | None:
+def _parse_host_state_autostart_settings(
+    host_state_path: Path,
+) -> dict[str, dict[str, bool | None]] | None:
+    if classify_entry_no_follow(host_state_path) != "file":
+        return None
+    try:
+        payload = read_json(host_state_path)
+    except Exception:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    if not _is_strict_schema_version(payload.get("schema_version"), 1):
+        return None
+    if not isinstance(payload.get("installs"), dict):
+        return None
+    plugins = payload.get("plugins")
+    if not isinstance(plugins, dict):
+        return None
+    normalized: dict[str, dict[str, bool | None]] = {}
+    for plugin_id, record in plugins.items():
+        if not isinstance(plugin_id, str) or not plugin_id or not isinstance(record, dict):
+            return None
+        runtime = record.get("runtime")
+        if not isinstance(runtime, dict):
+            return None
+        enabled = runtime.get("enabled")
+        auto_start = runtime.get("auto_start")
+        if enabled is not None and not isinstance(enabled, bool):
+            return None
+        if auto_start is not None and not isinstance(auto_start, bool):
+            return None
+        gate = runtime.get("autostart_gate")
+        if not isinstance(gate, str) or gate not in _LEGAL_HOST_STATE_AUTOSTART_GATES:
+            return None
+        is_pending = gate == "pending"
+        if enabled is None and auto_start is None and not is_pending:
+            continue
+        normalized[plugin_id] = {
+            "enabled": enabled,
+            "auto_start": auto_start,
+            "autostart_approved": not is_pending,
+        }
+    return normalized
+
+
+def _read_plugin_autostart_settings(
+    root: Path,
+    *,
+    host_state_entries: Collection[str] | None = None,
+) -> dict[str, dict[str, bool | None]] | None:
     """Read normalized ``{plugin_id: {enabled, auto_start, autostart_approved}}`` for ``root``.
 
-    Prefers ``plugin_host_state.json`` when present and falls back to legacy
+    Prefers ``plugin_host_state*.json`` entries when present and falls back to legacy
     ``config/plugin_runtime_overrides.json`` + ``config/plugin_autostart_pending.json``
-    when ``plugin_host_state.json`` is absent. Returns ``None`` (fail-closed)
-    on any symlinked parent/file, unreadable file, or malformed JSON/schema.
+    when absent. Returns ``None`` (fail-closed) on any symlinked parent/file,
+    unreadable/malformed schema, or disagreement across multiple host state files.
     """
-    if _has_linked_parent(root, _PLUGIN_HOST_STATE_ENTRY):
-        return None
-    host_state_path = root / _PLUGIN_HOST_STATE_ENTRY
-    try:
-        has_host_state = _entry_exists(host_state_path)
-    except StorageMigrationError:
-        return None
-    if has_host_state:
-        if classify_entry_no_follow(host_state_path) != "file":
+    candidate_entries = (
+        tuple(dict.fromkeys(host_state_entries))
+        if host_state_entries
+        else (_PLUGIN_HOST_STATE_ENTRY,)
+    )
+    parsed_host_states: list[dict[str, dict[str, bool | None]]] = []
+    for entry_name in candidate_entries:
+        if _has_linked_parent(root, entry_name):
             return None
+        host_state_path = root / entry_name
         try:
-            payload = read_json(host_state_path)
-        except Exception:
+            has_host_state = _entry_exists(host_state_path)
+        except StorageMigrationError:
             return None
-        if not isinstance(payload, dict):
+        if not has_host_state:
+            continue
+        parsed = _parse_host_state_autostart_settings(host_state_path)
+        if parsed is None:
             return None
-        if not _is_strict_schema_version(payload.get("schema_version"), 1):
+        parsed_host_states.append(parsed)
+    if parsed_host_states:
+        first = parsed_host_states[0]
+        if any(other != first for other in parsed_host_states[1:]):
             return None
-        if not isinstance(payload.get("installs"), dict):
-            return None
-        plugins = payload.get("plugins")
-        if not isinstance(plugins, dict):
-            return None
-        normalized: dict[str, dict[str, bool | None]] = {}
-        for plugin_id, record in plugins.items():
-            if not isinstance(plugin_id, str) or not plugin_id or not isinstance(record, dict):
-                return None
-            runtime = record.get("runtime")
-            if not isinstance(runtime, dict):
-                return None
-            enabled = runtime.get("enabled")
-            auto_start = runtime.get("auto_start")
-            if enabled is not None and not isinstance(enabled, bool):
-                return None
-            if auto_start is not None and not isinstance(auto_start, bool):
-                return None
-            gate = runtime.get("autostart_gate")
-            if not isinstance(gate, str) or gate not in _LEGAL_HOST_STATE_AUTOSTART_GATES:
-                return None
-            is_pending = gate == "pending"
-            if enabled is None and auto_start is None and not is_pending:
-                continue
-            normalized[plugin_id] = {
-                "enabled": enabled,
-                "auto_start": auto_start,
-                "autostart_approved": not is_pending,
-            }
-        return normalized
+        return first
 
     overrides_entry, pending_entry = _PLUGIN_AUTOSTART_ENTRIES
     for name in _PLUGIN_AUTOSTART_ENTRIES:
@@ -1955,9 +1981,25 @@ def _read_plugin_autostart_settings(root: Path) -> dict[str, dict[str, bool | No
     return normalized
 
 
-def _plugin_autostart_settings_match(source_root: Path, target_root: Path) -> bool:
-    source_settings = _read_plugin_autostart_settings(source_root)
-    target_settings = _read_plugin_autostart_settings(target_root)
+def _plugin_autostart_settings_match(
+    source_root: Path,
+    target_root: Path,
+    *,
+    host_state_entries: Collection[str] = (),
+) -> bool:
+    source_settings = _read_plugin_autostart_settings(
+        source_root,
+        host_state_entries=host_state_entries or None,
+    )
+    target_candidates = (
+        tuple(dict.fromkeys((*host_state_entries, _PLUGIN_HOST_STATE_ENTRY)))
+        if host_state_entries
+        else None
+    )
+    target_settings = _read_plugin_autostart_settings(
+        target_root,
+        host_state_entries=target_candidates,
+    )
     if source_settings is None or target_settings is None:
         return False
     return source_settings == target_settings
@@ -3600,7 +3642,10 @@ def run_pending_storage_migration(
                         "plugin_installation_conflict",
                         "目标路径的插件安装内容与原路径不同，请选择空目录后重试。",
                     )
-                has_host_state_to_publish = any(_is_host_state_entry(name) for name in entries_to_publish)
+                host_state_entries_to_publish = tuple(
+                    name for name in entries_to_publish if _is_host_state_entry(name)
+                )
+                has_host_state_to_publish = bool(host_state_entries_to_publish)
                 if (
                     has_host_state_to_publish
                     and "config" not in entries_to_publish
@@ -3623,7 +3668,11 @@ def run_pending_storage_migration(
                             for name in _PLUGIN_AUTOSTART_ENTRIES
                         )
                     )
-                    and not _plugin_autostart_settings_match(source_root, target_root)
+                    and not _plugin_autostart_settings_match(
+                        source_root,
+                        target_root,
+                        host_state_entries=host_state_entries_to_publish,
+                    )
                 ):
                     raise StorageMigrationError(
                         "plugin_installation_conflict",

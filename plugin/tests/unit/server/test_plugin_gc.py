@@ -669,6 +669,45 @@ class TestPluginGarbageCollector:
         assert valid_dir.is_dir()
         assert vendor_dir.is_dir()
 
+    @pytest.mark.parametrize("failure_mode", ["gen_root", "gen_dir", "plugin_dir"])
+    def test_gc_preserves_generations_on_single_shot_dir_lstat_oserror(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_mode: str
+    ):
+        import plugin.server.application.plugins.gc as gc_mod
+
+        exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+        store.mutate(lambda _d: None)
+        _rel_valid, valid_dir = catalog.allocate_generation_dir("keep_on_single_stat_err")
+        _write_manifest(valid_dir, "keep_on_single_stat_err")
+        vendor_dir = exec_root / ".v" / "cp312-abcd12345678"
+        vendor_dir.mkdir(parents=True)
+
+        targets = {
+            "gen_root": exec_root / ".g",
+            "gen_dir": valid_dir.parent,
+            "plugin_dir": valid_dir,
+        }
+        target_norm = os.path.normcase(os.path.normpath(str(to_long_path(targets[failure_mode]))))
+        real_lstat = gc_mod.os.lstat
+        failed_once = {"done": False}
+
+        def _single_shot_lstat(path, *args, **kwargs):
+            if (
+                not failed_once["done"]
+                and os.path.normcase(os.path.normpath(str(path))) == target_norm
+            ):
+                failed_once["done"] = True
+                raise PermissionError(f"single-shot transient EACCES on {failure_mode}")
+            return real_lstat(path, *args, **kwargs)
+
+        monkeypatch.setattr(gc_mod.os, "lstat", _single_shot_lstat)
+
+        report = gc.run()
+        assert failed_once["done"] is True
+        assert report.total_deleted == 0
+        assert valid_dir.is_dir()
+        assert vendor_dir.is_dir()
+
     def test_gc_unrelated_pending_gc_does_not_disable_untracked_generation_protection(
         self, tmp_path: Path
     ):

@@ -370,6 +370,16 @@ def _read_valid_manifest_plugin_id(plugin_dir: Path, dir_name: str) -> str | Non
     return plugin_id
 
 
+def _is_regular_dir(path: Path) -> bool:
+    try:
+        metadata = os.lstat(to_long_path(path))
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    if not stat.S_ISDIR(metadata.st_mode):
+        return False
+    return not is_symlink_or_reparse_point(path)
+
+
 def _scan_valid_generation_candidates(
     gen_root: Path,
     pending_gc_keys: set[str],
@@ -392,7 +402,13 @@ def _scan_valid_generation_candidates(
         if GENERATION_ID_RE.fullmatch(gen_id) is None:
             continue
         gen_dir = gen_root / gen_id
-        if is_symlink_or_reparse_point(gen_dir) or not os.path.isdir(to_long_path(gen_dir)):
+        try:
+            is_gen_dir = _is_regular_dir(gen_dir)
+        except OSError as exc:
+            logger.warning("gc: failed to inspect {} during generation scan: {}", gen_dir, exc)
+            had_scan_error = True
+            continue
+        if not is_gen_dir:
             continue
         if _norm_rel_key(f"{GENERATIONS_DIR_NAME}/{gen_id}") in pending_gc_keys:
             continue
@@ -407,9 +423,13 @@ def _scan_valid_generation_candidates(
             if not _is_valid_plugin_dir_name(dir_name):
                 continue
             plugin_dir = gen_dir / dir_name
-            if is_symlink_or_reparse_point(plugin_dir) or not os.path.isdir(
-                to_long_path(plugin_dir)
-            ):
+            try:
+                is_plugin_dir = _is_regular_dir(plugin_dir)
+            except OSError as exc:
+                logger.warning("gc: failed to inspect {} during generation scan: {}", plugin_dir, exc)
+                had_scan_error = True
+                continue
+            if not is_plugin_dir:
                 continue
             rel_code_path = f"{GENERATIONS_DIR_NAME}/{gen_id}/{dir_name}"
             try:
@@ -443,7 +463,7 @@ def _has_valid_untracked_generations(exec_root: Path, snap: Mapping[str, Any]) -
     """Return True if untracked valid ``.g/`` exists, False if confirmed none, None on scan error."""
     gen_root = exec_root / GENERATIONS_DIR_NAME
     try:
-        if not gen_root.is_dir() or is_symlink_or_reparse_point(gen_root):
+        if not _is_regular_dir(gen_root):
             return False
     except OSError as exc:
         logger.warning("gc: failed to inspect {} during generation scan: {}", gen_root, exc)

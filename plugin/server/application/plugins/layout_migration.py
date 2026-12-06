@@ -617,6 +617,7 @@ def _migrate_legacy_plugin_layout_sync(
         staging = exec_root / f"{_STAGING_PREFIX}{directory_id}-{uuid.uuid4().hex}{_STAGING_SUFFIX}"
         promoted = False
         ledger_appended = False
+        entry: dict[str, Any] | None = None
         try:
             if not _is_same_or_within(source, state_root) or not _is_same_or_within(destination, exec_root):
                 raise _LayoutMigrationBlocked(
@@ -686,15 +687,17 @@ def _migrate_legacy_plugin_layout_sync(
             migrated_ids.add(directory_id)
             migrated.append(directory_id)
         except (_LayoutMigrationBlocked, OSError) as exc:
-            if promoted:
-                try:
-                    shutil.rmtree(destination)
-                except OSError:
-                    pass
-            if ledger_appended:
+            ledger_rollback_failed = False
+            if ledger_appended and entry is not None:
                 ledger_entries.pop()
                 try:
                     _atomic_write_ledger(ledger_path, ledger)
+                except OSError:
+                    ledger_entries.append(entry)
+                    ledger_rollback_failed = True
+            if promoted and not ledger_rollback_failed:
+                try:
+                    shutil.rmtree(destination)
                 except OSError:
                     pass
             code = (

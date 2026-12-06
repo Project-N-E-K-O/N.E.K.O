@@ -2699,6 +2699,97 @@ def test_reused_target_rejects_scoped_host_state_migration_with_legacy_permissio
 
 
 @pytest.mark.unit
+def test_reused_target_rejects_scoped_host_state_conflict_even_with_matching_legacy_pending(
+    tmp_path,
+):
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    source_root.mkdir(parents=True, exist_ok=True)
+    scoped_name = "plugin_host_state.0123456789abcdef.json"
+    (source_root / scoped_name).write_text(
+        _make_host_state_doc(
+            {
+                "example": {
+                    "runtime": {"enabled": None, "auto_start": True, "autostart_gate": "approved"},
+                    "permissions": {
+                        "source": None,
+                        "permissions": {},
+                        "legacy_denied": False,
+                        "legacy_denial_superseded": False,
+                        "grants_reset": None,
+                        "source_changed_at": None,
+                    },
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    pending_content = '{"pending":["example"]}'
+    source_pending = source_root / "config" / "plugin_autostart_pending.json"
+    source_pending.parent.mkdir(parents=True, exist_ok=True)
+    source_pending.write_text(pending_content, encoding="utf-8")
+
+    characters = target_root / "config" / "characters.json"
+    characters.parent.mkdir(parents=True, exist_ok=True)
+    characters.write_text('{"猫娘":{"Custom":{}}}', encoding="utf-8")
+    target_pending = target_root / "config" / "plugin_autostart_pending.json"
+    target_pending.write_text(pending_content, encoding="utf-8")
+
+    create_pending_storage_migration(
+        config_manager, source_root=source_root, target_root=target_root, selection_source="legacy",
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["error_code"] == "plugin_installation_conflict"
+    assert not (target_root / scoped_name).exists()
+    assert target_pending.read_text(encoding="utf-8") == pending_content
+    assert characters.read_text(encoding="utf-8") == '{"猫娘":{"Custom":{}}}'
+
+
+@pytest.mark.unit
+def test_reused_target_allows_scoped_host_state_when_target_has_no_legacy_plugin_config(
+    tmp_path,
+):
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    source_root.mkdir(parents=True, exist_ok=True)
+    scoped_name = "plugin_host_state.0123456789abcdef.json"
+    scoped_content = _make_host_state_doc(
+        {
+            "example": {
+                "runtime": {"enabled": None, "auto_start": True, "autostart_gate": "approved"},
+                "permissions": {
+                    "source": None,
+                    "permissions": {},
+                    "legacy_denied": False,
+                    "legacy_denial_superseded": False,
+                    "grants_reset": None,
+                    "source_changed_at": None,
+                },
+            }
+        }
+    )
+    (source_root / scoped_name).write_text(scoped_content, encoding="utf-8")
+
+    characters = target_root / "config" / "characters.json"
+    characters.parent.mkdir(parents=True, exist_ok=True)
+    characters.write_text('{"猫娘":{"Custom":{}}}', encoding="utf-8")
+
+    create_pending_storage_migration(
+        config_manager, source_root=source_root, target_root=target_root, selection_source="legacy",
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["completed"] is True
+    assert (target_root / scoped_name).read_text(encoding="utf-8") == scoped_content
+    assert characters.read_text(encoding="utf-8") == '{"猫娘":{"Custom":{}}}'
+
+
+@pytest.mark.unit
 def test_migrated_v1_archive_is_marked_regenerable():
     from utils.storage.migration import REGENERABLE_RUNTIME_ENTRY_NAMES
 
