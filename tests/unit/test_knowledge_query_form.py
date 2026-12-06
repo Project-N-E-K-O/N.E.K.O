@@ -1,0 +1,80 @@
+"""Which form each knowledge text is embedded in.
+
+Cards keep the raw form published packs ship with. What cards are searched
+with - the user's message, a tool query, and the small-talk probes the
+passive bars are measured with - takes the query form. The probes must share
+the message's form, or the bars would be measured in another space.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from config.turn_context_settings import TURN_CONTEXT_CALIBRATION_PROBES as PROBES
+from tests.knowledge_fixtures import FakeEmbedder, _import, _pack, _started, fast_indexer  # noqa: F401
+
+pytestmark = pytest.mark.unit
+
+
+class FormEmbedder(FakeEmbedder):
+    """Records the entry each text came through; the generic ones refuse."""
+
+    def __init__(self):
+        super().__init__()
+        self.cards: list[str] = []
+        self.queries: list[str] = []
+
+    async def embed(self, text):
+        raise AssertionError(f"generic entry used for {text!r}")
+
+    async def embed_batch(self, texts):
+        raise AssertionError(f"generic entry used for {texts[:1]!r}")
+
+    async def embed_documents(self, texts):
+        self.cards.extend(texts)
+        return [self.vector(text) for text in texts]
+
+    async def embed_query(self, text):
+        self.queries.append(text)
+        return self.vector(text)
+
+    async def embed_queries(self, texts):
+        self.queries.extend(texts)
+        return [self.vector(text) for text in texts]
+
+
+async def test_messages_probes_and_tool_queries_take_the_query_form(tmp_path, fast_indexer):  # noqa: F811
+    embedder = FormEmbedder()
+    service = await _started(tmp_path, embedder)
+    try:
+        await _import(service, _pack())
+        await service.set_pack_auto_context("demo-memes", True)
+        for _ in range(300):
+            listed = await service.list_packs()
+            if service._vectors is not None and all(p["vector_state"] == "complete" for p in listed):
+                break
+            await asyncio.sleep(0.02)
+        else:
+            raise AssertionError("vectors never finished")
+        text = "今天好热啊，空调都不管用"
+        for _ in range(100):
+            result = await service.turn_context(text=text)
+            tasks = list(service._calibration._tasks)
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            elif {key[2] for key in service._calibration._backgrounds} == {"demo-memes"}:
+                break
+            await asyncio.sleep(0.01)
+        else:
+            raise AssertionError("calibration never finished")
+        assert result["retrieval_mode"] == "hybrid"
+        await service.query(query="rubber duck")
+
+        assert set(PROBES) <= set(embedder.queries)
+        assert {text, "rubber duck"} <= set(embedder.queries)
+        assert embedder.cards
+        assert not set(embedder.cards) & set(embedder.queries)
+    finally:
+        await service.stop()

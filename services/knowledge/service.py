@@ -137,7 +137,14 @@ STATUS_SOURCES = 12
 
 
 class Embedder(Protocol):
-    """What the knowledge subsystem needs from the shared EmbeddingService."""
+    """What the knowledge subsystem needs from the shared EmbeddingService.
+
+    ``embed`` / ``embed_batch`` give card vectors. An embedder may also offer
+    ``embed_documents`` (card batches of the indexer) and ``embed_query`` /
+    ``embed_queries``: the form for what cards are searched with (messages,
+    tool queries, calibration probes). Missing ones fall back to the card
+    form; the message and the probes always use the same form.
+    """
 
     def state(self) -> str:
         """``ready`` / ``loading`` / ``disabled`` / ``unavailable``."""

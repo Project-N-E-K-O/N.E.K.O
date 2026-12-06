@@ -137,10 +137,10 @@ def test_vectors_stamped_before_the_prefixes_read_as_stale():
     assert is_cached_embedding_valid(dict(entry, embedding_model_id=NEW_ID), "你好", NEW_ID)
 
 
-# ── knowledge keeps the raw algorithm and the old id ─────────────────
+# ── knowledge cards keep the raw algorithm and the old id ────────────
 
 
-def test_knowledge_adapter_embeds_raw_and_reports_the_old_id():
+def test_knowledge_adapter_embeds_cards_raw_and_what_searches_them_as_queries():
     from app.memory_server.knowledge_routes import _SharedEmbedder
 
     svc = _ready_service()
@@ -148,9 +148,14 @@ def test_knowledge_adapter_embeds_raw_and_reports_the_old_id():
 
     assert shared.model_id() == OLD_ID
     asyncio.run(shared.embed("苹果"))
-    asyncio.run(shared.embed_query("苹果"))
+    asyncio.run(shared.embed_batch(["梨"]))
     asyncio.run(shared.embed_documents(["苹果", "香蕉"]))
-    assert svc.inputs == [["苹果"], ["苹果"], ["苹果", "香蕉"]]
+    asyncio.run(shared.embed_query("苹果"))
+    asyncio.run(shared.embed_queries(["晚安", "在吗"]))
+    assert svc.inputs == [
+        ["苹果"], ["梨"], ["苹果", "香蕉"],
+        ["Query: 苹果"], ["Query: 晚安", "Query: 在吗"],
+    ]
 
 
 def test_knowledge_spec_keeps_the_published_id_and_passes_the_package_check(tmp_path, monkeypatch):
@@ -183,7 +188,9 @@ _EXPECTED_CALL_PURPOSES = {
     "memory/hybrid_recall.py": ["QUERY"],
     "memory/recall.py": ["DOCUMENT", "DOCUMENT"],  # fact texts compared entry-to-entry
     "memory/reflection/similarity.py": ["DOCUMENT"],
-    "app/memory_server/knowledge_routes.py": ["RAW", "RAW"],
+    # Cards (embed, embed_batch) raw; what searches them (embed_query,
+    # embed_queries) in the query form.
+    "app/memory_server/knowledge_routes.py": ["RAW", "RAW", "QUERY", "QUERY"],
     "scripts/runtime_memory_baseline.py": ["DOCUMENT"],
     "scripts/runtime_memory_soak.py": ["DOCUMENT"],
 }

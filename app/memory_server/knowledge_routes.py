@@ -161,38 +161,66 @@ class _SharedEmbedder:
     # Knowledge only borrows the loaded model: an inference error on its
     # (third-party) text fails that call alone and never disables vectors
     # for memory; the indexer's own attempt count handles retries.
+    #
+    # Two forms. Cards (published packs, local indexes) are computed without
+    # the Query/Document prefixes: RAW keeps them comparable with what packs
+    # ship. What a card is searched with - the user's message, a tool query
+    # and the small-talk probes the passive bars are measured with - takes
+    # the model's "Query: " form, so a short line and the same line with a
+    # final full stop land close together. The probes must share the
+    # message's form, or the bars would be measured in another space.
     async def embed(self, text: str) -> list[float] | None:
+        """One card text, in the card (RAW) form."""
         if self._service is None:
             return None
-        # Knowledge vectors (published packs, local indexes) are computed
-        # without the Query/Document prefixes; memory's prefixed space is not
-        # theirs. RAW keeps them comparable with what packs ship.
         return await self._service.embed(
             text, purpose=EmbeddingPurpose.RAW, sticky_failure=False,
         )
 
+    async def embed_batch(self, texts: list[str]) -> list[list[float] | None]:
+        """Card texts, in the card (RAW) form."""
+        if self._service is None:
+            return [None] * len(texts)
+        vectors = await self._service.embed_batch(
+            texts, purpose=EmbeddingPurpose.RAW, sticky_failure=False,
+        )
+        return await self._retry_alone(texts, vectors, self.embed)
+
     async def embed_query(self, text: str) -> list[float] | None:
-        """Interactive lookup goes straight to the shared model, never queued."""
-        return await self.embed(text)
+        """A text cards are searched with; goes straight to the shared model, never queued."""
+        if self._service is None:
+            return None
+        return await self._service.embed(
+            text, purpose=EmbeddingPurpose.QUERY, sticky_failure=False,
+        )
+
+    async def embed_queries(self, texts: list[str]) -> list[list[float] | None]:
+        """Texts in the form of ``embed_query``: the calibration probes."""
+        if self._service is None:
+            return [None] * len(texts)
+        vectors = await self._service.embed_batch(
+            texts, purpose=EmbeddingPurpose.QUERY, sticky_failure=False,
+        )
+        return await self._retry_alone(texts, vectors, self.embed_query)
 
     async def embed_documents(self, texts: list[str]) -> list[list[float] | None]:
         """Index knowledge sources one batch at a time."""
         async with self._index_lock:
             return await self.embed_batch(texts)
 
-    async def embed_batch(self, texts: list[str]) -> list[list[float] | None]:
-        if self._service is None:
-            return [None] * len(texts)
-        vectors = await self._service.embed_batch(
-            texts, purpose=EmbeddingPurpose.RAW, sticky_failure=False,
-        )
+    async def _retry_alone(
+        self,
+        texts: list[str],
+        vectors: list[list[float] | None],
+        embed_one: Callable[[str], Awaitable[list[float] | None]],
+    ) -> list[list[float] | None]:
         if len(texts) > 1 and all(v is None for v in vectors) and self._service.is_available():
             # The whole batch failed while the model is fine: one bad text
             # (a non-sticky failure) would otherwise cost its neighbours an
             # attempt each. Retry every one of them alone, so only texts that
             # really fail are counted as failed. A general fault costs one
             # such pass per round: the indexer ends a round that stored none.
-            vectors = [await self.embed(text) for text in texts]
+            vectors = [await embed_one(text) for text in texts]
         return vectors
 
 

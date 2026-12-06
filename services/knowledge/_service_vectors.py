@@ -314,7 +314,11 @@ class _KnowledgeVectorsMixin:
         if probe_model_id is not None:
             if self.embedder is None:
                 return None
-            self._calibration.ensure_probes(probe_model_id, self.embedder.embed_batch)
+            # The probes take the message's form (``embed_query``): the bars
+            # measured with them only hold for vectors of that form.
+            self._calibration.ensure_probes(
+                probe_model_id, getattr(self.embedder, "embed_queries", self.embedder.embed_batch),
+            )
         task = asyncio.create_task(getattr(self.embedder, "embed_query", self.embedder.embed)(text))
         task.add_done_callback(_consume)
         self._query_embeddings.add(task)
