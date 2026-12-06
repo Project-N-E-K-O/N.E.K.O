@@ -562,6 +562,41 @@ async def test_the_session_caps_are_listed_with_the_limits_that_may_be_raised(ho
     assert listed["session_ask_max_requests"]["effective"] == 8.0
 
 
+async def test_a_raise_asked_for_under_a_channel_is_kept_under_global_where_the_session_caps_read_it(hosts, tmp_path):
+    host = _host(hosts, tmp_path, {})
+    governance = host.governance
+    # What the messenger cat asks for without a scope is put under its channel.
+    asked = await governance.request_limit_raise(
+        limit_key="session_asks_per_hour",
+        delta=5.0,
+        scope_key="Lan:ext_qq_group:12345",
+        reason="a busy afternoon",
+        requester_channel_slug="Lan:ext_qq_group:12345",
+    )
+    assert asked["target_scope"] == "global"
+    await governance.resolve_approval_desktop(asked["id"], "once")
+    assert await host.task_agents._governed_count_limit("session_asks_per_hour", 10) == 15
+    # Granted from the desk under a channel as well.
+    await governance.apply_limit_bonus(
+        limit_key="session_messages_per_hour", delta=4.0, scope_key="Lan:ext_qq_group:12345", duration_hours=1.0
+    )
+    assert await host.task_agents._governed_count_limit("session_messages_per_hour", 20) == 24
+    # One kept under the channel before (it was never read) is not shown as if it counted.
+    now = time.time()
+    await host.ledger.run(
+        lambda conn: conn.execute(
+            "INSERT INTO limit_bonuses (limit_key, scope_key, delta, reason, approval_id, evidence_ref, "
+            "granted_by, created_at, expires_at) VALUES (?, ?, ?, '', '', '', 'desktop_ui', ?, ?)",
+            ("session_asks_per_hour", "Lan:ext_qq_group:12345", 7.0, now, now + 3600.0),
+        )
+    )
+    assert await host.task_agents._governed_count_limit("session_asks_per_hour", 10) == 15
+    # The channel's view shows what holds, no more.
+    channel = {entry["key"]: entry for entry in (await governance.get_limit_snapshot("Lan:ext_qq_group:12345"))["limits"]}
+    assert channel["session_asks_per_hour"]["effective"] == 15.0
+    assert channel["session_messages_per_hour"]["effective"] == 24.0
+
+
 async def test_the_session_caps_hold_when_governance_cannot_be_read(hosts, tmp_path, monkeypatch):
     host = _host(hosts, tmp_path, {})
 

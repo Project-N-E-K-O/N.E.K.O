@@ -1380,7 +1380,8 @@ class MessagingMixin:
         Reads ``default`` plus the active temporary ``limit_bonuses`` from
         governance. Without governance, or when reading it fails, ``default``
         holds: a governance fault never blocks what ran before limits could
-        be raised.
+        be raised. With governance, the base is the default the limit was
+        registered with (``LIMIT_REGISTRY``), not ``default``.
         """
         governance = getattr(self, "_governance", None)
         if governance is None or not callable(getattr(governance, "effective_limit", None)):
@@ -2064,7 +2065,8 @@ class MessagingMixin:
                     self._ask_dialogue_fork_max_requests[child.id] = dialogue_req_cap
                 else:
                     # Kept in the same table, which opening the copy reads before
-                    # ``SESSION_ASK_MAX_REQUESTS``: the ceiling in force when it was asked.
+                    # ``SESSION_ASK_MAX_REQUESTS``: the ceiling in force when it was asked,
+                    # until the host restarts (the table is not kept on disk).
                     self._ask_dialogue_fork_max_requests[child.id] = await self._governed_count_limit(
                         "session_ask_max_requests", settings.SESSION_ASK_MAX_REQUESTS
                     )
