@@ -270,6 +270,18 @@ def _canonical_limit_scope(scope_key: str) -> str:
     return clean
 
 
+def _limit_scope_for(spec: Any, scope_key: str) -> str:
+    """Return the scope a bonus of ``spec`` is recorded and read under.
+
+    A limit registered with ``scope="global"`` is enforced once for everyone and read
+    with ``scope_key="global"``; a bonus asked for under a channel or any other scope
+    would never be read there, so it is always kept under ``global``.
+    """
+    if getattr(spec, "scope", "") == "global":
+        return "global"
+    return _canonical_limit_scope(scope_key)
+
+
 def _limit_bonus_scope_candidates(scope_key: str) -> tuple[str, ...]:
     """Return SQL lookup scope keys for ``limit_bonuses`` including legacy case variants for platform/chat_type."""
     raw = str(scope_key or "global").strip() or "global"
@@ -1939,7 +1951,7 @@ class GovernanceEngine:
         spec = LIMIT_REGISTRY.get(limit_key)
         if spec is None:
             raise ValueError(f"unknown_limit_key:{limit_key}")
-        clean_scope = _canonical_limit_scope(scope_key)
+        clean_scope = _limit_scope_for(spec, scope_key)
 
         def work(conn: sqlite3.Connection) -> tuple[float, float, float]:
             now = self._clock()
@@ -1990,7 +2002,7 @@ class GovernanceEngine:
         num_delta = float(delta)
         if not math.isfinite(num_delta) or num_delta == 0.0:
             raise ValueError("invalid_limit_delta")
-        clean_scope = _canonical_limit_scope(scope_key)
+        clean_scope = _limit_scope_for(spec, scope_key)
         hours: float | None = None
         if duration_hours is not None:
             hours = float(duration_hours)
@@ -2110,6 +2122,15 @@ class GovernanceEngine:
             active_rows: list[dict[str, Any]] = []
             for r in rows:
                 lk = str(r["limit_key"])
+                row_spec = LIMIT_REGISTRY.get(lk)
+                if (
+                    row_spec is not None
+                    and row_spec.scope == "global"
+                    and _canonical_limit_scope(str(r["scope_key"])) != "global"
+                ):
+                    # A bonus of a global limit kept under another scope is never read
+                    # (``_effective_limit_parts``): not shown as if it counted.
+                    continue
                 d = float(r["delta"])
                 bonuses_by_key[lk] = bonuses_by_key.get(lk, 0.0) + d
                 active_rows.append(
@@ -3357,7 +3378,7 @@ class GovernanceEngine:
                 raise ValueError("invalid_duration_hours")
         else:
             hours = None
-        clean_scope = _canonical_limit_scope(scope_key)
+        clean_scope = _limit_scope_for(spec, scope_key)
         raw_total, active_bonus, current_effective = await self._effective_limit_parts(clean_key, clean_scope)
         if spec.max_bonus is not None and num_delta > 0.0 and (active_bonus + num_delta) > spec.max_bonus:
             raise ValueError(f"limit_bonus_exceeds_max_bonus:{spec.max_bonus:g}")
@@ -3460,7 +3481,7 @@ class GovernanceEngine:
         spec = LIMIT_REGISTRY.get(limit_key)
         if spec is None:
             return None
-        scope = _canonical_limit_scope(budget_scope_key or "global")
+        scope = _limit_scope_for(spec, budget_scope_key or "global")
         _raw_total, active_bonus, _current = await self._effective_limit_parts(limit_key, scope)
         limit_value = float(rule["limit_value"])
         blocked = float((blocked_usage or {}).get(dimension, 0.0) or 0.0)
@@ -3967,8 +3988,8 @@ class GovernanceEngine:
                     delta = float(raw_delta)
                     if not math.isfinite(delta) or delta == 0.0:
                         return None, "invalid_limit_delta", False
-                    scope_key = _canonical_limit_scope(
-                        str(pre_payload.get("scope_key") or pre["target_scope"] or "global")
+                    scope_key = _limit_scope_for(
+                        spec, str(pre_payload.get("scope_key") or pre["target_scope"] or "global")
                     )
                     scopes = _limit_bonus_scope_candidates(scope_key)
                     placeholders = ",".join("?" for _ in scopes)
@@ -4324,6 +4345,10 @@ class GovernanceEngine:
             if not math.isfinite(num_delta) or num_delta == 0.0:
                 raise ValueError("invalid_limit_delta")
             clean_scope = str(normalized_payload.get("scope_key") or target_scope or "global").strip() or "global"
+            if spec.scope == "global":
+                # Recorded under ``global`` (``_limit_scope_for``): the card and the audit say so too.
+                clean_scope = "global"
+                target_scope = "global"
             _raw_tot, active_bonus, _eff = await self._effective_limit_parts(clean_key, clean_scope)
             if spec.max_bonus is not None and num_delta > 0.0 and (active_bonus + num_delta) > spec.max_bonus:
                 raise ValueError(f"limit_bonus_exceeds_max_bonus:{spec.max_bonus:g}")

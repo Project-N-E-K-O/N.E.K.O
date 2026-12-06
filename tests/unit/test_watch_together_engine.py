@@ -392,7 +392,7 @@ async def test_each_window_records_request_size_before_the_vision_call(tmp_path,
     import json
     engine, instance, _ = _budget_engine(tmp_path, monkeypatch, [])
     seen = []
-    async def llm(blocks, job):
+    async def llm(blocks, job, **_kwargs):
         # The size must already describe this request if the call fails.
         seen.append((dict(instance.last_vision_request), blocks))
         return {'events': []}
@@ -408,6 +408,29 @@ async def test_each_window_records_request_size_before_the_vision_call(tmp_path,
     assert printed == [stats for stats, _ in seen]
     # Failures after the vision loop must not be blamed on its last request.
     assert instance.last_vision_request is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('seconds,cached', [(60, True), (61, True), (31, True), (30, False), (20, False)])
+async def test_analysis_caches_the_system_prompt_only_when_windows_repeat_it(tmp_path, monkeypatch, seconds, cached):
+    import math
+    import sys
+    from unittest.mock import AsyncMock
+    engine, instance, _ = _budget_engine(tmp_path, monkeypatch, [])
+    sys.modules['bilibili_api'].video.Video().get_info.return_value = {
+        'title': 'Video', 'pages': [{'duration': seconds, 'cid': 1}], 'stat': {'danmaku': 101}}
+    monkeypatch.setattr(engine, 'duration_async',
+                        AsyncMock(side_effect=lambda path: seconds if path.name == 'video.mp4' else 1))
+    flags = []
+    async def llm(blocks, job, **kwargs):
+        flags.append(kwargs)
+        return {'events': []}
+    monkeypatch.setattr(instance, 'llm', llm)
+    await instance.prepare({'id': 'job'}, 'BV1GJ411x7h7', 'cat')
+    windows = math.ceil(seconds / 30)
+    assert len(flags) == windows and (windows >= 2) is cached
+    # Every window of one video gets the same flag: one window has no later request to reuse a write.
+    assert flags == [{'cache_system_prompt': cached}] * windows
 
 
 @pytest.mark.asyncio
@@ -462,7 +485,7 @@ async def test_failure_while_assembling_a_window_does_not_report_the_previous_re
             return [(0.0, frames[0]), (35.0, frames[1])]
         return []
     monkeypatch.setattr(engine.media, 'run_async', run_async)
-    async def llm(blocks, job):
+    async def llm(blocks, job, **_kwargs):
         # Window 1's frame vanishes before it is read.
         frames[1].unlink()
         return {'events': []}

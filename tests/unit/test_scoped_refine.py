@@ -938,6 +938,46 @@ def test_scoped_refine_prompt_hides_residual_mixed_trust():
 
 
 @pytest.mark.asyncio
+async def test_apply_persona_merge_countdown_follows_the_liveliest_source(tmp_path):
+    """A source a day short of archiving must not archive the merge the next
+    day; the debounce date comes with the count."""
+    from config import EVIDENCE_ARCHIVE_DAYS
+
+    fs, pm, re = _install(str(tmp_path))
+    persona = await pm.aensure_persona("Neko")
+    section = pm._get_section_facts(persona, GROUP_A.kind, subject=GROUP_A)
+    stale = pm._build_fact_entry(
+        "小明喜欢猫", "manual", None, subject=GROUP_A,
+        speaker_provenance={"speaker_id": "qq:1001", "speaker_trust": 0.8},
+    )
+    fresh = pm._build_fact_entry(
+        "小明很喜欢猫", "manual", None, subject=GROUP_A,
+        speaker_provenance={"speaker_id": "qq:2002", "speaker_trust": 0.8},
+    )
+    stale["id"], fresh["id"] = "stale", "fresh"
+    stale.update({"sub_zero_days": EVIDENCE_ARCHIVE_DAYS - 1,
+                  "sub_zero_last_increment_date": "2026-08-02"})
+    fresh.update({"sub_zero_days": 0, "sub_zero_last_increment_date": None})
+    section.extend([stale, fresh])
+    await pm.asave_persona("Neko", persona)
+
+    applied = await apply_scoped_persona_merge(
+        pm, "Neko", GROUP_A, [dict(stale), dict(fresh)],
+        [{"action": "merge", "source_ids": ["stale", "fresh"],
+          "produce": {"text": "小明很喜欢猫"}}],
+        "countdown-hash",
+    )
+    assert applied == 1
+    persona = await pm.aensure_persona("Neko")
+    merged = next(
+        entry for entry in persona[GROUP_A.persona_section_key]["facts"]
+        if entry.get("merged_from_ids")
+    )
+    assert merged["sub_zero_days"] == 0
+    assert merged["sub_zero_last_increment_date"] is None
+
+
+@pytest.mark.asyncio
 async def test_apply_persona_merge_uses_code_side_trust_and_keeps_rollback(tmp_path):
     fs, pm, re = _install(str(tmp_path))
     persona = await pm.aensure_persona("Neko")

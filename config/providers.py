@@ -415,6 +415,9 @@ UPSTREAM_REASONING_FLOOR: dict[str, str] = {
     "gemini-3.8-flash": "low",
     "gpt-5-nano": "minimal",
     "minimax-m3.1-flash": "low",
+    # MiniMax M4 requires adaptive thinking and shares the Flash effort range.
+    # https://platform.minimax.cn/docs/api-reference/text-openai-api
+    "minimax-m4": "low",
 }
 UPSTREAM_REASONING_FLOOR_PREFIXES: tuple[tuple[str, str], ...] = (
     ("claude-", "low"),
@@ -570,6 +573,28 @@ _MARTLLM_REASONING = RouterReasoningConfig(
     strip_prefixes=("deepseek/",),
     efforts=MARTLLM_REASONING_EFFORT,
 )
+# WorldRouter (inference-api.worldrouter.ai/v1). Observed (2026-12-06):
+#   - claude-sonnet-4-6:value-lite does not think by default (0 reasoning tokens), accepts
+#     thinking:{type:disabled} (200, 0 reasoning tokens), and turns thinking on with
+#     thinking:{type:adaptive} (116-185 reasoning tokens on logic prompts) or top-level
+#     reasoning_effort=low (22-125; reasoning_effort=none returns 400). Aliasing it onto
+#     claude-sonnet-4-6 keeps regular turns explicitly disabled and matches native Claude /
+#     OrcaRouter / Atlas Cloud on Focus (kept off until Claude gets an adaptive enable form
+#     repo-wide, which this row then inherits). max_completion_tokens and max_tokens both
+#     cap its output.
+#   - deepseek-v4-flash already resolves to the native DeepSeek entry (thinking:{type:disabled}),
+#     but WorldRouter ignores every thinking-off knob tried on it (18-40 reasoning tokens on a
+#     short arithmetic prompt; 728-2250 on a ~2.6KB memory-extraction prompt) and silently
+#     ignores max_completion_tokens, while max_tokens caps reasoning + content together and
+#     can leave content empty under a tight cap. It stays the memory / recognition / decision
+#     default for now; deepseek-v4-1-flash returned 403 and the v4.1 uncensored variant still
+#     thinks (200-250 reasoning tokens).
+_WORLDROUTER_REASONING = RouterReasoningConfig(
+    strip_prefixes=("",),
+    model_aliases={
+        "claude-sonnet-4-6:value-lite": "claude-sonnet-4-6",
+    },
+)
 # Subscription plan gateways that list upstream models under their own ids. They pass
 # the vendor's thinking knob through (assumed; not yet tested with real plan keys), so
 # only the ids are mapped onto registry entries; the body is sent unchanged.
@@ -597,6 +622,7 @@ ROUTER_REASONING: dict[str, RouterReasoningConfig] = {
     "api.orcarouter.ai": _ORCAROUTER_REASONING,
     "api.atlascloud.ai": _ATLASCLOUD_REASONING,
     "api.martllm.com": _MARTLLM_REASONING,
+    "inference-api.worldrouter.ai": _WORLDROUTER_REASONING,
     "tokenhub.tencentmaas.com": _TENCENT_TOKEN_PLAN_REASONING,
     "ollama.com": _LOWERCASE_MINIMAX_REASONING,
     "opencode.ai": _LOWERCASE_MINIMAX_REASONING,

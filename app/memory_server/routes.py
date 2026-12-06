@@ -133,6 +133,9 @@ class RecordSurfacedRequest(BaseModel):
     clarification_ids: list[str] = Field(default_factory=list)
     clarification_count_ask: bool = True
     reflection_ids: list[str] = Field(default_factory=list)
+    # The delivered line. Only the reflections it brings up wait for the
+    # user's feedback; omitted, every offered reflection counts as said.
+    spoken_text: str | None = None
 
     @field_validator("commitment_ids", "clarification_ids", "reflection_ids", mode="before")
     @classmethod
@@ -775,7 +778,10 @@ async def api_user_profile(
     dependencies=[Depends(_refuse_browsers), Depends(_require_json_content_type)],
 )
 async def api_record_surfaced(request: Request, lanlan_name: str):
-    """Record which reflections this proactive chat mentioned, refreshing the cooldown.
+    """Record the reflections this proactive chat was offered, refreshing the cooldown.
+
+    ``spoken_text`` is the delivered line: only the reflections it brings up
+    wait for the user's feedback.
 
     ``commitment_ids`` (the promise from /followup_topics, when it was
     offered) start that promise's own offer cooldown in the pinned section;
@@ -812,7 +818,9 @@ async def api_record_surfaced(request: Request, lanlan_name: str):
     if not reflection_ids:
         return result
     try:
-        await runtime.reflection_engine.arecord_surfaced(lanlan_name, reflection_ids)
+        await runtime.reflection_engine.arecord_surfaced(
+            lanlan_name, reflection_ids, spoken_text=payload.spoken_text,
+        )
     except Exception as e:
         logger.debug(f"[ReflectAPI] {lanlan_name}: record_surfaced 失败: {e}")
     return result
@@ -1819,6 +1827,10 @@ class QueryMemoryRequest(BaseModel):
     # recall_memory's budget: past it the vector half is dropped and the
     # keyword half still answers. Omitted: no limit (legacy callers).
     budget_ms: int | None = None
+    # With a parsable time: return a small window whole, oldest first
+    # (``hybrid_recall._window_listing``). Only the main chat's recall_memory
+    # sets it; callers that keep just a few lines need the ranked results.
+    list_window: bool = False
 
 
 @app.post("/query_memory/{lanlan_name}")
@@ -1903,6 +1915,7 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
                         subjects=subjects,
                         persona_manager=getattr(runtime, "persona_manager", None),
                         experience_store=getattr(runtime, "experience_store", None),
+                        list_window=req.list_window,
                     )
         # query (+ optional time_window) → semantic retrieval; nonempty time_window combines semantic +
         # temporal search (query ranking within window).
@@ -1919,6 +1932,7 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
                 persona_manager=getattr(runtime, "persona_manager", None),
                 budget_ms=req.budget_ms,
                 experience_store=getattr(runtime, "experience_store", None),
+                list_window=req.list_window,
             )
     except Exception as exc:
         # Never let recall failure kill a tool call: return empty results; main_server

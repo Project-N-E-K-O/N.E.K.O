@@ -1446,6 +1446,12 @@ class EmbeddingService:
                 DEFAULT_VECTORS_MAX_LENGTH, e,
             )
             raise _DisabledError(_DisableReason.TRUNCATION_SETUP_FAILED) from e
+        # The shipped tokenizer.json pads every batch to its longest row. Left
+        # on, each encoding reports the batch's longest length, so the
+        # length buckets in ``_infer_blocking`` never form and one long row
+        # pads the whole batch. ``_run_bucket`` pads each bucket itself and
+        # pools through the attention mask, so vectors are unchanged.
+        self._tokenizer.no_padding()
 
     def _infer_blocking(self, texts: list[str]) -> list[list[float]]:
         """Tokenize + run ONNX session + L2-normalize + Matryoshka-trunc.
