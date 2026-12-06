@@ -11,6 +11,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -60,8 +61,12 @@ def _read_dotenv(path: Path) -> dict[str, str]:
         if not key:
             continue
         value = raw_value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
-            value = value[1:-1]
+        quote = value[:1]
+        closing = value.find(quote, 1) if quote in {"'", '"'} else -1
+        if closing != -1:
+            # A quoted value may be followed by an inline comment; dotenv stops at
+            # the matching quote, not at the end of the line.
+            value = value[1:closing]
         else:
             # Strip inline comments on unquoted values (dotenv convention: whitespace + '#').
             for idx, ch in enumerate(value):
@@ -72,21 +77,40 @@ def _read_dotenv(path: Path) -> dict[str, str]:
     return values
 
 
+def _configured_state_dir(repo: Path | None) -> Path | None:
+    """The runtime state directory the spawned backend will actually use.
+
+    ``launcher.py`` loads the checkout's ``.env`` with ``override=False``, and
+    ``utils.single_instance`` resolves a relative override against the process
+    working directory — the target checkout, because ``Backend.spawn`` passes
+    ``cwd=config.repo.path``. Mirror both rules here: a key present in the
+    environment wins even when empty, and a relative value is rebased on the
+    checkout rather than on the launcher's own working directory.
+    """
+    if RUNTIME_STATE_DIR_ENV in os.environ:
+        value = os.environ.get(RUNTIME_STATE_DIR_ENV, "").strip()
+    elif repo is not None:
+        value = _read_dotenv(repo / ".env").get(RUNTIME_STATE_DIR_ENV, "").strip()
+    else:
+        value = ""
+    if not value:
+        return None
+    state_dir = Path(value)
+    if repo is not None and not state_dir.is_absolute():
+        state_dir = repo / state_dir
+    return state_dir
+
+
 def runtime_record_candidates(repo: Path | None = None) -> list[Path]:
     """Current record plus the legacy locations older builds may have written.
 
-    Aligns with ``launcher.py``'s ``load_dotenv(..., override=False)``: when the
-    caller's environment does not set ``NEKO_RUNTIME_STATE_DIR`` but the checkout's
-    ``.env`` does, look only in that isolated directory so we never attach to an
-    unrelated N.E.K.O instance in the default state directory.
+    When the backend is configured to use an isolated state directory, look only
+    there so we never attach to an unrelated N.E.K.O instance in the default
+    directory.
     """
-    if not os.environ.get(RUNTIME_STATE_DIR_ENV, "").strip() and repo is not None:
-        override = _read_dotenv(repo / ".env").get(RUNTIME_STATE_DIR_ENV, "").strip()
-        if override:
-            state_dir = Path(override).expanduser()
-            if not state_dir.is_absolute():
-                state_dir = (repo / state_dir).resolve()
-            return [state_dir / "launcher.json"]
+    state_dir = _configured_state_dir(repo)
+    if state_dir is not None:
+        return [state_dir / "launcher.json"]
     paths = [official_record_path()]
     paths.extend(directory / "launcher.json" for directory in legacy_state_dirs())
     return paths
@@ -249,6 +273,10 @@ class Backend:
         self._relaunch_requested = False
         self._lock = threading.Lock()
         self._reader: threading.Thread | None = None
+        #: Log lines move through a queue so a slow sink cannot stall the reader
+        #: thread and leave control events unread after the process exits.
+        self._log_queue: queue.Queue[str | None] | None = None
+        self._writer: threading.Thread | None = None
 
     # -- attach ---------------------------------------------------------- #
 
@@ -294,46 +322,79 @@ class Backend:
             bufsize=1,
         )
         self._reader = threading.Thread(target=self._pump, daemon=True)
+        self._ensure_log_pipeline()
         self._reader.start()
+
+    def _ensure_log_pipeline(self) -> queue.Queue[str | None]:
+        """Create the log queue and its forwarding thread on first use."""
+        if self._log_queue is None:
+            self._log_queue = queue.Queue()
+        if self._writer is None:
+            self._writer = threading.Thread(target=self._forward_logs, daemon=True)
+            self._writer.start()
+        return self._log_queue
+
+    def _forward_logs(self) -> None:
+        """Forward output to the bus off the reader thread.
+
+        ``LogBus.write`` may block on a slow terminal or window. Keeping it on this
+        thread means the reader always drains the pipe, so an exit event emitted
+        just before the process dies is recorded before ``drain_events`` gives up.
+        """
+        assert self._log_queue is not None
+        while True:
+            line = self._log_queue.get()
+            if line is None:
+                return
+            try:
+                self.bus.write(line)
+            except Exception:
+                # A closed sink must not kill the forwarding thread; the next
+                # launch will show the failure in its own log.
+                pass
 
     def _pump(self) -> None:
         assert self.process is not None and self.process.stdout is not None
-        for raw in iter(self.process.stdout.readline, ""):
-            if not raw:
-                break
-            line = raw.rstrip("\n")
-            # Record control events before forwarding logs so a slow sink cannot delay them.
-            event = parse_event_line(line)
-            if event is not None:
-                with self._lock:
-                    self.events.append(event)
-                    if self._duplicate_owner is None and (
-                        event.name == "startup_in_progress"
-                        or (
-                            event.name == "single_instance"
-                            and event.payload.get("role") == "duplicate"
-                        )
-                    ):
-                        owner = event.payload.get("owner")
-                        self._duplicate_owner = owner if isinstance(owner, dict) else {}
-                    if event.name == "storage_migration_restart":
-                        self._relaunch_requested = True
-                    if event.name == "startup_failure":
-                        self.failure_message = str(
-                            event.payload.get("message") or event.payload.get("reason") or ""
-                        ) or "后端自报启动失败"
-                    instance_id = event.payload.get("instance_id")
-                    if isinstance(instance_id, str) and instance_id:
-                        self.instance_id = instance_id
-                    selected = event.payload.get("selected")
-                    if isinstance(selected, dict):
-                        self.ports.update(_int_ports(selected))
-                    # ``port_plan`` also carries the negotiated internal ports (the
-                    # plugin server among them); the dev server needs them to proxy.
-                    internal = event.payload.get("internal_selected")
-                    if isinstance(internal, dict):
-                        self.internal_ports.update(_int_ports(internal))
-            self.bus.write(line)
+        log_queue = self._ensure_log_pipeline()
+        try:
+            for raw in iter(self.process.stdout.readline, ""):
+                if not raw:
+                    break
+                line = raw.rstrip("\n")
+                # Record control events before forwarding logs so a slow sink cannot delay them.
+                event = parse_event_line(line)
+                if event is not None:
+                    with self._lock:
+                        self.events.append(event)
+                        if self._duplicate_owner is None and (
+                            event.name == "startup_in_progress"
+                            or (
+                                event.name == "single_instance"
+                                and event.payload.get("role") == "duplicate"
+                            )
+                        ):
+                            owner = event.payload.get("owner")
+                            self._duplicate_owner = owner if isinstance(owner, dict) else {}
+                        if event.name == "storage_migration_restart":
+                            self._relaunch_requested = True
+                        if event.name == "startup_failure":
+                            self.failure_message = str(
+                                event.payload.get("message") or event.payload.get("reason") or ""
+                            ) or "后端自报启动失败"
+                        instance_id = event.payload.get("instance_id")
+                        if isinstance(instance_id, str) and instance_id:
+                            self.instance_id = instance_id
+                        selected = event.payload.get("selected")
+                        if isinstance(selected, dict):
+                            self.ports.update(_int_ports(selected))
+                        # ``port_plan`` also carries the negotiated internal ports (the
+                        # plugin server among them); the dev server needs them to proxy.
+                        internal = event.payload.get("internal_selected")
+                        if isinstance(internal, dict):
+                            self.internal_ports.update(_int_ports(internal))
+                log_queue.put(line)
+        finally:
+            log_queue.put(None)
 
     def relaunch_requested(self) -> bool:
         """True when the backend asked the owner to spawn the next generation."""
@@ -368,10 +429,19 @@ class Backend:
     def exited(self) -> bool:
         return self.process is not None and self.process.poll() is not None
 
-    def drain_events(self, timeout: float = 1.0) -> None:
-        """Wait briefly for the stdout reader thread after the process exits."""
-        if self._reader is not None and self._reader.is_alive():
+    def drain_events(self, timeout: float = 1.0) -> bool:
+        """Wait briefly for the stdout reader thread after the process exits.
+
+        Returns True when the reader reached end-of-stream, i.e. every line the
+        backend wrote (control events included) has been parsed. False means the
+        timeout expired first, so a missing event must not be read as "none was
+        emitted".
+        """
+        if self._reader is None:
+            return True
+        if self._reader.is_alive():
             self._reader.join(timeout=timeout)
+        return not self._reader.is_alive()
 
     @property
     def exit_code(self) -> int | None:
@@ -526,8 +596,9 @@ def wait_until_ready(
 
         if backend.exited():
             drain = getattr(backend, "drain_events", None)
+            drained = True
             if callable(drain):
-                drain()
+                drained = bool(drain())
             if backend.saw_failure_event():
                 return ReadyResult(
                     ready=False, reason=backend.failure_message, exit_code=backend.exit_code
@@ -541,6 +612,14 @@ def wait_until_ready(
                     reason="storage_migration_restart",
                     exit_code=0,
                     relaunch=True,
+                )
+            if not drained:
+                # The pipe may still hold the event that explains the exit; never
+                # turn a read timeout into "it just exited normally".
+                return ReadyResult(
+                    ready=False,
+                    reason="后端已退出，但输出未读完，无法确认退出原因",
+                    exit_code=backend.exit_code,
                 )
             owner_of = getattr(backend, "duplicate_owner", None)
             owner = owner_of() if callable(owner_of) else None

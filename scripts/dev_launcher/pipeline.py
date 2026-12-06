@@ -61,6 +61,9 @@ class WorkPlan:
     deps: bool = False
     frontend: bool = False
     node_projects: tuple[str, ...] = ()
+    #: A static-build input changed, but only inside a project a dev server serves.
+    #: No build is needed now; a later build-mode run still owes one.
+    static_stale: bool = False
 
 
 class Pipeline:
@@ -203,6 +206,10 @@ class Pipeline:
             # The projects with a dev server serve their own sources; everything else
             # is only refreshed by a real build.
             frontend = frontend_mod.static_frontend_changed(paths, served)
+            # A served project still has a packaged build output the backend serves.
+            # Dev mode does not need to refresh it, but switching to build mode later
+            # must, and by then the checkout shows no diff.
+            static_stale = not frontend and frontend_mod.frontend_files_changed(paths)
             # A project the build compiles but no dev server serves still needs its
             # dependencies reinstalled before that build (the script skips npm ci
             # once vite exists).
@@ -215,6 +222,7 @@ class Pipeline:
                 config.repo.path, frontend_mod.BUILD_INSTALL_PROJECTS
             )
             frontend = frontend_mod.frontend_files_changed(paths)
+            static_stale = False
         return WorkPlan(
             deps=frontend_mod.needs_dependency_sync(paths),
             frontend=frontend,
@@ -223,6 +231,7 @@ class Pipeline:
                 for project in projects
                 if frontend_mod.node_dependencies_stale(paths, project)
             ),
+            static_stale=static_stale,
         )
 
     def _record_plan(self, plan: WorkPlan) -> None:
@@ -233,6 +242,9 @@ class Pipeline:
             changed = True
         if plan.frontend and not self._state.frontend_pending:
             self._state.frontend_pending = True
+            changed = True
+        if plan.static_stale and not self._state.static_build_stale:
+            self._state.static_build_stale = True
             changed = True
         for project in plan.node_projects:
             if not self._state.node_deps_pending.get(project):
@@ -282,6 +294,12 @@ class Pipeline:
             self.bus.write(f"注意：当前检出的是 {actual}，不是配置里的 {branch}")
 
         self.state("同步代码", f"{branch} · {report.before[:9]}")
+        # Persist the pre-update HEAD before the fast-forward. A signal between the
+        # fast-forward and _record_plan() would otherwise lose the work the pull
+        # owes: the next run sees HEAD already moved and diffs an empty range.
+        if not dry_run and report.before and not self._state.pending_update_base:
+            self._state.pending_update_base = report.before
+            self._save_state()
         outcome = gitops.update_checkout(
             config,
             self.bus,
@@ -297,12 +315,16 @@ class Pipeline:
         #
         # Record what the pull owes before honouring cancel: the fast-forward already
         # happened, so the next run must still sync/build what it brought in.
-        paths = gitops.changed_paths(repo, outcome.before, outcome.after)
+        diff_base = self._state.pending_update_base or outcome.before
+        paths = gitops.changed_paths(repo, diff_base, outcome.after)
         plan = self._plan_work(paths)
         if not dry_run:
             # Written before the first step runs: whatever comes next may never happen
             # (reused backend, --no-launch, Ctrl+C), and a lost flag is never retried.
             self._record_plan(plan)
+            if self._state.pending_update_base:
+                self._state.pending_update_base = ""
+                self._save_state()
 
         if self.cancelled:
             self.stop_all()
@@ -341,6 +363,10 @@ class Pipeline:
                 built = deps_ok and frontend_mod.build_frontend(config, self.bus, dry_run=dry_run)
                 if not dry_run:
                     self._state.frontend_pending = not built
+                    if built:
+                        # This build refreshed every packaged output, including the
+                        # projects dev mode was serving directly.
+                        self._state.static_build_stale = False
                     self._save_state()
                 report.frontend_degraded = not built and frontend_mod.frontend_outputs_missing(repo)
                 if report.frontend_degraded:
@@ -351,17 +377,22 @@ class Pipeline:
                 plan.frontend
                 or frontend_mod.frontend_outputs_missing(repo)
                 or self._state.frontend_pending
+                or self._state.static_build_stale
                 or bool(pending_projects)
             )
             if frontend_needed:
                 if self._state.frontend_pending and not plan.frontend:
                     self.bus.write("上次前端构建未完成，本次重试")
+                if self._state.static_build_stale and not plan.frontend:
+                    self.bus.write("dev 模式期间的前端改动尚未构建，本次补构建")
                 report.frontend_action = "build"
                 self.state("构建前端", "前端源码有变化")
                 deps_ok = self._install_before_build(pending_projects, dry_run=dry_run)
                 built = deps_ok and frontend_mod.build_frontend(config, self.bus, dry_run=dry_run)
                 if not dry_run:
                     self._state.frontend_pending = not built
+                    if built:
+                        self._state.static_build_stale = False
                     self._save_state()
                 report.frontend_degraded = not built and frontend_mod.frontend_outputs_missing(repo)
                 if report.frontend_degraded:
@@ -551,10 +582,32 @@ class Pipeline:
                 relaunch = getattr(backend, "relaunch_requested", None)
                 if not (backend.exit_code == 0 and callable(relaunch) and relaunch()):
                     # The backend died while dev servers were installing/starting;
-                    # do not report ready with a dead backend. A clean storage-migration
-                    # exit is handed back so run_once() can spawn the next generation.
+                    # do not report ready with a dead backend.
                     self.stop_dev_servers()
                     return self._fail(report, "后端进程提前退出", exit_code=backend.exit_code)
+                # A clean storage-migration exit: hand the relaunch to run_once()
+                # without claiming this generation ever became ready.
+                self.stop_dev_servers()
+                report.ready = False
+                self.bus.write("后端为存储迁移退出，准备重新拉起 N.E.K.O …")
+                self.state("重启后端", "存储位置已变更，正在重新拉起 N.E.K.O …")
+                return PipelineResult(
+                    ok=True, report=report, backend=backend, dev_servers=[]
+                )
+            # npm install and the vite wait can take minutes; the backend may have
+            # exited or lost a service since wait_until_ready() returned. Only a
+            # backend that reported ports can be probed again; readiness without
+            # ports means wait_until_ready() had nothing to probe either.
+            if backend.ports:
+                snapshot = backend.healthy()
+                expected = getattr(backend, "instance_id", "") or report.instance_id
+                if not snapshot.ready or (expected and snapshot.instance_id != expected):
+                    self.stop_dev_servers()
+                    return self._fail(
+                        report,
+                        "后端在启动前端 dev server 后失去就绪状态",
+                        exit_code=backend.exit_code,
+                    )
             if not self.dev_servers:
                 self.bus.write("没有 dev server 成功启动，前端可能不可用")
                 report.frontend_action = "dev-server-failed"

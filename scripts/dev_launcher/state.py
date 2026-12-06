@@ -27,6 +27,12 @@ class LaunchState:
     frontend_pending: bool = False
     #: Per frontend project: an install still has to be (re)done.
     node_deps_pending: dict[str, bool] = dataclasses.field(default_factory=dict)
+    #: HEAD before an update whose diff has not been turned into a saved plan yet.
+    #: Cleared only after ``_record_plan`` persisted the work it owes.
+    pending_update_base: str = ""
+    #: A static-build input changed while dev mode served it; a later build-mode
+    #: run must rebuild even though the checkout no longer shows a diff.
+    static_build_stale: bool = False
 
     @classmethod
     def load(cls, path: Path | None) -> LaunchState:
@@ -48,6 +54,8 @@ class LaunchState:
             node_deps_pending={
                 str(key): bool(value) for key, value in node_pending.items() if isinstance(key, str)
             },
+            pending_update_base=str(raw.get("pending_update_base") or ""),
+            static_build_stale=bool(raw.get("static_build_stale")),
         )
 
     def save(self, path: Path | None) -> None:

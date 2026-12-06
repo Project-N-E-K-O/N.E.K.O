@@ -120,9 +120,16 @@ def run_once(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> int:
             pipeline.stop_dev_servers()
             return 130
         drain = getattr(result.backend, "drain_events", None)
+        drained = True
         if callable(drain):
-            drain()
+            drained = bool(drain())
         relaunch = getattr(result.backend, "relaunch_requested", None)
+        if not drained and not (code == 0 and callable(relaunch) and relaunch()):
+            # The pipe may still hold the event that explains the exit; a clean
+            # exit code alone is not enough to report success.
+            bus.write("后端已退出，但输出未读完，无法确认退出原因")
+            pipeline.stop_dev_servers()
+            return code or 1
         if not (code == 0 and callable(relaunch) and relaunch()):
             pipeline.stop_dev_servers()
             return code or 0

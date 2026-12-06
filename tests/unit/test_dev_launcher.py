@@ -1435,6 +1435,18 @@ def test_terminate_stops_the_whole_process_group(tmp_path: Path) -> None:
 
 
 def _pid_alive(pid: int) -> bool:
+    if sys.platform.startswith("linux"):
+        # A zombie still answers signal 0 but is not running. Its parent (PID 1 in
+        # a container) may never reap it, so the wait below would time out.
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return False
+        try:
+            state = stat.rsplit(")", 1)[1].split()[0]
+        except (IndexError, ValueError):
+            return False
+        return state != "Z"
     try:
         os.kill(pid, 0)
     except OSError:
@@ -2588,19 +2600,20 @@ def test_wait_attaches_to_an_existing_instance_that_was_still_starting(
         ]
     )
     monkeypatch.setattr(backend_mod, "read_runtime_record", lambda path=None, **_kwargs: next(records, None))
-    monkeypatch.setattr(
-        backend_mod,
-        "probe_services",
-        lambda ports, timeout=1.0: backend_mod.HealthSnapshot(
-            True, "winner-1", {"MAIN_SERVER_PORT": "main"}, ()
-        ),
-    )
+    probed_ports: list[dict[str, int]] = []
+
+    def _probe(ports, timeout=1.0):
+        probed_ports.append(dict(ports))
+        return backend_mod.HealthSnapshot(True, "winner-1", {"MAIN_SERVER_PORT": "main"}, ())
+
+    monkeypatch.setattr(backend_mod, "probe_services", _probe)
 
     result = backend_mod.wait_until_ready(
         DuplicateBackend(),
         _config(tmp_path, startup=StartupConfig(timeout_seconds=5, slow_seconds=5)),
     )
 
+    assert probed_ports == [owner_ports]
     assert result.ready is True
     assert result.attached is True
     assert result.instance_id == "winner-1"
@@ -3055,3 +3068,229 @@ def test_pipeline_hands_storage_migration_exit_during_dev_server_start_to_relaun
     assert result.ok is True
     assert result.backend is not None
     assert result.backend.relaunch_requested() is True
+
+
+# --------------------------------------------------------------------------- #
+# Takeover follow-ups: dotenv rules, interrupt recovery, mode switches, pump
+# --------------------------------------------------------------------------- #
+
+
+def test_dotenv_quoted_value_stops_at_the_closing_quote(tmp_path: Path) -> None:
+    env = tmp_path / ".env"
+    env.write_text(
+        'NEKO_RUNTIME_STATE_DIR="./state" # isolated\n'
+        "OTHER='value with spaces'\n"
+        "UNQUOTED=value # trailing\n",
+        encoding="utf-8",
+    )
+
+    values = backend_mod._read_dotenv(env)
+
+    assert values["NEKO_RUNTIME_STATE_DIR"] == "./state"
+    assert values["OTHER"] == "value with spaces"
+    assert values["UNQUOTED"] == "value"
+
+
+def test_runtime_record_uses_the_backend_state_directory_rules(tmp_path: Path, monkeypatch) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setattr(backend_mod, "official_record_path", lambda: tmp_path / "official.json")
+    monkeypatch.setattr(backend_mod, "legacy_state_dirs", lambda: (tmp_path / "legacy",))
+
+    # No override anywhere: the official record plus legacy locations.
+    monkeypatch.delenv(backend_mod.RUNTIME_STATE_DIR_ENV, raising=False)
+    assert backend_mod.runtime_record_candidates(repo) == [
+        tmp_path / "official.json",
+        tmp_path / "legacy" / "launcher.json",
+    ]
+
+    # .env wins, and a relative value is rebased on the checkout the backend runs in.
+    (repo / ".env").write_text('NEKO_RUNTIME_STATE_DIR="./from-env-file"\n', encoding="utf-8")
+    assert backend_mod.runtime_record_candidates(repo) == [
+        repo / "from-env-file" / "launcher.json"
+    ]
+
+    # An empty inherited key still wins over .env, exactly like launcher.py.
+    monkeypatch.setenv(backend_mod.RUNTIME_STATE_DIR_ENV, "")
+    assert backend_mod.runtime_record_candidates(repo) == [
+        tmp_path / "official.json",
+        tmp_path / "legacy" / "launcher.json",
+    ]
+
+    # A relative inherited value is resolved against the target checkout, not the
+    # launcher's own working directory.
+    monkeypatch.setenv(backend_mod.RUNTIME_STATE_DIR_ENV, ".runtime")
+    assert backend_mod.runtime_record_candidates(repo) == [repo / ".runtime" / "launcher.json"]
+
+    # `~` is literal for the backend, so it must stay literal here too.
+    monkeypatch.setenv(backend_mod.RUNTIME_STATE_DIR_ENV, "~/state")
+    assert backend_mod.runtime_record_candidates(repo) == [repo / "~" / "state" / "launcher.json"]
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_an_interrupted_update_still_owes_the_pull_on_the_next_run(
+    tmp_path: Path, monkeypatch
+) -> None:
+    seed, work = _seed(tmp_path)
+    base = gitops.current_head(work)
+    (seed / "pyproject.toml").write_text("[project]\nname = 'x'\n", encoding="utf-8")
+    _commit_all(seed, "v2")
+    _git(seed, "push", "origin", "main")
+    # Simulate the previous run being interrupted after the fast-forward but before
+    # the plan was recorded: the checkout is already at v2, the base still points v1.
+    _git(work, "pull", "--ff-only", "origin", "main")
+    synced: list[bool] = []
+    monkeypatch.setattr(
+        frontend_mod, "sync_dependencies", lambda config, bus, *, dry_run: synced.append(True) or True
+    )
+
+    state = LaunchState(pending_update_base=base)
+    result = Pipeline(_config(work), LogBus(), state=state).run(dry_run=False)
+
+    assert result.ok is True
+    assert synced == [True]
+    assert state.deps_pending is False
+    assert state.pending_update_base == ""
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_a_dev_mode_change_still_forces_a_build_after_switching_to_build_mode(
+    tmp_path: Path, monkeypatch
+) -> None:
+    work, state_file = _build_mode_repo(tmp_path)
+    builds: list[bool] = []
+
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(
+        frontend_mod, "build_frontend", lambda config, bus, *, dry_run: builds.append(True) or True
+    )
+    monkeypatch.setattr(frontend_mod, "start_dev_servers", lambda *a, **k: [])
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
+    monkeypatch.setattr(backend_mod.Backend, "spawn", lambda self: None)
+    monkeypatch.setattr(
+        backend_mod,
+        "wait_until_ready",
+        lambda *a, **k: backend_mod.ReadyResult(ready=True, instance_id="x", ports={"MAIN_SERVER_PORT": 1}),
+    )
+    monkeypatch.setattr(
+        gitops,
+        "changed_paths",
+        lambda repo, before, after: ["frontend/plugin-manager/src/app.ts"],
+    )
+
+    state = LaunchState()
+    dev = _config(
+        work,
+        frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",)),
+        state_path=state_file,
+    )
+    Pipeline(dev, LogBus(), state=state).run(dry_run=False)
+    assert builds == []
+    assert state.static_build_stale is True
+
+    # The checkout now has no diff, but the packaged output is still the old one.
+    monkeypatch.setattr(gitops, "changed_paths", lambda repo, before, after: [])
+    build = _config(work, state_path=state_file)
+    Pipeline(build, LogBus(), state=LaunchState.load(state_file)).run(dry_run=False)
+
+    assert builds == [True]
+    assert LaunchState.load(state_file).static_build_stale is False
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_backend_dying_after_the_dev_servers_start_is_a_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _seed_, work = _seed(tmp_path)
+    stopped: list[bool] = []
+
+    class FakeProcess:
+        pid = 1
+        returncode = 1
+
+        def poll(self):
+            return 1
+
+    server = frontend_mod.DevServer(
+        "plugin-manager", 5173, FakeProcess(), __import__("collections").deque()
+    )
+
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend_mod, "start_dev_servers", lambda *a, **k: [server])
+    monkeypatch.setattr(frontend_mod, "stop_dev_servers", lambda servers, bus: stopped.append(True))
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
+    monkeypatch.setattr(backend_mod.Backend, "spawn", lambda self: None)
+    monkeypatch.setattr(backend_mod.Backend, "exited", lambda self: True)
+    monkeypatch.setattr(
+        backend_mod,
+        "wait_until_ready",
+        lambda *a, **k: backend_mod.ReadyResult(ready=True, instance_id="inst", ports={}),
+    )
+
+    result = Pipeline(_dev_config(work), LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert result.ok is False
+    assert result.failure is not None
+    assert "提前退出" in (result.failure.detail or result.failure.reason)
+    assert stopped == [True]
+
+
+def test_drain_events_reports_an_incomplete_read() -> None:
+    backend = backend_mod.Backend(_config(Path(".")), LogBus())
+    blocker = threading.Event()
+    reader = threading.Thread(target=blocker.wait, daemon=True)
+    backend._reader = reader
+    reader.start()
+    try:
+        assert backend.drain_events(timeout=0.01) is False
+    finally:
+        blocker.set()
+        reader.join(timeout=1)
+
+
+def test_a_blocked_log_sink_does_not_delay_control_events(monkeypatch) -> None:
+    backend = backend_mod.Backend(_config(Path(".")), LogBus())
+    release = threading.Event()
+    written: list[str] = []
+
+    def slow_write(line: str) -> None:
+        written.append(line)
+        release.wait(timeout=2)
+
+    monkeypatch.setattr(backend.bus, "write", slow_write)
+
+    class FakeStdout:
+        def __init__(self) -> None:
+            self.lines = iter(
+                [
+                    "plain log\n",
+                    'NEKO_EVENT {"event": "storage_migration_restart", "payload": {}}\n',
+                    "",
+                ]
+            )
+
+        def readline(self) -> str:
+            return next(self.lines, "")
+
+    class FakeProcess:
+        stdout = FakeStdout()
+
+    backend.process = FakeProcess()
+    backend._log_queue = __import__("queue").Queue()
+    backend._writer = threading.Thread(target=backend._forward_logs, daemon=True)
+    backend._writer.start()
+    reader = threading.Thread(target=backend._pump, daemon=True)
+    reader.start()
+    try:
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and not backend.relaunch_requested():
+            time.sleep(0.01)
+        assert backend.relaunch_requested() is True
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and not written:
+            time.sleep(0.01)
+        assert written == ["plain log"]
+    finally:
+        release.set()
+        reader.join(timeout=1)
+        backend._writer.join(timeout=1)
