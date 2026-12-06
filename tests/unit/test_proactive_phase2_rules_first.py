@@ -285,6 +285,8 @@ def test_wire_splits_at_the_offset_with_one_breakpoint_where_supported():
         streaming=True,
         explicit_cache=True,
         cache_conversation=False,
+        # The provider is given explicitly (as a Qwen slot passes it), never guessed from the address.
+        api_protocol="qwen",
     )
     wire = client._params(messages, stream=True)["messages"]
     assert [m["role"] for m in wire] == ["system", "system", "user"]
