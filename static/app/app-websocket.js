@@ -5911,6 +5911,15 @@
                     })();
 
                 // -------- request_screenshot (existing path, unrelated to capture bridge) --------
+                } else if (response.type === 'request_screen_inspection') {
+                    import('/static/app/app-screen-inspection.js')
+                        .then(mod => mod.handleScreenInspection(response, S, _thisSocket))
+                        .catch(() => {
+                            if (_thisSocket === S.socket && _thisSocket.readyState === WebSocket.OPEN) {
+                                _thisSocket.send(JSON.stringify({action: 'screen_inspection_response',
+                                    request_id: response.request_id, success: false, error: 'capture_failed'}));
+                            }
+                        });
                 } else if (response.type === 'request_screenshot') {
                     (async function () {
                         // 应答属于收到请求的这条连接：截图和遮罩期间 S.socket 可能被换掉（例如切换角色），

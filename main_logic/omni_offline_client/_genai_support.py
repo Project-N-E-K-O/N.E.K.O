@@ -533,6 +533,9 @@ class _GenaiMixin:
         for tool_iter in range(self.max_tool_iterations):
             if not generation_is_active():
                 return
+            await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
+            if not generation_is_active():
+                return
             self._ensure_genai_client()
             system_instruction, contents = _genai_messages_to_contents(
                 _slop_reduced_for_genai(request_view(messages))
@@ -626,8 +629,8 @@ class _GenaiMixin:
                 async for chunk in stream:
                     if not tool_frames_published:
                         tool_frames_published = True
-                        self._publish_pending_tool_frames(
-                            tool_bus_frames, turn_id=tool_frames_turn_id
+                        await self._publish_answered_tool_frames(
+                            tool_image_slots, tool_bus_frames, turn_id=tool_frames_turn_id
                         )
                     if not generation_is_active():
                         # Answered, then cancelled: what the request carried was
@@ -979,6 +982,11 @@ class _GenaiMixin:
         # Converting failures to warnings disguises them as empty replies, potentially
         # restoring postcap silence for weak models, contrary to this fallback's purpose.
         # Loop-exit checks already cover cancellation; only synchronous logging intervenes.
+        # Same consent check as every loop round, before the final request is built:
+        # consent may have been revoked while the last round's sentinel was consumed.
+        await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
+        if not generation_is_active():
+            return
         final_cfg_kw = {k: v for k, v in gen_config_kw.items() if k != "tools"}
         final_system_instruction, final_contents = _genai_messages_to_contents(
             _slop_reduced_for_genai(request_view(messages))
@@ -1028,8 +1036,8 @@ class _GenaiMixin:
             async for chunk in final_stream:
                 if not tool_frames_published:
                     tool_frames_published = True
-                    self._publish_pending_tool_frames(
-                        tool_bus_frames, turn_id=tool_frames_turn_id
+                    await self._publish_answered_tool_frames(
+                        tool_image_slots, tool_bus_frames, turn_id=tool_frames_turn_id
                     )
                 if not generation_is_active():
                     # Answered, then cancelled: see the tool-loop stream above.

@@ -18,6 +18,7 @@ behavior change). The package ``__init__`` re-exports every name defined here,
 so existing ``main_logic.core.<name>`` imports and test monkeypatches keep
 working unchanged.
 """
+import asyncio
 import contextvars
 import json
 import re
@@ -343,6 +344,33 @@ class FreshScreenshot:
     source: str = ""
     avatar_position: dict | None = None
     declined: bool = False
+
+
+@dataclass(eq=False)
+class _PendingScreenshot:
+    """One frontend screenshot request awaiting its reply.
+
+    Each ``request_fresh_screenshot`` call owns its own record, keyed by its
+    request ID, so concurrent callers (a proactive round and a main-chat
+    capture) never resolve or clear each other's future or avatar position.
+
+    ``avatar_position`` is deliberately separate from ``_avatar_position``,
+    which every stream_data frame (screen-share frames, proactive single-frame
+    vision) overwrites: only ``resolve_screenshot_request`` writes it, and only
+    the paired request reads it.
+    """
+
+    future: asyncio.Future
+    avatar_position: dict | None = None
+
+
+def _screenshot_requests(manager) -> dict:
+    """The manager's pending screenshot requests by request ID (created lazily)."""
+    pending = getattr(manager, "_screenshot_requests", None)
+    if pending is None:
+        pending = {}
+        manager._screenshot_requests = pending
+    return pending
 
 
 @dataclass(eq=False)

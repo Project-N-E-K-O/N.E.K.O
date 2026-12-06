@@ -117,7 +117,10 @@ class ToolCallingMixin:
         that turn. A tool of another source that holds one of these names is
         not known to only look up.
         """
-        if tool_name not in ("recall_memory", public_knowledge.TOOL_NAME, QUERY_TOOL_NAME):
+        if tool_name not in (
+            "recall_memory", public_knowledge.TOOL_NAME, QUERY_TOOL_NAME,
+            "read_current_screen",
+        ):
             return False
         held = self.tool_registry.get(tool_name)
         return held is None or held.metadata.get("source") == "builtin"
@@ -233,6 +236,24 @@ class ToolCallingMixin:
         call. Forwards to the registry (process-global, outliving any
         single session), then routes any images the tool returned.
         """
+        if call.name == "read_current_screen":
+            from main_logic.screen_inspection import failure
+
+            if (invoking_session is not None and invoking_session is not self.session) or (
+                call.reply_owner is not None
+                and call.reply_owner != getattr(self.session, "_active_reply_owner", None)
+            ):
+                rejected = failure(self, "superseded")
+                return ToolResult(call_id=call.call_id, name=call.name,
+                                  output=rejected["output"], is_error=True)
+            # Only a reply to the user's own input may look. Agent-callback,
+            # greeting and other proactive replies run through prompt_ephemeral
+            # with tools too, and complete as "agent_callback".
+            turn_session = invoking_session if invoking_session is not None else self.session
+            if getattr(turn_session, "_active_completion_kind", "response") != "response":
+                rejected = failure(self, "not_user_turn")
+                return ToolResult(call_id=call.call_id, name=call.name,
+                                  output=rejected["output"], is_error=True)
         # Capture the current speech_id BEFORE the first await (light_bubble) so
         # unowned calls (reply_owner=None) still detect a turn switch that happens
         # while the wait-bubble send is in flight.
@@ -257,6 +278,46 @@ class ToolCallingMixin:
                 call.host_reply = reply_tail_registry.tool_context(
                     self, call.reply_owner, call.call_id, str(tool.metadata.get("source", "")),
                 )
+        # Lighting the bubble can yield to a replacement session or reply.
+        # Recheck immediately before capture, with no intervening await.
+        capture_owner = None
+        if call.name == "read_current_screen":
+            from main_logic.screen_inspection import _owner, failure
+
+            if (invoking_session is not None and invoking_session is not self.session) or (
+                call.reply_owner is not None
+                and call.reply_owner != getattr(self.session, "_active_reply_owner", None)
+            ):
+                rejected = failure(self, "superseded")
+                return ToolResult(call_id=call.call_id, name=call.name,
+                                  output=rejected["output"], is_error=True)
+            capture_owner = _owner(self)
+            if isinstance(invoking_session, OmniOfflineClient):
+                async def screen_capture_still_valid(owner):
+                    from main_logic.screen_inspection import _check_permission, InspectionError
+
+                    def clear_owned_snapshot():
+                        state = getattr(self, "_screen_inspection_state", None)
+                        if isinstance(state, dict) and state.get("owner") == owner:
+                            images = state.get("images")
+                            if isinstance(images, dict):
+                                images.clear()
+
+                    try:
+                        await _check_permission(self, owner)
+                        return True
+                    except InspectionError:
+                        clear_owned_snapshot()
+                        return False
+                    except Exception:
+                        clear_owned_snapshot()
+                        logger.warning(
+                            "Screen capture consent revalidation failed; dropping evidence",
+                            exc_info=True,
+                        )
+                        return False
+
+                invoking_session.screen_capture_still_valid = screen_capture_still_valid
         if call.name in (DISPATCH_TOOL_NAME, self._self_settings_tool_name()):
             # The reply that emitted the call may finish after a new user input.
             # A provider without reply ownership has no attributable input here.
@@ -278,10 +339,37 @@ class ToolCallingMixin:
                 result.recalled_memory_ids = tuple(recalled_ids)
         else:
             result = await self.tool_registry.execute(call)
-        if result.images:
+        def capture_rejection():
+            # Keep the capture's original revocation epoch, even if consent
+            # is enabled again.
+            if getattr(self, "_proactive_vision_enabled", None) is False:
+                return "disabled"
+            if capture_owner != _owner(self) or (
+                call.reply_owner is not None
+                and call.reply_owner != getattr(self.session, "_active_reply_owner", None)
+            ):
+                return "superseded"
+            return None
+
+        # A capture that is already stale must not move the session to the
+        # vision model on behalf of a reply that no longer owns it.
+        stale_before_route = capture_owner is not None and capture_rejection() is not None
+        if result.images and not stale_before_route:
             await self._route_tool_images(
                 result, invoking_session=invoking_session,
+                abandon_if=(
+                    (lambda: capture_rejection() is not None)
+                    if capture_owner is not None else None
+                ),
             )
+        # Preparing the vision route can yield after capture's final check.
+        if capture_owner is not None:
+            reason = capture_rejection()
+            if reason:
+                rejected = failure(self, reason)
+                return ToolResult(call_id=call.call_id, name=call.name,
+                                  output=rejected["output"], is_error=True)
+            result.screen_capture_owner = capture_owner
         return result
 
     async def _route_tool_images(
@@ -289,6 +377,7 @@ class ToolCallingMixin:
         result: ToolResult,
         *,
         invoking_session=None,
+        abandon_if=None,
     ) -> None:
         """Get a tool's pictures in front of the model, or say they never got there.
 
@@ -313,7 +402,10 @@ class ToolCallingMixin:
             reason = "a realtime session can only hand a tool result back as text"
         elif not isinstance(session, OmniOfflineClient):
             reason = f"session type {type(session).__name__} has no image channel"
-        elif await session.prepare_for_tool_images():
+        elif await (
+            session.prepare_for_tool_images(abandon_if=abandon_if)
+            if abandon_if is not None else session.prepare_for_tool_images()
+        ):
             # The client owns that call: only it knows which endpoint and SDK
             # it is currently speaking, and therefore whether it can reach a
             # vision model without breaking the tool loop that is running.
@@ -384,6 +476,9 @@ class ToolCallingMixin:
             metadata={"source": "builtin"},
         )
         self.tool_registry.register(recall_tool, replace=True)
+        from main_logic.screen_inspection import build_tools as build_screen_tools
+        for tool in build_screen_tools(self):
+            self.tool_registry.register(tool, replace=True)
         self._register_public_knowledge_tool()
         self._register_self_settings_tool()
         self._register_task_tools()

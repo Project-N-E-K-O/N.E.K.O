@@ -13,6 +13,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import json
+
+from utils.llm_client.messages import message_metadata
 from utils.screen_comment_guard import project_screen_history, strip_screen_labels
 
 from ._turn_context import _TurnContextMixin, is_turn_context_message
@@ -71,6 +74,30 @@ _TOOLS_REFUSAL_REQUEST_QUALIFIERS = (
     "when using",
     "for this request",
 )
+
+
+def _released_slot_message(message, placeholder):
+    """Swap a slot's content for its receipt, keeping durable keys only.
+
+    The one-shot cache marker must not outlive the image, or prompt caching
+    keeps treating the durable receipt as ephemeral. Pairing keys of screen
+    tool results and the screen marker on image turns stay.
+    """
+    from utils.llm_client import CACHE_EPHEMERAL_KEY
+
+    released = {**message, "content": placeholder}
+    metadata = message.get("metadata")
+    if isinstance(metadata, dict):
+        kept = {k: v for k, v in metadata.items() if k != CACHE_EPHEMERAL_KEY}
+        if kept:
+            released["metadata"] = kept
+        else:
+            released.pop("metadata", None)
+    return released
+
+
+def _is_screen_image_message(message):
+    return message_metadata(message).get("screen_inspection_image") is True
 
 
 class _ToolingMixin(_TurnContextMixin):
@@ -218,11 +245,41 @@ class _ToolingMixin(_TurnContextMixin):
         turn-context messages, which never count as the turn's user message.
         """
         paired = self._paired_tool_rounds(messages)
+        # Also protect a new turn while the preceding provider is still in
+        # flight, or when history was produced before release receipts existed.
+        last_user = next(
+            (index for index in range(len(paired) - 1, -1, -1)
+             if getattr(paired[index], "type", None) == "human"
+             and id(paired[index]) not in context_ids
+             and not is_turn_context_message(paired[index])
+             and not _is_screen_image_message(paired[index])),
+            0,
+        )
+        if any(_is_screen_image_message(message) or (
+            isinstance(message, dict) and message.get("role") == "tool"
+            and message.get("name") == "read_current_screen"
+        ) for message in paired[:last_user]):
+            from config.prompts.prompts_screen_inspection import text as screen_text
+
+            receipt = self._released_screen_result_content()
+            placeholder = screen_text("released", self._tool_image_locale())
+            paired = [
+                {"role": "user", "content": placeholder,
+                 "metadata": {"screen_inspection_image": True}}
+                if index < last_user and _is_screen_image_message(message)
+                else
+                {**message, "content": receipt}
+                if index < last_user and isinstance(message, dict)
+                and message.get("role") == "tool" and message.get("name") == "read_current_screen"
+                else message
+                for index, message in enumerate(paired)
+            ]
         turn_start = next(
             (index + 1 for index in range(len(paired) - 1, -1, -1)
              if getattr(paired[index], "type", None) == "human"
              and id(paired[index]) not in context_ids
-             and not is_turn_context_message(paired[index])),
+             and not is_turn_context_message(paired[index])
+             and not _is_screen_image_message(paired[index])),
             len(paired),
         )
         hits: dict = {}
@@ -422,9 +479,11 @@ class _ToolingMixin(_TurnContextMixin):
 
     async def _astream_declining_tools(
         self,
-        messages,
+        build_messages,
         overrides: dict,
         response_generation: Optional[int] = None,
+        *,
+        before_retry=None,
     ):
         """``self.llm.astream`` that survives an endpoint rejecting ``tools``.
 
@@ -436,11 +495,16 @@ class _ToolingMixin(_TurnContextMixin):
         tools; a refusal tied to this request leaves later turns alone. Any
         other failure, or one after a chunk was already received, propagates
         unchanged.
+
+        ``build_messages`` builds the request view; it is called again for the
+        retry, after ``before_retry`` (screen consent revalidation) ran, so a
+        capture released while the refused request was pending is not resent.
         """
         generation_is_active = _generation_check(self, response_generation)
 
         if not generation_is_active():
             return
+        messages = build_messages()
         received_any = False
         try:
             async for chunk in self.llm.astream(messages, **overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
@@ -471,7 +535,11 @@ class _ToolingMixin(_TurnContextMixin):
         overrides.pop("tool_choice", None)
         if not generation_is_active():
             return
-        async for chunk in self.llm.astream(messages, **overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
+        if before_retry is not None:
+            await before_retry()
+            if not generation_is_active():
+                return
+        async for chunk in self.llm.astream(build_messages(), **overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
             # Same rule as the first attempt: the caller publishes what this
             # request delivered on its first chunk, then checks.
             yield chunk
@@ -600,6 +668,72 @@ class _ToolingMixin(_TurnContextMixin):
         )
         return executed
 
+    async def _screen_capture_owners_valid(self, tool_image_slots) -> bool:
+        """Whether every screen capture owner held in ``tool_image_slots`` is still valid.
+
+        Each distinct owner is checked once (one settings read), so a turn
+        with several screen images does not multiply the reads. A failing
+        check counts as revoked.
+        """
+        callback = getattr(self, "screen_capture_still_valid", None)
+        if not callable(callback) or not tool_image_slots:
+            return True
+        checked = []
+        for slot in tuple(tool_image_slots):
+            if len(slot) < 5 or slot[4] is None or any(slot[4] == owner for owner in checked):
+                continue
+            checked.append(slot[4])
+            try:
+                if not await callback(slot[4]):
+                    return False
+            except Exception:
+                logger.warning("Screen capture consent revalidation failed; dropping evidence", exc_info=True)
+                return False
+        return True
+
+    async def _publish_answered_tool_frames(self, tool_image_slots, tool_bus_frames, *, turn_id=None):
+        """Publish answered tool frames, minus screen frames whose consent ended.
+
+        The provider request has already gone out, but plugins have not seen
+        the pixels yet: a revocation between send and first chunk still keeps
+        screen frames off the plugin bus. Other tools' frames publish as before.
+        """
+        if tool_bus_frames and any(
+            frame[2] == "read_current_screen" for frame in tool_bus_frames
+        ) and not await self._screen_capture_owners_valid(tool_image_slots or ()):
+            tool_bus_frames[:] = [
+                frame for frame in tool_bus_frames if frame[2] != "read_current_screen"
+            ]
+        self._publish_pending_tool_frames(tool_bus_frames, turn_id=turn_id)
+
+    async def _revalidate_screen_capture_slots(self, tool_image_slots, tool_bus_frames=None) -> bool:
+        """Recheck screen consent at every provider-request boundary.
+
+        A tool-round sentinel yields control to the outer stream consumer. The
+        user can revoke consent while that consumer flushes pre-tool text, so a
+        check only inside _run_tool_round is not sufficient for the next model
+        request. Keep this check immediately before request construction too.
+        """
+        if await self._screen_capture_owners_valid(tool_image_slots):
+            return True
+        revoked = []
+        retained = []
+        for slot in tool_image_slots:
+            message = slot[2]
+            if _is_screen_image_message(message) or (
+                isinstance(message, dict) and message.get("name") == "read_current_screen"
+            ):
+                revoked.append(slot)
+            else:
+                retained.append(slot)
+        tool_image_slots[:] = retained
+        if tool_bus_frames is not None:
+            tool_bus_frames[:] = [
+                frame for frame in tool_bus_frames if frame[2] != "read_current_screen"
+            ]
+        self._release_tool_image_slots(revoked)
+        return False
+
     async def _run_tool_round(
         self,
         messages,
@@ -638,8 +772,34 @@ class _ToolingMixin(_TurnContextMixin):
             tool_rounds.append(assistant_turn)
         tool_results: list = []
         image_results: list = []
+        revoked_screen_slots: list = []
         recalled_by_message: list[tuple[dict, tuple[str, ...]]] = []
         round_complete = False
+
+        async def screen_capture_slots_valid() -> bool:
+            return await self._screen_capture_owners_valid(tool_image_slots)
+
+        def revoke_screen_evidence() -> None:
+            if tool_image_slots is None:
+                return
+            retained_slots = []
+            for slot in tool_image_slots:
+                message = slot[2]
+                if _is_screen_image_message(message) or (
+                    isinstance(message, dict) and message.get("name") == "read_current_screen"
+                ):
+                    revoked_screen_slots.append(slot)
+                else:
+                    retained_slots.append(slot)
+            tool_image_slots[:] = retained_slots
+            image_results[:] = [
+                item for item in image_results if item[0].name != "read_current_screen"
+            ]
+            if tool_bus_frames is not None:
+                tool_bus_frames[:] = [
+                    frame for frame in tool_bus_frames if frame[2] != "read_current_screen"
+                ]
+
         try:
             for tool_call in tool_calls:
                 if not generation_is_active():
@@ -688,6 +848,18 @@ class _ToolingMixin(_TurnContextMixin):
                 }
                 messages.append(tool_result_message)
                 tool_results.append(tool_result_message)
+                if tool_call.name == "read_current_screen" and tool_image_slots is not None:
+                    if result.is_error and isinstance(result.output, dict) and result.output.get("reason") in (
+                        "disabled", "scope_changed", "superseded",
+                    ):
+                        revoke_screen_evidence()
+                    receipt = self._released_screen_result_content()
+                    # Track text even when image delivery is omitted or the round
+                    # is cancelled. Window inventories are only useful this turn.
+                    tool_image_slots.append((
+                        messages, len(messages) - 1, tool_result_message, receipt,
+                        getattr(result, "screen_capture_owner", None),
+                    ))
                 if context_tool is not None:
                     # Expires when this reply ends, never in an image slot.
                     self._record_context_tool_result(tool_result_message)
@@ -696,6 +868,12 @@ class _ToolingMixin(_TurnContextMixin):
                     recalled_by_message.append((tool_result_message, tuple(recalled_ids)))
                 if getattr(result, "images", None):
                     image_results.append((result, tool_result_message))
+                # A later tool in this same batch may await network or disk IO.
+                # Recheck every capture owner after each handler returns, so a
+                # revoke-then-reenable during that wait still releases prior
+                # screenshots, titles and snapshot handles before the next request.
+                if not await screen_capture_slots_valid():
+                    revoke_screen_evidence()
             else:
                 round_complete = True
         finally:
@@ -714,6 +892,9 @@ class _ToolingMixin(_TurnContextMixin):
             if kept and recalled_by_message and messages is self._conversation_history:
                 for tool_msg, memory_ids in recalled_by_message:
                     self.record_recalled_memory_ids(memory_ids, anchor=tool_msg)
+            # Settle first: it reinserts this round's original result objects.
+            # Releasing earlier would resurrect their titles or duplicate replies.
+            self._release_tool_image_slots(revoked_screen_slots)
         # A round that left history with its turn (kept nothing) is not live:
         # its images would be orphaned at the end of history.
         live = round_complete and generation_is_active() and (kept or not tool_results)
@@ -757,7 +938,7 @@ class _ToolingMixin(_TurnContextMixin):
     # re-uploaded on every later request while looking free to the
     # truncation logic.
 
-    async def prepare_for_tool_images(self) -> bool:
+    async def prepare_for_tool_images(self, abandon_if=None) -> bool:
         """Point this session at a model that can read a picture.
 
         Returns whether the session can show the model a frame at all. Called
@@ -809,7 +990,14 @@ class _ToolingMixin(_TurnContextMixin):
             )
             return False
         try:
-            await self.switch_model(vision_model, use_vision_config=True)
+            # ``abandon_if`` lets a tool result whose reply went stale while
+            # the vision client was being built leave the session as it was.
+            if abandon_if is None:
+                await self.switch_model(vision_model, use_vision_config=True)
+            elif await self.switch_model(
+                vision_model, use_vision_config=True, abandon_if=abandon_if,
+            ) is False:
+                return False
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -885,7 +1073,10 @@ class _ToolingMixin(_TurnContextMixin):
 
         used_count = 0
         used_b64_bytes = 0
-        for _messages, _index, image_message, _placeholder in slots:
+        for slot in slots:
+            _messages, _index, image_message, _placeholder = slot[:4]
+            if image_message.get("role") != "user":
+                continue
             for part in image_message.get("content", []):
                 if part.get("type") != "image_url":
                     continue
@@ -895,12 +1086,16 @@ class _ToolingMixin(_TurnContextMixin):
                 used_count += 1
                 used_b64_bytes += len(url.rsplit(",", 1)[-1])
 
+        # Screen inspection needs overview + window + crop + one re-check.
+        # Other tools retain their existing image-count and byte budgets.
+        image_limit = (4 if result.name == 'read_current_screen'
+                       else _TOOL_IMAGE_TURN_MAX_COUNT)
         content = []
         omitted_count = 0
         for img in images:
             image_b64_bytes = len(img.data_b64)
             if (
-                used_count >= _TOOL_IMAGE_TURN_MAX_COUNT
+                used_count >= image_limit
                 or used_b64_bytes + image_b64_bytes
                 > _TOOL_IMAGE_TURN_MAX_B64_BYTES
             ):
@@ -967,6 +1162,11 @@ class _ToolingMixin(_TurnContextMixin):
             "content": content,
             "metadata": {CACHE_EPHEMERAL_KEY: True},
         }
+        if result.name == "read_current_screen":
+            # Internal metadata survives history serialization but is omitted
+            # from provider messages. A concurrent new turn can now release its
+            # request view without mutating the old provider's in-flight image.
+            message["metadata"]["screen_inspection_image"] = True
         index = len(messages)
         if insert_after is not None:
             after = _find_by_identity(messages, -1, insert_after)
@@ -989,19 +1189,17 @@ class _ToolingMixin(_TurnContextMixin):
                 recall_suffix += _loc(TOOL_IMAGE_RECALL_HINT, lang).format(
                     recall_hint=recall_hint.strip()
                 )
-        slots.append((
-            messages,
-            index,
-            message,
-            _loc(TOOL_IMAGE_HISTORY_PLACEHOLDER, lang).format(
-                tool_name=result.name,
-                recall_suffix=recall_suffix,
-            ),
-        ))
+        placeholder = _loc(TOOL_IMAGE_HISTORY_PLACEHOLDER, lang).format(
+            tool_name=result.name, recall_suffix=recall_suffix,
+        )
+        if result.name == "read_current_screen":
+            from config.prompts.prompts_screen_inspection import text as screen_text
+            placeholder = screen_text("released", lang)
+        slots.append((messages, index, message, placeholder))
         return message
 
     def _release_tool_image_slots(self, slots=None) -> None:
-        """Swap every injected image turn for its text placeholder.
+        """Release image turns and transient screen results, keeping call pairing.
 
         Called from the exit of both tool loops (``finally``, so an abandoned
         generator still cleans up). Identity is re-checked before writing:
@@ -1012,16 +1210,38 @@ class _ToolingMixin(_TurnContextMixin):
             slots = getattr(self, "_pending_tool_image_slots", None)
         if not slots:
             return
-        for messages, index, message, placeholder in slots:
+        for slot in slots:
+            messages, index, message, placeholder = slot[:4]
             try:
                 # A settled concurrent tool round or a cancelled reply commit
                 # may have shifted the turn; identity finds it again.
                 index = _find_by_identity(messages, index, message)
                 if index >= 0:
-                    messages[index] = {"role": "user", "content": placeholder}
+                    messages[index] = _released_slot_message(message, placeholder)
             except Exception as e:
                 logger.warning("Releasing a tool image slot failed (ignored): %s", e)
         slots.clear()
+
+    @staticmethod
+    def _has_tool_image_slots(slots) -> bool:
+        """Only delivered screen images relax the pipe guard.
+
+        Text receipts and other tools' images keep the pipe guard of main:
+        only screen reads routinely quote titles and code with literal pipes.
+        """
+        return any(
+            slot[2].get("role") == "user" and _is_screen_image_message(slot[2])
+            for slot in slots
+        )
+
+    def _released_screen_result_content(self) -> str:
+        """Keep a short valid tool reply without stale titles or snapshot handles."""
+        from config.prompts.prompts_screen_inspection import text as screen_text
+
+        return json.dumps({
+            "status": "released",
+            "message": screen_text("released", self._tool_image_locale()),
+        }, ensure_ascii=False)
 
     async def _notify_reasoning_active(self) -> None:
         """Tell the host that the model is emitting reasoning / thinking chunks, so
@@ -1315,11 +1535,10 @@ class _ToolingMixin(_TurnContextMixin):
         if (
             tools_payload
             and getattr(self, "_openai_tools_unsupported_with_images", False)
-            # A proactive turn's images ride its instruction, which history
-            # does not hold.
-            and self._messages_carry_images(
-                [*messages, *([instruction] if instruction is not None else [])]
-            )
+            # Judge the request actually sent: it carries a proactive turn's
+            # instruction images, and earlier turns' screen evidence is
+            # already projected to receipts there.
+            and self._messages_carry_images(request_view(messages))
         ):
             tools_payload = None
         if tools_payload:
@@ -1338,6 +1557,9 @@ class _ToolingMixin(_TurnContextMixin):
         for tool_iter in range(self.max_tool_iterations):
             if not generation_is_active():
                 return
+            await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
+            if not generation_is_active():
+                return
             deltas_per_chunk: list = []
             finish_reason: Optional[str] = None
             # Accumulate text yielded upstream this round for assistant history alongside
@@ -1352,20 +1574,23 @@ class _ToolingMixin(_TurnContextMixin):
             # Tool images injected last round are confirmed delivered only this round.
             tool_frames_published = False
             async for chunk in self._astream_declining_tools(
-                # Built here rather than inside the helper so both the first
-                # attempt and the retry-after-tools-refusal get the same view
-                # (screen-projected, tool rounds repaired).
-                request_view(messages),
+                # Rebuilt for the retry-after-tools-refusal too, after a fresh
+                # consent check: a screen capture released while the refused
+                # request was pending must not ride the retry.
+                lambda: request_view(messages),
                 overrides,
                 response_generation=response_generation,
+                before_retry=lambda: self._revalidate_screen_capture_slots(
+                    tool_image_slots, tool_bus_frames
+                ),
             ):
                 if not tool_frames_published:
                     # Any chunk counts, not only content-bearing chunks: astream is lazy,
                     # sending only on first __anext__. Receiving a chunk proves
                     # providers accepted requests carrying previous-round tool images.
                     tool_frames_published = True
-                    self._publish_pending_tool_frames(
-                        tool_bus_frames, turn_id=tool_frames_turn_id
+                    await self._publish_answered_tool_frames(
+                        tool_image_slots, tool_bus_frames, turn_id=tool_frames_turn_id
                     )
                 if not generation_is_active():
                     # The provider answered the request, so what it carried
@@ -1578,11 +1803,16 @@ class _ToolingMixin(_TurnContextMixin):
         # finally, so it is a real delivery/copy point too. Omitting it produces model-saw/plugin-missed
         # images exactly when tool rounds hit their limits.
         tool_frames_published = False
+        # The last tool round's sentinel yielded to the outer consumer; consent
+        # may have been revoked meanwhile. Same check as every loop round.
+        await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
+        if not generation_is_active():
+            return
         async for chunk in self.llm.astream(request_view(messages), **final_overrides):  # noqa: LLM_INPUT_BUDGET  # dialog messages bounded by SESSION_ARCHIVE_TRIGGER_TOKENS + RECENT_PER_MESSAGE_MAX_TOKENS truncation; output budget set per-call via overrides.
             if not tool_frames_published:
                 tool_frames_published = True
-                self._publish_pending_tool_frames(
-                    tool_bus_frames, turn_id=tool_frames_turn_id
+                await self._publish_answered_tool_frames(
+                    tool_image_slots, tool_bus_frames, turn_id=tool_frames_turn_id
                 )
             if not generation_is_active():
                 # Answered, then cancelled: publish (above), then let callers

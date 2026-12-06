@@ -62,6 +62,8 @@ from ._shared import (
     _proactive_turn_end_kind,
     _proactive_published_text_chunks,
     FreshScreenshot,
+    _PendingScreenshot,
+    _screenshot_requests,
 )
 from .callback_render import (
     _VOICE_OUTCOME_ATTACH_WAIT_S,
@@ -1369,21 +1371,46 @@ class ProactiveMixin:
         Neither path draws the avatar annotation; the caller owns that step.
         """
         # Service callers pass their own round ID, never borrow the shared ID.
-        # Standalone callers get a fresh ID on each request.
+        # Standalone callers get a fresh ID on each request and own only that
+        # request: they never take the proactive round's ID, so a main-chat
+        # capture and a proactive round can wait side by side.
         scoped = request_id is not None
         if not scoped:
             request_id = uuid4().hex
-            self._proactive_screenshot_request_id = request_id
+        records: list[_PendingScreenshot] = []
+        try:
+            return await ProactiveMixin._capture_fresh_screenshot(
+                self, timeout, allow_backend_fallback=allow_backend_fallback,
+                request_id=request_id, scoped=scoped, records=records,
+            )
+        finally:
+            # The record outlives the WebSocket wait: a decline arriving after
+            # the timeout, while the backend fallback still runs, finds it and
+            # vetoes that image. It goes when this request returns.
+            pending_requests = getattr(self, "_screenshot_requests", None)
+            for record in records:
+                if pending_requests and pending_requests.get(request_id) is record:
+                    del pending_requests[request_id]
+
+    async def _capture_fresh_screenshot(
+        self, timeout: float, *, allow_backend_fallback: bool, request_id: str,
+        scoped: bool, records: list,
+    ) -> FreshScreenshot:
+        """Body of ``request_fresh_screenshot``; its record is cleaned up by the caller."""
         # A revocation while capturing ends this request for good, even if consent
         # is granted again before the image would be returned (same rule as the
         # round-level consent checker).
         vision_epoch = getattr(self, "_proactive_vision_revocation_epoch", 0)
 
         def still_owned() -> bool:
+            if getattr(self, "_proactive_vision_revocation_epoch", 0) != vision_epoch:
+                return False
+            if not scoped:
+                # A standalone request ends only with its caller or a revocation.
+                return True
             return (
                 getattr(self, "_proactive_screenshot_request_id", None) == request_id
-                and getattr(self, "_proactive_vision_revocation_epoch", 0) == vision_epoch
-                and (not scoped or getattr(getattr(self, "state", None), "proactive_round_id", request_id) == request_id)
+                and getattr(getattr(self, "state", None), "proactive_round_id", request_id) == request_id
             )
 
         if not still_owned():
@@ -1393,25 +1420,26 @@ class ProactiveMixin:
 
         # Strategy 1: frontend WebSocket screenshot.
         if self.websocket:
-            future = None
+            pending = None
+            pending_requests = _screenshot_requests(self)
             try:
                 loop = asyncio.get_running_loop()
-                # Clear slots before arming futures so old request coordinates cannot leak into this one.
-                self._pending_screenshot_avatar_position = None
-                future = loop.create_future()
-                self._screenshot_future = future
+                # One record per request: its future and the avatar position
+                # that arrives with its reply. Another request never shares it.
+                pending = _PendingScreenshot(future=loop.create_future())
+                pending_requests[request_id] = pending
+                records.append(pending)
                 await self.websocket.send_json({
                     "type": "request_screenshot", "request_id": request_id,
                 })
-                reply = await asyncio.wait_for(future, timeout=timeout)
+                reply = await asyncio.wait_for(pending.future, timeout=timeout)
                 if not still_owned():
                     return FreshScreenshot(declined=True)
                 if reply.declined:
                     return reply
                 b64 = reply.b64
-                # Retrieve immediately after await, with no intervening await allowing other frames to overwrite.
-                # getattr matches other guards here; narrow manager doubles may lack this field.
-                ws_av_pos = getattr(self, "_pending_screenshot_avatar_position", None)
+                # The position resolved together with this request's image.
+                ws_av_pos = pending.avatar_position
                 if b64:
                     # Some frontend captures (e.g. Electron main-process captureSourceAsDataUrl) return native
                     # resolution without 720p scaling, reaching ~1.4MB base64, rejected by proxy nginx
@@ -1441,11 +1469,8 @@ class ProactiveMixin:
             except (asyncio.TimeoutError, Exception) as e:
                 logger.warning("[%s] request_fresh_screenshot WS failed: %s", self.lanlan_name, e)
             finally:
-                if future is not None and not future.done():
-                    future.cancel()
-                if future is not None and self._screenshot_future is future:
-                    self._screenshot_future = None
-                    self._pending_screenshot_avatar_position = None
+                if pending is not None and not pending.future.done():
+                    pending.future.cancel()
 
         # The initial request carries window constraints; frontend timeouts or disconnects must not expand capture to the desktop.
         if not still_owned():
@@ -1516,25 +1541,38 @@ class ProactiveMixin:
         share frame arriving between this call and the requester waking up would
         silently swap the coordinates.
         """
+        pending_requests = getattr(self, "_screenshot_requests", None) or {}
         active_id = getattr(self, "_proactive_screenshot_request_id", None)
-        if active_id is None or (request_id is not None and request_id != active_id):
+        if request_id is None:
+            # Legacy browsers omit the ID. Such a reply is only attributable
+            # when one request could have asked for it: the lone waiting
+            # request, or the proactive round (which may already have timed
+            # out and still takes a late refusal). Ambiguous replies are
+            # dropped rather than handed to the wrong waiter.
+            candidates = set(pending_requests)
+            if active_id is not None:
+                candidates.add(active_id)
+            if len(candidates) != 1:
+                return
+            request_id = next(iter(candidates))
+        pending = pending_requests.get(request_id)
+        if pending is None and request_id != active_id:
+            # A reply for a finished or unknown request has no side effects.
             return
-        # Legacy browsers omit the ID. Keep their capture/fallback contract;
-        # they cannot provide cross-round correlation until the frontend updates.
         if declined:
             # A refusal arriving after the screenshot timeout still vetoes an
             # image waiting on model creation; it does not disable future rounds.
             self._proactive_vision_revocation_epoch = (
                 getattr(self, "_proactive_vision_revocation_epoch", 0) + 1
             )
-        if self._screenshot_future and not self._screenshot_future.done():
+        if pending is not None and not pending.future.done():
             self._avatar_position = avatar_position
             # Ordering matters: store coordinates before resolving so awakened waiters find matching values.
-            self._pending_screenshot_avatar_position = (
+            pending.avatar_position = (
                 avatar_position if isinstance(avatar_position, dict) and avatar_position else None
             )
             # An explicit refusal takes precedence over image content; do not treat it as an empty image and capture again.
-            self._screenshot_future.set_result(FreshScreenshot(
+            pending.future.set_result(FreshScreenshot(
                 b64="" if declined else b64,
                 source="websocket",
                 declined=declined,
