@@ -526,7 +526,9 @@ async def test_one_taken_up_again_after_a_raise_ran_out_waits_for_a_place(hosts,
     await wait_status(host, blocked.id, "done", timeout=10)
 
 
-async def test_the_places_stay_the_default_when_governance_cannot_be_read(hosts, tmp_path, monkeypatch):
+async def test_the_places_stay_the_default_when_governance_cannot_be_read(hosts, tmp_path, monkeypatch, caplog):
+    import logging
+
     host = _host(hosts, tmp_path, ScriptedLLM())
     agents = host.task_agents
     await host.governance.apply_limit_bonus(
@@ -539,8 +541,17 @@ async def test_the_places_stay_the_default_when_governance_cannot_be_read(hosts,
         raise RuntimeError("the ledger is locked")
 
     monkeypatch.setattr(host.governance, "effective_limit", broken)
-    await agents._read_limit()
+    with caplog.at_level(logging.DEBUG):
+        await agents._read_limit()
     assert agents.limit == 10
+    # The raise counts no more: said where it is seen by default.
+    lapsed = [record for record in caplog.records if "back to the default" in record.getMessage()]
+    assert [record.levelno for record in lapsed] == [logging.WARNING]
+    # Failing again, with nothing granted that is lost, is no news.
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG):
+        await agents._read_limit()
+    assert not [record for record in caplog.records if record.levelno >= logging.WARNING]
 
 
 async def test_commissions_beyond_the_limit_wait_in_the_queue(hosts, tmp_path):

@@ -317,6 +317,42 @@ def _ask(host: Any, asker: Any, session: str = "photos", question: str = QUESTIO
     return host.task_agents._cb_session_ask(asker.session_id, {"session": session, "question": question})
 
 
+async def test_a_question_finds_no_place_once_a_raise_of_the_places_runs_out(hosts, tmp_path, monkeypatch):
+    release, held = _held()
+    scripts = {QUESTION: ScriptedLLM([[say("An answer."), finish()]]), PHOTOS: _photos(), BUILD: held}
+    host = _host(hosts, tmp_path, scripts)
+    photos = await _at_rest(host, scripts)
+    await host.ledger.update_session(photos.session_id, name="photos")
+    asker = await _asker_at_work(host, scripts)
+    await host.brain.settle()
+    await host.task_agents.settle()
+    assert len(host.task_agents.running) == 1
+    places = [2.0]
+
+    async def effective(limit_key: str, scope_key: str = "global") -> float:
+        return places[0] if limit_key == "task_agent_max_concurrent" else 10.0
+
+    monkeypatch.setattr(host.governance, "effective_limit", effective)
+    await host.task_agents._read_limit()
+    assert host.task_agents.limit == 2
+    # The raise runs out with nothing given a place since: the copy would be a second at work.
+    places[0] = 1.0
+    assert host.task_agents.limit == 2
+    copies: list[str] = []
+    fork = host.task_agents.fork_session
+
+    async def copied(session_id: str, **kwargs: Any) -> Any:
+        copies.append(session_id)
+        return await fork(session_id, **kwargs)
+
+    monkeypatch.setattr(host.task_agents, "fork_session", copied)
+    with pytest.raises(RuntimeError, match="no task agent place is free"):
+        await _ask(host, asker)
+    # Refused before anything is copied for it.
+    assert copies == []
+    release.set()
+
+
 async def test_what_cannot_be_asked_is_refused_with_what_to_do_instead(hosts, tmp_path, monkeypatch):
     from config import nekopower_settings
 

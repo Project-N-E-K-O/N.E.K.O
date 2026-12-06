@@ -397,6 +397,15 @@ def test_the_settings_fit_together() -> None:
 
     # A closing session still holds its model name while the next one starts.
     assert settings.DSH_SESSION_SLOTS > settings.TASK_AGENT_MAX_CONCURRENT
+    # dsh ends a call of a handed service's tool after 60 seconds.
+    assert settings.DSH_HOST_TOOL_SECONDS < 60
+    assert set(settings.DSH_WHEELS) == {"win-x64", "macos-arm64", "macos-x64", "linux-x64", "linux-arm64"}
+    for wheel in settings.DSH_WHEELS.values():
+        assert re.fullmatch(r"[0-9a-f]{64}", str(wheel["sha256"]))
+        assert str(wheel["file"]).startswith(f"deepseek_harness_runtime_bin-{settings.DSH_VERSION}-") and str(wheel["file"]).endswith(".whl")
+        assert re.fullmatch(r"[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{60}", str(wheel["path"]))
+        assert 50_000_000 < int(wheel["size"]) < 200_000_000
+    assert all(host.startswith("https://") for host in settings.DSH_DOWNLOAD_HOSTS)
 
 
 def test_a_raise_of_the_places_of_task_agents_still_leaves_a_dsh_slot_free() -> None:
@@ -407,15 +416,6 @@ def test_a_raise_of_the_places_of_task_agents_still_leaves_a_dsh_slot_free() -> 
     spec = LIMIT_REGISTRY["task_agent_max_concurrent"]
     assert spec.max_bonus is not None
     assert spec.default + spec.max_bonus < settings.DSH_SESSION_SLOTS
-    # dsh ends a call of a handed service's tool after 60 seconds.
-    assert settings.DSH_HOST_TOOL_SECONDS < 60
-    assert set(settings.DSH_WHEELS) == {"win-x64", "macos-arm64", "macos-x64", "linux-x64", "linux-arm64"}
-    for wheel in settings.DSH_WHEELS.values():
-        assert re.fullmatch(r"[0-9a-f]{64}", str(wheel["sha256"]))
-        assert str(wheel["file"]).startswith(f"deepseek_harness_runtime_bin-{settings.DSH_VERSION}-") and str(wheel["file"]).endswith(".whl")
-        assert re.fullmatch(r"[0-9a-f]{2}/[0-9a-f]{2}/[0-9a-f]{60}", str(wheel["path"]))
-        assert 50_000_000 < int(wheel["size"]) < 200_000_000
-    assert all(host.startswith("https://") for host in settings.DSH_DOWNLOAD_HOSTS)
 
 
 def test_the_host_looks_for_the_note_under_the_name_the_driver_writes_it() -> None:

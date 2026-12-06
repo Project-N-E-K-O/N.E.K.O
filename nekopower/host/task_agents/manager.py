@@ -697,7 +697,11 @@ class TaskAgentManager(
             try:
                 most = max(1, int(await governance.effective_limit("task_agent_max_concurrent", scope_key="global")))
             except Exception:  # noqa: BLE001 - fall back to the default
-                logger.debug("reading the places of task agents failed; using the default", exc_info=True)
+                if self._governed_most is not None:
+                    # Read before: a raise granted then counts no more from here on.
+                    logger.warning("reading the places of task agents failed; back to the default", exc_info=True)
+                else:
+                    logger.debug("reading the places of task agents failed; using the default", exc_info=True)
         self._governed_most = most
         if give_out and self.limit > before and self._queue and not self._closed:
             self._spawn(self._start_next())
