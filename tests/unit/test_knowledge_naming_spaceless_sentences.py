@@ -134,6 +134,12 @@ def test_a_short_name_still_needs_the_whole_message():
         ("我今天玩了minecraft，好开心~", "Minecraft"),
         ("我今天玩了minecraft——超好玩~", "Minecraft"),
         ("~今天学了python", "Python"),
+        # A symbol after the word's own closing punctuation is not glued to it.
+        ("我想玩“minecraft”~", "Minecraft"),
+        ("我在看《minecraft》~", "Minecraft"),
+        ("他真的是yyds！😂", "yyds"),
+        ("你平时那么嚣张，你个logo。~", "logo"),
+        ("~《minecraft》真好玩", "Minecraft"),
         ("今天不错。python也学了~", "Python"),   # sentence punctuation is not part of the word
         ("今天不错，python也学了~", "Python"),
         ("我好了…python真好~", "Python"),       # an ellipsis is not the period of ".net"
@@ -168,7 +174,11 @@ def test_a_name_of_a_word_and_a_cjk_run_is_named_across_the_cut():
         # between spaces ("I love python~" below).
         ("我最近在学python~", "Python"),
         ("今天好开心😊minecraft真好玩", "Minecraft"),
-        ("我想玩“minecraft”~", "Minecraft"),
+        ("他真的是yyds~", "yyds"),
+        ("这波操作666😂", "666"),
+        # A lone period before a word is taken as the word's own (".net"), so
+        # a sentence cut with a half-width period loses the word after it.
+        ("今天不错.python也学了~", "Python"),
     ],
 )
 def test_a_word_glued_to_a_symbol_is_left_out_inside_a_sentence_too(text, title):
@@ -200,6 +210,10 @@ def test_a_word_glued_to_a_symbol_is_left_out_inside_a_sentence_too(text, title)
         ("~他是lil'", "Lil"),
         ("'tis是什么意思~", "Tis"),
         ("我好了~c++", "C"),
+        ("我在学c++。~", "C"),
+        ("他是lil'。~", "Lil"),
+        ("我用的是.net。~", "NET"),
+        ("我在用“.net”~", "NET"),
     ],
 )
 def test_symbol_names_are_not_the_plain_names_inside_a_sentence(text, title):

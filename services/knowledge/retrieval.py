@@ -262,7 +262,9 @@ def _spaceless_runs(word: str) -> list[str]:
 
     A CJK run stays, symbols next to it or not: names are found inside a
     CJK run as substrings, so a symbol after the run makes them another
-    name no more than a further CJK character would. The text between CJK
+    name no more than a further CJK character would ("#X#" names X;
+    ``token_coverage`` is stricter and counts no run that touches a symbol,
+    which only keeps a keyword hit from qualifying). The text between CJK
     runs is judged as a word of its own (``plain_between_cjk``); what is
     glued to a symbol there leaves a gap in its place, as a left-out word
     does between spaces. A word without CJK text is one such stretch, left

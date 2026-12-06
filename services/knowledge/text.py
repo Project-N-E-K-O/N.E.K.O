@@ -159,7 +159,12 @@ _CJK_SPLIT_RE = re.compile(rf"([{_CJK_RANGES}]+)")
 
 def split_cjk(value: str) -> list[tuple[str, bool]]:
     """Cut already-normalized text (see ``search_view``) into its CJK runs and
-    the stretches between them, in order, as ``(piece, is_cjk)``."""
+    the stretches between them, in order, as ``(piece, is_cjk)``.
+
+    Hangul is not cut out: ``search_view`` has decomposed its syllables into
+    jamo, which match as whole words like Latin text, and Korean is written
+    with spaces.
+    """
     pieces = _CJK_SPLIT_RE.split(value)
     return [(piece, index % 2 == 1) for index, piece in enumerate(pieces) if piece]
 
@@ -187,6 +192,11 @@ def plain_between_cjk(stretch: str, *, after_cjk: bool, before_cjk: bool) -> boo
     A lone period right before the first word stays with it on either side:
     "<CJK>.net" is ".net", not a sentence end followed by "net" (CJK
     sentences end in their own full stop, and an ellipsis is several).
+
+    At an end of the sentence the word rule holds, except that whatever
+    follows the words' own closing punctuation or bracket is no longer
+    theirs: the tilde of "<CJK>(python)~" or "python!~" is set aside, the
+    one of "python~" is not. Likewise before an opening bracket or quote.
     """
     letters = [index for index, ch in enumerate(stretch) if ch.isalnum()]
     if not letters:
@@ -200,12 +210,19 @@ def plain_between_cjk(stretch: str, *, after_cjk: bool, before_cjk: bool) -> boo
         while start > 0 and _opens(stretch[start - 1]):
             start -= 1
         starts = [start, first]
-    ends = [len(stretch)]
+    else:
+        start = first
+        while start > 0 and _opens(stretch[start - 1]):
+            start -= 1
+        if start < first:
+            starts = [0, start]
+    end = last
+    while end < len(stretch) and _closes(stretch[end]):
+        end += 1
     if before_cjk:
-        end = last
-        while end < len(stretch) and _closes(stretch[end]):
-            end += 1
         ends = [end, last]
+    else:
+        ends = [len(stretch), end] if end > last else [len(stretch)]
     return any(loose_surface(stretch[start:end]) for start in starts for end in ends)
 
 
