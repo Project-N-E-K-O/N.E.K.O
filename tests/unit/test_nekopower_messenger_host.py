@@ -3414,3 +3414,38 @@ async def test_a_taken_event_that_arrives_while_earlier_close_events_flush_is_st
         assert taken == [res.session_id]
     finally:
         await host.shutdown()
+
+
+class _TakenAndUsageOnCloseRuntime(_FakeDialogueRuntime):
+    """Reports ``taken`` and then one more usage event while its session is being closed."""
+
+    async def close(self, session_id: str) -> None:
+        self.on_event({"type": "taken", "session_id": session_id, "inputs": 1})
+        self.on_event({"type": "usage", "session_id": session_id, "input": 10, "output": 5})
+        await super().close(session_id)
+
+
+@pytest.mark.asyncio
+async def test_close_cleanup_persists_usage_before_recording_prompt_taken(tmp_path: Path) -> None:
+    host = _taken_host(tmp_path, _TakenAndUsageOnCloseRuntime)
+    order: list[str] = []
+    original_record = host.task_agents.record_dialogue_usage
+
+    async def _record(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("input_tokens") == 10 and kwargs.get("output_tokens") == 5:
+            order.append("usage")
+        return await original_record(*args, **kwargs)
+
+    host.task_agents.record_dialogue_usage = _record  # type: ignore[method-assign]
+
+    async def _on_taken(session_id: str) -> None:
+        order.append("taken")
+
+    try:
+        res = await host.channels.run_dialogue_turn(
+            lanlan_name="Xiao8", session_key="main", prompt_text="hello", on_prompt_taken=_on_taken
+        )
+        assert res.ok is True
+        assert order == ["usage", "taken"]
+    finally:
+        await host.shutdown()

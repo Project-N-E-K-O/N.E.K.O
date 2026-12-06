@@ -1189,8 +1189,8 @@ class ChannelService:
             *,
             saw_taken: bool = False,
         ) -> None:
-            if saw_taken:
-                await _notify_prompt_taken()
+            # Usage and capability persistence run before the resume marker: all of them share one
+            # cleanup deadline, and a slow ledger write for the marker must not starve usage accounting.
             for usage_ev, in_tok, out_tok, cache_r, cache_w in usages:
                 try:
                     await _persist_usage_event(usage_ev, in_tok, out_tok, cache_r, cache_w)
@@ -1209,6 +1209,8 @@ class ChannelService:
                         session.id,
                         type(exc).__name__,
                     )
+            if saw_taken:
+                await _notify_prompt_taken()
 
         try:
             # Synchronously claim the session before stopping compaction so an
