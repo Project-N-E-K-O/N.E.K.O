@@ -593,7 +593,7 @@ class SynthesisMixin:
             if covered_any:
                 await self._aclear_synth_backoff(lanlan_name, backoff_key)
                 await self._amark_synthesis_batch(
-                    lanlan_name, source_fact_ids, drafts,
+                    lanlan_name, source_fact_ids, drafts, batch_id=rid,
                 )
                 return []
             await self._abump_synth_backoff(lanlan_name, backoff_key, "empty reflection text")
@@ -629,6 +629,7 @@ class SynthesisMixin:
 
         # ── Lock only reload + deduplicated append + save ──
         created: list[dict] = []
+        persisted_elsewhere = False
         async with self._get_alock(lanlan_name):
             if self._subject_forget_overlapped(
                 lanlan_name, memory_subject, forget_epoch,
@@ -645,6 +646,7 @@ class SynthesisMixin:
             # Reload against concurrent synthesis during inference, deduplicating IDs/appending current lists.
             reflections = await self.aload_reflections(lanlan_name)
             if any(_from_batch(r, rid) for r in reflections):
+                persisted_elsewhere = True
                 logger.info(
                     f"[Reflection] {lanlan_name}: 批次 {rid} 已被并发 synth 写入，跳过重复 append"
                 )
@@ -677,8 +679,13 @@ class SynthesisMixin:
 
         # Always mark idempotently, covering crashes after save before this step.
         # Facts a landed line rests on are absorbed; the rest get one more batch.
+        # A concurrent run that persisted this batch first accounts for it from
+        # its own lines; ours were discarded, so they decide nothing.
         # fact_store owns locks; reflection locking unnecessary.
-        await self._amark_synthesis_batch(lanlan_name, source_fact_ids, drafts)
+        if not persisted_elsewhere:
+            await self._amark_synthesis_batch(
+                lanlan_name, source_fact_ids, drafts, batch_id=rid,
+            )
 
         # Concurrent branches persisted another object's version: return nothing
         # rather than unpersisted ghost reflections (returns are reflections
@@ -697,6 +704,7 @@ class SynthesisMixin:
 
     async def _amark_synthesis_batch(
         self, lanlan_name: str, source_fact_ids: list[str], drafts: list[dict],
+        *, batch_id: str,
     ) -> None:
         """Absorb the batch facts a landed line rests on; carry the rest once.
 
@@ -704,8 +712,10 @@ class SynthesisMixin:
         has text (written, or the same text as one written). A fact none of
         them rests on -- say a correction the model did not pick up -- is not
         absorbed yet: ``FactStore.mark_synthesis_leftover`` keeps it for the
-        next batch once, then absorbs it. A draft without usable ``based_on``
-        rests on the whole batch, which absorbs everything as before.
+        next batch once, then absorbs it; ``batch_id`` makes a second
+        accounting of the same batch (a concurrent run) count once. A draft
+        without usable ``based_on`` rests on the whole batch, which absorbs
+        everything as before.
         """
         used: set[str] = set()
         for draft in drafts:
@@ -720,7 +730,9 @@ class SynthesisMixin:
         if absorbed:
             await self._fact_store.amark_absorbed(lanlan_name, absorbed)
         if leftover:
-            await self._fact_store.amark_synthesis_leftover(lanlan_name, leftover)
+            await self._fact_store.amark_synthesis_leftover(
+                lanlan_name, leftover, batch_id,
+            )
 
     def _parse_synthesis_draft(
         self, lanlan_name: str, item: dict, unabsorbed: list[dict],

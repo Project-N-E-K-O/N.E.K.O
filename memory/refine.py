@@ -438,9 +438,12 @@ def normalize_refine_merge(action: dict, fact_ids) -> dict:
     if not listed_fact_ids and len(entry_ids) != 1:
         return action
     absorbed = action.get('absorbed_from_fact_ids')
-    absorbed_ids = list(dict.fromkeys(
-        (list(absorbed) if isinstance(absorbed, list) else []) + listed_fact_ids
-    ))
+    # Model output: drop non-string ids here, as the apply checks would, so
+    # an object or list among them cannot break the dedup below.
+    absorbed_ids = list(dict.fromkeys([
+        fid for fid in (absorbed if isinstance(absorbed, list) else [])
+        if isinstance(fid, str)
+    ] + listed_fact_ids))
     if len(entry_ids) == 1:
         return {
             'action': 'modify',

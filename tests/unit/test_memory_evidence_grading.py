@@ -243,7 +243,7 @@ async def test_synthesis_counts_only_the_facts_the_reflection_rests_on(tmp_path)
     assert all(stored[fid]["absorbed"] for fid in ("ai0", "ai1", "ai2"))
     for fid in ("ai3", "ai4", "u1"):
         assert stored[fid]["absorbed"] is False
-        assert stored[fid]["synthesis_carried"] is True
+        assert stored[fid]["synthesis_carried"].startswith("ref_")
 
 
 @pytest.mark.asyncio

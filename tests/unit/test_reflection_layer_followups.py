@@ -260,7 +260,7 @@ async def test_facts_no_line_rests_on_get_one_more_batch(tmp_path):
         assert facts["f_tea"]["absorbed"] and facts["f_tea2"]["absorbed"]
         for fid in carried:
             assert not facts[fid]["absorbed"]
-            assert facts[fid][SYNTHESIS_CARRIED_KEY] is True
+            assert facts[fid][SYNTHESIS_CARRIED_KEY].startswith("ref_")
 
         # Five carried facts alone do not start a batch: no extra synthesis call.
         assert await env.engine.synthesize_reflections(NAME) == []
@@ -284,7 +284,54 @@ async def test_facts_no_line_rests_on_get_one_more_batch(tmp_path):
     # New facts no line rested on get their one extra batch.
     for i in range(5):
         assert facts[f"f_new{i}"]["absorbed"] is False
-        assert facts[f"f_new{i}"][SYNTHESIS_CARRIED_KEY] is True
+        assert facts[f"f_new{i}"][SYNTHESIS_CARRIED_KEY].startswith("ref_")
+
+
+def test_the_same_batch_marking_a_leftover_twice_counts_once(tmp_path):
+    from memory.facts.recheck_manual import SYNTHESIS_CARRIED_KEY
+
+    env = _install(str(tmp_path))
+    _write_facts(str(tmp_path), [_fact("f_trip", "出差改到了本周五")])
+
+    env.fs.mark_synthesis_leftover(NAME, ["f_trip"], "ref_batch_a")
+    env.fs.mark_synthesis_leftover(NAME, ["f_trip"], "ref_batch_a")
+    row = _facts_by_id(env)["f_trip"]
+    assert row["absorbed"] is False
+    assert row[SYNTHESIS_CARRIED_KEY] == "ref_batch_a"
+
+    env.fs.mark_synthesis_leftover(NAME, ["f_trip"], "ref_batch_b")
+    assert _facts_by_id(env)["f_trip"]["absorbed"] is True
+
+
+@pytest.mark.asyncio
+async def test_run_that_loses_the_append_race_accounts_for_nothing(tmp_path):
+    """Another run persisted this batch while the model answered: its lines
+    decide what the batch absorbs, not ours that were discarded."""
+    from memory.facts.recheck_manual import SYNTHESIS_CARRIED_KEY
+    from memory.reflection import _reflection_id_from_facts
+
+    env = _install(str(tmp_path))
+    ids = [f"f{i}" for i in range(5)]
+    _write_facts(str(tmp_path), [_fact(fid, f"小满的第{fid}件事") for fid in ids])
+    batch_id = _reflection_id_from_facts(sorted(ids))
+
+    async def _thinking(_api, prompt, **_kw):
+        # The concurrent run saves its line for the same batch first.
+        await env.engine.asave_reflections(NAME, [{
+            "id": batch_id, "text": "另一次合成写下的", "status": "pending",
+            "entity": "master", "synthesis_batch_id": batch_id,
+            "created_at": datetime.now().isoformat(),
+        }])
+        content = [{"reflection": "小满最近很忙", "entity": "master",
+                    "based_on": [_number_of(prompt, "小满的第f0件事")]}]
+        return SimpleNamespace(content=json.dumps(content, ensure_ascii=False)), 0
+
+    with patch("memory.thinking_llm.ainvoke_thinking", AsyncMock(side_effect=_thinking)):
+        assert await env.engine.synthesize_reflections(NAME) == []
+
+    for row in _facts_by_id(env).values():
+        assert row["absorbed"] is False
+        assert SYNTHESIS_CARRIED_KEY not in row
 
 
 @pytest.mark.asyncio
@@ -417,6 +464,17 @@ def test_one_entry_merge_reads_as_modify_with_its_facts_absorbed():
         "produce": {"text": "new text", "relation_type": "habit"},
         "reason": "refine_merge_into_one",
     }
+
+
+def test_malformed_absorbed_ids_are_dropped_not_raised():
+    from memory.refine import normalize_refine_merge
+
+    action = {"action": "merge", "source_ids": ["r1"],
+              "absorbed_from_fact_ids": [{"id": "f1"}, ["f2"], None, "f3", "f3"],
+              "produce": {"text": "t"}}
+    normalized = normalize_refine_merge(action, {"f1", "f2", "f3"})
+    assert normalized["action"] == "modify"
+    assert normalized["absorbed_from_fact_ids"] == ["f3"]
 
 
 def test_two_entry_merge_moves_listed_facts_to_absorbed():
