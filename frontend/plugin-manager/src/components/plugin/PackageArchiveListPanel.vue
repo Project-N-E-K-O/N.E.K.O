@@ -65,7 +65,10 @@
 </template>
 
 <script setup lang="ts">
+import { useI18n } from 'vue-i18n'
 import type { PluginCliLocalPackageItem } from '@/api/pluginCli'
+
+const { locale } = useI18n()
 
 defineProps<{
   loading: boolean
@@ -106,7 +109,7 @@ function formatSize(sizeBytes: number): string {
 function formatTime(raw: string): string {
   const date = new Date(raw)
   if (Number.isNaN(date.getTime())) return raw
-  return new Intl.DateTimeFormat('zh-CN', {
+  return new Intl.DateTimeFormat(locale.value, {
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
