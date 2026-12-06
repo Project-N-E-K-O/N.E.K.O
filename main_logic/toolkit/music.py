@@ -89,7 +89,8 @@ def _title_matches(requested: str, candidate: str) -> bool:
     name = candidate.strip().casefold()
     if not name.startswith(wanted) or len(name) == len(wanted):
         return False
-    return name[len(wanted):].lstrip()[:1] in _VERSION_TAG_OPENERS
+    rest = name[len(wanted):].lstrip()
+    return rest[:1] in _VERSION_TAG_OPENERS or rest.startswith(("feat.", "feat ", "ft.", "ft "))
 
 
 async def _resolve_track(song: str, artist: str) -> tuple[str, dict | None]:

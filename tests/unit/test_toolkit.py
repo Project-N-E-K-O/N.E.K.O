@@ -366,7 +366,9 @@ def test_a_realtime_proactive_inject_is_refused(monkeypatch):
     ("晴天", "晴天 (Live)", True),
     ("Yesterday", "Yesterday - Remastered 2009", True),
     ("one", "ONE", True),
+    ("晴天", "晴天 feat. 某某", True),
     ("One", "One More Time", False),
+    ("One", "One Feather", False),
     ("晴天", "晴天娃娃", False),
     ("晴天", "晴", False),
     ("", "晴天", False),
@@ -492,6 +494,36 @@ def test_a_continuation_of_a_realtime_proactive_inject_is_refused(monkeypatch):
     # The user's next turn is not hers.
     mgr.current_speech_id = "user-2"
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
+
+
+def test_without_server_vad_the_inject_id_is_the_users_once_the_window_closes(monkeypatch):
+    # Without server VAD an inject speaks under the id kept for the user's
+    # next words; once its outcome window closed, a call under that id may
+    # be the user's.
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+
+    _resolved(monkeypatch)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr.session = OmniRealtimeClient.__new__(OmniRealtimeClient)
+    mgr.session._has_server_vad = False
+    mgr.session._proactive_inject_turn_id = "x-1"
+    mgr.current_speech_id = "x-1"
+    mgr.session._proactive_inject_awaiting_outcome = True
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+    mgr.session._proactive_inject_awaiting_outcome = False
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
+    # Its continuation after a tool call is still refused.
+    mgr._tool_call_turn_ids = {"x-1": True}
+    mgr._link_tool_continuation("x-1", "x-2")
+    mgr.current_speech_id = "x-2"
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+
+
+def test_a_proactive_voice_rotation_does_not_continue_the_turn_before_it():
+    source = (REPO_ROOT / "main_logic" / "core" / "proactive.py").read_text(encoding="utf-8")
+    start = source.index("                        await voice_sess.on_sid_rotate()")
+    assert "self._tool_continued_from.pop(str(self.current_speech_id" in source[start:start + 400]
 
 
 def test_every_realtime_proactive_inject_records_its_turn():

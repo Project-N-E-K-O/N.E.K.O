@@ -602,14 +602,24 @@ class ToolCallingMixin:
         if not origin_turn_id:
             return False
         lineage = self._toolkit_turn_lineage(origin_turn_id)
-        own = {str(getattr(self, "_assistant_turn_speech_id", "") or "")}
+        assistant_turn = str(getattr(self, "_assistant_turn_speech_id", "") or "")
+        if assistant_turn and assistant_turn in lineage:
+            return False
         session = getattr(self, "session", None)
         if isinstance(session, OmniRealtimeClient):
             if getattr(session, "_proactive_inject_awaiting_outcome", False):
                 return False
-            own.add(str(getattr(session, "_proactive_inject_turn_id", "") or ""))
-        own.discard("")
-        return not any(turn in own for turn in lineage)
+            inject_turn = str(getattr(session, "_proactive_inject_turn_id", "") or "")
+            if inject_turn and inject_turn in lineage[1:]:
+                # A continuation of the inject after a tool call.
+                return False
+            if inject_turn == origin_turn_id and getattr(session, "_has_server_vad", True):
+                # With server VAD the inject keeps its id for its whole reply
+                # (the user's next words rotate it). Without, the inject
+                # speaks under the id kept for the user's next words, so
+                # past the outcome window that id may be the user's turn.
+                return False
+        return True
 
     def _toolkit_call_is_stale(self, origin_turn_id: str) -> bool:
         """Whether the turn moved on since a call of ``origin_turn_id`` started.
