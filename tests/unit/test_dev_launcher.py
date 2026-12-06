@@ -2636,3 +2636,97 @@ def test_pipeline_attaches_to_starting_instance_without_dev_servers(
     assert result.report.attached is True
     assert result.backend is not None and result.backend.attached is True
     assert starts == []
+
+
+# --------------------------------------------------------------------------- #
+# Owner relaunch after a storage-location migration (round-12 item 1)
+# --------------------------------------------------------------------------- #
+
+
+def test_backend_spawn_sets_owner_relaunch_env(tmp_path: Path, monkeypatch) -> None:
+    seen: dict[str, object] = {}
+
+    class FakeProcess:
+        stdout = __import__("io").StringIO("")
+
+        def poll(self):
+            return 0
+
+    def fake_popen(*_args, **kwargs):
+        seen["env"] = kwargs.get("env")
+        return FakeProcess()
+
+    monkeypatch.setattr(backend_mod.subprocess, "Popen", fake_popen)
+    backend = backend_mod.Backend(_config(tmp_path, launch=LaunchConfig(command=("noop",))), LogBus())
+
+    backend.spawn()
+    backend.drain_events()
+
+    assert isinstance(seen["env"], dict)
+    assert seen["env"][backend_mod.OWNER_RELAUNCH_ENV] == "1"
+
+
+def test_storage_migration_restart_event_marks_relaunch_requested(tmp_path: Path) -> None:
+    import io
+
+    backend = backend_mod.Backend(_config(tmp_path), LogBus())
+    payload = {"event": "storage_migration_restart", "payload": {"relaunch": "owner"}}
+
+    class FakeProcess:
+        stdout = io.StringIO("NEKO_EVENT " + json.dumps(payload) + "\n")
+
+    backend.process = FakeProcess()
+    backend._pump()
+
+    assert backend.relaunch_requested() is True
+
+
+def test_run_once_relaunches_backend_after_storage_migration_restart(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from scripts.dev_launcher import __main__ as cli
+    from scripts.dev_launcher.pipeline import PipelineResult, RunReport
+
+    events: list[str] = []
+
+    class FakeProcess:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def wait(self) -> int:
+            events.append(f"wait:{self.name}")
+            return 0
+
+    class FakeBackend:
+        def __init__(self, name: str, relaunch: bool) -> None:
+            self.process = FakeProcess(name)
+            self._relaunch = relaunch
+            self.attached = False
+
+        def relaunch_requested(self) -> bool:
+            return self._relaunch
+
+    class FakePipeline:
+        def __init__(self, config, bus) -> None:
+            pass
+
+        def run(self, *, dry_run=False) -> PipelineResult:
+            events.append("run")
+            return PipelineResult(ok=True, report=RunReport(), backend=FakeBackend("gen1", True))
+
+        def relaunch_backend(self) -> PipelineResult:
+            events.append("relaunch")
+            return PipelineResult(ok=True, report=RunReport(), backend=FakeBackend("gen2", False))
+
+        def stop_dev_servers(self) -> None:
+            events.append("stop_dev_servers")
+
+        def stop_all(self) -> None:
+            events.append("stop_all")
+
+    monkeypatch.setattr(cli, "Pipeline", FakePipeline)
+
+    code = cli.run_once(_config(tmp_path), LogBus(), dry_run=False)
+
+    assert code == 0
+    assert events == ["run", "wait:gen1", "relaunch", "wait:gen2", "stop_dev_servers"]

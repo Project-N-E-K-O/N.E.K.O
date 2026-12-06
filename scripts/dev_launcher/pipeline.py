@@ -78,6 +78,7 @@ class Pipeline:
         self.dev_servers: list[frontend_mod.DevServer] = []
         self._state = state if state is not None else LaunchState.load(state_path(config))
         self._state_file = state_path(config)
+        self._launch_config = config
 
     def state(self, title: str, detail: str = "") -> None:
         if self._on_state is not None:
@@ -382,6 +383,7 @@ class Pipeline:
             )
             if launch_config.launch.command != config.launch.command:
                 self.bus.write("依赖同步失败，本次以 uv run --no-sync 启动（沿用现有环境）")
+        self._launch_config = launch_config
         backend = backend_mod.Backend(launch_config, self.bus)
         self.backend = backend
         self.state("启动后端", "正在拉起 N.E.K.O …")
@@ -408,6 +410,34 @@ class Pipeline:
                 )
             self.bus.write("复用实例在确认前失联，改为自行启动")
 
+        return self._spawn_and_wait(
+            backend, launch_config, report, paths=paths, dry_run=dry_run
+        )
+
+    def relaunch_backend(self) -> PipelineResult:
+        """Spawn a fresh backend generation after a storage-migration restart.
+
+        Skips git update, dependency sync, and frontend build: the checkout did not
+        change, only the data directory did.
+        """
+        config = self._launch_config
+        report = RunReport(repo=str(config.repo.path))
+        self.stop_dev_servers()
+        backend = backend_mod.Backend(config, self.bus)
+        self.backend = backend
+        self.state("重启后端", "存储位置已变更，正在重新拉起 N.E.K.O …")
+        self.bus.write("存储位置已变更，重新启动 N.E.K.O …")
+        return self._spawn_and_wait(backend, config, report, paths=(), dry_run=False)
+
+    def _spawn_and_wait(
+        self,
+        backend: backend_mod.Backend,
+        config: LauncherConfig,
+        report: RunReport,
+        *,
+        paths: Sequence[str],
+        dry_run: bool,
+    ) -> PipelineResult:
         try:
             backend.spawn()
         except OSError as exc:

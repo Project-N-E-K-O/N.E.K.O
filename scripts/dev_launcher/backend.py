@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import os
 import subprocess
 import sys
 import threading
@@ -29,6 +30,9 @@ HEALTH_PATHS = ("/health",)
 SERVICE_PORTS = ("MAIN_SERVER_PORT", "MEMORY_SERVER_PORT", "TOOL_SERVER_PORT")
 #: Key of the plugin server in ``port_plan.internal_selected``.
 PLUGIN_SERVER_PORT_KEY = "USER_PLUGIN_SERVER_PORT"
+#: Tells ``launcher.py`` that we will spawn the next generation ourselves after a
+#: storage-location migration instead of letting it self-spawn under ``uv run``.
+OWNER_RELAUNCH_ENV = "NEKO_OWNER_RELAUNCH"
 
 #: Local probes must never go through a system/HTTP proxy.
 _HEALTH_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -193,6 +197,9 @@ class Backend:
         #: Set when the backend lost the single-instance lock to another runtime;
         #: holds that owner's record (possibly empty) from the event payload.
         self._duplicate_owner: dict | None = None
+        #: Set when the backend emitted ``storage_migration_restart`` and expects
+        #: us to spawn a fresh generation once it exits cleanly.
+        self._relaunch_requested = False
         self._lock = threading.Lock()
         self._reader: threading.Thread | None = None
 
@@ -226,10 +233,12 @@ class Backend:
     def spawn(self) -> None:
         repo = self.config.repo.path
         command = list(self.config.launch.command) + list(self.config.launch.extra_args)
+        env = {**os.environ, OWNER_RELAUNCH_ENV: "1"}
         self.bus.write(f"启动：{' '.join(command)}")
         self.process = subprocess.Popen(
             command,
             cwd=str(repo),
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -261,6 +270,8 @@ class Backend:
                 ):
                     owner = event.payload.get("owner")
                     self._duplicate_owner = owner if isinstance(owner, dict) else {}
+                if event.name == "storage_migration_restart":
+                    self._relaunch_requested = True
                 if event.name == "startup_failure":
                     self.failure_message = str(
                         event.payload.get("message") or event.payload.get("reason") or ""
@@ -276,6 +287,11 @@ class Backend:
                 internal = event.payload.get("internal_selected")
                 if isinstance(internal, dict):
                     self.internal_ports.update(_int_ports(internal))
+
+    def relaunch_requested(self) -> bool:
+        """True when the backend asked the owner to spawn the next generation."""
+        with self._lock:
+            return self._relaunch_requested
 
     def duplicate_owner(self) -> dict | None:
         """The other runtime's record when this backend exited as a duplicate."""

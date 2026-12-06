@@ -27,7 +27,7 @@ if __package__ in (None, ""):
 from .config import ConfigError, LauncherConfig, example_toml, load_config
 from .errors import diagnostics_report
 from .logbus import LogBus
-from .pipeline import KIND_REPO, Pipeline
+from .pipeline import KIND_REPO, Pipeline, PipelineResult
 from .state import repo_scoped_path, state_path
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[2]
@@ -66,6 +66,26 @@ def apply_overrides(config: LauncherConfig, args: argparse.Namespace) -> Launche
     return config
 
 
+def _report_failure(config: LauncherConfig, bus: LogBus, result: PipelineResult) -> int:
+    failure = result.failure
+    assert failure is not None
+    bus.write(f"失败：{failure.reason}")
+    if failure.detail:
+        bus.write(f"详情：{failure.detail}")
+    report = diagnostics_report(
+        failure=failure,
+        repo=config.repo.path,
+        branch=config.repo.branch,
+        head=result.report.after or result.report.before,
+        config_path=config.config_path,
+        log_text=bus.text(120),
+        ports=tuple(result.report.ports.values()),
+    )
+    print("\n" + report + "\n", flush=True)
+    # A bad repository path is a usage error, not a startup failure.
+    return 2 if result.kind == KIND_REPO else 1
+
+
 def run_once(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> int:
     """Run the pipeline; return once the backend is ready (or failed)."""
     pipeline = Pipeline(config, bus)
@@ -82,23 +102,7 @@ def run_once(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> int:
         pipeline.stop_all()
         raise
     if not result.ok:
-        failure = result.failure
-        assert failure is not None
-        bus.write(f"失败：{failure.reason}")
-        if failure.detail:
-            bus.write(f"详情：{failure.detail}")
-        report = diagnostics_report(
-            failure=failure,
-            repo=config.repo.path,
-            branch=config.repo.branch,
-            head=result.report.after or result.report.before,
-            config_path=config.config_path,
-            log_text=bus.text(120),
-            ports=tuple(result.report.ports.values()),
-        )
-        print("\n" + report + "\n", flush=True)
-        # A bad repository path is a usage error, not a startup failure.
-        return 2 if result.kind == KIND_REPO else 1
+        return _report_failure(config, bus, result)
     if result.report.frontend_degraded:
         bus.write("警告：前端产物缺失，页面可能不可用（下次启动会重试构建）")
     if result.backend is None or result.report.attached:
@@ -106,16 +110,39 @@ def run_once(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> int:
         pipeline.stop_dev_servers()
         return 0
     bus.write("后端在运行，按 Ctrl+C 停止")
-    try:
-        assert result.backend.process is not None
-        code = result.backend.process.wait()
-    except KeyboardInterrupt:
-        bus.write("收到 Ctrl+C")
-        pipeline.stop_backend()
-        pipeline.stop_dev_servers()
-        return 130
-    pipeline.stop_dev_servers()
-    return code or 0
+    while True:
+        try:
+            assert result.backend.process is not None
+            code = result.backend.process.wait()
+        except KeyboardInterrupt:
+            bus.write("收到 Ctrl+C")
+            pipeline.stop_backend()
+            pipeline.stop_dev_servers()
+            return 130
+        drain = getattr(result.backend, "drain_events", None)
+        if callable(drain):
+            drain()
+        relaunch = getattr(result.backend, "relaunch_requested", None)
+        if not (callable(relaunch) and relaunch()):
+            pipeline.stop_dev_servers()
+            return code or 0
+        # The backend exited cleanly for a storage-location migration and delegated
+        # spawning the next generation to us (via NEKO_OWNER_RELAUNCH=1).
+        try:
+            result = pipeline.relaunch_backend()
+        except KeyboardInterrupt:
+            bus.write("收到 Ctrl+C")
+            pipeline.stop_all()
+            return 130
+        except BaseException:
+            pipeline.stop_all()
+            raise
+        if not result.ok:
+            return _report_failure(config, bus, result)
+        if result.backend is None or result.report.attached:
+            pipeline.stop_dev_servers()
+            return 0
+        bus.write("后端已重启，按 Ctrl+C 停止")
 
 
 def build_parser() -> argparse.ArgumentParser:
