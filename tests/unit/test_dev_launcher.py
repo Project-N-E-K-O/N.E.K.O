@@ -2476,3 +2476,49 @@ def test_cancel_after_the_install_skips_the_build(
     saved = LaunchState.load(state_file)
     assert saved.frontend_pending is True
     assert saved.node_deps_pending == {}
+
+
+# --------------------------------------------------------------------------- #
+# dev mode installs build-only projects before the static build (round-12 item 2)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_dev_mode_installs_plugin_manager_when_it_has_no_dev_server(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """dev_servers without plugin-manager: the build still compiles it, so it is installed."""
+    work, state_file = _build_mode_repo(tmp_path)
+    chat = work / "frontend" / "react-neko-chat"
+    chat.mkdir(parents=True)
+    (chat / "package.json").write_text("{}", encoding="utf-8")
+    calls: list[tuple] = []
+
+    def fake_install(directory, bus, *, timeout, reinstall=False):
+        calls.append(("install", directory.name))
+        return True
+
+    def fake_build(config, bus, *, dry_run):
+        calls.append(("build",))
+        return True
+
+    monkeypatch.setattr(
+        gitops,
+        "changed_paths",
+        lambda repo, before, after: ["frontend/plugin-manager/package-lock.json"],
+    )
+    monkeypatch.setattr(frontend_mod, "ensure_node_dependencies", fake_install)
+    monkeypatch.setattr(frontend_mod, "build_frontend", fake_build)
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    config = _config(
+        work,
+        frontend=FrontendConfig(mode="dev", dev_servers=("react-neko-chat",)),
+        state_path=state_file,
+    )
+
+    Pipeline(config, LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert calls == [("install", "plugin-manager"), ("build",)]
+    saved = LaunchState.load(state_file)
+    assert saved.node_deps_pending == {}
+    assert saved.frontend_pending is False

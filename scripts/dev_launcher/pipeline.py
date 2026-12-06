@@ -189,12 +189,19 @@ class Pipeline:
         """
         config = self.config
         if config.frontend.mode == "dev":
-            projects = frontend_mod.dev_server_projects(
+            served = frontend_mod.dev_server_projects(
                 config.repo.path, config.frontend.dev_servers
             )
             # The projects with a dev server serve their own sources; everything else
             # is only refreshed by a real build.
-            frontend = frontend_mod.static_frontend_changed(paths, projects)
+            frontend = frontend_mod.static_frontend_changed(paths, served)
+            # A project the build compiles but no dev server serves still needs its
+            # dependencies reinstalled before that build (the script skips npm ci
+            # once vite exists).
+            built = frontend_mod.dev_server_projects(
+                config.repo.path, frontend_mod.BUILD_INSTALL_PROJECTS
+            )
+            projects = tuple(dict.fromkeys((*served, *built)))
         else:
             projects = frontend_mod.dev_server_projects(
                 config.repo.path, frontend_mod.BUILD_INSTALL_PROJECTS
