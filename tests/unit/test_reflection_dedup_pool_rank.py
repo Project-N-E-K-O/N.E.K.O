@@ -1162,3 +1162,26 @@ async def test_supersedes_spares_a_line_shown_only_in_part(tmp_path):
     assert len(created) == 1
     old = {r["id"]: r for r in _read_json(tmpdir, "reflections.json")}["ref_long"]
     assert "permanent_suppression" not in old
+
+
+@pytest.mark.asyncio
+async def test_line_resting_only_on_the_ais_words_retires_nothing(tmp_path):
+    """Such a line stays out of the chat prompt until the user backs it; if
+    it retired the shown line, the impression would vanish from the chat."""
+    tmpdir = str(tmp_path)
+    facts = [dict(f, source="ai_disclosure") for f in _correction_facts()]
+    _write_json(tmpdir, "facts.json", facts)
+    _write_json(tmpdir, "reflections.json", [
+        _reflection("ref_old", "小满每晚睡前都会说晚安", status="confirmed"),
+    ])
+    _fs, _pm, re = _install(tmpdir)
+    with _patch_vectors(_FakeEmbeddingService()), \
+         _llm(_superseding_answer("reflection.ref_old"), []), \
+         patch("utils.language_utils.get_global_language", return_value="zh"):
+        created = await re.synthesize_reflections(CHAR)
+
+    assert len(created) == 1
+    stored = {r["id"]: r for r in _read_json(tmpdir, "reflections.json")}
+    assert stored[created[0]["id"]]["fact_source_counts"] == {"user": 0, "ai": 5}
+    assert "permanent_suppression" not in stored["ref_old"]
+    assert "supersedes" not in stored[created[0]["id"]]

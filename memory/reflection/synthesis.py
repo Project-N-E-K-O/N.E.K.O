@@ -25,6 +25,7 @@ from datetime import datetime, timedelta
 
 
 from memory.evidence import (
+    awaits_user_signal,
     count_fact_sources,
     initial_reinforcement_from_importance,
     is_ai_disclosure,
@@ -701,7 +702,14 @@ class SynthesisMixin:
                             )
                     reflections.append(reflection)
                     created.append(reflection)
-                    if restated is None and supersedes:
+                    # A line resting only on the AI's own words is held back
+                    # from the chat prompt until the user backs it; it must not
+                    # retire a line the prompt still shows.
+                    if (
+                        restated is None
+                        and supersedes
+                        and not awaits_user_signal(reflection)
+                    ):
                         self._retire_superseded_locked(
                             lanlan_name, reflection, supersedes, reflections,
                             now_iso, subject=memory_subject,
