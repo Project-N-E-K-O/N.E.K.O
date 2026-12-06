@@ -211,7 +211,7 @@ async def _drive_text_turn(monkeypatch, *, on_post=None, before_send=None):
         return _memory_payload() if "memory" in url else _knowledge_payload()
 
     monkeypatch.setattr(tc, "_post_json", fake_post)
-    monkeypatch.setattr(public_knowledge, "tool_available", lambda: True)
+    monkeypatch.setattr(public_knowledge, "should_request_turn_context", lambda: True)
     monkeypatch.setattr(core_module, "aload_global_conversation_settings", AsyncMock(return_value={}))
     monkeypatch.setattr(core_module, "dispatch_text_user_message", lambda _n, _t: None)
     seen = {}
@@ -299,7 +299,7 @@ async def test_results_for_a_session_that_was_replaced_are_dropped(monkeypatch):
         return _memory_payload() if "memory" in url else _knowledge_payload()
 
     monkeypatch.setattr(tc, "_post_json", fake_post)
-    monkeypatch.setattr("main_logic.public_knowledge.tool_available", lambda: True)
+    monkeypatch.setattr("main_logic.public_knowledge.should_request_turn_context", lambda: True)
 
     async def settings():
         return {}
@@ -336,7 +336,7 @@ async def test_the_memory_boundary_is_the_conversation_start_not_the_last_hot_sw
         return None
 
     monkeypatch.setattr(tc, "_post_json", fake_post)
-    monkeypatch.setattr("main_logic.public_knowledge.tool_available", lambda: False)
+    monkeypatch.setattr("main_logic.public_knowledge.should_request_turn_context", lambda: False)
 
     async def settings():
         return {}
@@ -360,7 +360,7 @@ async def test_a_message_that_waited_past_the_budget_still_gets_the_floor(monkey
         return None
 
     monkeypatch.setattr(tc, "_post_json", fake_post)
-    monkeypatch.setattr("main_logic.public_knowledge.tool_available", lambda: True)
+    monkeypatch.setattr("main_logic.public_knowledge.should_request_turn_context", lambda: True)
     manager = _Manager(session=object.__new__(OmniOfflineClient))
     # Five seconds of session start-up: the lookup still runs, on the floor only.
     late = manager._start_turn_context("你好", ingress_time=_time.time() - 5)

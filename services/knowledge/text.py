@@ -44,14 +44,14 @@ _TITLE_SPACE_RE = re.compile(r"\s+")
 
 # CJK ideographs, kana and hangul are indexed as character bigrams; everything
 # else that is a word character is indexed as a whole lower-cased word.
-_CJK_RANGES = (
+_SPACELESS_CJK_RANGES = (
     "぀-ヿ"  # hiragana + katakana
     "㐀-䶿"  # CJK extension A
     "一-鿿"  # CJK unified ideographs
-    "가-힯"  # hangul syllables
     "豈-﫿"  # CJK compatibility ideographs
     "𠀀-𿿿"  # supplementary planes: CJK extensions B and later
 )
+_CJK_RANGES = _SPACELESS_CJK_RANGES + "가-힯"  # include Hangul syllables for indexing
 _TOKEN_RE = re.compile(rf"[{_CJK_RANGES}]+|[^\W_{_CJK_RANGES}]+")
 _CJK_RUN_RE = re.compile(rf"^[{_CJK_RANGES}]+$")
 MAX_QUERY_TOKENS = 128
@@ -154,16 +154,15 @@ def loose_surface(value: object) -> str:
     return "".join(ch for ch in core if ch.isalnum())
 
 
-_CJK_SPLIT_RE = re.compile(rf"([{_CJK_RANGES}]+)")
+_CJK_SPLIT_RE = re.compile(rf"([{_SPACELESS_CJK_RANGES}]+)")
 
 
 def split_cjk(value: str) -> list[tuple[str, bool]]:
     """Cut already-normalized text (see ``search_view``) into its CJK runs and
     the stretches between them, in order, as ``(piece, is_cjk)``.
 
-    Hangul is not cut out: ``search_view`` has decomposed its syllables into
-    jamo, which match as whole words like Latin text, and Korean is written
-    with spaces.
+    Korean words use spaces, so keep Hangul syllables together with their
+    punctuation when applying the word-boundary rules.
     """
     pieces = _CJK_SPLIT_RE.split(value)
     return [(piece, index % 2 == 1) for index, piece in enumerate(pieces) if piece]
@@ -396,7 +395,10 @@ def unglued_cjk_text(value: str) -> str:
 
 def search_view(value: object) -> str:
     """Text normalized the way ``search_tokens`` normalizes each token."""
-    return _strip_marks(unicodedata.normalize("NFKC", str(value or "")).casefold())
+    # Restore Hangul syllables after removing accents. The FTS bigrams and
+    # the CJK phrase matcher both operate on syllables, not decomposed jamo.
+    folded = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    return unicodedata.normalize("NFC", _strip_marks(folded))
 
 
 def search_tokens(value: object, *, unigrams: bool = False) -> list[str]:

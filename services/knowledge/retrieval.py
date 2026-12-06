@@ -34,6 +34,7 @@ from typing import Collection, Iterable, Mapping, Sequence
 import numpy as np
 
 from .store import StoredEntry, VectorSnapshot
+from .topics import TopicGroups, content_tags, whole_names_only
 from .text import (
     drop_trailing_decoration,
     is_cjk_token,
@@ -91,7 +92,7 @@ def token_coverage(query: str, entry: StoredEntry) -> float:
     wanted = set(query_tokens(query, unglued=True))
     if not wanted:
         return 0.0
-    parts = [entry.title, entry.summary, entry.content, *entry.tags]
+    parts = [entry.title, entry.summary, entry.content, *content_tags(entry.tags)]
     for values in entry.terms.values():
         parts.extend(values)
     haystack = search_view("\n".join(parts))
@@ -118,7 +119,10 @@ def names_in_query(query: str, entry: StoredEntry) -> bool:
     """
     query_runs: list[str] | None = None
     query_surface = ""
-    for name in (entry.title, *entry.terms.get("alias", ())):
+    names = (entry.title, *entry.terms.get("alias", ()))
+    if whole_names_only(entry.tags):
+        return any(_is_whole_text(query, name) for name in names)
+    for name in names:
         surface = strict_surface(name)
         if not surface:
             continue
@@ -166,6 +170,8 @@ def named_in_text(
     query_runs: list[str] | None = None
     text_surface = ""
     names = (entry.title, *entry.terms.get("alias", ()), *entry.terms.get("recognition", ()))
+    if whole_names_only(entry.tags):
+        return any(_is_whole_text(text, name) for name in names)
     for name in names:
         if not strict_surface(name):
             continue
@@ -493,6 +499,7 @@ def fuse(
     entries: Mapping[int, StoredEntry],
     usable: set[int],
     limit: int,
+    language: str | None = None,
 ) -> list[RankedHit]:
     """Combine the three signals into at most ``limit`` qualified hits."""
     exact = [entry_id for entry_id in exact_ids if entry_id in usable]
@@ -521,6 +528,7 @@ def fuse(
         *exact,
         *sorted(scores, key=lambda entry_id: -scores[entry_id]),
     ]))
+    ordered = TopicGroups(entries).representatives(ordered, language)
     return [
         RankedHit(
             entry_id=entry_id,

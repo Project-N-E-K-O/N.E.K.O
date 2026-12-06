@@ -172,8 +172,7 @@ exclude = [
   "plugin/plugins",
   # Author tooling is source-only, even though its parent services is shipped.
   "services/theater_workshop",
-  # Legacy data files kept in the repo; the knowledge subsystem only serves
-  # packs the user imports, so they are not shipped.
+  # Exclude legacy corpora from the distribution.
   "services/knowledge/data",
   "services/knowledge/moegirl_knowledge",
   "main_logic/asr_client/endpointing/models/*.onnx",
@@ -183,6 +182,7 @@ exclude = [
 ]
 
 [tool.hatch.build.targets.wheel.force-include]
+"assets/knowledge" = "assets/knowledge"
 # The authored neko-plugin skill lives outside the package tree; ship it where
 # plugin/neko_plugin_cli/templates/agent_kit.py looks for installed data.
 ".agent/skills/neko-plugin" = "plugin/neko_plugin_cli/agent_kit"
@@ -215,8 +215,7 @@ exclude = [
   "plugin/plugins",
   # Author tooling is source-only, even though its parent services is shipped.
   "services/theater_workshop",
-  # Legacy data files kept in the repo; the knowledge subsystem only serves
-  # packs the user imports, so they are not shipped.
+  # Exclude legacy corpora from the distribution.
   "services/knowledge/data",
   "services/knowledge/moegirl_knowledge",
   "main_logic/asr_client/endpointing/models/*.onnx",

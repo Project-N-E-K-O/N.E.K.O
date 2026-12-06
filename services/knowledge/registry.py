@@ -19,7 +19,7 @@ This file and the raw files under ``packs/`` are the source of truth;
 local vectors, material-type override) and disabled entries live here, not in
 the database, so a rebuild never loses a user's choices.
 
-Defaults (product decision, 2026-10-09): a newly installed pack does NOT take
+Import defaults (2026-10-09): a newly imported pack does NOT take
 part in automatic context, and DOES get local vectors computed in the
 background. The global switch defaults to on.
 """
@@ -124,6 +124,10 @@ class PackRecord:
 class Registry:
     enabled: bool = True
     packs: Mapping[str, PackRecord] = field(default_factory=dict)
+    # Retain an explicit removal across restarts, even when the pack is gone.
+    project_guide_initialized: bool = False
+    # Last revision written by the bundled guide installer, independently of imports.
+    project_guide_sha256: str = ""
 
     def with_pack(self, record: PackRecord) -> "Registry":
         packs = dict(self.packs)
@@ -139,6 +143,8 @@ class Registry:
         return {
             "schema_version": REGISTRY_SCHEMA_VERSION,
             "enabled": self.enabled,
+            "project_guide_initialized": self.project_guide_initialized,
+            "project_guide_sha256": self.project_guide_sha256,
             "packs": {pack_id: record.to_json() for pack_id, record in sorted(self.packs.items())},
         }
 
@@ -239,8 +245,13 @@ def load_registry(root: Path) -> Registry:
     packs = payload.get("packs")
     if not isinstance(packs, dict):
         raise KnowledgeRegistryError("invalid_packs")
+    guide_sha = _str(payload.get("project_guide_sha256", ""))
+    if guide_sha and (len(guide_sha) != 64 or not set(guide_sha) <= _SHA_HEX):
+        raise KnowledgeRegistryError("invalid_field")
     return Registry(
         enabled=_bool(payload.get("enabled", True)),
+        project_guide_initialized=_bool(payload.get("project_guide_initialized", False)),
+        project_guide_sha256=guide_sha,
         packs={pack_id: _parse_record(pack_id, raw) for pack_id, raw in packs.items()},
     )
 
