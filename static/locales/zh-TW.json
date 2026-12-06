@@ -8402,5 +8402,28 @@
     "uploadUnknown": "上傳回應中斷，無法確認是否已受理。請先檢查模型清單，勿立即重複上傳。",
     "previewRequested": "已要求預覽。請確認模型顯示正常後，使用原有儲存按鈕套用。",
     "stateUnavailable": "模型安裝狀態暫時無法確認，請稍後重試。"
-  }
+  },
+    "terminalControl": {
+        "lockedHint": "點「取得焦點」後可操作",
+        "requestControl": "取得焦點",
+        "queued": "排隊中，對方說完這一輪就交給你",
+        "confirming": "等待對方確認（對方有未儲存的修改，需要對方處理後才能交接）",
+        "cancelQueue": "取消排隊",
+        "takeNow": "立即取得",
+        "hideCard": "收起",
+        "deniedBusy": "對方終端正在進行任務，暫時無法切換",
+        "deniedDeclined": "對方暫不切換",
+        "deniedTheater": "對方正在進行小劇場，結束後再申請",
+        "deniedGame": "對方正在進行小遊戲，結束後再申請",
+        "deniedAnotherRequest": "已有其他終端在申請，請稍後再試",
+        "handoverPending": "有其他終端在等待，這一輪說完後將交出焦點",
+        "handoverBlocked": "即將交給其他終端",
+        "becameReadonly": "焦點在其他終端，此終端唯讀",
+        "gainedControl": "已取得焦點",
+        "unsavedPrompt": "有其他終端申請焦點，有未儲存的設定。儲存後切換嗎？",
+        "unsavedTitle": "切換終端",
+        "save": "儲存並切換",
+        "dontSave": "暫不切換",
+        "saveFailed": "儲存未完成，暫不切換"
+    }
 }

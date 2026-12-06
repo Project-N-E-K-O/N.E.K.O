@@ -430,13 +430,22 @@
         console.log('[Proactive] BroadcastChannel 不可用，主备协调失效:', e);
     }
 
+    // Multi-terminal input control: a read-only terminal, or a controller about
+    // to hand over, never leads (it would chat about this machine's screen).
+    function _terminalBlocksProactive() {
+        const control = window.nekoTerminalControl;
+        return !!(control && typeof control.blocksProactive === 'function' && control.blocksProactive());
+    }
+
     function _proactiveBroadcast(type, activity = {}) {
         if (!_proactiveLeaderChannel) return;
         try {
             _proactiveLeaderChannel.postMessage({
                 type: type || 'heartbeat',
                 id: PROACTIVE_SELF_ID,
-                rank: PROACTIVE_SELF_RANK,
+                // Report "not participating" so a read-only main page in this
+                // browser does not outrank the /chat_full that has control.
+                rank: _terminalBlocksProactive() ? 99 : PROACTIVE_SELF_RANK,
                 // 只广播本窗口自身的抑制来源，不转发从其他对端听来的状态，避免互相续命。
                 suppressed: isProactiveSuppressedLocally(),
                 ts: Date.now(),
@@ -814,6 +823,7 @@
 
     function isProactiveLeader() {
         if (PROACTIVE_SELF_RANK === 99) return false; // 不参与的页面永远不是
+        if (_terminalBlocksProactive()) return false;
         _purgeStaleProactivePeers();
         // 找出存活节点中最优 rank（含自己），同 rank 时 ID 字典序小者胜
         let bestRank = PROACTIVE_SELF_RANK;
@@ -855,6 +865,13 @@
             }
         }
     }
+
+    // app-terminal-control.js calls this when this terminal's role or handover
+    // state changes: tell the other pages at once and re-evaluate leadership.
+    mod.onTerminalControlChanged = function onTerminalControlChanged() {
+        _proactiveBroadcast('heartbeat');
+        _onProactiveLeadershipMaybeChanged();
+    };
 
     // 启动：先 announce 一下，再周期性 heartbeat
     // Wall-clock sampler for sleep detection; does not depend on BroadcastChannel.
@@ -1547,7 +1564,9 @@
                         try { Object.assign(hdrs, await voiceProactiveSec.getMutationHeaders()); } catch (_) { }
                     }
                     // 取请求头是异步的。这段时间里用户开始输入会刷新截止时间，不能再把搭话送出去。
-                    if (_inputSlowdownStillBlocksSend() || _systemQuietBlocksSend()) {
+                    // A handover may have started meanwhile too (this terminal is about to
+                    // hand control over, or already has): then nothing is sent.
+                    if (_inputSlowdownStillBlocksSend() || _systemQuietBlocksSend() || _terminalBlocksProactive()) {
                         return null;
                     }
                     // A switch may have gone off while the headers were
@@ -1906,7 +1925,9 @@
                     try { Object.assign(hdrs, await proactiveSec.getMutationHeaders()); } catch (_) { }
                 }
                 // 取请求头是异步的。这段时间里用户开始输入会刷新截止时间，不能再把搭话送出去。
-                if (_inputSlowdownStillBlocksSend() || _systemQuietBlocksSend()) {
+                // A handover may have started meanwhile too (this terminal is about to
+                // hand control over, or already has): then nothing is sent.
+                if (_inputSlowdownStillBlocksSend() || _systemQuietBlocksSend() || _terminalBlocksProactive()) {
                     return null;
                 }
                 // 截图、取 header、CSRF 重试期间都可能撤权后又重新开启。

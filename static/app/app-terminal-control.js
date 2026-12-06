@@ -1,0 +1,886 @@
+/**
+ * Multi-terminal input control (frontend side of main_routers/terminal_control.py).
+ *
+ * Several terminals (browser tabs, /chat_full, the desktop shell) may connect
+ * to the same character. One terminal controls input; the others are
+ * read-only, locked by app-readonly-lock.js, and can ask for control.
+ *
+ * Single terminal: the backend never sends a terminal_control frame, so this
+ * module only adds `?tid=..&pid=..` to the WS URL and otherwise does nothing.
+ * Its click listener returns at once while this terminal is in control and no
+ * handover is pending.
+ *
+ * Loaded in <head> right after app-readonly-lock.js (before app-websocket.js
+ * builds the WS URL, and before any other capture listener on `window`).
+ *
+ * Exposes window.nekoTerminalControl.
+ */
+(function () {
+    'use strict';
+    if (window.nekoTerminalControl) return;
+
+    var CONTROL = 'terminal_control';
+    var TID_KEY = 'neko_terminal_tid';
+    var ID_PATTERN = /^[A-Za-z0-9-]{1,64}$/;
+    // Input-area buttons: "get control" while read-only. Keep in sync with
+    // ALLOW_SELECTOR in app-readonly-lock.js.
+    var INPUT_SELECTOR = '#micButton, #textSendButton, [id$="-btn-mic"], .send-button-circle, '
+        + '[data-compact-hit-region-id="input:tool-toggle"]';
+    var SEND_SELECTOR = '#textSendButton, .send-button-circle';
+    var MIC_SELECTOR = '#micButton, [id$="-btn-mic"]';
+    var COMPOSER_SELECTOR = '#textInputBox, .composer-input';
+    var MEMORY_DIALOG_ID = 'memory-unsaved-switch-dialog';
+    // The model manager's save button (templates/model_manager.html).
+    var MODEL_SAVE_BUTTON_ID = 'save-position-btn';
+    var SHUTDOWN_BEACON_PATH = '/api/beacon/shutdown';
+    var TOAST_MS = 3000;
+    var REQUEST_RESET_MS = 10000;
+    var SAVE_WAIT_MS = 15000;
+    var POLL_MS = 300;
+    var CARD_ID = 'neko-terminal-queue-card';
+
+    // ---- Identity (WS URL query) -------------------------------------------
+
+    function newId() {
+        try {
+            if (window.crypto && typeof window.crypto.randomUUID === 'function') return window.crypto.randomUUID();
+        } catch (_) { /* fall back below */ }
+        var hex = '';
+        for (var i = 0; i < 32; i += 1) hex += Math.floor(Math.random() * 16).toString(16);
+        return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-'
+            + hex.slice(16, 20) + '-' + hex.slice(20);
+    }
+
+    function loadTid() {
+        try {
+            var stored = window.sessionStorage.getItem(TID_KEY);
+            if (stored && ID_PATTERN.test(stored)) return stored;
+            var created = newId();
+            window.sessionStorage.setItem(TID_KEY, created);
+            return created;
+        } catch (_) {
+            return newId();
+        }
+    }
+
+    // tid survives a refresh (sessionStorage); pid is new on every page load.
+    var tid = loadTid();
+    var pid = newId();
+
+    function urlQuery() {
+        // Query parameters without the leading '?': the socket URL already
+        // carries its own (caps=...), these are appended with '&'.
+        return 'tid=' + tid + '&pid=' + pid;
+    }
+
+    // ---- State -------------------------------------------------------------
+
+    var role = 'controller';
+    var handoverPending = false;
+    var queueState = null; // null | 'requesting' | 'queued' | 'confirming'
+    var requestResetTimer = 0;
+    var activeCheck = null;
+    var syncPending = false;
+    var modelSnapshot = null; // Promise of the model key read when this page was locked
+    // The last check on gaining control could not be done (the config read or
+    // the reload failed): the model on screen may not match the backend's.
+    var modelUnverified = false;
+
+    function tr(key, fallback) {
+        if (typeof window.t === 'function') {
+            try {
+                var text = window.t('terminalControl.' + key, { defaultValue: fallback });
+                if (text && text !== 'terminalControl.' + key) return text;
+            } catch (_) { /* use fallback */ }
+        }
+        return fallback;
+    }
+
+    function toast(key, fallback, ms) {
+        if (typeof window.showStatusToast !== 'function') return;
+        try { window.showStatusToast(tr(key, fallback), ms || TOAST_MS); } catch (_) { /* noop */ }
+    }
+
+    function appState() {
+        return window.appState || {};
+    }
+
+    // The desktop shell's chat windows borrow the pet window's socket and get
+    // its frames forwarded. They lock themselves but leave checks, handshakes
+    // and child windows to the pet window (same test as app-websocket.js).
+    function isShellChatWindow() {
+        return window.__NEKO_MULTI_WINDOW__ === true
+            && /^\/chat(?:_full)?(?:\/|$)/.test(window.location.pathname || '');
+    }
+
+    function sendControl(op, fields) {
+        var socket = appState().socket;
+        if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+        var message = { action: CONTROL, op: op };
+        if (fields) {
+            Object.keys(fields).forEach(function (key) { message[key] = fields[key]; });
+        }
+        try {
+            socket.send(JSON.stringify(message));
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function notifyProactive() {
+        var proactive = window.appProactive;
+        if (proactive && typeof proactive.onTerminalControlChanged === 'function') {
+            try { proactive.onTerminalControlChanged(); } catch (_) { /* noop */ }
+        }
+    }
+
+    function closest(target, selector) {
+        var node = target;
+        if (node && node.nodeType !== 1) node = node.parentElement;
+        if (!node || typeof node.closest !== 'function') return null;
+        try { return node.closest(selector); } catch (_) { return null; }
+    }
+
+    // ---- Input-area buttons ------------------------------------------------
+
+    function relabel(button) {
+        if (!button) return;
+        // The React send button is disabled while the input is empty, and a
+        // locked page cannot type, so it would never fire a click. Enable it
+        // while read-only (the input cannot change, so React leaves it alone)
+        // and put the disabled state back on unlock.
+        if (button.disabled && button.matches(SEND_SELECTOR)) {
+            button.setAttribute('data-neko-terminal-was-disabled', '');
+            button.disabled = false;
+        }
+        if (button.hasAttribute('data-neko-terminal-relabelled')) return;
+        button.setAttribute('data-neko-terminal-relabelled', '');
+        button.setAttribute('data-neko-terminal-orig-title', button.getAttribute('title') || '');
+        button.setAttribute('data-neko-terminal-orig-aria', button.getAttribute('aria-label') || '');
+        var label = tr('requestControl', '获取焦点');
+        button.setAttribute('title', label);
+        button.setAttribute('aria-label', label);
+    }
+
+    function relabelAll() {
+        try { document.querySelectorAll(INPUT_SELECTOR).forEach(relabel); } catch (_) { /* noop */ }
+    }
+
+    function restoreLabels() {
+        try {
+            document.querySelectorAll('[data-neko-terminal-was-disabled]').forEach(function (button) {
+                button.removeAttribute('data-neko-terminal-was-disabled');
+                button.disabled = true;
+            });
+            document.querySelectorAll('[data-neko-terminal-relabelled]').forEach(function (button) {
+                var title = button.getAttribute('data-neko-terminal-orig-title');
+                var aria = button.getAttribute('data-neko-terminal-orig-aria');
+                if (title) button.setAttribute('title', title); else button.removeAttribute('title');
+                if (aria) button.setAttribute('aria-label', aria); else button.removeAttribute('aria-label');
+                button.removeAttribute('data-neko-terminal-relabelled');
+                button.removeAttribute('data-neko-terminal-orig-title');
+                button.removeAttribute('data-neko-terminal-orig-aria');
+            });
+        } catch (_) { /* noop */ }
+    }
+
+    function voiceActive() {
+        var S = appState();
+        return !!(S.voiceChatActive || S.isRecording || S.voiceStartPending || window.isMicStarting);
+    }
+
+    // While a handover is pending only starting a new turn is blocked; stop,
+    // mute and ending a voice session keep working.
+    function startsNewTurn(button) {
+        if (button.matches(SEND_SELECTOR)) return true;
+        if (button.matches(MIC_SELECTOR)) return !voiceActive();
+        return false;
+    }
+
+    function onInputCapture(event) {
+        if (role !== 'readonly' && !handoverPending) return;
+        if (role === 'readonly') {
+            var target = closest(event.target, INPUT_SELECTOR);
+            if (!target) return;
+            relabel(target);
+            if (event.type === 'click') {
+                if (event.cancelable) event.preventDefault();
+                requestControl(false);
+            }
+            // Down events only stop here (no preventDefault) so the click still fires.
+            event.stopImmediatePropagation();
+            return;
+        }
+        if (event.type === 'click') {
+            var button = closest(event.target, INPUT_SELECTOR);
+            if (!button || !startsNewTurn(button)) return;
+        } else if (event.type === 'keydown') {
+            if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return;
+            if (!closest(event.target, COMPOSER_SELECTOR)) return;
+        } else {
+            return;
+        }
+        if (event.cancelable) event.preventDefault();
+        event.stopImmediatePropagation();
+        toast('handoverBlocked', '即将交给其他终端');
+    }
+
+    ['click', 'pointerdown', 'mousedown', 'touchstart', 'keydown'].forEach(function (type) {
+        window.addEventListener(type, onInputCapture, type === 'touchstart' ? { capture: true, passive: true } : true);
+    });
+    // Buttons added or re-disabled after the lock (floating mic, React
+    // re-render) are relabelled too, batched by a short timer (not
+    // requestAnimationFrame, which never runs in a background tab).
+    var buttonObserver = null;
+    var relabelQueued = false;
+
+    function watchButtons(on) {
+        if (!on) {
+            if (buttonObserver) buttonObserver.disconnect();
+            buttonObserver = null;
+            return;
+        }
+        if (buttonObserver || typeof MutationObserver !== 'function' || !document.body) return;
+        buttonObserver = new MutationObserver(function () {
+            if (relabelQueued) return;
+            relabelQueued = true;
+            setTimeout(function () {
+                relabelQueued = false;
+                if (role === 'readonly') relabelAll();
+            }, 100);
+        });
+        buttonObserver.observe(document.body, {
+            childList: true, subtree: true, attributes: true, attributeFilter: ['disabled']
+        });
+    }
+
+    // ---- Queue card ----------------------------------------------------------
+
+    function installCardStyle() {
+        if (document.getElementById(CARD_ID + '-style')) return;
+        var style = document.createElement('style');
+        style.id = CARD_ID + '-style';
+        // Same look as the multi-screen drag hint card.
+        style.textContent = [
+            '#' + CARD_ID + ' {',
+            '  position: fixed; left: 50%; top: calc(env(safe-area-inset-top, 0px) + 16px);',
+            '  transform: translateX(-50%); z-index: 100002;',
+            '  width: min(380px, calc(100vw - 28px)); box-sizing: border-box;',
+            '  display: grid; gap: 10px; padding: 16px 16px 12px; border-radius: 20px;',
+            '  border: 1px solid rgba(98, 160, 217, 0.24);',
+            '  background: radial-gradient(circle at 10% 8%, rgba(111, 194, 255, 0.16), transparent 118px),',
+            '    linear-gradient(180deg, rgba(251, 254, 255, 0.98), rgba(239, 248, 255, 0.98));',
+            '  color: #14385d; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.72), 0 24px 80px rgba(37, 91, 143, 0.2);',
+            '  font-family: "Avenir Next", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif;',
+            '  font-size: 14px; pointer-events: auto;',
+            '}',
+            '#' + CARD_ID + '[hidden] { display: none; }',
+            '#' + CARD_ID + ' .neko-tq-text { font-weight: 600; line-height: 1.5; padding-right: 20px; }',
+            '#' + CARD_ID + ' .neko-tq-actions { display: flex; gap: 8px; justify-content: flex-end; }',
+            '#' + CARD_ID + ' button { border: 0; border-radius: 999px; padding: 7px 14px; cursor: pointer;',
+            '  font: inherit; font-size: 13px; background: rgba(98, 160, 217, 0.14); color: #14385d; }',
+            '#' + CARD_ID + ' button.neko-tq-take { background: #3d8bd9; color: #fff; }',
+            '#' + CARD_ID + ' button.neko-tq-hide { position: absolute; top: 8px; right: 10px; padding: 2px 8px;',
+            '  background: transparent; font-size: 16px; line-height: 1; }'
+        ].join('\n');
+        (document.head || document.documentElement).appendChild(style);
+    }
+
+    function ensureCard() {
+        var card = document.getElementById(CARD_ID);
+        if (card) return card;
+        installCardStyle();
+        card = document.createElement('div');
+        card.id = CARD_ID;
+        card.hidden = true;
+        card.setAttribute('role', 'status');
+        card.setAttribute('data-neko-readonly-allow', '');
+        card.innerHTML = '<button type="button" class="neko-tq-hide"></button>'
+            + '<div class="neko-tq-text"></div>'
+            + '<div class="neko-tq-actions">'
+            + '<button type="button" class="neko-tq-cancel"></button>'
+            + '<button type="button" class="neko-tq-take"></button>'
+            + '</div>';
+        card.querySelector('.neko-tq-hide').addEventListener('click', function () { card.hidden = true; });
+        card.querySelector('.neko-tq-cancel').addEventListener('click', cancelRequest);
+        // Locked prompt: ask for control; queue card: take control now.
+        card.querySelector('.neko-tq-take').addEventListener('click', function () {
+            requestControl(card.getAttribute('data-mode') !== 'locked');
+        });
+        (document.body || document.documentElement).appendChild(card);
+        return card;
+    }
+
+    function fillCard(mode, text, takeLabel) {
+        var card = ensureCard();
+        card.setAttribute('data-mode', mode);
+        var hide = card.querySelector('.neko-tq-hide');
+        hide.textContent = '×';
+        hide.setAttribute('aria-label', tr('hideCard', '收起'));
+        card.querySelector('.neko-tq-text').textContent = text;
+        var cancel = card.querySelector('.neko-tq-cancel');
+        cancel.textContent = tr('cancelQueue', '取消排队');
+        cancel.hidden = mode !== 'queue';
+        var take = card.querySelector('.neko-tq-take');
+        take.textContent = takeLabel || '';
+        take.hidden = !takeLabel;
+        card.hidden = false;
+    }
+
+    function showQueueCard(state) {
+        queueState = state;
+        clearTimeout(requestResetTimer);
+        // While the controller is asked about unsaved changes, taking control at
+        // once is refused (the backend waits for its answer), so no button.
+        if (state === 'confirming') {
+            fillCard('queue', tr('confirming', '等待对方确认（对方有未保存的修改，需要对方处理后才能交接）'));
+            return;
+        }
+        fillCard('queue', tr('queued', '排队中，对方说完这一轮就交给你'), tr('takeNow', '立即获取'));
+    }
+
+    // Shown by the page lock when a blocked action is tried: the input-area
+    // buttons look unchanged, so the hint itself carries the way out.
+    function showLockedPrompt() {
+        if (role !== 'readonly') return;
+        if (queueState === 'queued' || queueState === 'confirming') {
+            showQueueCard(queueState);
+            return;
+        }
+        if (queueState === 'requesting') return;
+        fillCard('locked', tr('becameReadonly', '焦点在其他终端，此终端只读'), tr('requestControl', '获取焦点'));
+    }
+
+    function hideQueueCard() {
+        queueState = null;
+        clearTimeout(requestResetTimer);
+        var card = document.getElementById(CARD_ID);
+        if (card) card.hidden = true;
+    }
+
+    function requestControl(takeNow) {
+        if (role !== 'readonly') return;
+        if (!takeNow && (queueState === 'queued' || queueState === 'confirming')) {
+            showQueueCard(queueState);
+            return;
+        }
+        if (!takeNow && queueState === 'requesting') return;
+        if (!sendControl(takeNow ? 'take_now' : 'request')) return;
+        if (!queueState) {
+            queueState = 'requesting';
+            clearTimeout(requestResetTimer);
+            // No answer at all (socket trouble): let the next click ask again.
+            requestResetTimer = setTimeout(function () {
+                if (queueState === 'requesting') queueState = null;
+            }, REQUEST_RESET_MS);
+        }
+    }
+
+    function cancelRequest() {
+        sendControl('cancel');
+        hideQueueCard();
+    }
+
+    var DENIED_TEXT = {
+        busy: ['deniedBusy', '对方终端正在进行任务，暂时不能切换'],
+        declined: ['deniedDeclined', '对方暂不切换'],
+        theater: ['deniedTheater', '对方正在进行小剧场，结束后再申请'],
+        game: ['deniedGame', '对方正在进行小游戏，结束后再申请'],
+        another_request: ['deniedAnotherRequest', '已有其他终端在申请，请稍后再试']
+    };
+
+    function onDenied(reason) {
+        hideQueueCard();
+        var text = DENIED_TEXT[reason] || DENIED_TEXT.declined;
+        toast(text[0], text[1], 4000);
+    }
+
+    // ---- Child windows -------------------------------------------------------
+
+    function isClosed(win) {
+        try { return !win || !!win.closed; } catch (_) { return true; }
+    }
+
+    function windowsIn(table, out) {
+        if (!table || typeof table !== 'object') return;
+        Object.keys(table).forEach(function (key) {
+            var win = table[key];
+            if (win && typeof win === 'object' && win !== window && !isClosed(win) && out.indexOf(win) < 0) {
+                out.push(win);
+            }
+        });
+    }
+
+    // Windows this page opened (three tables) plus one level below them;
+    // children come first so they are closed before their opener.
+    function collectChildWindows() {
+        var tops = [];
+        windowsIn(window._openedWindows, tops);
+        windowsIn(window._openSettingsWindows, tops);
+        if (window.live2dManager) windowsIn(window.live2dManager._openSettingsWindows, tops);
+        var children = [];
+        tops.forEach(function (win) {
+            try {
+                windowsIn(win._openedWindows, children);
+                windowsIn(win._openSettingsWindows, children);
+            } catch (_) { /* cross-origin */ }
+        });
+        return children.filter(function (win) { return tops.indexOf(win) < 0; }).concat(tops);
+    }
+
+    function isBusyWindow(win) {
+        try {
+            if (win._memoryImportInProgress) return true;
+            return typeof win.isModelManagerSettingsWaiting === 'function' && !!win.isModelManagerSettingsWaiting();
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function modelManagerUnsaved(win) {
+        try {
+            if (win.hasUnsavedChanges !== true) return false;
+            if (!win.document || !win.document.getElementById(MODEL_SAVE_BUTTON_ID)) return false;
+            // Same check as the model manager's back button: unchanged settings are not unsaved.
+            if (win._savedModelSnapshot && !win._modelManagerParameterEditedSinceSave
+                    && typeof win.snapshotsEqual === 'function' && typeof win.captureSettingsSnapshot === 'function') {
+                try {
+                    if (win.snapshotsEqual(win._savedModelSnapshot, win.captureSettingsSnapshot())) return false;
+                } catch (_) { /* treat as unsaved */ }
+            }
+            return true;
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function memoryUnsaved(win) {
+        try {
+            return win._memoryHasUnsavedChanges === true && typeof win.closeMemoryBrowser === 'function';
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function hasUnsavedEdits(win) {
+        return memoryUnsaved(win) || modelManagerUnsaved(win);
+    }
+
+    // Closing the API key page or the character manager makes them send the
+    // shutdown beacon; with --open-browser the server would quit. Swallow only
+    // that one beacon; every other beacon goes through.
+    function closeWindowQuietly(win) {
+        try {
+            var nav = win.navigator;
+            var original = nav && nav.sendBeacon;
+            if (typeof original === 'function' && !original.__nekoShutdownFilter) {
+                var filtered = function (url) {
+                    try {
+                        if (new URL(String(url), win.location.href).pathname === SHUTDOWN_BEACON_PATH) return true;
+                    } catch (_) { /* pass through */ }
+                    return original.apply(nav, arguments);
+                };
+                filtered.__nekoShutdownFilter = true;
+                nav.sendBeacon = filtered;
+            }
+        } catch (_) { /* cross-origin: close anyway */ }
+        try { win.close(); } catch (_) { /* noop */ }
+    }
+
+    function tidyChildWindows(skipBusy) {
+        collectChildWindows().forEach(function (win) {
+            if (skipBusy && (isBusyWindow(win) || hasUnsavedEdits(win))) return;
+            closeWindowQuietly(win);
+        });
+    }
+
+    function delay(ms) {
+        return new Promise(function (resolve) { setTimeout(resolve, ms); });
+    }
+
+    async function resolveModelManager(win, check) {
+        try { win.focus(); } catch (_) { /* noop */ }
+        var save = false;
+        try {
+            save = await win.showConfirm(
+                tr('unsavedPrompt', '有其他终端申请焦点，有未保存的设置。保存后切换吗？'),
+                tr('unsavedTitle', '切换终端'),
+                { okText: tr('save', '保存并切换'), cancelText: tr('dontSave', '暂不切换') }
+            );
+        } catch (_) {
+            save = false;
+        }
+        if (check.aborted || !save) return false;
+        try { win.document.getElementById(MODEL_SAVE_BUTTON_ID).click(); } catch (_) { return false; }
+        var deadline = Date.now() + SAVE_WAIT_MS;
+        while (Date.now() < deadline) {
+            await delay(POLL_MS);
+            if (check.aborted || isClosed(win)) return false;
+            if (!modelManagerUnsaved(win) && !isBusyWindow(win)) {
+                closeWindowQuietly(win);
+                return true;
+            }
+        }
+        toast('saveFailed', '保存未完成，暂不切换', 4000);
+        return false;
+    }
+
+    // The memory browser's own close path asks Save / Discard / Cancel.
+    function resolveMemoryBrowser(win, check) {
+        try { win.focus(); } catch (_) { /* noop */ }
+        try { win.closeMemoryBrowser(); } catch (_) { return Promise.resolve(false); }
+        return new Promise(function (resolve) {
+            var dismissedPolls = 0;
+            var timer = setInterval(function () {
+                if (check.aborted) { clearInterval(timer); resolve(false); return; }
+                if (isClosed(win)) { clearInterval(timer); resolve(true); return; }
+                var dialogOpen = false;
+                try {
+                    var dialog = win.document.getElementById(MEMORY_DIALOG_ID);
+                    dialogOpen = !!dialog && !dialog.hidden;
+                } catch (_) { /* treat as dismissed */ }
+                if (dialogOpen) { dismissedPolls = 0; return; }
+                dismissedPolls += 1;
+                if (dismissedPolls < 3) return;
+                clearInterval(timer);
+                // Dialog gone, window still open: Cancel / Esc keeps the edits.
+                // Saved but the window could not close: nothing unsaved is left.
+                resolve(!memoryUnsaved(win));
+            }, POLL_MS);
+        });
+    }
+
+    async function runCheck(check) {
+        if (collectChildWindows().some(isBusyWindow)) return 'busy';
+        // Collected again after each window: while one window asks, the user
+        // may edit another one, and those edits must be asked about too before
+        // the windows are closed. A resolved window is closed or has nothing
+        // unsaved left, so this ends unless the user keeps editing.
+        var confirming = false;
+        for (;;) {
+            var unsaved = collectChildWindows().filter(function (w) {
+                return !isClosed(w) && hasUnsavedEdits(w);
+            });
+            if (!unsaved.length) break;
+            // Another window may have started importing while the last one
+            // asked: closing it now would cut the import short.
+            if (collectChildWindows().some(isBusyWindow)) return 'busy';
+            if (!confirming) {
+                replyCheck(check, 'confirming');
+                confirming = true;
+            }
+            var win = unsaved[0];
+            var ok = memoryUnsaved(win)
+                ? await resolveMemoryBrowser(win, check)
+                : await resolveModelManager(win, check);
+            if (check.aborted) return null;
+            if (!ok) return 'declined';
+        }
+        if (check.phase === 'final') {
+            if (collectChildWindows().some(isBusyWindow)) return 'busy';
+            tidyChildWindows(false);
+        }
+        return 'ok';
+    }
+
+    function replyCheck(check, answer) {
+        sendControl('check_reply', { check_id: check.id, answer: answer });
+    }
+
+    function abortCheck() {
+        if (activeCheck) activeCheck.aborted = true;
+        activeCheck = null;
+    }
+
+    function onCheck(message) {
+        if (isShellChatWindow() || role !== 'controller') return;
+        abortCheck();
+        var check = { id: message.check_id, phase: message.phase, aborted: false };
+        activeCheck = check;
+        runCheck(check).then(function (answer) {
+            if (check.aborted || !answer) return;
+            if (activeCheck === check) activeCheck = null;
+            replyCheck(check, answer);
+        }, function (error) {
+            console.warn('[terminal-control] handover check failed:', error);
+            if (check.aborted) return;
+            if (activeCheck === check) activeCheck = null;
+            replyCheck(check, 'ok');
+        });
+    }
+
+    function onCheckCancel(message) {
+        if (activeCheck && activeCheck.id === message.check_id) abortCheck();
+    }
+
+    // When the controller is idle (or the requester took control at once) the
+    // switch follows within a second; announcing "after this turn" would only
+    // flash. Show it only if the handover is still pending after a moment.
+    var PENDING_TOAST_DELAY_MS = 1500;
+    var pendingToastTimer = 0;
+
+    function setHandoverPending(value) {
+        if (!value) {
+            clearTimeout(pendingToastTimer);
+            pendingToastTimer = 0;
+            hideHandoverCard();
+        }
+        if (handoverPending === value) return;
+        handoverPending = value;
+        notifyProactive();
+    }
+
+    function announceHandoverPending() {
+        clearTimeout(pendingToastTimer);
+        pendingToastTimer = setTimeout(function () {
+            pendingToastTimer = 0;
+            if (role !== 'controller' || !handoverPending) return;
+            if (appState().isRecording) {
+                // The microphone looks open, but the backend drops what is
+                // said until the handover is done: say so for as long as it
+                // lasts, not in a toast that is gone after a few seconds.
+                fillCard('handover', tr('handoverBlocked', '即将交给其他终端'));
+                return;
+            }
+            toast('handoverPending', '有其他终端在等待，这一轮说完后将交出焦点', 4000);
+        }, PENDING_TOAST_DELAY_MS);
+    }
+
+    function hideHandoverCard() {
+        var card = document.getElementById(CARD_ID);
+        if (card && card.getAttribute('data-mode') === 'handover') card.hidden = true;
+    }
+
+    // ---- Role changes ----------------------------------------------------------
+
+    function stopLocalInput() {
+        var S = appState();
+        // A microphone still starting (permission prompt, device opening) has
+        // not set S.isRecording yet: cancel it, or it would start capturing
+        // after the page is locked and the user could not turn it off.
+        try {
+            if (typeof window.invalidatePendingMicStart === 'function') window.invalidatePendingMicStart();
+        } catch (_) { /* noop */ }
+        try {
+            if (typeof window.cancelPendingSessionStart === 'function') {
+                window.cancelPendingSessionStart('Terminal became read-only');
+            }
+        } catch (_) { /* noop */ }
+        try {
+            if (S.isRecording && typeof window.stopRecording === 'function') window.stopRecording({ notifyServer: false });
+        } catch (_) { /* noop */ }
+        try { if (typeof window.teardownScreenSharing === 'function') window.teardownScreenSharing(); } catch (_) { /* noop */ }
+        try { if (typeof window.clearAudioQueue === 'function') window.clearAudioQueue(); } catch (_) { /* noop */ }
+        S.isTextSessionActive = false;
+        S.voiceChatActive = false;
+        S.voiceStartPending = false;
+        // A read-only terminal shows what the controller shows; a latch left by
+        // our own session ending must not hide the mirrored replies.
+        S.suppressAssistantStreamUntilNextSession = false;
+        window.isMicStarting = false;
+        // The voice session ended with the handover, but the backend does not
+        // tell this page so: put the buttons back to idle the way a session
+        // ended by the server does (session_ended_by_server, app-websocket.js).
+        // The microphone button stays disabled while recording, and left so it
+        // would ignore every click once control comes back. In goodbye mode the
+        // buttons are the goodbye ones and stay as they are.
+        var goodbye = false;
+        try {
+            goodbye = typeof window.isNekoGoodbyeModeActive === 'function' && !!window.isNekoGoodbyeModeActive();
+        } catch (_) { /* treat as not in goodbye mode */ }
+        var mic = document.getElementById('micButton');
+        if (mic) {
+            mic.classList.remove('active');
+            mic.classList.remove('recording');
+            if (!goodbye) mic.disabled = false;
+        }
+        var screen = document.getElementById('screenButton');
+        if (screen) screen.classList.remove('active');
+        if (!goodbye) {
+            // Disabled as on a freshly loaded page; the session buttons
+            // (goodbye / return) are left alone.
+            ['muteButton', 'screenButton', 'stopButton'].forEach(function (id) {
+                var button = document.getElementById(id);
+                if (button) button.disabled = true;
+            });
+        }
+        var inputArea = document.getElementById('text-input-area');
+        if (inputArea) inputArea.classList.remove('hidden');
+        try {
+            if (typeof window.syncVoiceChatComposerHidden === 'function') window.syncVoiceChatComposerHidden(false);
+            if (typeof window.syncFloatingMicButtonState === 'function') window.syncFloatingMicButtonState(false);
+            if (typeof window.syncFloatingScreenButtonState === 'function') window.syncFloatingScreenButtonState(false);
+        } catch (_) { /* noop */ }
+    }
+
+    function hasModelHost() {
+        return !isShellChatWindow() && typeof window.handleModelReload === 'function';
+    }
+
+    async function fetchModelKey() {
+        var name = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+        var url = name ? '/api/config/page_config?lanlan_name=' + encodeURIComponent(name) : '/api/config/page_config';
+        try {
+            var response = await fetch(url);
+            var data = await response.json();
+            if (!data || !data.success) return null;
+            return [data.model_type || '', data.live3d_sub_type || '', data.model_path || ''].join('|');
+        } catch (_) {
+            return null;
+        }
+    }
+
+    // The model manager on the controller only notifies its own main page;
+    // remember the model when locking and reload on promotion only if it changed.
+    // The snapshot belongs to this read-only period: a promotion that comes
+    // before its request returns waits for it instead of skipping the check.
+    function snapshotModel() {
+        if (!hasModelHost()) return;
+        // An unverified model counts as unknown, so the next promotion reloads
+        // even if the backend's model does not change in between.
+        modelSnapshot = modelUnverified ? Promise.resolve(null) : fetchModelKey();
+    }
+
+    async function reloadModelIfChanged() {
+        var pending = modelSnapshot;
+        modelSnapshot = null;
+        if (!pending || !hasModelHost()) return;
+        var before = await pending;
+        var now = role === 'controller' ? await fetchModelKey() : null;
+        if (role !== 'controller') {
+            // Locked again before the check ran: the page still shows the
+            // model of this snapshot, so it is the one to compare next time.
+            modelSnapshot = pending;
+            return;
+        }
+        if (!now) {
+            modelUnverified = true;
+            return;
+        }
+        if (now === before) return;
+        // Changed, or the old model is unknown (its request failed): reload once.
+        var name = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
+        try {
+            // Without throwOnError the helper reports a failure itself and
+            // returns normally, which would clear the flag below.
+            var reloaded = await window.handleModelReload(name, { throwOnError: true });
+            // false: it joined a reload that failed, or was superseded by a
+            // newer one. Neither shows this model for sure, so check again.
+            modelUnverified = reloaded === false;
+        } catch (error) {
+            modelUnverified = true;
+            console.warn('[terminal-control] model reload after gaining control failed:', error);
+        }
+    }
+
+    function becomeReadonly() {
+        var wasController = role !== 'readonly';
+        role = 'readonly';
+        abortCheck();
+        setHandoverPending(false);
+        if (window.nekoReadonlyLock) window.nekoReadonlyLock.lock();
+        relabelAll();
+        watchButtons(true);
+        if (!wasController) return;
+        stopLocalInput();
+        // Normally the final handover check already closed them; this covers a
+        // handover we could not be asked about (for example after a reconnect).
+        if (!isShellChatWindow()) tidyChildWindows(true);
+        snapshotModel();
+        toast('becameReadonly', '焦点在其他终端，此终端只读', 4000);
+        notifyProactive();
+    }
+
+    function becomeController(alreadyGreeted) {
+        if (role === 'controller') return;
+        role = 'controller';
+        hideQueueCard();
+        if (window.nekoReadonlyLock) window.nekoReadonlyLock.unlock();
+        watchButtons(false);
+        restoreLabels();
+        if (!isShellChatWindow()) {
+            // onopen's handshake was ignored while read-only; send it again
+            // unless this connection was admitted as controller anyway.
+            if (!alreadyGreeted && typeof window.nekoResendConnectHandshake === 'function') {
+                try { window.nekoResendConnectHandshake(); } catch (error) {
+                    console.warn('[terminal-control] handshake resend failed:', error);
+                }
+            }
+            reloadModelIfChanged();
+        }
+        toast('gainedControl', '已获取焦点');
+        notifyProactive();
+    }
+
+    function onRole(message) {
+        if (typeof message.tid === 'string' && ID_PATTERN.test(message.tid)) {
+            // A duplicated tab shares sessionStorage; the backend gave it a new tid.
+            tid = message.tid;
+            try { window.sessionStorage.setItem(TID_KEY, tid); } catch (_) { /* noop */ }
+        }
+        var greeted = syncPending;
+        syncPending = false;
+        if (message.role === 'readonly') becomeReadonly();
+        else if (message.role === 'controller') becomeController(greeted);
+    }
+
+    function receive(message) {
+        if (!message || typeof message !== 'object') return;
+        switch (message.event) {
+            case 'role':
+                onRole(message);
+                break;
+            case 'check':
+                onCheck(message);
+                break;
+            case 'check_cancel':
+                onCheckCancel(message);
+                break;
+            case 'handover_pending':
+                if (role !== 'controller') break;
+                setHandoverPending(true);
+                announceHandoverPending();
+                break;
+            case 'handover_cleared':
+                setHandoverPending(false);
+                break;
+            case 'queue':
+                if (role === 'readonly') showQueueCard(message.state === 'confirming' ? 'confirming' : 'queued');
+                break;
+            case 'denied':
+                onDenied(message.reason);
+                break;
+            default:
+                break;
+        }
+    }
+
+    // A reconnect keeps the read-only state (no unlock during the 3 s gap).
+    // The new connection may have become the controller without any frame
+    // (single terminal left), so a locked page asks for its role once.
+    window.addEventListener('voice-input-socket-open', function () {
+        if (role !== 'readonly') return;
+        syncPending = true;
+        sendControl('sync');
+    });
+    window.addEventListener('neko:websocket-disconnected', function (event) {
+        if (!event || !event.detail || event.detail.source !== 'socket_close') return;
+        // The backend forgets checks, handover state and our queue place with the socket.
+        abortCheck();
+        setHandoverPending(false);
+        hideQueueCard();
+        syncPending = false;
+    });
+
+    window.nekoTerminalControl = {
+        urlQuery: urlQuery,
+        receive: receive,
+        isReadonly: function () { return role === 'readonly'; },
+        // Proactive chat: neither a read-only terminal nor a controller about
+        // to hand over may lead.
+        blocksProactive: function () { return role === 'readonly' || handoverPending; },
+        requestControl: function () { requestControl(false); },
+        showLockedPrompt: showLockedPrompt
+    };
+})();

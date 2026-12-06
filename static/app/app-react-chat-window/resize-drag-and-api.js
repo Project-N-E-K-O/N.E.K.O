@@ -563,6 +563,8 @@
         window.addEventListener('neko-assistant-turn-end', function (event) {
             if (isNewUserIcebreakerTurnEndEvent(event)) return;
             if (!I.state.galgameModeEnabled) return;
+            // Read-only terminal: the options request is an LLM call for the controller only.
+            if (window.nekoTerminalControl && window.nekoTerminalControl.isReadonly()) return;
             // Skip when the chat overlay is hidden — otherwise galgame mode's
             // default-on flag would spam /api/galgame/options (and summary-tier
             // inference) on every assistant turn even for users who never

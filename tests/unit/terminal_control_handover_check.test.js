@@ -1,0 +1,422 @@
+'use strict';
+
+// static/app/app-terminal-control.js: the controller's pre-handover check
+// (unsaved child windows are asked about one by one, and a window that is busy
+// with a memory import is never closed) and the model check on promotion.
+// static/app/app-websocket.js: what a read-only page does at the end of a
+// turn, and the language it sends when it gains control.
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const ROOT = path.resolve(__dirname, '../..');
+const SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-terminal-control.js'), 'utf8');
+const MEMORY_DIALOG_ID = 'memory-unsaved-switch-dialog';
+
+function memoryWindow() {
+  const win = {
+    closed: false,
+    dialogOpen: false,
+    closeCalls: 0,
+    _memoryHasUnsavedChanges: true,
+    _memoryImportInProgress: false,
+    focus() {},
+    close() { win.closed = true; },
+    closeMemoryBrowser() {
+      // Its own close path opens the Save / Discard / Cancel dialog.
+      win.closeCalls += 1;
+      win.dialogOpen = true;
+    },
+    document: {
+      getElementById(id) {
+        return id === MEMORY_DIALOG_ID ? { hidden: !win.dialogOpen } : null;
+      },
+    },
+  };
+  return win;
+}
+
+function documentStub() {
+  return {
+    body: null,
+    head: { appendChild() {} },
+    documentElement: {},
+    getElementById: () => null,
+    querySelectorAll: () => [],
+    createElement: () => ({ setAttribute() {}, appendChild() {}, addEventListener() {}, querySelector: () => null }),
+  };
+}
+
+function loadModule(childWindows, extra = {}) {
+  const sent = [];
+  const intervals = new Set();
+  const storage = new Map();
+  const window = {
+    addEventListener() {},
+    removeEventListener() {},
+    sessionStorage: {
+      getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+      setItem: (key, value) => storage.set(key, String(value)),
+    },
+    location: { pathname: '/', href: 'http://127.0.0.1/' },
+    appState: {
+      socket: { readyState: 1, send: (text) => sent.push(JSON.parse(text)) },
+    },
+    _openedWindows: childWindows,
+    ...(extra.window || {}),
+  };
+  const context = {
+    window,
+    WebSocket: { OPEN: 1 },
+    setTimeout,
+    clearTimeout,
+    setInterval: (fn, ms) => {
+      const id = setInterval(fn, ms);
+      intervals.add(id);
+      return id;
+    },
+    clearInterval: (id) => {
+      intervals.delete(id);
+      clearInterval(id);
+    },
+    Promise,
+    URL,
+    console,
+    document: documentStub(),
+    ...(extra.globals || {}),
+  };
+  vm.createContext(context);
+  vm.runInContext(SOURCE, context, { filename: 'app-terminal-control.js' });
+  const stop = () => intervals.forEach((id) => clearInterval(id));
+  return { control: window.nekoTerminalControl, sent, stop };
+}
+
+async function until(predicate, timeoutMs = 3000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('condition not reached');
+}
+
+test('a window that starts importing while another one asks is not closed', async () => {
+  const first = memoryWindow();
+  const second = memoryWindow();
+  second._memoryHasUnsavedChanges = false;
+  const { control, sent, stop } = loadModule({ first, second });
+  try {
+    await runScenario(control, sent, first, second);
+  } finally {
+    stop(); // a dialog left open would keep polling
+  }
+});
+
+async function runScenario(control, sent, first, second) {
+  control.receive({ type: 'terminal_control', event: 'check', check_id: 7, phase: 'request' });
+  await until(() => first.closeCalls === 1);
+  assert.deepEqual(sent.map((m) => m.answer), ['confirming']);
+
+  // While the user answers the first window, the second one starts an import
+  // with unsaved edits; then the first window is saved and closes.
+  second._memoryImportInProgress = true;
+  second._memoryHasUnsavedChanges = true;
+  first.closed = true;
+
+  await until(() => sent.length === 2);
+  assert.equal(sent[1].check_id, 7);
+  assert.equal(sent[1].answer, 'busy');
+  assert.equal(second.closeCalls, 0);
+  assert.equal(second.closed, false);
+}
+
+// ---- Model check on promotion ------------------------------------------------
+
+function deferred() {
+  let resolve;
+  const promise = new Promise((r) => { resolve = r; });
+  return { promise, resolve };
+}
+
+function pageConfig(modelPath) {
+  return { json: async () => ({ success: modelPath !== null, model_type: 'live2d', model_path: modelPath }) };
+}
+
+function loadModelHost(responses, reloadModel) {
+  const fetches = [];
+  const reloads = [];
+  const env = loadModule({}, {
+    window: {
+      lanlan_config: { lanlan_name: 'Lan' },
+      handleModelReload: async (name, options) => {
+        reloads.push(name);
+        // Like the real helper: true once the model is applied.
+        return reloadModel ? reloadModel(options || {}) : true;
+      },
+    },
+    globals: {
+      fetch: (url) => {
+        fetches.push(url);
+        const next = responses.shift();
+        return next && next.promise ? next.promise : Promise.resolve(next);
+      },
+    },
+  });
+  return { ...env, fetches, reloads };
+}
+
+function setRole(control, role) {
+  control.receive({ type: 'terminal_control', event: 'role', role });
+}
+
+test('promotion before the lock-time model snapshot returns still compares and reloads', async () => {
+  const snapshot = deferred();
+  const { control, fetches, reloads, stop } = loadModelHost([snapshot, pageConfig('new-model')]);
+  try {
+    setRole(control, 'readonly');
+    assert.equal(fetches.length, 1);
+    // Control comes back while the snapshot request is still in flight.
+    setRole(control, 'controller');
+    snapshot.resolve(pageConfig('old-model'));
+    await until(() => reloads.length === 1);
+    assert.deepEqual(reloads, ['Lan']);
+  } finally {
+    stop();
+  }
+});
+
+test('an unchanged model is not reloaded on promotion', async () => {
+  const { control, fetches, reloads, stop } = loadModelHost([pageConfig('same'), pageConfig('same')]);
+  try {
+    setRole(control, 'readonly');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    setRole(control, 'controller');
+    await until(() => fetches.length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(reloads, []);
+  } finally {
+    stop();
+  }
+});
+
+test('an unknown lock-time model is resynced once on promotion', async () => {
+  const { control, reloads, stop } = loadModelHost([pageConfig(null), pageConfig('current')]);
+  try {
+    setRole(control, 'readonly');
+    setRole(control, 'controller');
+    await until(() => reloads.length === 1);
+  } finally {
+    stop();
+  }
+});
+
+test('a model check that could not run reloads on the next promotion', async () => {
+  // Gaining control the first time, the backend cannot be read: nothing is
+  // reloaded. The backend model stays the same afterwards, but the page may
+  // still show an older one, so the next promotion reloads once.
+  const { control, fetches, reloads, stop } = loadModelHost([
+    pageConfig('m1'), pageConfig(null), pageConfig('m2'), pageConfig('m2'),
+  ]);
+  try {
+    setRole(control, 'readonly');
+    setRole(control, 'controller');
+    await until(() => fetches.length === 2);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.deepEqual(reloads, []);
+
+    setRole(control, 'readonly');
+    setRole(control, 'controller');
+    await until(() => reloads.length === 1);
+    assert.deepEqual(reloads, ['Lan']);
+  } finally {
+    stop();
+  }
+});
+
+test('a model reload that failed is retried on the next promotion', async () => {
+  // Like handleModelReload: a failure is only thrown when asked for with
+  // throwOnError; otherwise it is reported on the page and returns normally.
+  let failNext = true;
+  const { control, fetches, reloads, stop } = loadModelHost(
+    [pageConfig('m1'), pageConfig('m2'), pageConfig('m2'), pageConfig('m2')],
+    async (options) => {
+      if (!failNext) return;
+      failNext = false;
+      if (options.throwOnError) throw new Error('model load failed');
+    },
+  );
+  try {
+    setRole(control, 'readonly');
+    setRole(control, 'controller');
+    await until(() => reloads.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    // The backend model stays m2, but the page still shows m1.
+    setRole(control, 'readonly');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    setRole(control, 'controller');
+    await until(() => reloads.length === 2);
+    assert.deepEqual(reloads, ['Lan', 'Lan']);
+    assert.ok(fetches.length >= 2);
+  } finally {
+    stop();
+  }
+});
+
+test('a model reload that ends up not applied is retried on the next promotion', async () => {
+  // handleModelReload resolves false instead of throwing when it joined
+  // another caller's reload that failed, or when a newer reload replaced it.
+  let firstCall = true;
+  const { control, reloads, stop } = loadModelHost(
+    [pageConfig('m1'), pageConfig('m2'), pageConfig('m2'), pageConfig('m2')],
+    async () => {
+      if (!firstCall) return true;
+      firstCall = false;
+      return false;
+    },
+  );
+  try {
+    setRole(control, 'readonly');
+    setRole(control, 'controller');
+    await until(() => reloads.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    setRole(control, 'readonly');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    setRole(control, 'controller');
+    await until(() => reloads.length === 2);
+  } finally {
+    stop();
+  }
+});
+
+// ---- Demotion stops this page's own input --------------------------------------
+
+test('losing control cancels a microphone that is still starting', () => {
+  // The permission prompt or the device is still opening, so S.isRecording is
+  // not set yet: only the start's cancellation stops it from capturing later.
+  const invalidated = [];
+  const stopped = [];
+  const { control, stop } = loadModule({}, {
+    window: {
+      invalidatePendingMicStart: () => invalidated.push(true),
+      stopRecording: () => stopped.push(true),
+    },
+  });
+  try {
+    setRole(control, 'readonly');
+    assert.equal(invalidated.length, 1);
+    assert.deepEqual(stopped, []);  // nothing was recording yet
+  } finally {
+    stop();
+  }
+});
+
+// ---- app-websocket.js: read-only turn end, promotion handshake -------------
+
+const WS_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-websocket.js'), 'utf8');
+
+// The source from startMarker up to endMarker (included when keepEnd).
+function wsFunction(startMarker, endMarker, name, globals, keepEnd = false) {
+  const start = WS_SOURCE.indexOf(startMarker);
+  const found = WS_SOURCE.indexOf(endMarker, start);
+  const end = keepEnd ? found + endMarker.length : found;
+  assert.ok(start > 0 && found > start, `${name} found`);
+  const ctx = vm.createContext(globals);
+  return vm.runInContext(`(function(){ ${WS_SOURCE.slice(start, end)}\n return ${name}; })()`, ctx);
+}
+
+function readonlyTurnEnd(turn) {
+  const calls = { structured: 0, subtitles: [], emotions: [], music: [] };
+  const win = {
+    nekoTerminalControl: { isReadonly: () => true },
+    finalizeSubtitleAsStructured: () => { calls.structured += 1; },
+    translateAndShowSubtitle: async (text) => { calls.subtitles.push(text); },
+    analyzeEmotion: async (text) => { calls.emotions.push(text); },
+    processMusicCommands: (text) => { calls.music.push(text); },
+    _geminiTurnFullText: 'full text',
+    ...turn,
+  };
+  const finalizeAssistantTurn = wsFunction(
+    '    function finalizeAssistantTurn(assistantTurnId, options) {',
+    '    function ensureAssistantTurnStarted(',
+    'finalizeAssistantTurn',
+    { window: win, S: { messageReactionTarget: null }, Node: { ELEMENT_NODE: 1 }, console,
+      setTimeout: (fn) => { fn(); return 1; }, emitAssistantLifecycleEvent: () => {} },
+  );
+  finalizeAssistantTurn('turn-1');
+  return calls;
+}
+
+test('a read-only page keeps the spoken subtitle of a structured turn', () => {
+  const calls = readonlyTurnEnd({
+    _turnIsStructured: true,
+    _geminiTurnSpokenSplit: true,
+    getGeminiTurnSpokenText: () => 'the spoken summary',
+  });
+  assert.equal(calls.structured, 0);
+  // Display only: no translation, emotion or music request.
+  assert.deepEqual([calls.subtitles, calls.emotions, calls.music], [[], [], []]);
+});
+
+test('a read-only page closes a structured turn without spoken text as its placeholder', () => {
+  assert.equal(readonlyTurnEnd({ _turnIsStructured: true }).structured, 1);
+  assert.equal(readonlyTurnEnd({
+    _turnIsStructured: true,
+    _geminiTurnSpokenSplit: true,
+    getGeminiTurnSpokenText: () => '  ',
+  }).structured, 1);
+});
+
+function promotionHandshake(pendingClear) {
+  const sent = [];
+  const calls = [];
+  const S = {
+    socket: { readyState: 1 },
+    _conversationLanguageClearPending: pendingClear,
+  };
+  const win = {};
+  wsFunction(
+    '    window.nekoResendConnectHandshake = function nekoResendConnectHandshake() {',
+    '\n    };\n',
+    'window.nekoResendConnectHandshake',
+    {
+      window: win,
+      S,
+      WebSocket: { OPEN: 1 },
+      getWebSocketLanlanName: () => 'Lan',
+      getConversationLanguageForCurrentCharacter: () => 'en',
+      _syncRenderLanguageToBackend: (lng) => sent.push({ render_language: lng }),
+      _syncClearedLanguageToBackend: (lng, name) => {
+        S._conversationLanguageClearPending = null;
+        sent.push({ clear_language_preference: true, render_language: lng, name });
+      },
+      _sendVisitBind: async () => { calls.push('visit_bind'); },
+      _syncVmcStateOnConnect: () => calls.push('vmc'),
+      syncGameWindowStateOnWsConnect: () => calls.push('game'),
+      announceCaptureBridgeStatus: () => true,
+      reannounceCaptureBridgeWhenReady: () => {},
+    },
+    true,
+  );
+  win.nekoResendConnectHandshake();
+  return { sent, calls, S };
+}
+
+test('gaining control sends the page language the backend should render in', () => {
+  const { sent, calls } = promotionHandshake(null);
+  assert.deepEqual(sent, [{ render_language: 'en' }]);
+  assert.ok(calls.includes('game'));
+});
+
+test('gaining control still sends a language clear this page has pending', () => {
+  assert.deepEqual(promotionHandshake({ characterName: 'Lan' }).sent,
+    [{ clear_language_preference: true, render_language: 'en', name: 'Lan' }]);
+  // A clear for another character is dropped; the page language still goes.
+  const other = promotionHandshake({ characterName: 'Other' });
+  assert.deepEqual(other.sent, [{ render_language: 'en' }]);
+  assert.equal(other.S._conversationLanguageClearPending, null);
+});

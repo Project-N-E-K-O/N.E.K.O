@@ -8402,5 +8402,28 @@
     "uploadUnknown": "A resposta do envio foi interrompida. Não se sabe se foi aceito. Confira a lista antes de enviar novamente.",
     "previewRequested": "Visualização solicitada. Confira o modelo e aplique com o botão de salvar existente.",
     "stateUnavailable": "O estado de instalação do modelo está indisponível. Tente novamente mais tarde."
-  }
+  },
+    "terminalControl": {
+        "lockedHint": "Clique em \"Assumir controle\" para interagir",
+        "requestControl": "Assumir controle",
+        "queued": "Na fila: você assume quando o outro terminal terminar este turno",
+        "confirming": "Aguardando a confirmação do outro terminal (há alterações não salvas que precisam ser resolvidas lá primeiro)",
+        "cancelQueue": "Sair da fila",
+        "takeNow": "Assumir agora",
+        "hideCard": "Ocultar",
+        "deniedBusy": "O outro terminal está executando uma tarefa e não pode trocar agora",
+        "deniedDeclined": "O outro terminal recusou a troca por enquanto",
+        "deniedTheater": "O outro terminal está em uma sessão de teatro; peça de novo quando terminar",
+        "deniedGame": "O outro terminal está jogando um minijogo; peça de novo quando terminar",
+        "deniedAnotherRequest": "Outro terminal já está pedindo; tente novamente mais tarde",
+        "handoverPending": "Outro terminal está aguardando; o controle passa para ele após este turno",
+        "handoverBlocked": "Passando o controle para outro terminal",
+        "becameReadonly": "Outro terminal tem o controle; este é somente leitura",
+        "gainedControl": "Agora você tem o controle",
+        "unsavedPrompt": "Outro terminal está pedindo o controle e há configurações não salvas. Salvar e trocar?",
+        "unsavedTitle": "Trocar de terminal",
+        "save": "Salvar e trocar",
+        "dontSave": "Agora não",
+        "saveFailed": "O salvamento não terminou; o terminal não será trocado"
+    }
 }

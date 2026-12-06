@@ -25,6 +25,8 @@
     let memorySaveStatusTimer = 0;
     let memorySaveStatusHideTimer = 0;
     let memoryHasUnsavedChanges = false;
+    // Read by the opener's terminal-control handover check (app-terminal-control.js).
+    Object.defineProperty(window, '_memoryHasUnsavedChanges', { get: () => memoryHasUnsavedChanges });
     try {
         if (typeof BroadcastChannel !== 'undefined') {
             const recentMemoryChannel = new BroadcastChannel('neko_page_channel');
