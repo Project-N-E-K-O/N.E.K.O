@@ -4824,7 +4824,7 @@
         "wardrobeMarkImageFailed": "No se pudo cargar la imagen. Comprueba la referencia o vuelve a seleccionar la pieza.",
         "wardrobeInvalidMarks": "Los rectángulos de recorte no son válidos. Comprueba su tamaño y cantidad.",
         "wardrobeClose": "Cerrar",
-        "templateLibraryEmpty": "Por ahora esta es la única plantilla: las nuevas aparecerán aquí en paralelo.",
+        "templateLibraryEmpty": "Aún no hay plantillas: las que importes aparecerán aquí.",
         "templateInUse": "En uso",
         "removeTemplate": "Quitar",
         "templateSwitched": "Plantilla cambiada",

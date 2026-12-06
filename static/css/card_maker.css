@@ -1191,6 +1191,14 @@ html.card-maker-embed #model-viewport #pngtuber-container {
     color: #b0c4d8;
 }
 
+/* 夜间常态那条和日间的 .panel-tab.active 优先级相同（都是 0,2,0）又写在后面，会把选中态的字色
+   盖成灰色（#8899aa 压在 #40C5F1 上只有约 1.5:1）。选中态的底色夜间不变，字改用控制面板的深底色
+   #16213e，对比度约 7.9:1。这条是 0,3,0，和上面的夜间悬停相同，所以必须写在悬停之后，
+   悬停在选中页签上时才不会被盖成浅灰。 */
+[data-theme="dark"] .panel-tab.active {
+    color: #16213e;
+}
+
 [data-theme="dark"] .sticker-item {
     background: rgba(15, 52, 96, 0.3);
 }
