@@ -2382,3 +2382,97 @@ def test_a_model_archive_change_alone_requires_a_build(tmp_path: Path, mode: str
 def test_unrelated_assets_do_not_require_a_build() -> None:
     assert frontend_mod.frontend_files_changed(["assets/readme.md"]) is False
     assert frontend_mod.frontend_files_changed(["docs/yui-lolita.tar.gz"]) is False
+
+
+# --------------------------------------------------------------------------- #
+# cancel() is honoured after readiness and between npm and the build (round-11)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_cancel_during_the_dev_server_stage_returns_cancelled(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _seed_, work = _seed(tmp_path)
+    stopped: list[str] = []
+
+    class FakeProcess:
+        pid = 1
+        returncode = None
+
+        def poll(self):
+            return None
+
+    server = frontend_mod.DevServer("plugin-manager", 5173, FakeProcess(), __import__("collections").deque())
+
+    def fake_start(config, bus, *, on_started=None, **_kwargs):
+        if on_started is not None:
+            on_started(server)
+        return [server]
+
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend_mod, "start_dev_servers", fake_start)
+    _ready_backend_stubs(monkeypatch)
+    monkeypatch.setattr(Pipeline, "stop_backend", lambda self: stopped.append("backend"))
+    monkeypatch.setattr(
+        Pipeline,
+        "stop_dev_servers",
+        lambda self: stopped.append(("servers", [s.name for s in self.dev_servers])),
+    )
+
+    holder: dict[str, Pipeline] = {}
+
+    def on_state(title: str, detail: str) -> None:
+        if title == "启动前端 dev server":
+            holder["pipeline"].cancel()
+
+    pipeline = Pipeline(_dev_config(work), LogBus(), on_state=on_state, state=LaunchState())
+    holder["pipeline"] = pipeline
+
+    result = pipeline.run(dry_run=False)
+
+    assert result.ok is False
+    assert result.kind == "cancelled"
+    assert stopped == ["backend", ("servers", ["plugin-manager"])]
+
+
+@pytest.mark.usefixtures("official_origin")
+@pytest.mark.parametrize("mode", ["build", "dev"])
+def test_cancel_after_the_install_skips_the_build(
+    tmp_path: Path, monkeypatch, mode: str
+) -> None:
+    work, state_file = _build_mode_repo(tmp_path)
+    holder: dict[str, Pipeline] = {}
+
+    def install_then_cancel(directory, bus, *, timeout, reinstall=False):
+        holder["pipeline"].cancel()
+        return True
+
+    def explode(*_args, **_kwargs):
+        raise AssertionError("a cancelled run must not start the build")
+
+    monkeypatch.setattr(
+        gitops,
+        "changed_paths",
+        lambda repo, before, after: [
+            "frontend/plugin-manager/package-lock.json",
+            "frontend/react-neko-chat/src/window.tsx",
+        ],
+    )
+    monkeypatch.setattr(frontend_mod, "ensure_node_dependencies", install_then_cancel)
+    monkeypatch.setattr(frontend_mod, "build_frontend", explode)
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    config = _config(
+        work,
+        frontend=FrontendConfig(mode=mode, dev_servers=("plugin-manager",)),
+        state_path=state_file,
+    )
+    pipeline = Pipeline(config, LogBus(), state=LaunchState())
+    holder["pipeline"] = pipeline
+
+    result = pipeline.run(dry_run=False)
+
+    assert result.kind == "cancelled"
+    saved = LaunchState.load(state_file)
+    assert saved.frontend_pending is True
+    assert saved.node_deps_pending == {}

@@ -146,6 +146,8 @@ class Pipeline:
     def _install_before_build(self, projects: Sequence[str], *, dry_run: bool) -> bool:
         """Reinstall the owed node dependencies; False means the build must be skipped.
 
+        It is skipped when an install failed or the run was cancelled meanwhile.
+
         The build scripts only run ``npm ci`` when vite is missing entirely, so a
         checkout that already built once would compile new sources against stale
         ``node_modules``.
@@ -169,7 +171,13 @@ class Pipeline:
             deps_ok = deps_ok and installed
         if not deps_ok:
             self.bus.write("前端依赖安装失败，跳过本次构建（下次启动会重试）")
-        return deps_ok
+            return False
+        if self.cancelled:
+            # npm can take minutes; honour cancel() before starting a full build too.
+            # frontend_pending stays set, so the next launch still builds.
+            self.bus.write("已取消，跳过本次前端构建（下次启动会重试）")
+            return False
+        return True
 
     def _plan_work(self, paths: Sequence[str]) -> WorkPlan:
         """Decide what the update owes, from the diff alone.
@@ -447,6 +455,13 @@ class Pipeline:
                 on_deps_result=self._record_deps_result,
                 plugin_server_port=backend.plugin_server_port(),
             )
+            if self.cancelled:
+                # npm install and waiting for vite can take minutes after readiness;
+                # cancel() during that window must not end in a successful result.
+                self.stop_all()
+                return PipelineResult(
+                    ok=False, report=report, failure=build_failure("已取消"), kind=KIND_CANCELLED
+                )
             if not self.dev_servers:
                 self.bus.write("没有 dev server 成功启动，前端可能不可用")
                 report.frontend_action = "dev-server-failed"
