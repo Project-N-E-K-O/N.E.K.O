@@ -3510,14 +3510,14 @@ SCREEN_WINDOW_TITLE = {
 
 # ---------- Screenshot hints ----------
 SCREEN_IMG_HINT = {
-    "zh": "（上方附有{master}当前的屏幕截图，请直接观察截图内容来搭话）",
-    "zh-TW": "（上面附了{master}目前的螢幕截圖，請直接看截圖的內容來搭話）",
-    "en": "(The current screenshot of {master} is attached above — observe it directly)",
-    "ja": "（上に{master}のスクリーンショットがあります。直接観察してください）",
-    "ko": "(위에 {master}의 스크린샷이 첨부되어 있습니다. 직접 관찰하세요)",
-    "ru": "(Выше прикреплён текущий скриншот экрана для {master} — наблюдайте его напрямую)",
-    "es": "(La captura de pantalla actual de {master} está adjunta arriba; obsérvala directamente)",
-    "pt": "(A captura de tela atual de {master} está anexada acima; observe-a diretamente)",
+    "zh": "（下方附有{master}当前的屏幕截图，请直接观察截图内容来搭话）",
+    "zh-TW": "（下面附了{master}目前的螢幕截圖，請直接看截圖的內容來搭話）",
+    "en": "(The current screenshot of {master} is attached below — observe it directly)",
+    "ja": "（下に{master}のスクリーンショットがあります。直接観察してください）",
+    "ko": "(아래에 {master}의 스크린샷이 첨부되어 있습니다. 직접 관찰하세요)",
+    "ru": "(Ниже прикреплён текущий скриншот экрана для {master} — наблюдайте его напрямую)",
+    "es": "(La captura de pantalla actual de {master} está adjunta abajo; obsérvala directamente)",
+    "pt": "(A captura de tela atual de {master} está anexada abaixo; observe-a diretamente)",
 }
 
 # ---------- Trigger LLM generation ----------
