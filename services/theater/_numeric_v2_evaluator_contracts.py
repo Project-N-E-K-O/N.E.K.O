@@ -478,6 +478,10 @@ async def _verify_contract_boundaries(
                     output["required"].append(field)
                 request_messages = extended
         compact = single_pass and session is not None
+        # An author rule may repeat the unrevealed-story text verbatim; the single-pass
+        # gate blocks on that text, so every copy is a blocking rule, not only the first.
+        unrevealed_rule_indexes = tuple(index for index, rule in enumerate(required)
+                                        if rule == _ev._UNREVEALED_STORY_RULE)
         if compact:
             from .numeric_v2_compact_review import compact_schema, messages_for_audit
             output = schema["json_schema"]["schema"] if schema is not None else base_schema
@@ -485,7 +489,7 @@ async def _verify_contract_boundaries(
                 candidate_refs=[ref for ref in source_ids if ref.startswith(("c", "s"))],
                 prior_refs=["", *(ref for ref in source_ids if not ref.startswith("s"))])
             data = prompt_data_block_payload(request_messages[1].content, "小剧场审核数据")
-            data["blocking_rule_indexes"] = [player_rule_index, required.index(_ev._UNREVEALED_STORY_RULE),
+            data["blocking_rule_indexes"] = [player_rule_index, *unrevealed_rule_indexes,
                 *([route_rule_index] if has_route_rule else [])]
             if schema is None:
                 data["output_contract"] = short_schema
@@ -518,7 +522,8 @@ async def _verify_contract_boundaries(
                 fixed_refs=[f"c{i}" for i, block in enumerate(candidates) if block.get("program_fixed_original")],
                 departure_rule=route_rule_index if check_departure_scope else None,
                 route_rule=route_rule_index if has_route_rule else None,
-                cause_bound_rules=() if author_boundaries_only else (general_rule_start, general_rule_start + 1))
+                cause_bound_rules=() if author_boundaries_only else (general_rule_start, general_rule_start + 1),
+                blocking_rules=unrevealed_rule_indexes)
             # Warn from the rows expand_report kept: dropped side rows (history,
             # suggestions, unbindable author rows) may be malformed or off-draft.
             kept = expanded.pop("_kept_findings", [])
