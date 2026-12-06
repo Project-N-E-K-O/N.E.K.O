@@ -4,9 +4,48 @@ from __future__ import annotations
 
 import dataclasses
 import platform
+import re
 import subprocess
 import sys
 from pathlib import Path
+
+# Git quotes remote URLs in errors, and the launcher embeds them in status lines.
+# Match whole URL tokens so a literal '@' in a repository path is not user info.
+_URL_OR_PROXY = re.compile(
+    r'(?P<url>[a-zA-Z][a-zA-Z0-9+.-]*://[^\s<>"`（）]+)'
+    r'|(?P<bare>(?<![\w.%+@:/-])[\w.%+-]+:[^\s/?#<>"`（）]*@)(?=[\w\[])'
+)
+_URL_AUTHORITY = re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://)([^/?#]*)")
+_URL_SUFFIX = re.compile(r"[?#].*")
+
+
+def _redact_authority(match: re.Match[str]) -> str:
+    authority = match[2]
+    _, separator, host = authority.rpartition("@")
+    return match[1] + ("[redacted]@" + host if separator else authority)
+
+
+def _redact_url_match(match: re.Match[str]) -> str:
+    if match["bare"]:
+        return "[redacted]@"
+    url = match["url"]
+    # Query keys are not standardized; signed URLs may put the entire token
+    # in either the query or fragment. Do not try to enumerate secret keys.
+    suffix = _URL_SUFFIX.search(url)
+    if suffix is None:
+        return _URL_AUTHORITY.sub(_redact_authority, url)
+    visible = _URL_AUTHORITY.sub(_redact_authority, url[:suffix.start()])
+    tail = suffix[0]
+    return visible + tail[0] + "[redacted]" + tail[len(tail.rstrip("')")):]
+
+
+def redact_url_credentials(text: str, *, bare_proxy: bool = False) -> str:
+    """Redact URL user info, queries and fragments from display text only."""
+    if bare_proxy and "://" not in text:
+        # An explicitly configured proxy can use a bare, token-only login,
+        # which would otherwise be indistinguishable from an email address.
+        return _URL_OR_PROXY.sub(_redact_url_match, f"http://{text}").removeprefix("http://")
+    return _URL_OR_PROXY.sub(_redact_url_match, text)
 
 #: Order matters: the first matching pattern wins.
 _RULES: tuple[tuple[str, str], ...] = (
@@ -44,7 +83,7 @@ class Failure:
         text = self.reason if not self.detail else f"{self.reason}\n\n{self.detail}"
         if self.exit_code is not None:
             text += f"\n\n退出码：{self.exit_code}"
-        return text
+        return redact_url_credentials(text)
 
 
 def classify(text: str) -> str:
@@ -62,12 +101,13 @@ def build_failure(
     exit_code: int | None = None,
     log_tail: tuple[str, ...] = (),
 ) -> Failure:
+    safe_text = redact_url_credentials(text)
     return Failure(
         title="N.E.K.O 启动失败",
-        reason=classify(text),
-        detail=text.strip()[:2000],
+        reason=classify(safe_text),
+        detail=safe_text.strip()[:2000],
         exit_code=exit_code,
-        log_tail=tuple(log_tail),
+        log_tail=tuple(redact_url_credentials(line) for line in log_tail),
     )
 
 
@@ -135,5 +175,5 @@ def diagnostics_report(
     lines.append("")
     lines.append("--- 最近日志 ---")
     lines.append(log_text or "（无）")
-    return "\n".join(lines)
+    return redact_url_credentials("\n".join(lines))
 

@@ -12,7 +12,7 @@ from . import gitops
 from .config import LauncherConfig, without_implicit_sync
 from .errors import Failure, build_failure
 from .logbus import LogBus
-from .state import LaunchState, state_path
+from .state import LaunchState, StateLoadError, state_path
 
 #: (title, detail) pushed to the window; the window owns everything visual.
 StateSink = Callable[[str, str], None]
@@ -83,7 +83,8 @@ class Pipeline:
         self._cancel = threading.Event()
         self.backend: backend_mod.Backend | None = None
         self.dev_servers: list[frontend_mod.DevServer] = []
-        self._state = state if state is not None else LaunchState.load(state_path(config))
+        self._state = state if state is not None else LaunchState()
+        self._load_saved_state = state is None
         self._state_file = state_path(config)
         self._launch_config = config
         self._installed_this_run: set[str] = set()
@@ -114,8 +115,10 @@ class Pipeline:
         self.dev_servers = []
 
     def stop_all(self) -> None:
-        self.stop_backend()
-        self.stop_dev_servers()
+        try:
+            self.stop_backend()
+        finally:
+            self.stop_dev_servers()
 
     # -- helpers --------------------------------------------------------- #
 
@@ -277,6 +280,11 @@ class Pipeline:
         config = self.config
         repo = config.repo.path
         report = RunReport(repo=str(repo))
+        if self._load_saved_state:
+            try:
+                self._state = LaunchState.load(self._state_file)
+            except StateLoadError as exc:
+                return self._fail(report, str(exc), kind=KIND_REPO)
 
         if not gitops.is_git_checkout(repo):
             self.bus.write(f"仓库检查失败：{repo} 不是 git 仓库")
@@ -287,6 +295,8 @@ class Pipeline:
         branch = config.repo.branch
         actual = gitops.current_branch(repo)
         report.before = gitops.current_head(repo)
+        if not report.before:
+            return self._fail(report, "无法确认当前 HEAD，未更新工作区", kind=KIND_REPO)
         self.bus.write(
             f"仓库：{repo}（分支 {branch}，当前 {actual or '?'}，HEAD {report.before[:9]}）"
         )
@@ -316,7 +326,12 @@ class Pipeline:
         # Record what the pull owes before honouring cancel: the fast-forward already
         # happened, so the next run must still sync/build what it brought in.
         diff_base = self._state.pending_update_base or outcome.before
-        paths = gitops.changed_paths(repo, diff_base, outcome.after)
+        try:
+            paths = gitops.changed_paths(repo, diff_base, outcome.after)
+        except gitops.GitInspectionError as exc:
+            # An unknown diff is not an empty one. Retain the base so a retry
+            # can still detect changes even though the checkout has moved.
+            return self._fail(report, f"无法读取更新差异，请重试：{exc}", kind=KIND_REPO)
         plan = self._plan_work(paths)
         if not dry_run:
             # Written before the first step runs: whatever comes next may never happen
@@ -583,6 +598,7 @@ class Pipeline:
                 if not (backend.exit_code == 0 and callable(relaunch) and relaunch()):
                     # The backend died while dev servers were installing/starting;
                     # do not report ready with a dead backend.
+                    report.ready = False
                     self.stop_dev_servers()
                     return self._fail(report, "后端进程提前退出", exit_code=backend.exit_code)
                 # A clean storage-migration exit: hand the relaunch to run_once()
@@ -602,11 +618,13 @@ class Pipeline:
                 snapshot = backend.healthy()
                 expected = getattr(backend, "instance_id", "") or report.instance_id
                 if not snapshot.ready or (expected and snapshot.instance_id != expected):
-                    self.stop_dev_servers()
+                    report.ready = False
+                    exit_code = backend.exit_code
+                    self.stop_all()
                     return self._fail(
                         report,
                         "后端在启动前端 dev server 后失去就绪状态",
-                        exit_code=backend.exit_code,
+                        exit_code=exit_code,
                     )
             if not self.dev_servers:
                 self.bus.write("没有 dev server 成功启动，前端可能不可用")

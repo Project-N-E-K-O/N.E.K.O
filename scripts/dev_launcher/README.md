@@ -87,8 +87,10 @@ slow_seconds = 180
 - **只做 fast-forward**：先 `git fetch <remote> refs/heads/<branch>:refs/remotes/<remote>/<branch>`，
   再 `git merge --ff-only`；分叉时只提示，不合并。
 - **不写全局 git 配置**：需要代理时只用单条命令的 `git -c http.proxy=...`。
-- **不丢改动**：工作区有改动就跳过更新并提示（不 stash、不 reset）。
-- **拉取失败不阻止启动**：全部路线失败只打日志，用本地版本继续。
+- **不丢改动**：工作区有改动，或无法确认工作区干净，就跳过更新（不 stash、不 reset）。
+- **拉取失败不阻止启动**：全部拉取路线失败时，用本地版本继续。若无法读取启动状态或更新差异，
+  则停止本次启动，保留已有状态供重试，避免漏掉依赖同步或构建。状态文件读取失败时，请按日志中的路径
+  检查权限或从备份恢复，不要直接删除待办记录。
 - **依赖按需**：`pyproject.toml` / `uv.lock` / `requirements.txt` 有变化才 `uv sync`；
   失败会记下来，下次启动重试；本次沿用现有环境，`uv run ...` 启动命令会自动加上 `--no-sync`，
   避免启动时再隐式同步一次又失败（例如离线）。
@@ -120,7 +122,7 @@ slow_seconds = 180
 ## 测试
 
 ```bash
-uv run python -m pytest tests/unit/test_dev_launcher.py
+uv run pytest tests/unit/test_dev_launcher.py tests/unit/test_dev_launcher_safety.py tests/unit/test_dev_launcher_redaction.py
 ```
 
 覆盖配置解析、真实临时仓库上的 fetch/merge、分叉、分支守卫、健康检查的实例一致性、

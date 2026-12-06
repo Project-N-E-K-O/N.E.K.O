@@ -1,0 +1,281 @@
+"""Regression tests for launcher update safety and process ownership."""
+
+from __future__ import annotations
+
+import dataclasses
+import shlex
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from scripts.dev_launcher import __main__ as cli
+from scripts.dev_launcher import backend, frontend, gitops
+from scripts.dev_launcher.config import FastGithubConfig, FrontendConfig, UpdateConfig
+from scripts.dev_launcher.logbus import LogBus
+from scripts.dev_launcher.pipeline import Pipeline, PipelineResult, RunReport
+from scripts.dev_launcher.state import LaunchState
+from tests.unit.test_dev_launcher import _commit_all, _config, _dev_config, _git
+
+
+@pytest.fixture
+def work(tmp_path):
+    repo = tmp_path / "work"
+    repo.mkdir()
+    _git(repo, "init", "-b", "main")
+    _git(repo, "commit", "--allow-empty", "-m", "baseline")
+    return repo
+
+
+def test_status_timeout_does_not_attempt_an_update(work, monkeypatch):
+    real_git = gitops.run_git
+
+    def run(repo, args, **kwargs):
+        assert args[0] not in {"fetch", "merge"}
+        if args[0] == "status":
+            return gitops.GitResult(124, "", "timed out", timed_out=True)
+        return real_git(repo, args, **kwargs)
+
+    monkeypatch.setattr(gitops, "run_git", run)
+    monkeypatch.setattr(gitops, "official_origin_problem", lambda repo: None)
+    bus = LogBus()
+    repo = gitops.update_checkout(_config(work), bus, dry_run=False)
+
+    assert not repo.attempted
+    assert repo.skipped == "status"
+    assert "timed out" in bus.text()
+
+
+def test_changed_paths_preserve_unicode_and_the_rename_source(work):
+    path = "frontend/plugin-manager/界 面.ts"
+    (work / path).parent.mkdir(parents=True)
+    (work / path).write_text("content", encoding="utf-8")
+    _commit_all(work, "frontend source")
+    before = gitops.current_head(work)
+    _git(work, "-c", "core.quotePath=true", "mv", path, "moved.ts")
+    _commit_all(work, "move out of frontend")
+
+    paths = gitops.changed_paths(work, before, gitops.current_head(work))
+
+    assert set(paths) == {path, "moved.ts"}
+    assert frontend.frontend_files_changed(paths)
+
+
+def test_diff_timeout_preserves_the_update_base_and_retries_sync(work, tmp_path, monkeypatch):
+    base = gitops.current_head(work)
+    (work / "uv.lock").write_text("new lockfile", encoding="utf-8")
+    _commit_all(work, "dependency change")
+    config = _config(work, state_path=tmp_path / "state.json", update=UpdateConfig(enabled=False))
+    LaunchState(pending_update_base=base).save(config.state_path)
+    real_git = gitops.run_git
+    synced = []
+
+    def run(repo, args, **kwargs):
+        if args[0] == "diff":
+            return gitops.GitResult(124, "", "timed out", timed_out=True)
+        return real_git(repo, args, **kwargs)
+
+    monkeypatch.setattr(frontend, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend, "sync_dependencies", lambda *a, **k: synced.append(True) or True)
+    with monkeypatch.context() as patch:
+        patch.setattr(gitops, "run_git", run)
+        assert not Pipeline(config, LogBus()).run().ok
+
+    assert LaunchState.load(config.state_path).pending_update_base == base
+    assert synced == []
+    assert Pipeline(config, LogBus()).run().ok
+    assert synced == [True]
+    assert not LaunchState.load(config.state_path).pending_update_base
+
+
+@pytest.mark.parametrize("content", ["{bad JSON", "[]", '{"deps_pending": null}'])
+def test_corrupt_state_does_not_update_or_overwrite_the_record(tmp_path, monkeypatch, content):
+    record = tmp_path / "state.json"
+    record.write_text(content, encoding="utf-8")
+    calls = []
+    monkeypatch.setattr(gitops, "update_checkout", lambda *a, **k: calls.append(True))
+
+    result = Pipeline(_config(tmp_path, state_path=record), LogBus()).run()
+
+    assert not result.ok
+    assert str(record) in result.failure.detail
+    assert calls == []
+    assert record.read_text(encoding="utf-8") == content
+
+
+def test_unreadable_state_reports_the_path(tmp_path, monkeypatch):
+    record = tmp_path / "state.json"
+    real_read = Path.read_text
+
+    def read(path, *args, **kwargs):
+        if path == record:
+            raise PermissionError("permission denied")
+        return real_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    result = Pipeline(_config(tmp_path, state_path=record), LogBus()).run()
+
+    assert not result.ok
+    assert str(record) in result.failure.detail
+    assert "permission denied" in result.failure.detail
+
+
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_build_wait_failure_cleans_up_the_process_tree(tmp_path, monkeypatch, interrupt):
+    script = tmp_path / ("build.bat" if sys.platform == "win32" else "build.sh")
+    script.touch()
+    config = _config(tmp_path, frontend=FrontendConfig(build_script=script.name))
+    events = []
+
+    class Process:
+        pid = 4321
+
+        def wait(self, timeout):
+            events.append("wait")
+            if len(events) == 1:
+                if interrupt:
+                    raise KeyboardInterrupt
+                raise subprocess.TimeoutExpired("build", timeout)
+            return -1
+
+        def poll(self):
+            return -1
+
+    def popen(command, **kwargs):
+        if sys.platform == "win32":
+            assert kwargs["creationflags"] & subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            assert kwargs["start_new_session"]
+        return Process()
+
+    monkeypatch.setattr(frontend.subprocess, "Popen", popen)
+    if sys.platform == "win32":
+        monkeypatch.setattr(frontend, "terminate_process_tree", lambda proc: events.append(proc.pid))
+    else:
+        monkeypatch.setattr(frontend.os, "killpg", lambda pid, sig: events.append(pid))
+    if interrupt:
+        with pytest.raises(KeyboardInterrupt):
+            frontend.build_frontend(config, LogBus(), dry_run=False)
+    else:
+        assert not frontend.build_frontend(config, LogBus(), dry_run=False)
+    assert events == ["wait", 4321, "wait"]
+
+
+def test_build_timeout_stops_real_child_process(tmp_path):
+    psutil = pytest.importorskip("psutil")
+    spawner = tmp_path / "spawn.py"
+    pid_file = tmp_path / "child.pid"
+    spawner.write_text(
+        "import os, pathlib, subprocess, sys, time\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+        "pathlib.Path('child.pid').write_text(f'{os.getpid()} {child.pid}', encoding='ascii')\n"
+        "time.sleep(30)\n",
+        encoding="ascii",
+    )
+    if sys.platform == "win32":
+        script = tmp_path / "build.bat"
+        script.write_text(f'@"{sys.executable}" "{spawner}"\n', encoding="utf-8")
+    else:
+        script = tmp_path / "build.sh"
+        script.write_text(
+            f"#!/bin/sh\n{shlex.quote(sys.executable)} {shlex.quote(str(spawner))}\n", encoding="utf-8"
+        )
+        script.chmod(0o755)
+    config = _config(tmp_path, frontend=FrontendConfig(build_script=script.name, build_timeout_seconds=3))
+    bus = LogBus()
+
+    def alive(pid):
+        try:
+            return psutil.Process(pid).status() != psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            return False
+
+    try:
+        assert not frontend.build_frontend(config, bus, dry_run=False)
+        assert "前端构建超时" in bus.text()
+        pids = [int(pid) for pid in pid_file.read_text(encoding="ascii").split()]
+        assert len(pids) == 2
+        deadline = time.monotonic() + 2
+        while any(map(alive, pids)) and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert not any(map(alive, pids))
+    finally:
+        if pid_file.is_file():
+            for pid in reversed(pid_file.read_text(encoding="ascii").split()):
+                try:
+                    if alive(int(pid)):
+                        psutil.Process(int(pid)).kill()
+                except psutil.NoSuchProcess:
+                    pass
+
+
+def test_losing_readiness_stops_the_owned_backend(work, monkeypatch):
+    config = dataclasses.replace(_dev_config(work), update=UpdateConfig(enabled=False))
+    stopped = []
+    monkeypatch.setattr(frontend, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend, "start_dev_servers", lambda *a, **k: [])
+    monkeypatch.setattr(frontend, "stop_dev_servers", lambda *a: stopped.append("frontend"))
+    monkeypatch.setattr(backend.Backend, "try_attach", lambda self: None)
+    monkeypatch.setattr(backend.Backend, "spawn", lambda self: self.ports.update(main=12345))
+    monkeypatch.setattr(backend.Backend, "stop", lambda self: stopped.append("backend"))
+    monkeypatch.setattr(backend.Backend, "healthy", lambda self: backend.HealthSnapshot(False, "", {}, ()))
+    monkeypatch.setattr(backend, "wait_until_ready", lambda *a, **k: backend.ReadyResult(ready=True))
+
+    result = Pipeline(config, LogBus()).run()
+
+    assert not result.ok
+    assert not result.report.ready
+    assert stopped == ["backend", "frontend"]
+
+
+def test_interrupt_during_post_exit_drain_cleans_owned_processes(tmp_path, monkeypatch):
+    calls = []
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    child = SimpleNamespace(process=SimpleNamespace(wait=lambda: 0), drain_events=interrupt)
+    pipeline = SimpleNamespace(
+        run=lambda **kwargs: PipelineResult(ok=True, report=RunReport(), backend=child),
+        stop_all=lambda: calls.append("stop"),
+    )
+    monkeypatch.setattr(cli, "Pipeline", lambda *args: pipeline)
+
+    assert cli.run_once(_config(tmp_path), LogBus(), dry_run=False) == 130
+    assert calls == ["stop"]
+
+
+def test_route_status_redacts_credentials_without_changing_git_inputs(work, monkeypatch):
+    mirror = "https://mirror-user:mirror-secret@example.invalid/repo.git?query-secret"
+    proxy = "proxy-secret@localhost:8484"
+    config = _config(
+        work,
+        update=UpdateConfig(mirrors=(mirror,)),
+        fastgithub=FastGithubConfig(enabled=True, proxy=proxy),
+    )
+    monkeypatch.setattr(gitops, "official_origin_problem", lambda repo: None)
+    monkeypatch.setattr(gitops, "probe_tcp", lambda *a, **k: True)
+    progress = []
+    bus = LogBus()
+
+    real_git = gitops.run_git
+
+    def fetch(repo, args, **kwargs):
+        if args[0] != "fetch":
+            return real_git(repo, args, **kwargs)
+        endpoint = proxy if kwargs.get("extra_config") else args[1]
+        return gitops.GitResult(1, "", f"could not connect to {endpoint}")
+
+    monkeypatch.setattr(gitops, "run_git", fetch)
+    gitops.update_checkout(config, bus, dry_run=False, on_progress=progress.append)
+
+    assert "could not connect" in bus.text()
+    for secret in ("mirror-user", "mirror-secret", "query-secret", "proxy-secret"):
+        assert secret not in bus.text()
+        assert all(secret not in line for line in progress)
+    routes = gitops.build_pull_routes("main", mirrors=(mirror,), proxy=proxy)
+    assert dict(routes[0].extra_config)["https.proxy"] == proxy
+    assert routes[1].fetch_source == mirror

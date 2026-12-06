@@ -7,6 +7,8 @@ from collections import deque
 from collections.abc import Callable
 from datetime import datetime
 
+from .errors import redact_url_credentials
+
 
 class LogBus:
     """Collects the launcher's own lines and forwards them to the UI.
@@ -24,7 +26,7 @@ class LogBus:
         self._sink = sink
 
     def write(self, message: str) -> None:
-        line = f"[{datetime.now():%H:%M:%S}] {message}"
+        line = f"[{datetime.now():%H:%M:%S}] {redact_url_credentials(message)}"
         with self._lock:
             self._lines.append(line)
             sink = self._sink

@@ -90,18 +90,22 @@ def run_once(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> int:
     """Run the pipeline; return once the backend is ready (or failed)."""
     pipeline = Pipeline(config, bus)
     try:
-        result = pipeline.run(dry_run=dry_run)
+        return _run_pipeline(pipeline, config, bus, dry_run=dry_run)
     except KeyboardInterrupt:
-        # Ctrl+C during update/build/dev-server/readiness: stop what this run started.
+        # Applies throughout startup and supervision, including logs and event draining.
         bus.write("收到 Ctrl+C")
         pipeline.stop_all()
         return 130
     except BaseException:
-        # Any other failure (a later step raising, e.g. while saving state) must not
-        # leave the backend or dev servers this run already started behind.
+        # An exception at any step must not orphan processes owned by this run.
         pipeline.stop_all()
         raise
+
+
+def _run_pipeline(pipeline: Pipeline, config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> int:
+    result = pipeline.run(dry_run=dry_run)
     if not result.ok:
+        pipeline.stop_all()
         return _report_failure(config, bus, result)
     if result.report.frontend_degraded:
         bus.write("警告：前端产物缺失，页面可能不可用（下次启动会重试构建）")
@@ -111,14 +115,8 @@ def run_once(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> int:
         return 0
     bus.write("后端在运行，按 Ctrl+C 停止")
     while True:
-        try:
-            assert result.backend.process is not None
-            code = result.backend.process.wait()
-        except KeyboardInterrupt:
-            bus.write("收到 Ctrl+C")
-            pipeline.stop_backend()
-            pipeline.stop_dev_servers()
-            return 130
+        assert result.backend.process is not None
+        code = result.backend.process.wait()
         drain = getattr(result.backend, "drain_events", None)
         drained = True
         if callable(drain):
@@ -135,16 +133,9 @@ def run_once(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> int:
             return code or 0
         # The backend exited cleanly for a storage-location migration and delegated
         # spawning the next generation to us (via NEKO_OWNER_RELAUNCH=1).
-        try:
-            result = pipeline.relaunch_backend()
-        except KeyboardInterrupt:
-            bus.write("收到 Ctrl+C")
-            pipeline.stop_all()
-            return 130
-        except BaseException:
-            pipeline.stop_all()
-            raise
+        result = pipeline.relaunch_backend()
         if not result.ok:
+            pipeline.stop_all()
             return _report_failure(config, bus, result)
         if result.backend is None or result.report.attached:
             pipeline.stop_dev_servers()

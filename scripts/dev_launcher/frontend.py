@@ -105,6 +105,26 @@ def build_script_for(repo: Path, configured: str | None) -> Path:
     return script
 
 
+def _kill_build_tree(process: subprocess.Popen, bus: LogBus) -> None:
+    """Stop a timed-out or interrupted build, including its npm/vite children."""
+    try:
+        if sys.platform == "win32":
+            terminate_process_tree(process)
+        else:
+            # The wrapper may already have exited, but its group can still exist.
+            os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        bus.write(f"无法清理前端构建进程树：{exc}")
+    try:
+        if process.poll() is None:
+            process.kill()
+        process.wait(timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        bus.write(f"无法停止前端构建进程：{exc}")
+
+
 def build_frontend(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> bool:
     repo = config.repo.path
     try:
@@ -117,18 +137,27 @@ def build_frontend(config: LauncherConfig, bus: LogBus, *, dry_run: bool) -> boo
         return True
     bus.write(f"前端源码有变化，执行 {script.name} …")
     command = [str(script)] if sys.platform != "win32" else ["cmd", "/c", str(script)]
+    process_options = (
+        {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP}
+        if sys.platform == "win32"
+        else {"start_new_session": True}
+    )
     try:
-        completed = subprocess.run(
-            command, cwd=str(repo), timeout=config.frontend.build_timeout_seconds
-        )
-    except subprocess.TimeoutExpired:
-        bus.write("前端构建超时，继续用现有产物启动")
-        return False
+        process = subprocess.Popen(command, cwd=str(repo), **process_options)
     except OSError as exc:
         bus.write(f"前端构建无法启动：{exc}")
         return False
-    if completed.returncode != 0:
-        bus.write(f"前端构建失败（exit {completed.returncode}），继续用现有产物启动")
+    try:
+        exit_code = process.wait(timeout=config.frontend.build_timeout_seconds)
+    except subprocess.TimeoutExpired:
+        _kill_build_tree(process, bus)
+        bus.write("前端构建超时，继续用现有产物启动")
+        return False
+    except BaseException:
+        _kill_build_tree(process, bus)
+        raise
+    if exit_code != 0:
+        bus.write(f"前端构建失败（exit {exit_code}），继续用现有产物启动")
         return False
     bus.write("前端构建完成")
     return True

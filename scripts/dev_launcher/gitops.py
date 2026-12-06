@@ -17,6 +17,7 @@ from pathlib import Path
 from scripts.maintain_local import official_required
 
 from .config import LauncherConfig
+from .errors import redact_url_credentials
 from .logbus import LogBus
 
 
@@ -53,16 +54,17 @@ def run_git(
             command,
             cwd=str(repo),
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
         return GitResult(124, "", f"超时 {timeout:g}s", timed_out=True)
     except OSError as exc:
         return GitResult(127, "", str(exc))
-    return GitResult(completed.returncode, completed.stdout, completed.stderr)
+    return GitResult(
+        completed.returncode,
+        completed.stdout.decode("utf-8", errors="replace"),
+        completed.stderr.decode("utf-8", errors="replace"),
+    )
 
 
 def git_output(repo: Path, args: Sequence[str], *, timeout: float = 30.0) -> str:
@@ -82,16 +84,32 @@ def current_head(repo: Path) -> str:
     return git_output(repo, ["rev-parse", "HEAD"])
 
 
+class GitInspectionError(RuntimeError):
+    """Git could not verify the worktree or compute the update diff."""
+
+
 def workspace_is_dirty(repo: Path) -> bool:
     result = run_git(repo, ["status", "--porcelain", "--untracked-files=all"], timeout=30)
-    return bool(result.stdout.strip())
+    if not result.ok:
+        raise GitInspectionError(f"git status: {result.summary()}")
+    return bool(result.stdout)
 
 
 def changed_paths(repo: Path, before: str, after: str) -> list[str]:
-    if not before or not after or before == after:
+    if not before or not after:
+        raise GitInspectionError("无法确定 Git 更新前后的版本")
+    if before == after:
         return []
-    result = run_git(repo, ["diff", "--name-only", before, after], timeout=60)
-    return [line.strip() for line in result.stdout.splitlines() if line.strip()] if result.ok else []
+    # NUL preserves non-ASCII/whitespace; treating renames as delete + add
+    # lets the planner see paths that moved out of a watched directory.
+    result = run_git(
+        repo,
+        ["diff", "--name-only", "-z", "--no-renames", "--end-of-options", before, after, "--"],
+        timeout=60,
+    )
+    if not result.ok:
+        raise GitInspectionError(f"git diff: {result.summary()}")
+    return result.stdout.removesuffix("\0").split("\0") if result.stdout else []
 
 
 def official_origin_problem(repo: Path) -> str | None:
@@ -132,7 +150,7 @@ def fastgithub_available(config, bus: LogBus) -> bool:
         return False
     endpoint = proxy_endpoint(config.proxy)
     if endpoint is None:
-        bus.write(f"FastGithub 已开启，但代理地址无法解析（{config.proxy}），跳过")
+        bus.write("FastGithub 已开启，但代理地址无法解析，跳过")
         return False
     host, port = endpoint
     if probe_tcp(host, port, timeout=config.probe_timeout_seconds):
@@ -162,7 +180,7 @@ def build_pull_routes(
     if proxy:
         routes.append(
             PullRoute(
-                label=f"FastGithub 代理 {proxy}",
+                label=f"FastGithub 代理 {redact_url_credentials(proxy, bare_proxy=True)}",
                 fetch_source=remote,
                 fetch_refspec=official_refspec,
                 merge_ref=official_ref,
@@ -172,7 +190,7 @@ def build_pull_routes(
     for mirror in mirrors:
         routes.append(
             PullRoute(
-                label=f"镜像 {mirror}",
+                label=f"镜像 {redact_url_credentials(mirror)}",
                 fetch_source=mirror,
                 fetch_refspec=f"+refs/heads/{branch}:refs/dev-launcher/mirror-{branch}",
                 merge_ref=f"refs/dev-launcher/mirror-{branch}",
@@ -211,7 +229,12 @@ def update_checkout(
     """Fast-forward the configured branch. Any failure is reported and startup continues."""
     repo = config.repo.path
     branch = config.repo.branch
-    outcome = UpdateOutcome(before=current_head(repo), after=current_head(repo))
+    head = current_head(repo)
+    outcome = UpdateOutcome(before=head, after=head)
+    if not head:
+        bus.write("无法确认当前 HEAD，本次不更新")
+        outcome.skipped = "head"
+        return outcome
 
     if not config.update.enabled:
         bus.write("配置里关闭了更新，直接使用本地版本")
@@ -234,7 +257,13 @@ def update_checkout(
         outcome.skipped = "branch"
         return outcome
 
-    if workspace_is_dirty(repo):
+    try:
+        dirty = workspace_is_dirty(repo)
+    except GitInspectionError as exc:
+        bus.write(f"无法确认工作区干净，本次不更新：{exc}")
+        outcome.skipped = "status"
+        return outcome
+    if dirty:
         bus.write("本地有未提交改动，本次不更新；请先提交，或用 scripts/maintain_local.py 合并主线")
         outcome.skipped = "dirty"
         return outcome
@@ -249,7 +278,7 @@ def update_checkout(
     if config.fastgithub.enabled:
         if fastgithub_available(config.fastgithub, bus):
             proxy = config.fastgithub.proxy
-            bus.write(f"检测到 FastGithub，代理 {proxy}")
+            bus.write(f"检测到 FastGithub，代理 {redact_url_credentials(proxy, bare_proxy=True)}")
         else:
             bus.write("FastGithub 未运行，改用镜像 / 直连")
 
@@ -270,7 +299,12 @@ def update_checkout(
             extra_config=route.extra_config,
         )
         if not fetched.ok:
-            bus.write(f"该路线失败：{fetched.summary()}")
+            summary = fetched.summary()
+            if route.extra_config and proxy:
+                # Git may echo the literal configuration, including a bare proxy
+                # login that is ambiguous outside this context.
+                summary = summary.replace(proxy, redact_url_credentials(proxy, bare_proxy=True))
+            bus.write(f"该路线失败：{summary}")
             continue
         merged = run_git(
             repo,

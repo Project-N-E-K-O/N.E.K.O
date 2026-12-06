@@ -21,6 +21,10 @@ from pathlib import Path
 from .config import LauncherConfig
 
 
+class StateLoadError(RuntimeError):
+    """An existing state record could not be read safely."""
+
+
 @dataclasses.dataclass
 class LaunchState:
     deps_pending: bool = False
@@ -40,22 +44,31 @@ class LaunchState:
             return cls()
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
             return cls()
+        except (OSError, ValueError) as exc:
+            raise StateLoadError(f"无法读取启动状态 {path}：{exc}") from exc
         if not isinstance(raw, dict):
-            return cls()
-        node_pending = raw.get("node_deps_pending")
-        if not isinstance(node_pending, dict):
-            # Older state files have no such field; treat it as empty.
-            node_pending = {}
+            raise StateLoadError(f"启动状态格式不正确：{path}")
+        # Missing keys are valid for older records; malformed values must not
+        # silently discard outstanding work.
+        node_pending = raw.get("node_deps_pending", {})
+        if (
+            not isinstance(node_pending, dict)
+            or any(not isinstance(value, bool) for value in node_pending.values())
+            or not isinstance(raw.get("pending_update_base", ""), str)
+            or any(
+                not isinstance(raw.get(key, False), bool)
+                for key in ("deps_pending", "frontend_pending", "static_build_stale")
+            )
+        ):
+            raise StateLoadError(f"启动状态格式不正确：{path}")
         return cls(
-            deps_pending=bool(raw.get("deps_pending")),
-            frontend_pending=bool(raw.get("frontend_pending")),
-            node_deps_pending={
-                str(key): bool(value) for key, value in node_pending.items() if isinstance(key, str)
-            },
-            pending_update_base=str(raw.get("pending_update_base") or ""),
-            static_build_stale=bool(raw.get("static_build_stale")),
+            deps_pending=raw.get("deps_pending", False),
+            frontend_pending=raw.get("frontend_pending", False),
+            node_deps_pending=node_pending,
+            pending_update_base=raw.get("pending_update_base", ""),
+            static_build_stale=raw.get("static_build_stale", False),
         )
 
     def save(self, path: Path | None) -> None:
