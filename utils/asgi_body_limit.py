@@ -202,13 +202,6 @@ class InboundBodySizeLimitMiddleware:
                 return override
         return self.max_body_bytes
 
-    def _is_bounded_multipart(self, content_type: bytes) -> bool:
-        """Whether the multipart-specific size policy applies to this body."""
-        return (
-            self.max_multipart_body_bytes is not None
-            and content_type.strip().lower().startswith(b"multipart/")
-        )
-
     def _exceeds_limit(
         self,
         content_length: bytes | None,

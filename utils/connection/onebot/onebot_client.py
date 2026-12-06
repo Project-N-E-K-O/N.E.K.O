@@ -933,19 +933,6 @@ class OneBotClient(NapCatActionsMixin, ConnectionBase):
         except asyncio.TimeoutError:
             return None
 
-    def _check_at_bot(self, raw_msg: Dict[str, Any]) -> bool:
-        """Check whether the message @-mentions the bot."""
-        message = raw_msg.get("message", [])
-        if isinstance(message, list):
-            for seg in message:
-                if seg.get("type") == "at":
-                    at_qq = seg.get("data", {}).get("qq")
-                    if at_qq == "all":
-                        return True
-                    if str(at_qq) == str(raw_msg.get("self_id")):
-                        return True
-        return False
-
     _SENT_MSG_TTL_SECONDS = 3600  # sent-message IDs cached for 1 hour
 
     def record_sent_message_id(self, message_id: str) -> None:
@@ -1136,8 +1123,6 @@ class OneBotClient(NapCatActionsMixin, ConnectionBase):
             raise
         finally:
             self._pending_actions.pop(echo, None)
-        if self.logger:
-            self.logger.debug(f"Sent segmented private message to {user_id}")
 
     async def send_private_record(self, user_id: str, file_uri: str, *, reply_message_id: str = "") -> Optional[str]:
         """Send a private-message voice note."""
@@ -1187,8 +1172,6 @@ class OneBotClient(NapCatActionsMixin, ConnectionBase):
             raise
         finally:
             self._pending_actions.pop(echo, None)
-        if self.logger:
-            self.logger.debug(f"Sent segmented group message to {group_id}")
 
     async def send_group_poke(self, group_id: str, user_id: str) -> bool:
         """Send a group poke via the NapCat ``send_poke`` extension action (not in v11).

@@ -45,9 +45,8 @@ BASE_INTENTS = (1 << 25) | (1 << 12)
 #: the ``extra_intents`` argument; the event types remain registered so wired
 #: consumers start working the moment the operator opts in.
 
-#: Rich-media ``file_type`` values of the upload interfaces.
+#: Rich-media ``file_type`` values of the upload interfaces (2 = video, unused).
 FILE_TYPE_IMAGE = 1
-FILE_TYPE_VIDEO = 2
 FILE_TYPE_VOICE = 3
 FILE_TYPE_FILE = 4
 

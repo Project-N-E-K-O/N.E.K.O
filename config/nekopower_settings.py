@@ -2471,8 +2471,6 @@ DSH_VERSION = "0.2.1rc2"
 """The release of ``deepseek-harness-runtime-bin`` on PyPI that is downloaded
 and driven. Another version found on the disk is not used."""
 
-DSH_PACKAGE = "deepseek-harness-runtime-bin"
-
 DSH_WHEELS: dict[str, dict[str, str | int]] = {
     "win-x64": {
         "file": "deepseek_harness_runtime_bin-0.2.1rc2-py3-none-win_amd64.whl",
@@ -2859,9 +2857,6 @@ MESSENGER_OWNER_INBOX_TTL_SECONDS = 24 * 3_600.0
 
 MESSENGER_OWNER_INBOX_MAX_VIEWS = 3
 """Legacy default for the ``owner_inbox_messages.max_views`` column; peeking is read-only, so unacknowledged notes decay by TTL or the 20-item FIFO cap, not by peek count."""
-
-MESSENGER_CHANNEL_EXPERIENCE_MAX_ACTIVE = 40
-"""Independent active card cap for ``kind='channel'`` shared experience cards."""
 
 # Cross-session ``message_session`` / ``ask_session`` of messenger dialogue sessions
 # run through the same paths as task agents' and share their hourly caps, cooldown

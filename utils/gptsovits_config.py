@@ -17,7 +17,6 @@
 
 from __future__ import annotations
 
-import ipaddress
 from urllib.parse import urlparse, urlunparse
 
 
@@ -52,19 +51,6 @@ def resolve_worker_gsv_api_url(config_manager) -> str:
     """
     tts_config = config_manager.get_model_api_config("tts_custom") or {}
     return normalize_gsv_api_url(tts_config.get("base_url"))
-
-
-def is_local_http_url(url: str | None) -> bool:
-    parsed = urlparse(str(url or "").strip())
-    if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return False
-    host = parsed.hostname.strip().lower()
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
 
 
 def is_valid_http_url(url: str | None) -> bool:

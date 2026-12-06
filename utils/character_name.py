@@ -112,18 +112,6 @@ def count_character_name_units(name: str) -> int:
     return sum(1 if ord(ch) <= 0x7F else 2 for ch in name)
 
 
-def trim_character_name_to_max_units(name: str, max_units: int) -> str:
-    units = 0
-    out = []
-    for ch in str(name or ""):
-        inc = 1 if ord(ch) <= 0x7F else 2
-        if units + inc > max_units:
-            break
-        out.append(ch)
-        units += inc
-    return "".join(out)
-
-
 def _is_space_separator(ch: str) -> bool:
     return unicodedata.category(ch) == "Zs"
 

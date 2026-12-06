@@ -692,18 +692,6 @@ class AudioProcessor:
             self._clear_rnnoise_evidence()
         logger.info(f"🎤 Noise reduction {'enabled' if enabled else 'disabled'}")
     
-    def set_agc_enabled(self, enabled: bool) -> None:
-        """Enable or disable AGC."""
-        self.agc_enabled = enabled
-        if enabled:
-            self._agc_gain = 1.0  # Reset gain when re-enabling
-        logger.info(f"🎤 AGC {'enabled' if enabled else 'disabled'}")
-    
-    def set_limiter_enabled(self, enabled: bool) -> None:
-        """Enable or disable Limiter."""
-        self.limiter_enabled = enabled
-        logger.info(f"🎤 Limiter {'enabled' if enabled else 'disabled'}")
-    
     def _apply_agc(self, audio: np.ndarray) -> np.ndarray:
         """
         Apply Automatic Gain Control to normalize audio levels.
