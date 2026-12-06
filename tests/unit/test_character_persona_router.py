@@ -1481,7 +1481,8 @@ async def test_persona_selection_real_change_still_clears_recent(second_preset, 
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_reselecting_same_preset_over_synced_override_still_clears_recent():
+@pytest.mark.parametrize("stored_source", ["chat_sync", "self_settings"])
+async def test_reselecting_same_preset_over_synced_override_still_clears_recent(stored_source):
     with TemporaryDirectory() as td:
         config_manager = _make_config_manager(Path(td))
         with patch("utils.config_manager._config_manager", config_manager):
@@ -1491,7 +1492,7 @@ async def test_reselecting_same_preset_over_synced_override_still_clears_recent(
                 _DummyRequest({"preset_id": "frail_younger_sister", "source": "settings", "i18n_language": "zh-CN"}),
             )
             characters = config_manager.load_characters()
-            characters["猫娘"][name]["_reserved"]["persona_override"]["source"] = "chat_sync"
+            characters["猫娘"][name]["_reserved"]["persona_override"]["source"] = stored_source
             config_manager.save_characters(characters)
             _seed_recent(recent_path)
 
@@ -1677,3 +1678,71 @@ async def test_failed_persona_change_before_refresh_does_not_rebuild_session():
             init_one_catgirl.assert_not_awaited()
             override = config_manager.load_characters()["猫娘"][name]["_reserved"]["persona_override"]
             assert override["preset_id"] == "frail_younger_sister"
+
+
+
+async def _fail_change_and_its_rollback_refresh(router_module, init_one_catgirl, name, preset_id):
+    """Fail a full-path change after the refresh, and fail the rollback rebuild too."""
+    calls = {"n": 0}
+
+    async def _init(char_name, is_new=False):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("rebuild failed")
+
+    init_one_catgirl.side_effect = _init
+    await router_module.request_current_character_persona_reselect()
+    with patch.object(router_module, "clear_manual_personality_reselect", side_effect=RuntimeError("boom")):
+        with pytest.raises(RuntimeError, match="boom"):
+            await router_module.update_character_persona_selection(
+                name,
+                _DummyRequest({"preset_id": preset_id, "source": "manual_reselect", "i18n_language": "zh-CN"}),
+            )
+    assert calls["n"] == 2
+    init_one_catgirl.side_effect = None
+    init_one_catgirl.reset_mock()
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_same_preset_reselect_refreshes_when_rollback_rebuild_failed():
+    with TemporaryDirectory() as td:
+        config_manager = _make_config_manager(Path(td))
+        with patch("utils.config_manager._config_manager", config_manager):
+            router_module, init_one_catgirl, name, recent_path = await _setup_persona_recent_case(config_manager)
+            same_request = {"preset_id": "frail_younger_sister", "source": "settings", "i18n_language": "zh-CN"}
+            await router_module.update_character_persona_selection(name, _DummyRequest(same_request))
+            await _fail_change_and_its_rollback_refresh(
+                router_module, init_one_catgirl, name, "empathetic_older_sister"
+            )
+
+            await router_module.update_character_persona_selection(name, _DummyRequest(same_request))
+            init_one_catgirl.assert_awaited_once_with(name, is_new=False)
+
+            # Once the runtime is rebuilt, the shortcut applies again.
+            init_one_catgirl.reset_mock()
+            _seed_recent(recent_path)
+            await router_module.update_character_persona_selection(name, _DummyRequest(same_request))
+            init_one_catgirl.assert_not_awaited()
+            assert json.loads(recent_path.read_text(encoding="utf-8")) == _SYNTHETIC_RECENT
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_clear_without_override_refreshes_when_rollback_rebuild_failed():
+    with TemporaryDirectory() as td:
+        config_manager = _make_config_manager(Path(td))
+        with patch("utils.config_manager._config_manager", config_manager):
+            router_module, init_one_catgirl, name, recent_path = await _setup_persona_recent_case(config_manager)
+            await _fail_change_and_its_rollback_refresh(
+                router_module, init_one_catgirl, name, "empathetic_older_sister"
+            )
+            assert "persona_override" not in config_manager.load_characters()["猫娘"][name].get("_reserved", {})
+
+            result = await router_module.clear_character_persona_selection(name)
+            assert result["success"] is True
+            init_one_catgirl.assert_awaited_once_with(name, is_new=False)
+
+            init_one_catgirl.reset_mock()
+            await router_module.clear_character_persona_selection(name)
+            init_one_catgirl.assert_not_awaited()
