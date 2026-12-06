@@ -332,8 +332,9 @@ class LLMSessionManager(
         # Realtime turns that called a tool, and which turn continues which
         # after such a call (ToolCallingMixin._link_tool_continuation).
         self._tool_call_turn_ids = {}
-        # Tool calls that arrived so far (ToolCallingMixin._on_tool_call).
-        self._tool_call_arrivals = 0
+        # Provisional acted marks of calls under a name another source holds
+        # (ToolCallingMixin._on_tool_call); the turn counts them as acted.
+        self._turn_provisional_acts = set()
         self._tool_continued_from = {}
         # Bumped by every toolkit music stop: a play still resolving drops.
         self._toolkit_music_stop_generation = 0

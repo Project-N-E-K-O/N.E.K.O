@@ -501,7 +501,8 @@ def test_a_plugin_call_marks_its_turn_before_waiting(monkeypatch):
     seen = []
 
     async def bubble(_on):
-        seen.append(mgr._turn_acted_through_tools)
+        # What a turn end queued now would read (TurnMixin._close_turn_tool_state).
+        seen.append(bool(mgr._turn_acted_through_tools) or bool(getattr(mgr, "_turn_provisional_acts", None)))
 
     mgr._push_focus_thinking = bubble
     _call(mgr, {"component": "music", "action": "status"})
@@ -551,24 +552,39 @@ def test_a_plugin_taking_the_name_does_not_mark_a_turn_started_meanwhile(monkeyp
     assert mgr._turn_acted_through_tools is False
 
 
-def test_taking_back_a_provisional_mark_keeps_another_calls_action(monkeypatch):
-    # Call A waits under a plugin's name; call B of the same turn arrives
-    # and acts; the plugin leaves and the built-in status runs for A.
+@pytest.mark.parametrize("b_acts", [True, False], ids=["b-acts", "b-only-looks-up"])
+def test_taking_back_a_provisional_mark_touches_only_that_call(monkeypatch, b_acts):
+    # Call A waits under a plugin's name; call B of the same turn runs
+    # meanwhile; the plugin leaves and the built-in status runs for A.
+    from main_logic.tool_calling import ToolDefinition
+
     mgr = _manager()
     _playing(mgr)
     mgr._register_toolkit_tool()
     builtin = mgr.tool_registry.get(TOOLKIT_TOOL_NAME)
     _plugin_toolkit(mgr)
+    mgr.tool_registry.register(ToolDefinition(
+        name="other_tool", description="o", parameters={}, handler=lambda arguments: {"ok": True},
+        metadata={"source": "plugin"},
+    ))
+    if not b_acts:
+        monkeypatch.setattr(type(mgr), "_only_looks_up", lambda self, name: name == "other_tool")
     mgr._turn_has_spoken = False
+    calls = []
 
     async def bubble(_on):
-        mgr._tool_call_arrivals += 1  # B arrived
-        mgr._turn_acted_through_tools = True  # and acted
-        mgr.tool_registry.register(builtin, replace=True)
+        if not calls:
+            calls.append("B")
+            mgr._turn_has_spoken = True
+            await mgr._on_tool_call(ToolCall(name="other_tool", arguments={}, call_id="cB"))
+            mgr.tool_registry.register(builtin, replace=True)
 
     mgr._push_focus_thinking = bubble
     _call(mgr, {"component": "music", "action": "status"})
-    assert mgr._turn_acted_through_tools is True
+    from main_logic.core.turn import TurnMixin
+
+    mgr._drop_tool_wait_bubble = lambda: None
+    assert TurnMixin._close_turn_tool_state(mgr) is b_acts
 
 
 def test_a_call_with_a_reply_owner_keeps_its_owner_when_an_inject_window_opens(monkeypatch):

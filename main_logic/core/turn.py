@@ -1370,8 +1370,12 @@ class TurnMixin:
         speak afterwards. getattr defaults guard managers built without
         ``__init__`` (bare test managers).
         """
-        acted = bool(getattr(self, "_turn_acted_through_tools", False))
+        acted = bool(getattr(self, "_turn_acted_through_tools", False)) or bool(
+            getattr(self, "_turn_provisional_acts", None)
+        )
         self._turn_acted_through_tools = False
+        # Provisional marks of calls still waiting (ToolCallingMixin._on_tool_call).
+        self._turn_provisional_acts = set()
         self._turn_has_spoken = False
         # The user's words belong to the turn they started. A later turn she
         # starts herself (a report, a greeting) must not hand them on with a
