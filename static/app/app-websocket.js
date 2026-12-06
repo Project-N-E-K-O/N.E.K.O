@@ -1204,9 +1204,12 @@
             var loader = window.__nekoJukeboxLoader;
             if (loader && typeof loader.hasControlOwner === 'function' && loader.hasControlOwner()) return true;
             var state = window.Jukebox && window.Jukebox.State;
-            // isPlaying also covers a jukebox song on music_ui's shared
-            // player (no State.player) and one still loading its dance.
-            return !!(state && (state.player || state.isPlaying || state.isVMDPlaying));
+            // What plays, not what exists: State.player outlives a stop, and a
+            // second stop through the jukebox's own path would cut short the
+            // idle-animation restore the first one started. isPlaying also
+            // covers a song on music_ui's shared player and one still loading
+            // its dance.
+            return !!(state && (state.isPlaying || state.isPaused || state.isVMDPlaying));
         } catch (_) {
             return false;
         }
