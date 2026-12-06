@@ -369,13 +369,15 @@ async def test_decision_http_client_keeps_idle_connections_open():
 @pytest.mark.asyncio
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("endpoint", "beta_header"),
+    ("endpoint", "dialect", "beta_header"),
     [
-        ("https://ark.cn-beijing.volces.com/api/v1/systemone", True),
-        ("https://api.siliconflow.cn/v1/systemone", False),
+        # By the slot's provider (Doubao on Ark), not the address.
+        ("https://ark.cn-beijing.volces.com/api/v1/systemone", "doubao", True),
+        ("https://ark.cn-beijing.volces.com/api/v1/systemone", "", False),
+        ("https://api.siliconflow.cn/v1/systemone", "silicon", False),
     ],
 )
-async def test_systemone_adds_the_ark_beta_header_only_for_ark(endpoint, beta_header):
+async def test_systemone_adds_the_ark_beta_header_only_for_ark(endpoint, dialect, beta_header):
     from utils.decision_client import BoolQuestion, SystemOneAdapter
 
     sent: list[dict] = []
@@ -387,7 +389,7 @@ async def test_systemone_adds_the_ark_beta_header_only_for_ark(endpoint, beta_he
     with patch("utils.decision_client.adapters._post_decision_request", _post):
         resp = await SystemOneAdapter("systemone").execute(
             state="s", questions={"t": BoolQuestion(instructions="ok?")}, model="m",
-            base_url="", api_key="sk", decision_url=endpoint,
+            base_url="", api_key="sk", decision_url=endpoint, api_protocol=dialect,
         )
     assert resp.answers["t"].probability == pytest.approx(0.8)
     assert sent[0]["Authorization"] == "Bearer sk"

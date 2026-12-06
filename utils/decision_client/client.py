@@ -379,6 +379,7 @@ class DecisionClient:
                             decision_url=decision_url,
                             provider_type=provider_type,
                             timeout=timeout,
+                            api_protocol=cfg.get("api_protocol"),
                         ),
                         timeout=timeout,
                     )

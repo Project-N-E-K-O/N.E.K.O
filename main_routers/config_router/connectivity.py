@@ -683,6 +683,7 @@ async def _test_decision_endpoint(
                 "api_key": api_key,
                 "decision_protocol": resolved_protocol,
                 "decision_url": url if url.rstrip("/").lower().endswith(("/systemone", "/decisions")) else "",
+                **({"api_protocol": dialect} if dialect else {}),
             },
             timeout=10.0,
             allow_fallback=False,
