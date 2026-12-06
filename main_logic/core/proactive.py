@@ -4887,25 +4887,6 @@ class ProactiveMixin:
                 n += 1
         return n
 
-    def _retract_topic_hook_snapshots(self, callbacks: list) -> int:
-        """Mark in-flight topic-hook snapshot entries retracted + ack False so the
-        text delivery path drops them and ``TopicHookPool`` retries on a text
-        session. This is the voice-specific subset of the broader topic release
-        gate: a snapshot held by an in-flight ``trigger_agent_callbacks`` is in
-        neither pending queue, so the voice-start sweep can't reach it. Returns
-        the number retracted."""
-        n = 0
-        for cb in callbacks:
-            if (
-                isinstance(cb, dict)
-                and cb.get("channel") == "topic_hook"
-                and not cb.get(DELIVERY_RETRACTED_KEY)
-            ):
-                resolve_callback_delivery_ack(cb, False)
-                cb[DELIVERY_RETRACTED_KEY] = True
-                n += 1
-        return n
-
     def _enforce_agent_callback_queue_limit(self, max_items: int) -> list:
         """Drop the oldest safely retractable callbacks above ``max_items``.
 

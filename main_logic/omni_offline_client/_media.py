@@ -589,10 +589,6 @@ class _MediaMixin:
                 return False
             return True
 
-    def has_pending_images(self) -> bool:
-        """Check if there are pending images waiting to be sent."""
-        return len(self._pending_images) > 0
-
     def discard_cached_visual_context(self) -> None:
         """Forget the staged proactive screenshot after screen consent is revoked.
 

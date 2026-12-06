@@ -1231,42 +1231,6 @@ class ToolCallingMixin:
         ]
         return block.text, kept_ids
 
-    @classmethod
-    def _render_recall_block(
-        cls,
-        results: list,
-        _lang: str,
-        *,
-        fallback_nearest: bool = False,
-        window_listing: bool = False,
-    ) -> str:
-        """Render recall hits through the shared entry point, with a header.
-
-        Format: ``1. [fact/about user] text  (2026-05-01, 23 days ago)``, under an
-        i18n overview line.
-
-        No line building happens here. ``memory.recall_render`` is the one
-        place recall results become prompt text — it owns the label table,
-        the time anchor and the token budgets, and it owns them once so
-        this side and the QQ plugin's ``render_relevant_memory`` cannot
-        drift apart (issue #2588; the two used to be hand-written twins).
-        This method supplies the locale and the overview line, which the
-        entry point charges to the same budget because it lands in the same
-        string the model reads.
-
-        Entry count here comes from hybrid_recall's fusion cap rather than
-        the plugin's limit=5, so this is the side where the block cap
-        actually binds.
-
-        Deliberately synchronous, and called through ``asyncio.to_thread``
-        — see the caller.
-        """  # noqa: DOCSTRING_CJK
-        text, _kept_ids = cls._render_recall_block_with_ids(
-            results, _lang, fallback_nearest=fallback_nearest,
-            window_listing=window_listing,
-        )
-        return text
-
     async def _sync_tools_to_active_session(self, *, raise_on_failure: bool = False) -> None:
         """Sync the registry's current state to all active clients.
 

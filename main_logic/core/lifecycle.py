@@ -38,9 +38,6 @@ from main_logic.provider_failure_signals import (
 from main_logic.proactive_delivery import (
     DELIVERY_RETRACTED_KEY,
     PASSIVE_MEDIA_BUDGET_DEFERRED_KEY,
-    PASSIVE_MEDIA_MAX_RETRIES,
-    PASSIVE_MEDIA_RETRY_KEY,
-    PASSIVE_MEDIA_TRANSIENT_KEY,
     SWAP_PRIME_DELIVERY_CLAIM_KEY,
     resolve_callback_delivery_ack,
 )
@@ -49,7 +46,6 @@ from config.prompts.prompts_sys import get_context_summary_ready, normalize_sys_
 from utils.config_manager import _as_bool, ensure_default_yui_voice_for_free_api
 from utils.language_utils import normalize_language_code, get_global_language_full
 from utils.game_route_state import get_active_game_route_generation_identity
-from queue import Empty
 from uuid import uuid4
 import httpx
 from ._shared import (
@@ -1231,12 +1227,9 @@ class LifecycleMixin:
             # it accumulates nominal 50ms intervals, while event-loop stalls or oversleep can put real
             # elapsed time seconds ahead, overestimating budget and permitting up to 12s of ASR
             # connection work, delivering the replacement acknowledgment after frontend timeout (Codex P2).
-            _wait_started = time.monotonic()
-            _waited = 0.0
             response_deadline = deadline - (0.25 if request_id is not None else 0)
             while self._starting_session_count > 0 and asyncio.get_running_loop().time() < response_deadline:
                 await asyncio.sleep(0.05)
-                _waited += 0.05
                 if not inflight_is_current():
                     await fail_deduped_request()
                     return True

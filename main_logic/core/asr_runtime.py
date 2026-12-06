@@ -13,19 +13,15 @@ symbols lazily through function-local ``from . import asr_runtime`` imports.
 
 from __future__ import annotations
 
-from main_logic.voice_turn.transcript_admission import assess_transcript, TranscriptDisposition
+from main_logic.voice_turn.transcript_admission import assess_transcript
 
 import asyncio
-import bisect
 import json
 import math
-import os
 import struct
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, ClassVar, Collection, Literal
-
-from websockets import exceptions as web_exceptions
 
 from main_logic.asr_client import (
     AsrConfigRead,
@@ -40,11 +36,9 @@ from main_logic.asr_client.runtime import (
     IndependentAsrRuntime,
     SpeakerShadowFactory,
 )
-from main_logic.asr_client.lifecycle import VoiceLifecycleState
 from main_logic.voice_input import (
     BuiltinVoiceInputConsumer,
     VoiceInputConsumerCapabilities,
-    VoiceInputDispatchResult,
     VoiceInputRegistry,
 )
 from main_logic.voice_input.consumers import (
@@ -58,31 +52,24 @@ from main_logic.voice_input.activation import (
     ActivationState,
     AudioFrame,
     OutputCommit,
-    OutputOrigin,
 )
 from main_logic.voice_input.preview import preview_isolation_registry
 from .voice_readiness import VoiceReadinessControl
 from main_logic.voice_input.wake_word.transcript import (
     _WakeNameCorrection,
-    correct_wake_name_prefix,
 )
 from main_logic.voice_turn.contracts import (
     AsrFailureEvent,
     AsrLifecycleNotification,
     AsrStatusEvent,
-    AsrSubmitStatus,
     PreserveUnsentPrefix,
     VoicePartialEvent,
     VoiceIngressToken,
     VoiceTranscriptEvent,
     VoiceTurnToken,
 )
-from main_logic.omni_realtime_client._response_arbiter import (
-    ResponseAdmissionRejected,
-)
 from main_logic.voice_turn.activity_evidence import RnnoiseEvidence
 from main_logic.voice_turn.audio_input import (
-    ProcessedVoiceFrame,
     VoiceInputAudioPipeline,
 )
 from utils.conversation_settings_constants import (
@@ -93,14 +80,10 @@ from main_logic import core as _core_facade
 
 from ._shared import logger
 from .multimodal_turn import (
-    _MAX_PRERECORD_VISUAL_VALIDATIONS,
-    _MAX_LIVE_TURN_RECORDS,
     _ONSET_TRUST_WINDOW_S,
     MultimodalTurn,
     _CoreMultimodalTurnRecord,
     _IndependentVisualFrame,
-    multimodal_turn_after_revocation,
-    multimodal_turn_consent_unrevoked,
 )
 from main_logic.voice_input.activation.wiring import (
     VoiceSessionActivationFactory,
@@ -110,17 +93,10 @@ from main_logic.voice_input.activation.wiring import (
 from main_logic.voice_input.interception import (
     ActiveSessionInterceptionBridge,
     ActiveSessionInterceptionFactory,
-    InterceptionDecision,
     InterceptionInstallation,
-    InterceptionInstallationState,
     InterceptionResult,
-    InterceptionOutputKind,
-    InterceptionDeliveryReceipt,
-    InterceptionDeliveryStage,
 )
-from main_logic.voice_turn.audio_delivery import (
-    AudioDeliveryTag, AudioDeliverySpan, observe_delivery_spans, notify_delivery_observers,
-)
+from main_logic.voice_turn.audio_delivery import AudioDeliveryTag
 from main_logic.voice_input.interception_output_state import InterceptionOutputState
 from . import asr_activation as _asr_activation
 from . import asr_audio_ingress as _asr_audio_ingress
