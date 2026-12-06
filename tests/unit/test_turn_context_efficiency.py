@@ -561,7 +561,7 @@ async def test_a_cancelled_embedding_keeps_the_slot_until_it_drains(tmp_path):
     )
     drained = asyncio.Event()
 
-    async def embed_batch(texts):
+    async def embed_batch(texts, *, purpose):
         try:
             await asyncio.sleep(10)
         except asyncio.CancelledError:
@@ -608,14 +608,14 @@ async def test_a_timed_out_knowledge_query_skips_the_other_material_type(tmp_pat
 
         scanned: list[tuple[str, ...]] = []
         release = threading.Event()
-        real = query_module.semantic_candidates
+        real = query_module.pack_semantic_matches
 
         def slow_scan(*args, **kwargs):
-            scanned.append(tuple(kwargs.get("allowed_pack_ids", ())))
+            scanned.append(tuple(kwargs.get("pack_ids", ())))
             release.wait(5)
             return real(*args, **kwargs)
 
-        patcher = patch.object(query_module, "semantic_candidates", slow_scan)
+        patcher = patch.object(query_module, "pack_semantic_matches", slow_scan)
         patcher.start()
         result = await service.turn_context(text="我想多了解一点神明", budget_ms=300)
         assert result["result"] == "timeout"

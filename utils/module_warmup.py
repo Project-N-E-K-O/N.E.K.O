@@ -78,11 +78,6 @@ MAIN_SERVER_WARMUP: tuple[str, ...] = (
     "pyncm_async",
     "bs4",
     "bilibili_api",
-    # Compiling 21 banned-topic templates (four with ~51KB regex source each) took
-    # 294-298ms. Previously at config/prompts/prompts_directives module scope, this occupied
-    # memory_server's eager import chain before port binding. After making it lazy,
-    # warm it here so first directive extraction need not wait.
-    "config.prompts.prompts_directives:DIRECTIVE_PATTERNS",
 )
 
 # Encoder-only warmup shared by memory_server and main_server on a dedicated daemon
@@ -98,7 +93,7 @@ TOKENIZER_WARMUP: tuple[str, ...] = (
 MEMORY_SERVER_WARMUP: tuple[str, ...] = TOKENIZER_WARMUP
 
 # Entry -> name of the gate deciding whether the current configuration needs it.
-# Entries absent here are always warmed: openai, the directive patterns, and
+# Entries absent here are always warmed: openai, and
 # pyncm_async / bs4, which chat song requests (/api/music/search and
 # /api/music/play/netease) import on the event loop whatever the proactive
 # settings say, and no switch turns that off.

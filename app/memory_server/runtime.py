@@ -84,6 +84,7 @@ _CHARACTER_WRITE_ROUTES: tuple[tuple[str, frozenset[str]], ...] = (
     ("/process/", frozenset({"POST"})),
     ("/renew/", frozenset({"POST"})),
     ("/settle/", frozenset({"POST"})),
+    ("/replay_character_outbox/", frozenset({"POST"})),
     # Reflection synthesis and surfaced cooldown registration also write reflections.json /
     # surfaced.json under character directories; late post-deletion writes recreate old identities.
     ("/reflect/", frozenset({"POST"})),
@@ -109,6 +110,8 @@ _CHARACTER_SCOPED_WRITE_OPS = frozenset({
     "scoped_mentions",
     # Visit remember-as-diary fact writes (OD-16 v4).
     "visit_facts",
+    # Verified Owner DM Stage-1 fact extraction (Decision 1C).
+    "owner_dm_extract",
     # Theater forgetting changes recent and time indexes; it must share the fence during character deletion.
     "theater/forget",
     # Retracting a declined archive capsule writes recent and the time index too.
@@ -531,6 +534,7 @@ async def reload_memory_components(
     resume_derived_task_names: set[str] | None = None,
     resume_derived_task_generations: dict[str, int] | None = None,
     release_derived_task_claims: dict[str, set[str]] | None = None,
+    replay_released_outbox: bool = False,
 ):
     """Reload memory component config (used after a new character is created)
 
@@ -692,7 +696,7 @@ async def reload_memory_components(
                 # Claim release and explicit new-identity resume finalize release transactions and cannot
                 # depend on manager reload success. Release by token, preserving same-name concurrent
                 # transactions' publication holds.
-                from . import review
+                from . import outbox_infra, review
 
                 try:
                     for name in sorted(requested_claim_releases):
@@ -701,6 +705,11 @@ async def reload_memory_components(
                                 name,
                                 token,
                             )
+                        # An abort/rollback may have cancelled durable work.
+                        # Queue its replay when admission reopens, even if the
+                        # requester timed out or the component rebuild failed.
+                        if replay_released_outbox:
+                            outbox_infra._schedule_resumed_outbox_replay(name)
                     for name in sorted(requested_resume_names):
                         await review.resume_character_derived_task_admission(
                             name,
@@ -772,7 +781,11 @@ async def release_character_resources(
     # The publication hold above prevents queued/new work from reopening the
     # engine. Requests admitted before the hold keep their request-local lease;
     # drain them and their spawned post-turn tasks before disposing any manager.
-    from . import post_turn
+    from . import outbox_infra, post_turn
+
+    # A cloud download can reopen the same name without a publication hold.
+    # Its new roster may be visible before an earlier replay scan finishes.
+    outbox_infra._invalidate_resumed_outbox_replays(lanlan_name)
 
     # One budget for the whole release: drain plus both lock waits must fit caller
     # timeouts, or abandoned/compensated calls still dispose in the background.
@@ -804,6 +817,8 @@ async def release_character_resources(
             lanlan_name,
             derived_task_claim_token,
         )
+        if holding_publication:
+            outbox_infra._schedule_resumed_outbox_replay(lanlan_name)
         logger.warning("[MemoryServer] 释放角色 %s 中止：%s", lanlan_name, message)
         return JSONResponse(
             {
@@ -832,6 +847,8 @@ async def release_character_resources(
             if not review.is_character_derived_task_claim_active(
                 lanlan_name, derived_task_claim_token,
             ):
+                if holding_publication:
+                    outbox_infra._schedule_resumed_outbox_replay(lanlan_name)
                 logger.warning(
                     "[MemoryServer] 角色 %s 的释放声明已被撤回，跳过 dispose",
                     lanlan_name,
@@ -863,16 +880,7 @@ async def release_character_resources(
                     "derived_task_claim_token": derived_task_claim_token,
                 }
             except Exception as exc:
-                if derived_task_claim_token:
-                    await review.release_character_derived_task_admission_claim(
-                        lanlan_name,
-                        derived_task_claim_token,
-                    )
-                logger.warning("[MemoryServer] 释放角色 %s 的 SQLite 引擎失败: %s", lanlan_name, exc)
-                return JSONResponse(
-                    {"status": "error", "character_name": lanlan_name, "message": str(exc)},
-                    status_code=500,
-                )
+                return await _fail_release(str(exc), 500)
         finally:
             _reload_lock.release()
     finally:
@@ -1523,6 +1531,10 @@ async def startup_event_handler():
     # Same floor as the main server: Python's default (cpu + 4) leaves low-end machines
     # with a handful of workers shared by every to_thread read and lock wait.
     configure_default_executor(asyncio.get_running_loop(), logger=logger)
+    # This process is the directive store's writer; only the writer rewrites
+    # old directive files on disk (memory.user_directives schema-2 migration).
+    from memory.user_directives import enable_on_disk_migration
+    enable_on_disk_migration()
     # Logged before the storage gate so limited-mode boots carry it too.
     _log_startup_identity()
     blocking_reason = get_storage_startup_blocking_reason(_config_manager)
@@ -1765,10 +1777,12 @@ async def reload_config(request: Request):
                 and isinstance(tokens, list)
             )
         } if isinstance(raw_claim_releases, dict) else {}
+        replay_released_outbox = isinstance(payload, dict) and payload.get("replay_released_outbox") is True
         success = await reload_memory_components(
             resume_derived_task_names=resume_names,
             resume_derived_task_generations=resume_generations,
             release_derived_task_claims=claim_releases,
+            replay_released_outbox=replay_released_outbox,
         )
         if success:
             return {"status": "success", "message": "配置已重新加载"}
@@ -1777,3 +1791,13 @@ async def reload_config(request: Request):
     except Exception as e:
         logger.error(f"重新加载配置时出错: {e}", exc_info=True)
         return {"status": "error", "message": str(e)}
+
+
+@app.post("/replay_character_outbox/{lanlan_name}")
+async def replay_character_outbox(lanlan_name: str):
+    """Schedule pending work after the caller commits or rolls back a character change."""
+    from . import outbox_infra
+
+    name = validate_lanlan_name(lanlan_name)
+    outbox_infra._schedule_resumed_outbox_replay(name)
+    return {"status": "success"}

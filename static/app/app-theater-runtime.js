@@ -609,13 +609,38 @@
         }
         return suggestions.slice(0, 3);
     }
+    // Curtain show running and actually shown: in this page, or in a window that answers the
+    // curtain heartbeat. A chat page open on its own keeps its suggestion buttons.
+    function galShowActive() {
+        var c = window.nekoGalCurtain;
+        if (!state.active || !c || typeof c.state !== 'function') return false;
+        var s = c.state();
+        // Only this page's show: after a snapshot of another theater window moved the curtain to
+        // that show, this one keeps its buttons. A curtain without a session yet (first moment of
+        // a show) still counts, as before.
+        return !!(s.active && s.host && (!s.sessionId || !state.sessionId || String(s.sessionId) === String(state.sessionId)));
+    }
+    // A real decision: the opening route choice, or an invitation the player may accept.
+    function galDecision() {
+        return state.phase === 'awaiting_player' && (state.invitationAcceptanceAvailable || state.revision === 0)
+            && presentationSuggestedInputs().length > 0;
+    }
+    // The chat box always shows the whole conversation, curtain or not:
+    // narration (in brackets), the player's lines and hers.
+    function visibleHistory() { return state.history.slice(); }
+    // Curtain show: the chat box has no suggestion buttons. Choices float over the scene only
+    // at a real decision (publishGalChoices); on other turns the player types freely.
+    // Without a curtain show the buttons are shown as before.
+    function visibleSuggestions() {
+        return galShowActive() ? [] : presentationSuggestedInputs();
+    }
     function presentation() {
         return {
             active: state.active,
             phase: state.phase,
             storyTitle: state.storyTitle,
-            history: state.history.slice(),
-            suggestedInputs: presentationSuggestedInputs(),
+            history: visibleHistory(),
+            suggestedInputs: visibleSuggestions(),
             busy: ['loading', 'evaluating', 'ending', 'returning_selector'].indexOf(state.phase) >= 0,
             sessionEnded: state.sessionStatus === 'ended',
             errorMessage: state.errorMessage,
@@ -624,7 +649,93 @@
             ordinaryDraftRestore: state.ordinaryDraftRestore
         };
     }
+    // ---------------------------------------------------------------- Curtain show: the box in her window
+    // Desktop: static/theater/curtain/mirror.js in the pet window shows this same furball box on
+    // her layer while a curtain show runs (no curtain hole, no trail when dragged). While it is
+    // alive this window mirrors its view props there and stays hidden; input comes back.
+    // The channel is opened on first use (the first stage message of a show), not at page load.
+    // The pet window's mirror.js only loads after that message, so its 'alive' / 'sync' always
+    // find the channel open.
+    var mirrorChan = null, mirrorAliveAt = 0, mirrorHidden = false, mirrorLast = '', mirrorWatch = 0;
+    function openMirrorChannel() {
+        if (mirrorChan || typeof BroadcastChannel === 'undefined') return mirrorChan;
+        try { mirrorChan = new BroadcastChannel('neko-gal-mirror'); } catch (_) { mirrorChan = null; }
+        if (mirrorChan) mirrorChan.onmessage = onMirrorMessage;
+        return mirrorChan;
+    }
+    function mirrorActive() {
+        var c = window.nekoGalCurtain;
+        return !!(state.active && mirrorChan && Date.now() - mirrorAliveAt < 3500
+            && c && typeof c.enabled === 'function' && c.enabled() && desktopRuntimeRole() === 'compact');
+    }
+    function mirrorProps(viewProps) {
+        if (!mirrorActive()) { if (mirrorHidden) releaseMirror(); return; }
+        // The session is part of the key: a replaced session with identical props still reaches the mirror.
+        var key = state.sessionId + '\u0001' + JSON.stringify(viewProps);
+        if (key !== mirrorLast) {
+            mirrorLast = key;
+            // The session travels with the box, and comes back with every input from it.
+            try { mirrorChan.postMessage({ t: 'props', props: viewProps, sessionId: state.sessionId }); } catch (_) {}
+        }
+        if (!mirrorHidden && state.phase !== 'loading') {
+            mirrorHidden = true;
+            window.__nekoGalChatHidden = true;
+            // The pet window may go silent (renderer hung or crashed, no 'alive' with on: false)
+            // while the show waits for input or a click, when nothing renders: bring this window
+            // back on its own instead of leaving it hidden. releaseMirror() is idempotent and sends 'stop'.
+            window.clearInterval(mirrorWatch);
+            mirrorWatch = window.setInterval(function () {
+                if (!mirrorHidden) { window.clearInterval(mirrorWatch); mirrorWatch = 0; return; }
+                if (!mirrorActive()) releaseMirror();
+            }, 1000);
+            try { var c = window.nekoChatWindow; if (c && typeof c.hide === 'function') c.hide(); } catch (_) {}
+        }
+    }
+    function releaseMirror() {
+        mirrorLast = '';
+        window.clearInterval(mirrorWatch); mirrorWatch = 0;
+        // Named, so a box showing another theater window's show stays up.
+        if (mirrorChan) { try { mirrorChan.postMessage({ t: 'stop', sessionId: state.sessionId }); } catch (_) {} }
+        if (!mirrorHidden) return;
+        mirrorHidden = false;
+        window.__nekoGalChatHidden = false;
+        try { var c = window.nekoChatWindow; if (c && typeof c.show === 'function') c.show(); } catch (_) {}
+    }
+    function onMirrorMessage(ev) {
+        var m = ev && ev.data || {};
+        if (m.t === 'alive') {
+            // The pet window's heartbeat names the show on its curtain: another theater window's
+            // show does not keep this one hidden (its watchdog brings it back).
+            // A heartbeat naming no show comes from a pet window whose curtain is not showing one
+            // (e.g. a page pinned to another character): it does not take the box either.
+            if (!m.sessionId || !state.sessionId || String(m.sessionId) !== String(state.sessionId)) return;
+            var was = mirrorActive();
+            mirrorAliveAt = Date.now();
+            // The pet window dropped the box (curtain closed there): bring this window back.
+            if (m.on === false && mirrorHidden && state.active) {
+                mirrorHidden = false; window.__nekoGalChatHidden = false; mirrorLast = '';
+                window.clearInterval(mirrorWatch); mirrorWatch = 0;
+                try { var cw = window.nekoChatWindow; if (cw && typeof cw.show === 'function') cw.show(); } catch (_) {}
+            }
+            if (state.active && !was && mirrorActive()) { mirrorLast = ''; render(); }
+            return;
+        }
+        if (m.t === 'dropped') {
+            // The pet window's curtain let go of this show: show the chat window again now. Its
+            // heartbeat no longer names this show, so the box is not taken back until it does.
+            if (m.sessionId && String(m.sessionId) === String(state.sessionId)) { mirrorAliveAt = 0; releaseMirror(); }
+            return;
+        }
+        if (!state.active) return;
+        if (m.t === 'sync') { mirrorLast = ''; render(); return; }
+        // Inputs name the session whose box they came from; another runtime's are not ours.
+        if (m.sessionId && state.sessionId && String(m.sessionId) !== String(state.sessionId)) return;
+        if (m.t === 'submit' && m.text) submitFromHost(m.text);
+        else if (m.t === 'choice' && m.text) submitSuggestedFromHost(m.text);
+        else if (m.t === 'end') runtime.requestEnd();
+    }
     function render() {
+        publishGalChoices();
         var chatHost = host();
         if (!chatHost || typeof chatHost.setViewProps !== 'function') return false;
         if (state.active) captureChatSurfaceMode(chatHost);
@@ -633,12 +744,14 @@
         var compactState = state.active && canInput && !externallyLocked ? 'input' : 'default';
         // 先让宿主知道剧场已接管，再把输入区设为可见：否则 goodbye 状态下的“恢复输入区”
         // 会在剧场投影生效前为普通聊天请求一次 Galgame 选项。
-        chatHost.setViewProps({
+        var viewProps = {
             theaterPresentation: presentation(),
             chatSurfaceMode: 'compact',
             compactChatState: compactState,
             composerDisabled: externallyLocked || (state.active && !canInput)
-        });
+        };
+        chatHost.setViewProps(viewProps);
+        mirrorProps(viewProps);
         claimComposerVisibility(chatHost);
         // 打字机每个字都会渲染；openWindow 会重挂窗口并重新请求普通 Galgame 选项，每个 Session 只需打开一次。
         if (state.active && !state.windowClaimed && typeof chatHost.openWindow === 'function') {
@@ -697,7 +810,9 @@
             }, 100);
         });
     }
-    function applySnapshot(snapshot) {
+    // options.resumed: a saved session continued or restored after a reload; no opening
+    // performance follows, so the curtain stage brings her in at once instead of waiting for a line.
+    function applySnapshot(snapshot, options) {
         var session = snapshot.session || {};
         var participants = snapshot.participants || {};
         state.storyId = String(session.story_package_id || state.storyId);
@@ -711,6 +826,9 @@
         // 服务端剧场信号按响应里的原始猫娘名登记；退出时只释放这一个角色，不回退到展示占位名。
         state.activityCatgirlName = String(participants.catgirl_name || '').trim();
         state.scene = snapshot.scene || null;
+        emitStage('snapshot', { storyId: state.storyId, sessionId: state.sessionId, storyTitle: String(snapshot.story_title || state.storyTitle || ''),
+                                scene: state.scene, catgirlName: String(participants.catgirl_name || ''),
+                                resumed: !!(options && options.resumed), userLaunch: !!(options && options.userLaunch) });
         state.storyTitle = String(snapshot.story_title || state.storyTitle || state.storyId);
         state.suggestedInputs = Array.isArray(snapshot.suggested_inputs) ? snapshot.suggested_inputs.map(String) : [];
         state.invitationAcceptanceAvailable = snapshot.invitation_acceptance_available === true;
@@ -769,12 +887,23 @@
             return token === state.queueToken;
         }
         var characters = Array.from(separator + text);
+        // galTyping names the block that is typing: a cancelled block that returns late (after
+        // the next reply started typing) clears only its own mark, never the newer one's.
+        var typing = {};
+        galTyping = typing;
+        function doneTyping() { if (galTyping === typing) galTyping = null; }
         for (var index = 0; index < characters.length; index += 1) {
-            if (token !== state.queueToken) return false;
+            if (token !== state.queueToken) { doneTyping(); return false; }
+            if (galTypeFast) {
+                entry.text += characters.slice(index).join('');
+                render();
+                break;
+            }
             entry.text += characters[index];
             render();
-            if (!await wait(TYPEWRITER_INTERVAL_MS, token)) return false;
+            if (!await wait(TYPEWRITER_INTERVAL_MS, token)) { doneTyping(); return false; }
         }
+        doneTyping();
         return token === state.queueToken;
     }
     async function playDialogue(group, block, blockIndex, revision, token) {
@@ -813,6 +942,7 @@
     }
     function skipPlayback() {
         if (!state.active || state.phase !== 'performing' || !committedSnapshot) return false;
+        galAdvancePending = false; galTypeFast = false;
         var speechIds = currentSpeechAllowlist();
         state.queueToken += 1;
         publishSpeechAllowlist();
@@ -830,10 +960,87 @@
         render();
         return true;
     }
+    // Theater curtain (static/theater/curtain/curtain.js): backdrop / illustrations / cut-ins behind her
+    // during a show. Fire-and-forget events; without the curtain loaded they have no effect.
+    // On desktop the theater runs in its own chat window and she is in the pet window: a
+    // same-origin BroadcastChannel carries the events there too. Both curtain channels are opened
+    // by the first stage message, so a window that never runs a show opens neither.
+    var stageChannel = null;
+    function openStageChannel() {
+        if (stageChannel || typeof BroadcastChannel === 'undefined') return stageChannel;
+        try { stageChannel = new BroadcastChannel('neko-gal-curtain'); } catch (_) { stageChannel = null; }
+        if (stageChannel) stageChannel.addEventListener('message', function (ev) { galStageMessage(ev && ev.data); });
+        return stageChannel;
+    }
+    window.addEventListener('neko:gal-stage-input', function (ev) { galStageMessage(ev && ev.detail); });
+    function emitStage(kind, detail) {
+        openStageChannel(); openMirrorChannel();
+        // Every stage message names its session, so a curtain or a second theater window can tell
+        // this show's traffic from another one's.
+        var payload = Object.assign({ kind: kind, sessionId: state.sessionId }, detail || {});
+        try { window.dispatchEvent(new CustomEvent('neko:theater-stage', { detail: payload })); } catch (_) {}
+        if (stageChannel) { try { stageChannel.postMessage(payload); } catch (_) {} }
+    }
+    // ---------------------------------------------------------------- Curtain show: click to advance, floating choices
+    // The furball box keeps showing the conversation; during a curtain show the next line
+    // waits for a click (on the scene in the character's window, or on the box here),
+    // and choices only appear at a real decision, floating over the scene (curtain.js).
+    var galAdvanceWaiter = null, galAdvancePending = false, galTyping = null, galTypeFast = false, galChoiceKey = '';
+    function galRequestAdvance() {
+        if (!state.active || state.phase !== 'performing') return;
+        if (galTyping) { galTypeFast = true; return; }
+        if (galAdvanceWaiter) { var w = galAdvanceWaiter; galAdvanceWaiter = null; w(); return; }
+        galAdvancePending = true;
+    }
+    function waitGalAdvance(token) {
+        if (!galShowActive()) return Promise.resolve(token === state.queueToken);
+        if (galAdvancePending) { galAdvancePending = false; return Promise.resolve(token === state.queueToken); }
+        emitStage('waiting', { on: true });
+        return new Promise(function (resolve) {
+            var timer = 0;
+            function done() {
+                window.clearInterval(timer);
+                // A newer wait may already be registered (after a skip): leave its marker alone.
+                var current = galAdvanceWaiter === done || galAdvanceWaiter === null;
+                if (galAdvanceWaiter === done) galAdvanceWaiter = null;
+                if (current) emitStage('waiting', { on: false });
+                resolve(token === state.queueToken);
+            }
+            galAdvanceWaiter = done;
+            timer = window.setInterval(function () { if (!galShowActive() || token !== state.queueToken) done(); }, 1000);
+        });
+    }
+    function publishGalChoices() {
+        var list = state.active && galShowActive() && galDecision() ? presentationSuggestedInputs() : [];
+        var key = list.join('\u0001');
+        if (key === galChoiceKey) return;
+        galChoiceKey = key;
+        emitStage('choices', { options: list });
+    }
+    function galStageMessage(m) {
+        if (!m || !state.active) return;
+        // Clicks and choices name the show they were made in; another session's are not ours.
+        if (m.sessionId && state.sessionId && String(m.sessionId) !== String(state.sessionId)) return;
+        if (m.kind === 'advance') galRequestAdvance();
+        else if (m.kind === 'choose' && m.text) submitSuggestedFromHost(String(m.text));
+    }
+    // Clicking the furball box's conversation also advances.
+    document.addEventListener('click', function (e) {
+        if (!galShowActive() || state.phase !== 'performing') return;
+        var t = e.target;
+        if (t && t.closest && t.closest('#react-chat-window-root') && !t.closest('input, textarea, button, a, [role="button"]')) galRequestAdvance();
+    }, true);
     async function playPerformance(performance, revision, options) {
         var token = ++state.queueToken;
+        // A click during the previous performance's last line must not skip this one's first wait.
+        galAdvancePending = false; galTypeFast = false;
         publishSpeechAllowlist();
         var groups = performanceHistoryGroups(performance, options && options.displayPhase || 'ordinary');
+        emitStage('performance', {
+            storyId: state.storyId, sessionId: state.sessionId, revision: revision, scene: state.scene,
+            phase: options && options.displayPhase || 'ordinary', catgirlName: state.catgirlName,
+            groups: groups.map(function (g) { return { type: g.type, text: historyGroupText(g) }; })
+        });
         var nextSuggestedInputs = state.suggestedInputs.slice();
         state.phase = 'performing'; state.suggestedInputs = []; render();
         if (options && options.playerInput && !options.playerAlreadyShown) {
@@ -846,6 +1053,7 @@
         for (var groupIndex = 0; groupIndex < groups.length; groupIndex += 1) {
             var group = groups[groupIndex];
             var historyId = historyBaseId + '-' + groupIndex;
+            galTypeFast = false;
             state.history.push(historyEntry(
                 historyId,
                 group.type,
@@ -855,6 +1063,7 @@
                 'streaming'
             ));
             render();
+            emitStage('line', { revision: revision, index: groupIndex, type: group.type, text: historyGroupText(group) });
             var speechPromise = null;
             for (var itemIndex = 0; itemIndex < group.blocks.length; itemIndex += 1) {
                 var item = group.blocks[itemIndex];
@@ -876,6 +1085,8 @@
             var completedEntry = state.history.find(function (entry) { return entry.id === historyId; });
             if (completedEntry) completedEntry.status = 'sent';
             render();
+            // Curtain show: the next line waits for a click on the scene or the dialog box.
+            if (groupIndex < groups.length - 1 && !await waitGalAdvance(token)) return;
         }
         if (state.sessionStatus === 'ended') {
             if (state.scene && state.scene.ending) state.history.push(historyEntry('ending-' + state.sessionId, 'ending', endingCardTitle(state.scene.ending)));
@@ -965,7 +1176,8 @@
         var nextSessionId = String(message.session_id);
         if (!isCurrentLaunch(launchToken, nextStoryId, nextSessionId)) return false;
         state.tokenUsage = message.token_usage || null;
-        applySnapshot(snapshot);
+        // userLaunch: the player started / continued this show from the selector just now.
+        applySnapshot(snapshot, { resumed: message.launch_action === 'continue', userLaunch: true });
         state.history = buildCommittedHistory(snapshot);
         if (snapshot.end_receipt_id) state.pendingEnd = {
             story_id: state.storyId, session_id: state.sessionId, revision: state.revision,
@@ -1332,6 +1544,10 @@
         }
         if (state.active && state.phase !== 'loading') claimAudioPlayback();
         state.queueToken += 1;
+        if (state.active) emitStage('end', { reason: reason || 'clear', sessionId: state.sessionId });
+        releaseMirror();
+        galAdvancePending = false; galTypeFast = false; galChoiceKey = '';
+        if (galAdvanceWaiter) { var galW = galAdvanceWaiter; galAdvanceWaiter = null; galW(); }
         state.active = false; state.phase = 'inactive'; state.history = []; state.suggestedInputs = [];
         state.invitationAcceptanceAvailable = false;
         state.playerName = ''; state.catgirlName = ''; state.activityCatgirlName = ''; state.activityClaimId = ''; state.windowClaimed = false;
@@ -1390,12 +1606,29 @@
         } catch (_) {}
         return true;
     }
+    // selectorElsewhere: the curtain's pet window already opened the selector inside the player's
+    // own confirm click (desktop). This window has no handle to it and no user gesture to open
+    // one, so the receipt goes over the page channel instead; the selector asks again with
+    // 'theater:selector-ready' once it has loaded.
+    // Handed from requestEnd to returnToSelector. Each requestEnd keeps its own value
+    // (selectorElsewhere) and sets this right before its synchronous returnToSelector call,
+    // so a second requestEnd entering while the first awaits /end cannot change the first's.
+    var endSelectorElsewhere = false;
     function returnToSelector(receipt, clearReason, preparedSelector) {
+        var selectorElsewhere = endSelectorElsewhere;
+        endSelectorElsewhere = false;
         state.pendingEnd = receipt || state.pendingEnd;
         state.sessionStatus = 'ended';
         state.phase = 'returning_selector';
         state.errorMessage = '';
         render();
+        if (!preparedSelector && selectorElsewhere) {
+            var relayedReceipt = state.pendingEnd;
+            sendPendingEnd(null);
+            clear(clearReason);
+            pendingSelectorEnd = relayedReceipt ? {target: null, receipt: relayedReceipt} : null;
+            return true;
+        }
         var selectorTarget = preparedSelector || openSelector(state.pendingEnd);
         if (!selectorTarget) {
             // 已退出 Session 只能从选剧页继续；本体保留只读历史和返回按钮作为恢复入口。
@@ -1417,7 +1650,8 @@
         return true;
     }
     function sendPendingEnd(target) {
-        var receipt = pendingSelectorEnd && pendingSelectorEnd.target === target
+        // A receipt handed over by broadcast (target null) goes to whichever selector asks for it.
+        var receipt = pendingSelectorEnd && (pendingSelectorEnd.target === target || pendingSelectorEnd.target === null)
             ? pendingSelectorEnd.receipt : state.pendingEnd;
         if (!receipt) return;
         var content = Object.assign({ action: 'theater:post-end', message_id: createId('theater_post_end_') }, receipt);
@@ -1452,9 +1686,18 @@
         return !!result && (result.reason === 'numeric_base_revision_mismatch'
             || result.reason === 'numeric_base_lifecycle_revision_mismatch');
     }
-    async function requestEnd() {
+    async function requestEnd(options) {
         if (!state.active || endConfirmationPending) return false;
+        // The theater curtain asks the player in the window that is actually on top
+        // and hands over the answer; this runtime then skips its own dialog.
+        var preConfirmed = !!(options && options.confirmed === true);
+        // The curtain opens/focuses the selector inside its own confirm click (a later
+        // window.open would be blocked by the desktop window policy) and hands it over.
+        var handedSelector = options && options.selector || null;
+        // Desktop relay: the selector was opened in the pet window (see returnToSelector).
+        var selectorElsewhere = !!(options && options.selectorElsewhere === true);
         if (state.sessionStatus === 'ended' || state.phase === 'ended') {
+            endSelectorElsewhere = selectorElsewhere;
             return returnToSelector(state.pendingEnd, 'natural-ending-return');
         }
         var requestedStoryId = state.storyId;
@@ -1468,9 +1711,9 @@
         }
         endConfirmationPending = true;
         var confirmed = false;
-        var preparedSelector = null;
+        var preparedSelector = handedSelector;
         try {
-            confirmed = await confirmEnd(function () {
+            confirmed = preConfirmed || await confirmEnd(function () {
                 // 必须在确认按钮的原始点击事件里取得窗口句柄；等待结束接口后再打开会被桌面窗口策略拦截。
                 if (isSameSession()) preparedSelector = openSelector();
             });
@@ -1489,6 +1732,7 @@
             return true;
         }
         if (state.sessionStatus === 'ended' || state.phase === 'ended') {
+            endSelectorElsewhere = selectorElsewhere;
             return returnToSelector(state.pendingEnd, 'natural-ending-return', preparedSelector);
         }
         var endToken = {};
@@ -1532,6 +1776,7 @@
                     story_id: state.storyId, session_id: state.sessionId, revision: state.revision,
                     end_receipt_id: refreshed.end_receipt_id, archive_request_id: refreshed.archive_request_id || ''
                 } : state.pendingEnd;
+                endSelectorElsewhere = selectorElsewhere;
                 return returnToSelector(endedReceipt, 'user-ended', preparedSelector);
             }
             requestedRevision = state.revision;
@@ -1569,6 +1814,7 @@
             archive_request_id: result.archive_request_id || ''
         };
         state.revision = result.session.revision;
+        endSelectorElsewhere = selectorElsewhere;
         return returnToSelector(receipt, 'user-ended', preparedSelector);
     }
     async function restorePointer() {
@@ -1594,7 +1840,7 @@
             }
             if (restoreLaunchEpoch !== launchEpoch) return;
             if (!snapshot.ok || !snapshot.session) { try { window.sessionStorage.removeItem(POINTER_KEY); } catch (_) {} return; }
-            applySnapshot(snapshot);
+            applySnapshot(snapshot, { resumed: true });
             if (snapshot.end_receipt_id) state.pendingEnd = {
                 story_id: state.storyId,
                 session_id: state.sessionId,
@@ -1726,6 +1972,8 @@
             return true;
         },
         requestEnd: requestEnd,
+        // Re-render when the curtain starts/stops showing a picture (narration visibility follows it).
+        refresh: function () { if (state.active) render(); },
         skipPlayback: skipPlayback,
         clear: clear,
         getState: function () { return Object.assign({}, state, { history: state.history.slice() }); }

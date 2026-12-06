@@ -99,6 +99,13 @@
       >
         <!-- Plugin-supplied text: plain-text interpolation only, never v-html. -->
         <p class="hosted-surface-frame__confirm-message">{{ dialog.message }}</p>
+        <ul
+          v-if="dialog.fileNames.length"
+          class="hosted-surface-frame__confirm-files"
+          data-testid="parse-document-confirm-files"
+        >
+          <li v-for="(name, index) in dialog.fileNames" :key="index">{{ name }}</li>
+        </ul>
         <template #footer>
           <el-button :data-testid="`${dialog.testIdPrefix}-cancel`" @click="dialog.cancel">
             {{ t('common.cancel') }}
@@ -119,6 +126,11 @@ import { useI18n } from 'vue-i18n'
 import { Document, Loading, WarningFilled } from '@element-plus/icons-vue'
 import { callPluginHostedSurfaceAction, getPluginHostedSurfaceContext, getPluginHostedSurfaceSource, parseHostedDocument } from '@/api/plugins'
 import { loadTsxRenderer, loadMarkdownRenderer } from '@/components/plugin/hosted/rendererModules'
+import {
+  MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE,
+  PARSE_DOCUMENT_COLLECT_MS,
+  acquireHostedDocumentParseSlot,
+} from '@/components/plugin/hosted/hostedDocumentParse'
 import { NO_DESKTOP_BRIDGE, openExternalUrl, openVerifiedLocalPath, resolvePathWithinRoots } from '@/utils/openExternal'
 import { PANEL_FILL_HEIGHT } from '@/utils/constants'
 import type { PluginUiSurface } from '@/types/api'
@@ -213,22 +225,57 @@ let componentMounted = false
 // unmount) and nobody is waiting for an answer; 'timeout' means its deadline
 // passed while still open.
 type HostedConfirmOutcome = 'confirm' | 'user_cancel' | 'host_cancel' | 'timeout'
-type PendingHostedConfirm = {
+type HostedConfirmEntry = {
   requestId: string
+  // parseDocument only: the file name shown in the dialog.
+  fileName: string
+  resolve: (outcome: HostedConfirmOutcome) => void
+}
+// An action confirmation has one entry. A parseDocument confirmation collects
+// the calls that arrive within PARSE_DOCUMENT_COLLECT_MS of the first one (one
+// call per file from the same user action) and is shown only after that, so
+// the list on screen is exactly what "confirm" allows. Later calls never join
+// a confirmation that is already shown. The object is replaced on every change
+// so the shallowRef re-renders the dialog.
+type PendingHostedConfirm = {
   token: number
   title: string
+  // Action confirmations only; a parseDocument message is built from entries.
   message: string
+  pluginId: string
   testIdPrefix: string
   kind: 'parseDocument' | 'action'
+  entries: HostedConfirmEntry[]
+  collecting: boolean
   accept: () => void
   cancel: () => void
-  resolve: (outcome: HostedConfirmOutcome) => void
+  dispose: () => void
 }
 let hostedConfirmToken = 0
 const pendingHostedConfirm = shallowRef<PendingHostedConfirm | null>(null)
-const activeHostedConfirmDialogs = computed(() => (
-  pendingHostedConfirm.value ? [pendingHostedConfirm.value] : []
-))
+const activeHostedConfirmDialogs = computed(() => {
+  const pending = pendingHostedConfirm.value
+  if (!pending || pending.collecting || !pending.entries.length) return []
+  let message = pending.message
+  let fileNames: string[] = []
+  if (pending.kind === 'parseDocument') {
+    if (pending.entries.length === 1) {
+      message = t('plugins.ui.parseDocumentConfirm', { plugin: pending.pluginId, file: pending.entries[0].fileName })
+    } else {
+      message = t('plugins.ui.parseDocumentConfirmBatch', { plugin: pending.pluginId, count: pending.entries.length })
+      fileNames = pending.entries.map((entry) => entry.fileName)
+    }
+  }
+  return [{
+    token: pending.token,
+    title: pending.title,
+    message,
+    fileNames,
+    testIdPrefix: pending.testIdPrefix,
+    accept: pending.accept,
+    cancel: pending.cancel,
+  }]
+})
 // Directories this plugin's panel may open, taken only from the host's own
 // context reads. Never from the panel's messages.
 let openPathRoots: string[] | null = null
@@ -272,6 +319,9 @@ function showHostMessage(type: 'warning' | 'error', message: string) {
   })
 }
 const hostedDocumentControllers = new Map<string, AbortController>()
+// parseDocument requests of this surface from the confirmation until the
+// response: they count toward MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE.
+const activeHostedDocumentRequests = new Set<string>()
 const hostedActionControllers = new Map<string, AbortController>()
 const contextControllers = new Set<AbortController>()
 let contextQueue: Promise<unknown> = Promise.resolve()
@@ -283,9 +333,21 @@ function settlePendingHostedConfirm(
   const current = pendingHostedConfirm.value
   if (!current) return
   if (filter?.token !== undefined && current.token !== filter.token) return
-  if (filter?.requestId !== undefined && current.requestId !== filter.requestId) return
-  pendingHostedConfirm.value = null
-  current.resolve(outcome)
+  let settled = current.entries
+  let remaining: HostedConfirmEntry[] = []
+  if (filter?.requestId !== undefined) {
+    // Only that request leaves; the rest of a parseDocument batch stays open.
+    settled = current.entries.filter((entry) => entry.requestId === filter.requestId)
+    if (!settled.length) return
+    remaining = current.entries.filter((entry) => entry.requestId !== filter.requestId)
+  }
+  if (remaining.length) {
+    pendingHostedConfirm.value = { ...current, entries: remaining }
+  } else {
+    pendingHostedConfirm.value = null
+    current.dispose()
+  }
+  for (const entry of settled) entry.resolve(outcome)
 }
 
 function releasePendingHostedConfirm(requestIdToCancel?: string) {
@@ -302,6 +364,8 @@ function openHostedConfirm(options: {
   message: string
   testIdPrefix: string
   kind: 'parseDocument' | 'action'
+  // parseDocument only.
+  fileName?: string
   // When set, the dialog closes itself with 'timeout' at this time.
   deadline?: number
 }): Promise<HostedConfirmOutcome> {
@@ -311,20 +375,41 @@ function openHostedConfirm(options: {
     const timer = deadline === undefined
       ? undefined
       : window.setTimeout(() => settlePendingHostedConfirm('timeout', { token }), Math.max(0, deadline - Date.now()))
+    const collectTimer = options.kind === 'parseDocument'
+      ? window.setTimeout(() => {
+        const current = pendingHostedConfirm.value
+        if (current?.token === token) pendingHostedConfirm.value = { ...current, collecting: false }
+      }, PARSE_DOCUMENT_COLLECT_MS)
+      : undefined
     pendingHostedConfirm.value = {
-      requestId: options.requestId,
       token,
       title: options.title,
       message: options.message,
+      pluginId: props.pluginId,
       testIdPrefix: options.testIdPrefix,
       kind: options.kind,
-      accept: () => settlePendingHostedConfirm('confirm', { token }),
+      entries: [{ requestId: options.requestId, fileName: options.fileName ?? '', resolve }],
+      collecting: collectTimer !== undefined,
+      accept: () => {
+        // The dialog is not rendered while collecting; refuse a stray accept.
+        if (pendingHostedConfirm.value?.collecting) return
+        settlePendingHostedConfirm('confirm', { token })
+      },
       cancel: () => settlePendingHostedConfirm('user_cancel', { token }),
-      resolve: (outcome) => {
+      dispose: () => {
         if (timer !== undefined) window.clearTimeout(timer)
-        resolve(outcome)
+        if (collectTimer !== undefined) window.clearTimeout(collectTimer)
       },
     }
+  })
+}
+
+// Adds a parseDocument call to the confirmation that is still collecting
+// calls from the same user action. Callers check that it is collecting.
+function joinParseDocumentConfirm(requestId: string, fileName: string): Promise<HostedConfirmOutcome> {
+  return new Promise<HostedConfirmOutcome>((resolve) => {
+    const current = pendingHostedConfirm.value!
+    pendingHostedConfirm.value = { ...current, entries: [...current.entries, { requestId, fileName, resolve }] }
   })
 }
 
@@ -926,64 +1011,113 @@ async function handleHostedRequest(data: any) {
         respond({ ok: false, error: 'Only PDF and DOCX documents are supported.', code: 'unsupported_document' })
         return
       }
-      if (pendingHostedConfirm.value) {
+      const pendingConfirm = pendingHostedConfirm.value
+      if (pendingConfirm?.kind === 'action') {
         respond({
           ok: false,
           // Code kept for existing parseDocument callers; only the text says why.
-          error: pendingHostedConfirm.value.kind === 'parseDocument'
-            ? 'Document parsing confirmation is already pending.'
-            : 'Another confirmation is already pending.',
+          error: 'Another confirmation is already pending.',
           code: 'document_parse_permission_denied',
         })
         return
       }
-      const requestedTimeoutMs = Number(data.timeoutMs)
-      const timeoutMs = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0 ? requestedTimeoutMs : 30000
-      const requestDeadline = Date.now() + timeoutMs
-      const safeFileName = String(file.name || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 255)
-      const confirmOutcome = await openHostedConfirm({
-        requestId,
-        title: t('common.confirm'),
-        message: t('plugins.ui.parseDocumentConfirm', { plugin: props.pluginId, file: safeFileName }),
-        testIdPrefix: 'parse-document-confirm',
-        kind: 'parseDocument',
-      })
-      // No dialog deadline here: the expired-deadline check below answers.
-      if (!isCurrentRequest() || confirmOutcome === 'host_cancel' || confirmOutcome === 'timeout') {
-        return
-      }
-      if (confirmOutcome === 'user_cancel') {
+      if (pendingConfirm && !pendingConfirm.collecting) {
+        // The user is already looking at a list; this call must not ride on
+        // that answer. The plugin can ask again from a new user action.
         respond({
           ok: false,
-          error: 'Document parsing was cancelled by the user.',
-          code: 'document_parse_permission_denied',
+          error: 'A document parsing confirmation is already open.',
+          code: 'document_parse_busy',
         })
         return
       }
-      const remainingTimeoutMs = requestDeadline - Date.now()
-      if (remainingTimeoutMs <= 0) {
-        respond({ ok: false, error: 'Document parsing timed out.', code: 'document_parse_timeout' })
+      if (activeHostedDocumentRequests.has(requestId)) {
+        respond({
+          ok: false,
+          error: 'A document parsing request with this requestId is already in progress.',
+          code: 'document_parse_busy',
+        })
         return
       }
-      const controller = new AbortController()
-      hostedDocumentControllers.set(requestId, controller)
-      const timeoutId = window.setTimeout(() => controller.abort('timeout'), remainingTimeoutMs)
+      if (activeHostedDocumentRequests.size >= MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE) {
+        respond({
+          ok: false,
+          error: `At most ${MAX_HOSTED_DOCUMENT_PARSES_PER_SURFACE} documents can be waiting or parsing at once.`,
+          code: 'document_parse_busy',
+        })
+        return
+      }
+      activeHostedDocumentRequests.add(requestId)
       try {
-        const parsed = await parseHostedDocument(file, { timeoutMs: remainingTimeoutMs, signal: controller.signal })
-        if (!parsed?.document) throw new Error('Document parser returned an invalid response.')
-        respond({ ok: true, result: parsed.document })
-      } catch (caught: any) {
-        if (controller.signal.aborted && controller.signal.reason === 'timeout') {
+        const requestedTimeoutMs = Number(data.timeoutMs)
+        const timeoutMs = Number.isFinite(requestedTimeoutMs) && requestedTimeoutMs > 0 ? requestedTimeoutMs : 30000
+        const requestDeadline = Date.now() + timeoutMs
+        const safeFileName = String(file.name || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 255)
+        const confirmOutcome = await (pendingConfirm
+          ? joinParseDocumentConfirm(requestId, safeFileName)
+          : openHostedConfirm({
+            requestId,
+            title: t('common.confirm'),
+            message: '',
+            fileName: safeFileName,
+            testIdPrefix: 'parse-document-confirm',
+            kind: 'parseDocument',
+          }))
+        // No dialog deadline here: the expired-deadline check below answers.
+        if (!isCurrentRequest() || confirmOutcome === 'host_cancel' || confirmOutcome === 'timeout') {
+          return
+        }
+        if (confirmOutcome === 'user_cancel') {
+          respond({
+            ok: false,
+            error: 'Document parsing was cancelled by the user.',
+            code: 'document_parse_permission_denied',
+          })
+          return
+        }
+        if (requestDeadline - Date.now() <= 0) {
           respond({ ok: false, error: 'Document parsing timed out.', code: 'document_parse_timeout' })
           return
         }
-        if (controller.signal.aborted) return
-        throw caught
-      } finally {
-        window.clearTimeout(timeoutId)
-        if (hostedDocumentControllers.get(requestId) === controller) {
-          hostedDocumentControllers.delete(requestId)
+        const controller = new AbortController()
+        hostedDocumentControllers.set(requestId, controller)
+        // Time spent waiting for a parse slot counts toward the same deadline.
+        const timeoutId = window.setTimeout(() => controller.abort('timeout'), requestDeadline - Date.now())
+        let releaseSlot: (() => void) | null = null
+        try {
+          releaseSlot = await acquireHostedDocumentParseSlot(controller.signal)
+          // A slot can be granted just before this request is aborted too
+          // (abortAllHostedRequests aborts one request after another).
+          if (!releaseSlot || controller.signal.aborted) {
+            if (controller.signal.reason === 'timeout') {
+              respond({ ok: false, error: 'Document parsing timed out.', code: 'document_parse_timeout' })
+            }
+            return
+          }
+          const remainingTimeoutMs = requestDeadline - Date.now()
+          if (remainingTimeoutMs <= 0) {
+            respond({ ok: false, error: 'Document parsing timed out.', code: 'document_parse_timeout' })
+            return
+          }
+          const parsed = await parseHostedDocument(file, { timeoutMs: remainingTimeoutMs, signal: controller.signal })
+          if (!parsed?.document) throw new Error('Document parser returned an invalid response.')
+          respond({ ok: true, result: parsed.document })
+        } catch (caught: any) {
+          if (controller.signal.aborted && controller.signal.reason === 'timeout') {
+            respond({ ok: false, error: 'Document parsing timed out.', code: 'document_parse_timeout' })
+            return
+          }
+          if (controller.signal.aborted) return
+          throw caught
+        } finally {
+          releaseSlot?.()
+          window.clearTimeout(timeoutId)
+          if (hostedDocumentControllers.get(requestId) === controller) {
+            hostedDocumentControllers.delete(requestId)
+          }
         }
+      } finally {
+        activeHostedDocumentRequests.delete(requestId)
       }
       return
     }
@@ -1286,5 +1420,15 @@ defineExpose({
   line-height: 1.6;
   color: var(--el-text-color-primary);
   word-break: break-word;
+}
+
+.hosted-surface-frame__confirm-files {
+  margin: 8px 0 0;
+  padding-left: 20px;
+  max-height: 160px;
+  overflow-y: auto;
+  line-height: 1.6;
+  color: var(--el-text-color-regular);
+  word-break: break-all;
 }
 </style>

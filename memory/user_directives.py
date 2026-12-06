@@ -22,35 +22,41 @@ Motivation
 The current-round LLM sees the user's original words; no intervention needed
 here. But on the next session restart (archive-triggered / cold start /
 reconnect), that message has long been wiped by ``compress_history`` and the
-model steps on the landmine again. So extracted terms are persisted, and
-``_build_initial_prompt`` splices a block into the system prompt tail at
-startup.
+model steps on the landmine again. So confirmed terms are persisted, and
+``_build_initial_prompt_parts`` splices a block into the session's system
+prompt at startup (after the long-term memory, before the inner thoughts).
+
+Where entries come from
+--------
+- ``source="llm"``: the memory server's post-turn task
+  (``memory.directive_extraction``) runs the model-free prefilter
+  ``has_explicit_ban_cue`` over each ordinary user message and, on a hit, one
+  small background model call that confirms the request and distills the term.
+- ``source="manual"``: the memory browser.
+- ``source="regex"``: written by the retired rule-based extractor. Removed
+  once per file by the schema-2 migration in ``_load_unlocked``.
 
 Two things the startup injection alone does not cover, both wired on top of
 this module:
 - **Mid-session**: the system prompt is built once per session, so a directive
-  recorded at turn N does not reach the prompt until the next rebuild (up to
-  ~10 user turns away via hot-swap). ``mark_pending_injection`` /
-  ``take_pending_injection`` hand the "there is something new" flag to
-  ``main_logic`` (L4), which pushes the rendered block into the live session.
-  This module cannot do that itself — ``memory`` (L3) may not import upward.
+  recorded at turn N does not reach the prompt until the next rebuild.
+  ``take_pending_injection`` tells ``main_logic`` (L4) there is something new,
+  and it writes the rendered block into the next-session cache. Writers live
+  in the memory server while the reader is the main server, so "something
+  new" is read from the file itself: any active entry whose ``last_seen_at``
+  is newer than what this process already handed out (see
+  ``_disk_has_unseen_entries_unlocked``). ``mark_pending_injection`` remains
+  for same-process writers. This module cannot inject itself — ``memory``
+  (L3) may not import upward.
 - **Proactive chat**: its Phase 2 prompt is assembled separately and never went
   through ``_build_initial_prompt``. ``get_active_terms`` feeds both its prompt
-  section and its output-side drop gate.
+  section and its output-side drop gate (``find_directive_term_hits``).
 
 Design notes
 --------
-- **Dispatch entry**: ``dispatch_user_utterance`` fan-out. This module does
-  not register itself (``memory`` may not import ``main_logic``);
-  ``app/runtime_bindings.py`` registers ``_on_user_utterance`` via
-  ``register_user_utterance_sink`` (dedup-on-identity; repeated registration
-  doesn't re-fire).
-- **Extraction**: ``config.prompts.prompts_directives.extract_directives``
-  runs all locales in parallel (mixed Chinese/English speech is common); on a
-  hit the term is cleaned by ``_trim_term``.
-- **Dedup key**: ``(kind, term.casefold())``. Repeated hits → refresh
+- **Dedup key**: ``(kind, _term_key(term))`` (NFKC + casefold). Repeated hits → refresh
   ``last_seen_at`` / ``expire_at`` + ``hit_count += 1``; new entries get stored.
-- **Storage**: ``memory/{name}/user_directives.json``. Schema: see ``_DEFAULT_FILE``.
+- **Storage**: ``memory/{name}/user_directives.json``. Schema: see ``_default_payload``.
   Capped at ``USER_DIRECTIVE_MAX_STORED`` rows; overflow rotates the
   least-recently-seen out (expired rows go first).
 - **TTL**: each record's ``expire_at = last_seen_at + _effective_ttl(hit_count)``
@@ -61,9 +67,10 @@ Design notes
   assembled string (with leading newline), "" when empty. Callers just do
   ``prompt += ...``.
 - **Concurrency**: per-character ``threading.Lock``, pattern copied from
-  ``memory/cursors.py``.
+  ``memory/cursors.py``. Cross-process consistency comes from re-reading the
+  file whenever its ``(mtime_ns, size)`` changes.
 
-What is not extracted
+What is not stored
 ----------
 - Object-less "闭嘴/换话题/shut up": already in this round's context, the
   model sees it; persisting carries no concrete topic, and pushing such intent
@@ -71,19 +78,15 @@ What is not extracted
 - Plain statements like "我不喜欢西瓜" ("I don't like watermelon"): not an
   explicit ban-topic directive; preference extraction belongs to the
   fact/persona pipeline.
-
-False-positive policy
---------
-The regex templates are lenient. Cost of a false kill = the user says an
-equivalent sentence once more; cost of a miss = the user gets offended again —
-so we lean toward over-killing. Terms are stored only when length ∈ [2, 40];
-out-of-range ones are dropped.
+- Terms outside length [2, 40].
 """  # noqa: DOCSTRING_CJK
 from __future__ import annotations
 
 import os
+import re
 import threading
 import time
+import unicodedata
 from typing import Any, Dict, Iterable, List, Optional
 
 from config import (
@@ -93,8 +96,10 @@ from config import (
     USER_DIRECTIVE_TTL_SECONDS,
 )
 from config.prompts.prompts_directives import (
-    extract_directives,
+    close_cjk_gaps,
+    is_semantically_empty_term,
     render_directives_block,
+    term_needs_case_sensitive_match,
 )
 from utils.config_manager import get_config_manager
 from utils.file_utils import atomic_write_json
@@ -104,7 +109,30 @@ logger = get_module_logger(__name__, "Memory")
 
 
 # Disk schema version: bump directive semantic changes; _load_unlocked handles legacy files.
-_SCHEMA_VERSION = 1
+# 2: entries written by the retired rule-based extractor (source "regex", or no
+#    source at all, which predates the field and was always the extractor)
+#    are dropped once when a version-1 file is first read. The version written
+#    back is the idempotency marker: a version-2 file is never filtered again.
+_SCHEMA_VERSION = 2
+_SCHEMA_VERSION_WITHOUT_REGEX = 2
+_RETIRED_SOURCE = "regex"
+# Which source wins when the same term is recorded again: an entry the user
+# typed in by hand must not stay labelled as (and later be cleaned up as)
+# something an extractor guessed.
+_SOURCE_RANK = {"regex": 0, "llm": 1, "manual": 2}
+
+# Only the memory server writes directive files (post-turn extraction, memory
+# browser), so only it rewrites a version-1 file. Other processes (the main
+# server) apply the same filter in memory and leave the file alone: the
+# per-character lock is process-local, and a second writer could put back a
+# stale snapshot over a directive the memory server had just stored.
+_ON_DISK_MIGRATION = False
+
+
+def enable_on_disk_migration() -> None:
+    """Mark this process as the directive store's writer (memory server startup)."""
+    global _ON_DISK_MIGRATION
+    _ON_DISK_MIGRATION = True
 
 _SIDECAR_FILENAME = "user_directives.json"
 
@@ -210,28 +238,263 @@ def _normalize_entry(raw: Any) -> Optional[Dict[str, Any]]:
             "expire_at": expire_at,
             "hit_count": max(1, hit_count),
             "source": raw.get("source") or "regex",
+            **_written_at_field(raw.get("written_at")),
+            **_turn_ids_field(raw.get("turn_ids")),
         }
     except Exception:
         return None
+
+
+def _written_at_field(raw: Any) -> Dict[str, float]:
+    """``{"written_at": x}`` for a usable stored value, else ``{}`` (older files)."""
+    if isinstance(raw, bool):
+        return {}
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return {}
+    return {"written_at": value} if value > 0 else {}
+
+
+# Removals remembered per character for in-flight confirmations.
+_REMOVED_AT_MAX = 64
+
+# A cached read taken within this many seconds of the file's mtime is re-read
+# next time (coarse timestamps can hide a second save; see _cache_trusted).
+_RACY_WINDOW_SECONDS = 2.0
+
+# Smallest step between two ``written_at`` values of one file. Comfortably
+# above float resolution for current epoch seconds (~2.4e-7).
+_WRITE_MARK_STEP = 1e-5
+
+
+# Turns already counted per entry, newest last. An unfinished outbox operation
+# can wait for a replay across any number of later turns, so the window is
+# sized to the entry's own lifetime rather than to "the last few turns": at
+# most one hit per turn and a 30-day lifetime cap make 64 different turns
+# hitting one term while an older operation is still pending implausible,
+# and the list stays a few hundred bytes per entry.
+_TURN_IDS_KEPT = 64
+
+
+def _turn_ids_field(raw: Any) -> Dict[str, List[str]]:
+    """``{"turn_ids": [...]}`` for a usable stored list, else ``{}``."""
+    if not isinstance(raw, list):
+        return {}
+    ids = [item for item in raw if isinstance(item, str) and item][-_TURN_IDS_KEPT:]
+    return {"turn_ids": ids} if ids else {}
+
+
+def _write_mark(entry: Dict[str, Any]) -> float:
+    """When ``entry`` was last written; older files only have ``last_seen_at``."""
+    try:
+        return float(entry.get("written_at") or entry.get("last_seen_at") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _is_regex_free_version(raw: Any) -> bool:
+    """Whether a file's ``version`` says the schema-2 migration already ran."""
+    if isinstance(raw, bool):
+        return False
+    try:
+        return int(raw) >= _SCHEMA_VERSION_WITHOUT_REGEX
+    except (TypeError, ValueError):
+        return False
+
+
+# -- Matching a term against generated text (shared by every hard consumer) --
+#
+# Proactive chat's output gate and recall's shared-experience filter must agree
+# on what "the text mentions a banned topic" means; a second, looser matcher
+# was hiding memories over plain substrings ("it" inside "favorite"). Lives
+# here rather than in main_logic so memory-side consumers can reach it.
+
+# Scripts with/without word boundaries: CJK/kana/Hangul concatenate without spaces, requiring substrings; Latin,
+# Cyrillic/Greek use spaces, so substrings collide inside longer words. Banning ``it``
+# matches ``favorite`` / ``waiting``, silencing all proactive speech (adversarial review
+# dropped 3/3 drafts). If term contains any unspaced-script character, fall back to substrings.
+_BOUNDARYLESS_SCRIPT_RE = re.compile(
+    r"[⺀-鿿぀-ヿ가-힯\uF900-\uFAFFｦ-ﾟ]"
+)
+
+# Word-delimited alphabet: ASCII + extended Latin (Spanish/Portuguese accents) + Greek + Cyrillic.
+# ⚠️ Never use ``\b``: Python ``\w`` includes Han, so ``\b`` never fires between
+# letters and Han; ``今天work很累`` has ``\w`` on both sides of ``work``,
+# and ``\bwork\b`` misses entirely. Mixed-language speech (user says "stop talking about
+# work", character says "今天work怎么样") is common. Check neighboring word
+# characters from the same script family, not generic \w.
+_LATIN_WORD_CHAR = r"0-9A-Za-zÀ-ɏͰ-ϿЀ-ӿ"
+_LATIN_EDGE_RE = re.compile(rf"[{_LATIN_WORD_CHAR}]")
+
+
+
+
+def _english_plural_suffix(term: str) -> str:
+    """Optional regex suffix for the English plural of ``term``'s last word.
+
+    A ban on "horror movie" also covers "Horror movies", "box" covers
+    "boxes". The suffix follows the spelling rule (``es`` after s / x / z /
+    ch / sh, ``s`` otherwise, either after o), so "car" never reaches
+    "cares" and the boundary rule still keeps "it" out of "item".
+    """
+    last = term[-1]
+    if not (last.isascii() and last.isalpha()):
+        return ""
+    lowered = term.lower()
+    if lowered.endswith(("s", "x", "z", "ch", "sh")):
+        return "(?:es)?"
+    if lowered.endswith("o"):
+        return "(?:s|es)?"
+    return "s?"
+
+
+def _normalize_for_match(text: str) -> str:
+    """Compatibility-normalize (NFKC) the copy used for comparison only.
+
+    - Composed and decomposed accents compare equal (``e`` + combining acute
+      vs ``é``), or an accented Spanish/Portuguese ban would never match.
+    - Full-width and half-width forms compare equal (``ＰＳ５`` vs ``PS5``,
+      half-width ``ｶﾀｶﾅ`` vs ``カタカナ``), and compatibility ideographs fold
+      to their unified form: these are the same word written differently.
+    - Side effect: ``①`` / ``™`` / ``㎏`` / superscript digits fold to plain
+      ``1`` / ``TM`` / ``kg`` / digits, which can add a few matches. Acceptable
+      here because the hard gates already lean toward blocking (a false hit
+      costs one skipped line).
+
+    Stored terms, rendered prompts and logs never see this form.
+    """  # noqa: DOCSTRING_CJK
+    return unicodedata.normalize("NFKC", text)
+
+
+def _term_key(term: str) -> str:
+    """Identity of a stored term: ``ＰＳ５`` and ``ps5`` are one entry.
+
+    Same folding the hard gates match with, so a term they treat as one word
+    is stored, refreshed and removed as one entry.
+    """  # noqa: DOCSTRING_CJK
+    return _normalize_for_match(term).casefold()
+
+
+def _term_in_text(term: str, text_prepared: str, *, fold_case: bool = True) -> bool:
+    """Whether ``term`` occurs in a text the caller already normalized.
+
+    Latin/Cyrillic/Greek terms match only when not glued to another letter of
+    the same family; CJK/kana/hangul are written without spaces and can only
+    be matched as substrings.
+
+    ⚠️ ``fold_case`` must agree with how the caller prepared ``text_prepared``:
+    True expects a casefolded text, False expects one that kept its case. A
+    capitalized term (``US``, ``Us``, ``Her``) is a proper name, and matching it
+    case-insensitively would fire on every ordinary ``us`` / ``her`` — see
+    ``term_needs_case_sensitive_match``.
+    """
+    normalized_term = _normalize_for_match(term)
+    folded_term = normalized_term.casefold() if fold_case else normalized_term
+    if not folded_term:
+        return False
+    if _BOUNDARYLESS_SCRIPT_RE.search(folded_term):
+        return close_cjk_gaps(folded_term) in close_cjk_gaps(text_prepared)
+    # ⚠️ Boundaries matter only when both term ends are word-delimited characters. ``my ex`` ends
+    # with letters, fine; a punctuation-ended term places lookarounds outside the punctuation,
+    # nearly always missing. Fall back to substrings, favoring extra blocking.
+    if not (_LATIN_EDGE_RE.match(folded_term[0])
+            and _LATIN_EDGE_RE.match(folded_term[-1])):
+        return folded_term in text_prepared
+    # re already caches compiled patterns; no extra lru_cache.
+    plural = _english_plural_suffix(folded_term)
+    return re.search(
+        rf"(?<![{_LATIN_WORD_CHAR}]){re.escape(folded_term)}{plural}"
+        rf"(?![{_LATIN_WORD_CHAR}])",
+        text_prepared,
+    ) is not None
+
+
+def find_directive_term_hits(text: str, terms: Iterable[str]) -> List[str]:
+    """Banned ``terms`` that ``text`` mentions, in ``terms`` order. Never raises.
+
+    The single matching rule for every hard consumer (proactive output gate,
+    shared-experience recall):
+
+    - Traditional/Simplified folded on both sides (``memory.script_fold``): a
+      ban typed as "遊戲" must still catch "游戏".
+    - Unicode NFKC on both sides, comparison copies only (``_normalize_for_match``).
+    - Word boundaries for Latin/Cyrillic/Greek terms (an English plural
+      ``s`` / ``es`` on the last word still counts), substrings for scripts
+      written without spaces, ignoring whitespace between Han / kana
+      characters (``_term_in_text``).
+    - Bare referents (``这个`` / ``this`` / ``me``) skipped: matching the most
+      common words of a language would silence everything for the directive's
+      whole lifetime (``is_semantically_empty_term``).
+    - Capitalized pronoun-shaped names (``US`` / ``Her``) matched with case,
+      everything else case-insensitively (``term_needs_case_sensitive_match``).
+    """  # noqa: DOCSTRING_CJK
+    if not isinstance(text, str) or not text.strip():
+        return []
+    term_list = [t for t in terms or () if isinstance(t, str) and t.strip()]
+    if not term_list:
+        return []
+
+    def _no_fold(value: str) -> str:
+        return value
+
+    # ⚠️ Fallback keeps matching without folding instead of giving up: losing the
+    # fold still blocks every same-script hit, while returning [] would push an
+    # explicitly banned topic back at the user. The import sits inside the try
+    # because narrow entry points are exactly where it can fail.
+    try:
+        from memory.script_fold import fold_script
+        folded = fold_script(_normalize_for_match(text)).casefold()
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.debug("[UserDirectives] script fold unavailable: %s", exc)
+        fold_script = _no_fold
+        folded = _normalize_for_match(text).casefold()
+    # Same order as the term side: NFKC first, then the script fold, or a
+    # compatibility form (a Kangxi radical) folds differently on each side.
+    cased = fold_script(_normalize_for_match(text))
+    hits: List[str] = []
+    for term in term_list:
+        # Normalize before the referent and case checks: a full-width "ＵＳ"
+        # or "ｔｈｉｓ" must be judged as the "US" / "this" it folds to.
+        normalized_term = _normalize_for_match(term)
+        if is_semantically_empty_term(normalized_term):
+            continue
+        folded_term = fold_script(normalized_term)
+        case_sensitive = term_needs_case_sensitive_match(folded_term)
+        if _term_in_text(
+            folded_term,
+            cased if case_sensitive else folded,
+            fold_case=not case_sensitive,
+        ):
+            hits.append(term)
+    return hits
 
 
 class UserDirectivesManager:
     """Per-character ban-topic store (thread-safe).
 
     Usage:
-        mgr = UserDirectivesManager()
-        mgr.record_from_text(lanlan_name, raw_user_text)
+        mgr = get_user_directives_manager()
+        mgr.record(lanlan_name, locale="zh", kind="ban_topic", term="加班", source="llm")
         block = mgr.render_prompt_block(lanlan_name, lang='zh')
         # concat the block straight onto the system prompt tail
 
-    A single process-wide instance ``_GLOBAL_MANAGER`` (see module tail); the
-    sink is registered on it too.
-    """
+    A single process-wide instance ``_GLOBAL_MANAGER`` (see module tail).
+    """  # noqa: DOCSTRING_CJK
 
     def __init__(self) -> None:
         self._config_manager = get_config_manager()
         self._cache: Dict[str, List[Dict[str, Any]]] = {}
-        self._cache_stat: Dict[str, Optional[tuple[int, int]]] = {}
+        self._cache_stat: Dict[str, Optional[tuple[int, int, int]]] = {}
+        # Wall time each cached read was taken; see ``_cache_trusted``.
+        self._cache_read_at: Dict[str, float] = {}
+        # Per-file ``write_mark``: the highest ``written_at`` handed out so far.
+        self._write_mark: Dict[str, float] = {}
+        # Removal counter value of recent removals per character (term
+        # casefold, or None for a clear); see ``record(unless_removed_since=...)``.
+        self._removed_at: Dict[str, Dict[Optional[str], int]] = {}
+        # Increments on every removal / clear (see ``removal_mark``).
+        self._removal_seq = 0
         self._locks: Dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         # Process-local flags for characters with newly persisted directives not yet injected into live sessions.
@@ -241,6 +504,13 @@ class UserDirectivesManager:
         # conflicts with complete-render semantics over new versus all terms.
         self._pending_injection: set[str] = set()
         self._pending_guard = threading.Lock()
+        # Cross-process half of the pending flag: the newest ``last_seen_at``
+        # this process has already reported through ``take_pending_injection``,
+        # per character. Starts at construction time, because everything
+        # older was already on disk when this process could first build a
+        # session prompt from it.
+        self._injection_origin = _now()
+        self._injection_watermark: Dict[str, float] = {}
         # Names retired by ``retire_character``; see ``_write_file_path``.
         self._retired: set[str] = set()
 
@@ -282,12 +552,70 @@ class UserDirectivesManager:
         return self._locks[name]
 
     @staticmethod
-    def _stat_path(path: str) -> Optional[tuple[int, int]]:
+    def _stat_path(path: str) -> Optional[tuple[int, int, int]]:
+        """File identity for the read cache: ``(mtime_ns, size, inode)``.
+
+        The inode matters because every save is an atomic replace (a new
+        file), while mtime alone can repeat on coarse clocks or file systems
+        (Windows ticks ~15.6 ms) and two saves can have the same size. Without
+        it, another process's write could hide behind a cached older read.
+        """
         try:
             st = os.stat(path)
         except OSError:
             return None
-        return (st.st_mtime_ns, st.st_size)
+        return (st.st_mtime_ns, st.st_size, st.st_ino)
+
+    def _cache_trusted(self, name: str, disk_stat: Optional[tuple[int, int, int]]) -> bool:
+        """Whether the cached read of ``name`` still describes the file.
+
+        Same identity is necessary but not enough: a file system with coarse
+        timestamps (Windows ~15.6 ms, FAT 2 s) can give two saves made close
+        together the same mtime, and an atomic replace can reuse an inode
+        number. So a read taken while the file's mtime was still within
+        ``_RACY_WINDOW_SECONDS`` of the read is not trusted ("racily clean",
+        the rule git uses for its index); once the file has been quiet for
+        that long, the cache is used as before. A cache left by this
+        process's own save is always trusted: it is what was written.
+        """
+        if self._cache_stat.get(name) != disk_stat:
+            return False
+        if disk_stat is None:
+            return True
+        read_at = self._cache_read_at.get(name, 0.0)
+        return read_at - disk_stat[0] / 1e9 >= _RACY_WINDOW_SECONDS
+
+    def _note_removed(self, name: str, term_key: Optional[str]) -> None:
+        """Remember a removal (``None`` = the whole list) for in-flight writers.
+
+        Caller holds the character lock. Process memory only: the requests it
+        protects (background confirmations started before the removal) do not
+        outlive the process either.
+        """
+        with self._pending_guard:
+            self._removal_seq += 1
+            seq = self._removal_seq
+        stamps = self._removed_at.setdefault(name, {})
+        stamps[term_key] = seq
+        if len(stamps) > _REMOVED_AT_MAX:
+            for key in sorted(stamps, key=stamps.get)[: len(stamps) - _REMOVED_AT_MAX]:
+                stamps.pop(key, None)
+
+    def removal_mark(self) -> int:
+        """The current removal counter; pass it later as ``unless_removed_since``.
+
+        A counter, not a clock: a clock with coarse ticks (Windows, ~15.6 ms)
+        can give a removal and a request started right after it the same
+        stamp. Every removal takes the next number, so "removed after the
+        request started" is exact.
+        """
+        with self._pending_guard:
+            return self._removal_seq
+
+    def _removed_since(self, name: str, key: tuple, since: int) -> bool:
+        """Whether ``key``'s term, or the whole list, was removed after mark ``since``."""
+        stamps = self._removed_at.get(name) or {}
+        return any(stamps.get(k, 0) > since for k in (key[1], None))
 
     def invalidate_cache(self, name: str) -> None:
         """Drop cached directives for ``name`` so the next read reloads from disk."""
@@ -328,12 +656,17 @@ class UserDirectivesManager:
 
     def _load_unlocked(self, name: str) -> List[Dict[str, Any]]:
         path = self._file_path(name)
+        # Taken before the stat: a write landing between the two must count as
+        # "after the read", never as already covered by it.
+        read_started = time.time()
         disk_stat = self._stat_path(path)
         if name in self._cache and (
-            name not in self._cache_stat or self._cache_stat[name] == disk_stat
+            name not in self._cache_stat or self._cache_trusted(name, disk_stat)
         ):
             return self._cache[name]
         directives: List[Dict[str, Any]] = []
+        needs_migration = False
+        write_mark = 0.0
         if disk_stat is not None:
             try:
                 import json
@@ -345,6 +678,11 @@ class UserDirectivesManager:
                         norm = _normalize_entry(r)
                         if norm is not None:
                             directives.append(norm)
+                needs_migration = isinstance(raw, dict) and not _is_regex_free_version(
+                    raw.get("version")
+                )
+                if isinstance(raw, dict):
+                    write_mark = _written_at_field(raw.get("write_mark")).get("written_at", 0.0)
             except Exception as exc:  # Corrupt files are nonfatal; restart empty.
                 logger.warning(
                     "[UserDirectives] load failed for %s, starting empty: %s",
@@ -353,30 +691,54 @@ class UserDirectivesManager:
                 directives = []
         self._cache[name] = directives
         self._cache_stat[name] = disk_stat
-        return directives
+        self._cache_read_at[name] = read_started
+        self._write_mark[name] = write_mark
+        if needs_migration:
+            self._drop_retired_entries_unlocked(name)
+        return self._cache[name]
+
+    def _drop_retired_entries_unlocked(self, name: str) -> None:
+        """One-time schema-2 migration: drop what the retired regex extractor stored.
+
+        Those terms were cut from casual speech by rules that could not tell an
+        idiom from a request (whole half-sentences, "哈哈", ASR fragments), and
+        they keep hard-blocking proactive chat and recall for up to 30 days.
+        Manual entries and anything the model confirmed stay. The file is
+        rewritten as version 2 even when nothing was dropped, which is what
+        stops the next read from running this again; if the write does not
+        happen (fenced, retired, disk error) the filtered list still serves
+        this process and the next start tries again.
+
+        Only the writer process (``enable_on_disk_migration``) saves; other
+        processes filter their cache only. Inside the writer every change to
+        a character's file holds that character's lock, so the rewrite cannot
+        overwrite a directive stored in between.
+
+        Entries recorded by the old extractor and later added again by hand
+        were relabelled ``manual`` only from this version on (``record``);
+        such an overlap stored before the upgrade still reads as ``regex`` and
+        is dropped. Nothing on disk tells the two apart.
+        """  # noqa: DOCSTRING_CJK
+        entries = self._cache.get(name, [])
+        kept = [e for e in entries if e.get("source") != _RETIRED_SOURCE]
+        self._cache[name] = kept
+        if not _ON_DISK_MIGRATION:
+            # Read-only process: the cache stat still points at the version-1
+            # file, so a later write by the memory server reloads normally.
+            return
+        status = self._save_unlocked(name)
+        if len(kept) != len(entries):
+            # Counts only: the dropped terms are what the user asked not to hear.
+            logger.info(
+                "[UserDirectives] %s: removed %d rule-extracted directive(s) (save=%s)",
+                name, len(entries) - len(kept), status,
+            )
 
     def _save_unlocked(self, name: str, *, raise_on_error: bool = False) -> str:
-        # Deliberately retain synchronous persistence on the event-loop thread:
-        #
-        # async _process_stream_data_internal calls
-        #   synchronous _publish_user_utterance_to_plugin_bus,
-        #   then synchronous fan-out dispatch_user_utterance,
-        #   then _on_user_utterance -> record_from_text -> here.
-        # dispatch_user_utterance promises synchronous fan-out with third-party plugin
-        # handlers in plugin.core.state/quota.dropper. Making this async moves every
-        # handler into worker threads, an event-bus architectural tradeoff that one disk
-        # write should not decide incidentally.
-        #
-        # Acceptable cost: write only on actual directive regex matches, such as topic bans,
-        # a handful per session with JSON payloads of hundreds of bytes.
-        #
-        # Future changes should mirror anti_repeat's stage/aflush split: update memory on
-        # caller threads so same-turn reads see fresh caches, offload fsync only,
-        # and add turn-lifecycle flush points.
-        #
-        # noqa currently suppresses no warning: check_async_blocking scans depth 1,
-        # missing this depth-6 call. Retain searchability and documentation for future
-        # deeper guards without renewed archaeology.
+        # Synchronous on purpose: every caller is either a sync method that the
+        # async twins below run through ``asyncio.to_thread``, or a read whose
+        # one-time schema migration (``_drop_retired_entries_unlocked``) writes
+        # a file of a few hundred bytes once per character.
         path = self._write_file_path(name)
         if path is None:
             logger.info(
@@ -388,11 +750,17 @@ class UserDirectivesManager:
             return _SAVE_SKIPPED
         payload = {
             "version": _SCHEMA_VERSION,
+            # Highest ``written_at`` ever handed out for this file, kept even
+            # when that entry is removed later (see ``record``).
+            "write_mark": self._write_mark.get(name, 0.0),
             "directives": self._cache.get(name, []),
         }
         try:
-            atomic_write_json(path, payload, indent=2, ensure_ascii=False)  # noqa: ASYNC_BLOCK — Synchronous fan-out contract, documented above.
+            atomic_write_json(path, payload, indent=2, ensure_ascii=False)  # noqa: ASYNC_BLOCK — Sync by design, see the comment above.
             self._cache_stat[name] = self._stat_path(path)
+            # Our own save: the cache is exactly what is on disk. Only reads of
+            # another process's writes need the racy-clean check.
+            self._cache_read_at[name] = float("inf")
             return _SAVE_OK
         except Exception as exc:
             logger.warning("[UserDirectives] save failed for %s: %s", name, exc)
@@ -409,11 +777,14 @@ class UserDirectivesManager:
         locale: str,
         kind: str,
         term: str,
-        source: str = "regex",
+        source: str = "manual",
         now: Optional[float] = None,
+        said_at: Optional[float] = None,
+        unless_removed_since: Optional[int] = None,
+        turn_id: Optional[str] = None,
         raise_on_error: bool = False,
     ) -> Dict[str, Any]:
-        """Register a directive; an existing ``(kind, term.casefold())`` hit refreshes it.
+        """Register a directive; an existing ``(kind, _term_key(term))`` hit refreshes it.
 
         Returns the final persisted dict (with merged/refreshed fields); invalid
         input (term not a str / empty after trim / length out of range) or a
@@ -423,6 +794,10 @@ class UserDirectivesManager:
         The write boundary goes through ``_normalize_term`` -- sharing the same
         length invariant as ``_normalize_entry``'s read validation, so the
         on-disk state always satisfies ``[_TERM_MIN_LEN, _TERM_MAX_LEN]``.
+
+        ``unless_removed_since`` must be a value returned by ``removal_mark()``
+        (a removal counter, not a time): the write is dropped if the term was
+        removed, or the list cleared, after that mark was taken.
         """
         if not name:
             return {}
@@ -430,21 +805,70 @@ class UserDirectivesManager:
         if term_norm is None:
             return {}
         term = term_norm
-        ts = float(now if now is not None else _now())
-        key = (kind, term.casefold())
+        key = (kind, _term_key(term))
         with self._get_lock(name):
+            # ``ts`` is when the user said it (the caller may pass the turn's
+            # time, which can be older than an entry written a moment ago).
+            # ``written_at`` is when this write lands, taken under the lock: the
+            # cross-process pending check compares it, so it must follow the
+            # order writes land in, whatever the turns' own times are.
+            ts = float(now if now is not None else _now())
+            # ``said`` dates the directive (last_seen / TTL); ``ts`` is the
+            # commit time and decides what is already expired when rotating. A
+            # replayed old turn must not count as alive just because it is
+            # dated in the past, nor push out a directive that still is.
+            said = float(said_at) if said_at is not None else ts
+            if unless_removed_since is not None and self._removed_since(
+                name, key, int(unless_removed_since),
+            ):
+                # The user removed this term (or cleared the list) while the
+                # request was being confirmed; putting it back would undo that.
+                return {}
             entries = self._load_unlocked(name)
+            # Strictly after every write already in the file: Windows clocks
+            # tick about every 15.6 ms, and two writes in one tick must still
+            # read as two separate events to the pending check.
+            # The file-level high-water mark covers entries since removed: a
+            # write must never reuse a stamp the reader may already have seen.
+            written_at = max(
+                _now(),
+                max(
+                    [self._write_mark.get(name, 0.0)] + [_write_mark(e) for e in entries]
+                ) + _WRITE_MARK_STEP,
+            )
+            self._write_mark[name] = written_at
             prev = [dict(e) for e in entries]
+            self._merge_same_key_unlocked(name, entries, key)
+            entries = self._cache.get(name, entries)
             target: Optional[Dict[str, Any]] = None
             for e in entries:
-                if (e["kind"], e["term"].casefold()) == key:
+                if (e["kind"], _term_key(e["term"])) == key:
+                    if turn_id and turn_id in (e.get("turn_ids") or ()):
+                        # The same turn again (an outbox replay after a restart):
+                        # already counted, so nothing is written. Reported as
+                        # "not written" so the caller does not flag a pending
+                        # injection or count it as stored. Any merge above
+                        # is undone too: the cache must match the file.
+                        self._cache[name] = prev
+                        return {}
                     hits = int(e.get("hit_count", 1)) + 1
-                    e["last_seen_at"] = ts
+                    # Never moved backwards: an older turn confirmed after a newer
+                    # one must not shorten a directive that is already longer-lived.
+                    last_seen = max(float(e.get("last_seen_at", 0)), said)
+                    e["last_seen_at"] = last_seen
                     # Renewal uses the incremented repeat count; this repetition itself
                     # proves another user reminder and must affect current renewal,
-                    # not wait for another future hit.
-                    e["expire_at"] = ts + _effective_ttl(hits)
+                    # not wait for another future hit. Counted from the newest
+                    # mention, whichever order the mentions were confirmed in.
+                    e["expire_at"] = max(
+                        float(e.get("expire_at", 0)), last_seen + _effective_ttl(hits),
+                    )
                     e["hit_count"] = hits
+                    e["written_at"] = written_at
+                    if turn_id:
+                        e["turn_ids"] = (list(e.get("turn_ids") or ()) + [turn_id])[-_TURN_IDS_KEPT:]
+                    if _SOURCE_RANK.get(source, 0) > _SOURCE_RANK.get(e.get("source"), 0):
+                        e["source"] = source
                     target = e
                     break
             if target is None:
@@ -452,11 +876,13 @@ class UserDirectivesManager:
                     "term": term,
                     "kind": kind,
                     "locale": locale or "zh",
-                    "created_at": ts,
-                    "last_seen_at": ts,
-                    "expire_at": ts + _effective_ttl(1),
+                    "created_at": said,
+                    "last_seen_at": said,
+                    "expire_at": said + _effective_ttl(1),
                     "hit_count": 1,
                     "source": source,
+                    "written_at": written_at,
+                    **({"turn_ids": [turn_id]} if turn_id else {}),
                 }
                 entries.append(target)
             # Rotate both refreshed and newly inserted entries to enforce storage cap.
@@ -466,10 +892,44 @@ class UserDirectivesManager:
             except Exception:
                 self._cache[name] = prev
                 raise
-            if status == _SAVE_SKIPPED:
+            if status in (_SAVE_SKIPPED, _SAVE_FAILED):
+                # Not on disk: the cache must not claim it is (nor remember the
+                # turn id), or a retry of the same turn would be taken as done.
                 self._cache[name] = prev
                 return {}
             return self._report_if_kept(name, target)
+
+    def _merge_same_key_unlocked(
+        self, name: str, entries: List[Dict[str, Any]], key: tuple,
+    ) -> None:
+        """Fold entries that only differ in width into the first one.
+
+        Files written before the key folded width can hold ``ＰＳ５`` and
+        ``ps5`` as two entries. When ``key`` is written again they become one,
+        keeping the user's first spelling, the summed hits, the longest
+        lifetime and every counted turn id, so the refresh lands on the whole
+        history. Only the writing path calls this, so readers never rewrite.
+        """  # noqa: DOCSTRING_CJK
+        same = [e for e in entries if (e["kind"], _term_key(e["term"])) == key]
+        if len(same) < 2:
+            return
+        head, rest = same[0], same[1:]
+        turn_ids: List[str] = []
+        for e in same:
+            for tid in e.get("turn_ids") or ():
+                if tid not in turn_ids:
+                    turn_ids.append(tid)
+        head["hit_count"] = sum(int(e.get("hit_count", 1)) for e in same)
+        head["created_at"] = min(float(e.get("created_at", 0)) for e in same)
+        head["last_seen_at"] = max(float(e.get("last_seen_at", 0)) for e in same)
+        head["expire_at"] = max(float(e.get("expire_at", 0)) for e in same)
+        head["source"] = max(
+            (e.get("source") for e in same), key=lambda s: _SOURCE_RANK.get(s, 0),
+        )
+        if turn_ids:
+            head["turn_ids"] = turn_ids[-_TURN_IDS_KEPT:]
+        dropped = {id(e) for e in rest}
+        self._cache[name] = [e for e in entries if id(e) not in dropped]
 
     def _report_if_kept(
         self, name: str, entry: Dict[str, Any],
@@ -485,7 +945,7 @@ class UserDirectivesManager:
         # NTP/resume/dual-boot timezone clock rollback in Windows desktop usage,
         # or same-millisecond ties.
         #
-        # Unconditional success makes record_from_text -> mark_pending_injection
+        # Unconditional success makes arecord -> mark_pending_injection
         # schedule rendering for terms absent from disk/memory,
         # disabling repeated bans in both current and next sessions.
         #
@@ -534,40 +994,6 @@ class UserDirectivesManager:
             )
         return dropped
 
-    def record_from_text(
-        self,
-        name: str,
-        text: str,
-        *,
-        now: Optional[float] = None,
-    ) -> List[Dict[str, Any]]:
-        """Run the full extract → store pipeline over a user text.
-
-        Returns the list of entries written/refreshed this time (empty = no pattern hit).
-        """
-        if not name or not text:
-            return []
-        hits = extract_directives(text)
-        if not hits:
-            return []
-        ts = float(now if now is not None else _now())
-        out: List[Dict[str, Any]] = []
-        for locale, kind, term in hits:
-            out.append(
-                self.record(
-                    name,
-                    locale=locale,
-                    kind=kind,
-                    term=term,
-                    source="regex",
-                    now=ts,
-                )
-            )
-        # record returns {} for invalid terms; do not mark injection when all were dropped.
-        if any(out):
-            self.mark_pending_injection(name)
-        return out
-
     # -- Mid-session pending-injection flags --
 
     def mark_pending_injection(self, name: str) -> None:
@@ -577,21 +1003,78 @@ class UserDirectivesManager:
         with self._pending_guard:
             self._pending_injection.add(name)
 
-    def take_pending_injection(self, name: str) -> bool:
-        """Consume the pending flag for ``name``; True when there was one.
+    def take_pending_injection(self, name: str, *, now: Optional[float] = None) -> bool:
+        """Consume the pending state for ``name``; True when there was any.
 
-        Take-once: the flag is cleared even if the caller then fails to inject.
+        Two sources, either is enough:
+        - the in-process flag set by ``mark_pending_injection``;
+        - the file: an active entry written or refreshed by **another process**
+          (the memory server's post-turn extraction, the memory browser) since
+          this process last reported. See ``_disk_has_unseen_entries_unlocked``.
+
+        Take-once: both are cleared even if the caller then fails to inject.
         A dropped injection costs at most the pre-existing behaviour (the block
         still lands at the next session rebuild), whereas a flag that survives
         a failure would re-inject the same block on every later turn.
+
+        Reads the file (stat, and a parse when it changed); async callers go
+        through ``atake_pending_injection``.
         """
         if not name:
             return False
         with self._pending_guard:
-            if name not in self._pending_injection:
-                return False
+            flagged = name in self._pending_injection
             self._pending_injection.discard(name)
-            return True
+        with self._get_lock(name):
+            unseen = self._disk_has_unseen_entries_unlocked(name, now=now)
+        return flagged or unseen
+
+    async def atake_pending_injection(self, name: str) -> bool:
+        """Async twin of ``take_pending_injection``; file checks run off the event loop."""
+        import asyncio
+        return await asyncio.to_thread(self.take_pending_injection, name)
+
+    def _disk_has_unseen_entries_unlocked(
+        self, name: str, *, now: Optional[float] = None,
+    ) -> bool:
+        """Whether the file holds an active entry newer than this process last reported.
+
+        "Newer" compares each entry's ``written_at`` (when the write landed,
+        stamped under the writer's lock; ``last_seen_at`` for older files)
+        against a per-character watermark, which then moves up to the newest
+        value seen. Not ``last_seen_at``: that is when the user said it, and an
+        older turn confirmed after a newer one would carry an older value and
+        be missed for good. A watermark rather than a remembered term set, so
+        a repeated ban (same term, rewritten) is reported again, as an
+        in-process repeat always was; and the watermark follows the entries'
+        own stamps rather than the time of this check, so an entry stamped
+        just before a check but written just after it is still caught next
+        time. Removals and expiries never report: there is nothing new to add.
+
+        Caller holds the character lock.
+        """
+        entries = self._load_unlocked(name)
+        ts = float(now if now is not None else _now())
+        newest = max(
+            (
+                _write_mark(e)
+                for e in entries
+                if float(e.get("expire_at", 0)) > ts
+            ),
+            default=0.0,
+        )
+        mark = self._injection_watermark.get(name)
+        if mark is None:
+            # First look for this character: anything written at or after this
+            # process started counts. ``>=``, because a coarse clock (Windows,
+            # ~15.6 ms) can give a write the very same stamp as the start; a
+            # duplicate block is harmless, a missed directive is not.
+            if newest < self._injection_origin:
+                return False
+        elif newest <= mark:
+            return False
+        self._injection_watermark[name] = newest
+        return True
 
     def get_active(
         self,
@@ -625,7 +1108,7 @@ class UserDirectivesManager:
             if removed:
                 prev = list(entries)
                 self._cache[name] = kept
-                if self._save_unlocked(name) == _SAVE_SKIPPED:
+                if self._save_unlocked(name) in (_SAVE_SKIPPED, _SAVE_FAILED):
                     self._cache[name] = prev
                     return 0
             return removed
@@ -672,8 +1155,15 @@ class UserDirectivesManager:
                 self._cache.pop(name, None)
                 self._cache_stat.pop(name, None)
             else:
+                self._note_removed(name, None)
+                # Load first: the file's write_mark must survive the clear, or
+                # a later write in the same clock tick could reuse a stamp a
+                # reader already reported (see ``record``).
+                self._load_unlocked(name)
                 self._cache[name] = []
-                if self._save_unlocked(name) == _SAVE_SKIPPED:
+                if self._save_unlocked(name) in (_SAVE_SKIPPED, _SAVE_FAILED):
+                    # Not on disk: drop the cache so the next read shows the
+                    # file as it is, not a list that only looks cleared.
                     self._cache.pop(name, None)
                     self._cache_stat.pop(name, None)
         # Clearing all injectable content must clear pending flags too, avoiding empty
@@ -685,12 +1175,13 @@ class UserDirectivesManager:
         """Remove a specific ban-topic directive by case-insensitive term match."""
         if not name or not isinstance(term, str) or not term.strip():
             return False
-        target = term.strip().casefold()
+        target = _term_key(term.strip())
         with self._get_lock(name):
             entries = self._load_unlocked(name)
-            kept = [e for e in entries if str(e.get("term") or "").casefold() != target]
+            kept = [e for e in entries if _term_key(str(e.get("term") or "")) != target]
             if len(kept) == len(entries):
                 return False
+            self._note_removed(name, target)
             prev = list(entries)
             self._cache[name] = kept
             try:
@@ -698,7 +1189,7 @@ class UserDirectivesManager:
             except Exception:
                 self._cache[name] = prev
                 raise
-            if status == _SAVE_SKIPPED:
+            if status in (_SAVE_SKIPPED, _SAVE_FAILED):
                 self._cache[name] = prev
                 return False
             return True
@@ -757,6 +1248,9 @@ class UserDirectivesManager:
         term: str,
         source: str = "manual",
         now: Optional[float] = None,
+        said_at: Optional[float] = None,
+        unless_removed_since: Optional[int] = None,
+        turn_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         import asyncio
 
@@ -768,6 +1262,9 @@ class UserDirectivesManager:
                 term=term,
                 source=source,
                 now=now,
+                said_at=said_at,
+                unless_removed_since=unless_removed_since,
+                turn_id=turn_id,
                 raise_on_error=True,
             )
             if result:
@@ -843,71 +1340,3 @@ def get_user_directives_manager() -> UserDirectivesManager:
                 built._retired.update(_PENDING_RETIREMENTS)
                 _GLOBAL_MANAGER = built
     return _GLOBAL_MANAGER
-
-
-def _on_user_utterance(bucket: str, event: Dict[str, Any]) -> None:
-    """user_utterance sink: extract and persist. Errors are swallowed (main_logic
-    already does a per-sink try/except inside dispatch; this is one more layer
-    of defense).
-
-    Dedup rule: a single ``dispatch_user_utterance`` dispatch fans out to both
-    the ``"default"`` bucket and the character-name bucket (see the
-    ``dict.fromkeys(("default", self.lanlan_name))`` loop in
-    ``main_logic/core.py``). Rules:
-      - event["lanlan"] non-empty and not "default" → a real character; the
-        "default" bucket counts as the duplicate, skip; only store when
-        bucket == event["lanlan"]
-      - event["lanlan"] empty / "default" → the dispatch only sent the
-        "default" copy (character unconfigured / character literally named
-        "default"); bucket=="default" goes through normal processing, so the
-        whole message isn't missed (codex P1)
-    """
-    if not isinstance(event, dict):
-        return
-    canonical = event.get("lanlan")
-    if not isinstance(canonical, str):
-        canonical = ""
-    if canonical and canonical != "default":
-        # Real characters skip duplicate default dispatch and process only character buckets.
-        if bucket != canonical:
-            return
-        record_key = canonical
-    else:
-        # Missing characters or literal default receive only default dispatch,
-        # which must be handled.
-        if not bucket:
-            return
-        record_key = bucket  # Empty lanlan_name can persist only to the default bucket.
-    text = ""
-    raw = event.get("content")
-    if isinstance(raw, str):
-        text = raw
-    elif isinstance(raw, list):
-        # Multimodal content lists concatenate text parts.
-        parts: List[str] = []
-        for p in raw:
-            if isinstance(p, dict):
-                t = p.get("text")
-                if isinstance(t, str):
-                    parts.append(t)
-            elif isinstance(p, str):
-                parts.append(p)
-        text = " ".join(parts)
-    if not text or not text.strip():
-        return
-    try:
-        get_user_directives_manager().record_from_text(record_key, text)
-    except Exception as exc:  # pragma: no cover - defensive
-        logger.debug("[UserDirectives] sink failed: %s", exc)
-
-
-# Sinks cannot self-register here: memory lies below main_logic under
-# check_module_layering, and upward imports of main_logic.agent_event_bus
-# trigger LAYER_CYCLE. Export _on_user_utterance only; actual wiring belongs
-# in app/runtime_bindings.py, where L6 app may access both L4
-# main_logic and L3 memory.
-#
-# Tests/ad-hoc scripts importing this module therefore do not start sinks automatically;
-# manually drive _on_user_utterance(bucket,event) to verify extraction/persistence.
-# ``tests/unit/test_user_directives.py::test_user_utterance_sink_records``）；
-# Integration registers through app.__init__ -> install_runtime_bindings.

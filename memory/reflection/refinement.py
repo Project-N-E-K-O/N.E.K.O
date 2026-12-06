@@ -317,7 +317,9 @@ class RefinementMixin:
         Fact entries within a cluster are read-only information sources — any
         split / discard / modify aimed at a fact id is rejected outright; facts
         may only serve as absorbed_from_fact_ids of merge / modify. Enforced in
-        code, not left to prompt goodwill.
+        code, not left to prompt goodwill. A fact listed among a merge's
+        source_ids is read as one of its absorbed facts, and a merge of a
+        single reflection as that reflection's modify (normalize_refine_merge).
 
         Inside the lock: reload -> validate (including pre-LLM text snapshots,
         all-or-nothing merge validation, and output-ID collision checks) ->
@@ -325,7 +327,11 @@ class RefinementMixin:
         Newly produced reflections aren't stamped — the next cron re-examines them.
 
         Returns: number of successfully applied actions."""
-        from memory.refine import REFINE_TYPE_KEY, VALID_REFINE_ACTIONS
+        from memory.refine import (
+            REFINE_TYPE_KEY,
+            VALID_REFINE_ACTIONS,
+            normalize_refine_merge,
+        )
         from memory.scopes import MemoryScopeError
 
         cluster_refl_ids = {
@@ -378,6 +384,7 @@ class RefinementMixin:
             for act_obj in actions:
                 if not isinstance(act_obj, dict):
                     continue
+                act_obj = normalize_refine_merge(act_obj, cluster_fact_ids)
                 act = act_obj.get('action')
                 if act not in VALID_REFINE_ACTIONS:
                     logger.warning(f"[Refine apply] reflection: 非法 action {act!r}")
@@ -454,14 +461,9 @@ class RefinementMixin:
                     # Deduplicate preserving order before length check so [A, A]
                     # cannot pass merge validation or double-count evidence.
                     unique_ids = list(dict.fromkeys(src_ids_raw))
+                    # normalize_refine_merge already moved listed facts to
+                    # the absorbed ones and turned a one-entry merge into a modify.
                     if len(unique_ids) < 2:
-                        retry_ids.update(sid for sid in unique_ids if sid in cluster_refl_ids)
-                        continue
-                    # Every source_id must identify a reflection; a fact ID rejects the entire action
-                    if any(sid in cluster_fact_ids for sid in unique_ids):
-                        logger.warning(
-                            "[Refine apply] reflection: merge source_ids 含 fact，拒绝"
-                        )
                         retry_ids.update(sid for sid in unique_ids if sid in cluster_refl_ids)
                         continue
                     if any(

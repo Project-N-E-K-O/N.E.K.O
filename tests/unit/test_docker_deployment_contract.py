@@ -436,6 +436,27 @@ def test_entrypoint_hands_the_tool_registration_credential_to_main_and_agent_onl
         shutil.rmtree(token_dir, ignore_errors=True)
 
 
+def test_entrypoint_recovers_character_operations_before_the_memory_server_starts():
+    """The container skips the launcher, so it runs the launcher's recovery of an
+    interrupted character rename / delete itself: in the foreground, as the
+    servers' user, before the memory server opens any character's database, and
+    without letting a failure stop the start."""
+    script = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+    start_block = script.split("start_services()", 1)[1].split("\n}\n", 1)[0]
+    lines = start_block.splitlines()
+    index = next(i for i, line in enumerate(lines) if "-m launcher_core.character_operation_recovery" in line)
+    command = lines[index]
+    continuation = lines[index + 1] if command.rstrip().endswith("\\") else ""
+
+    assert command.strip().startswith('runuser -u neko -- "$VENV_PYTHON" -m launcher_core.character_operation_recovery')
+    assert "&" not in command.replace("&&", "") and "&" not in continuation.replace("&&", "")
+    assert continuation.strip().startswith("|| "), "a failed recovery must not stop the start"
+    recovery_pos = start_block.index("-m launcher_core.character_operation_recovery")
+    for launch_marker in ("-m app.memory_server", "-m app.main_server", "-m app.agent_server"):
+        assert recovery_pos < start_block.index(launch_marker)
+    assert (ROOT / "launcher_core" / "character_operation_recovery.py").is_file()
+
+
 def test_credential_wait_fails_when_the_server_exits_without_reading_its_file(tmp_path):
     bash_bin = shutil.which("bash")
     if not bash_bin or os.name != "posix":

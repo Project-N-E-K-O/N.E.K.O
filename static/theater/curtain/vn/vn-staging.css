@@ -1,0 +1,38 @@
+/* vn-staging.css — character / background / text entrance effects */
+
+/* ---- Extra effect layer ---- */
+.vnst-fx { position: fixed; inset: 0; pointer-events: none; z-index: 8; }
+.vnst-flash { background: #fff; animation: vnst-flash var(--vnst-ms, 420ms) ease-out forwards; }
+@keyframes vnst-flash { 0% { opacity: .95; } 100% { opacity: 0; } }
+.vnst-curtain { z-index: 3; opacity: 0; }          /* Background transition black/white fade: covers only the background, not the sprite (overridden below) */
+.vnst-curtain { z-index: 0; }
+.vnst-black { background: #05050a; }
+.vnst-white { background: #fbf8f2; }
+#vnst-bg-old { position: fixed; inset: 0; background-size: cover; background-position: center; pointer-events: none; }
+
+/* Afterimage: two translucent shadows trailing behind the sprite */
+#live2d-container.vnst-ghost { filter: drop-shadow(-40px 0 0 rgba(255,255,255,.28)) drop-shadow(-80px 0 0 rgba(255,255,255,.14)); }
+
+/* ---- Text entrance: one span per character, shown when .on is added ---- */
+#demovn-text .vnst-ch { display: inline-block; white-space: pre; opacity: 0; }
+#demovn-text .vnst-ch.on { opacity: 1; }
+#demovn-text[data-reveal="typewriter"] .vnst-ch.on { opacity: 1; }
+#demovn-text[data-reveal="fade"] .vnst-ch { transition: opacity .35s ease; }
+#demovn-text[data-reveal="rise"] .vnst-ch { transform: translateY(.45em); transition: opacity .28s ease, transform .32s cubic-bezier(.2,.8,.3,1.2); }
+#demovn-text[data-reveal="rise"] .vnst-ch.on { transform: none; }
+#demovn-text[data-reveal="bounce"] .vnst-ch.on { animation: vnst-bounce .45s cubic-bezier(.3,1.6,.5,1) both; }
+@keyframes vnst-bounce { 0% { opacity: 0; transform: translateY(-.6em) scale(.6); } 60% { opacity: 1; transform: translateY(.08em) scale(1.12); } 100% { opacity: 1; transform: none; } }
+#demovn-text[data-reveal="blur"] .vnst-ch { filter: blur(6px); transition: opacity .5s ease, filter .6s ease; }
+#demovn-text[data-reveal="blur"] .vnst-ch.on { filter: blur(0); }
+#demovn-text[data-reveal="shake"] .vnst-ch.on { animation: vnst-tremble .18s linear infinite; }
+@keyframes vnst-tremble { 0%,100% { transform: translate(0,0); } 25% { transform: translate(.5px,-.5px); } 50% { transform: translate(-.5px,.4px); } 75% { transform: translate(.4px,.5px); } }
+#demovn-text[data-reveal="line"] .vnst-ch { transition: opacity 1.1s ease, letter-spacing 1.1s ease; }
+#demovn-text[data-reveal="spread"] .vnst-ch { letter-spacing: .6em; transition: opacity .5s ease, letter-spacing .9s cubic-bezier(.2,.8,.2,1); }
+#demovn-text[data-reveal="spread"] .vnst-ch.on { letter-spacing: inherit; }
+
+/* ---- Settings panel ---- */
+.vnst-panel { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
+.vnst-panel label { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: rgba(244,238,232,.6); }
+.vnst-panel select, .vnst-panel input[type=range] { width: 100%; }
+.vnst-panel select { padding: 4px 6px; border-radius: 8px; border: 1px solid rgba(255,255,255,.14); background: rgba(10,10,20,.8); color: #f4eee8; font: inherit; font-size: 12px; }
+.vnst-preview { grid-column: 1 / -1; display: flex; gap: 6px; flex-wrap: wrap; }

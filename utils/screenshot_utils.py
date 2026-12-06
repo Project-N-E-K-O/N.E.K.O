@@ -409,6 +409,7 @@ async def analyze_image_with_vision_model(
                 max_completion_tokens=max_completion_tokens,
                 timeout=30,  # hang-guard for vision/screenshot analysis
                 provider_type=api_config.get('provider_type'),
+                api_protocol=api_config.get('api_protocol'),
             )
             async with llm:
                 return await llm.ainvoke(messages)  # noqa: LLM_INPUT_BUDGET # fixed prompts, one image, window title truncated to 256 tokens above

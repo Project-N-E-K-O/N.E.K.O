@@ -1313,6 +1313,9 @@ async def release_storage_startup_barrier(
     # Detached; its first run waits ten minutes and works on its own thread.
     from main_logic.watch_together.maintenance import schedule as schedule_watch_together_maintenance
     schedule_watch_together_maintenance()
+    # Detached one-shot reconciliation of self-settings ledger crash leftovers.
+    from main_logic.self_settings.reconcile import schedule_self_settings_reconciliation
+    schedule_self_settings_reconciliation(_config_manager)
     return {
         "ok": True,
         "initialized": bool(initialized),
@@ -1410,6 +1413,18 @@ async def on_startup():
         except Exception as _e:
             logger.debug(f"[debug_health] start watchdog failed: {_e}")
 
+        # Started without the launcher (a container, each server by hand),
+        # nothing has recovered interrupted character renames / deletes, and
+        # the servers run on the half-done state. That goes on record, so that
+        # a recovery by a later launch keeps what is written from now on.
+        # One directory listing off the loop when nothing is pending.
+        try:
+            from services.character_operation_journal import defer_pending_character_operations
+
+            await asyncio.to_thread(defer_pending_character_operations, _config_manager)
+        except Exception as _e:
+            logger.warning("pending character operation journals could not be noted: %s", _e)
+
         blocking_reason = get_storage_startup_blocking_reason(_config_manager)
         if blocking_reason:
             _enable_main_storage_limited_mode(blocking_reason)
@@ -1429,6 +1444,8 @@ async def on_startup():
         schedule_proactive_feedback_start()
         from main_logic.watch_together.maintenance import schedule as schedule_watch_together_maintenance
         schedule_watch_together_maintenance()
+        from main_logic.self_settings.reconcile import schedule_self_settings_reconciliation
+        schedule_self_settings_reconciliation(_config_manager)
 
 
 @app.on_event("shutdown")
@@ -1782,6 +1799,20 @@ async def on_shutdown():
             )
         except Exception as e:
             logger.debug(f"self_settings_turn_check_tasks 清理失败: {e}", exc_info=True)
+
+        # Stop detached self-settings startup reconciliation before closing HTTP pools.
+        try:
+            from main_logic.self_settings.reconcile import aclose_self_settings_reconciliation
+
+            shutdown_cancellation = await _run_shutdown_step(
+                aclose_self_settings_reconciliation,
+                what="self_settings_reconciliation cleanup",
+                deadline_monotonic=time.monotonic() + 2.0,
+                pending_cancellation=shutdown_cancellation,
+                cancellation_budget=cancellation_budget,
+            )
+        except Exception as e:
+            logger.debug(f"self_settings_reconciliation cleanup failed: {e}", exc_info=True)
 
         # Close shared internal httpx pools after dependent release/upload.
         try:

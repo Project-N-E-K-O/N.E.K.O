@@ -41,8 +41,11 @@ def create_chat_llm(
     tools: list[dict] | None = None,
     tool_choice: str | dict | None = None,
     provider_type: str | None = None,
-    explicit_cache: bool = False,
-    cache_conversation: bool = False,
+    api_protocol: str | None = None,
+    thinking_on: bool = False,
+    explicit_cache: Any = _SENTINEL,
+    cache_conversation: Any = _SENTINEL,
+    rolling_tail: bool = False,
     **kw: Any,
 ) -> "ChatOpenAI | ChatAnthropic":
     """Create a chat client with automatic provider-specific configuration.
@@ -61,14 +64,29 @@ def create_chat_llm(
         api_key: API key.
         provider_type: Optional provider type hint ("anthropic" selects the
             Anthropic Messages API path).
+        api_protocol: Interface protocol of a custom API slot
+            (``config.providers.API_PROTOCOLS``), passed along the same chain
+            as ``provider_type``. Empty / None rewrites nothing;
+            ``"chat_template"`` writes the thinking switch into
+            ``chat_template_kwargs`` on the OpenAI-compatible client.
+        thinking_on: The client is made for a Focus (thinking-on) turn, as
+            its ``focus_extra_body`` says; only ``chat_template`` reads it.
+            A call can also pass ``thinking_on`` itself.
         extra_body: Override auto-resolved extra_body.  ``_SENTINEL`` (default)
             means "auto-resolve from model name"; ``None`` means "no extra_body".
-        explicit_cache: Opt in to body-level explicit ``cache_control`` markers
-            when the resolved provider supports them (``requires_body_flag``).
-            Default False keeps one-shot calls on implicit caching.
+        explicit_cache: Opt in/out of body-level explicit ``cache_control``
+            markers. On OpenAI-compatible endpoints, omitting this defaults to
+            False (implicit caching only). On native Anthropic / custom
+            Anthropic gateways, omitting both ``explicit_cache`` and
+            ``cache_conversation`` preserves the legacy default (both enabled),
+            while explicitly passing ``explicit_cache=False`` disables cache
+            markers and ``explicit_cache=True`` enables system/tools BP1 only.
         cache_conversation: Also stamp a rolling breakpoint on the latest
-            non-ephemeral user message in multi-turn conversations (implies
-            ``explicit_cache`` when the provider supports body-level flags).
+            non-ephemeral conversation turn (implies ``explicit_cache`` when
+            the provider supports body-level flags).
+        rolling_tail: On OpenAI-compatible endpoints with ``explicit_cache=True``
+            and ``cache_conversation=False``, allow BP2 on the newest
+            non-ephemeral non-system message (including assistant/tool turns).
         **kw: Forwarded to the selected client class.
     """
     from config.providers import get_cache_kwargs, get_extra_body
@@ -108,9 +126,33 @@ def create_chat_llm(
             merged_kw = {**cache_kw, **kw}
         else:
             # Native Anthropic and custom Anthropic-protocol gateways default
-            # to explicit cache_control breakpoints (with 400 auto-fallback),
-            # while allowing callers to opt out explicitly via kw.
-            merged_kw = {**cache_kw, "enable_cache_control": True, **kw}
+            # to explicit cache_control breakpoints (with 400 auto-fallback)
+            # when callers omit explicit_cache/cache_conversation, while
+            # honoring explicit opt-out / BP1-only flags symmetrically with
+            # OpenAI-compatible clients.
+            cache_kw.pop("enable_cache_control", None)
+            if "enable_cache_control" in kw:
+                resolved_enable = bool(kw.pop("enable_cache_control"))
+                if cache_conversation is not _SENTINEL:
+                    resolved_conv = bool(cache_conversation) and resolved_enable
+                elif explicit_cache is not _SENTINEL:
+                    resolved_conv = False
+                else:
+                    resolved_conv = resolved_enable
+            elif explicit_cache is _SENTINEL and cache_conversation is _SENTINEL:
+                resolved_enable = True
+                resolved_conv = True
+            else:
+                eff_explicit = False if explicit_cache is _SENTINEL else bool(explicit_cache)
+                eff_conv = False if cache_conversation is _SENTINEL else bool(cache_conversation)
+                resolved_enable = bool(eff_explicit or eff_conv)
+                resolved_conv = bool(eff_conv and resolved_enable)
+            merged_kw = {
+                **cache_kw,
+                "enable_cache_control": resolved_enable,
+                "cache_conversation": resolved_conv,
+                **kw,
+            }
         return ChatAnthropic(
             model=model,
             base_url=base_url,
@@ -143,23 +185,29 @@ def create_chat_llm(
     if merged_headers:
         kw["default_headers"] = merged_headers
 
+    eff_explicit = False if explicit_cache is _SENTINEL else bool(explicit_cache)
+    eff_conv = False if cache_conversation is _SENTINEL else bool(cache_conversation)
     provider_body_flag = bool(cache_kw.pop("enable_cache_control", False))
     if "enable_cache_control" in kw:
         resolved_enable_cache_control = bool(kw.pop("enable_cache_control"))
     else:
         resolved_enable_cache_control = bool(
-            (explicit_cache or cache_conversation) and provider_body_flag
+            (eff_explicit or eff_conv) and provider_body_flag
         )
     resolved_cache_conversation = bool(
-        cache_conversation and resolved_enable_cache_control
+        eff_conv and resolved_enable_cache_control
+    )
+    resolved_rolling_tail = bool(
+        rolling_tail and resolved_enable_cache_control and not resolved_cache_conversation
     )
     merged_openai_kw = {
         **cache_kw,
         "enable_cache_control": resolved_enable_cache_control,
         "cache_conversation": resolved_cache_conversation,
+        "rolling_tail": resolved_rolling_tail,
         **kw,
     }
-    return ChatOpenAI(
+    client = ChatOpenAI(
         model=model,
         base_url=base_url,
         api_key=_api_key,
@@ -172,8 +220,14 @@ def create_chat_llm(
         model_kwargs=model_kwargs,
         tools=tools,
         tool_choice=tool_choice,
+        api_protocol=api_protocol,
+        thinking_on=thinking_on,
         **merged_openai_kw,
     )
+    client._provider_supports_cache_control = bool(
+        provider_body_flag or resolved_enable_cache_control
+    )
+    return client
 
 
 # Keep a marker on the original implementation so the async bridge can honor

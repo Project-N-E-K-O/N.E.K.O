@@ -4,13 +4,14 @@ import { createApp, defineComponent, h, nextTick, reactive } from 'vue'
 
 import PluginUpdateFloatWindow from './PluginUpdateFloatWindow.vue'
 import type { MarketUpdateCandidate, usePluginUpdatesStore } from '@/stores/pluginUpdates'
+import type { MarketUpgradePreview } from '@/stores/marketInstallTask'
 
 type UpdatesStore = ReturnType<typeof usePluginUpdatesStore>
 
 const mocks = vi.hoisted(() => ({
   store: null as unknown as Record<string, unknown>,
   messages: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
-  t: vi.fn((key: string, _params?: Record<string, unknown>) => key),
+  t: vi.fn((key: string) => key),
 }))
 
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: mocks.t }) }))
@@ -22,7 +23,23 @@ vi.mock('@/stores/pluginUpdates', () => ({
 // The shared install-task store is exercised by its own spec; here it only has
 // to look idle so the progress panel stays hidden.
 // Reactive so the popup's close watcher sees slot / task changes like production.
-const installTask = reactive({ task: null as unknown, owner: null as string | null, reservation: null as string | null, context: null as { pluginId: string } | null, running: false, done: false, dismiss: vi.fn(), percent: 0, warnings: [] as string[] })
+const installTask = reactive({
+  task: null as unknown,
+  taskId: null as string | null,
+  owner: null as string | null,
+  reservation: null as string | null,
+  context: null as { pluginId: string } | null,
+  running: false,
+  done: false,
+  cancelling: false,
+  dismiss: vi.fn(),
+  percent: 0,
+  warnings: [] as string[],
+  upgradePreview: null as MarketUpgradePreview | null,
+  upgradeConfirmation: 'idle',
+  confirmUpgrade: vi.fn(async () => 'ok'),
+  cancel: vi.fn(async () => 'ok'),
+})
 vi.mock('@/stores/marketInstallTask', () => ({
   useMarketInstallTaskStore: () => installTask,
 }))
@@ -233,7 +250,7 @@ describe('plugin update float window', () => {
     expect(text(mount())).toContain('pluginUpdates.checking')
   })
 
-  it('upgrades a single plugin and confirms it', async () => {
+  it('requests a preview for a single upgrade and reports completion', async () => {
     const store = makeStore({ candidates: [candidate()] })
     store.updateOne.mockImplementation(async () => {
       store.candidates = []
@@ -244,8 +261,152 @@ describe('plugin update float window', () => {
     ;(root.querySelector('.update-item__button') as HTMLButtonElement).click()
     await nextTick()
 
-    expect(store.updateOne).toHaveBeenCalledWith('alpha')
+    expect(store.updateOne).toHaveBeenCalledWith('alpha', { preview: true })
     expect(mocks.messages.success).toHaveBeenCalledWith('pluginUpdates.updateSucceeded')
+  })
+
+  it.each(['ok', 'conflict'])('shows upgrade changes and lets the task report confirmation (%s)', async (result) => {
+    makeStore({ candidates: [candidate({ status: 'updating' })] })
+    installTask.owner = 'float'
+    installTask.task = { status: 'awaiting_confirmation' }
+    installTask.upgradePreview = {
+      current_version: '1.0.0',
+      target_version: '1.1.0',
+      permission_changes: [{ id: 'system.network:connect', change: 'added' }],
+      lock_changed: true,
+      python_version: '3.11.18',
+      excluding_python_requirement: '>=3.12',
+    }
+    try {
+      const root = mount()
+      const preview = root.querySelector('.upgrade-preview')!
+      expect(text(preview)).toContain('pluginUpdates.previewLockChanged')
+      expect(mocks.t).toHaveBeenCalledWith('pluginUpdates.previewPermission.added', {
+        permission: 'system.network:connect',
+      })
+      expect(mocks.t).toHaveBeenCalledWith('pluginUpdates.previewPythonMismatch', {
+        current: '3.11.18', required: '>=3.12',
+      })
+      expect(installTask.confirmUpgrade).not.toHaveBeenCalled()
+      const confirm = [...preview.querySelectorAll('button')]
+        .find(button => button.textContent === 'pluginUpdates.previewConfirm')
+      expect(confirm).toBeDefined()
+      installTask.confirmUpgrade.mockResolvedValueOnce(result)
+      confirm!.click()
+      await nextTick()
+      expect(installTask.confirmUpgrade).toHaveBeenCalledOnce()
+      expect(mocks.messages.warning).not.toHaveBeenCalled()
+    } finally {
+      installTask.task = null
+      installTask.owner = null
+      installTask.upgradePreview = null
+    }
+  })
+
+  it.each(['while_in_use_only', 'anytime_available'] as const)(
+    'shows the change to undeclared permission grants (%s)',
+    (change) => {
+      makeStore({ candidates: [candidate({ status: 'updating' })] })
+      installTask.owner = 'float'
+      installTask.task = { status: 'awaiting_confirmation' }
+      installTask.upgradePreview = {
+        current_version: '1.0.0', target_version: '1.1.0', permission_changes: [],
+        undeclared_permission_change: change,
+        lock_changed: false, python_version: '3.11.18', excluding_python_requirement: null,
+      }
+      try {
+        const preview = text(mount().querySelector('.upgrade-preview')!)
+        expect(preview).toContain(`pluginUpdates.previewUndeclaredPermission.${change}`)
+        expect(preview).not.toContain('pluginUpdates.previewPermissionsUnchanged')
+      } finally {
+        installTask.task = null
+        installTask.owner = null
+        installTask.upgradePreview = null
+      }
+    },
+  )
+
+  it('retries a transient close cancellation without a toast', async () => {
+    const store = makeStore({ candidates: [candidate()] })
+    installTask.taskId = 'preview'
+    installTask.owner = 'float'
+    installTask.upgradePreview = {
+      current_version: '1.0.0', target_version: '1.1.0', permission_changes: [],
+      lock_changed: false, python_version: '3.11.11', excluding_python_requirement: null,
+    }
+    installTask.cancel.mockResolvedValueOnce('failed').mockResolvedValueOnce('ok')
+    try {
+      mount()
+      store.popupOpen = false
+      await vi.waitFor(() => expect(installTask.cancel).toHaveBeenCalledTimes(2))
+      expect(installTask.cancel).toHaveBeenLastCalledWith('float')
+      expect(mocks.messages.warning).not.toHaveBeenCalled()
+    } finally {
+      installTask.taskId = null
+      installTask.owner = null
+      installTask.upgradePreview = null
+    }
+  })
+
+  it.each([
+    { result: 'failed', reopen: false, attempts: 2 },
+    { result: 'ok', reopen: false, attempts: 1 },
+    { result: 'failed', reopen: true, attempts: 1 },
+  ])('finishes cancellation after closing (result: $result, reopen: $reopen)', async ({ result, reopen, attempts }) => {
+    const store = makeStore({ candidates: [candidate()] })
+    installTask.task = { status: 'awaiting_confirmation', cancel_requested: false }
+    installTask.taskId = 'preview'
+    installTask.owner = 'float'
+    installTask.upgradePreview = {
+      current_version: '1.0.0', target_version: '1.1.0', permission_changes: [],
+      lock_changed: false, python_version: '3.11.11', excluding_python_requirement: null,
+    }
+    let settle!: (status: string) => void
+    const request = new Promise<string>((resolve) => { settle = resolve })
+    installTask.cancel.mockImplementation(async () => 'failed').mockImplementationOnce(async () => {
+      installTask.cancelling = true
+      try {
+        return await request
+      } finally {
+        installTask.cancelling = false
+      }
+    })
+    try {
+      const root = mount()
+      const cancelButton = [...root.querySelectorAll('.upgrade-preview button')]
+        .find((button) => button.textContent === 'common.cancel') as HTMLButtonElement
+      cancelButton.click()
+      expect(installTask.cancel).toHaveBeenCalledTimes(1)
+      store.popupOpen = false
+      await nextTick()
+      expect(installTask.cancel).toHaveBeenCalledTimes(1)
+
+      if (reopen) {
+        store.popupOpen = true
+        await nextTick()
+      }
+      settle(result)
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+      if (result === 'ok') {
+        installTask.task = { status: 'awaiting_confirmation', cancel_requested: true }
+        await nextTick()
+        // A poll taken before the cancel was accepted can arrive afterward.
+        installTask.task = { status: 'awaiting_confirmation', cancel_requested: false }
+        await nextTick()
+      }
+
+      expect(installTask.cancel).toHaveBeenCalledTimes(attempts)
+      expect(mocks.messages.warning).toHaveBeenCalledTimes(reopen ? 1 : 0)
+    } finally {
+      settle('ok')
+      installTask.cancel.mockImplementation(async () => 'ok')
+      installTask.cancelling = false
+      installTask.task = null
+      installTask.taskId = null
+      installTask.owner = null
+      installTask.upgradePreview = null
+    }
   })
 
   it('reports a warned upgrade as a warning, not a clean success', async () => {
@@ -368,6 +529,38 @@ describe('plugin update float window', () => {
       installTask.reservation = null
     }
   })
+
+  it.each(['pending', 'downloading', 'accepted'] as const)(
+    'cleans up a preview on close according to its state (%s)',
+    async (state) => {
+      const preview: MarketUpgradePreview = {
+        current_version: '1.0.0', target_version: '1.1.0', permission_changes: [],
+        lock_changed: false, python_version: '3.11.11', excluding_python_requirement: null,
+      }
+      const store = makeStore({ candidates: [candidate()] })
+      installTask.taskId = 'preview'
+      installTask.owner = 'float'
+      installTask.upgradePreview = state === 'downloading' ? null : preview
+      installTask.upgradeConfirmation = state === 'accepted' ? 'accepted' : 'idle'
+      try {
+        mount()
+        store.popupOpen = false
+        await nextTick()
+        expect(installTask.cancel).toHaveBeenCalledTimes(state === 'pending' ? 1 : 0)
+
+        // A download may deliver its first preview poll after the popup closed.
+        installTask.upgradePreview = { ...preview }
+        await nextTick()
+        expect(installTask.cancel).toHaveBeenCalledTimes(state === 'accepted' ? 0 : 1)
+        if (state !== 'accepted') expect(installTask.cancel).toHaveBeenCalledWith('float')
+      } finally {
+        installTask.taskId = null
+        installTask.owner = null
+        installTask.upgradePreview = null
+        installTask.upgradeConfirmation = 'idle'
+      }
+    },
+  )
 
   it('locks the per-item buttons while a refresh keeps the previous list', () => {
     // ``check()`` retains the old candidates while it runs, but ``updateOne``

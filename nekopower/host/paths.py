@@ -407,6 +407,10 @@ class HostPaths:
         """Return the root directory holding isolated working directories for stray commissions."""
         return self.root() / "workspaces" / "_default" / "tasks"
 
+    def shared_artifacts_dir(self) -> Path:
+        """Return the content-addressed directory holding zero-copy shared artifacts (``F<hash16>``)."""
+        return self.root() / "shared_artifacts"
+
     def ad_hoc_work_dir(
         self, commission_id: str, title: str = "", *, created_at: float | None = None
     ) -> Path:

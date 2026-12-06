@@ -3,11 +3,13 @@ import modelBindingsMessages from '../model-bindings/pt'
 import marketFeedbackMessages from '../market-feedback/pt'
 import authoringMessages from '../authoring/pt'
 import powerMessages from '../power/pt'
+import pythonPackageMessages from '../python-packages/pt'
 
 /**
  * Pacote de idioma português
  */
 export default {
+  pythonPackages: pythonPackageMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -534,6 +536,27 @@ export default {
     updateAllProgress: 'Atualizando {done}/{total}',
     updateSucceeded: 'Atualizado: {name}',
     manualRequired: 'Atualize este plugin na página do mercado',
+    bundleUpgradeUnavailable: 'O mercado só pode atualizar no mesmo local pacotes com um único plugin.',
+    previewTitle: 'Prévia da atualização',
+    previewVersions: 'Versão {from} → {to}',
+    previewPermission: {
+      added: 'Nova declaração de permissão: {permission}',
+      removed: 'Declaração de permissão removida: {permission}',
+      changed: 'Permissão com condições de uso alteradas: {permission}',
+    },
+    previewPermissionsUnchanged: 'As permissões e suas condições de uso não mudaram.',
+    previewPermissionsUnknown: 'Não foi possível comparar todas as declarações de permissões.',
+    previewUndeclaredPermission: {
+      while_in_use_only: 'Para permissões não declaradas, só é possível escolher “Só enquanto eu uso”.',
+      anytime_available: 'Para permissões não declaradas, agora é possível escolher “A qualquer momento”.',
+    },
+    previewLockChanged: 'O arquivo de bloqueio de dependências mudou. Talvez o plugin precise instalá-las na próxima vez que for iniciado.',
+    previewPythonMismatch: 'A nova versão declara Python {required}. Neste dispositivo, o N.E.K.O usa {current}.',
+    previewLockPythonUnknown: 'Não foi possível verificar o requisito do Python no arquivo de bloqueio de dependências.',
+    previewConfirm: 'Confirmar atualização',
+    previewUnavailable: 'A prévia desta atualização está indisponível. Consulte a versão na página do mercado.',
+    previewExpired: 'A prévia expirou. Inicie a atualização de novo para revisá-la.',
+    previewConfirmFailed: 'Não foi possível confirmar a atualização. Verifique o estado e tente novamente.',
   },
   settings: {
     channel: 'Canal de atualização',
@@ -589,6 +612,7 @@ export default {
     autoPending: 'As rotas são escolhidas com o pacote real e ajustadas durante o download.',
     githubSource: 'Proxy do GitHub',
     pypiSource: 'Espelho do PyPI (dependências de plugins)',
+    pypiAuto: 'Automático (medir e escolher o mais rápido)',
     resetHistory: 'Escolher fontes novamente na próxima instalação',
     resetSuccess: 'Histórico recente limpo; a próxima instalação escolherá as fontes novamente.',
     resetFailed: 'Não foi possível limpar o histórico recente de downloads.',
@@ -842,6 +866,7 @@ export default {
       controlError: 'Erro de controle da UI do plugin',
       hostedRuntimePending: 'O contêiner Vue reconheceu esta Surface. Renderizadores TSX, Markdown e Auto serão conectados em uma fase posterior.',
       parseDocumentConfirm: 'Permitir que o plugin "{plugin}" analise o documento "{file}"?',
+      parseDocumentConfirmBatch: 'Permitir que o plugin "{plugin}" analise os seguintes documentos ({count})?',
       actionConfirmTitle: 'Confirmar ação do plugin "{plugin}"',
       actionConfirmDefault: 'Executar esta ação?',
       actionConfirmTimeout: 'A confirmação expirou, então a ação não foi executada.',

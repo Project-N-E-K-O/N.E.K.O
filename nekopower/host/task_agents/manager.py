@@ -276,6 +276,7 @@ class TaskAgentManager(
         self._dialogue_active: set[str] = set()
         self._dialogue_budget: dict[str, dict[str, Any]] = {}
         self._closed_dialogue_sessions: dict[str, None] = {}
+        self._delivered_dialogue_wakes: dict[int, str] = {}
         self._on_dialogue_compacted: Callable[[str], Awaitable[Any]] | None = None
         # Session-level matched/chosen stray topic slugs (0 LLM carry-over across follow-ups).
         self._session_topics: dict[str, str] = {}
@@ -378,6 +379,15 @@ class TaskAgentManager(
         # ``nekopower.host.cron.CronScheduler``, or None: backs the on-demand ``cron`` tool.
         self._cron: Any = None
         self._cron_rulings: dict[str, tuple[dict[str, Any], PermissionDecision, float]] = {}
+        # Cross-session Messenger hooks injected by ``NekoPowerHost`` for ``ask_session("main")``,
+        # ``dialogue`` note delivery, and dynamic ``dialogue_ask_max_requests`` / ``side_answer_max_per_hour``.
+        self._memory_bridge: Any = None
+        self._governance: Any = None
+        # The places with temporary ``limit_bonuses`` counted in, as last read
+        # (``_read_limit``); None until read, or when governance cannot be read.
+        self._governed_most: int | None = None
+        self._deliver_dialogue_note: Any = None
+        self._ask_dialogue_fork_max_requests: dict[str, int] = {}
         # What she and the user said just before a commission was handed
         # over (``conversation.Turn``), kept from then until its session is
         # opened: a commission may wait for its place, and what is said
@@ -659,9 +669,46 @@ class TaskAgentManager(
     def limit(self) -> int:
         if self._max_concurrent is not None:
             return self._max_concurrent
+        if self._governed_most is not None:
+            return self._governed_most
         from config.nekopower_settings import TASK_AGENT_MAX_CONCURRENT
 
         return TASK_AGENT_MAX_CONCURRENT
+
+    async def _read_limit(self, *, give_out: bool = True) -> None:
+        """Read the places anew, temporary ``limit_bonuses`` counted in.
+
+        Read wherever a commission is given a place (``submit``,
+        ``_start_next``, ``_take_up_again``, ``_carry_on_in_copy``,
+        ``_beside``), before the looks there that nothing awaited may come
+        between: ``limit`` stays what was read last for the looks that cannot
+        wait. A bonus that runs out is seen at the next of these; what is at
+        work then goes on, and nothing more starts until fewer are. One that
+        runs out while it is being read (after the ledger looked, before this
+        has what it found) is seen at the read after: until then a place may
+        still be given by it, never more than default and ``max_bonus``
+        together, which stay below ``DSH_SESSION_SLOTS``. Without
+        governance, or when it cannot be read, the default holds. With
+        ``give_out``, places more than before go to those queued as well.
+        """
+        if self._max_concurrent is not None:
+            # Set by whoever made the manager: no raise counts.
+            return
+        before = self.limit
+        governance = self._governance
+        most: int | None = None
+        if governance is not None and callable(getattr(governance, "effective_limit", None)):
+            try:
+                most = max(1, int(await governance.effective_limit("task_agent_max_concurrent", scope_key="global")))
+            except Exception:  # noqa: BLE001 - fall back to the default
+                if self._governed_most is not None:
+                    # Read before: a raise granted then counts no more from here on.
+                    logger.warning("reading the places of task agents failed; back to the default", exc_info=True)
+                else:
+                    logger.debug("reading the places of task agents failed; using the default", exc_info=True)
+        self._governed_most = most
+        if give_out and self.limit > before and self._queue and not self._closed:
+            self._spawn(self._start_next())
 
     @property
     def running(self) -> list[str]:
@@ -927,19 +974,35 @@ class TaskAgentManager(
                     if exc.args == (DENIED_BY_SETTINGS,):
                         record.status = "denied"
                     raise
-                if reads and (not live() or not self._permissions.grant_active(grant)):
+                delivers_sync = reads or (tool == "ask_session" and record.scope_ref == "main")
+                if delivers_sync and (not live() or not self._permissions.grant_active(grant)):
                     record.status, record.reason = "denied", "delivery_revoked"
                     raise RuntimeError("session records could not be delivered")
-            if reads:
+            delivers_sync = reads or (tool == "ask_session" and record.scope_ref == "main")
+            if delivers_sync:
                 if not record.closed:
                     raise RuntimeError("session records could not be audited")
                 # Closing the row also awaited SQLite. Check again before releasing the result.
-                if not live() or not self._permissions.grant_active(grant):
-                    await self._correct_undelivered_read(record, "denied", "delivery_revoked")
+                tainted_main = (
+                    tool == "ask_session"
+                    and record.scope_ref == "main"
+                    and (
+                        commission_id in self._tainted_commissions
+                        or (self._session_of.get(commission_id) or "") in self._tainted_sessions
+                        or bool(self._pending_input_taint.get(commission_id))
+                    )
+                )
+                if not live() or not self._permissions.grant_active(grant) or tainted_main:
+                    await self._correct_undelivered_read(
+                        record,
+                        "denied",
+                        "tainted_before_delivery" if tainted_main else "delivery_revoked",
+                    )
                     raise RuntimeError("session records could not be delivered")
             return result
         except asyncio.CancelledError:
-            if reads and record is not None and record.closed and record.status == "completed":
+            delivers_sync = reads or (tool == "ask_session" and record is not None and record.scope_ref == "main")
+            if delivers_sync and record is not None and record.closed and record.status == "completed":
                 await self._correct_undelivered_read(record, "cancelled")
             raise
         finally:
@@ -977,6 +1040,21 @@ class TaskAgentManager(
     def set_waker(self, waker: Any) -> None:
         """Set what is told that something waits to be handed to a session (``wakes.SessionWakes``)."""
         self._waker = waker
+
+    def set_cross_session_hooks(
+        self,
+        *,
+        memory_bridge: Any = None,
+        governance: Any = None,
+        deliver_dialogue_note: Any = None,
+    ) -> None:
+        """Attach host hooks for ``ask_session('main')``, ``dialogue`` note delivery, and dynamic limits."""
+        if memory_bridge is not None:
+            self._memory_bridge = memory_bridge
+        if governance is not None:
+            self._governance = governance
+        if deliver_dialogue_note is not None:
+            self._deliver_dialogue_note = deliver_dialogue_note
 
     def set_cron(self, cron: Any) -> None:
         """Set the built-in CronScheduler backing the on-demand ``cron`` tool."""
@@ -1560,6 +1638,8 @@ class TaskAgentManager(
                     except Exception:  # noqa: BLE001 - finalizer never masks launch outcome
                         logger.warning("launch result callback failed for %s", commission.id, exc_info=True)
                 return False
+        # Before the looks below, which nothing awaited may come between.
+        await self._read_limit()
         if self._closed:
             self._candidates.pop(commission.id, None)
             self._excerpts.pop(commission.id, None)
@@ -1586,6 +1666,8 @@ class TaskAgentManager(
             try:
                 await self._settle_for_the_queue(commission.id)
                 queueable = await self._still_queueable(commission.id)
+                # A raise may have run out while it was settled: read before the looks below.
+                await self._read_limit()
             finally:
                 self._settling_for_queue.discard(commission.id)
             stopped = commission.id in self._stopped_while_settling
@@ -3063,6 +3145,25 @@ class TaskAgentManager(
                             config = {**config, "fallback_model": fb_model}
         return ModelConfig(**config)
 
+    async def model_cache_supported(self, model: Any) -> bool:
+        """Whether prompt caching has been seen working for ``model`` (a ``ModelConfig``), for ``TaskAgentSpec.cache_supported``.
+
+        False when nothing is known, and when looking it up fails: it is a hint
+        to the session and must not keep one from opening.
+        """
+        if self._model_capabilities is None or not getattr(model, "model", None):
+            return False
+        try:
+            ttl_info = await self._model_capabilities.cache_ttl_info(
+                getattr(model, "base_url", None),
+                model.model,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - optional hint must not block opening
+            return False
+        return ttl_info.get("cache_supported") is True
+
     async def _spec(
         self, commission: Commission, kept: Session, model: Any, *, workdir: str, session_dir: str, gateway: Any,
         idle_compaction: bool = False, template: Any = None, head_of: str = "",
@@ -3133,8 +3234,20 @@ class TaskAgentManager(
             # Only the leader of a project hands a commission over, or starts a team for one.
             withheld.update(("hand_over", "start_team"))
         # A copy that answers a question makes no more requests than this,
-        # and no session more than its preset allows.
-        most = [SESSION_ASK_MAX_REQUESTS] if commission.source == "ask" else []
+        # and no session more than its preset allows. Dialogue forks use the
+        # tighter ``dialogue_ask_max_requests`` ceiling (default 3).
+        ask_cap = SESSION_ASK_MAX_REQUESTS
+        if commission.source == "ask":
+            dialogue_cap = self._ask_dialogue_fork_max_requests.get(commission.id)
+            if dialogue_cap is None and kept.kind == "fork" and kept.forked_from:
+                fork_src = await self._ledger.get_session(kept.forked_from)
+                if fork_src is not None and fork_src.kind == "dialogue":
+                    from config.nekopower_settings import MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS
+
+                    dialogue_cap = int(MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS)
+            if dialogue_cap is not None:
+                ask_cap = max(1, int(dialogue_cap))
+        most = [ask_cap] if commission.source == "ask" else []
         if template.max_requests is not None:
             most.append(template.max_requests)
         limits = RuntimeLimits(max_turns=min(most)) if most else RuntimeLimits()
@@ -3148,18 +3261,7 @@ class TaskAgentManager(
                 space_root = str(self._paths.space().root)
             except Exception:  # noqa: BLE001 - optional hint must not block opening
                 space_root = None
-        cache_supported = False
-        if self._model_capabilities is not None and getattr(model, "model", None):
-            try:
-                ttl_info = await self._model_capabilities.cache_ttl_info(
-                    getattr(model, "base_url", None),
-                    model.model,
-                )
-                cache_supported = ttl_info.get("cache_supported") is True
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - optional hint must not block opening
-                cache_supported = False
+        cache_supported = await self.model_cache_supported(model)
         return TaskAgentSpec(
             session_id=kept.id,
             workdir=workdir,
@@ -3369,6 +3471,13 @@ class TaskAgentManager(
 
         owner = session.commission_id
         live = self._permissions.current_run(owner)
+        has_dialogue_answer = any(
+            isinstance(part, _Unsaid) and getattr(part, "from_dialogue", False) for part in parts
+        )
+        owner_comm_db: Any = None
+        owner_space_tainted = False
+        # The persisted taint is read once, AFTER the permission check below (it may wait on an approval
+        # prompt), so the final synchronous handoff sees the state as of the last await.
         async with AsyncExitStack() as stack:
             # The answer was produced elsewhere. Its delivery belongs to the recipient.
             stack.enter_context(call_audit.commission_entry())
@@ -3395,12 +3504,45 @@ class TaskAgentManager(
             grant = decision.grant_id
             stack.callback(self._permissions.release_grant, grant)
             record.grant_id = self._permissions.authorization_ref(grant)
+            if has_dialogue_answer:
+                # The permission check above may have waited a long time (approval prompts): the ledger can
+                # have marked the recipient's session tainted meanwhile without touching the in-memory sets,
+                # so read the persisted taint again now, after the last await before the synchronous handoff.
+                try:
+                    owner_comm_db = await self._ledger.get(owner)
+                    owner_space_tainted = bool(await self._ledger.commission_is_space_tainted(owner))
+                except Exception as exc:  # noqa: BLE001 - fail closed if live taint status cannot be verified
+                    logger.warning(
+                        "could not re-verify live taint after permission check (%s)", type(exc).__name__
+                    )
+                    owner_space_tainted = True
             def render(texts: list[str], *, steer: bool = False) -> str:
                 if not live():
                     return withheld(texts, unavailable)  # The unsubmitted receipt stays cancelled.
                 has_tainted = any(isinstance(part, _Unsaid) and getattr(part, "tainted", False) for part in texts)
+                dialogue_in_texts = any(
+                    isinstance(part, _Unsaid) and getattr(part, "from_dialogue", False) for part in texts
+                )
+                recipient_tainted = False
+                if dialogue_in_texts:
+                    # Re-check live taint synchronously right at final handoff so external
+                    # tool returns arriving after fork launch block private dialogue answers.
+                    if (
+                        owner_space_tainted
+                        or owner in self._tainted_commissions
+                        or session.session_id in self._tainted_sessions
+                        or bool(self._pending_input_taint.get(owner))
+                        or has_tainted
+                    ):
+                        recipient_tainted = True
+                    elif owner_comm_db is not None and (
+                        str(getattr(owner_comm_db, "origin_trust_tier", "T0") or "T0") not in ("T0", "T1")
+                        or self._is_externally_tainted(owner_comm_db)
+                    ):
+                        recipient_tainted = True
                 if (
                     decision.allow and self._permissions.grant_active(grant)
+                    and not recipient_tainted
                     and all(part.recipient == owner for part in texts if isinstance(part, _Unsaid))
                 ):
                     record.status = "running"  # The runtime's taken or refusal event settles the row.
@@ -3410,6 +3552,8 @@ class TaskAgentManager(
                         self._pending_input_taint.setdefault(owner, {})[input_num] = session.session_id
                     return "\n\n".join(texts)
                 record.status = "denied"
+                if recipient_tainted:
+                    record.reason = "tainted_before_delivery"
                 if not decision.allow and decision.reason != DENIED_BY_SETTINGS:
                     return withheld(texts, unavailable)
                 return withheld(texts)
@@ -3712,6 +3856,9 @@ class TaskAgentManager(
                 # taken up again when the user says more: its checks are kept for that.)
                 desk.forget(commission.id)
             self._tainted_commissions.discard(commission.id)
+            # Only a commission that can never restart drops its governed request ceiling: ``failed`` /
+            # ``blocked`` ones may resume and must keep honouring the ceiling that was in force.
+            self._ask_dialogue_fork_max_requests.pop(commission.id, None)
             self._voice_dispatched.discard(commission.id)
             self._pending_input_taint.pop(commission.id, None)
             self._pending_external_calls.pop(commission.id, None)
@@ -3819,6 +3966,8 @@ class TaskAgentManager(
         """Give free places to queued commissions, in the order they were queued."""
         # Those found, on a second look, to have to wait for another that changes files in their project.
         waits: set[str] = set()
+        # How many places there are now, temporary raises counted in.
+        await self._read_limit(give_out=False)
         # A session a commission waits for while the user is asked about it may have come free:
         # what is asked is taken back, and nothing starts in that session until that is seen
         # to. Before places are looked at: taken back though none is free for it to start at.
@@ -3845,6 +3994,8 @@ class TaskAgentManager(
             # about to start: its preset may say otherwise than when it was queued (a template
             # changed meanwhile), and it is opened by what the preset says now.
             await self._note_writer(self._session_of.get(commission_id))
+            # A raise may have run out while that was read (or while the last one started).
+            await self._read_limit(give_out=False)
             if self._closed or len(self._sessions) >= self.limit:
                 # The last place went to another while that was read: it stays queued, for the next one that comes free.
                 return
@@ -6111,9 +6262,10 @@ class TaskAgentManager(
             # (sent at once, kept for when the asker is started, or taking
             # it up again). Carry taint directly on the envelope so queued or
             # resumed answers never lose it under backlog.
+            asked_name, asked_from_dialogue = await self._asked_source(commission)
             answer_env = _Unsaid(
                 words.frame(
-                    words.ASK_ANSWER_FRAME.format(name=await self._asked_name(commission), status=status, nonce=nonce)
+                    words.ASK_ANSWER_FRAME.format(name=asked_name, status=status, nonce=nonce)
                     + waits,
                     await _format_child_body(words.ASK_ANSWER_NOTHING),
                     nonce,
@@ -6122,6 +6274,8 @@ class TaskAgentManager(
             )
             if child_tainted:
                 answer_env.tainted = True  # type: ignore[attr-defined]
+            if asked_from_dialogue:
+                answer_env.from_dialogue = True  # type: ignore[attr-defined]
             message: str = answer_env
         else:
             message = words.frame(
@@ -6678,6 +6832,8 @@ class TaskAgentManager(
         # process has not had the commission in hand before.
         if not await self._know_session(commission_id) or self._closed:
             return False
+        # Before the looks below, which nothing awaited may come between.
+        await self._read_limit()
         if still_wanted is not None and not still_wanted():
             # Stopped while the ledger was read.
             return False

@@ -65,13 +65,21 @@ class ModelDefaults(BaseModel):
         return value
 
 
+def wire_protocol(protocol: str) -> str:
+    """The API a slot protocol is spoken over: ``chat_template`` is Chat Completions."""
+    return "openai_chat" if protocol == "chat_template" else protocol
+
+
 class ModelSlot(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
     name: str = Field(min_length=1, max_length=128)
     source: Literal["manual", "host_follow"] = "manual"
     host_api: HostApi | None = None
-    protocol: Literal["openai_chat", "anthropic_messages"] = "openai_chat"
+    # ``chat_template`` is OpenAI Chat Completions on the wire with the thinking
+    # switch in ``chat_template_kwargs`` (llama.cpp / vLLM / SGLang), see
+    # config.providers.apply_api_protocol_thinking.
+    protocol: Literal["openai_chat", "anthropic_messages", "chat_template"] = "openai_chat"
     base_url: str = Field(default="", max_length=2048)
     model: str = Field(default="", max_length=256)
     api_key: str = Field(default="", max_length=4096, repr=False)

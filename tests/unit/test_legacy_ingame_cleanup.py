@@ -455,7 +455,7 @@ async def test_e2e_run_consolidates_live_and_sharded_archive_warms_embeddings_an
         def model_id(self):
             return "fake-emb-v1:2"
 
-        async def embed_batch(self, texts: list[str]):
+        async def embed_batch(self, texts: list[str], *, purpose):
             out = []
             for text in texts:
                 if "星海工坊" in text or "熔炉" in text or "蓝矿" in text:
@@ -1335,7 +1335,7 @@ async def test_embedding_warmup_prioritizes_newly_written_legacy_card_past_backl
         def model_id(self):
             return "fake-emb-v1:2"
 
-        async def embed_batch(self, texts: list[str]):
+        async def embed_batch(self, texts: list[str], *, purpose):
             return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr("memory.embeddings.get_embedding_service", lambda: _TailVecService())
@@ -1704,7 +1704,7 @@ async def test_resume_warms_embeddings_for_unchanged_card_missing_vector(env, mo
         def model_id(self):
             return "fake-emb-v1:2"
 
-        async def embed_batch(self, texts: list[str]):
+        async def embed_batch(self, texts: list[str], *, purpose):
             return [[1.0, 0.0] for _ in texts]
 
     monkeypatch.setattr("memory.embeddings.get_embedding_service", lambda: _VecService())

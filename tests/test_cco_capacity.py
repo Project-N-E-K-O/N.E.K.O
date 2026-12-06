@@ -88,15 +88,18 @@ def test_cost_calculation_all_providers():
     print("-" * 60)
 
     miss_tokens = prompt_tokens - cached_tokens
+    session_turns = 10
     for config in PROVIDER_CACHE_CONFIG.values():
         cache_price = config["cache_price"]
         creation_price = config["creation_price"]
 
-        if config["cache_mode"] == "session":
-            cached_cost = (cached_tokens / 1000) * input_price * cache_price
-            creation_cost = (cached_tokens / 1000) * input_price * (creation_price - cache_price)
-            miss_cost = (miss_tokens / 1000) * input_price
-            total_cost = cached_cost + creation_cost + miss_cost
+        if config["cache_mode"] in ("session", "explicit"):
+            # Explicit/session prompt caches pay creation_price on the cold write
+            # turn and cache_price on subsequent warm read turns.
+            assert creation_price >= 1.0, f"{config['name']}: creation_price {creation_price} < 1.0"
+            write_turn_cost = (cached_tokens / 1000) * input_price * creation_price + (miss_tokens / 1000) * input_price
+            read_turn_cost = (cached_tokens / 1000) * input_price * cache_price + (miss_tokens / 1000) * input_price
+            total_cost = (write_turn_cost + (session_turns - 1) * read_turn_cost) / session_turns
         elif config["cache_mode"] == "upstream":
             total_cost = (cached_tokens / 1000) * input_price * 0.10 + (miss_tokens / 1000) * input_price
         else:

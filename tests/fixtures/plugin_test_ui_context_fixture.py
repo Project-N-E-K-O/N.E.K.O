@@ -5,10 +5,11 @@ import math
 import threading
 import time
 from collections.abc import Mapping
+from functools import cached_property
 
 from pydantic import BaseModel, Field
 
-from plugin.sdk.plugin import NekoPluginBase, custom_event, plugin_entry, ui
+from plugin.sdk.plugin import NekoPluginBase, custom_event, plugin_entry, timer_interval, ui
 from plugin.sdk.shared.core.context import SdkContext
 
 
@@ -43,6 +44,27 @@ class HealthyUiContextFixturePlugin(NekoPluginBase):
     @ui.context(id="main")
     async def main_context(self, **_: object) -> dict[str, object]:
         return {"greeting": "hi"}
+
+
+class DeferredPropertiesUiContextFixturePlugin(HealthyUiContextFixturePlugin):
+    @property
+    def connection(self) -> object:
+        raise RuntimeError("connection is not ready during plugin discovery")
+
+    @cached_property
+    def service(self) -> object:
+        return object()
+
+    @ui.context(id="main")
+    async def main_context(self, **_: object) -> dict[str, object]:
+        return {"service_loaded": "service" in vars(self)}
+
+
+class TimerActionUiContextFixturePlugin(HealthyUiContextFixturePlugin):
+    @ui.action(id="timer", label="Timer")
+    @timer_interval(id="tick", seconds=3600, auto_start=False)
+    async def tick(self, **_: object) -> None:
+        pass
 
 
 class HangingUiContextFixturePlugin(NekoPluginBase):

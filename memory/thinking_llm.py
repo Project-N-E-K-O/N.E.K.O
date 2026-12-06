@@ -215,6 +215,10 @@ async def _acreate(api_config: dict, *, timeout: float, output_cap: int):
         # an explicit lower-effort form because their native thinking is unbounded.
         extra_body=memory_thinking_extra_body(api_config['base_url'], output_cap),
         provider_type=api_config.get('provider_type'),
+        api_protocol=api_config.get('api_protocol'),
+        # These memory calls think on purpose: a chat_template slot must send
+        # enable_thinking=true, not the normal-turn false.
+        thinking_on=True,
     )
 
 

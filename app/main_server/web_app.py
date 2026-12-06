@@ -383,7 +383,10 @@ if _IS_MAIN_PROCESS:
 
 # --- Initialize shared state and mount routes ---
 # Import routers explicitly from submodules, avoiding same-name shadowing by package-level exports.
-from main_routers.agent_router import router as agent_router  # noqa
+from main_routers.agent_router import (  # noqa
+    internal_router as agent_internal_router,
+    router as agent_router,
+)
 from main_routers.avatar_drop_router import router as avatar_drop_router  # noqa
 from main_routers.avatar_tool_router import router as avatar_tool_router  # noqa
 from main_routers.card_assist_router import router as card_assist_router  # noqa
@@ -1087,6 +1090,7 @@ app.include_router(agent_media_router)
 # Note: pages_router includes the /{lanlan_name} fallback and must mount last.
 app.include_router(websocket_router)
 app.include_router(agent_router)
+app.include_router(agent_internal_router)
 app.include_router(avatar_drop_router)
 app.include_router(avatar_tool_router)
 app.include_router(system_router)

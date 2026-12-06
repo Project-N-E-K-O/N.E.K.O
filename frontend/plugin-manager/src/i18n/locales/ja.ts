@@ -3,11 +3,13 @@ import modelBindingsMessages from '../model-bindings/ja'
 import marketFeedbackMessages from '../market-feedback/ja'
 import authoringMessages from '../authoring/ja'
 import powerMessages from '../power/ja'
+import pythonPackageMessages from '../python-packages/ja'
 
 /**
  * 日本語言語パック
  */
 export default {
+  pythonPackages: pythonPackageMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -534,6 +536,27 @@ export default {
     updateAllProgress: '更新中 {done}/{total}',
     updateSucceeded: '更新しました：{name}',
     manualRequired: 'このプラグインはマーケットページから更新してください',
+    bundleUpgradeUnavailable: 'マーケットで上書き更新できるのは、プラグインが1つのパッケージだけです。',
+    previewTitle: 'アップグレードのプレビュー',
+    previewVersions: 'バージョン {from} → {to}',
+    previewPermission: {
+      added: '追加された権限宣言：{permission}',
+      removed: '削除された権限宣言：{permission}',
+      changed: '使用条件が変わった権限：{permission}',
+    },
+    previewPermissionsUnchanged: '権限の種類と使用条件に変更はありません。',
+    previewPermissionsUnknown: '一部の権限宣言を比較できませんでした。',
+    previewUndeclaredPermission: {
+      while_in_use_only: '宣言されていない権限は「使用中のみ」許可できます。',
+      anytime_available: '宣言されていない権限も「いつでも」許可できるようになります。',
+    },
+    previewLockChanged: '依存関係のロックファイルが変わりました。更新後の初回起動時に依存関係のインストールが必要な場合があります。',
+    previewPythonMismatch: '新しいバージョンの Python 要件は {required} です。この端末の N.E.K.O は {current} を使用しています。',
+    previewLockPythonUnknown: '依存関係のロックファイルにある Python の要件を確認できませんでした。',
+    previewConfirm: 'アップグレードを確定',
+    previewUnavailable: 'このアップグレードはプレビューできません。マーケットページでリリースを確認できます。',
+    previewExpired: 'プレビューの有効期限が切れました。もう一度更新を開始してください。',
+    previewConfirmFailed: 'アップグレードを確定できませんでした。状態を確認してから再試行してください。',
   },
   settings: {
     channel: '更新チャネル',
@@ -589,6 +612,7 @@ export default {
     autoPending: '実際のパッケージで経路を選択し、ダウンロード中も調整します。',
     githubSource: 'GitHub プロキシ',
     pypiSource: 'PyPI ミラー（プラグインの依存関係）',
+    pypiAuto: '自動（速度を測って最速を選ぶ）',
     resetHistory: '次回のインストールで経路を再選択',
     resetSuccess: '履歴を消去しました。次回のインストールで経路を再選択します。',
     resetFailed: '最近の転送履歴を消去できませんでした。',
@@ -842,6 +866,7 @@ export default {
       controlError: 'プラグイン UI コントロールエラー',
       hostedRuntimePending: 'Vue コンテナはこの Surface を認識しています。TSX/Markdown/Auto レンダラーは後続フェーズで接続されます。',
       parseDocumentConfirm: 'プラグイン「{plugin}」にドキュメント「{file}」の解析を許可しますか？',
+      parseDocumentConfirmBatch: 'プラグイン「{plugin}」に次の {count} 件のドキュメントの解析を許可しますか？',
       actionConfirmTitle: 'プラグイン「{plugin}」の操作を確認',
       actionConfirmDefault: 'この操作を実行しますか？',
       actionConfirmTimeout: '確認がタイムアウトしたため、操作は実行されませんでした。',

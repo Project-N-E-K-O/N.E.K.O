@@ -867,8 +867,8 @@ class RenderingMixin:
         if annotator is not None:
             annotator.bind_persona(persona)
 
-        def _tag(kind: str, entry: dict) -> str:
-            return annotator.tag(kind, entry) if annotator is not None else ""
+        def _tag(kind: str, entry: dict, *, dated: bool = True) -> str:
+            return annotator.tag(kind, entry, dated=dated) if annotator is not None else ""
 
         ai_name = name
         from config.prompts.prompts_memory import (
@@ -1160,7 +1160,8 @@ class RenderingMixin:
                 )
                 label = _time_label(anchor, now=now_for_past, lang=lang)
                 prefix = f"[{label}] " if label else ""
-                past_lines.append(f"- {_tag(KIND_REFLECTION, r)}{prefix}{r.get('text', '')}")
+                # A line with its own "N days ago" label gets no second date in the review.
+                past_lines.append(f"- {_tag(KIND_REFLECTION, r, dated=not prefix)}{prefix}{r.get('text', '')}")
             sections.append(
                 render_past_memory_block(
                     lang=lang,

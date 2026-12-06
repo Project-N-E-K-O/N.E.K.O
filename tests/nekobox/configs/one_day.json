@@ -9,16 +9,26 @@
   "simuser": {
     "provider": "openai",
     "key_source": {"file_section": "openai"},
-    "timeout": 90
+    "timeout": 90,
+    "_floor": "和冒烟档一样不设底线：一个模拟日量的是跑通和花费",
+    "floor_opens_per_day": 0,
+    "floor_messages_per_day": 0
   },
   "neko": {
     "core_api": "free",
     "assist_api": "free",
     "character_name": "奈奈",
-    "language": "zh-CN"
+    "language": "zh-CN",
+    "free_route": "mainland",
+    "content_region": "china"
   },
   "routine": {
-    "noon_probability": 1.0,
-    "late_night_probability": 1.0
+    "_note": "周一的四个时段都有空",
+    "monday": [
+      ["morning", "07:50", "08:40", 1.0],
+      ["noon", "12:10", "13:20", 1.0],
+      ["evening", "20:00", "22:10", 1.0],
+      ["late_night", "23:40", "01:30", 1.0]
+    ]
   }
 }

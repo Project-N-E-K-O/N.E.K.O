@@ -478,18 +478,18 @@ def test_confirmed_music_playback_stays_passive() -> None:
     }
 
     assert music_playback.handle_music_playback_state(manager, event) is True
-    callback = manager.enqueue_agent_callback.call_args.args[0]
-    assert callback["delivery_mode"] == "passive"
-    assert callback["channel"] == "music_playback"
-    assert "播放器已确认开始播放《大喜》（泠鸢yousa）" in callback["detail"]
-    assert "不要再次调用音乐播放工具" not in callback["detail"]
+    # A routine receipt only updates the listening record the reply reads on
+    # demand; it no longer brings the song into the next reply.
+    manager.enqueue_agent_callback.assert_not_called()
     manager.submit_proactive_callback.assert_not_called()
+    assert manager._music_confirmed_state["state"] == "playing"
+    assert manager._music_confirmed_state["name"] == "大喜"
+    assert manager._music_confirmed_state["artist"] == "泠鸢yousa"
 
     assert music_playback.handle_music_playback_state(manager, event) is False
-    manager.enqueue_agent_callback.assert_called_once()
 
 
-def test_non_user_music_state_is_passive_and_coalesced() -> None:
+def test_music_failure_is_passive_and_coalesced() -> None:
     manager = SimpleNamespace(
         lanlan_name="YUI",
         submit_proactive_callback=MagicMock(),
@@ -499,7 +499,7 @@ def test_non_user_music_state_is_passive_and_coalesced() -> None:
     assert music_playback.handle_music_playback_state(
         manager,
         {
-            "state": "playing",
+            "state": "error",
             "playback_id": "player:2",
             "playback_window_id": "window:2",
             "playback_started_at": 200,
@@ -573,7 +573,9 @@ def test_music_playback_keeps_current_owner_until_track_finishes() -> None:
 
     event["state"] = "ended"
     assert music_playback.handle_music_playback_state(manager, event) is True
-    assert manager.enqueue_agent_callback.call_count == 2
+    assert manager._music_confirmed_state["state"] == "ended"
+    assert manager._music_confirmed_state["playback_id"] == "player:current"
+    manager.enqueue_agent_callback.assert_not_called()
     manager.submit_proactive_callback.assert_not_called()
 
 
@@ -600,7 +602,8 @@ def test_music_playback_rejects_stale_windows() -> None:
     }
     assert music_playback.handle_music_playback_state(manager, current_event) is True
     assert music_playback.handle_music_playback_state(manager, stale_window_event) is False
-    manager.enqueue_agent_callback.assert_called_once()
+    assert manager._music_confirmed_state["playback_id"] == "player:new"
+    assert manager._music_confirmed_state["state"] == "playing"
 
 
 def test_proactive_router_is_a_thin_ordered_adapter() -> None:

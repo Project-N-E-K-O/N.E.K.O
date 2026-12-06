@@ -974,6 +974,8 @@ class _LifecycleMixin:
             else "response"
         )
         response_generation = self._begin_response_generation(_completion_kind, reply_owner)
+        # This reply's context tools; their results expire in the finally below.
+        _turn_context_tools = self._open_context_tool_turn(response_generation)
         if persist_response:
             # Its rounds go to shared history ahead of its reply, which is
             # what a cancelled reply placed later must stop before
@@ -1273,6 +1275,7 @@ class _LifecycleMixin:
             response_cancelled = not self._response_generation_is_active(response_generation)
             interrupter_owned = self._take_interrupter_ownership(response_generation)
             self._release_tool_image_slots(_turn_tool_image_slots)
+            self._close_context_tool_turn(_turn_context_tools)
             self._finish_response_generation(response_generation)
             if not _turn_tool_rounds:
                 # Nothing of this turn can mark a boundary.

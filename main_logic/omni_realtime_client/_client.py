@@ -110,7 +110,7 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         on_text_delta: Optional[Callable[[str, bool], Awaitable[None]]] = None,
         on_audio_delta: Optional[Callable[[bytes], Awaitable[None]]] = None,
         on_audio_done: Optional[Callable[[], Awaitable[None]]] = None,
-        on_new_message: Optional[Callable[[], Awaitable[None]]] = None,
+        on_new_message: Optional[Callable[[], Awaitable[Any]]] = None,
         on_sid_rotate: Optional[Callable[[], Awaitable[None]]] = None,
         on_input_transcript: Optional[Callable[[str], Awaitable[bool | None]]] = None,
         on_input_transcript_with_route: Optional[Callable[..., Awaitable[bool | None]]] = None,
