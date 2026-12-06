@@ -763,8 +763,8 @@ def test_concurrent_mutate_and_ensure_imported_do_not_deadlock(tmp_path: Path):
         except BaseException as exc:  # pragma: no cover
             errors.append(exc)
 
-    t1 = threading.Thread(target=_run_import)
-    t2 = threading.Thread(target=_run_mutate)
+    t1 = threading.Thread(target=_run_import, daemon=True)
+    t2 = threading.Thread(target=_run_mutate, daemon=True)
     t1.start()
     t2.start()
     t1.join(timeout=5)
@@ -773,3 +773,55 @@ def test_concurrent_mutate_and_ensure_imported_do_not_deadlock(tmp_path: Path):
     assert not errors
     assert store.is_permission_checks_disabled() is True
     assert store.list_legacy_layout_migrated_ids() == ["concurrent_p"]
+
+
+def test_mutate_and_commit_imported_do_not_cache_concurrent_external_sig(
+    monkeypatch, tmp_path: Path
+):
+    import copy
+
+    state_path = tmp_path / HOST_STATE_FILENAME
+    store = HostStateStore(path=state_path)
+    store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("base"))
+    assert store.state_rev == 1
+
+    real_atomic_write = hss.atomic_write_json
+
+    def _racy_atomic_write(path, data, **kwargs):
+        real_atomic_write(path, data, **kwargs)
+        # Simulate another process overwriting right after os.replace, before _stat_signature.
+        concurrent_doc = copy.deepcopy(data)
+        concurrent_doc["state_rev"] = int(data["state_rev"]) + 1
+        concurrent_doc["legacy_layout_migrated_ids"].append("external_winner")
+        real_atomic_write(path, concurrent_doc, **kwargs)
+
+    monkeypatch.setattr(hss, "atomic_write_json", _racy_atomic_write)
+    store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("local"))
+    monkeypatch.setattr(hss, "atomic_write_json", real_atomic_write)
+
+    assert store.refresh_if_changed() is True
+    assert store.state_rev == 3
+    assert store.list_legacy_layout_migrated_ids() == ["base", "local", "external_winner"]
+
+    # Same protection for commit_imported_document()
+    import_path = tmp_path / "imported_host_state.json"
+    store2 = HostStateStore(path=import_path)
+    real_create = hss._atomic_create_json_if_missing
+
+    def _racy_create(path, data):
+        created = real_create(path, data)
+        if created:
+            concurrent_doc = copy.deepcopy(data)
+            concurrent_doc["state_rev"] = int(data["state_rev"]) + 1
+            concurrent_doc["legacy_layout_migrated_ids"].append("external_after_import")
+            real_atomic_write(path, concurrent_doc, ensure_ascii=False, indent=2)
+        return created
+
+    monkeypatch.setattr(hss, "_atomic_create_json_if_missing", _racy_create)
+    doc = make_empty_host_state()
+    assert store2.commit_imported_document(doc) is True
+    monkeypatch.setattr(hss, "_atomic_create_json_if_missing", real_create)
+
+    assert store2.refresh_if_changed() is True
+    assert store2.state_rev == 2
+    assert store2.list_legacy_layout_migrated_ids() == ["external_after_import"]

@@ -4814,3 +4814,67 @@ async def test_legacy_stale_vendor_with_bound_external_vendor_allows_start_and_n
         assert result["plugin_id"] == "legacy_demo"
     finally:
         _restore_lifecycle_state(*backup)
+
+
+@pytest.mark.plugin_unit
+def test_collect_python_requirement_paths_prefers_bound_external_vendor_over_stale_legacy_vendor(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.neko_plugin_cli.core import uv_lock_install as lock_install
+    from plugin.server.application import plugin_lock_dependencies as lock_deps
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.infrastructure.host_state_store import HostStateStore, make_install_key
+
+    user_exec_root = tmp_path / "user_plugins"
+    plugin_dir = user_exec_root / "legacy_demo"
+    plugin_dir.mkdir(parents=True)
+    config_path = plugin_dir / "plugin.toml"
+    config_path.write_text("[plugin]\nid = 'legacy_demo'\n", encoding="utf-8")
+    (plugin_dir / "pyproject.toml").write_text(
+        '[project]\nname = "legacy_demo"\nversion = "1"\n',
+        encoding="utf-8",
+    )
+    (plugin_dir / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+
+    # Stale in-tree vendor/ built for another Python.
+    legacy_vendor = plugin_dir / "vendor"
+    legacy_vendor.mkdir()
+    digest = lock_install.lock_sha256(plugin_dir)
+    lock_install.write_lock_marker(legacy_vendor, digest, python="cp27-plan9")
+
+    # Without a bound external .v/<vendor_key>, stale in-tree vendor/ must never be returned.
+    store = HostStateStore(path=user_exec_root / ".host_state.json")
+    monkeypatch.setattr(lock_deps, "get_host_state_store", lambda: store)
+    monkeypatch.setattr(
+        lock_deps,
+        "PluginCodeCatalog",
+        lambda **_kw: PluginCodeCatalog(user_exec_root=user_exec_root, host_state_store=store),
+    )
+    assert registry_module._collect_plugin_python_requirement_paths(
+        config_path, plugin_id="legacy_demo"
+    ) == []
+
+    # With a valid bound external .v/<vendor_key>, only [ext_vendor] is returned (not legacy_vendor).
+    vendor_key = lock_deps.make_vendor_key(digest)
+    ext_vendor = user_exec_root / ".v" / vendor_key
+    ext_vendor.mkdir(parents=True)
+    lock_install.write_lock_marker(ext_vendor, digest)
+    store.mutate(
+        lambda doc: doc["installs"].update(
+            {
+                make_install_key("user", "legacy_demo"): {
+                    "plugin_id": "legacy_demo",
+                    "root_id": "user",
+                    "rel_code_path": "legacy_demo",
+                    "channel": "imported",
+                    "vendor_key": vendor_key,
+                    "removed": False,
+                }
+            }
+        )
+    )
+
+    assert registry_module._collect_plugin_python_requirement_paths(
+        config_path, plugin_id="legacy_demo"
+    ) == [ext_vendor.resolve(strict=False)]

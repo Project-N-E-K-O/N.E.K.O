@@ -119,7 +119,6 @@ def _validate_profile_name(profile_name: object) -> str:
         or "\\" in normalized
         or "\x00" in normalized
         or ":" in normalized
-        or ".." in normalized
         or normalized in {".", ".."}
     ):
         raise HTTPException(status_code=400, detail="Invalid profile_name")

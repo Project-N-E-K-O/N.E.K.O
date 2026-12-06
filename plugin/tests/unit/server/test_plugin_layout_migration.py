@@ -810,3 +810,51 @@ async def test_migration_does_not_recreate_legacy_ledger_when_host_state_exists(
     assert result.blocked == ()
     assert not ledger_path.exists()
     assert store.list_legacy_layout_migrated_ids() == ["study_companion"]
+
+
+@pytest.mark.asyncio
+async def test_ledger_entry_and_destination_are_rolled_back_when_host_state_record_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    state_root = tmp_path / "user" / "plugins"
+    exec_root = tmp_path / "exec" / "plugins"
+    _write_plugin(state_root, "rollback_ledger")
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    assert not store.path.exists()
+
+    ledger_path = state_root.parent / LAYOUT_LEDGER_FILENAME
+    prior_entry = {
+        "plugin_id": "earlier_plugin",
+        "old_path": str(state_root / "earlier_plugin"),
+        "new_path": str(exec_root / "earlier_plugin"),
+        "manifest_sha256": "a" * 64,
+        "migrated_at": "2026-01-01T00:00:00Z",
+    }
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    ledger_path.write_text(
+        json.dumps({"version": 1, "entries": [prior_entry]}, indent=2) + "\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(
+        migration_module,
+        "_record_host_state_migrated_id",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("host state write denied")),
+    )
+
+    result = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        ledger_path=ledger_path,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+
+    assert result.migrated == ()
+    assert [issue.code for issue in result.blocked] == ["PLUGIN_LAYOUT_MIGRATION_IO_FAILED"]
+    assert not (exec_root / "rollback_ledger").exists()
+    persisted_ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    assert persisted_ledger["entries"] == [prior_entry]

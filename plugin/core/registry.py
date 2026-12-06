@@ -267,8 +267,39 @@ def _plugin_vendor_path(toml_path: Path) -> Path:
     return toml_path.parent / "vendor"
 
 
-def _collect_plugin_python_requirement_paths(toml_path: Path) -> List[Path]:
+def _collect_plugin_python_requirement_paths(
+    toml_path: Path,
+    plugin_id: str | None = None,
+) -> List[Path]:
+    plugin_dir = toml_path.parent
     vendor_dir = _plugin_vendor_path(toml_path)
+    try:
+        from plugin.neko_plugin_cli.core.uv_lock_install import (
+            lock_install_applies,
+            lock_vendor_stale,
+        )
+        from plugin.server.application.plugin_lock_dependencies import (
+            dependencies_pending,
+            resolve_effective_vendor_dir,
+        )
+
+        if lock_install_applies(plugin_dir) and not is_builtin_plugin_dir(plugin_dir):
+            if lock_vendor_stale(plugin_dir):
+                if not dependencies_pending(plugin_dir, plugin_id=plugin_id):
+                    ext_vendor = resolve_effective_vendor_dir(plugin_dir, plugin_id=plugin_id)
+                    if (
+                        ext_vendor is not None
+                        and ext_vendor.resolve(strict=False) != vendor_dir.resolve(strict=False)
+                        and ext_vendor.is_dir()
+                    ):
+                        return [ext_vendor]
+                return []
+            if not dependencies_pending(plugin_dir, plugin_id=plugin_id):
+                ext_vendor = resolve_effective_vendor_dir(plugin_dir, plugin_id=plugin_id)
+                if ext_vendor is not None and ext_vendor.is_dir():
+                    return [ext_vendor]
+    except (ImportError, OSError):
+        pass
     if vendor_dir.is_dir():
         return [vendor_dir]
     return []
@@ -1588,7 +1619,7 @@ def _parse_single_plugin_config(
     dependencies = _parse_plugin_dependencies(conf, logger, pid)
     # Parse third-party Python runtime dependencies.
     python_requirements = _collect_plugin_python_requirements(conf, toml_path, logger, pid)
-    python_requirement_paths = _collect_plugin_python_requirement_paths(toml_path)
+    python_requirement_paths = _collect_plugin_python_requirement_paths(toml_path, plugin_id=pid)
     
     return PluginContext(
         pid=pid,

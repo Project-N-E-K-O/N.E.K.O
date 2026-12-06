@@ -236,6 +236,13 @@ def _is_migrated_runtime_entry(name: str) -> bool:
     return name in MIGRATED_RUNTIME_ENTRY_NAMES or _PLUGIN_SCOPED_LOCK_NAME.fullmatch(name) is not None
 
 
+def _is_host_state_entry(name: str) -> bool:
+    return name == _PLUGIN_HOST_STATE_ENTRY or (
+        name.startswith("plugin_host_state.")
+        and _PLUGIN_SCOPED_LOCK_NAME.fullmatch(name) is not None
+    )
+
+
 def migrated_runtime_entry_names(root: Path) -> tuple[str, ...]:
     """List fixed migration entries and the root's execution-scoped host-state and lock records."""
     try:
@@ -3593,8 +3600,9 @@ def run_pending_storage_migration(
                         "plugin_installation_conflict",
                         "目标路径的插件安装内容与原路径不同，请选择空目录后重试。",
                     )
+                has_host_state_to_publish = any(_is_host_state_entry(name) for name in entries_to_publish)
                 if (
-                    _PLUGIN_HOST_STATE_ENTRY in entries_to_publish
+                    has_host_state_to_publish
                     and "config" not in entries_to_publish
                     and any(
                         _has_linked_parent(target_root, name) or _entry_exists(target_root / name)
@@ -3606,10 +3614,10 @@ def run_pending_storage_migration(
                         "目标路径存在旧版插件权限或同意配置，与迁移的插件主机状态冲突，请选择空目录后重试。",
                     )
                 if (
-                    (plugin_exec_entry in entries_to_publish or _PLUGIN_HOST_STATE_ENTRY in entries_to_publish)
+                    (plugin_exec_entry in entries_to_publish or has_host_state_to_publish)
                     and "config" not in entries_to_publish
                     and not (
-                        _PLUGIN_HOST_STATE_ENTRY in entries_to_publish
+                        has_host_state_to_publish
                         and not any(
                             _has_linked_parent(target_root, name) or _entry_exists(target_root / name)
                             for name in _PLUGIN_AUTOSTART_ENTRIES

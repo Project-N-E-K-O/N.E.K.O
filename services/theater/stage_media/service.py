@@ -60,14 +60,53 @@ class _Reply(object):
 
 _GEN_DIR_RE = re.compile(r'^[0-9a-f]{8}$')
 _REPARSE_ATTR = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
+_LX_SYMLINK_REPARSE_TAG = 0xA000001D
+
+
+def _fallback_is_symlink_or_junction(path):
+    try:
+        if os.path.islink(path):
+            return True
+        is_junction = getattr(os.path, 'isjunction', None)
+        if callable(is_junction) and is_junction(path):
+            return True
+        meta = os.lstat(path)
+    except OSError:
+        return False
+    if stat.S_ISLNK(getattr(meta, 'st_mode', 0)):
+        return True
+    reparse_attr = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0) or _REPARSE_ATTR
+    attrs = getattr(meta, 'st_file_attributes', 0) or 0
+    if not (reparse_attr and (attrs & reparse_attr)):
+        return False
+    reparse_tag = getattr(meta, 'st_reparse_tag', None)
+    if isinstance(reparse_tag, int) and reparse_tag != 0:
+        link_tags = (
+            getattr(stat, 'IO_REPARSE_TAG_SYMLINK', 0xA000000C),
+            getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', 0xA0000003),
+            _LX_SYMLINK_REPARSE_TAG,
+        )
+        return reparse_tag in link_tags
+    return True
 
 
 def _is_symlink_or_reparse_point(path):
     try:
-        meta = os.lstat(path)
-    except OSError:
-        return False
-    return stat.S_ISLNK(meta.st_mode) or bool(getattr(meta, 'st_file_attributes', 0) & _REPARSE_ATTR)
+        from plugin.utils.long_path import is_symlink_or_junction
+    except ImportError:
+        return _fallback_is_symlink_or_junction(path)
+    if is_symlink_or_junction(path):
+        return True
+    reparse_attr = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0) or _REPARSE_ATTR
+    if reparse_attr:
+        try:
+            meta = os.lstat(path)
+        except OSError:
+            return False
+        attrs = getattr(meta, 'st_file_attributes', 0) or 0
+        if (attrs & reparse_attr) and getattr(meta, 'st_reparse_tag', 0) == _LX_SYMLINK_REPARSE_TAG:
+            return True
+    return False
 
 
 def _normalize_rel_key(rel_path):
@@ -127,13 +166,42 @@ def _safe_resolve_user_plugin_dir(exec_root, rel_code_path):
     return cursor
 
 
+def _resolve_music_synth_locations(root):
+    """Return ``(exec_root, host_state_path)`` for ``root``.
+
+    Honours ``NEKO_PLUGIN_HOST_STATE_PATH`` / ``PLUGIN_CONFIG_ROOT`` only when
+    ``root`` matches the active runtime data root so standalone ``find_music_synth``
+    calls on arbitrary directories remain isolated.
+    """
+    default_exec_root = root / '.neko-plugin-installations' / 'plugins'
+    default_host_state = root / 'plugin_host_state.json'
+    host_state_override = os.environ.get('NEKO_PLUGIN_HOST_STATE_PATH', '').strip()
+    exec_root_override = os.environ.get('PLUGIN_CONFIG_ROOT', '').strip()
+    if not (host_state_override or exec_root_override):
+        return default_exec_root, default_host_state
+    try:
+        from plugin.sdk.shared.core.base_runtime import resolve_runtime_data_root
+        from plugin.server.infrastructure.host_state_store import resolve_host_state_location
+
+        if root.resolve(strict=False) != resolve_runtime_data_root().resolve(strict=False):
+            return default_exec_root, default_host_state
+        exec_root = (
+            Path(exec_root_override).expanduser().resolve()
+            if exec_root_override
+            else default_exec_root
+        )
+        host_state_path, _scope = resolve_host_state_location(state_root=root / 'plugins')
+        return exec_root, host_state_path
+    except Exception:  # noqa: BLE001
+        return default_exec_root, default_host_state
+
+
 def _music_synth_candidates(root):
     """Ordered candidate directories for ``music_synth`` under ``root``."""
-    exec_root = root / '.neko-plugin-installations' / 'plugins'
+    exec_root, host_state_path = _resolve_music_synth_locations(root)
     pending_gc_keys = set()
     matched_installs = []
 
-    host_state_path = root / 'plugin_host_state.json'
     if not _is_symlink_or_reparse_point(host_state_path) and host_state_path.is_file():
         try:
             doc = json.loads(host_state_path.read_text(encoding='utf-8'))
@@ -203,8 +271,15 @@ def find_music_synth(user_root):
     plugin = None
     worker = None
     for candidate in _music_synth_candidates(root):
-        w = candidate / 'workers' / 'ace_worker.py'
-        if not _is_symlink_or_reparse_point(w) and w.is_file():
+        workers_dir = candidate / 'workers'
+        w = workers_dir / 'ace_worker.py'
+        if _is_symlink_or_reparse_point(workers_dir) or _is_symlink_or_reparse_point(w):
+            continue
+        try:
+            w.resolve(strict=False).relative_to(candidate.resolve(strict=False))
+        except (OSError, ValueError):
+            continue
+        if w.is_file():
             plugin = candidate
             worker = w
             break

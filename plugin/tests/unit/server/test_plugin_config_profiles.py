@@ -149,3 +149,75 @@ def test_profile_write_helpers_reject_tampered_non_contained_destination(
             make_active=False,
         )
     assert exc_upsert.value.status_code == 400
+
+
+@pytest.mark.plugin_unit
+def test_profile_name_allows_internal_double_dots_and_rejects_traversal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    storage_root = tmp_path / "storage"
+    monkeypatch.setenv("NEKO_STORAGE_SELECTED_ROOT", str(storage_root))
+    installed_dir = tmp_path / "installed" / "demo"
+    installed_dir.mkdir(parents=True)
+    manifest = installed_dir / "plugin.toml"
+    manifest.write_text("[plugin]\nid='demo'\nentry='demo:Plugin'\n", encoding="utf-8")
+    monkeypatch.setattr(config_profiles_write, "get_plugin_config_path", lambda _pid: manifest)
+
+    upserted = config_profiles_write.upsert_profile_config(
+        plugin_id="demo",
+        profile_name="v1..beta",
+        config={"feature": {"x": 1}},
+        make_active=True,
+    )
+    assert upserted["active_profile"] == "v1..beta"
+    profile_file = storage_root / "plugins" / "demo" / "config" / "profiles" / "v1..beta.toml"
+    assert profile_file.is_file()
+
+    updated = config_profiles_write.update_profile_config(
+        plugin_id="demo",
+        profile_name="v1..beta",
+        updates={"feature": {"y": 2}},
+    )
+    assert updated["config"] == {"feature": {"x": 1, "y": 2}}
+
+    activated = config_profiles_write.set_active_profile(
+        plugin_id="demo",
+        profile_name="v1..beta",
+    )
+    assert activated["config_profiles"]["active"] == "v1..beta"
+
+    deleted = config_profiles_write.delete_profile_config(
+        plugin_id="demo",
+        profile_name="v1..beta",
+    )
+    assert deleted["removed"] is True
+
+    for bad_name in ("../outside", "..\\outside", "..", "."):
+        with pytest.raises(HTTPException) as exc_up:
+            config_profiles_write.upsert_profile_config(
+                plugin_id="demo",
+                profile_name=bad_name,
+                config={"feature": {"x": 1}},
+                make_active=False,
+            )
+        assert exc_up.value.status_code == 400
+        with pytest.raises(HTTPException) as exc_upd:
+            config_profiles_write.update_profile_config(
+                plugin_id="demo",
+                profile_name=bad_name,
+                updates={"feature": {"x": 1}},
+            )
+        assert exc_upd.value.status_code == 400
+        with pytest.raises(HTTPException) as exc_act:
+            config_profiles_write.set_active_profile(
+                plugin_id="demo",
+                profile_name=bad_name,
+            )
+        assert exc_act.value.status_code == 400
+        with pytest.raises(HTTPException) as exc_del:
+            config_profiles_write.delete_profile_config(
+                plugin_id="demo",
+                profile_name=bad_name,
+            )
+        assert exc_del.value.status_code == 400

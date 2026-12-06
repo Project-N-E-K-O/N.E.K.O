@@ -500,6 +500,7 @@ class InstallSourceManager:
         self._read_only: bool = False
         self._degrade_reason: str | None = None
         self._degrade_recoverable: bool = False
+        self._needs_import_recovery: bool = False
         self._degraded_entries: tuple[LockEntry, ...] | None = None
         # Ephemeral per-process cache of install-time profile_dir (contains an
         # absolute path, so intentionally never written to plugin_host_state.json).
@@ -585,6 +586,27 @@ class InstallSourceManager:
         """Refresh ``_host_store`` if changed on disk; enter read-only on errors."""
         maint_errors = _maintenance_mode_error_types()
         try:
+            if (
+                self._read_only
+                and self._degrade_recoverable
+                and (self._needs_import_recovery or not self._host_store.path.exists())
+            ):
+                assert_writable = getattr(self._host_store, "_assert_writable", None)
+                if callable(assert_writable):
+                    assert_writable(self._host_store.path.name)
+                import_result = self._host_store.ensure_imported_or_load()
+                if (
+                    getattr(import_result, "status", None) == "corrupt_locked"
+                    or self._host_store.corrupt_locked
+                ):
+                    err = getattr(import_result, "error", None) or self._host_store.corrupt_error
+                    self._enter_degraded_locked(
+                        str(err or "host_state_corrupt_locked"),
+                        recoverable=True,
+                    )
+                    return None
+                self._needs_import_recovery = False
+
             self._host_store.refresh_if_changed()
             if self._host_store.corrupt_locked:
                 self._enter_degraded_locked(
@@ -600,6 +622,7 @@ class InstallSourceManager:
                 self._read_only = False
                 self._degrade_reason = None
                 self._degrade_recoverable = False
+                self._needs_import_recovery = False
                 self._degraded_entries = None
             return snap
         except (ServerDomainError, OSError, ValueError, RuntimeError, *maint_errors) as exc:
@@ -619,6 +642,7 @@ class InstallSourceManager:
                 import_result = self._host_store.ensure_imported_or_load()
                 if getattr(import_result, "status", None) == "corrupt_locked" or self._host_store.corrupt_locked:
                     err = getattr(import_result, "error", None) or self._host_store.corrupt_error
+                    self._needs_import_recovery = True
                     self._enter_degraded_locked(
                         str(err or "host_state_corrupt_locked"),
                         recoverable=True,
@@ -626,6 +650,7 @@ class InstallSourceManager:
                     return LockFile(schema_version=2, entries=(), updated_at=now, created_at=None)
                 self._host_store.refresh_if_changed()
                 if self._host_store.corrupt_locked:
+                    self._needs_import_recovery = not self._host_store.path.exists()
                     self._enter_degraded_locked(
                         str(self._host_store.corrupt_error or "host_state_corrupt_locked"),
                         recoverable=True,
@@ -633,6 +658,12 @@ class InstallSourceManager:
                     return LockFile(schema_version=2, entries=(), updated_at=now, created_at=None)
                 doc = self._host_store.snapshot()
             except (ServerDomainError, OSError, ValueError, RuntimeError, *maint_errors) as exc:
+                try:
+                    store_exists = self._host_store.path.exists()
+                except OSError:
+                    store_exists = False
+                if not store_exists:
+                    self._needs_import_recovery = True
                 self._enter_degraded_locked(str(exc), recoverable=True)
                 logger.warning("InstallSourceManager.load: degraded due to load error: {}", exc)
                 return LockFile(schema_version=2, entries=(), updated_at=now, created_at=None)
@@ -640,6 +671,7 @@ class InstallSourceManager:
             self._read_only = False
             self._degrade_reason = None
             self._degrade_recoverable = False
+            self._needs_import_recovery = False
             self._degraded_entries = None
             return self._project_doc_to_lock(doc, now=now)
 
@@ -686,11 +718,18 @@ class InstallSourceManager:
                     created_at=None,
                 )
 
+            removed_profile_keys: list[tuple[str, str]] = []
+
             def _apply(draft: dict[str, Any]) -> None:
-                self._reconcile_draft_installs(draft, discovered=discovered, now=now)
+                removed_profile_keys.clear()
+                removed_profile_keys.extend(
+                    self._reconcile_draft_installs(draft, discovered=discovered, now=now)
+                )
 
             try:
                 self._host_store.mutate(_apply)
+                for profile_key in removed_profile_keys:
+                    self._profile_dirs.pop(profile_key, None)
                 updated_doc = self._host_store.snapshot()
             except (ServerDomainError, OSError, ValueError, RuntimeError, *maint_errors) as exc:
                 self._enter_degraded_locked(str(exc), recoverable=True)
@@ -755,7 +794,7 @@ class InstallSourceManager:
         *,
         discovered: list[DiscoveredPlugin],
         now: str,
-    ) -> None:
+    ) -> list[tuple[str, str]]:
         installs = draft.setdefault("installs", {})
         if not isinstance(installs, dict):
             installs = {}
@@ -767,10 +806,19 @@ class InstallSourceManager:
         }
 
         changed = False
+        removed_profile_keys: list[tuple[str, str]] = []
         # 1. Inspect existing rows for resurrection, active refresh, or soft-delete.
-        for key, raw_inst in list(installs.items()):
-            if not isinstance(raw_inst, dict):
-                continue
+        # Process active rows before soft-deleted rows so a stale removed row
+        # cannot steal a case/Unicode-aliased discovery from an active row.
+        ordered_items = sorted(
+            (
+                (key, raw_inst)
+                for key, raw_inst in list(installs.items())
+                if isinstance(raw_inst, dict)
+            ),
+            key=lambda item: 1 if bool(item[1].get("removed", False)) else 0,
+        )
+        for key, raw_inst in ordered_items:
             root_id = str(raw_inst.get("root_id") or "")
             rel_code_path = str(raw_inst.get("rel_code_path") or "")
             disc = disc_by_norm.pop(
@@ -806,8 +854,8 @@ class InstallSourceManager:
                     raw_inst["removed_at"] = now
                     raw_inst["updated_at"] = now
                     changed = True
-                    self._profile_dirs.pop(
-                        (root_id, HostStateStore.normalize_rel_key(rel_code_path)), None
+                    removed_profile_keys.append(
+                        (root_id, HostStateStore.normalize_rel_key(rel_code_path))
                     )
 
         # 2. Seed newly discovered directories not yet tracked in installs.
@@ -838,6 +886,7 @@ class InstallSourceManager:
             changed = True
         if changed or meta.get("updated_at") is None:
             meta["updated_at"] = now
+        return removed_profile_keys
 
     def _mutate_single_entry(
         self,
@@ -850,8 +899,8 @@ class InstallSourceManager:
     ) -> LockEntry:
         """Execute a single-entry read-modify-write inside ``HostStateStore.mutate``."""
         with self._lock:
-            self._require_writable_locked(action)
-            self._refresh_store_locked()
+            if not self.is_degraded or self._degrade_recoverable or self._host_store.corrupt_locked:
+                self._refresh_store_locked()
             self._require_writable_locked(action)
 
             install_key = make_install_key(root_id, directory_name)
@@ -867,6 +916,8 @@ class InstallSourceManager:
                 superseded_prior_key: str | None = None
                 if existing_raw is None:
                     target_norm = HostStateStore.normalize_rel_key(directory_name)
+                    base_root = self.user_root if root_id == "user" else self.builtin_root
+                    new_path = base_root / directory_name
                     for candidate_key, candidate_raw in installs.items():
                         if (
                             isinstance(candidate_raw, dict)
@@ -876,6 +927,15 @@ class InstallSourceManager:
                             )
                             == target_norm
                         ):
+                            cand_rel = str(candidate_raw.get("rel_code_path") or "")
+                            if cand_rel:
+                                cand_path = base_root / cand_rel
+                                if cand_path.exists() and new_path.exists():
+                                    try:
+                                        if not os.path.samefile(cand_path, new_path):
+                                            continue
+                                    except OSError:
+                                        continue
                             existing_raw = candidate_raw
                             superseded_prior_key = candidate_key
                             if not bool(candidate_raw.get("removed", False)):

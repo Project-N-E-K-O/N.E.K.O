@@ -938,3 +938,77 @@ def test_p1_7_commit_rejects_displaced_generation_before_vendor_swap(
         assert store.snapshot()["installs"][make_install_key("user", rel_new)]["vendor_key"] is None
     finally:
         reset_host_state_store_for_testing()
+
+
+def test_incomplete_external_vendor_is_replaced_by_staging(plugin_dir: Path) -> None:
+    digest = lock_install.lock_sha256(plugin_dir)
+    vendor_root = plugin_dir.parent / ".v"
+    vendor_key = deps.make_vendor_key(digest)
+    target = vendor_root / vendor_key
+    target.mkdir(parents=True)
+    # Matching marker, but missing declared orjson distribution.
+    lock_install.write_lock_marker(target, digest)
+    (target / "stale.txt").write_text("broken", encoding="utf-8")
+
+    staging = vendor_root / ".staging-complete"
+    dist = staging / "orjson-3.13.0.dist-info"
+    dist.mkdir(parents=True)
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: orjson\nVersion: 3.13.0\n",
+        encoding="utf-8",
+    )
+    lock_install.write_lock_marker(staging, digest)
+
+    promoted = deps._swap_in_external_vendor(
+        vendor_root,
+        vendor_key,
+        staging,
+        digest,
+        plugin_dir,
+    )
+
+    assert promoted == target
+    assert not staging.exists()
+    assert not (target / "stale.txt").exists()
+    assert (target / "orjson-3.13.0.dist-info" / "METADATA").is_file()
+
+
+def test_workbench_project_directory_is_rejected_consistently(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+
+    exec_root = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    project_dir = tmp_path / "workbench" / "demo_proj"
+    exec_root.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
+    project_dir.mkdir(parents=True)
+    (project_dir / "plugin.toml").write_text('[plugin]\nid = "demo_proj"\n', encoding="utf-8")
+    (project_dir / "pyproject.toml").write_text(
+        '[project]\nname = "demo_proj"\nversion = "1"\ndependencies = ["orjson>=3"]\n',
+        encoding="utf-8",
+    )
+    (project_dir / "uv.lock").write_text(_LOCK, encoding="utf-8")
+
+    monkeypatch.setattr(deps, "_plugin_dir", lambda _pid: project_dir)
+    monkeypatch.setattr(
+        deps,
+        "PluginCodeCatalog",
+        lambda **_kw: PluginCodeCatalog(
+            user_exec_root=exec_root,
+            builtin_root=builtin_root,
+            project_records_provider=lambda: [SimpleNamespace(source_dir=project_dir)],
+        ),
+    )
+
+    assert asyncio.run(deps.get_dependency_status("demo_proj")) == {
+        "plugin_id": "demo_proj",
+        "state": None,
+        "pending": False,
+    }
+    with pytest.raises(deps.ServerDomainError) as caught:
+        asyncio.run(deps.request_dependency_install("demo_proj"))
+    assert caught.value.code == "PLUGIN_DEPENDENCIES_NOT_APPLICABLE"

@@ -588,6 +588,7 @@ class PluginInstallationTransaction:
         stopped_for_flip = False
         committed = False
         commit_perms_changed = False
+        gc_future: asyncio.Future[Any] | None = None
         displaced_rel = (
             str(request.displaced_rel_code_path).strip()
             if isinstance(request.displaced_rel_code_path, str)
@@ -759,20 +760,28 @@ class PluginInstallationTransaction:
                             now_iso=now_iso,
                         )
 
-            await asyncio.to_thread(store.mutate, _apply_commit_flip)
-            committed = True
+            commit_future = asyncio.ensure_future(
+                asyncio.to_thread(store.mutate, _apply_commit_flip)
+            )
+            try:
+                await asyncio.shield(commit_future)
+                committed = True
+            except asyncio.CancelledError:
+                while not commit_future.done():
+                    try:
+                        await asyncio.shield(commit_future)
+                    except asyncio.CancelledError:
+                        continue
+                    except Exception:
+                        break
+                if not commit_future.cancelled() and commit_future.exception() is None:
+                    committed = True
+                raise
+
             if commit_perms_changed:
                 _plugin_permissions.notify_permissions_changed(frozenset({plugin_id}))
 
             # ---- Phase 3: PostStart Verification ----
-            if request.migrate_profiles:
-                stage = "migrate_profiles"
-                await asyncio.to_thread(
-                    self._migrate_profiles,
-                    plugin_id,
-                    new_manifest_path,
-                )
-
             stage = "invalidate_cache"
             await asyncio.to_thread(self._evict_modules, plugin_id)
             if self._refresh_registry is not None:
@@ -794,13 +803,22 @@ class PluginInstallationTransaction:
                 stage = "restart"
                 await self._start_plugin(plugin_id)
 
-            # ---- PostStart succeeded: revoke old hot-reload grant & run GC ----
+            # ---- PostStart succeeded: migrate new profiles, revoke recovery, run GC ----
+            if request.migrate_profiles:
+                stage = "migrate_profiles"
+                await asyncio.to_thread(
+                    self._migrate_profiles,
+                    plugin_id,
+                    new_manifest_path,
+                )
+
             with suppress(Exception):
                 self._revoke_hot_reload_recovery(plugin_id)
 
             gc_report: GarbageCollectReport | None = None
             try:
-                gc_report = await asyncio.to_thread(self.gc.run)
+                gc_future = asyncio.ensure_future(asyncio.to_thread(self.gc.run))
+                gc_report = await asyncio.shield(gc_future)
             except Exception as gc_exc:
                 logger.warning(
                     "post-commit GC failed (will retry on next startup) plugin_id={} err_type={}",
@@ -821,12 +839,33 @@ class PluginInstallationTransaction:
             )
 
         except BaseException as exc:
+            if gc_future is not None:
+                while not gc_future.done():
+                    try:
+                        await asyncio.shield(gc_future)
+                    except BaseException:
+                        if gc_future.done():
+                            break
+
             if on_rollback_start is not None:
                 with suppress(Exception):
                     on_rollback_start()
 
             recovered = True
             if committed:
+                if (
+                    gc_future is not None
+                    and old_plugin_dir is not None
+                    and not old_plugin_dir.exists()
+                ):
+                    if not isinstance(exc, Exception):
+                        raise
+                    raise InstallTransactionError(
+                        stage=stage,
+                        rollback_status="not_needed",
+                        cause=exc,
+                    ) from exc
+
                 # Single atomic RollbackFlip back to pre-commit HostStateStore snapshot
                 now_iso = _utc_now_iso()
                 rollback_flip_succeeded = False

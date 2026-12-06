@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import stat
+from types import SimpleNamespace
 import zipfile
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from plugin.utils import long_path
 from plugin.utils.long_path import (
     extract_zip_long,
+    is_symlink_or_junction,
     replace_long,
     rmtree_long,
     to_long_path,
@@ -206,3 +208,42 @@ def test_clear_readonly_and_retry_rejects_symlinks_and_parent_at_or_above_root(
     )
     assert [p for p, _ in chmod_calls] == [str(root)]
     assert (chmod_calls[0][1] & stat.S_IRWXU) == stat.S_IRWXU
+
+
+def test_is_symlink_or_junction_rejects_lx_symlink_and_allows_onedrive_cloud_tag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "entry"
+    target.mkdir()
+
+    monkeypatch.setattr(long_path.os.path, "islink", lambda _p: False)
+    if hasattr(long_path.os.path, "isjunction"):
+        monkeypatch.setattr(long_path.os.path, "isjunction", lambda _p: False)
+
+    # WSL LX symlink reparse tag (IO_REPARSE_TAG_LX_SYMLINK = 0xA000001D) must be rejected.
+    lx_stat = SimpleNamespace(
+        st_mode=stat.S_IFDIR,
+        st_file_attributes=long_path._FILE_ATTRIBUTE_REPARSE_POINT,
+        st_reparse_tag=0xA000001D,
+    )
+    monkeypatch.setattr(long_path.os, "lstat", lambda _p: lx_stat)
+    assert is_symlink_or_junction(str(target)) is True
+
+    # Windows OneDrive cloud placeholder tag (0x9000101A) must remain allowed.
+    onedrive_stat = SimpleNamespace(
+        st_mode=stat.S_IFREG,
+        st_file_attributes=long_path._FILE_ATTRIBUTE_REPARSE_POINT,
+        st_reparse_tag=0x9000101A,
+    )
+    monkeypatch.setattr(long_path.os, "lstat", lambda _p: onedrive_stat)
+    assert is_symlink_or_junction(str(target)) is False
+
+
+def test_is_symlink_or_junction_checks_raw_path_islink_before_long_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "raw_link"
+    target.write_text("x", encoding="utf-8")
+
+    monkeypatch.setattr(long_path.os.path, "islink", lambda p: str(p) == str(target))
+    assert is_symlink_or_junction(str(target)) is True

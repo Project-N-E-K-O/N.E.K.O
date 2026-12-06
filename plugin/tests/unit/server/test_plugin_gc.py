@@ -506,6 +506,146 @@ class TestPluginGarbageCollector:
         assert not staging_dir.exists()
         assert not cleanup_manifest.exists()
 
+    def test_drain_legacy_package_profile_cleanup_dict_schema_and_partial_failure(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        import json
+        import plugin.server.application.plugins.gc as gc_mod
+
+        data_root = tmp_path / "data"
+        state_root = data_root / "plugins"
+        user_config_root = data_root / ".neko-plugin-installations" / "plugins"
+        state_root.mkdir(parents=True)
+        user_config_root.mkdir(parents=True)
+
+        ok_dir = (data_root / f".alpha.deleting-{'a' * 32}").resolve(strict=False)
+        locked_dir = (data_root / f".beta.deleting-{'b' * 32}").resolve(strict=False)
+        ok_dir.mkdir(parents=True)
+        locked_dir.mkdir(parents=True)
+        (ok_dir / "p.toml").write_text("k = '1'\n", encoding="utf-8")
+        (locked_dir / "p.toml").write_text("k = '2'\n", encoding="utf-8")
+
+        cleanup_manifest = data_root / "package_profile_cleanup.json"
+        cleanup_manifest.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "staged_paths": [str(ok_dir), str(locked_dir)],
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        real_rmtree = gc_mod.rmtree_long
+
+        def _fail_on_locked(target: Path) -> None:
+            if Path(target).resolve(strict=False) == locked_dir:
+                raise PermissionError("locked profile dir")
+            real_rmtree(target)
+
+        monkeypatch.setattr(gc_mod, "rmtree_long", _fail_on_locked)
+        partial = drain_legacy_uninstall_artifacts_sync(
+            user_exec_root=user_config_root,
+            state_root=state_root,
+            user_config_root=user_config_root,
+        )
+        assert partial == 1
+        assert not ok_dir.exists()
+        assert locked_dir.is_dir()
+        assert json.loads(cleanup_manifest.read_text(encoding="utf-8")) == {
+            "schema_version": 1,
+            "staged_paths": [str(locked_dir)],
+        }
+
+        monkeypatch.setattr(gc_mod, "rmtree_long", real_rmtree)
+        rest = drain_legacy_uninstall_artifacts_sync(
+            user_exec_root=user_config_root,
+            state_root=state_root,
+            user_config_root=user_config_root,
+        )
+        assert rest == 1
+        assert not locked_dir.exists()
+        assert not cleanup_manifest.exists()
+
+    def test_gc_drains_legacy_uninstall_artifacts_when_host_state_file_missing(
+        self, tmp_path: Path
+    ):
+        import json
+
+        exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+        _rel, gen_dir = catalog.allocate_generation_dir("keep_when_missing")
+        _write_manifest(gen_dir, "keep_when_missing")
+
+        backups_root = exec_root / ".uninstall-backups"
+        tx_id = "e" * 32
+        committed_dir = backups_root / tx_id
+        (committed_dir / "payload" / "legacy_p").mkdir(parents=True)
+        (committed_dir / "committed.json").write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "transaction_id": tx_id,
+                    "original_dir": str(exec_root.resolve(strict=False) / "legacy_p"),
+                    "staged_dir": str(committed_dir.resolve(strict=False) / "payload" / "legacy_p"),
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert not store.path.exists()
+
+        report = gc.run()
+        assert report.total_deleted == 0
+        assert not backups_root.exists()
+        assert gen_dir.is_dir()
+
+    def test_gc_preserves_generations_when_gen_root_scandir_raises_oserror(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        import plugin.server.application.plugins.gc as gc_mod
+
+        exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+        store.mutate(lambda _d: None)
+        _rel_valid, valid_dir = catalog.allocate_generation_dir("keep_on_scandir_err")
+        _write_manifest(valid_dir, "keep_on_scandir_err")
+        vendor_dir = exec_root / ".v" / "cp312-abcd12345678"
+        vendor_dir.mkdir(parents=True)
+
+        gen_root_norm = os.path.normcase(os.path.normpath(str(to_long_path(exec_root / ".g"))))
+        real_scandir = gc_mod.os.scandir
+
+        def _failing_scandir(path="."):
+            if os.path.normcase(os.path.normpath(str(path))) == gen_root_norm:
+                raise PermissionError("transient EACCES on .g")
+            return real_scandir(path)
+
+        monkeypatch.setattr(gc_mod.os, "scandir", _failing_scandir)
+        report = gc.run()
+        assert report.total_deleted == 0
+        assert valid_dir.is_dir()
+        assert vendor_dir.is_dir()
+
+    def test_gc_unrelated_pending_gc_does_not_disable_untracked_generation_protection(
+        self, tmp_path: Path
+    ):
+        exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+        _rel_valid, valid_dir = catalog.allocate_generation_dir("keep_untracked")
+        _write_manifest(valid_dir, "keep_untracked")
+        vendor_dir = exec_root / ".v" / "cp312-abcd12345678"
+        vendor_dir.mkdir(parents=True)
+
+        stale_flat = exec_root / "stale_flat_plugin"
+        stale_flat.mkdir(parents=True)
+        (stale_flat / "mod.py").write_text("x = 1\n", encoding="utf-8")
+        store.mutate(lambda d: enqueue_pending_gc_in_draft(d, "stale_flat_plugin", kind="code_gen"))
+
+        report = gc.run()
+        assert report.pending_gc_deleted == ("stale_flat_plugin",)
+        assert report.orphan_generations_deleted == ()
+        assert report.orphan_vendors_deleted == ()
+        assert not stale_flat.exists()
+        assert valid_dir.is_dir()
+        assert vendor_dir.is_dir()
+
 
 class TestPluginInstallationTransaction:
     @pytest.mark.asyncio
@@ -1255,4 +1395,195 @@ class TestTransactionHardeningTrack1B:
         assert old_dir.is_dir()
         assert not created_dirs[0].exists()
         assert restarted == ["demo"]
+        assert store.list_pending_gc() == []
+
+    @pytest.mark.asyncio
+    async def test_failed_post_commit_validate_does_not_leak_new_profiles_toml(
+        self, tmp_path: Path
+    ) -> None:
+        _exec, _builtin, rt_root, store, catalog, gc = _make_env(tmp_path)
+        _old_rel, old_dir = _seed_active_gen(store, catalog, "demo", version="1.0.0")
+        profiles_dir = tmp_path / "state" / "demo" / "config"
+        leaked_profiles = profiles_dir / "profiles.toml"
+
+        def _migrate_profiles(_pid: str, manifest_path: Path) -> bool:
+            if manifest_path.parent != old_dir:
+                profiles_dir.mkdir(parents=True, exist_ok=True)
+                leaked_profiles.write_text('[profiles.default]\nkey = "new"\n', encoding="utf-8")
+                return True
+            return False
+
+        tx = PluginInstallationTransaction(
+            catalog=catalog,
+            host_state_store=store,
+            gc=gc,
+            is_running=lambda _pid: _async_val(False),
+            refresh_registry=None,
+            evict_modules=lambda _pid: None,
+            dependencies_pending_fn=lambda *_a, **_kw: False,
+            reusable_vendor_key_fn=lambda *_a, **_kw: None,
+            migrate_profiles_fn=_migrate_profiles,
+            runtime_data_root=rt_root,
+            check_root_separation=False,
+        )
+
+        async def _prepare(new_dir: Path) -> dict:
+            _write_manifest(new_dir, "demo", version="2.0.0")
+            return {}
+
+        async def _fail_post(_new_dir: Path) -> None:
+            raise RuntimeError("post commit rejected")
+
+        with pytest.raises(InstallTransactionError) as exc_info:
+            await tx.install_or_replace(
+                InstallTransactionRequest(plugin_id="demo", channel="market"),
+                prepare_payload=_prepare,
+                post_commit_validate=_fail_post,
+            )
+
+        assert exc_info.value.stage == "post_commit_validate"
+        assert exc_info.value.rollback_status == "completed"
+        assert not leaked_profiles.exists()
+
+    @pytest.mark.asyncio
+    async def test_cancellation_during_commit_mutate_and_gc_run_maintains_consistency(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+        import threading
+
+        _exec, _builtin, rt_root, store, catalog, gc = _make_env(tmp_path)
+        old_rel, old_dir = _seed_active_gen(store, catalog, "demo", version="1.0.0")
+
+        # 1. Cancel while store.mutate(_apply_commit_flip) is in-flight in worker thread.
+        entered_commit = threading.Event()
+        release_commit = threading.Event()
+        real_mutate = store.mutate
+        mutate_count = 0
+
+        def _blocking_commit_mutate(fn, **kwargs):
+            nonlocal mutate_count
+            mutate_count += 1
+            if mutate_count == 1:
+                entered_commit.set()
+                assert release_commit.wait(timeout=5.0)
+            return real_mutate(fn, **kwargs)
+
+        monkeypatch.setattr(store, "mutate", _blocking_commit_mutate)
+
+        tx = PluginInstallationTransaction(
+            catalog=catalog,
+            host_state_store=store,
+            gc=gc,
+            is_running=lambda _pid: _async_val(False),
+            refresh_registry=None,
+            evict_modules=lambda _pid: None,
+            dependencies_pending_fn=lambda *_a, **_kw: False,
+            reusable_vendor_key_fn=lambda *_a, **_kw: None,
+            migrate_profiles_fn=lambda _pid, _mp: False,
+            runtime_data_root=rt_root,
+            check_root_separation=False,
+        )
+
+        new_dirs: list[Path] = []
+
+        async def _prepare(new_dir: Path) -> dict:
+            new_dirs.append(new_dir)
+            _write_manifest(new_dir, "demo", version="2.0.0")
+            return {}
+
+        task1 = asyncio.create_task(
+            tx.install_or_replace(
+                InstallTransactionRequest(plugin_id="demo", channel="market"),
+                prepare_payload=_prepare,
+            )
+        )
+        await asyncio.to_thread(entered_commit.wait, 5.0)
+        task1.cancel()
+        await asyncio.sleep(0.02)
+        release_commit.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task1
+
+        assert store.get_install_record("demo")["rel_code_path"] == old_rel
+        assert old_dir.is_dir()
+        assert not new_dirs[0].exists()
+        assert store.list_pending_gc() == []
+
+        # 2. Cancel while post-commit gc.run() is in-flight in worker thread:
+        #    gc_future completes before rollback checks, keeping HostStateStore <-> disk consistent.
+        monkeypatch.setattr(store, "mutate", real_mutate)
+        entered_gc = threading.Event()
+        release_gc = threading.Event()
+        real_gc_run = gc.run
+        gc_finished = threading.Event()
+
+        def _blocking_gc_run(*args, **kwargs):
+            entered_gc.set()
+            assert release_gc.wait(timeout=5.0)
+            try:
+                return real_gc_run(*args, **kwargs)
+            finally:
+                gc_finished.set()
+
+        monkeypatch.setattr(gc, "run", _blocking_gc_run)
+        new_dirs.clear()
+
+        task2 = asyncio.create_task(
+            tx.install_or_replace(
+                InstallTransactionRequest(plugin_id="demo", channel="market"),
+                prepare_payload=_prepare,
+            )
+        )
+        await asyncio.to_thread(entered_gc.wait, 5.0)
+        task2.cancel()
+        await asyncio.sleep(0.02)
+        release_gc.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task2
+
+        assert gc_finished.is_set()
+        active_rel = store.get_install_record("demo")["rel_code_path"]
+        active_dir = catalog.resolve_rel_code_path(active_rel, root_id="user")
+        assert active_dir.is_dir()
+        assert store.list_pending_gc() == []
+        assert old_dir.exists() != new_dirs[0].exists()
+
+        # 3. Cancel while gc.run() fails without deleting old_dir -> rollback waits for gc_future
+        #    before running _apply_rollback_flip and restores old_rel cleanly.
+        monkeypatch.setattr(gc, "run", real_gc_run)
+        active_rel_before = store.get_install_record("demo")["rel_code_path"]
+        active_dir_before = catalog.resolve_rel_code_path(active_rel_before, root_id="user")
+        entered_gc_fail = threading.Event()
+        release_gc_fail = threading.Event()
+        gc_call_idx = 0
+
+        def _failing_first_gc(*args, **kwargs):
+            nonlocal gc_call_idx
+            gc_call_idx += 1
+            if gc_call_idx == 1:
+                entered_gc_fail.set()
+                assert release_gc_fail.wait(timeout=5.0)
+                raise OSError("transient gc failure")
+            return real_gc_run(*args, **kwargs)
+
+        monkeypatch.setattr(gc, "run", _failing_first_gc)
+        new_dirs.clear()
+
+        task3 = asyncio.create_task(
+            tx.install_or_replace(
+                InstallTransactionRequest(plugin_id="demo", channel="market"),
+                prepare_payload=_prepare,
+            )
+        )
+        await asyncio.to_thread(entered_gc_fail.wait, 5.0)
+        task3.cancel()
+        await asyncio.sleep(0.02)
+        release_gc_fail.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task3
+
+        assert store.get_install_record("demo")["rel_code_path"] == active_rel_before
+        assert active_dir_before.is_dir()
+        assert not new_dirs[0].exists()
         assert store.list_pending_gc() == []

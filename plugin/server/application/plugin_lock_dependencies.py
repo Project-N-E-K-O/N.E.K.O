@@ -628,10 +628,18 @@ def _plan_sync(task: _Task, runtime: ToolRuntime, deadline: float) -> None:
     task.plan = (digest, tuple(locked_wheel_sizes(lock_data, parse_install_plan(output))))
 
 
-def _swap_in_external_vendor(vendor_root: Path, vendor_key: str, staging: Path, digest: str) -> Path:
+def _swap_in_external_vendor(
+    vendor_root: Path,
+    vendor_key: str,
+    staging: Path,
+    digest: str,
+    plugin_dir: Path | None = None,
+) -> Path:
     """Atomically promote ``staging`` into ``<vendor_root>/<vendor_key>`` using long-path helpers."""
     target = vendor_root / vendor_key
-    if _external_vendor_matches(target, digest):
+    if _external_vendor_matches(target, digest) and (
+        plugin_dir is None or not missing_requirements(plugin_dir, target)
+    ):
         # Identical content-addressed vendor already populated by another plugin.
         rmtree_long(staging, ignore_errors=True)
         return target
@@ -886,6 +894,11 @@ async def _commit(task: _Task, staging: Path) -> None:
                     "Host state store is unavailable while dependencies were installed",
                 )
             snap = store.snapshot()
+            if catalog.classify_path(task.plugin_dir) == "project":
+                raise _Failure(
+                    "lock_changed",
+                    "The plugin directory is a workbench project and not managed here",
+                )
             try:
                 root_id, rel_code = catalog.rel_code_path_for(task.plugin_dir)
             except (AttributeError, ValueError) as exc:
@@ -943,7 +956,13 @@ async def _commit(task: _Task, staging: Path) -> None:
             vendor_key = make_vendor_key(current_digest)
             vendor_root = catalog.vendor_root
             os.makedirs(to_long_path(vendor_root), exist_ok=True)
-            _swap_in_external_vendor(vendor_root, vendor_key, staging, current_digest)
+            _swap_in_external_vendor(
+                vendor_root,
+                vendor_key,
+                staging,
+                current_digest,
+                task.plugin_dir,
+            )
             bound = _bind_vendor_in_host_state(
                 plugin_id=task.plugin_id,
                 plugin_dir=task.plugin_dir,
@@ -1050,7 +1069,13 @@ async def _execute(task: _Task, *, install: bool) -> None:
 # Public API (called from the HTTP routes)
 
 
+def _is_project_plugin_dir(plugin_dir: Path) -> bool:
+    return PluginCodeCatalog().classify_path(plugin_dir) == "project"
+
+
 def _status_for(plugin_id: str, plugin_dir: Path) -> dict[str, object]:
+    if _is_project_plugin_dir(plugin_dir):
+        return {"plugin_id": plugin_id, "state": None, "pending": False}
     with _tasks_lock:
         task = _tasks.get(plugin_id)
     active = task is not None and task.plugin_dir == plugin_dir
@@ -1084,6 +1109,13 @@ async def request_dependency_install(
         raise ServerDomainError(
             code="PLUGIN_DEPENDENCIES_NOT_APPLICABLE",
             message=f"Plugin '{plugin_id}' is built in; its dependencies are not installed here",
+            status_code=400,
+            details={"plugin_id": plugin_id},
+        )
+    if await asyncio.to_thread(_is_project_plugin_dir, plugin_dir):
+        raise ServerDomainError(
+            code="PLUGIN_DEPENDENCIES_NOT_APPLICABLE",
+            message=f"Plugin '{plugin_id}' is a workbench project; its dependencies are not installed here",
             status_code=400,
             details={"plugin_id": plugin_id},
         )

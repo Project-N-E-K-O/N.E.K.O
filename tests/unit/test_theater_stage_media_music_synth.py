@@ -291,3 +291,172 @@ def test_find_music_synth_ignores_symlinked_generation_dir(tmp_path):
     )
 
     assert stage_service.find_music_synth(str(tmp_path)) == {}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('use_fallback', [False, True])
+def test_is_symlink_or_reparse_point_allows_onedrive_cloud_and_blocks_links(
+    tmp_path, monkeypatch, use_fallback
+):
+    import stat as stat_mod
+    import sys
+    from types import SimpleNamespace
+
+    sample = tmp_path / 'cloud_file.py'
+    sample.write_text('# cloud\n', encoding='utf-8')
+
+    if use_fallback:
+        monkeypatch.setitem(sys.modules, 'plugin.utils.long_path', None)
+
+    monkeypatch.setattr(os.path, 'islink', lambda _p: False)
+    if hasattr(os.path, 'isjunction'):
+        monkeypatch.setattr(os.path, 'isjunction', lambda _p: False)
+    monkeypatch.setattr(stat_mod, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x0400, raising=False)
+    monkeypatch.setattr(stat_mod, 'IO_REPARSE_TAG_SYMLINK', 0xA000000C, raising=False)
+    monkeypatch.setattr(stat_mod, 'IO_REPARSE_TAG_MOUNT_POINT', 0xA0000003, raising=False)
+
+    fake_cloud_stat = lambda _self_or_p: SimpleNamespace(
+        st_mode=0o100644, st_file_attributes=0x0400, st_reparse_tag=0x9000001A
+    )
+    monkeypatch.setattr(os, 'lstat', fake_cloud_stat)
+    monkeypatch.setattr(Path, 'lstat', fake_cloud_stat)
+    assert stage_service._is_symlink_or_reparse_point(sample) is False
+
+    for bad_tag in (0xA000000C, 0xA0000003, 0xA000001D):
+        fake_bad_stat = lambda _self_or_p, tag=bad_tag: SimpleNamespace(
+            st_mode=0o100644, st_file_attributes=0x0400, st_reparse_tag=tag
+        )
+        monkeypatch.setattr(os, 'lstat', fake_bad_stat)
+        monkeypatch.setattr(Path, 'lstat', fake_bad_stat)
+        assert stage_service._is_symlink_or_reparse_point(sample) is True
+
+
+@pytest.mark.unit
+def test_find_music_synth_rejects_symlinked_workers_subdir(tmp_path):
+    compute, _ = _setup_compute_env(tmp_path)
+    outside_workers = tmp_path / 'outside_workers'
+    outside_workers.mkdir()
+    (outside_workers / 'ace_worker.py').write_text('# outside\n', encoding='utf-8')
+
+    gen_dir = tmp_path / '.neko-plugin-installations' / 'plugins' / '.g' / 'beef1234' / 'music_synth'
+    (gen_dir / 'data').mkdir(parents=True, exist_ok=True)
+    (gen_dir / 'data' / 'config.json').write_text(
+        json.dumps({'compute_root': compute.as_posix()}), encoding='utf-8'
+    )
+    try:
+        (gen_dir / 'workers').symlink_to(outside_workers, target_is_directory=True)
+    except OSError:
+        pytest.skip('Symlink creation requires elevated privileges on this host')
+
+    _write_host_state(
+        tmp_path,
+        {
+            'user:.g/beef1234/music_synth': {
+                'plugin_id': 'music_synth',
+                'root_id': 'user',
+                'rel_code_path': '.g/beef1234/music_synth',
+            }
+        },
+    )
+
+    assert stage_service.find_music_synth(str(tmp_path)) == {}
+
+
+@pytest.mark.unit
+def test_find_music_synth_rejects_workers_reparse_point_and_resolved_escape(tmp_path, monkeypatch):
+    compute, _ = _setup_compute_env(tmp_path)
+    gen_dir = tmp_path / '.neko-plugin-installations' / 'plugins' / '.g' / 'beef5678' / 'music_synth'
+    _setup_plugin_dir(gen_dir, compute)
+    _write_host_state(
+        tmp_path,
+        {
+            'user:.g/beef5678/music_synth': {
+                'plugin_id': 'music_synth',
+                'root_id': 'user',
+                'rel_code_path': '.g/beef5678/music_synth',
+            }
+        },
+    )
+
+    real_check = stage_service._is_symlink_or_reparse_point
+    workers_dir = gen_dir / 'workers'
+    monkeypatch.setattr(
+        stage_service,
+        '_is_symlink_or_reparse_point',
+        lambda p: True if Path(p) == workers_dir else real_check(p),
+    )
+    assert stage_service.find_music_synth(str(tmp_path)) == {}
+
+    monkeypatch.setattr(stage_service, '_is_symlink_or_reparse_point', real_check)
+    worker_file = workers_dir / 'ace_worker.py'
+    outside_target = tmp_path / 'outside' / 'ace_worker.py'
+    real_resolve = Path.resolve
+
+    def _fake_resolve(self, strict=False):
+        if self == worker_file:
+            return outside_target
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, 'resolve', _fake_resolve)
+    assert stage_service.find_music_synth(str(tmp_path)) == {}
+
+
+@pytest.mark.unit
+def test_find_music_synth_honors_env_overrides_only_for_active_runtime_root(tmp_path, monkeypatch):
+    from plugin.server.infrastructure.host_state_store import compute_exec_root_scope
+
+    active_root = tmp_path / 'active_data'
+    active_root.mkdir()
+    custom_exec = tmp_path / 'custom_exec_root'
+    custom_state = tmp_path / 'custom_state' / 'host_state.json'
+    custom_state.parent.mkdir(parents=True)
+
+    compute_override, py_override = _setup_compute_env(tmp_path / 'override_env')
+    gen_rel = '.g/0123abcd/music_synth'
+    override_plugin = custom_exec / '.g' / '0123abcd' / 'music_synth'
+    _setup_plugin_dir(override_plugin, compute_override)
+    state_doc = {
+        'schema_version': 1,
+        'state_rev': 1,
+        'exec_root_scope': compute_exec_root_scope(custom_exec),
+        'permission_switch': {'checks_disabled': False, 'updated_at': None},
+        'installs': {
+            f'user:{gen_rel}': {
+                'plugin_id': 'music_synth',
+                'root_id': 'user',
+                'rel_code_path': gen_rel,
+                'updated_at': '2026-01-02T00:00:00Z',
+            }
+        },
+        'plugins': {},
+        'vendor_refs': {},
+        'pending_gc': [],
+        'legacy_layout_migrated_ids': [],
+    }
+    custom_state.write_text(json.dumps(state_doc), encoding='utf-8')
+
+    # Another standalone root must remain isolated from global overrides.
+    other_root = tmp_path / 'other_data'
+    compute_other, py_other = _setup_compute_env(tmp_path / 'other_env')
+    other_flat = other_root / '.neko-plugin-installations' / 'plugins' / 'music_synth'
+    _setup_plugin_dir(other_flat, compute_other)
+
+    monkeypatch.setenv('NEKO_STORAGE_SELECTED_ROOT', str(active_root))
+    monkeypatch.setenv('PLUGIN_CONFIG_ROOT', str(custom_exec))
+    monkeypatch.setenv('NEKO_PLUGIN_HOST_STATE_PATH', str(custom_state))
+
+    active_result = stage_service.find_music_synth(str(active_root))
+    assert active_result['plugin_dir'] == str(override_plugin.resolve())
+    assert active_result['python'] == str(py_override)
+
+    # Without NEKO_PLUGIN_HOST_STATE_PATH, PLUGIN_CONFIG_ROOT resolves scoped host state under active_root.
+    monkeypatch.delenv('NEKO_PLUGIN_HOST_STATE_PATH', raising=False)
+    scoped_state = active_root / f'plugin_host_state.{compute_exec_root_scope(custom_exec)}.json'
+    scoped_state.write_text(json.dumps(state_doc), encoding='utf-8')
+    scoped_result = stage_service.find_music_synth(str(active_root))
+    assert scoped_result['plugin_dir'] == str(override_plugin.resolve())
+    assert scoped_result['python'] == str(py_override)
+
+    other_result = stage_service.find_music_synth(str(other_root))
+    assert other_result['plugin_dir'] == str(other_flat)
+    assert other_result['python'] == str(py_other)

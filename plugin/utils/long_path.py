@@ -24,7 +24,12 @@ _UNC_EXTENDED_PREFIX = "\\\\?\\UNC\\"
 _FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
 _IO_REPARSE_TAG_SYMLINK = getattr(stat, "IO_REPARSE_TAG_SYMLINK", 0xA000000C)
 _IO_REPARSE_TAG_MOUNT_POINT = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
-_LINK_REPARSE_TAGS = (_IO_REPARSE_TAG_SYMLINK, _IO_REPARSE_TAG_MOUNT_POINT)
+_IO_REPARSE_TAG_LX_SYMLINK = getattr(stat, "IO_REPARSE_TAG_LX_SYMLINK", 0xA000001D)
+_LINK_REPARSE_TAGS = (
+    _IO_REPARSE_TAG_SYMLINK,
+    _IO_REPARSE_TAG_MOUNT_POINT,
+    _IO_REPARSE_TAG_LX_SYMLINK,
+)
 
 
 def _is_windows() -> bool:
@@ -70,6 +75,11 @@ def is_symlink_or_junction(path: Path | str | Any) -> bool:
             return False
         return _stat_is_symlink_or_junction(st)
 
+    try:
+        if os.path.islink(path):
+            return True
+    except OSError:
+        pass
     long_target = to_long_path(path)
     try:
         if os.path.islink(long_target):

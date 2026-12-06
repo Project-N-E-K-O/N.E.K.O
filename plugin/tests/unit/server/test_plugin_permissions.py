@@ -2314,6 +2314,92 @@ def test_p2_4_source_cache_hits_on_host_store_state_rev_and_invalidates_on_mutat
     assert snap_calls == 2
 
 
+def test_current_source_refreshes_external_writer_and_avoids_stale_snapshot_cache(
+    monkeypatch, tmp_path: Path
+):
+    from plugin.server.application.install_source.manager import InstallSourceManager
+    from plugin.server.application.install_source.scanner import PluginDirectoryScanner
+    from plugin.server.infrastructure import config_paths
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    user_root = tmp_path / "user_plugins"
+    builtin_root = tmp_path / "builtin_plugins"
+    plugin_dir = user_root / "demo"
+    plugin_dir.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
+    manifest = plugin_dir / "plugin.toml"
+    manifest.write_text(
+        '[plugin]\nid = "demo"\nname = "Demo"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+
+    host_state_path = tmp_path / "plugin_host_state.json"
+    store = HostStateStore(path=host_state_path)
+    mgr = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=user_root,
+        scanner=PluginDirectoryScanner(builtin_root, user_root, host_state_store=store),
+        host_state_store=store,
+    )
+    mgr.load()
+    mgr.record_import(
+        directory_path=plugin_dir,
+        package_filename="demo.neko",
+        package_sha256="aa" * 32,
+        plugin_id="demo",
+    )
+
+    monkeypatch.setattr(config_paths, "_registered_plugin_config_candidates", lambda _pid: (str(manifest),))
+    monkeypatch.setattr(permission_service, "_source_cache", {})
+    monkeypatch.setattr(install_source_module, "get_install_source_manager", lambda: mgr)
+
+    assert permission_service.current_source("demo") == PluginSource("imported", "aa" * 32)
+
+    # 1. External HostStateStore instance mutates disk -> current_source() must refresh and observe it.
+    ext_store = HostStateStore(path=host_state_path)
+    ext_mgr = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=user_root,
+        scanner=PluginDirectoryScanner(builtin_root, user_root, host_state_store=ext_store),
+        host_state_store=ext_store,
+    )
+    ext_mgr.load()
+    ext_mgr.record_market(
+        directory_path=plugin_dir,
+        plugin_market_id="mkt-ext",
+        version="2.0.0",
+        package_url="https://example.invalid/ext.zip",
+        package_sha256="bb" * 32,
+        plugin_id="demo",
+    )
+
+    assert permission_service.current_source("demo") == PluginSource("market", "mkt-ext")
+
+    # 2. Concurrent state_rev bump during manager.snapshot() must NOT file old snapshot under new state_rev.
+    permission_service._source_cache.clear()
+    ext_mgr.record_import(
+        directory_path=plugin_dir,
+        package_filename="demo2.neko",
+        package_sha256="cc" * 32,
+        plugin_id="demo",
+    )
+    orig_snapshot = mgr.snapshot
+    triggered = {"done": False}
+
+    def _racy_snapshot():
+        snap = orig_snapshot()
+        if not triggered["done"]:
+            triggered["done"] = True
+            store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("concurrent"))
+        return snap
+
+    monkeypatch.setattr(mgr, "snapshot", _racy_snapshot)
+    assert permission_service.current_source("demo") == PluginSource("imported", "cc" * 32)
+    assert "demo" not in permission_service._source_cache
+
+
 @pytest.mark.asyncio
 async def test_p1_16_put_master_switch_serializes_with_plugin_operation_lock():
     import httpx

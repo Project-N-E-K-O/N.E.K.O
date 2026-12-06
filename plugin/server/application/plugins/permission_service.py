@@ -202,6 +202,15 @@ def current_source(plugin_id: str) -> PluginSource | None:
     except _SourceUnknown:
         return None
     host_store = getattr(manager, "host_state_store", None)
+    if host_store is not None:
+        refresh = getattr(host_store, "refresh_if_changed", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:
+                pass
+        if manager.is_degraded:
+            return None
     state_rev: int | None = host_store.state_rev if host_store is not None else None
     key = _candidates_key(candidates)
     if state_rev is not None:
@@ -218,8 +227,6 @@ def current_source(plugin_id: str) -> PluginSource | None:
         snapshot = manager.snapshot()
     except Exception:
         snapshot = None
-    if host_store is not None:
-        state_rev = host_store.state_rev
     # The directory is chosen from the same resolved paths as the key, so a
     # link switched between the two looks can't file B's source under A's key.
     resolved = tuple(path for path in key[1] if path is not None)

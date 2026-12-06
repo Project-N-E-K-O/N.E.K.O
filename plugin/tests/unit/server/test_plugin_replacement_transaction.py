@@ -988,7 +988,7 @@ async def test_displaced_install_record_is_popped_on_commit_and_restored_on_roll
         raise RuntimeError("reject replacement")
 
     tx = _build_tx(catalog, store)
-    with pytest.raises(InstallTransactionError):
+    with pytest.raises(InstallTransactionError) as exc_info:
         await tx.install_or_replace(
             InstallTransactionRequest(
                 plugin_id="demo",
@@ -999,6 +999,9 @@ async def test_displaced_install_record_is_popped_on_commit_and_restored_on_roll
             post_commit_validate=fail_post_commit,
         )
 
+    assert exc_info.value.stage == "post_commit_validate"
+    assert isinstance(exc_info.value.cause, RuntimeError)
+    assert str(exc_info.value.cause) == "reject replacement"
     assert displaced_key in store.snapshot()["installs"]
     assert displaced_dir.is_dir()
 

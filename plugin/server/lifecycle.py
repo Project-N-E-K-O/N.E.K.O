@@ -646,13 +646,21 @@ class ServerLifecycleService:
                 ensure_imported_or_load,
             )
 
+            store = get_host_state_store()
+            store_path = getattr(store, "path", None)
+            existed_before_import = bool(
+                store_path is not None and store_path.exists()
+            )
             import_result = await asyncio.to_thread(
-                ensure_imported_or_load, get_host_state_store()
+                ensure_imported_or_load, store
             )
             import_status = getattr(import_result, "status", None)
             if import_status == "corrupt_locked":
                 self._host_state_ready = False
-            elif import_status == "no_legacy_files":
+            elif not existed_before_import and import_status in {
+                "no_legacy_files",
+                "imported",
+            }:
                 self._host_state_no_legacy_files = True
         except Exception as exc:
             self._host_state_ready = False

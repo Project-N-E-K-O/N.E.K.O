@@ -1702,3 +1702,86 @@ def test_clear_static_ui_config_sync_pops_cached_ui_config(monkeypatch: pytest.M
     # Idempotent when absent or unknown plugin_id
     lifecycle_service._clear_static_ui_config_sync("demo")
     lifecycle_service._clear_static_ui_config_sync("missing")
+
+
+@pytest.mark.asyncio
+async def test_lifecycle_startup_reclaims_untracked_generations_when_host_state_missing_and_legacy_imported(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+    from plugin.server.application.plugins import permission_push as push_mod
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.application.plugins.gc import (
+        GarbageCollectReport,
+        reclaim_untracked_generations_sync,
+    )
+    from plugin.server.application.plugins.layout_migration import LayoutMigrationResult
+    from plugin.server.infrastructure import host_state_store as hss_mod
+    from plugin.server.infrastructure import legacy_host_state_import as import_mod
+    from plugin.server.infrastructure import permission_switch as switch_mod
+
+    exec_root = tmp_path / "exec"
+    store = hss_mod.HostStateStore(path=tmp_path / "plugin_host_state.json")
+    catalog = PluginCodeCatalog(
+        user_exec_root=exec_root,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+        project_records_provider=list,
+    )
+    rel_gen, gen_dir = catalog.allocate_generation_dir("lost_state_plugin")
+    gen_dir.mkdir(parents=True, exist_ok=True)
+    (gen_dir / "plugin.toml").write_text(
+        '[plugin]\nid = "lost_state_plugin"\nname = "lost_state_plugin"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+    assert not store.path.exists()
+
+    svc = module.ServerLifecycleService()
+    reclaimed_calls: list[tuple[str, ...]] = []
+    gc_calls: list[str] = []
+
+    def _fake_import(target_store: hss_mod.HostStateStore):
+        target_store.mutate(lambda _d: None)
+        return SimpleNamespace(status="imported")
+
+    class _FakeGC:
+        def run(self):
+            gc_calls.append("run")
+            return GarbageCollectReport()
+
+    async def _noop_async(*_a, **_kw):
+        return None
+
+    async def _empty_migrate():
+        return LayoutMigrationResult()
+
+    def _run_reclaim():
+        res = reclaim_untracked_generations_sync(user_exec_root=exec_root, host_state_store=store)
+        reclaimed_calls.append(res)
+        return res
+
+    monkeypatch.setattr(hss_mod, "get_host_state_store", lambda: store)
+    monkeypatch.setattr(import_mod, "ensure_imported_or_load", _fake_import)
+    monkeypatch.setattr(switch_mod.switch_store, "load", lambda: None)
+    monkeypatch.setattr(push_mod.permission_push_service, "start", lambda: None)
+    monkeypatch.setattr(svc._hot_reload_service, "wait_for_stopped", _noop_async)
+    monkeypatch.setattr(svc._hot_reload_service, "start", lambda: False)
+    monkeypatch.setattr(module, "emit_lifecycle_event", lambda _e: None)
+    monkeypatch.setattr(svc, "_clear_runtime_state", lambda: None)
+    monkeypatch.setattr(module, "migrate_legacy_plugin_layout", _empty_migrate)
+    monkeypatch.setattr(module, "reclaim_untracked_generations_sync", _run_reclaim)
+    monkeypatch.setattr(module, "PluginGarbageCollector", _FakeGC)
+    monkeypatch.setattr(module, "get_install_source_manager", lambda: None)
+    monkeypatch.setattr(module, "_ensure_plugin_router_started", _noop_async)
+    monkeypatch.setattr(svc, "ensure_delivery_path_started", _noop_async)
+    monkeypatch.setattr(svc, "_refresh_registry_and_start_autostart_plugins", _noop_async)
+    monkeypatch.setattr(module.status_manager, "start_status_consumer", _noop_async)
+    monkeypatch.setattr(module.metrics_collector, "start", _noop_async)
+
+    await svc.startup()
+
+    assert svc._host_state_ready is True
+    assert svc._host_state_no_legacy_files is True
+    assert reclaimed_calls == [(rel_gen,)]
+    assert gc_calls == ["run"]
+    assert store.get_install_record("lost_state_plugin")["rel_code_path"] == rel_gen

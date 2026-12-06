@@ -616,6 +616,7 @@ def _migrate_legacy_plugin_layout_sync(
         destination = exec_root / directory_id
         staging = exec_root / f"{_STAGING_PREFIX}{directory_id}-{uuid.uuid4().hex}{_STAGING_SUFFIX}"
         promoted = False
+        ledger_appended = False
         try:
             if not _is_same_or_within(source, state_root) or not _is_same_or_within(destination, exec_root):
                 raise _LayoutMigrationBlocked(
@@ -680,33 +681,36 @@ def _migrate_legacy_plugin_layout_sync(
                         "PLUGIN_LAYOUT_MIGRATION_LEDGER_WRITE_FAILED",
                         f"failed to persist migration ledger for {directory_id}: {exc}",
                     ) from exc
+                ledger_appended = True
             _record_host_state_migrated_id(resolved_store, directory_id)
             migrated_ids.add(directory_id)
             migrated.append(directory_id)
-        except _LayoutMigrationBlocked as exc:
+        except (_LayoutMigrationBlocked, OSError) as exc:
             if promoted:
                 try:
                     shutil.rmtree(destination)
                 except OSError:
                     pass
-            blocked.append(
-                LayoutMigrationIssue(
-                    code=exc.code,
-                    message=exc.message,
-                    plugin_id=directory_id,
-                    path=str(source),
-                )
+            if ledger_appended:
+                ledger_entries.pop()
+                try:
+                    _atomic_write_ledger(ledger_path, ledger)
+                except OSError:
+                    pass
+            code = (
+                exc.code
+                if isinstance(exc, _LayoutMigrationBlocked)
+                else "PLUGIN_LAYOUT_MIGRATION_IO_FAILED"
             )
-        except OSError as exc:
-            if promoted:
-                try:
-                    shutil.rmtree(destination)
-                except OSError:
-                    pass
+            message = (
+                exc.message
+                if isinstance(exc, _LayoutMigrationBlocked)
+                else str(exc)
+            )
             blocked.append(
                 LayoutMigrationIssue(
-                    code="PLUGIN_LAYOUT_MIGRATION_IO_FAILED",
-                    message=str(exc),
+                    code=code,
+                    message=message,
                     plugin_id=directory_id,
                     path=str(source),
                 )

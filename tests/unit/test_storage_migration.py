@@ -2671,6 +2671,34 @@ def test_reused_target_rejects_host_state_only_migration_with_conflicting_legacy
 
 
 @pytest.mark.unit
+def test_reused_target_rejects_scoped_host_state_migration_with_legacy_permission_switch(tmp_path):
+    config_manager = _make_config_manager(tmp_path)
+    source_root = config_manager.app_docs_dir
+    target_root = tmp_path / "target-selected" / "N.E.K.O"
+    source_root.mkdir(parents=True, exist_ok=True)
+    scoped_name = "plugin_host_state.0123456789abcdef.json"
+    (source_root / scoped_name).write_text(_make_host_state_doc({}), encoding="utf-8")
+
+    characters = target_root / "config" / "characters.json"
+    characters.parent.mkdir(parents=True)
+    characters.write_text('{"猫娘":{"Custom":{}}}', encoding="utf-8")
+    switch_content = '{"schema_version":1,"checks_disabled":false}'
+    legacy_switch = target_root / "config" / "plugin_permission_switch.json"
+    legacy_switch.write_text(switch_content, encoding="utf-8")
+
+    create_pending_storage_migration(
+        config_manager, source_root=source_root, target_root=target_root, selection_source="legacy",
+    )
+
+    result = run_pending_storage_migration(config_manager)
+
+    assert result["error_code"] == "plugin_installation_conflict"
+    assert not (target_root / scoped_name).exists()
+    assert legacy_switch.read_text(encoding="utf-8") == switch_content
+    assert characters.read_text(encoding="utf-8") == '{"猫娘":{"Custom":{}}}'
+
+
+@pytest.mark.unit
 def test_migrated_v1_archive_is_marked_regenerable():
     from utils.storage.migration import REGENERABLE_RUNTIME_ENTRY_NAMES
 

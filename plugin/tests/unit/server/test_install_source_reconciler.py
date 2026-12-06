@@ -312,36 +312,267 @@ def test_p1_15_recovers_from_transient_write_failure_and_reconcile_catches_maint
     reconciled = manager.reconcile()
     assert any(e.directory_name == "DemoPlugin" for e in reconciled.entries)
 
-    # 2. normalize_rel_key matching (case-insensitive on Windows)
-    if os.name == "nt":
-        # Seed a mixed-case entry and lookup with lowercase path
-        store.mutate(
-            lambda d: d["installs"].__setitem__(
-                make_install_key("user", "CasePlugin"),
-                {
-                    "plugin_id": "case_plugin",
-                    "root_id": "user",
-                    "rel_code_path": "CasePlugin",
-                    "channel": "market",
-                    "reason": "user_requested",
-                    "source_detail": {
-                        "plugin_market_id": "mkt-case",
-                        "version": "1.0.0",
-                        "channel": "stable",
-                        "package_url": "https://example.invalid/case.zip",
-                        "package_sha256": "aa" * 32,
-                        "payload_hash": None,
-                        "published_at": "2026-01-01T00:00:00.000000Z",
-                        "previous_version": None,
-                    },
-                    "vendor_key": "vk-case",
-                    "installed_at": "2026-01-01T00:00:00.000000Z",
-                    "updated_at": "2026-01-01T00:00:00.000000Z",
-                    "last_seen_at": "2026-01-01T00:00:00.000000Z",
-                    "removed": False,
-                },
-            )
+    # 1b. fail_mode="write" (HOST_STATE_WRITE_FAILED) preserves _profile_dirs until commit,
+    #     and recovers via BOTH snapshot() and direct _mutate_single_entry (record_import).
+    stale_dir = user_root / "GonePlugin"
+    stale_dir.mkdir()
+    (stale_dir / "plugin.toml").write_text(
+        '[plugin]\nid = "gone_plugin"\nname = "Gone"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+    manager.record_import(
+        directory_path=stale_dir,
+        package_filename="gone.neko-plugin",
+        package_sha256="bb" * 32,
+        profile_dir=str(tmp_path / "profiles" / "gone_plugin"),
+    )
+    import shutil
+
+    shutil.rmtree(stale_dir)
+    stale_prof_key = ("user", HostStateStore.normalize_rel_key("GonePlugin"))
+    assert stale_prof_key in manager._profile_dirs
+
+    fail_mode["on"] = "write"
+    degraded_write = manager.reconcile()
+    assert manager.is_degraded is True
+    assert any(e.directory_name == "DemoPlugin" for e in degraded_write.entries)
+    # _profile_dirs must NOT be popped when mutate() fails!
+    assert stale_prof_key in manager._profile_dirs
+
+    # Recover directly via _mutate_single_entry (record_import) without calling snapshot() first
+    fail_mode["on"] = None
+    entry = manager.record_import(
+        directory_path=plugin_dir,
+        package_filename="demo.neko-plugin",
+        package_sha256="cc" * 32,
+    )
+    assert manager.is_degraded is False
+    assert entry.channel == "imported"
+
+    # Now reconcile() succeeds and pops the removed plugin's _profile_dirs entry
+    manager.reconcile()
+    assert stale_prof_key not in manager._profile_dirs
+
+    # Non-recoverable degraded state must STILL strictly reject writes
+    with manager._lock:
+        manager._enter_degraded_locked("test_degraded", recoverable=False)
+    with pytest.raises(mgr_mod.InstallSourceError) as ro_exc:
+        manager.record_import(
+            directory_path=plugin_dir,
+            package_filename="demo.neko-plugin",
+            package_sha256="dd" * 32,
         )
-        found = manager.entry_for_directory(user_root / "caseplugin")
+    assert ro_exc.value.code == "INSTALL_SOURCE_READ_ONLY"
+    with manager._lock:
+        manager._read_only = False
+        manager._degrade_reason = None
+        manager._degrade_recoverable = False
+
+    # 2. normalize_rel_key matching (case-insensitive on Windows) + active-vs-removed priority
+    if os.name == "nt":
+        # Seed a stale removed "CasePlugin" BEFORE an active "caseplugin" Market row;
+        # reconcile() must keep the active Market row instead of letting the removed row steal disc_by_norm.
+        def _seed_collision(d):
+            d["installs"][make_install_key("user", "CasePlugin")] = {
+                "plugin_id": "case_plugin",
+                "root_id": "user",
+                "rel_code_path": "CasePlugin",
+                "channel": "manual",
+                "reason": "user_requested",
+                "source_detail": None,
+                "vendor_key": None,
+                "installed_at": "2026-01-01T00:00:00.000000Z",
+                "updated_at": "2026-01-01T00:00:00.000000Z",
+                "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                "removed": True,
+                "removed_at": "2026-01-02T00:00:00.000000Z",
+            }
+            d["installs"][make_install_key("user", "caseplugin")] = {
+                "plugin_id": "case_plugin",
+                "root_id": "user",
+                "rel_code_path": "caseplugin",
+                "channel": "market",
+                "reason": "user_requested",
+                "source_detail": {
+                    "plugin_market_id": "mkt-case",
+                    "version": "1.0.0",
+                    "channel": "stable",
+                    "package_url": "https://example.invalid/case.zip",
+                    "package_sha256": "aa" * 32,
+                    "payload_hash": None,
+                    "published_at": "2026-01-01T00:00:00.000000Z",
+                    "previous_version": None,
+                },
+                "vendor_key": "vk-case",
+                "installed_at": "2026-01-01T00:00:00.000000Z",
+                "updated_at": "2026-01-03T00:00:00.000000Z",
+                "last_seen_at": "2026-01-03T00:00:00.000000Z",
+                "removed": False,
+            }
+
+        case_dir = user_root / "caseplugin"
+        case_dir.mkdir()
+        (case_dir / "plugin.toml").write_text(
+            '[plugin]\nid = "case_plugin"\nname = "Case"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
+            encoding="utf-8",
+        )
+        store.mutate(_seed_collision)
+        reconciled_collision = manager.reconcile()
+        active_case = [
+            e for e in reconciled_collision.entries if not e.removed and e.plugin_id == "case_plugin"
+        ]
+        assert len(active_case) == 1
+        assert active_case[0].channel == "market"
+        found = manager.entry_for_directory(user_root / "CASEPLUGIN")
         assert found is not None
         assert found.channel == "market"
+
+
+def test_deferred_load_import_recovery_and_exact_identity_samefile_guard(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    import json
+    import os
+    from plugin.server.application.install_source import manager as mgr_mod
+    from plugin.server.application.install_source.manager import InstallSourceManager
+    from plugin.server.application.install_source.scanner import PluginDirectoryScanner
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+    )
+
+    class _FakeMaintenanceError(Exception):
+        pass
+
+    data_root = tmp_path / "data"
+    config_dir = data_root / "config"
+    config_dir.mkdir(parents=True)
+    user_root = tmp_path / "user_plugins"
+    builtin_root = tmp_path / "builtin_plugins"
+    user_root.mkdir()
+    builtin_root.mkdir()
+
+    # Seed a legacy plugins.lock.json next to plugin_host_state.json (which does not exist yet).
+    legacy_lock = data_root / "plugins.lock.json"
+    legacy_lock.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "entries": [
+                    {
+                        "root_id": "user",
+                        "directory_name": "legacy_mkt",
+                        "plugin_id": "legacy_mkt",
+                        "channel": "market",
+                        "reason": "user_requested",
+                        "installed_at": "2026-01-01T00:00:00.000000Z",
+                        "updated_at": "2026-01-01T00:00:00.000000Z",
+                        "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                        "removed": False,
+                        "source_detail": {
+                            "plugin_market_id": "mkt-legacy",
+                            "version": "1.0.0",
+                            "channel": "stable",
+                            "package_url": "https://example.invalid/legacy.zip",
+                            "package_sha256": "11" * 32,
+                            "payload_hash": None,
+                            "published_at": "2026-01-01T00:00:00.000000Z",
+                            "previous_version": None,
+                        },
+                    }
+                ],
+                "updated_at": "2026-01-01T00:00:00.000000Z",
+                "created_at": "2026-01-01T00:00:00.000000Z",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    store = HostStateStore(path=data_root / "plugin_host_state.json")
+    monkeypatch.setattr(
+        mgr_mod,
+        "_maintenance_mode_error_types",
+        lambda: (_FakeMaintenanceError,),
+    )
+    fenced = {"on": True}
+    monkeypatch.setattr(
+        store,
+        "_assert_writable",
+        lambda *_a, **_k: (_ for _ in ()).throw(_FakeMaintenanceError("maint_fence"))
+        if fenced["on"]
+        else None,
+    )
+
+    manager = InstallSourceManager(
+        lock_path=legacy_lock,
+        builtin_root=builtin_root,
+        user_root=user_root,
+        scanner=PluginDirectoryScanner(builtin_root, user_root, host_state_store=store),
+        host_state_store=store,
+    )
+    manager.load()
+    assert manager.is_degraded is True
+    assert manager._needs_import_recovery is True
+    assert not store.path.exists()
+
+    # While fenced, snapshot() stays degraded.
+    manager.snapshot()
+    assert manager.is_degraded is True
+    assert manager._needs_import_recovery is True
+
+    # Once fence clears, snapshot() completes deferred legacy import & clears degraded state.
+    fenced["on"] = False
+    snap = manager.snapshot()
+    assert manager.is_degraded is False
+    assert manager._needs_import_recovery is False
+    assert store.path.exists()
+    assert any(
+        e.directory_name == "legacy_mkt" and e.channel == "market" for e in snap.entries
+    )
+
+    # Exact identity guard: when two distinct directories normalize to the same target_norm
+    # and os.path.samefile returns False, _mutate_single_entry must NOT steal the other's record.
+    dir_nfc = user_root / "caf\u00e9"
+    dir_nfd = user_root / "cafe\u0301"
+    dir_nfc.mkdir(exist_ok=True)
+    dir_nfd.mkdir(exist_ok=True)
+    store.mutate(
+        lambda d: d["installs"].__setitem__(
+            make_install_key("user", "caf\u00e9"),
+            {
+                "plugin_id": "cafe_nfc",
+                "root_id": "user",
+                "rel_code_path": "caf\u00e9",
+                "channel": "market",
+                "reason": "user_requested",
+                "source_detail": {
+                    "plugin_market_id": "mkt-cafe",
+                    "version": "1.0.0",
+                    "channel": "stable",
+                    "package_url": "https://example.invalid/cafe.zip",
+                    "package_sha256": "ee" * 32,
+                    "payload_hash": None,
+                    "published_at": "2026-01-01T00:00:00.000000Z",
+                    "previous_version": None,
+                },
+                "vendor_key": "vk-cafe",
+                "installed_at": "2026-01-01T00:00:00.000000Z",
+                "updated_at": "2026-01-01T00:00:00.000000Z",
+                "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                "removed": False,
+            },
+        )
+    )
+    # Simulate a case/Unicode-sensitive filesystem where caf\u00e9 and cafe\u0301 are distinct dirs.
+    monkeypatch.setattr(os.path, "samefile", lambda _a, _b: False)
+    imported_nfd = manager.record_import(
+        directory_path=dir_nfd,
+        package_filename="nfd.neko-plugin",
+        package_sha256="ff" * 32,
+        plugin_id="cafe_nfd",
+    )
+    assert imported_nfd.directory_name == "cafe\u0301"
+    doc = store.snapshot()
+    assert make_install_key("user", "caf\u00e9") in doc["installs"]
+    assert make_install_key("user", "cafe\u0301") in doc["installs"]
+    assert doc["installs"][make_install_key("user", "caf\u00e9")]["vendor_key"] == "vk-cafe"

@@ -367,15 +367,20 @@ def _read_valid_manifest_plugin_id(plugin_dir: Path, dir_name: str) -> str | Non
 def _scan_valid_generation_candidates(
     gen_root: Path,
     pending_gc_keys: set[str],
-) -> dict[str, list[tuple[int, str]]]:
-    """Scan ``gen_root`` for manifest-bearing ``<8hex>/<id>`` dirs not queued in ``pending_gc``."""
+) -> dict[str, list[tuple[int, str]]] | None:
+    """Scan ``gen_root`` for manifest-bearing ``<8hex>/<id>`` dirs not queued in ``pending_gc``.
+
+    Returns ``None`` when ``gen_root`` (or an untracked candidate generation
+    dir without any confirmed candidates) cannot be scanned due to ``OSError``.
+    """
     candidates_by_pid: dict[str, list[tuple[int, str]]] = {}
     try:
         gen_entries = sorted(os.scandir(to_long_path(gen_root)), key=lambda item: item.name)
     except OSError as exc:
         logger.warning("gc: failed to scan {} during generation scan: {}", gen_root, exc)
-        return candidates_by_pid
+        return None
 
+    had_scan_error = False
     for gen_entry in gen_entries:
         gen_id = gen_entry.name
         if GENERATION_ID_RE.fullmatch(gen_id) is None:
@@ -387,7 +392,9 @@ def _scan_valid_generation_candidates(
             continue
         try:
             plugin_entries = sorted(os.scandir(to_long_path(gen_dir)), key=lambda item: item.name)
-        except OSError:
+        except OSError as exc:
+            logger.warning("gc: failed to scan {} during generation scan: {}", gen_dir, exc)
+            had_scan_error = True
             continue
         for plugin_entry in plugin_entries:
             dir_name = plugin_entry.name
@@ -414,16 +421,25 @@ def _scan_valid_generation_candidates(
                 continue
             candidates_by_pid.setdefault(plugin_id, []).append((mtime_ns, rel_code_path))
 
+    if not candidates_by_pid and had_scan_error:
+        return None
     return candidates_by_pid
 
 
-def _has_valid_untracked_generations(exec_root: Path, snap: Mapping[str, Any]) -> bool:
-    """Return True if any non-pending ``.g/<8hex>/<id>`` dir holds a valid plugin manifest."""
+def _has_valid_untracked_generations(exec_root: Path, snap: Mapping[str, Any]) -> bool | None:
+    """Return True if untracked valid ``.g/`` exists, False if confirmed none, None on scan error."""
     gen_root = exec_root / GENERATIONS_DIR_NAME
-    if not gen_root.is_dir() or is_symlink_or_reparse_point(gen_root):
-        return False
+    try:
+        if not gen_root.is_dir() or is_symlink_or_reparse_point(gen_root):
+            return False
+    except OSError as exc:
+        logger.warning("gc: failed to inspect {} during generation scan: {}", gen_root, exc)
+        return None
     pending_gc_keys = _extract_pending_gc_keys(snap)
-    return bool(_scan_valid_generation_candidates(gen_root, pending_gc_keys))
+    candidates = _scan_valid_generation_candidates(gen_root, pending_gc_keys)
+    if candidates is None:
+        return None
+    return bool(candidates)
 
 
 def reclaim_untracked_generations_sync(
@@ -433,11 +449,14 @@ def reclaim_untracked_generations_sync(
 ) -> tuple[str, ...]:
     """Recover untracked ``.g/<8hex>/<plugin_id>`` directories into ``HostStateStore``.
 
-    Used when ``plugin_host_state.json`` was lost/reset or restored without
-    ``.g/`` install records. Recovered plugins are recorded with
-    ``channel="manual"`` and ``autostart_gate="pending"`` (fail-closed) so
-    existing installations are not destroyed by startup GC and never silently
-    autostart.
+    Triggered on startup when ``plugin_host_state.json`` was absent before
+    legacy import/load (loss/reset recovery, whether legacy flat files were
+    imported or none existed). Restored backups that already have a
+    ``plugin_host_state.json`` on disk lacking ``.g/`` records instead preserve
+    valid ``.g/`` and ``.v/`` directories without auto-sweeping in ``gc.run()``.
+    Recovered plugins are recorded with ``channel="manual"`` and
+    ``autostart_gate="pending"`` (fail-closed) so existing installations are not
+    destroyed by startup GC and never silently autostart.
     """
     store = host_state_store if host_state_store is not None else get_host_state_store()
     exec_root = (
@@ -612,10 +631,24 @@ def _drain_package_profile_cleanup_file(manifest: Path) -> int:
         return 0
     try:
         with open(to_long_path(manifest), "rb") as handle:
-            entries = json.load(handle)
+            raw = json.load(handle)
     except (OSError, ValueError, UnicodeError):
         return 0
-    if not isinstance(entries, list):
+
+    is_dict_schema = isinstance(raw, dict)
+    if is_dict_schema:
+        schema_version = raw.get("schema_version")
+        staged_paths = raw.get("staged_paths")
+        if (
+            isinstance(schema_version, bool)
+            or schema_version != 1
+            or not isinstance(staged_paths, list)
+        ):
+            return 0
+        entries = staged_paths
+    elif isinstance(raw, list):
+        entries = raw
+    else:
         return 0
 
     remaining: list[Any] = []
@@ -656,8 +689,13 @@ def _drain_package_profile_cleanup_file(manifest: Path) -> int:
         with suppress(FileNotFoundError, OSError):
             os.unlink(to_long_path(manifest))
     elif remaining != entries:
+        payload: Any = (
+            {"schema_version": 1, "staged_paths": remaining}
+            if is_dict_schema
+            else remaining
+        )
         with suppress(OSError):
-            atomic_write_json(manifest, remaining, ensure_ascii=False, indent=2)
+            atomic_write_json(manifest, payload, ensure_ascii=False, indent=2)
     return drained
 
 
@@ -798,6 +836,14 @@ class PluginGarbageCollector:
                 return GarbageCollectReport(skipped_corrupt_state=True)
             raise
 
+        exec_root = self.user_exec_root
+        # Drain one-shot legacy uninstall artifacts even when plugin_host_state.json
+        # does not exist yet (after corrupt_locked and write-fence checks).
+        try:
+            drain_legacy_uninstall_artifacts_sync(user_exec_root=exec_root)
+        except Exception as exc:
+            logger.warning("gc: failed to drain legacy uninstall artifacts: {}", exc)
+
         if not store.path.exists():
             logger.info(
                 "gc: HostStateStore file {} does not exist on disk; skipping orphan sweep",
@@ -806,7 +852,6 @@ class PluginGarbageCollector:
             return GarbageCollectReport()
 
         snap = store.snapshot()
-        exec_root = self.user_exec_root
         active_rel_keys, active_gen_ids, active_vendor_keys = _collect_active_references(snap)
 
         pending_deleted: list[str] = []
@@ -872,27 +917,20 @@ class PluginGarbageCollector:
 
             store.mutate(_prune_pending, skip_if_unchanged=True)
 
-        # 1b. Drain one-shot legacy uninstall artifacts
-        try:
-            drain_legacy_uninstall_artifacts_sync(user_exec_root=exec_root)
-        except Exception as exc:
-            logger.warning("gc: failed to drain legacy uninstall artifacts: {}", exc)
-
         # 2 & 3. Sweep unreferenced orphan .g/<8hex> and .v/<vendor_key> directories.
         # Safety invariant: never sweep valid manifest-bearing .g/ or .v/ trees
         # when HostStateStore tracks zero active .g/ generations (e.g., restored
-        # backup), and never mutate HostStateStore to re-register plugins inside
-        # gc.run() (which runs right after uninstall CommitFlip removes a row).
+        # backup) or when .g/ could not be scanned, and never mutate
+        # HostStateStore to re-register plugins inside gc.run() (which runs right
+        # after uninstall CommitFlip removes a row).
         skip_orphan_sweep = (
             not active_gen_ids
-            and not pending_deleted
-            and not pending_failed
-            and _has_valid_untracked_generations(exec_root, snap)
+            and _has_valid_untracked_generations(exec_root, snap) is not False
         )
         if skip_orphan_sweep:
             logger.warning(
                 "gc: HostStateStore tracks no active .g generations while valid .g/ "
-                "manifests exist on disk; skipping orphan .g/.v sweep"
+                "manifests exist on disk (or .g/ could not be scanned); skipping orphan .g/.v sweep"
             )
 
         now_ts = time.time()

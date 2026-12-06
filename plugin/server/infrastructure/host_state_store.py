@@ -1066,6 +1066,33 @@ class HostStateStore:
             self._corrupt_error = None
             return True
 
+    def _commit_written_cache_locked(
+        self,
+        path: Path,
+        scope: str,
+        expected_doc: dict[str, Any],
+    ) -> None:
+        """Record ``_file_sig`` only when the on-disk file still matches ``expected_doc``."""
+        self._loaded_path = path
+        self._loaded_scope = scope
+        self._corrupt_locked = False
+        self._corrupt_from_legacy_import = False
+        self._corrupt_error = None
+        self._snapshot = expected_doc
+        try:
+            sig_before = _stat_signature(path)
+            on_disk = read_json_tolerating_replace(path)
+            sig_after = _stat_signature(path)
+        except (OSError, ValueError, UnicodeError):
+            self._file_sig = None
+            return
+        if sig_before == sig_after and on_disk == expected_doc:
+            self._file_sig = sig_after
+        else:
+            # Another writer replaced the file concurrently; clear _file_sig so
+            # the next refresh_if_changed() reloads instead of sticking.
+            self._file_sig = None
+
     def commit_imported_document(self, document: dict[str, Any]) -> bool:
         """Atomically publish a freshly imported document iff ``plugin_host_state.json`` is absent.
 
@@ -1104,16 +1131,7 @@ class HostStateStore:
                 self.refresh_if_changed(force=True)
                 return False
 
-            self._loaded_path = path
-            self._loaded_scope = scope
-            try:
-                self._file_sig = _stat_signature(path)
-            except OSError:
-                self._file_sig = None
-            self._snapshot = candidate
-            self._corrupt_locked = False
-            self._corrupt_from_legacy_import = False
-            self._corrupt_error = None
+            self._commit_written_cache_locked(path, scope, candidate)
             return True
 
     def ensure_imported_or_load(self, **kwargs: Any) -> Any:
@@ -1364,13 +1382,7 @@ class HostStateStore:
                     ) from exc
 
                 # Commit cache only after durable disk replacement succeeded.
-                self._loaded_path = path
-                self._loaded_scope = scope
-                try:
-                    self._file_sig = _stat_signature(path)
-                except OSError:
-                    self._file_sig = None
-                self._snapshot = draft
+                self._commit_written_cache_locked(path, scope, draft)
                 return result
 
 
