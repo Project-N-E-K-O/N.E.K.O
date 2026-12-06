@@ -57,7 +57,9 @@ What is never offered as a prior:
 * a persona wording that is not known to be the same speaker's as the entry
   it hangs under (``_same_speaker``): one another speaker said, one of mixed
   provenance, and one whose snapshot does not say who said it while the
-  write path that made it does not vouch for that either.
+  write path that made it does not vouch for that either - which includes
+  every history row of an entry read back from a long-term sync snapshot,
+  since the snapshot carries no speaker.
 """
 
 from __future__ import annotations
@@ -82,6 +84,11 @@ PERSONA_MANUAL_REASONS = frozenset({'manual_edit', 'manual_merge', 'manual_resto
 # write no speaker at all while handing the entry to the new speaker, and such
 # a snapshot may hold anybody's wording.
 PERSONA_SPEAKER_IMPLIED_REASONS = frozenset({'correction'})
+# An entry read back from a long-term sync snapshot carries the sender's
+# metadata under this key. The snapshot has no field for who said a history
+# row (or the entry), so on such an entry a row that names no speaker says
+# nothing about who said it, whatever its reason.
+SYNC_METADATA_KEY = '_sync_metadata'
 
 PRIOR_KEY = '_prior'
 
@@ -183,11 +190,15 @@ def _same_speaker(row: dict, hit: dict, reason) -> bool:
     "Nobody known" on both sides counts (the single-user case): no speaker
     was ever recorded, so there is no second speaker to confuse. A snapshot
     that does not state its speaker counts as "nobody" only for the reasons
-    whose writer omits the key exactly then.
+    whose writer omits the key exactly then, and only on an entry that never
+    went through a sync snapshot: the snapshot drops the speaker of every
+    history row, another speaker's and a mixed one's included.
     """
     if row.get('speaker_provenance_mixed') or hit.get('speaker_provenance_mixed'):
         return False
-    if 'speaker_id' not in row and reason not in PERSONA_SPEAKER_IMPLIED_REASONS:
+    if 'speaker_id' not in row and (
+        reason not in PERSONA_SPEAKER_IMPLIED_REASONS or SYNC_METADATA_KEY in hit
+    ):
         return False
     return (row.get('speaker_id') or None) == (hit.get('speaker_id') or None)
 

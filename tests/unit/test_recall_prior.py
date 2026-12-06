@@ -561,6 +561,43 @@ async def test_a_manual_resolution_records_whose_wording_it_replaced(tmp_path):
     assert all("_prior" not in hit for hit in hits[1:])
 
 
+@pytest.mark.parametrize("said_by", [
+    {"speaker_id": "guest"},
+    {"speaker_provenance_mixed": True},
+    {},
+], ids=["other_speaker", "mixed_speakers", "nobody_recorded"])
+def test_history_that_went_through_a_sync_snapshot_is_not_shown(said_by):
+    """The long-term sync snapshot has no field for who said a history row.
+    Read back on the receiving device, another speaker's wording looks exactly
+    like one nobody is recorded for, so none of them is offered."""
+    from memory.long_term_sync import export_document, import_document
+    from memory.recall_prior import attach_priors
+
+    entry = {
+        "id": "p1", "text": "用户现在住在大阪", "speaker_id": "owner",
+        "version_history": [_snapshot("用户住在东京", "2026-02-01T10:00:00", "correction", **said_by)],
+    }
+    empty = {"persona": {}, "facts": [], "archive": [], "reflections": []}
+    snapshot = export_document({**empty, "persona": {"master": {"facts": [entry]}}}, 2000)
+    received = import_document(snapshot, empty)["persona"]["master"]["facts"][0]
+
+    # What arrives: the wording and its reason, and nobody's name on either.
+    assert [row["text"] for row in received["version_history"]] == ["用户住在东京"]
+    assert received["version_history"][0]["reason"] == "correction"
+    assert "speaker_id" not in received["version_history"][0] and not received.get("speaker_id")
+
+    hit = {**received, "_tier": "persona"}
+    attach_priors([hit], [], max_lines=RECALL_PRIOR_MAX_LINES)
+    assert "_prior" not in hit
+    # Control: the same row on an entry that never left this device, with
+    # nobody recorded on either side, is shown.
+    local = {"id": "p1", "text": "用户现在住在大阪", "_tier": "persona", "version_history": [
+        _snapshot("用户住在东京", "2026-02-01T10:00:00", "correction"),
+    ]}
+    attach_priors([local], [], max_lines=RECALL_PRIOR_MAX_LINES)
+    assert [item["text"] for item in local["_prior"]] == ["用户住在东京"]
+
+
 # ── the entry's own allowance ────────────────────────────────────────
 
 
