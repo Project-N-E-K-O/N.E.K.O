@@ -1847,12 +1847,12 @@ async def test_r3_4_write_generation_bumps_once_inside_shielded_commit_and_not_o
     g2 = service.get_settings_write_generation("Lan")
     assert g2 == g1 + 1
 
-    # 3. Failed/compensated ledger write MUST NOT bump generation.
-    async def _fail_record_change(**kwargs: Any) -> dict[str, Any]:
+    # 3. A failed ledger begin (nothing written yet) MUST NOT bump generation.
+    async def _fail_begin_change(**kwargs: Any) -> dict[str, Any]:
         raise OSError("disk full")
 
     with monkeypatch.context() as patch:
-        patch.setattr(env.ledger, "record_change", _fail_record_change)
+        patch.setattr(env.ledger, "begin_change", _fail_begin_change)
         res_fail = await service.handle_self_settings_action(
             lanlan_name="Lan",
             lang="zh",
@@ -1879,15 +1879,15 @@ async def test_r3_4_write_generation_bumps_once_inside_shielded_commit_and_not_o
     # 4. Outer cancellation during shielded commit STILL advances generation once commit completes!
     commit_entered = asyncio.Event()
     allow_commit = asyncio.Event()
-    orig_record = env.ledger.record_change
+    orig_finalize = env.ledger.finalize_change
 
-    async def _slow_record_change(**kwargs: Any) -> dict[str, Any]:
+    async def _slow_finalize_change(change_id: str, **kwargs: Any) -> dict[str, Any]:
         commit_entered.set()
         await allow_commit.wait()
-        return await orig_record(**kwargs)
+        return await orig_finalize(change_id, **kwargs)
 
     with monkeypatch.context() as patch:
-        patch.setattr(env.ledger, "record_change", _slow_record_change)
+        patch.setattr(env.ledger, "finalize_change", _slow_finalize_change)
         g_before_cancel = service.get_settings_write_generation("Lan")
         task = asyncio.create_task(
             service.handle_self_settings_action(
@@ -5091,21 +5091,21 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
 
     monkeypatch.setattr(cm_mod, "get_config_manager", lambda: env.cm)
 
-    # 1. Ledger write failure + compensation failure/exception advances global
-    #    settings_write_generation inside the commit lock (while successful
-    #    compensation keeps generation unchanged).
+    # 1. Two-phase ledger generation contract: a failed begin (nothing written) keeps
+    #    generation unchanged, while a failed finalize (disk changed, left in_progress for
+    #    startup reconciliation) or a failed ui.language compensation advances generation.
     env.prefs.save_global_conversation_settings_versioned(
         {"subtitleEnabled": False},
         audit_origin="baseline",
     )
 
-    async def _fail_ledger_record(**_kwargs: Any):
+    async def _fail_ledger_call(*_args: Any, **_kwargs: Any):
         raise RuntimeError("boom_ledger")
 
-    # 1a. Conversation compensation succeeds -> generation MUST NOT advance.
+    # 1a. Conversation begin_change fails before write -> disk stays False, generation unchanged.
     gen_1a = service.get_settings_write_generation("Lan")
     with monkeypatch.context() as patch:
-        patch.setattr(env.ledger, "record_change", _fail_ledger_record)
+        patch.setattr(env.ledger, "begin_change", _fail_ledger_call)
         res_1a = await service.handle_self_settings_action(
             lanlan_name="Lan",
             lang="zh",
@@ -5127,21 +5127,10 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
     assert service.get_settings_write_generation("Lan") == gen_1a
     assert (await env.prefs.aload_global_conversation_settings_snapshot()).settings["subtitleEnabled"] is False
 
-    # 1b. Conversation compensation conflicts -> global generation MUST advance.
-    orig_save_conv = service.save_global_conversation_settings_versioned
-    save_calls = [0]
-
-    def _conflict_on_compensation(*args: Any, **kwargs: Any):
-        save_calls[0] += 1
-        if save_calls[0] == 1:
-            return orig_save_conv(*args, **kwargs)
-        snap = env.prefs.load_global_conversation_settings_snapshot()
-        return SimpleNamespace(success=False, conflict=True, snapshot=snap, previous=snap)
-
+    # 1b. Conversation finalize_change fails after write -> disk is True, generation MUST advance.
     gen_1b = service.get_settings_write_generation("Lan")
     with monkeypatch.context() as patch:
-        patch.setattr(env.ledger, "record_change", _fail_ledger_record)
-        patch.setattr(service, "save_global_conversation_settings_versioned", _conflict_on_compensation)
+        patch.setattr(env.ledger, "finalize_change", _fail_ledger_call)
         res_1b = await service.handle_self_settings_action(
             lanlan_name="Lan",
             lang="zh",
@@ -5160,26 +5149,18 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
             ),
         )
     assert res_1b["status"] == "failed"
-    assert service.get_settings_write_generation("Lan") > gen_1b
+    assert (await env.prefs.aload_global_conversation_settings_snapshot()).settings["subtitleEnabled"] is True
+    assert service.get_settings_write_generation("Lan") == gen_1b + 1
+    pending_1b = await env.ledger.list_pending_reconciliation(exclude_owner_id="next-proc")
+    assert len(pending_1b) == 1
+    assert await env.ledger.abort_in_progress_change(pending_1b[0]["change_id"]) is True
+    env.prefs.save_global_conversation_settings_versioned({"subtitleEnabled": False}, audit_origin="baseline")
 
-    # 1c. Screenshot compensation raises -> global generation MUST advance.
+    # 1c. Screenshot finalize_change fails after write -> disk is True, generation MUST advance.
     screenshot_store.set_local_save_enabled(False)
-    orig_set_shot = service.set_local_save_enabled
-    shot_calls = [0]
-    shot_gen_at_comp: list[int] = []
-
-    def _raise_on_shot_compensation(val: bool) -> None:
-        shot_calls[0] += 1
-        if shot_calls[0] == 1:
-            orig_set_shot(val)
-            return
-        shot_gen_at_comp.append(service.get_settings_write_generation("Lan"))
-        raise OSError("disk_readonly")
-
     gen_1c = service.get_settings_write_generation("Lan")
     with monkeypatch.context() as patch:
-        patch.setattr(env.ledger, "record_change", _fail_ledger_record)
-        patch.setattr(service, "set_local_save_enabled", _raise_on_shot_compensation)
+        patch.setattr(env.ledger, "finalize_change", _fail_ledger_call)
         res_1c = await service.handle_self_settings_action(
             lanlan_name="Lan",
             lang="zh",
@@ -5198,28 +5179,20 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
             ),
         )
     assert res_1c["status"] == "failed"
-    assert shot_gen_at_comp == [gen_1c]
+    assert screenshot_store.is_local_save_enabled() is True
     assert service.get_settings_write_generation("Lan") == gen_1c + 1
+    pending_1c = await env.ledger.list_pending_reconciliation(exclude_owner_id="next-proc")
+    assert len(pending_1c) == 1
+    assert await env.ledger.abort_in_progress_change(pending_1c[0]["change_id"]) is True
+    screenshot_store.set_local_save_enabled(False)
 
-    # 1d. UI language compensation returns False -> global generation MUST advance.
+    # 1d. UI language finalize_change fails after write -> disk is "ja", generation MUST advance.
     await env.prefs.asave_ui_language_override(None)
-    orig_save_ui = service.asave_ui_language_override
-    ui_calls = [0]
-    ui_gen_at_comp: list[int] = []
-
-    async def _fail_on_ui_compensation(val: Any) -> bool:
-        ui_calls[0] += 1
-        if ui_calls[0] == 1:
-            return await orig_save_ui(val)
-        ui_gen_at_comp.append(service.get_settings_write_generation("Lan"))
-        return False
-
     gen_1d = service.get_settings_write_generation("Lan")
     ui_spec = service.resolve_setting_spec("ui.language")
     assert ui_spec is not None
     with monkeypatch.context() as patch:
-        patch.setattr(env.ledger, "record_change", _fail_ledger_record)
-        patch.setattr(service, "asave_ui_language_override", _fail_on_ui_compensation)
+        patch.setattr(env.ledger, "finalize_change", _fail_ledger_call)
         res_1d = await service._apply_setting_mutation(
             ui_spec,
             "ja",
@@ -5230,8 +5203,12 @@ async def test_r13_1_coderabbit_round12_minor_fixes(env, monkeypatch) -> None:
             ledger=env.ledger,
         )
     assert res_1d["success"] is False
-    assert ui_gen_at_comp == [gen_1d]
+    assert await env.prefs.aload_ui_language_override() == "ja"
     assert service.get_settings_write_generation("Lan") == gen_1d + 1
+    pending_1d = await env.ledger.list_pending_reconciliation(exclude_owner_id="next-proc")
+    assert len(pending_1d) == 1
+    assert await env.ledger.abort_in_progress_change(pending_1d[0]["change_id"]) is True
+    await env.prefs.asave_ui_language_override(None)
 
     # 2. Watermark checks pass resolved proactive.mode target ("off"):
     #    a newer sidecar writing proactiveChatInterval does NOT mark earlier
@@ -5588,9 +5565,9 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
         assert out_ok.reason == "can_do"
         assert len(env.mgr.proactive_callbacks) == 1
 
-    # 2. CodeRabbit Minor (4784814789): ui.language ledger failure when persist_hook synced
-    #    a character that previously had NO explicit language (previous_language=None) MUST
-    #    advance global generation by +1 even if UI override restoration succeeds.
+    # 2. CodeRabbit Minor (4784814789): ui.language finalize failure after persist_hook
+    #    synced a character with no prior explicit language keeps the write for startup
+    #    reconciliation (no manual restore) and advances global generation by +1.
     chars = await env.cm.aload_characters()
     chars[service._CHARACTER_CURRENT_KEY] = "Lan"
     chars.setdefault(service._CHARACTER_CATGIRL_KEY, {}).setdefault("Lan", {})
@@ -5620,7 +5597,7 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
         gen_at_ui_comp.append(service.get_settings_write_generation("Lan"))
         return await orig_save_ui(val)
 
-    async def _fail_ledger_record(**_kwargs: Any):
+    async def _fail_ledger_finalize(*_args: Any, **_kwargs: Any):
         raise RuntimeError("boom_ledger")
 
     ui_spec = service.resolve_setting_spec("ui.language")
@@ -5628,7 +5605,7 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
     with monkeypatch.context() as patch:
         patch.setitem(service._HOST_HOOKS, "persist_ui_language_and_sync", _fake_persist_ui_and_sync)
         patch.setattr(service, "asave_ui_language_override", _spy_restore_ui)
-        patch.setattr(env.ledger, "record_change", _fail_ledger_record)
+        patch.setattr(env.ledger, "finalize_change", _fail_ledger_finalize)
         res_ui_fail = await service._apply_setting_mutation(
             ui_spec,
             "ja",
@@ -5639,10 +5616,14 @@ async def test_r14_1_round13_review_fixes(env, monkeypatch) -> None:
             ledger=env.ledger,
         )
     assert res_ui_fail["success"] is False
-    assert await env.prefs.aload_ui_language_override() is None
+    assert await env.prefs.aload_ui_language_override() == "ja"
     assert gen_after_forward == [gen_before_ui]
-    assert gen_at_ui_comp == [gen_before_ui]
+    assert gen_at_ui_comp == []
     assert service.get_settings_write_generation("Lan") == gen_before_ui + 1
+    pending_r14 = await env.ledger.list_pending_reconciliation(exclude_owner_id="next-proc")
+    assert len(pending_r14) == 1
+    assert await env.ledger.abort_in_progress_change(pending_r14[0]["change_id"]) is True
+    await env.prefs.asave_ui_language_override(None)
 
     # 3. CodeRabbit Minor (4784814830): proactive.mode restore-default fallback when live read fails
     #    MUST reject a 10-key partial rollback dict (no_record) while accepting a full 12-key

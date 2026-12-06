@@ -161,7 +161,8 @@ _CLAIM_COLUMNS_SQL = (
     "SELECT m.id, m.channel_slug, m.plugin_id, m.platform, m.external_chat_id, "
     "m.external_message_id, m.direction, m.sender_id, m.sender_name, m.text, m.trust_tier, "
     "m.is_owner, m.mentioned, m.chat_type, m.lanlan_name, m.prefilter_passed, m.attempts, "
-    "m.interruptions, m.turn_approved_by, m.prefilter_approved_by, m.lease_token "
+    "m.interruptions, m.turn_approved_by, m.prefilter_approved_by, m.lease_token, "
+    "m.prompt_taken_session "
     "FROM channel_messages m "
 )
 # The rows a channel runner can claim now (channel, now).
@@ -169,23 +170,6 @@ _CLAIM_SELECT_SQL = (
     _CLAIM_COLUMNS_SQL
     + f"WHERE m.channel_slug = ? AND m.status = 'pending' AND m.next_attempt_at <= ? AND {_CLAIMABLE_SQL}"
 )
-
-
-def _rendered_lead_lines(items: Sequence[dict[str, Any]]) -> set[str]:
-    """Every line ``_prepare_turn`` may have put right under the intro for some of these rows.
-
-    Messages come before wakes, so the lead line is a message's first line, or a wake's once
-    no message was left. As the retention ends the oldest rows, any row may have led a prompt
-    given since (a wake, once the messages before it expired), so each of them counts.
-    """
-    lines: set[str] = set()
-    for it in items:
-        if it.get("is_system_wake"):
-            rendered = f"[Governance update] {it['text'] or ''}"
-        else:
-            rendered = f"[{it['event_id']}] {it.get('sender_name') or it['sender_id']}: {it['text'] or ''}"
-        lines.add((rendered.splitlines() or [""])[0])
-    return lines
 
 
 class _LeaseLostError(RuntimeError):
@@ -387,6 +371,7 @@ CREATE TABLE IF NOT EXISTS channel_messages (
     approval_id TEXT NOT NULL DEFAULT '',
     turn_approved_by TEXT NOT NULL DEFAULT '',
     prefilter_approved_by TEXT NOT NULL DEFAULT '',
+    prompt_taken_session TEXT NOT NULL DEFAULT '',
     UNIQUE (plugin_id, platform, external_chat_id, external_message_id)
 );
 CREATE INDEX IF NOT EXISTS channel_messages_by_slug ON channel_messages (channel_slug, created_at DESC, id DESC);
@@ -1175,13 +1160,13 @@ class ExternalChannelAdapter:
         """T9: end ``pending`` rows older than the retention window.
 
         A message whose approval just arrived (``attempts`` reset to 0 by T4a) is dispatched
-        once before the window applies to it. An interrupted row keeps its claim's token: the
-        rest of that claim still recognises the prompt it was part of (``_record_holds_batch``).
+        once before the window applies to it. The rows of an interrupted claim that are still
+        pending carry their own ``prompt_taken_session``, so ending one never changes how the
+        rest of its claim resumes.
         """
         cutoff = now - float(settings.MESSENGER_OUTBOX_TTL_SECONDS)
         sql = (
-            "UPDATE channel_messages SET status = 'done', next_attempt_at = 0, "
-            "lease_token = CASE WHEN interruptions > 0 THEN lease_token ELSE '' END, "
+            "UPDATE channel_messages SET status = 'done', next_attempt_at = 0, lease_token = '', "
             "outcome = CASE WHEN interruptions > 0 THEN ? ELSE ? END "
             "WHERE status = 'pending' AND direction IN ('in', 'system') AND created_at < ? "
             "AND NOT (attempts = 0 AND (turn_approved_by != '' OR prefilter_approved_by != ''))"
@@ -2414,13 +2399,6 @@ class ExternalChannelAdapter:
                         (channel_slug, prior),
                     ).fetchall()
                     interrupted = self._items_from_rows_conn(conn, held)
-                    # Rows of this claim the retention sweep ended move to the new token with
-                    # the rest (they stay done): a later resume still sees the whole claim.
-                    conn.execute(
-                        "UPDATE channel_messages SET lease_token = ? "
-                        "WHERE channel_slug = ? AND lease_token = ? AND status = 'done'",
-                        (lease_token, channel_slug, prior),
-                    )
                 else:
                     interrupted = interrupted[:1]
             batch = interrupted if interrupted else self._select_batch_conn(conn, channel_slug, items)
@@ -2549,6 +2527,7 @@ class ExternalChannelAdapter:
                     "attempts": int(r["attempts"] or 0),
                     "interruptions": int(r["interruptions"] or 0),
                     "prior_lease": str(r["lease_token"] or ""),
+                    "prompt_taken_session": str(r["prompt_taken_session"] or ""),
                 }
             )
         return items
@@ -3978,6 +3957,7 @@ class ExternalChannelAdapter:
             conn.execute(
                 f"UPDATE channel_messages SET status = 'pending', outcome = '', lease_host = '', "
                 f"lease_token = CASE WHEN interruptions > 0 THEN lease_token ELSE '' END, "
+                f"prompt_taken_session = CASE WHEN interruptions > 0 THEN prompt_taken_session ELSE '' END, "
                 f"stage = '', next_attempt_at = ? "
                 f"WHERE id IN ({placeholders}) AND status = 'running' AND lease_token = ?",
                 (retry_at, *ids, claim.lease_token),
@@ -3992,6 +3972,7 @@ class ExternalChannelAdapter:
             conn.execute(
                 "UPDATE channel_messages SET status = 'pending', lease_host = '', "
                 "lease_token = CASE WHEN interruptions > 0 THEN lease_token ELSE '' END, "
+                "prompt_taken_session = CASE WHEN interruptions > 0 THEN prompt_taken_session ELSE '' END, "
                 "stage = '', next_attempt_at = ? WHERE lease_token = ? AND status = 'running'",
                 (now, claim.lease_token),
             )
@@ -4392,6 +4373,7 @@ class ExternalChannelAdapter:
             conn.execute(
                 "UPDATE channel_messages SET status = 'awaiting_approval', approval_id = ?, "
                 "lease_token = CASE WHEN interruptions > 0 THEN lease_token ELSE '' END, "
+                "prompt_taken_session = CASE WHEN interruptions > 0 THEN prompt_taken_session ELSE '' END, "
                 "lease_host = '', stage = '', next_attempt_at = 0 WHERE lease_token = ? AND status = 'running'",
                 (card_id, claim.lease_token),
             )
@@ -4718,16 +4700,20 @@ class ExternalChannelAdapter:
             # Runs inside ChannelService after claim_dialogue_turn + stop_dialogue_compacting
             # so any in-flight idle compaction has already settled and cleared memseen_state.
             turn.state["session_id"] = str(_session_id or "")
+            clean_session_id = str(_session_id or "").strip()
             if (
                 claim.interrupted
                 and not session_rotated
-                and await self._record_holds_batch(str(_session_id or ""), claim)
+                and clean_session_id
+                and claim.items
+                and all(str(it.get("prompt_taken_session") or "") == clean_session_id for it in claim.items)
             ):
-                # The interrupted turn's messages are in this session's record already: it is
-                # continued, not sent again (Claude Code resumes a host-managed session the same way).
+                # The runtime reported this claim's prompt as written into this very session's
+                # record before the host stopped: it is continued, not sent again (Claude Code
+                # resumes a host-managed session the same way).
                 return CHANNEL_TURN_INTERRUPTED_NOTICE
-            # Otherwise (a fresh session, or the host stopped before the runtime took the prompt)
-            # the batch is given like any other.
+            # Otherwise (a fresh or rotated session, or the host stopped before the runtime took
+            # the prompt) the batch is given like any other.
             if session_rotated:
                 await self.forget_seen(turn.memseen_slug)
             rendered_profile = await self._memory_bridge.get_scoped_context(
@@ -4836,74 +4822,6 @@ class ExternalChannelAdapter:
 
         return _build_prompt
 
-    async def _record_holds_batch(self, session_id: str, claim: _Claim) -> bool:
-        """Whether the session's record already holds the prompt of the interrupted batch (read only).
-
-        The runtime writes a turn's prompt into the session record before its first model
-        request; a host that stopped before the runtime took the prompt left no trace of it
-        there. Anything that cannot be read counts as not held.
-        """
-        from nekopower.host import records
-        from nekopower.host.paths import TRANSCRIPT_NAME
-
-        if not session_id:
-            return False
-        session = await self._ledger.get_session(session_id)
-        session_dir = str(getattr(session, "session_dir", "") or "") if session is not None else ""
-        if not session_dir:
-            return False
-        # The interrupted claim's rows: those claimed again now, and any the retention sweep ended
-        # meanwhile (they kept the claim's token, and the claim moved them to its own), so its
-        # first line is the one it was given with.
-        members: list[dict[str, Any]] = list(claim.items)
-        if claim.lease_token:
-            ended = await self._ledger.run(
-                lambda conn: conn.execute(
-                    "SELECT id, direction, sender_id, sender_name, text FROM channel_messages "
-                    "WHERE channel_slug = ? AND lease_token = ? AND status = 'done'",
-                    (claim.channel_slug, claim.lease_token),
-                ).fetchall()
-            )
-            members.extend(
-                {
-                    "id": int(r["id"]),
-                    "event_id": f"M{int(r['id'])}",
-                    "is_system_wake": str(r["direction"]) == "system",
-                    "sender_id": str(r["sender_id"]),
-                    "sender_name": str(r["sender_name"]),
-                    "text": str(r["text"]),
-                    "chat_type": claim.items[0]["chat_type"],
-                    "platform": claim.items[0]["platform"],
-                }
-                for r in ended
-            )
-        # The batch's lead line as a prompt rendered it (``_prepare_turn``), right under the
-        # incoming section's intro line. Several renderings may have reached the record: the
-        # claim as first given, and after each restart that found nothing recorded, the rows
-        # left once the retention ended the oldest; any of their lead lines counts.
-        first_lines = _rendered_lead_lines(members)
-        sample = claim.items[0]
-        intro_line = CHANNEL_INCOMING_INTRO_TEMPLATE.format(chat_type=sample["chat_type"], platform=sample["platform"])
-        path = Path(session_dir) / TRANSCRIPT_NAME
-        max_bytes = int(settings.SESSION_RECORD_MAX_BYTES)
-
-        def scan() -> bool:
-            # Only a prompt given to the session counts, and in it only the intro line followed
-            # by a whole line equal to one of the batch's first lines: a tool result (a channel
-            # search), an older message that mentions the same id or carries a line of the same
-            # shape in its text does not. A first line cut by the prompt's token budget does not
-            # match either: the batch is then given again, the side that loses nothing.
-            for text in records.prompts_given(path, max_bytes=max_bytes):
-                lines = text.splitlines()
-                if any(lines[i] in first_lines and lines[i - 1] == intro_line for i in range(1, len(lines))):
-                    return True
-            return False
-
-        try:
-            return await asyncio.to_thread(scan)
-        except (records.RecordError, OSError):
-            return False
-
     def _uncovered_wake_ids_conn(
         self,
         conn: sqlite3.Connection,
@@ -4927,6 +4845,32 @@ class ExternalChannelAdapter:
             if origins.get(qid) and not set(origins[qid]).issubset(covered_actors)
         }
 
+    async def _mark_prompt_taken(self, claim: _Claim, session_id: str) -> None:
+        """Record that the runtime wrote this claim's prompt into the record of ``session_id``.
+
+        Written while the claim still holds its lease, once the runtime reports the prompt as
+        taken. A failed write counts as not taken: a resumed claim then gives its batch again,
+        the side that loses nothing.
+        """
+        clean_session = str(session_id or "").strip()
+        if not clean_session or not claim.lease_token:
+            return
+
+        def work(conn: sqlite3.Connection) -> None:
+            self._require_lease_conn(conn, claim)
+            conn.execute(
+                "UPDATE channel_messages SET prompt_taken_session = ? "
+                "WHERE lease_token = ? AND status = 'running' AND stage = 'executing'",
+                (clean_session, claim.lease_token),
+            )
+
+        try:
+            await self._ledger.run(work)
+        except _LeaseLostError:
+            return
+        for it in claim.items:
+            it["prompt_taken_session"] = clean_session
+
     async def _execute_turn(self, plan: _TurnPlan, turn: _TurnRun) -> DialogueTurnResult | None:
         """Run the dialogue turn (once more after a short pause if the session reported busy)."""
         policy = plan.policy
@@ -4947,6 +4891,7 @@ class ExternalChannelAdapter:
             "max_requests_ceiling": turn.effective_max_requests,
             "extra_tools": turn.extra_tools,
         }
+        claim = plan.claim
         accepts_usage_sink = False
         try:
             sig_params = inspect.signature(self._channels.run_dialogue_turn).parameters
@@ -4956,9 +4901,14 @@ class ExternalChannelAdapter:
                 turn_call_kwargs["inherited_tool_wrapper"] = turn.inherited_tool_wrapper
             if "owner_private_access" in sig_params or has_varkw:
                 turn_call_kwargs["owner_private_access"] = policy.owner_private_access
+            if "on_prompt_taken" in sig_params or has_varkw:
+
+                async def _on_prompt_taken(session_id: str) -> None:
+                    await self._mark_prompt_taken(claim, session_id)
+
+                turn_call_kwargs["on_prompt_taken"] = _on_prompt_taken
         except (TypeError, ValueError):
             pass
-        claim = plan.claim
         for attempt in range(2):
             turn.usage = {"tokens_used": 0, "duration_seconds": 0.0, "session_id": ""}
             if accepts_usage_sink:

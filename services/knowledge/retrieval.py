@@ -42,6 +42,8 @@ from .text import (
     strict_surface,
     is_name_symbol,
     ordered_runs,
+    plain_between_cjk,
+    split_cjk,
     unglued_cjk_text,
     unglued_word_runs,
 )
@@ -232,19 +234,55 @@ def _contains_word(text: str, word: str) -> bool:
     return False
 
 
+_GAP = "\x00"  # stands for a left-out word: no name run can match it
+
+
 def _plain_query_runs(query: str) -> list[str]:
     """Query word runs in order, leaving out words glued to a symbol.
 
-    A word starting or ending with one (".net", "c++") is left out whole;
-    inside a word, runs touching a symbol are ("c" in "c++tutorial"). A
-    left-out word breaks the sequence, so a phrase cannot span it.
+    A word starting or ending with one (".net", "c++") or holding one
+    ("at&t", "c++tutorial") is left out whole. A left-out word breaks the
+    sequence, so a phrase cannot span it.
+
+    CJK text has no spaces, so there a whole sentence is one such word, and
+    a tilde, an emoji or a quote at its end would leave all of it out. A
+    word with CJK text is cut at its CJK runs instead (``_spaceless_runs``).
     """
     runs: list[str] = []
     for word in strict_surface(query).split(" "):
         if loose_surface(word) or not any(ch.isalnum() for ch in word):
             runs.extend(ordered_runs(word, unglued=True))
         else:
-            runs.append("\x00")  # a gap no name run can match
+            runs.extend(_spaceless_runs(word))
+    return runs
+
+
+def _spaceless_runs(word: str) -> list[str]:
+    """Runs of a word that has no loose form, cut at its CJK runs.
+
+    A CJK run stays, symbols next to it or not: names are found inside a
+    CJK run as substrings, so a symbol after the run makes them another
+    name no more than a further CJK character would ("#X#" names X;
+    ``token_coverage`` is stricter and counts no run that touches a symbol,
+    which only keeps a keyword hit from qualifying). The text between CJK
+    runs is judged as a word of its own (``plain_between_cjk``); what is
+    glued to a symbol there leaves a gap in its place, as a left-out word
+    does between spaces. A word without CJK text is one such stretch, left
+    out whole as before.
+    """
+    pieces = split_cjk(search_view(word))
+    if not any(is_cjk for _piece, is_cjk in pieces):
+        return [_GAP]
+    runs: list[str] = []
+    for index, (piece, is_cjk) in enumerate(pieces):
+        if is_cjk:
+            runs.append(piece)
+        elif not any(ch.isalnum() for ch in piece):
+            continue  # punctuation or symbols alone, as between two words
+        elif plain_between_cjk(piece, after_cjk=index > 0, before_cjk=index + 1 < len(pieces)):
+            runs.extend(ordered_runs(piece, unglued=True, gap=_GAP))
+        else:
+            runs.append(_GAP)
     return runs
 
 

@@ -3240,3 +3240,212 @@ async def test_bind_channel_session_rotation_clears_dirs_and_rejects_historical_
         assert created3 is False and b3.id == b2.id and s3.id == s2.id
     finally:
         await ledger.close()
+
+
+# ---------------------------------------------------------------------------
+# 5. The runtime's "taken" report reaches the caller of a dialogue turn
+# ---------------------------------------------------------------------------
+
+
+class _TakenAfterEndRuntime(_FakeDialogueRuntime):
+    """Reports the prompt as taken only while its session is being closed, after ``ended``."""
+
+    async def close(self, session_id: str) -> None:
+        self.on_event({"type": "taken", "session_id": session_id, "inputs": 1, "late": True})
+        await super().close(session_id)
+
+
+def _taken_host(tmp_path: Path, runtime_cls: type[_FakeDialogueRuntime], **runtime_kwargs: Any) -> NekoPowerHost:
+    async def _fake_model() -> dict[str, Any]:
+        return {"model": "fake-agent-model", "base_url": "http://127.0.0.1:9/v1", "api_key": "free-key"}
+
+    return NekoPowerHost(
+        root=tmp_path / "nekopower",
+        enabled=lambda: True,
+        task_agent_model=_fake_model,
+        runtime_factory=lambda on_event, cb: runtime_cls(on_event, cb, **runtime_kwargs),
+        memory_bridge=_FakeMemoryBridge(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_taken_event_is_reported_once_with_the_session_it_was_taken_in(tmp_path: Path) -> None:
+    host = _taken_host(
+        tmp_path,
+        _FakeDialogueRuntime,
+        emit_extra_events=({"type": "taken", "inputs": 1}, {"type": "taken", "inputs": 2}),
+    )
+    taken: list[str] = []
+
+    async def _on_taken(session_id: str) -> None:
+        taken.append(session_id)
+
+    try:
+        res = await host.channels.run_dialogue_turn(
+            lanlan_name="Xiao8", session_key="main", prompt_text="hello", on_prompt_taken=_on_taken
+        )
+        assert res.ok is True and res.session_id
+        assert taken == [res.session_id]
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_turn_whose_prompt_was_never_taken_reports_nothing(tmp_path: Path) -> None:
+    host = _taken_host(tmp_path, _FakeDialogueRuntime)
+    taken: list[str] = []
+
+    async def _on_taken(session_id: str) -> None:
+        taken.append(session_id)
+
+    try:
+        res = await host.channels.run_dialogue_turn(
+            lanlan_name="Xiao8", session_key="main", prompt_text="hello", on_prompt_taken=_on_taken
+        )
+        assert res.ok is True
+        assert taken == []
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_marker_that_cannot_be_kept_does_not_fail_the_turn(tmp_path: Path) -> None:
+    host = _taken_host(tmp_path, _FakeDialogueRuntime, emit_extra_events=({"type": "taken", "inputs": 1},))
+    attempts: list[str] = []
+
+    async def _on_taken(session_id: str) -> None:
+        attempts.append(session_id)
+        raise RuntimeError("the ledger is locked")
+
+    try:
+        res = await host.channels.run_dialogue_turn(
+            lanlan_name="Xiao8", session_key="main", prompt_text="hello", on_prompt_taken=_on_taken
+        )
+        assert res.ok is True and "breather" in res.text
+        assert attempts == [res.session_id]
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_taken_event_that_arrives_while_the_session_closes_is_still_reported(tmp_path: Path) -> None:
+    host = _taken_host(tmp_path, _TakenAfterEndRuntime)
+    taken: list[str] = []
+
+    async def _on_taken(session_id: str) -> None:
+        taken.append(session_id)
+
+    try:
+        res = await host.channels.run_dialogue_turn(
+            lanlan_name="Xiao8", session_key="main", prompt_text="hello", on_prompt_taken=_on_taken
+        )
+        assert res.ok is True and res.session_id
+        assert taken == [res.session_id]
+    finally:
+        await host.shutdown()
+
+
+class _StartFailsThenLateTakenRuntime(_FakeDialogueRuntime):
+    """Fails to start (so the prompt is never sent), then reports a stale ``taken`` while closing."""
+
+    async def start(self, spec: Any) -> None:
+        self.started_specs.append(spec)
+        self.on_event({"type": "error", "session_id": spec.session_id, "message": "start_failed"})
+
+    async def close(self, session_id: str) -> None:
+        self.on_event({"type": "taken", "session_id": session_id, "inputs": 1})
+        await super().close(session_id)
+
+
+class _UsageOnCloseRuntime(_FakeDialogueRuntime):
+    """Reports one more usage event while its session is being closed."""
+
+    async def close(self, session_id: str) -> None:
+        self.on_event({"type": "usage", "session_id": session_id, "input": 10, "output": 5})
+        await super().close(session_id)
+
+
+@pytest.mark.asyncio
+async def test_a_stale_taken_event_is_ignored_when_the_prompt_was_never_sent(tmp_path: Path) -> None:
+    host = _taken_host(tmp_path, _StartFailsThenLateTakenRuntime)
+    taken: list[str] = []
+
+    async def _on_taken(session_id: str) -> None:
+        taken.append(session_id)
+
+    try:
+        res = await host.channels.run_dialogue_turn(
+            lanlan_name="Xiao8", session_key="main", prompt_text="hello", on_prompt_taken=_on_taken
+        )
+        assert res.ok is False
+        assert taken == []
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_taken_event_that_arrives_while_earlier_close_events_flush_is_still_reported(
+    tmp_path: Path,
+) -> None:
+    host = _taken_host(tmp_path, _UsageOnCloseRuntime)
+    taken: list[str] = []
+    original_record = host.task_agents.record_dialogue_usage
+
+    async def _record(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("input_tokens") == 10 and kwargs.get("output_tokens") == 5:
+            # The close-time usage event is being flushed: the runtime reports ``taken`` now,
+            # after the first drain but before the listener is detached.
+            await asyncio.sleep(0)
+            host.task_agents.dialogue_runtime().on_event(
+                {"type": "taken", "session_id": args[0], "inputs": 1}
+            )
+        return await original_record(*args, **kwargs)
+
+    host.task_agents.record_dialogue_usage = _record  # type: ignore[method-assign]
+
+    async def _on_taken(session_id: str) -> None:
+        taken.append(session_id)
+
+    try:
+        res = await host.channels.run_dialogue_turn(
+            lanlan_name="Xiao8", session_key="main", prompt_text="hello", on_prompt_taken=_on_taken
+        )
+        assert res.ok is True and res.session_id
+        assert taken == [res.session_id]
+    finally:
+        await host.shutdown()
+
+
+class _TakenAndUsageOnCloseRuntime(_FakeDialogueRuntime):
+    """Reports ``taken`` and then one more usage event while its session is being closed."""
+
+    async def close(self, session_id: str) -> None:
+        self.on_event({"type": "taken", "session_id": session_id, "inputs": 1})
+        self.on_event({"type": "usage", "session_id": session_id, "input": 10, "output": 5})
+        await super().close(session_id)
+
+
+@pytest.mark.asyncio
+async def test_close_cleanup_persists_usage_before_recording_prompt_taken(tmp_path: Path) -> None:
+    host = _taken_host(tmp_path, _TakenAndUsageOnCloseRuntime)
+    order: list[str] = []
+    original_record = host.task_agents.record_dialogue_usage
+
+    async def _record(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("input_tokens") == 10 and kwargs.get("output_tokens") == 5:
+            order.append("usage")
+        return await original_record(*args, **kwargs)
+
+    host.task_agents.record_dialogue_usage = _record  # type: ignore[method-assign]
+
+    async def _on_taken(session_id: str) -> None:
+        order.append("taken")
+
+    try:
+        res = await host.channels.run_dialogue_turn(
+            lanlan_name="Xiao8", session_key="main", prompt_text="hello", on_prompt_taken=_on_taken
+        )
+        assert res.ok is True
+        assert order == ["usage", "taken"]
+    finally:
+        await host.shutdown()

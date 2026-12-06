@@ -51,6 +51,11 @@ TURN_CONTEXT_MAX_ITEMS_PER_KIND = 2
 TURN_CONTEXT_ITEM_MAX_TOKENS = 400
 """Token cap per injected entry, matching memory recall's RECALL_RENDER_ENTRY_MAX_TOKENS."""
 
+TURN_CONTEXT_PRIOR_MAX_LINES = 1
+"""Earlier wordings shown under one passively injected memory (recall_memory shows up to
+RECALL_PRIOR_MAX_LINES). Nobody asked for this memory, so it brings one line of history at most;
+the line comes out of the entry's own token allowance either way."""
+
 TURN_CONTEXT_RESIDENT_KNOWLEDGE_MAX_TOKENS = 2400
 """Resident in-session knowledge-token budget, independent of hot-switch history thresholds.
 - When full, evict the oldest block for new knowledge; subsequent request prefixes change once for the removed block."""

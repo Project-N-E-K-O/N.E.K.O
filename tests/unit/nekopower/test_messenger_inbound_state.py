@@ -67,8 +67,9 @@ class _Turns:
     """Fake ``run_dialogue_turn``: records prompts; optionally parks inside the turn until released.
 
     ``record`` mimics what the runtime keeps of the dialogue session: ``"session"`` binds a
-    real session with a session directory; ``"full"`` also writes the turn's prompt into its
-    ``transcript.jsonl`` the way the runtime does before its first model request.
+    real session with a session directory (the runtime never took the prompt); ``"full"`` also
+    writes the turn's prompt into its ``transcript.jsonl`` and reports it as taken (the
+    ``on_prompt_taken`` callback), the way the runtime does once the prompt is on its record.
     """
 
     def __init__(self, *, block: bool = False, tokens_used: int = 0, record: str = "") -> None:
@@ -100,6 +101,9 @@ class _Turns:
             with open(self.root / "dialogue_sessions" / session_id / "transcript.jsonl", "a", encoding="utf-8") as fh:
                 fh.write(line)
                 fh.write(chr(10))
+            on_taken = kwargs.get("on_prompt_taken")
+            if callable(on_taken):
+                await on_taken(session_id)
         self.prompts.append(prompt)
         self.started.set()
         if self.block:
@@ -247,6 +251,8 @@ async def test_restart_mid_turn_continues_with_the_interrupted_note_and_charges_
     await _wait_for(turns1.started)
     executing = await state_by_external(host1.ledger, "m_t5")
     assert executing["status"] == "running" and executing["stage"] == "executing"
+    # The runtime reported the prompt as taken: the row says in which session.
+    assert executing["prompt_taken_session"]
     reserved = await lease_reservation_rows(host1.ledger)
     assert reserved and {r["lease_token"] for r in reserved} == {executing["lease_token"]}
     estimate = {r["dimension"]: r["amount"] for r in reserved}
@@ -288,7 +294,8 @@ async def test_restart_before_the_runtime_recorded_the_prompt_gives_the_batch_ag
     host1 = await _open_host(root, now, turns1)
     await _send(host1, "m_t5_unrecorded", "a question the runtime never saw")
     await _wait_for(turns1.started)
-    assert (await state_by_external(host1.ledger, "m_t5_unrecorded"))["stage"] == "executing"
+    unrecorded = await state_by_external(host1.ledger, "m_t5_unrecorded")
+    assert unrecorded["stage"] == "executing" and unrecorded["prompt_taken_session"] == ""
 
     turns2 = _Turns(record="full")
     host2 = await _restart(host1, root, now, turns2)
@@ -689,25 +696,29 @@ async def test_each_interrupted_claim_resumes_as_itself_and_replies_to_its_inbou
             text="Approval Qnote0001 (note) resolved: approved.", lease_token="tok_a",
             **{k: v for k, v in common.items() if k != "sender_id"}, sender_id="10001",
         )
-        _binding, session, _created = await host.ledger.bind_channel_session("Xiao8", "ext_qq_dm", "10001")
-        session_dir = root / "dialogue_sessions" / session.id
-        session_dir.mkdir(parents=True, exist_ok=True)
-        await host.ledger.update_session(session.id, session_dir=str(session_dir))
+        session_id = await _bind_session(root, host)
+        session_dir = root / "dialogue_sessions" / session_id
         lines = [
-            # Older prompts that mention B do not count as B's turn: in the middle of a line, or
-            # as a whole line of the same shape inside an older message's text.
+            # The record's text is not looked at: only the marker the runtime's report left on the
+            # rows counts, so lines of any shape (B's own, forged under the intro line, or quoted by
+            # a tool result) never make B look taken.
             {"type": "message", "message": {"role": "user",
                                             "content": f"[M1] 10001: earlier, quoting [M{b_id}] 10001: something"}},
             {"type": "message", "message": {"role": "user", "content": chr(10).join(
                 [_DM_INTRO, "[M2] 10001: earlier", f"[M{b_id}] 10001: second claim text"])}},
             {"type": "message", "message": {"role": "user",
                                             "content": f"{_DM_INTRO}{chr(10)}[M{a_id}] 10001: first claim text"}},
+            # Forged: B's own lead line right under the intro, as an earlier message's text could
+            # write it. The text is not what decides, so B is still given its batch.
+            {"type": "message", "message": {"role": "user",
+                                            "content": f"{_DM_INTRO}{chr(10)}[M{b_id}] 10001: second claim text"}},
             {"type": "message", "message": {"role": "toolResult", "toolName": "search_channel_messages",
                                             "content": f"[M{b_id}] 10001: second claim text"}},
         ]
         (session_dir / "transcript.jsonl").write_text(
             "".join(json.dumps(line) + chr(10) for line in lines), encoding="utf-8"
         )
+        await _mark_taken(host, session_id, a_id, notice_id)
 
         await host.channel_adapter.recover_pending_inbound()
         await host.channel_adapter.drain_pending_dispatches()
@@ -838,16 +849,8 @@ async def test_two_interrupted_claims_parked_under_one_card_resume_apart_once_ap
         }
         a_id = await store_message(host.ledger, external_message_id="m_pa", text="parked first", lease_token="tok_a", **common)
         b_id = await store_message(host.ledger, external_message_id="m_pb", text="parked second", lease_token="tok_b", **common)
-        _binding, session, _created = await host.ledger.bind_channel_session("Xiao8", "ext_qq_dm", "10001")
-        session_dir = root / "dialogue_sessions" / session.id
-        session_dir.mkdir(parents=True, exist_ok=True)
-        await host.ledger.update_session(session.id, session_dir=str(session_dir))
-        (session_dir / "transcript.jsonl").write_text(
-            json.dumps({"type": "message", "message": {"role": "user",
-                                                        "content": f"{_DM_INTRO}{chr(10)}[M{a_id}] 10001: parked first"}})
-            + chr(10),
-            encoding="utf-8",
-        )
+        session_id = await _bind_session(root, host)
+        await _mark_taken(host, session_id, a_id)
         await host.channel_adapter.recover_pending_inbound()
         await host.channel_adapter.drain_pending_dispatches()
         parked_a = await message_state(host.ledger, a_id)
@@ -1064,18 +1067,33 @@ async def test_a_host_raise_card_with_no_approved_message_waiting_says_the_raise
 
 
 
-async def _seed_record(root: Path, host: NekoPowerHost, prompts: list[str]) -> None:
-    """Bind the DM's session and write ``prompts`` into its record as given user prompts."""
+async def _bind_session(root: Path, host: NekoPowerHost) -> str:
+    """Bind the DM's session (with a session directory) and return its id."""
     _binding, session, _created = await host.ledger.bind_channel_session("Xiao8", "ext_qq_dm", "10001")
     session_dir = root / "dialogue_sessions" / session.id
     session_dir.mkdir(parents=True, exist_ok=True)
     await host.ledger.update_session(session.id, session_dir=str(session_dir))
-    (session_dir / "transcript.jsonl").write_text(
-        "".join(
-            json.dumps({"type": "message", "message": {"role": "user", "content": p}}) + chr(10) for p in prompts
-        ),
-        encoding="utf-8",
-    )
+    return str(session.id)
+
+
+async def _mark_taken(host: NekoPowerHost, session_id: str, *msg_ids: int) -> None:
+    """Leave the marker the runtime's ``taken`` report leaves: these rows' prompt is in ``session_id``'s record."""
+
+    def work(conn: sqlite3.Connection) -> None:
+        marks = ",".join("?" for _ in msg_ids)
+        conn.execute(
+            f"UPDATE channel_messages SET prompt_taken_session = ? WHERE id IN ({marks})",
+            (session_id, *msg_ids),
+        )
+
+    await host.ledger.run(work)
+
+
+async def _take_in_session(root: Path, host: NekoPowerHost, *msg_ids: int) -> str:
+    """Bind the DM's session and mark ``msg_ids`` as having their prompt in its record."""
+    session_id = await _bind_session(root, host)
+    await _mark_taken(host, session_id, *msg_ids)
+    return session_id
 
 
 _DM_COMMON: dict[str, Any] = {
@@ -1100,8 +1118,7 @@ async def test_a_resumed_claim_cut_off_again_in_admission_still_resumes_as_itsel
                                  **_DM_COMMON, **running)
         b = await store_message(host.ledger, external_message_id="m_b", text="only of b", lease_token="tok_b2",
                                 **_DM_COMMON, **running)
-        await _seed_record(root, host, [chr(10).join([_DM_INTRO, f"[M{a1}] 10001: first of a",
-                                                      f"[M{a2}] 10001: second of a"])])
+        await _take_in_session(root, host, a1, a2)
         await host.channel_adapter.recover_pending_inbound()
         await host.channel_adapter.drain_pending_dispatches()
         assert turns.prompts[0] == CHANNEL_TURN_INTERRUPTED_NOTICE
@@ -1125,7 +1142,7 @@ async def test_interrupted_rows_without_a_token_resume_one_by_one(tmp_path: Path
                                 interruptions=1, created_at=now[0], **_DM_COMMON)
         y = await store_message(host.ledger, external_message_id="m_y", text="y text", lease_token="",
                                 interruptions=1, created_at=now[0], **_DM_COMMON)
-        await _seed_record(root, host, [f"{_DM_INTRO}{chr(10)}[M{x}] 10001: x text"])
+        await _take_in_session(root, host, x)
         await host.channel_adapter.kick_pending_channels()
         await host.channel_adapter.drain_pending_dispatches()
         assert turns.prompts[0] == CHANNEL_TURN_INTERRUPTED_NOTICE
@@ -1153,9 +1170,7 @@ async def test_an_interrupted_claim_resumes_with_rows_past_the_scan_window(tmp_p
         n = await store_message(host.ledger, external_message_id="approval_resolved:Qscan0001", direction="system",
                                 text=notice_text, lease_token="tok_scan", interruptions=1, created_at=now[0],
                                 **_DM_COMMON)
-        await _seed_record(root, host, [
-            f"[Governance updates]{chr(10)}{notice_text}{chr(10)}{chr(10)}{_DM_INTRO}{chr(10)}[M{a}] 10001: a before the crowd"
-        ])
+        await _take_in_session(root, host, a, n)
         await host.channel_adapter.kick_pending_channels()
         await host.channel_adapter.drain_pending_dispatches()
         assert turns.prompts[0] == CHANNEL_TURN_INTERRUPTED_NOTICE
@@ -1335,9 +1350,7 @@ async def test_an_interrupted_claim_is_resumed_whole_even_when_its_notice_could_
         n = await store_message(host.ledger, external_message_id="approval_resolved:Qwhole001", direction="system",
                                 text=notice_text, lease_token="tok_whole", interruptions=1, created_at=now[0],
                                 **_DM_COMMON)
-        await _seed_record(root, host, [
-            f"[Governance updates]{chr(10)}{notice_text}{chr(10)}{chr(10)}{_DM_INTRO}{chr(10)}[M{a}] 10001: a with a notice"
-        ])
+        await _take_in_session(root, host, a, n)
         await host.channel_adapter.bind_plugin_platform("qq-bridge", "qq", enabled=False)
         await host.channel_adapter.kick_pending_channels()
         await host.channel_adapter.drain_pending_dispatches()
@@ -1394,9 +1407,7 @@ async def test_a_resumed_claim_whose_first_message_expired_is_still_recognised(t
                                 interruptions=1, created_at=old, **_DM_COMMON)
         b = await store_message(host.ledger, external_message_id="m_new_b", text="newer second",
                                 lease_token="tok_old", interruptions=1, created_at=now[0], **_DM_COMMON)
-        await _seed_record(root, host, [
-            chr(10).join([_DM_INTRO, f"[M{a}] 10001: old first", f"[M{b}] 10001: newer second"])
-        ])
+        await _take_in_session(root, host, a, b)
         await host.channel_adapter.kick_pending_channels()
         await host.channel_adapter.drain_pending_dispatches()
         assert turns.prompts == [CHANNEL_TURN_INTERRUPTED_NOTICE]
@@ -1454,9 +1465,7 @@ async def test_a_claim_whose_first_message_expired_is_still_recognised_after_a_s
                             interruptions=1, created_at=old, **_DM_COMMON)
     b = await store_message(host1.ledger, external_message_id="m_twice_b", text="newer second",
                             lease_token="tok_twice", interruptions=1, created_at=now[0], **_DM_COMMON)
-    await _seed_record(root, host1, [
-        chr(10).join([_DM_INTRO, f"[M{a}] 10001: old first", f"[M{b}] 10001: newer second"])
-    ])
+    await _take_in_session(root, host1, a, b)
     await host1.channel_adapter.kick_pending_channels()
     await _wait_for(turns1.started)
     assert turns1.prompts == [CHANNEL_TURN_INTERRUPTED_NOTICE]
@@ -1521,9 +1530,7 @@ async def test_a_claim_is_recognised_from_a_prompt_led_by_a_message_that_expired
                                 **_DM_COMMON)
         c = await store_message(host.ledger, external_message_id="m_three_c", text="third still here",
                                 lease_token="tok_three", interruptions=2, created_at=now[0], **_DM_COMMON)
-        await _seed_record(root, host, [
-            chr(10).join([_DM_INTRO, f"[M{b}] 10001: second gone", f"[M{c}] 10001: third still here"])
-        ])
+        await _take_in_session(root, host, b, c)
         await host.channel_adapter.kick_pending_channels()
         await host.channel_adapter.drain_pending_dispatches()
         assert turns.prompts == [CHANNEL_TURN_INTERRUPTED_NOTICE]
@@ -1554,11 +1561,141 @@ async def test_a_claim_left_with_only_its_notice_is_recognised_from_the_prompt_t
         n = await store_message(host.ledger, external_message_id="approval_resolved:Qlead0001", direction="system",
                                 text=notice_text, lease_token="tok_lead", interruptions=2, created_at=now[0],
                                 **_DM_COMMON)
-        await _seed_record(root, host, [f"{_DM_INTRO}{chr(10)}[Governance update] {notice_text}"])
+        await _take_in_session(root, host, n)
         await host.channel_adapter.kick_pending_channels()
         await host.channel_adapter.drain_pending_dispatches()
         assert turns.prompts == [CHANNEL_TURN_INTERRUPTED_NOTICE]
         assert (await message_state(host.ledger, a))["status"] == "done"
         assert (await message_state(host.ledger, n))["status"] == "done"
+    finally:
+        await host.shutdown()
+
+
+
+@pytest.mark.asyncio
+async def test_a_marker_naming_another_session_gives_the_batch_again(tmp_path: Path) -> None:
+    """Taken in an older session, then the session was replaced and that one never took it either.
+
+    The row still names the older session, which is not the one being resumed in: the batch is
+    given again to the session that has not got it, never reduced to the note.
+    """
+    root = tmp_path / "host"
+    now = [_START]
+    turns = _Turns(record="full")
+    host = await _open_host(root, now, turns)
+    try:
+        session_id = await _bind_session(root, host)
+        a = await store_message(host.ledger, external_message_id="m_rot_a", text="given to the older session",
+                                lease_token="tok_rot", interruptions=1, created_at=now[0], **_DM_COMMON)
+        await _mark_taken(host, "sess_the_older_one", a)
+        assert session_id != "sess_the_older_one"
+        await host.channel_adapter.kick_pending_channels()
+        await host.channel_adapter.drain_pending_dispatches()
+        assert len(turns.prompts) == 1
+        assert "given to the older session" in turns.prompts[0]
+        assert CHANNEL_TURN_INTERRUPTED_NOTICE not in turns.prompts[0]
+        # Its prompt is in this session's record now, and the row says so.
+        after = await message_state(host.ledger, a)
+        assert after["outcome"] == "replied" and after["prompt_taken_session"] == session_id
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_notice_that_rode_along_is_marked_with_its_batch_and_resumes_with_it(
+    tmp_path: Path,
+) -> None:
+    """The marker is written on every row of the claim, notices included: had the notice that rode along
+    been left out, the resumed claim (message and notice) would not all name the session and its batch
+    would be given again instead of continued."""
+    root = tmp_path / "host"
+    now = [_START]
+    turns1 = _Turns(block=True, record="full")
+    host1 = await _open_host(root, now, turns1)
+    notice_text = "Approval Qrode0001 (note) resolved: approved."
+    # Its plugin has no binding, so it can only ride along with a message.
+    notice = await store_message(
+        host1.ledger, external_message_id="approval_resolved:Qrode0001", direction="system", text=notice_text,
+        created_at=_START, **{**_DM_COMMON, "plugin_id": "retired-bridge"},
+    )
+    await _send(host1, "m_rode_a", "the message the notice rides with")
+    await _wait_for(turns1.started)
+    assert notice_text in turns1.prompts[0]
+    message = (await state_by_external(host1.ledger, "m_rode_a"))
+    carried = await message_state(host1.ledger, notice)
+    assert message["prompt_taken_session"] and message["prompt_taken_session"] == carried["prompt_taken_session"]
+    assert carried["status"] == "running" and carried["stage"] == "executing"
+
+    turns2 = _Turns(record="full")
+    host2 = await _restart(host1, root, now, turns2)
+    try:
+        assert turns2.prompts == [CHANNEL_TURN_INTERRUPTED_NOTICE]
+        assert (await message_state(host2.ledger, message["id"]))["outcome"] == "replied"
+        assert (await message_state(host2.ledger, notice))["outcome"] == "replied"
+    finally:
+        await host2.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_ledger_of_this_version_without_the_marker_column_is_given_it_on_open(tmp_path: Path) -> None:
+    """Version 20 ledgers written before the column existed are completed when opened; no row is changed."""
+    paths = HostPaths(tmp_path)
+    ledger = Ledger(paths.ledger_db, clock=lambda: _START)
+    await ledger.open()
+    row_id = await store_message(
+        ledger, external_message_id="m_old", text="written before the column", created_at=_START, **_DM_COMMON
+    )
+    await ledger.close()
+
+    conn = sqlite3.connect(str(paths.ledger_db()))
+    try:
+        conn.execute("ALTER TABLE channel_messages DROP COLUMN prompt_taken_session")
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 20
+        conn.commit()
+    finally:
+        conn.close()
+
+    reopened = Ledger(paths.ledger_db, clock=lambda: _START)
+    await reopened.open()
+    try:
+        assert await reopened.run(lambda c: c.execute("PRAGMA user_version").fetchone()[0]) == 20
+        state = await message_state(reopened, row_id)
+        assert state["prompt_taken_session"] == "" and state["status"] == "pending"
+    finally:
+        await reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_the_marker_is_not_written_for_a_claim_that_was_lost_or_only_partly_held(tmp_path: Path) -> None:
+    """The write needs the whole claim still running under its lease: an old token, or a claim of which
+    one row ended meanwhile, leaves every row as it was."""
+    from nekopower.host.channel_adapter import _Claim
+
+    now = [_START]
+    host = await _open_host(tmp_path / "host", now, _Turns())
+    try:
+        running = {"status": "running", "stage": "executing", "lease_host": host.channel_adapter._host_instance,
+                   "next_attempt_at": now[0] + 600, "created_at": now[0]}
+        newer = await store_message(host.ledger, external_message_id="m_newer", text="newer claim",
+                                    lease_token="tok_newer", **_DM_COMMON, **running)
+        # (a) A callback of an older claim of the same row finds the lease taken over.
+        stale = _Claim(channel_slug=_DM_SLUG, lease_token="tok_older", items=[{"id": newer}])
+        await host.channel_adapter._mark_prompt_taken(stale, "sess_x")
+        assert (await message_state(host.ledger, newer))["prompt_taken_session"] == ""
+
+        # (b) Two rows under one lease, one of them closed meanwhile: nothing is written for the other.
+        kept = await store_message(host.ledger, external_message_id="m_kept", text="still running",
+                                   lease_token="tok_pair", **_DM_COMMON, **running)
+        gone = await store_message(host.ledger, external_message_id="m_gone", text="closed meanwhile",
+                                   lease_token="", **_DM_COMMON, **{**running, "status": "done"})
+        partial = _Claim(channel_slug=_DM_SLUG, lease_token="tok_pair", items=[{"id": kept}, {"id": gone}])
+        await host.channel_adapter._mark_prompt_taken(partial, "sess_x")
+        assert (await message_state(host.ledger, kept))["prompt_taken_session"] == ""
+        assert all("prompt_taken_session" not in it or it["prompt_taken_session"] == "" for it in partial.items)
+
+        # (c) A whole claim is marked.
+        whole = _Claim(channel_slug=_DM_SLUG, lease_token="tok_newer", items=[{"id": newer}])
+        await host.channel_adapter._mark_prompt_taken(whole, "sess_x")
+        assert (await message_state(host.ledger, newer))["prompt_taken_session"] == "sess_x"
     finally:
         await host.shutdown()
