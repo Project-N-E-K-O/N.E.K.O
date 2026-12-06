@@ -1048,6 +1048,14 @@ class WritePipelineMixin:
                 # guarantees event_start_at. end_at is optional (facts mostly describe immediate
                 # observations without explicit end).
                 event_when_raw = normalize_event_when(fact.get('event_when'))
+                if event_when_raw is None and fact.get('event_when') not in (None, {}, '', 'null'):
+                    # Unreadable even in the flattened shape: stored without an event time.
+                    # Only its shape is logged; the fact text stays out of the log file.
+                    raw_when = fact.get('event_when')
+                    _facts_facade.logger.warning(
+                        f"[FactStore] {lanlan_name}: event_when 无法解析，按没有事件时间写入"
+                        f"（{type(raw_when).__name__}，键 {sorted(map(str, raw_when)) if isinstance(raw_when, dict) else '-'}）"
+                    )
                 # A candidate that waited for retired-assertion review keeps the time it was extracted.
                 from memory.retirement_review_queue import ANCHOR as _review_anchor
                 # Only an explicit relative time uses it; without one the start falls back to

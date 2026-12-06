@@ -148,14 +148,27 @@ def normalize_event_when(raw: object) -> dict | None:
 
     Returns canonical ``{'start': spec|None, 'end': spec|None}`` where at
     least one of start/end is non-None. Returns None if both invalid.
+
+    Also reads the flattened shape models often write,
+    ``{"start": -1, "unit": "day", "end": null}``: a bare offset under the
+    key with its unit beside it means ``{"offset": -1, "unit": "day"}``.
+    Dropping it used to store the fact with no event time at all.
     """
     if not isinstance(raw, dict):
         return None
-    start = _validate_offset_spec(raw.get('start'))
-    end = _validate_offset_spec(raw.get('end'))
+    start = _event_bound(raw, 'start')
+    end = _event_bound(raw, 'end')
     if start is None and end is None:
         return None
     return {'start': start, 'end': end}
+
+
+def _event_bound(raw: dict, key: str) -> dict | None:
+    value = raw.get(key)
+    spec = _validate_offset_spec(value)
+    if spec is None and isinstance(value, (int, float, str)) and not isinstance(value, bool):
+        spec = _validate_offset_spec({'offset': value, 'unit': raw.get('unit')})
+    return spec
 
 
 def _offset_to_iso(anchor_iso: str, spec: dict | None) -> str | None:
