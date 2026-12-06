@@ -2539,13 +2539,209 @@ function isUnsafeCharacterPathSegment(name) {
 // 主窗口未必握着 session（比如还没点过开始），WebSocket 路径会沉默。BroadcastChannel
 // 兜底覆盖这一情况，且对端 handleCatgirlSwitch 自带 isSwitchingCatgirl/同名跳过的去重。
 let _nekoPageChannelForCharaSwitch = null;
+let _workshopCrossWindowRetrySeq = 0;
+const _WORKSHOP_CROSS_WINDOW_RETRY_TIMEOUT_MS = 60000;
+
+function _clearPendingCrossWindowRetry() {
+    const pending = window._workshopPendingCrossWindowRetry;
+    if (pending && pending.timeoutId) {
+        clearTimeout(pending.timeoutId);
+    }
+    window._workshopPendingCrossWindowRetry = null;
+}
+
+function _getWorkshopRecoveryBySource() {
+    if (!window._workshopSwitchRecoveryBySource || typeof window._workshopSwitchRecoveryBySource !== 'object') {
+        window._workshopSwitchRecoveryBySource = Object.create(null);
+    }
+    return window._workshopSwitchRecoveryBySource;
+}
+
+function _getLocalModelRecoverySourceId() {
+    if (typeof window.appCharacter?.getModelRecoverySourceId === 'function') {
+        return String(window.appCharacter.getModelRecoverySourceId() || '__local__');
+    }
+    return '__local__';
+}
+
+function _pruneClearedLocalRecoverySource() {
+    if (typeof window.appCharacter?.needsModelRecovery !== 'function') return;
+    const bySource = _getWorkshopRecoveryBySource();
+    const localId = _getLocalModelRecoverySourceId();
+    const entry = bySource[localId];
+    if (entry && entry.name && !window.appCharacter.needsModelRecovery(entry.name)) {
+        delete bySource[localId];
+    }
+}
+
+function _syncWorkshopRecoverySummary() {
+    _pruneClearedLocalRecoverySource();
+    const bySource = _getWorkshopRecoveryBySource();
+    const current = String(window._workshopCurrentCatgirl || '').trim();
+    let chosenName = '';
+    let chosenRev = 0;
+    for (const sourceId of Object.keys(bySource)) {
+        const entry = bySource[sourceId];
+        if (!entry || !entry.name) continue;
+        const rev = Number.isSafeInteger(entry.revision) && entry.revision > 0 ? entry.revision : 0;
+        if (current && entry.name === current) {
+            if (chosenName !== current || rev >= chosenRev) {
+                chosenName = entry.name;
+                chosenRev = rev;
+            }
+        } else if ((!current || chosenName !== current) && (!chosenName || rev >= chosenRev)) {
+            chosenName = entry.name;
+            chosenRev = rev;
+        }
+    }
+    const prevTarget = window._workshopSwitchRecoveryTarget || '';
+    const prevRev = window._workshopSwitchRecoveryRevision || 0;
+    window._workshopSwitchRecoveryTarget = chosenName;
+    window._workshopSwitchRecoveryRevision = chosenRev;
+    return prevTarget !== chosenName || prevRev !== chosenRev;
+}
+
+function _isRetryTargetStillCurrent(targetName, retryRevision) {
+    const latestName = String(window._workshopCurrentCatgirl || '').trim();
+    const latestRev = Number.isSafeInteger(window._workshopCurrentCatgirlRevision)
+        ? window._workshopCurrentCatgirlRevision
+        : 0;
+    if (latestName && latestName !== targetName) return false;
+    if (retryRevision > 0 && latestRev > retryRevision) return false;
+    return true;
+}
+
+function _handleCharaSwitchChannelMessage(event) {
+    const msg = event && event.data;
+    if (!msg) return;
+    if (msg.action === 'catgirl_switch_recovery_retry_superseded') {
+        const msgRetryId = typeof msg.retry_id === 'string' ? msg.retry_id : '';
+        const pendingRetry = window._workshopPendingCrossWindowRetry;
+        if (pendingRetry && msgRetryId && pendingRetry.retryId === msgRetryId) {
+            _clearPendingCrossWindowRetry();
+        }
+        return;
+    }
+    if (msg.action !== 'catgirl_switch_recovery_state') return;
+    const catgirlName = String(msg.catgirl_name || '').trim();
+    const sourceId = String(msg.source_id || '__legacy__').trim() || '__legacy__';
+    const msgRev = Number.isSafeInteger(msg.switch_revision) && msg.switch_revision > 0 ? msg.switch_revision : 0;
+    const bySource = _getWorkshopRecoveryBySource();
+
+    if (msg.needs_recovery && catgirlName) {
+        const existing = bySource[sourceId];
+        const existingRev = Number.isSafeInteger(existing?.revision) && existing.revision > 0 ? existing.revision : 0;
+        if (existingRev > 0 && msgRev > 0 && msgRev < existingRev) {
+            return;
+        }
+        const changedEntry = !existing || existing.name !== catgirlName || existing.revision !== msgRev;
+        bySource[sourceId] = { name: catgirlName, revision: msgRev };
+        const summaryChanged = _syncWorkshopRecoverySummary();
+        if (changedEntry || summaryChanged) {
+            if (typeof renderCharaCardsView === 'function') renderCharaCardsView();
+            _refreshOpenCatgirlPanelActions();
+        }
+        const pendingRetry = window._workshopPendingCrossWindowRetry;
+        const msgReason = typeof msg.reason === 'string' ? msg.reason : '';
+        const msgRetryId = typeof msg.retry_id === 'string' ? msg.retry_id : '';
+        const isFailureOutcomeForPending = !!pendingRetry
+            && pendingRetry.name === catgirlName
+            && msgReason !== 'snapshot'
+            && (
+                (pendingRetry.retryId && msgRetryId === pendingRetry.retryId)
+                || (!msgRetryId && (msgReason === 'retry_failed' || msgReason === 'roll_forward' || msgReason === 'watchdog'))
+            );
+        if (isFailureOutcomeForPending) {
+            _clearPendingCrossWindowRetry();
+            showMessage(window.t ? window.t('character.switchFailed') : '切换失败', 'error');
+        }
+    } else if (!msg.needs_recovery) {
+        let deleted = false;
+        if (Object.prototype.hasOwnProperty.call(bySource, sourceId)) {
+            const entry = bySource[sourceId];
+            const entryRev = Number.isSafeInteger(entry?.revision) && entry.revision > 0 ? entry.revision : 0;
+            const sameCharacter = !catgirlName || !entry || entry.name === catgirlName;
+            const revisionCoversEntry = entryRev === 0 || msgRev === 0 || msgRev >= entryRev;
+            const otherCharacterCovered = sourceId !== '__legacy__'
+                && (entryRev === 0 || (msgRev > 0 && msgRev >= entryRev));
+            if (sameCharacter ? revisionCoversEntry : otherCharacterCovered) {
+                delete bySource[sourceId];
+                deleted = true;
+            }
+        }
+        const summaryChanged = _syncWorkshopRecoverySummary();
+        if (deleted || summaryChanged) {
+            if (typeof renderCharaCardsView === 'function') renderCharaCardsView();
+            _refreshOpenCatgirlPanelActions();
+        }
+        const pendingRetry = window._workshopPendingCrossWindowRetry;
+        const msgReason = typeof msg.reason === 'string' ? msg.reason : '';
+        const msgRetryId = typeof msg.retry_id === 'string' ? msg.retry_id : '';
+        const isMatchingRecoveryClear = !!pendingRetry
+            && (!catgirlName || pendingRetry.name === catgirlName)
+            && msgReason !== 'snapshot'
+            && (!msgRetryId || !pendingRetry.retryId || msgRetryId === pendingRetry.retryId)
+            && !isCatgirlSwitchRetryable(pendingRetry.name);
+        if (isMatchingRecoveryClear) {
+            _clearPendingCrossWindowRetry();
+            if (msgReason !== 'pagehide') {
+                showMessage(window.t ? window.t('character.switchSuccess') : '切换成功', 'success');
+            }
+        }
+    }
+}
+
+function _ensureCharaSwitchChannel() {
+    if (typeof BroadcastChannel === 'undefined') return null;
+    if (!_nekoPageChannelForCharaSwitch) {
+        try {
+            _nekoPageChannelForCharaSwitch = new BroadcastChannel('neko_page_channel');
+            if (typeof _nekoPageChannelForCharaSwitch.addEventListener === 'function') {
+                _nekoPageChannelForCharaSwitch.addEventListener('message', _handleCharaSwitchChannelMessage);
+            } else {
+                _nekoPageChannelForCharaSwitch.onmessage = _handleCharaSwitchChannelMessage;
+            }
+            _nekoPageChannelForCharaSwitch.postMessage({
+                action: 'request_catgirl_switch_recovery_state',
+                timestamp: Date.now()
+            });
+        } catch (e) {
+            console.warn('[CharaCardManager] 初始化 BroadcastChannel 失败:', e);
+            _nekoPageChannelForCharaSwitch = null;
+        }
+    }
+    return _nekoPageChannelForCharaSwitch;
+}
+
+function isCatgirlSwitchRetryable(name) {
+    const target = String(name || '').trim();
+    if (!target) return false;
+    if (typeof window.appCharacter?.needsModelRecovery === 'function'
+        && window.appCharacter.needsModelRecovery(target)) {
+        return true;
+    }
+    _pruneClearedLocalRecoverySource();
+    const bySource = window._workshopSwitchRecoveryBySource;
+    if (bySource && typeof bySource === 'object') {
+        for (const sourceId of Object.keys(bySource)) {
+            if (bySource[sourceId]?.name === target) return true;
+        }
+    }
+    if (typeof window.appCharacter?.needsModelRecovery === 'function'
+        && (!bySource || Object.keys(bySource).length === 0)) {
+        return false;
+    }
+    return (window._workshopSwitchRecoveryTarget || '') === target;
+}
+
+_ensureCharaSwitchChannel();
+
 function _broadcastCatgirlSwitched(newCatgirl, oldCatgirl, switchRevision = 0) {
     if (!newCatgirl || newCatgirl === oldCatgirl) return;
     if (typeof BroadcastChannel === 'undefined') return;
     try {
-        if (!_nekoPageChannelForCharaSwitch) {
-            _nekoPageChannelForCharaSwitch = new BroadcastChannel('neko_page_channel');
-        }
+        const channel = _ensureCharaSwitchChannel();
+        if (!channel) return;
         const message = {
             action: 'catgirl_switched',
             new_catgirl: newCatgirl,
@@ -2555,9 +2751,34 @@ function _broadcastCatgirlSwitched(newCatgirl, oldCatgirl, switchRevision = 0) {
         if (Number.isSafeInteger(switchRevision) && switchRevision > 0) {
             message.switch_revision = switchRevision;
         }
-        _nekoPageChannelForCharaSwitch.postMessage(message);
+        channel.postMessage(message);
     } catch (e) {
         console.warn('[CharaCardManager] catgirl_switched 广播失败:', e);
+    }
+}
+
+function _broadcastCatgirlRecoveryRetry(catgirlName, switchRevision = 0, retryId = '') {
+    if (!catgirlName) return;
+    if (typeof BroadcastChannel === 'undefined') return;
+    try {
+        const channel = _ensureCharaSwitchChannel();
+        if (!channel) return;
+        const message = {
+            action: 'catgirl_switch_recovery_retry',
+            catgirl_name: catgirlName,
+            new_catgirl: catgirlName,
+            old_catgirl: catgirlName,
+            timestamp: Date.now()
+        };
+        if (Number.isSafeInteger(switchRevision) && switchRevision > 0) {
+            message.switch_revision = switchRevision;
+        }
+        if (retryId) {
+            message.retry_id = retryId;
+        }
+        channel.postMessage(message);
+    } catch (e) {
+        console.warn('[CharaCardManager] catgirl_switch_recovery_retry 广播失败:', e);
     }
 }
 
@@ -2580,9 +2801,79 @@ async function applyCurrentCatgirlSelection(name, options = {}) {
         }
     }
 
-    if (oldCatgirl === targetName) {
+    const retrySameTarget = oldCatgirl === targetName && isCatgirlSwitchRetryable(targetName);
+    if (oldCatgirl === targetName && !retrySameTarget) {
         // A no-op preflight is still a read and may predate a newer switch POST.
         return applyWorkshopCurrentCatgirlSnapshot(targetName, oldRevision);
+    }
+
+    if (retrySameTarget) {
+        const retryRevision = Number.isSafeInteger(oldRevision) && oldRevision > 0
+            ? oldRevision
+            : (Number.isSafeInteger(window._workshopCurrentCatgirlRevision) && window._workshopCurrentCatgirlRevision > 0
+                ? window._workshopCurrentCatgirlRevision
+                : 0);
+        // Advance a stale local cache (e.g. A/11) when preflight confirmed a newer
+        // authoritative target (e.g. B/12), while still rejecting older targets against C/13.
+        if (retryRevision > 0) {
+            if (!applyWorkshopCurrentCatgirlSnapshot(targetName, retryRevision)) {
+                return false;
+            }
+        } else if (!_isRetryTargetStillCurrent(targetName, 0)) {
+            return false;
+        }
+        if (typeof window.handleCatgirlSwitch === 'function') {
+            let localSwitchOk = true;
+            try {
+                const ok = await window.handleCatgirlSwitch(targetName, oldCatgirl, {
+                    switchRevision: retryRevision,
+                    recoveryRetry: true
+                });
+                if (ok === false) localSwitchOk = false;
+            } catch (e) {
+                localSwitchOk = false;
+                console.warn('[CharaCardManager] 同页重试角色切换失败:', e);
+            }
+            if (!_isRetryTargetStillCurrent(targetName, retryRevision)) {
+                return false;
+            }
+            const bySource = _getWorkshopRecoveryBySource();
+            const localSourceId = _getLocalModelRecoverySourceId();
+            if (localSwitchOk) {
+                delete bySource[localSourceId];
+                _syncWorkshopRecoverySummary();
+            } else {
+                bySource[localSourceId] = { name: targetName, revision: retryRevision };
+                _syncWorkshopRecoverySummary();
+            }
+            renderCharaCardsView();
+            _refreshOpenCatgirlPanelActions();
+            _broadcastCatgirlRecoveryRetry(targetName, retryRevision);
+            return localSwitchOk;
+        }
+        _clearPendingCrossWindowRetry();
+        const retryId = `retry_${Date.now()}_${++_workshopCrossWindowRetrySeq}`;
+        const retryTimeoutMs = Number.isFinite(window._workshopCrossWindowRetryTimeoutMs)
+            && window._workshopCrossWindowRetryTimeoutMs > 0
+            ? window._workshopCrossWindowRetryTimeoutMs
+            : _WORKSHOP_CROSS_WINDOW_RETRY_TIMEOUT_MS;
+        const timeoutId = setTimeout(() => {
+            if (window._workshopPendingCrossWindowRetry?.retryId !== retryId) return;
+            _clearPendingCrossWindowRetry();
+            showMessage(window.t ? window.t('character.switchFailed') : '切换失败', 'error');
+        }, retryTimeoutMs);
+        window._workshopPendingCrossWindowRetry = {
+            name: targetName,
+            revision: retryRevision,
+            retryId,
+            timeoutId
+        };
+        _broadcastCatgirlRecoveryRetry(targetName, retryRevision, retryId);
+        showMessage(
+            window.t ? window.t('app.switchingCatgirl', { name: targetName }) : `正在切换到 ${targetName}...`,
+            'info'
+        );
+        return 'requested';
     }
 
     const response = await fetch('/api/characters/current_catgirl', {
@@ -2598,6 +2889,10 @@ async function applyCurrentCatgirlSelection(name, options = {}) {
         return false;
     }
 
+    if (result.runtime_refresh_failed) {
+        console.warn('[CharaCardManager] 后端运行时刷新未完全成功，继续同步前端切换:', targetName);
+    }
+
     const switchRevision = Number.isSafeInteger(result.switch_revision) && result.switch_revision > 0
         ? result.switch_revision
         : 0;
@@ -2605,16 +2900,38 @@ async function applyCurrentCatgirlSelection(name, options = {}) {
     renderCharaCardsView();
     _refreshOpenCatgirlPanelActions();
 
+    let localSwitchOk = true;
     if (typeof window.handleCatgirlSwitch === 'function') {
         const currentName = (window.lanlan_config && window.lanlan_config.lanlan_name) || '';
-        if (currentName !== targetName) {
-            await Promise.resolve(window.handleCatgirlSwitch(targetName, oldCatgirl, { switchRevision })).catch(e => {
+        const needsLocalRecovery = typeof window.appCharacter?.needsCurrentCharacterRecovery === 'function'
+            && window.appCharacter.needsCurrentCharacterRecovery(targetName, { switchRevision });
+        if (currentName !== targetName || needsLocalRecovery) {
+            try {
+                const ok = await window.handleCatgirlSwitch(targetName, oldCatgirl, { switchRevision });
+                if (ok === false) localSwitchOk = false;
+            } catch (e) {
+                localSwitchOk = false;
                 console.warn('[CharaCardManager] 同页角色切换失败:', e);
-            });
+            }
+            const bySource = _getWorkshopRecoveryBySource();
+            const localSourceId = _getLocalModelRecoverySourceId();
+            if (!localSwitchOk && typeof window.appCharacter?.needsModelRecovery === 'function'
+                && window.appCharacter.needsModelRecovery(targetName)) {
+                bySource[localSourceId] = { name: targetName, revision: switchRevision };
+                _syncWorkshopRecoverySummary();
+                renderCharaCardsView();
+                _refreshOpenCatgirlPanelActions();
+            } else if (localSwitchOk) {
+                delete bySource[localSourceId];
+                if (_syncWorkshopRecoverySummary()) {
+                    renderCharaCardsView();
+                    _refreshOpenCatgirlPanelActions();
+                }
+            }
         }
     }
     _broadcastCatgirlSwitched(targetName, oldCatgirl, switchRevision);
-    return true;
+    return localSwitchOk;
 }
 
 // 角色卡详情面板（modal）目前只读取 _workshopCurrentCatgirl 的初始值来决定按钮态，
@@ -2631,7 +2948,7 @@ function _refreshOpenCatgirlPanelActions() {
     const isCurrent = (window._workshopCurrentCatgirl || '') === panelName;
     const switchBtn = wrapper.querySelector('.card-panel-actions .switch-btn');
     if (switchBtn) {
-        switchBtn.disabled = isCurrent;
+        switchBtn.disabled = isCurrent && !isCatgirlSwitchRetryable(panelName);
     }
     const deleteBtn = wrapper.querySelector('.card-panel-actions .delete-btn');
     if (deleteBtn) {
@@ -2653,7 +2970,7 @@ async function workshopSwitchCatgirl(name) {
 
     try {
         const switched = await applyCurrentCatgirlSelection(name, { oldCatgirl, oldRevision: guard.switchRevision });
-        if (switched) {
+        if (switched === true) {
             showMessage(window.t ? window.t('character.switchSuccess') : '切换成功', 'success');
         }
     } catch (error) {

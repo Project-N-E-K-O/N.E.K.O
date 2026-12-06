@@ -1186,6 +1186,7 @@ class CallbacksMixin:
                     timeout=GOAL_EVALUATOR_TIMEOUT_SECONDS,
                     max_retries=0,
                     provider_type=api_cfg.get("provider_type"),
+                    api_protocol=api_cfg.get("api_protocol"),
                     streaming=False,
                 )
                 with llm_call_context("task_agent_goal_evaluate"):

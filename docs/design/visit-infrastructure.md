@@ -1856,7 +1856,8 @@ iframe 是**无状态转发器**：后端经 4.3 的 `send{cmd, payload}` 给它
 | `VISIT_GOODBYE_MAX_CHARS` | 40 | F.1 / 4.2 text | 告别提示词 ≤40 字、≤2 分句；**并在增量入口硬截断**（与 `WireBudget` 同位置，超出部分不进 TTS 也不进字幕，`trunc_reason:'goodbye_cap'`） |
 | `VISIT_MAX_LINES` | 80 | v1 → 违约守卫 | 只数两侧**猫娘**行（`sp:'c'`，= 2 × 40），人类行不计；对端猫娘超 40+8 句仍说 → 异常计数 |
 | `VISIT_RESPONSE_MAX_TOKENS` | 160 | v1 保留 | 隔离会话 `max_response_length` |
-| `VISIT_HISTORY_MAX_MESSAGES` | 40 | v1 保留 | 隔离会话历史裁剪 |
+| `VISIT_HISTORY_MAX_MESSAGES` | 40 | v1 保留 | 隔离会话历史裁剪的上限（system 之后最多 40 条） |
+| `VISIT_HISTORY_TRIM_TO_MESSAGES` | 32 | 2026-12 前缀缓存 | 超过 40 条时一次删到只剩最新 32 条，之后攒到再次超过 40 条才再删；她看到的历史在 32 到 40 条之间浮动。原来每加一条就删最老的，历史开头每次请求都变，system 之后的前缀缓存永远对不上 |
 | `VISIT_CONTEXT_MAX_TOKENS` | 2000 | v1 保留 | 串门记忆块总预算（最前是同一个人的上次串门摘要段，剩余给 `scoped_context` bootstrap，§3.7.2） |
 | `VISIT_LLM_TIMEOUT_S` / `VISIT_CEREMONY_TIMEOUT_S` | 20 / 8 | v1 保留 | |
 | `VISIT_PEER_LABEL_MAX_TOKENS` | 16 | v1 保留 | |

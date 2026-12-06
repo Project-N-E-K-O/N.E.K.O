@@ -153,7 +153,13 @@ def prepare_request(payload: dict[str, Any], model: ModelConfig) -> tuple[str, d
 
     Mirrors what ``utils.llm_client.ChatOpenAI`` does for the same endpoint.
     """
-    from config.providers import get_cache_kwargs, get_extra_body, get_token_limit_field, rewrite_router_reasoning
+    from config.providers import (
+        apply_api_protocol_thinking,
+        get_cache_kwargs,
+        get_extra_body,
+        get_token_limit_field,
+        rewrite_router_reasoning,
+    )
     from utils.http_client import ensure_user_agent
 
     base_url = str(model.base_url or "")
@@ -176,6 +182,11 @@ def prepare_request(payload: dict[str, Any], model: ModelConfig) -> tuple[str, d
     if extra:
         # As the OpenAI client does with ``extra_body``: merged into the body.
         body.update(extra)
+    # The slot's interface protocol, as the OpenAI client applies it to its
+    # extra_body; here on the whole body, so a thinking switch the request
+    # already carries (top level or in chat_template_kwargs) is the explicit one.
+    # dsh has no Focus turns: anything not said is thinking off.
+    body = apply_api_protocol_thinking(model.api_protocol, body) or body
     messages = body.get("messages")
     if isinstance(messages, list):
         # Most providers reject the newer "developer" role; N.E.K.O never sends

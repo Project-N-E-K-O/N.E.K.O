@@ -76,6 +76,7 @@ from .cache_control import (
     CACHE_EPHEMERAL_KEY,
     CACHE_STATIC_PREFIX_LEN_KEY,
     CACHE_STATIC_SYSTEM_KEY,
+    StaticPrefixText,
     _attach_cache_control,
     _extract_cache_hints,
     _extract_full_cache_hints,

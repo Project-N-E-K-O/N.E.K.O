@@ -261,7 +261,7 @@
         'emoteMaker.wardrobeProviderResponse': '生图服务返回的结果无法解析，请重试或更换模型。',
         'emoteMaker.wardrobeDownloadFailed': '已收到生成结果，但下载贴图失败，请稍后重试。',
         'emoteMaker.wardrobeLocalConnectionLost': '与本地服务的连接中断，请确认服务正在运行后重试。',
-        'emoteMaker.templateLibraryEmpty': "目前只有这一个模板，再导入的会并排显示在这里。",
+        'emoteMaker.templateLibraryEmpty': "还没有模板，导入后会显示在这里。",
         'emoteMaker.templateInUse': "使用中",
         'emoteMaker.removeTemplate': "移除",
         'emoteMaker.templateSwitched': "已切换模板",

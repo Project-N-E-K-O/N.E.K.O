@@ -121,7 +121,7 @@ async def _invoke(*, text, attachments, system_prompt, max_completion_tokens, ti
         set_call_type("minigame_vision")
         llm = await create_chat_llm_async(
             model=config["model"], base_url=config.get("base_url") or None,
-            api_key=config.get("api_key") or None, provider_type=config.get("provider_type") or None,
+            api_key=config.get("api_key") or None, provider_type=config.get("provider_type") or None, api_protocol=config.get("api_protocol") or None,
             max_retries=0, max_completion_tokens=max_completion_tokens, timeout=timeout,
         )
         async with llm:

@@ -1599,6 +1599,7 @@
             "standardcompute": "Standard Compute (маршрутизатор моделей)",
             "cheaperinference": "Cheaper Inference (шлюз моделей)",
             "martllm": "MartLLM (шлюз моделей)",
+            "worldrouter": "WorldRouter (мультимодельный шлюз)",
             "vllm_omni": "vLLM-Omni (TTS)",
             "gptsovits": "GPT-SoVITS (свой сервер)"
         },
@@ -1649,6 +1650,10 @@
         "customModelProviderFollowEmotion": "Как у модели распознавания",
         "customModelProviderFollowAgent": "Как у модели фамильяра (общей)",
         "customModelProviderCustom": "Пользовательский API",
+        "apiProtocolLabel": "Протокол API",
+        "apiProtocolOpenAI": "Совместимый с OpenAI (по умолчанию, без изменений)",
+        "apiProtocolChatTemplate": "llama.cpp / vLLM / SGLang (переключатель размышлений в chat_template_kwargs)",
+        "apiProtocolHint": "Если вы используете официальный адрес провайдера, выберите этого провайдера в списке; «Пользовательский API» нужен только для ретрансляторов, собственных серверов и локальных движков вывода",
         "keyAutoFilledFromModel": "Key следует выбранной конфигурации модели",
         "keyBook": {
             "qwen": "Alibaba Bailian (Qwen)",
@@ -1678,6 +1683,7 @@
             "standardcompute": "Standard Compute",
             "cheaperinference": "Cheaper Inference",
             "martllm": "MartLLM",
+            "worldrouter": "WorldRouter",
             "vllm_omni": "vLLM-Omni (TTS)"
         },
         "freeVersionNoApiKey": "Бесплатная версия не требует API Key",
@@ -4824,7 +4830,7 @@
         "wardrobeMarkImageFailed": "Не удалось загрузить изображение. Проверьте образец или выберите деталь заново.",
         "wardrobeInvalidMarks": "Рамки обрезки недопустимы. Проверьте их размер и количество.",
         "wardrobeClose": "Закрыть",
-        "templateLibraryEmpty": "Пока это единственный шаблон — новые появятся здесь рядом.",
+        "templateLibraryEmpty": "Шаблонов пока нет — импортированные появятся здесь.",
         "templateInUse": "Используется",
         "removeTemplate": "Удалить",
         "templateSwitched": "Шаблон переключён",

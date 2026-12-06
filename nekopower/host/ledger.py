@@ -76,6 +76,11 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from nekopower.host import call_audit, growth
+from nekopower.host.inbound_state import (
+    INBOUND_STATE_COLUMNS,
+    INBOUND_STATE_INDEXES,
+    backfill_inbound_state_conn,
+)
 from nekopower.host.timeline import parse_cursor, question_text, read_before, read_timeline, read_waits
 
 logger = logging.getLogger(__name__)
@@ -247,8 +252,15 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # share_no_entities) and ``commissions.origin_trust_tier``. 18: composable
 # messenger governance, unified limit bonuses, single-use Q<id> approvals,
 # remote 1A unlocks, audit, and zero-copy shared artifacts / grants. 19:
-# per-channel consolidation cursors and owner inbox queue for proactive turns.)
-_SCHEMA_VERSION = 19
+# per-channel consolidation cursors and owner inbox queue for proactive turns.
+# 20: an inbound external message carries its own dispatch state on its
+# ``channel_messages`` row (``nekopower.host.inbound_state``), and a budget
+# reservation names the claim it was made under; earlier rows are given theirs.)
+_SCHEMA_VERSION = 20
+# The first version in which an inbound external message carries its own dispatch
+# state: the messages of a ledger of an earlier one are given theirs from
+# ``dispatch_pending`` and the approval records.
+_INBOUND_STATE_SINCE_VERSION = 20
 # The first version in which a task agent that lasts is a row of its own
 # (``agents``): the sessions of a ledger of an earlier one are given theirs.
 _AGENTS_SINCE_VERSION = 11
@@ -1904,6 +1916,8 @@ class Ledger:
             conn.execute("CREATE INDEX IF NOT EXISTS commissions_by_session ON commissions (session_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS sessions_by_forked_from ON sessions (forked_from)")
             conn.execute("CREATE INDEX IF NOT EXISTS sessions_by_agent ON sessions (agent_id)")
+            for statement in INBOUND_STATE_INDEXES:
+                conn.execute(statement)
             if version < _SESSIONS_SINCE_VERSION:
                 # Only a ledger of a build without sessions. In one of this
                 # build a commission without a session was never given one
@@ -1936,6 +1950,18 @@ class Ledger:
                 # so: such a row works in its project's directory like any member there, and is
                 # seated and takes its turn by the tools it starts with.
                 conn.execute("UPDATE sessions SET seat = '' WHERE seat = 'reads'")
+            if version < _INBOUND_STATE_SINCE_VERSION:
+                # The inbound messages of a build that kept their dispatch state in
+                # ``dispatch_pending`` and the approval payloads: each is given its
+                # state on its own row. All of it or none, before the version is
+                # written, so one cut off here is made again.
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    backfill_inbound_state_conn(conn, now=self._clock())
+                except BaseException:
+                    conn.execute("ROLLBACK")
+                    raise
+                conn.execute("COMMIT")
             conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
             # Where the file stands, before this process writes to it.
             high = conn.execute(
@@ -1969,12 +1995,14 @@ class Ledger:
                              ("channel_messages", (("chat_type", "TEXT NOT NULL DEFAULT 'group'"),
                                                    ("lanlan_name", "TEXT NOT NULL DEFAULT ''"),
                                                    ("dispatch_pending", "INTEGER NOT NULL DEFAULT 0"),
-                                                   ("prefilter_passed", "INTEGER NOT NULL DEFAULT 0"))),
+                                                   ("prefilter_passed", "INTEGER NOT NULL DEFAULT 0"),
+                                                   *INBOUND_STATE_COLUMNS)),
                              ("channel_outbox", (("chat_type", "TEXT NOT NULL DEFAULT 'group'"),
                                                  ("peer_sender_id", "TEXT NOT NULL DEFAULT ''"),
                                                  ("lease_token", "TEXT NOT NULL DEFAULT ''"))),
                              ("budget_usage_ledger", (("platform", "TEXT NOT NULL DEFAULT ''"),
-                                                      ("chat_type", "TEXT NOT NULL DEFAULT ''")))):
+                                                      ("chat_type", "TEXT NOT NULL DEFAULT ''"),
+                                                      ("lease_token", "TEXT NOT NULL DEFAULT ''")))):
             present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
             for name, kind in added:
                 if name not in present:

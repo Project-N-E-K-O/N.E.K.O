@@ -1599,6 +1599,7 @@
             "standardcompute": "Standard Compute (Model Router)",
             "cheaperinference": "Cheaper Inference (Model Gateway)",
             "martllm": "MartLLM (Model Gateway)",
+            "worldrouter": "WorldRouter (Multi-model Gateway)",
             "vllm_omni": "vLLM-Omni (TTS)",
             "gptsovits": "GPT-SoVITS (self-hosted)"
         },
@@ -1649,6 +1650,10 @@
         "customModelProviderFollowEmotion": "Follow Recognition Model",
         "customModelProviderFollowAgent": "Follow Familiar Model (general)",
         "customModelProviderCustom": "Custom API",
+        "apiProtocolLabel": "API protocol",
+        "apiProtocolOpenAI": "OpenAI-compatible (default, no rewriting)",
+        "apiProtocolChatTemplate": "llama.cpp / vLLM / SGLang (thinking switch in chat_template_kwargs)",
+        "apiProtocolHint": "If you use a provider's official URL, pick that provider in the provider list instead; \"Custom API\" is only for relays, self-hosted services and local inference engines",
         "keyAutoFilledFromModel": "Key follows the selected model configuration",
         "keyBook": {
             "qwen": "Alibaba Bailian (Qwen)",
@@ -1678,6 +1683,7 @@
             "standardcompute": "Standard Compute",
             "cheaperinference": "Cheaper Inference",
             "martllm": "MartLLM",
+            "worldrouter": "WorldRouter",
             "vllm_omni": "vLLM-Omni (TTS)"
         },
         "freeVersionNoApiKey": "Free version does not require API Key",
@@ -4824,7 +4830,7 @@
         "wardrobeMarkImageFailed": "Could not load the image. Check the reference image or choose the part again.",
         "wardrobeInvalidMarks": "The crop boxes are invalid. Check their size and number.",
         "wardrobeClose": "Close",
-        "templateLibraryEmpty": "This is the only template so far - newly imported ones will appear side by side here.",
+        "templateLibraryEmpty": "No templates yet - imported templates will appear here.",
         "templateInUse": "In use",
         "removeTemplate": "Remove",
         "templateSwitched": "Template switched",

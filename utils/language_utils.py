@@ -1978,6 +1978,7 @@ async def translate_text(text: str, target_lang: str, source_lang: Optional[str]
             # translation mid-stream and return it as a "success".
             max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,
             provider_type=emotion_config.get('provider_type'),
+            api_protocol=emotion_config.get('api_protocol'),
         )
 
         instruction = _loc(TRANSLATION_INSTRUCTION, lang).format(
@@ -2086,7 +2087,8 @@ class TranslationService:
                 return None
 
             route = (config.get('base_url'), config.get('model'),
-                     config.get('api_key'), config.get('provider_type'))
+                     config.get('api_key'), config.get('provider_type'),
+                     config.get('api_protocol'))
             cached = self._llm_client
             if cached is not None and cached[0] == route:
                 return cached[1]
@@ -2105,6 +2107,7 @@ class TranslationService:
                     max_retries=1,
                     keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
                     provider_type=config.get('provider_type'),
+                    api_protocol=config.get('api_protocol'),
                 )
                 self._llm_client = (route, client)
                 return client

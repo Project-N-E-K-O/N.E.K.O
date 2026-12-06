@@ -139,12 +139,15 @@ def host_model_config(config: dict[str, Any] | None) -> dict[str, Any] | None:
     """
     if not config or not config.get("model") or not config.get("base_url"):
         return None
-    return {
+    opened = {
         "model": config["model"],
         "base_url": config["base_url"],
         "api_key": config.get("api_key"),
         "provider_type": config.get("provider_type"),
     }
+    if config.get("api_protocol"):
+        opened["api_protocol"] = config["api_protocol"]
+    return opened
 
 
 class PluginModelSlots:
@@ -311,6 +314,13 @@ def _http_address(config: dict[str, Any]) -> bool:
 def _protocol_provider(protocol: Any) -> str:
     """Return the provider type the client is made with for a slot's protocol (``utils.llm_client``)."""
     return "anthropic" if protocol == "anthropic_messages" else "openai_compatible"
+
+
+def _protocol_api_protocol(protocol: Any) -> dict[str, str]:
+    """Return the interface protocol a slot's protocol adds on top of its provider type, if any."""
+    from config.providers import API_PROTOCOL_CHAT_TEMPLATE
+
+    return {"api_protocol": API_PROTOCOL_CHAT_TEMPLATE} if protocol == API_PROTOCOL_CHAT_TEMPLATE else {}
 
 
 def _note_a_write_that_failed(writing: "asyncio.Future[None]") -> None:
@@ -525,6 +535,7 @@ class RoleModels:
                 "base_url": resolved.base_url,
                 "api_key": resolved.api_key,
                 "provider_type": _protocol_provider(resolved.protocol),
+                **_protocol_api_protocol(resolved.protocol),
             }
             agent = False
         if not config or not config.get("model"):

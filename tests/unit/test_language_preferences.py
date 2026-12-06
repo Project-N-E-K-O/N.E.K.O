@@ -997,7 +997,7 @@ async def test_character_language_change_respects_session_lifecycle_owner(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_unchanged_language_reconciliation_isolates_the_live_session(monkeypatch):
+async def test_unchanged_language_reconciliation_aligns_live_locale_without_clearing(monkeypatch):
     calls = []
     config_manager = SimpleNamespace(memory_dir="unused")
 
@@ -1067,23 +1067,24 @@ async def test_unchanged_language_reconciliation_isolates_the_live_session(monke
 
     result = await preference_router.apply_character_language_preference("Mimi", "ja")
 
+    # The durable locale did not move, so a live-locale mismatch is repaired
+    # in place and must not end the session or clear recent history.
     assert result == {
         "success": True,
         "language": "ja",
         "previous_language": "ja",
         "changed": False,
-        "recent_history_cleared": True,
-        "session_reset": True,
+        "recent_history_cleared": False,
+        "session_reset": False,
     }
-    assert calls[:3] == [
+    # The realigned live locale is still verified against the durable value.
+    assert calls == [
         ("load", "Mimi"),
         ("persist", "PUT", "Mimi", "ja"),
         ("set_live_language", "ja"),
+        ("persist", "GET", "Mimi", None),
+        ("load", "Mimi"),
     ]
-    assert ("notify_session_ended",) in calls
-    assert any(call[0] == "end_session" for call in calls)
-    assert any(call[0] == "clear_recent" and call[2] == "Mimi" for call in calls)
-    assert ("reset_circuit",) in calls
     assert manager.user_language == "ja"
     assert manager._user_language_explicit is True
 
@@ -1118,17 +1119,18 @@ async def test_unchanged_language_reconciliation_isolates_the_live_session(monke
     assert partial["changed"] is False
     assert partial["success"] is False
     assert partial["partial_success"] is True
-    assert partial["recent_history_cleared"] is True
-    assert partial["session_reset"] is True
-    partial_calls = calls[partial_start:]
-    assert partial_calls[:3] == [
+    # A setter that moved the live locale and then raised leaves live == durable;
+    # with no durable change there is nothing to isolate, so no data is deleted.
+    assert partial["recent_history_cleared"] is False
+    assert partial["session_reset"] is False
+    assert calls[partial_start:] == [
         ("load", "Mimi"),
         ("persist", "PUT", "Mimi", "ja"),
         ("set_live_language", "ja"),
+        ("persist", "GET", "Mimi", None),
+        ("load", "Mimi"),
     ]
-    assert ("notify_session_ended",) in partial_calls
-    assert any(call[0] == "end_session" for call in partial_calls)
-    assert any(call[0] == "clear_recent" for call in partial_calls)
+    assert manager.user_language == "ja"
 
 
 @pytest.mark.unit
@@ -2190,6 +2192,127 @@ def _install_ui_language_runtime(
         "apply_character_language_preference",
         apply_language,
     )
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("durable_before", "expect_cleared"),
+    [
+        # Same-value PUT: durable locale already "ja", only the live manager
+        # drifted to "en".  Recent history must survive (data-loss regression).
+        ("ja", False),
+        # Real switch: durable "en" -> "ja" still isolates as designed.
+        ("en", True),
+    ],
+)
+async def test_ui_language_put_clears_recent_only_on_real_durable_change(
+    monkeypatch,
+    tmp_path,
+    durable_before,
+    expect_cleared,
+):
+    _fresh_character_config_lock(monkeypatch, preference_router)
+    name = "SyntheticMimi"
+    config_manager = SimpleNamespace(memory_dir=tmp_path)
+    recent_path = tmp_path / name / "recent.json"
+    recent_path.parent.mkdir(parents=True)
+    synthetic_history = [
+        {"type": "human", "data": {"content": f"synthetic message {i}"}}
+        for i in range(10)
+    ]
+    recent_path.write_text(json.dumps(synthetic_history), encoding="utf-8")
+
+    durable = {"language": durable_before, "order": 1}
+
+    async def persist_locale(method, _name, *, language=None):
+        if method == "GET":
+            return {"success": True, **durable}
+        previous = durable["language"]
+        durable["order"] += 1
+        durable["language"] = language
+        return {
+            "success": True,
+            "language": language,
+            "order": durable["order"],
+            "previous_language": previous,
+            "changed": previous != language,
+        }
+
+    async def load_character(_name):
+        return config_manager, {"当前猫娘": name, "猫娘": {name: {}}}
+
+    calls = []
+
+    class Manager:
+        # Live locale drifted away from the durable/UI value.
+        user_language = "en"
+        _user_language_explicit = True
+        is_active = False
+        is_starting = False
+        session = None
+
+        def set_user_language(self, language):
+            calls.append(("set_live_language", language))
+            self.user_language = language
+
+        async def settle_session_memory_if_idle(self, callback):
+            calls.append(("settle",))
+            await callback()
+            return True
+
+    manager = Manager()
+
+    class UiConfigManager:
+        async def aload_characters(self):
+            return {"当前猫娘": name, "猫娘": {name: {}}}
+
+    saved_ui = []
+
+    async def load_ui_language():
+        # The saved UI language equals the submitted value in the same-value
+        # case; for the real switch it moves en -> ja as well.
+        return durable_before
+
+    async def save_ui_language(language):
+        saved_ui.append(language)
+        return True
+
+    monkeypatch.setattr(preference_router, "_load_existing_character", load_character)
+    monkeypatch.setattr(preference_router, "_request_memory_prompt_locale", persist_locale)
+    monkeypatch.setattr(preference_router, "get_session_manager", lambda: {name: manager})
+    monkeypatch.setattr(characters_crud, "assert_cloudsave_writable", lambda *a, **k: None)
+    monkeypatch.setattr(config_language_router, "aload_ui_language_override", load_ui_language)
+    monkeypatch.setattr(config_language_router, "asave_ui_language_override", save_ui_language)
+    monkeypatch.setattr(config_language_router, "get_config_manager", lambda: UiConfigManager())
+    monkeypatch.setattr(system_router_shared, "AUTOSTART_CSRF_TOKEN", "token")
+    monkeypatch.setattr(
+        system_router_shared,
+        "AUTOSTART_ALLOWED_ORIGINS",
+        ("http://localhost:48911",),
+    )
+
+    response = await config_language_router.set_ui_language_api(
+        _UiLanguageRequest(
+            "ja",
+            headers={"X-CSRF-Token": "token", "origin": "http://localhost:48911"},
+        )
+    )
+    payload = _ui_payload(response)
+
+    assert payload["success"] is True
+    assert saved_ui == ["ja"]
+    assert manager.user_language == "ja"
+    assert ("set_live_language", "ja") in calls
+    sync = payload["conversation_sync"]
+    assert sync["changed"] is expect_cleared
+    assert sync["recent_history_cleared"] is expect_cleared
+    remaining = json.loads(recent_path.read_text(encoding="utf-8"))
+    if expect_cleared:
+        assert remaining == []
+    else:
+        assert remaining == synthetic_history
+        assert ("settle",) not in calls
 
 
 @pytest.mark.unit
