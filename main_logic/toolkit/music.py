@@ -69,39 +69,11 @@ async def _send(connections: list, payload: dict) -> bool:
     return sent
 
 
-# What may follow the requested title in a candidate's name: a version or
-# edition tag such as "晴天 (Live)" or "Song - Remastered 2011".
-_BRACKET_TAG_OPENERS = "([（【「『《〈"
-_SEPARATOR_TAG_OPENERS = "-—–_·"
-
-
 def _title_matches(requested: str, candidate: str) -> bool:
-    """Whether ``candidate`` is the requested song itself, possibly with a version tag.
+    """The strict title rule of a named play (``utils.music_crawlers.requested_title_matches``)."""
+    from utils.music_crawlers import requested_title_matches
 
-    Stricter than the search's own pick: "One" does not match "One More Time".
-    """
-    from utils.music_crawlers import _normalize_song_match_text
-
-    wanted = _normalize_song_match_text(requested)
-    if not wanted:
-        return False
-    name = candidate.strip()
-    # The title body is compared as the search compares titles (case,
-    # apostrophes, punctuation and spaces aside); what follows it in the
-    # candidate's own text must then be nothing or a version tag.
-    for end in range(1, len(name) + 1):
-        if _normalize_song_match_text(name[:end]) != wanted:
-            continue
-        tail = name[end:]
-        rest = tail.lstrip().casefold()
-        if not rest or rest[:1] in _BRACKET_TAG_OPENERS:
-            return True
-        # A dash or "feat." tag stands apart: "One - Live", not "One-Eyed".
-        if tail[:1].isspace() and (
-            rest[:1] in _SEPARATOR_TAG_OPENERS or rest.startswith(("feat.", "feat ", "ft.", "ft "))
-        ):
-            return True
-    return False
+    return requested_title_matches(requested, candidate)
 
 
 async def _resolve_track(song: str, artist: str) -> tuple[str, dict | None]:
@@ -118,7 +90,9 @@ async def _resolve_track(song: str, artist: str) -> tuple[str, dict | None]:
     result = await fetch_music_request(
         request,
         limit=5,
-        fetcher=partial(fetch_music_content, verify_audio=True),
+        # The strict title rule applies inside each provider's race, so a
+        # longer title found first cannot cancel the search that has the exact one.
+        fetcher=partial(fetch_music_content, verify_audio=True, strict_title=True),
         include_failure=True,
         bypass_recommendation_dedupe=True,
     )

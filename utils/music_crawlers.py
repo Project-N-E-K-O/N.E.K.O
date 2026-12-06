@@ -2491,9 +2491,16 @@ async def fetch_music_content(
     requested_artist: str = "",
     bypass_recommendation_dedupe: bool = False,
     verify_audio: bool = False,
+    strict_title: bool = False,
 ) -> Dict[str, Any]:
     """
     Fetch music content with staged fallback and locale-aware source ordering.
+
+    ``strict_title`` (with ``requested_song``) keeps only candidates that are
+    the requested title itself, possibly with a version tag
+    (``requested_title_matches``), before a provider can win the race: a
+    longer title another provider returns first cannot cancel a search that
+    has the exact one.
     """
     source_region = source_region_from_locale(source_locale)
     china = is_china_region() if source_region is None else source_region == "china"
@@ -2625,6 +2632,7 @@ async def fetch_music_content(
                             res,
                             requested_song=requested_song,
                             requested_artist=requested_artist,
+                            strict_title=strict_title,
                         )
                     res = await checked(res)
                     if isinstance(res, list) and res:
@@ -2663,6 +2671,7 @@ async def fetch_music_content(
                             qq_results,
                             requested_song=requested_song,
                             requested_artist=requested_artist,
+                            strict_title=strict_title,
                         )
                     qq_results = await checked(qq_results)
                     if isinstance(qq_results, list) and qq_results:
@@ -2691,6 +2700,7 @@ async def fetch_music_content(
                                 res,
                                 requested_song=requested_song,
                                 requested_artist=requested_artist,
+                                strict_title=strict_title,
                             )
                         res = await checked(res)
                         if isinstance(res, list) and res:
@@ -2822,6 +2832,7 @@ async def fetch_music_content(
             unique_results,
             requested_song=requested_song,
             requested_artist=requested_artist,
+            strict_title=strict_title,
         )
         if not matched_results:
             logger.warning("指定歌曲未找到可靠候选: %s - %s", requested_song, requested_artist)
@@ -2838,6 +2849,7 @@ async def fetch_music_content(
             unique_results,
             requested_song=requested_song,
             requested_artist=requested_artist,
+            strict_title=strict_title,
         )
         if not unique_results:
             logger.warning("指定歌手未找到可靠候选: %s", requested_artist)
@@ -3092,12 +3104,51 @@ def _select_requested_song(
     return best_item
 
 
+# What may follow the requested title in a candidate's name: a version or
+# edition tag such as "晴天 (Live)" or "Song - Remastered 2011".
+_BRACKET_TAG_OPENERS = "([（【「『《〈"
+_SEPARATOR_TAG_OPENERS = "-—–_·"
+
+
+def requested_title_matches(requested: str, candidate: str) -> bool:
+    """Whether ``candidate`` is the requested song itself, possibly with a version tag.
+
+    Stricter than ``_select_requested_song``: "One" does not match "One More
+    Time". The title body is compared as titles are compared here (case,
+    apostrophes, punctuation and spaces aside); what follows it in the
+    candidate's own text must then be nothing, a bracketed tag, or a dash or
+    "feat." tag standing apart ("One - Live", not "One-Eyed").
+    """
+    wanted = _normalize_song_match_text(requested)
+    if not wanted:
+        return False
+    name = str(candidate or "").strip()
+    for end in range(1, len(name) + 1):
+        if _normalize_song_match_text(name[:end]) != wanted:
+            continue
+        tail = name[end:]
+        rest = tail.lstrip().casefold()
+        if not rest or rest[:1] in _BRACKET_TAG_OPENERS:
+            return True
+        if tail[:1].isspace() and (
+            rest[:1] in _SEPARATOR_TAG_OPENERS or rest.startswith(("feat.", "feat ", "ft.", "ft "))
+        ):
+            return True
+    return False
+
+
 def _filter_requested_music_results(
     search_results: List[Dict[str, Any]],
     *,
     requested_song: str,
     requested_artist: str,
+    strict_title: bool = False,
 ) -> List[Dict[str, Any]]:
+    if requested_song and strict_title:
+        search_results = [
+            item for item in search_results
+            if requested_title_matches(requested_song, str(item.get("name") or ""))
+        ]
     if requested_song:
         match = _select_requested_song(
             requested_song,

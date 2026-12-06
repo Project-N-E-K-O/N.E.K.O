@@ -104,3 +104,32 @@ test('a new connection voids a toolkit play still waiting for the arbitration ti
     const { isCurrent } = calls.plays[0].options;
     assert.equal(isCurrent(), true);
 });
+
+function jukeboxHarness(win) {
+    const forwarded = [];
+    const source = slice('    var _musicCommandStopGeneration = 0;', '    // 多窗口分发形态下同一条 WS 消息会被');
+    const ctx = vm.createContext({
+        window: win,
+        console,
+        handleMusicPlayUrlResponse: () => {},
+        handleJukeboxControlResponse: (msg) => forwarded.push(msg),
+    });
+    const handle = vm.runInContext(`(function(){ ${source}\n return handleMusicCommandResponse; })()`, ctx);
+    return { handle, forwarded };
+}
+
+test('a stop reaches a jukebox that has its own player or a standalone owner window', () => {
+    const own = jukeboxHarness({ Jukebox: { State: { player: {} } } });
+    own.handle({ op: 'stop' });
+    assert.equal(own.forwarded.length, 1);
+    assert.equal(own.forwarded[0].command.action, 'stop');
+
+    const owner = jukeboxHarness({ __nekoJukeboxLoader: { hasControlOwner: () => true } });
+    owner.handle({ op: 'stop' });
+    assert.equal(owner.forwarded.length, 1);
+
+    // No jukebox playing: nothing is loaded or forwarded just to stop nothing.
+    const none = jukeboxHarness({ __nekoJukeboxLoader: { hasControlOwner: () => false } });
+    none.handle({ op: 'stop' });
+    assert.equal(none.forwarded.length, 0);
+});
