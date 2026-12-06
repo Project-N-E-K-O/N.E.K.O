@@ -113,6 +113,12 @@ def test_a_phrase_still_cannot_span_a_symbol():
     assert names_in_query("海底捞😊x火锅~", _stored("海底捞 火锅")) is False
     assert names_in_query("海底捞at&t火锅~", _stored("海底捞 火锅")) is False
     assert names_in_query("海底捞，火锅~", _stored("海底捞 火锅")) is True
+    # One glued word among several: the gap sits where that word was.
+    assert names_in_query("海底捞python,java#火锅", _stored("Python 火锅")) is False
+    assert names_in_query("海底捞python,java#火锅", _stored("海底捞 Python")) is True
+    # A symbol inside the stretch leaves all of it out, as it does a word.
+    assert names_in_query("海底捞java#,python火锅", _stored("海底捞 Python")) is False
+    assert names_in_query("海底捞java#,python火锅", _stored("Python 火锅")) is False
 
 
 def test_a_short_name_still_needs_the_whole_message():

@@ -263,9 +263,10 @@ def _spaceless_runs(word: str) -> list[str]:
     A CJK run stays, symbols next to it or not: names are found inside a
     CJK run as substrings, so a symbol after the run makes them another
     name no more than a further CJK character would. The text between CJK
-    runs is judged as a word of its own (``plain_between_cjk``); when that
-    word is glued to a symbol it leaves a gap, as it does between spaces.
-    A word without CJK text is one such stretch, left out whole as before.
+    runs is judged as a word of its own (``plain_between_cjk``); what is
+    glued to a symbol there leaves a gap in its place, as a left-out word
+    does between spaces. A word without CJK text is one such stretch, left
+    out whole as before.
     """
     pieces = split_cjk(search_view(word))
     if not any(is_cjk for _piece, is_cjk in pieces):
@@ -277,7 +278,7 @@ def _spaceless_runs(word: str) -> list[str]:
         elif not any(ch.isalnum() for ch in piece):
             continue  # punctuation or symbols alone, as between two words
         elif plain_between_cjk(piece, after_cjk=index > 0, before_cjk=index + 1 < len(pieces)):
-            runs.extend(ordered_runs(piece, unglued=True) or [_GAP])
+            runs.extend(ordered_runs(piece, unglued=True, gap=_GAP))
         else:
             runs.append(_GAP)
     return runs

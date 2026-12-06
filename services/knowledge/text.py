@@ -225,13 +225,15 @@ def _is_name_symbol(ch: str) -> bool:
     return ch in _NAME_SYMBOLS or unicodedata.category(ch).startswith("S")
 
 
-def _unglued_runs(text: str) -> list[str]:
+def _unglued_runs(text: str, gap: str | None = None) -> list[str]:
     runs = []
     for match in _TOKEN_RE.finditer(text):
         start, end = match.span()
         if (start > 0 and _is_name_symbol(text[start - 1])) or (
             end < len(text) and _is_name_symbol(text[end])
         ):
+            if gap is not None:
+                runs.append(gap)
             continue
         runs.append(match.group())
     return runs
@@ -250,13 +252,14 @@ def unglued_tokens(value: object, *, unigrams: bool = True) -> list[str]:
     return tokens
 
 
-def ordered_runs(value: object, *, unglued: bool = False) -> list[str]:
+def ordered_runs(value: object, *, unglued: bool = False, gap: str | None = None) -> list[str]:
     """Word runs of ``value`` in order, normalized like ``search_view``.
 
-    ``unglued`` leaves out runs touching a symbol (see ``unglued_tokens``).
+    ``unglued`` leaves out runs touching a symbol (see ``unglued_tokens``);
+    with ``gap`` each left-out run is replaced by it, keeping its place.
     """
     text = search_view(value)
-    return _unglued_runs(text) if unglued else _TOKEN_RE.findall(text)
+    return _unglued_runs(text, gap) if unglued else _TOKEN_RE.findall(text)
 
 
 def unglued_word_runs(value: str) -> set[str]:
