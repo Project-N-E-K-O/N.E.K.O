@@ -50,7 +50,8 @@ _get_init_one_catgirl: Callable[[], Callable[..., Awaitable[Any]]] | None = None
 _conversation_busy: Callable[[Any], bool] | None = None
 _rename_character: Callable[..., Awaitable[Any]] | None = None
 _delete_character: Callable[..., Awaitable[Any]] | None = None
-_mark_persona_runtime_unsynced: Callable[[str], None] | None = None
+_mark_persona_runtime_unsynced: Callable[[str], Any] | None = None
+_clear_persona_runtime_unsynced: Callable[[str, Any], None] | None = None
 _resolve_model_file: Callable[..., Any] | None = None
 
 
@@ -124,12 +125,19 @@ def install_delete_transaction(*, delete_character) -> None:
     _delete_character = _callable(delete_character, "delete_character")
 
 
-def install_persona_runtime_unsynced_marker(*, mark_persona_runtime_unsynced) -> None:
-    """Installed by the persona router so profile pulls disable stale DELETE shortcuts."""
-    global _mark_persona_runtime_unsynced
-    _mark_persona_runtime_unsynced = _callable(
-        mark_persona_runtime_unsynced, "mark_persona_runtime_unsynced"
+def install_persona_runtime_unsynced_marker(
+    *, mark_persona_runtime_unsynced, clear_persona_runtime_unsynced=None
+) -> None:
+    """Installed by the persona router so profile pulls track runtime sync accurately."""
+    global _mark_persona_runtime_unsynced, _clear_persona_runtime_unsynced
+    mark_fn = _callable(mark_persona_runtime_unsynced, "mark_persona_runtime_unsynced")
+    clear_fn = (
+        _callable(clear_persona_runtime_unsynced, "clear_persona_runtime_unsynced")
+        if clear_persona_runtime_unsynced is not None
+        else None
     )
+    _mark_persona_runtime_unsynced = mark_fn
+    _clear_persona_runtime_unsynced = clear_fn
 
 
 def saved_session_snapshot() -> dict | None:
@@ -177,7 +185,14 @@ def delete_character(uid: str, before_delete) -> Awaitable[bool]:
     return _installed(_delete_character, "delete_character")(uid, before_delete)
 
 
-def mark_persona_runtime_unsynced(name: str) -> None:
+def mark_persona_runtime_unsynced(name: str) -> Any:
     """Record that ``name``'s live runtime may not match its saved persona; no-op if uninstalled."""
     if _mark_persona_runtime_unsynced is not None:
-        _mark_persona_runtime_unsynced(name)
+        return _mark_persona_runtime_unsynced(name)
+    return None
+
+
+def clear_persona_runtime_unsynced(name: str, token: Any) -> None:
+    """Clear a runtime-unsynced mark created by this pull if no newer mark superseded it."""
+    if token is not None and _clear_persona_runtime_unsynced is not None:
+        _clear_persona_runtime_unsynced(name, token)

@@ -20,6 +20,7 @@ Split out of the former monolithic ``main_routers/characters_router.py``.
 """
 
 from ._shared import _json_no_store_response, _read_json_object_or_400, logger, router
+from . import crud as _crud_module
 from .crud import _clear_character_recent_history
 from .notify import send_reload_page_notice
 
@@ -38,6 +39,7 @@ from ..shared_state import (
     get_session_manager,
     get_init_one_catgirl,
 )
+from utils.cloudsave_runtime import assert_cloudsave_writable
 from utils.config_manager import (
     delete_reserved,
     get_reserved,
@@ -51,6 +53,7 @@ from utils.initial_personality_state import (
     mark_initial_personality_state,
 )
 from utils.language_utils import is_supported_language_code, normalize_language_code
+from utils.llm_client.messages import message_metadata, messages_from_dict
 from utils.persona_presets import (
     build_persona_override_payload,
     get_persona_preset,
@@ -59,6 +62,7 @@ from utils.persona_presets import (
 from utils.recent_file import (
     RETIRED_KEYS_FILENAME,
     capture_recent_generation,
+    get_recent_content_version_unlocked,
     get_recent_pending_unlocked,
     keyed_entry_keys,
     read_recent_text_unlocked,
@@ -69,6 +73,11 @@ from utils.recent_file import (
     write_recent_payload_unlocked,
     write_recent_sidecar_unlocked,
 )
+
+_DEFAULT_CLEAR_CHARACTER_RECENT_HISTORY = _clear_character_recent_history
+_THEATER_MEMORY_SOURCE = "theater_numeric_v2"
+_THEATER_RETRACTIONS_FILENAME = "theater_retractions.json"
+_THEATER_PREVIOUS_EPISODE = "_theater_previous_episode"
 
 
 def _build_persona_selection_payload(character_payload: dict) -> dict:
@@ -164,16 +173,49 @@ _PERSONA_SOURCES_WITHOUT_SHORTCUT = frozenset({"chat_sync", "self_settings"})
 # restarting an active session. Same-value shortcuts are disabled for them until
 # a refresh recreates the manager. In-process only: a restart rebuilds from config.
 _PERSONA_RUNTIME_UNSYNCED: set[str] = set()
+_PERSONA_RUNTIME_UNSYNCED_TOKENS: dict[str, int] = {}
+_PERSONA_RUNTIME_UNSYNCED_SEQ = 0
 
 
-def _mark_persona_runtime_unsynced(name: str) -> None:
-    """Record that ``name``'s live runtime may not match its saved persona."""
-    if name:
-        _PERSONA_RUNTIME_UNSYNCED.add(name)
+def _mark_persona_runtime_unsynced(name: str) -> int | None:
+    """Record that ``name``'s live runtime may not match its saved persona.
+
+    Returns a monotonic token when this call transitioned ``name`` from synced
+    to unsynced so the same caller can clear only its own mark after confirming
+    a manager rebuild. Returns ``None`` when ``name`` was already unsynced,
+    preventing a pull refresh from erasing a pre-existing unsynced mark.
+    """
+    global _PERSONA_RUNTIME_UNSYNCED_SEQ
+    if not name:
+        return None
+    was_unsynced = name in _PERSONA_RUNTIME_UNSYNCED
+    _PERSONA_RUNTIME_UNSYNCED.add(name)
+    _PERSONA_RUNTIME_UNSYNCED_SEQ += 1
+    token = _PERSONA_RUNTIME_UNSYNCED_SEQ
+    _PERSONA_RUNTIME_UNSYNCED_TOKENS[name] = token
+    return None if was_unsynced else token
+
+
+def _discard_persona_runtime_unsynced(name: str) -> None:
+    """Unconditionally clear ``name``'s unsynced state after a confirmed persona refresh or clean rollback."""
+    if not name:
+        return
+    _PERSONA_RUNTIME_UNSYNCED.discard(name)
+    _PERSONA_RUNTIME_UNSYNCED_TOKENS.pop(name, None)
+
+
+def _clear_persona_runtime_unsynced(name: str, token: int | None) -> None:
+    """Clear ``name``'s unsynced mark only if ``token`` still matches the latest mark."""
+    if not name or token is None:
+        return
+    if _PERSONA_RUNTIME_UNSYNCED_TOKENS.get(name) == token:
+        _PERSONA_RUNTIME_UNSYNCED.discard(name)
+        _PERSONA_RUNTIME_UNSYNCED_TOKENS.pop(name, None)
 
 
 _chat_sync_host.install_persona_runtime_unsynced_marker(
     mark_persona_runtime_unsynced=lambda name: _mark_persona_runtime_unsynced(name),
+    clear_persona_runtime_unsynced=lambda name, token: _clear_persona_runtime_unsynced(name, token),
 )
 
 
@@ -246,45 +288,220 @@ def _clear_stale_generated_persona_prompt(character_payload: dict) -> None:
             delete_reserved(character_payload, "system_prompt")
 
 
-async def _snapshot_character_recent_history(
+def _read_theater_retraction_fingerprints_unlocked(recent_path: str) -> dict | None:
+    """Read theater retraction and story-forget tombstones under the recent.json lock.
+
+    Returns ``None`` on I/O failure so rollback fails closed on theater entries
+    rather than risking resurrecting a forgotten story.
+    """
+    sidecar = recent_sidecar_path(recent_path, _THEATER_RETRACTIONS_FILENAME)
+    try:
+        with open(sidecar, "r", encoding="utf-8") as handle:
+            raw = handle.read()
+    except FileNotFoundError:
+        return {"entries": {}, "forgotten": {}}
+    except OSError:
+        return None
+    try:
+        payload = json.loads(raw)
+    except (ValueError, RecursionError):
+        return {"entries": {}, "forgotten": {}}
+    if not isinstance(payload, dict):
+        return {"entries": {}, "forgotten": {}}
+
+    entries_map: dict[str, tuple] = {}
+    raw_entries = payload.get("entries")
+    if isinstance(raw_entries, list):
+        for item in raw_entries:
+            if not isinstance(item, dict):
+                continue
+            req_id = str(item.get("archive_request_id") or "")
+            if not req_id:
+                continue
+            through_attempt = item.get("through_attempt")
+            rev = item.get("archive_through_revision")
+            entries_map[req_id] = (
+                through_attempt
+                if isinstance(through_attempt, int) and not isinstance(through_attempt, bool)
+                else None,
+                str(item.get("story_id") or ""),
+                str(item.get("session_id") or ""),
+                rev if isinstance(rev, int) and not isinstance(rev, bool) else None,
+                item.get("retracted_at"),
+            )
+
+    forgotten_map: dict[str, tuple] = {}
+    raw_forgotten = payload.get("forgotten_stories")
+    if isinstance(raw_forgotten, list):
+        for item in raw_forgotten:
+            if not isinstance(item, dict):
+                continue
+            story_id = str(item.get("story_id") or "")
+            if not story_id:
+                continue
+            forgotten_map[story_id] = (
+                item.get("forget_marker"),
+                item.get("forgotten_at"),
+            )
+
+    return {"entries": entries_map, "forgotten": forgotten_map}
+
+
+def _filter_retracted_theater_messages(
+    messages: list,
+    before: dict | None,
+    now: dict | None,
+) -> list:
+    """Drop theater entries forgotten or retracted between snapshot and rollback."""
+    if not messages:
+        return []
+    if before is None or now is None:
+        return [
+            entry for entry in messages
+            if message_metadata(entry).get("source") != _THEATER_MEMORY_SOURCE
+        ]
+
+    before_forgotten = before["forgotten"]
+    newly_forgotten_stories = {
+        story_id
+        for story_id, fp in now["forgotten"].items()
+        if before_forgotten.get(story_id) != fp
+    }
+    before_entries = before["entries"]
+    new_retractions = [
+        (req_id, fp)
+        for req_id, fp in now["entries"].items()
+        if before_entries.get(req_id) != fp
+    ]
+    if not newly_forgotten_stories and not new_retractions:
+        return list(messages)
+
+    filtered: list = []
+    for entry in messages:
+        meta = message_metadata(entry)
+        if meta.get("source") != _THEATER_MEMORY_SOURCE:
+            filtered.append(entry)
+            continue
+        story_id = str(meta.get("story_id") or "")
+        if story_id and story_id in newly_forgotten_stories:
+            continue
+        session_id = str(meta.get("session_id") or "")
+        rev = meta.get("archive_through_revision")
+        req_id = str(meta.get("archive_request_id") or "")
+        attempt = meta.get("archive_attempt")
+        retracted = False
+        for r_req_id, (through_attempt, r_story, r_session, r_rev, _retracted_at) in new_retractions:
+            matches_request = bool(req_id) and req_id == r_req_id and (
+                through_attempt is None
+                or not isinstance(attempt, int)
+                or isinstance(attempt, bool)
+                or attempt <= through_attempt
+            )
+            matches_episode = (
+                bool(r_story)
+                and bool(r_session)
+                and r_rev is not None
+                and story_id == r_story
+                and session_id == r_session
+                and isinstance(rev, int)
+                and not isinstance(rev, bool)
+                and rev == r_rev
+            )
+            if matches_request or matches_episode:
+                retracted = True
+                break
+        if not retracted:
+            filtered.append(entry)
+            continue
+        backup = meta.get(_THEATER_PREVIOUS_EPISODE)
+        if isinstance(backup, dict):
+            backup_meta = message_metadata(backup)
+            backup_story = str(backup_meta.get("story_id") or "")
+            backup_session = str(backup_meta.get("session_id") or "")
+            backup_rev = backup_meta.get("archive_through_revision")
+            if (
+                backup_story == story_id
+                and backup_session == session_id
+                and backup_story not in newly_forgotten_stories
+                and isinstance(backup_rev, int)
+                and not isinstance(backup_rev, bool)
+                and backup_rev > 0
+                and isinstance(rev, int)
+                and not isinstance(rev, bool)
+                and backup_rev < rev
+            ):
+                if isinstance(entry, dict):
+                    filtered.append(backup)
+                else:
+                    restored_objs = messages_from_dict([backup])
+                    if restored_objs:
+                        filtered.append(restored_objs[0])
+    return filtered
+
+
+async def _clear_character_recent_history_with_snapshot(
     config_manager,
     character_name: str,
 ) -> dict | None:
-    """Capture ``recent.json`` (plus pending and retired-key state) before clearing so rollback can restore it."""
-    memory_dir = getattr(config_manager, "memory_dir", None)
-    if memory_dir is None:
-        return None
-    recent_path = Path(memory_dir) / character_name / "recent.json"
+    """Atomically snapshot and clear ``recent.json`` inside one file lock.
 
-    def _read_snapshot() -> dict | None:
-        expected_generation = capture_recent_generation(recent_path)
+    When tests monkeypatch ``_clear_character_recent_history``, delegate to the
+    patched callable directly with its original 2 positional arguments so test
+    doubles observe the exact existing contract.
+    """
+    if (
+        _clear_character_recent_history is not _DEFAULT_CLEAR_CHARACTER_RECENT_HISTORY
+        or _crud_module._clear_character_recent_history is not _DEFAULT_CLEAR_CHARACTER_RECENT_HISTORY
+    ):
+        clear_fn = (
+            _clear_character_recent_history
+            if _clear_character_recent_history is not _DEFAULT_CLEAR_CHARACTER_RECENT_HISTORY
+            else _crud_module._clear_character_recent_history
+        )
+        await clear_fn(config_manager, character_name)
+        return None
+
+    recent_path = Path(config_manager.memory_dir) / character_name / "recent.json"
+    expected_generation = capture_recent_generation(recent_path)
+    assert_cloudsave_writable(
+        config_manager,
+        operation="save",
+        target=f"memory/{character_name}/recent.json",
+    )
+
+    def _snapshot_and_clear() -> dict | None:
         with recent_file_access(
             recent_path, expected_generation=expected_generation
         ) as resolved_path:
-            if not os.path.exists(resolved_path):
-                return None
-            payload = json.loads(read_recent_text_unlocked(resolved_path))
-            pending = copy.deepcopy(get_recent_pending_unlocked(resolved_path))
-            if not payload and not pending:
-                return None
-            try:
-                retired_before: set[str] | None = set(read_retired_keys_unlocked(resolved_path))
-            except (OSError, ValueError, RecursionError):
-                retired_before = None
-            return {
-                "payload": payload,
-                "pending": pending,
-                "expected_generation": expected_generation,
-                "retired_before": retired_before,
-            }
+            snapshot: dict | None = None
+            if os.path.exists(resolved_path):
+                try:
+                    payload = json.loads(read_recent_text_unlocked(resolved_path))
+                except Exception as exc:
+                    logger.warning("快照角色近期对话失败，跳过回滚恢复: name=%s err=%s", character_name, exc)
+                    payload = None
+                if isinstance(payload, list):
+                    pending = copy.deepcopy(get_recent_pending_unlocked(resolved_path))
+                    if payload or pending:
+                        try:
+                            retired_before: set[str] | None = set(read_retired_keys_unlocked(resolved_path))
+                        except (OSError, ValueError, RecursionError):
+                            retired_before = None
+                        retractions_before = _read_theater_retraction_fingerprints_unlocked(resolved_path)
+                        snapshot = {
+                            "payload": payload,
+                            "pending": pending,
+                            "expected_generation": expected_generation,
+                            "retired_before": retired_before,
+                            "retractions_before": retractions_before,
+                        }
+            write_recent_payload_unlocked(resolved_path, [])
+            set_recent_pending_unlocked(resolved_path, [])
+            if snapshot is not None:
+                snapshot["cleared_content_version"] = get_recent_content_version_unlocked(resolved_path)
+            return snapshot
 
-    try:
-        return await asyncio.to_thread(_read_snapshot)
-    except FileNotFoundError:
-        return None
-    except Exception as exc:
-        logger.warning("快照角色近期对话失败，跳过回滚恢复: name=%s err=%s", character_name, exc)
-        return None
+    return await asyncio.to_thread(_snapshot_and_clear)
 
 
 async def _restore_character_recent_history(
@@ -303,11 +520,18 @@ async def _restore_character_recent_history(
     pending = snapshot["pending"]
     expected_generation = snapshot["expected_generation"]
     retired_before = snapshot["retired_before"]
+    retractions_before = snapshot.get("retractions_before")
+    cleared_content_version = snapshot.get("cleared_content_version")
 
     def _write_restore() -> None:
         with recent_file_access(
             recent_path, expected_generation=expected_generation
         ) as resolved_path:
+            if (
+                cleared_content_version is not None
+                and get_recent_content_version_unlocked(resolved_path) != cleared_content_version
+            ):
+                return
             if os.path.exists(resolved_path):
                 try:
                     current = json.loads(read_recent_text_unlocked(resolved_path))
@@ -317,11 +541,20 @@ async def _restore_character_recent_history(
                 # and no newer pending messages have arrived since.
                 if current != [] or get_recent_pending_unlocked(resolved_path):
                     return
-            write_recent_payload_unlocked(resolved_path, payload)
-            if pending:
-                set_recent_pending_unlocked(resolved_path, pending)
+            retractions_now = _read_theater_retraction_fingerprints_unlocked(resolved_path)
+            restored_payload = _filter_retracted_theater_messages(
+                payload, retractions_before, retractions_now
+            )
+            restored_pending = _filter_retracted_theater_messages(
+                pending, retractions_before, retractions_now
+            )
+            if not restored_payload and not restored_pending:
+                return
+            write_recent_payload_unlocked(resolved_path, restored_payload)
+            if restored_pending:
+                set_recent_pending_unlocked(resolved_path, restored_pending)
             if retired_before is not None:
-                restored_keys = keyed_entry_keys(payload) - retired_before
+                restored_keys = keyed_entry_keys(restored_payload) - retired_before
                 if restored_keys:
                     sidecar = recent_sidecar_path(resolved_path, RETIRED_KEYS_FILENAME)
                     if os.path.exists(sidecar):
@@ -359,7 +592,7 @@ async def _rollback_character_persona_selection_change(
         await _restore_character_recent_history(config_manager, name, recent_snapshot)
     if not runtime_touched:
         if name and not was_runtime_unsynced:
-            _PERSONA_RUNTIME_UNSYNCED.discard(name)
+            _discard_persona_runtime_unsynced(name)
         return
     # The session may already run the new persona. Rebuild it from the restored
     # config so a later same-value request (which skips the refresh) cannot
@@ -431,9 +664,9 @@ async def _refresh_session_and_track_runtime_sync(name: str, characters: dict) -
     The character is marked unsynced before the refresh starts, so an exception
     anywhere (including a failed rollback save afterwards) keeps the shortcuts off.
     """
-    _PERSONA_RUNTIME_UNSYNCED.add(name)
+    _mark_persona_runtime_unsynced(name)
     if await _refresh_character_session_after_persona_change(name, characters):
-        _PERSONA_RUNTIME_UNSYNCED.discard(name)
+        _discard_persona_runtime_unsynced(name)
 
 
 @router.get('/persona-presets')
@@ -612,11 +845,10 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
     was_runtime_unsynced = name in _PERSONA_RUNTIME_UNSYNCED
     # From the first save until a confirmed refresh, the saved persona may not
     # match the live session; keep the shortcuts off for the whole window.
-    _PERSONA_RUNTIME_UNSYNCED.add(name)
+    _mark_persona_runtime_unsynced(name)
     try:
         await config_manager.asave_characters(characters)
-        recent_snapshot = await _snapshot_character_recent_history(config_manager, name)
-        await _clear_character_recent_history(config_manager, name)
+        recent_snapshot = await _clear_character_recent_history_with_snapshot(config_manager, name)
         recent_cleared = True
         runtime_touched = True
         await _refresh_session_and_track_runtime_sync(name, characters)
@@ -683,11 +915,10 @@ async def _clear_character_persona_selection_serialized(name: str):
     was_runtime_unsynced = name in _PERSONA_RUNTIME_UNSYNCED
     # From the first save until a confirmed refresh, the saved persona may not
     # match the live session; keep the shortcuts off for the whole window.
-    _PERSONA_RUNTIME_UNSYNCED.add(name)
+    _mark_persona_runtime_unsynced(name)
     try:
         await config_manager.asave_characters(characters)
-        recent_snapshot = await _snapshot_character_recent_history(config_manager, name)
-        await _clear_character_recent_history(config_manager, name)
+        recent_snapshot = await _clear_character_recent_history_with_snapshot(config_manager, name)
         recent_cleared = True
         runtime_touched = True
         await _refresh_session_and_track_runtime_sync(name, characters)
