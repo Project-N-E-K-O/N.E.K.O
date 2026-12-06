@@ -1599,6 +1599,7 @@
             "standardcompute": "Standard Compute(모델 라우터)",
             "cheaperinference": "Cheaper Inference(모델 게이트웨이)",
             "martllm": "MartLLM(모델 게이트웨이)",
+            "worldrouter": "WorldRouter(멀티 모델 게이트웨이)",
             "vllm_omni": "vLLM-Omni (TTS)",
             "gptsovits": "GPT-SoVITS (자체 호스팅)"
         },
@@ -1678,6 +1679,7 @@
             "standardcompute": "Standard Compute",
             "cheaperinference": "Cheaper Inference",
             "martllm": "MartLLM",
+            "worldrouter": "WorldRouter",
             "vllm_omni": "vLLM-Omni(TTS)"
         },
         "freeVersionNoApiKey": "무료 버전에는 API 키가 필요하지 않습니다.",
