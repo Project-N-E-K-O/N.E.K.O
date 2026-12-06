@@ -453,6 +453,34 @@ def _record_genai_usage(
         logger.debug("genai TokenTracker record skipped: %s", exc)
 
 
+# Google's own Gemini API hosts. The genai SDK talks to its default endpoint on
+# its own; a slot URL on these hosts names that service, which is why it was
+# never passed before. Any other host is a proxy the user set up for the
+# Gemini API, and requests must go there.
+_GENAI_SDK_HOSTS = frozenset({"generativelanguage.googleapis.com"})
+# Vertex AI regional hosts: <region>-aiplatform.googleapis.com.
+_GENAI_SDK_HOST_SUFFIX = "aiplatform.googleapis.com"
+
+
+def _genai_client_base_url(base_url: str | None) -> str:
+    """``scheme://host[:port]`` of a Gemini-API proxy URL, or '' for Google's own hosts / no URL."""
+    from urllib.parse import urlsplit
+
+    raw = str(base_url or "").strip()
+    if not raw:
+        return ""
+    try:
+        parts = urlsplit(raw)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        return ""
+    if not parts.scheme or not host:
+        return ""
+    if host in _GENAI_SDK_HOSTS or host.endswith(_GENAI_SDK_HOST_SUFFIX):
+        return ""
+    return f"{parts.scheme}://{parts.netloc.rsplit('@', 1)[-1]}"
+
+
 class _GenaiMixin:
     def _ensure_genai_client(self) -> None:
         """Build the genai client if nothing holds one right now.
@@ -466,7 +494,16 @@ class _GenaiMixin:
         if self._genai_client is not None:
             return
         try:
-            self._genai_client = _genai.Client(api_key=self.api_key or None)
+            # A proxy URL (custom ``gemini`` protocol) receives the requests; on
+            # Google's own hosts the SDK default endpoint is used as before.
+            proxy = _genai_client_base_url(getattr(self, "base_url", None))
+            if proxy:
+                self._genai_client = _genai.Client(
+                    api_key=self.api_key or None,
+                    http_options=_genai_types.HttpOptions(base_url=proxy),
+                )
+            else:
+                self._genai_client = _genai.Client(api_key=self.api_key or None)
         except Exception as e:
             raise _GenaiToolsUnsupported(f"genai.Client init failed: {e}") from e
 
