@@ -30,17 +30,48 @@ from utils.decision_client.routing import (
 )
 
 
+# The request dialect (``api_protocol``) a slot on each test endpoint carries:
+# the key of the built-in provider whose own URL it is. Routing looks the vendor
+# up by that key; an endpoint not listed stands for a custom slot ("").
+_PROVIDER_OF = {
+    "https://ark.cn-beijing.volces.com/api/v3": "doubao",
+    "https://ark.cn-beijing.volces.com/api/v1/systemone": "doubao",
+    "https://ark.cn-beijing.volces.com/api/coding/v3": "ark_coding_plan",
+    "https://api.deepseek.com": "deepseek",
+    "https://api.deepseek.com/v1": "deepseek",
+    "https://api.moonshot.cn/v1": "kimi",
+    "https://api.stepfun.com/v1": "step",
+    "https://api.stepfun.com/step_plan/v1": "step_plan",
+    "https://open.bigmodel.cn/api/paas/v4": "glm",
+    "https://api.x.ai/v1": "grok",
+    "https://api.kimi.com/coding": "kimi_code",
+    "https://dashscope.aliyuncs.com/compatible-mode/v1": "qwen",
+    "https://ws.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone": "qwen",
+    "https://api.openai.com/v1": "openai",
+    "https://api.openai.com/v1/decisions": "openai",
+    "https://www.lanlan.tech/text/v1": "free",
+    "https://www.lanlan.app/text/v1": "free",
+}
+
+
+def _dialect(url: str) -> dict:
+    provider = _PROVIDER_OF.get(url.rstrip("/"), "")
+    return {"api_protocol": provider} if provider else {}
+
+
 def _native(url: str, model: str = "decision-model", protocol: str = "systemone") -> dict:
-    return {"model": model, "base_url": url, "decision_url": url, "decision_protocol": protocol, "api_key": "k"}
+    return {"model": model, "base_url": url, "decision_url": url, "decision_protocol": protocol, "api_key": "k",
+            **_dialect(url)}
 
 
 def _chat(url: str, model: str = "m", provider_type: str = "openai_compatible") -> dict:
-    return {"model": model, "base_url": url, "api_key": "k", "provider_type": provider_type}
+    return {"model": model, "base_url": url, "api_key": "k", "provider_type": provider_type, **_dialect(url)}
 
 
 BAILIAN = _native("https://ws.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/systemone")
 ARK_NATIVE = _native("https://ark.cn-beijing.volces.com/api/v1/systemone", model="doubao-seed-2-1-lite-260915")
-CHAT_FALLBACK = {"model": "glm-4.7-flash", "base_url": "https://open.bigmodel.cn/api/paas/v4", "decision_protocol": "chat_fallback"}
+CHAT_FALLBACK = {"model": "glm-4.7-flash", "base_url": "https://open.bigmodel.cn/api/paas/v4", "decision_protocol": "chat_fallback",
+                 "api_protocol": "glm"}
 
 
 # ---------------------------------------------------------------------------
@@ -338,13 +369,15 @@ async def test_decision_http_client_keeps_idle_connections_open():
 @pytest.mark.asyncio
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("endpoint", "beta_header"),
+    ("endpoint", "dialect", "beta_header"),
     [
-        ("https://ark.cn-beijing.volces.com/api/v1/systemone", True),
-        ("https://api.siliconflow.cn/v1/systemone", False),
+        # By the slot's provider (Doubao on Ark), not the address.
+        ("https://ark.cn-beijing.volces.com/api/v1/systemone", "doubao", True),
+        ("https://ark.cn-beijing.volces.com/api/v1/systemone", "", False),
+        ("https://api.siliconflow.cn/v1/systemone", "silicon", False),
     ],
 )
-async def test_systemone_adds_the_ark_beta_header_only_for_ark(endpoint, beta_header):
+async def test_systemone_adds_the_ark_beta_header_only_for_ark(endpoint, dialect, beta_header):
     from utils.decision_client import BoolQuestion, SystemOneAdapter
 
     sent: list[dict] = []
@@ -356,7 +389,7 @@ async def test_systemone_adds_the_ark_beta_header_only_for_ark(endpoint, beta_he
     with patch("utils.decision_client.adapters._post_decision_request", _post):
         resp = await SystemOneAdapter("systemone").execute(
             state="s", questions={"t": BoolQuestion(instructions="ok?")}, model="m",
-            base_url="", api_key="sk", decision_url=endpoint,
+            base_url="", api_key="sk", decision_url=endpoint, api_protocol=dialect,
         )
     assert resp.answers["t"].probability == pytest.approx(0.8)
     assert sent[0]["Authorization"] == "Bearer sk"
@@ -552,6 +585,14 @@ def test_rehost_only_on_the_probed_chat_paths(url, usable):
     assert chat_logprobs_usable(_chat(url)) is usable
 
 
+@pytest.mark.unit
+def test_rehost_follows_the_provider_not_the_address():
+    """A custom slot on a probed vendor's address is not that vendor (no dialect), and the
+    provider key decides even on another address of the same vendor."""
+    assert not chat_logprobs_usable({**_chat("https://api.deepseek.com/v1"), "api_protocol": ""})
+    assert chat_logprobs_usable({**_chat("https://relay.example.test/v1"), "api_protocol": "deepseek"})
+
+
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_ask_site_questions_without_questions_means_the_sites_chat():
@@ -613,8 +654,13 @@ def test_site_question_would_send_skips_chat_routes_and_native_cooldowns():
                                             rehost=False)
         # After a native error the client skips requests for a while: nothing would be sent.
         endpoint = BAILIAN["decision_url"]
-        client._mark_native_cooldown(("systemone", endpoint, BAILIAN["model"], client._api_key_fingerprint("k")))
+        client._mark_native_cooldown((
+            "systemone", endpoint, BAILIAN["model"], client._api_key_fingerprint("k"),
+            client._cooldown_dialect(BAILIAN.get("api_protocol")),
+        ))
         assert client.native_decision_in_cooldown(BAILIAN)
+        # The same endpoint under another request dialect is another route.
+        assert not client.native_decision_in_cooldown({**BAILIAN, "api_protocol": "dashscope"})
         assert not site_question_would_send(SITE_MASTER_EMOTION, decision_config=BAILIAN, chat_config=None)
     finally:
         client.clear_native_cooldown()

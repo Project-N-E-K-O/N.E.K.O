@@ -122,7 +122,7 @@ async def test_source_fact_approval_is_bound_and_not_resampled(tmp_path, monkeyp
     monkeypatch.setattr(wf.NumericV2Actor, '_character_profile', lambda self: '自然。')
     if mode.startswith('real_'):
         async def config(_):
-            return {'model': 'qwen3.8-flash', 'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'api_key': 'test'}
+            return {'model': 'qwen3.8-flash', 'base_url': 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'api_protocol': 'qwen', 'api_key': 'test'}
 
         class Client:
             async def __aenter__(self): return self

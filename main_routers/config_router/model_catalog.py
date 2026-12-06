@@ -35,14 +35,13 @@ from pydantic import BaseModel
 
 from utils.http.url import same_endpoint
 from utils.config_manager import _as_bool
-from utils.decision_client.openrouter_catalog import is_openrouter_url
+from utils.decision_client.openrouter_catalog import is_openrouter_dialect
 
 
 _MODEL_LIST_TIMEOUT_SECONDS = 15.0
 # Aggregators like OpenRouter have hundreds of models; the frontend needs only IDs, so cap response size.
 _MODEL_LIST_MAX_ITEMS = 2000
-# Gemini's OpenAI-compatible list IDs use models/gemini-2.5-flash; requests use bare names. Preserve other endpoints' IDs.
-_GEMINI_OPENAI_HOST = "generativelanguage.googleapis.com"
+# Gemini's OpenAI-compatible list IDs use models/gemini-2.5-flash; requests use bare names. Preserve other providers' IDs.
 _GEMINI_MODEL_ID_PREFIX = "models/"
 
 
@@ -63,6 +62,8 @@ class ModelListRequest(BaseModel):
     provider_type: Optional[str] = "openai_compatible"
     model_type: Optional[str] = ""
     key_source: Optional[str] = ""
+    # Custom mode only: the slot's interface protocol (config.providers.API_PROTOCOLS).
+    api_protocol: Optional[str] = ""
 
 
 def _failure(error_code: str, error: str) -> dict[str, Any]:
@@ -72,13 +73,6 @@ def _failure(error_code: str, error: str) -> dict[str, Any]:
 def _is_http_url(url: str) -> bool:
     try:
         return urllib.parse.urlsplit(url).scheme.lower() in ("http", "https")
-    except Exception:
-        return False
-
-
-def _is_gemini_openai_url(url: str) -> bool:
-    try:
-        return (urllib.parse.urlsplit(url).hostname or "").lower() == _GEMINI_OPENAI_HOST
     except Exception:
         return False
 
@@ -153,7 +147,9 @@ def _resolve_provider_target(req: ModelListRequest, core_cfg: dict, api_config: 
     return {
         "urls": urls,
         "api_key": api_key,
-        "provider_type": _normalize_provider_type(profile, urls[0]),
+        "provider_type": _normalize_provider_type(profile, provider_key),
+        # Built-in providers speak their own dialect (config.providers tables).
+        "dialect": provider_key,
     }
 
 
@@ -182,11 +178,13 @@ def _resolve_custom_target(req: ModelListRequest, core_cfg: dict) -> dict[str, A
 
     submitted_key = req.api_key if isinstance(req.api_key, str) else ""
     if is_core_config_secret_placeholder(submitted_key):
+        from utils.config_manager.api_protocol_migration import migrate_custom_slot_protocols
         from utils.config_manager.tier_renames import canonical_model_type, migrate_renamed_tier_fields
         model_type = canonical_model_type((req.model_type or "").strip())
         # A file still under the old tier names (emotion / summary) holds the key there.
         saved = dict(core_cfg)
         migrate_renamed_tier_fields(saved)
+        migrate_custom_slot_protocols(saved)
         stored_url = ""
         stored_key = ""
         if model_type in CORE_CONFIG_MODEL_TYPES:
@@ -219,11 +217,16 @@ def _resolve_custom_target(req: ModelListRequest, core_cfg: dict) -> dict[str, A
         # Same rule as the slot's own request: its key wins over URL credentials.
         url = custom_asr_url_for_key(url, api_key)
 
-    provider_type = _normalize_provider_type({"provider_type": req.provider_type}, url)
+    from config.providers import custom_slot_dialect
+
+    # The same dialect the slot's real requests use (Kimi Code's endpoint included).
+    dialect = custom_slot_dialect(req.api_protocol, url)
+    provider_type = _normalize_provider_type({"provider_type": req.provider_type}, dialect)
     return {
         "urls": [url],
         "api_key": api_key,
         "provider_type": "anthropic" if provider_type == "anthropic" else "openai_compatible",
+        "dialect": dialect,
     }
 
 
@@ -263,7 +266,8 @@ def _classify_model_list_error(exc: Exception, provider_type: str) -> dict[str, 
     return result
 
 
-async def _fetch_models(url: str, api_key: str, provider_type: str) -> dict[str, Any]:
+async def _fetch_models(url: str, api_key: str, provider_type: str, dialect: str = "") -> dict[str, Any]:
+    from config.providers import is_gemini_native_dialect
     from utils.llm_client import ChatAnthropic, ChatOpenAI
 
     try:
@@ -276,6 +280,7 @@ async def _fetch_models(url: str, api_key: str, provider_type: str) -> dict[str,
                 api_key=api_key or None,
                 timeout=_MODEL_LIST_TIMEOUT_SECONDS,
                 max_retries=0,
+                api_protocol=dialect,
             )
         else:
             client = ChatOpenAI(  # noqa: LLM_OUTPUT_BUDGET  # GET /models only, no completion generation.
@@ -283,6 +288,7 @@ async def _fetch_models(url: str, api_key: str, provider_type: str) -> dict[str,
                 api_key=api_key or None,
                 timeout=_MODEL_LIST_TIMEOUT_SECONDS,
                 max_retries=0,
+                api_protocol=dialect,
             )
         try:
             raw_models = await client.alist_models(limit=_MODEL_LIST_MAX_ITEMS)
@@ -291,7 +297,7 @@ async def _fetch_models(url: str, api_key: str, provider_type: str) -> dict[str,
     except Exception as exc:
         return _classify_model_list_error(exc, provider_type)
 
-    models = _normalize_model_entries(raw_models, strip_gemini_prefix=_is_gemini_openai_url(url))
+    models = _normalize_model_entries(raw_models, strip_gemini_prefix=is_gemini_native_dialect(dialect))
     if not models:
         return {**_failure("empty", "上游没有返回任何模型"), "resolved_url": url}
     return {"success": True, "models": models, "resolved_url": url}
@@ -357,7 +363,7 @@ def _tag_asr_models(result: dict[str, Any], vendor: str) -> dict[str, Any]:
     return {**result, "models": models, "asr_filtered": True}
 
 
-def _tag_decision_models(result: dict[str, Any], url: str) -> dict[str, Any]:
+def _tag_decision_models(result: dict[str, Any], url: str, dialect: str = "") -> dict[str, Any]:
     """Mark models that use a native decision API on *url* with ``decision: true`` and list them first.
 
     Uses the same protocol rule as the runtime decision slot, so a tagged model
@@ -369,7 +375,7 @@ def _tag_decision_models(result: dict[str, Any], url: str) -> dict[str, Any]:
         return result
     models = [dict(entry) for entry in result.get("models") or []]
     for entry in models:
-        if is_native_decision_protocol(infer_decision_protocol(entry["id"], url)):
+        if is_native_decision_protocol(infer_decision_protocol(entry["id"], url, dialect=dialect)):
             entry["decision"] = True
     models.sort(key=lambda entry: (not entry.get("decision"), entry["id"].lower()))
     return {**result, "models": models}
@@ -404,12 +410,12 @@ async def list_models(req: ModelListRequest) -> dict:
     # in its default list. Fetch them alongside, so both share one time budget that
     # stays below the page's request timeout.
     decision_task = None
-    if (req.model_type or "").strip() == "decision" and is_openrouter_url(target["urls"][0]):
+    if (req.model_type or "").strip() == "decision" and is_openrouter_dialect(target.get("dialect")):
         decision_task = asyncio.create_task(_fetch_openrouter_decision_entries())
     try:
         result = await race_candidate_requests(
             target["urls"],
-            lambda url: _fetch_models(url, target["api_key"], target["provider_type"]),
+            lambda url: _fetch_models(url, target["api_key"], target["provider_type"], target.get("dialect", "")),
             timeout=_MODEL_LIST_TIMEOUT_SECONDS,
             prefer_configured_order=True,
             timeout_result=_failure("timeout", "拉取模型列表超时"),
@@ -419,7 +425,9 @@ async def list_models(req: ModelListRequest) -> dict:
         if decision_task is not None:
             result = _with_openrouter_decision_models(result, target["urls"][0], await decision_task)
         elif (req.model_type or "").strip() == "decision":
-            result = _tag_decision_models(result, result.get("resolved_url") or target["urls"][0])
+            result = _tag_decision_models(
+                result, result.get("resolved_url") or target["urls"][0], target.get("dialect", ""),
+            )
         elif (req.model_type or "").strip() == "asr":
             vendor = (req.provider_key or "").strip() or "custom"
             if result.get("success"):

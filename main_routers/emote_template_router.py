@@ -308,6 +308,8 @@ async def _wardrobe_vision_config(config_manager) -> dict:
         "base_url": IMAGE_PROVIDERS[provider]["base_url"] + "/compatible-mode/v1",
         "api_key": image["api_key"],
         "provider_type": "openai_compatible",
+        # The image provider's DashScope chat endpoint, in that provider's dialect.
+        "api_protocol": provider,
     }
 
 

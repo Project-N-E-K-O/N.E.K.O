@@ -793,14 +793,17 @@ class _ToolingMixin(_TurnContextMixin):
             getattr(self, "base_url", None),
             getattr(self, "api_key", None),
             getattr(self, "provider_type", None),
-        ):
+        ) and str(getattr(self, "vision_api_protocol", "") or "") == str(getattr(self, "api_protocol", "") or ""):
             _note_legacy_vision(self, "offline tool image")
             return True
         on_genai = bool(
             getattr(self, "_use_genai_sdk", False)
             and not getattr(self, "_genai_tools_unsupported", False)
         )
-        if _should_use_genai_sdk(vision_model, self.vision_base_url) != on_genai:
+        if _should_use_genai_sdk(
+            vision_model, self.vision_base_url,
+            dialect=getattr(self, "vision_api_protocol", ""),
+        ) != on_genai:
             logger.warning(
                 "Tool image: not switching to vision model %s mid tool loop, "
                 "it sits on the other transport (current=%s)",

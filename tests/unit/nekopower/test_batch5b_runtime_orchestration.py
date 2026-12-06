@@ -130,7 +130,7 @@ async def test_cache_ttl_self_learning_grows_past_24m_tightens_on_miss_and_expir
         cache_write_1h=20_000,
         now=now,
     )
-    info_1h = await store.cache_ttl_info("https://api.anthropic.com/v1", "claude-sonnet", now=now)
+    info_1h = await store.cache_ttl_info("https://api.anthropic.com/v1", "claude-sonnet", dialect="claude", now=now)
     assert info_1h["cache_supported"] is True
     assert info_1h["source"] == "anthropic_prior"
     assert info_1h["estimated_ttl"] >= 3_600.0
@@ -153,7 +153,7 @@ async def test_cache_ttl_self_learning_grows_past_24m_tightens_on_miss_and_expir
     assert fresh_learned["ttl_high"] == pytest.approx(7_200.0)
 
     later = now + settings.MODEL_CACHE_TTL_REMEMBERED_SECONDS + 10.0
-    expired = await store.cache_ttl_info("https://api.anthropic.com/v1", "claude-sonnet", now=later)
+    expired = await store.cache_ttl_info("https://api.anthropic.com/v1", "claude-sonnet", dialect="claude", now=later)
     assert expired["cache_supported"] is None
     expired_learned = await store.cache_ttl_info(url, ttl_model, now=later)
     assert expired_learned["source"] == "default"

@@ -186,10 +186,11 @@ class ChatOpenAI:
         # Project rule: this client never sends a temperature; every provider
         # uses its own default (scripts/check_no_temperature.py enforces it in CI).
         self.extra_body: dict = extra_body or {}
-        # Interface protocol of a custom API slot (config.providers.API_PROTOCOLS);
-        # "" sends exactly what was sent before the setting existed.
-        from config.providers import normalize_api_protocol
-        self.api_protocol = normalize_api_protocol(api_protocol)
+        # Request dialect of the slot (config.providers.normalize_api_dialect):
+        # the chosen provider key, or a custom slot's protocol. Provider-specific
+        # request shaping is looked up by it; "" adds nothing provider-specific.
+        from config.providers import normalize_api_dialect
+        self.api_protocol = normalize_api_dialect(api_protocol)
         # Whether calls on this client are Focus (thinking-on) turns unless a call
         # says otherwise; read only by the chat_template protocol.
         self.thinking_on = bool(thinking_on)
@@ -365,18 +366,19 @@ class ChatOpenAI:
         )
 
     def _is_anthropic(self) -> bool:
-        return bool(self.base_url) and "api.anthropic.com" in str(self.base_url)
+        from config.providers import is_anthropic_official_dialect
+        return is_anthropic_official_dialect(getattr(self, "api_protocol", ""))
 
     def _token_limit_field(self) -> str:
-        """Output-cap field for this endpoint, resolved on first use and cached
-        (base_url does not change after construction)."""
+        """Output-cap field for this slot's dialect, resolved on first use and
+        cached (the dialect does not change after construction)."""
         field = self.__dict__.get("_resolved_token_limit_field")
         if field is None:
             if self._is_anthropic():
                 field = "max_tokens"
             else:
                 from config.providers import get_token_limit_field
-                field = get_token_limit_field(self.base_url)
+                field = get_token_limit_field(getattr(self, "api_protocol", ""))
             self._resolved_token_limit_field = field
         return field
 
@@ -484,11 +486,13 @@ class ChatOpenAI:
         # Focus (thinking-on) turn marker, set by the Focus callers next to their
         # focus_extra_body override; only the chat_template protocol reads it.
         thinking_on = bool(overrides.pop("thinking_on", getattr(self, "thinking_on", False)))
-        # Router hosts that want a top-level reasoning_effort (Requesty, Opper;
+        # Router providers that want a top-level reasoning_effort (Requesty, Opper;
         # see config.providers.ROUTER_REASONING). Applied at request time so
         # Focus overrides use the same wire dialect.
         from config.providers import apply_api_protocol_thinking, rewrite_router_reasoning
-        extra_body, router_effort = rewrite_router_reasoning(self.base_url, self.model, extra_body)
+        extra_body, router_effort = rewrite_router_reasoning(
+            getattr(self, "api_protocol", ""), self.model, extra_body,
+        )
         extra_body = apply_api_protocol_thinking(
             getattr(self, "api_protocol", ""), extra_body, thinking_on=thinking_on,
         )

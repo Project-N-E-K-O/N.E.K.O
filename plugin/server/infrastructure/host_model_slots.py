@@ -21,22 +21,62 @@ def _host_model_type(slot: ModelSlot) -> str:
 def host_protocol(config: dict[str, Any]) -> str:
     """Pick the wire protocol exactly as the main app's client factory does.
 
-    The main app also recognizes Anthropic / Kimi Code endpoints by URL, so a
-    custom API at such an address keeps ``provider_type='openai_compatible'``
-    yet is called with the Messages API; diverging here would send OpenAI JSON
-    to an endpoint that only speaks Anthropic.
+    The main app speaks the Messages API for a tier whose provider type or
+    request dialect (``api_protocol``: Claude, Kimi Code, the custom
+    ``anthropic`` protocol) says so; diverging here would send OpenAI JSON to an
+    endpoint that only speaks Anthropic.
     """
     from utils.llm_client.anthropic_client import _is_anthropic_endpoint
 
-    from config.providers import API_PROTOCOL_CHAT_TEMPLATE, normalize_api_protocol
+    from config.providers import API_PROTOCOL_CHAT_TEMPLATE
 
-    base_url = str(config.get("base_url") or "").strip()
-    if _is_anthropic_endpoint(base_url, config.get("provider_type")):
+    if _is_anthropic_endpoint(provider_type=config.get("provider_type"), dialect=config.get("api_protocol")):
         return "anthropic_messages"
-    if normalize_api_protocol(config.get("api_protocol")) == API_PROTOCOL_CHAT_TEMPLATE:
+    if str(config.get("api_protocol") or "").strip().lower() == API_PROTOCOL_CHAT_TEMPLATE:
         # The tier's custom slot picked the chat_template interface protocol.
         return "chat_template"
     return "openai_chat"
+
+
+def _is_official_anthropic_url(base_url: str) -> bool:
+    """Anthropic's own host; kept for manual ``anthropic_messages`` slots (Kimi Code is ``config.providers.is_kimi_code_coding_url``)."""
+    from urllib.parse import urlparse
+
+    raw = str(base_url or "").strip()
+    if not raw:
+        return False
+    parsed = urlparse(raw if "://" in raw else f"//{raw}")
+    return (parsed.hostname or "").lower() == "api.anthropic.com"
+
+
+def manual_slot_dialect(protocol: str, base_url: str) -> str:
+    """Request dialect of a manual slot, from its protocol.
+
+    ``chat_template`` and ``dashscope`` are dialects of their own. A manual
+    ``anthropic_messages`` slot keeps what it was before dialects existed:
+    Kimi Code and Anthropic's own host by address, any other gateway nothing
+    provider-specific. ``openai_chat`` adds nothing provider-specific.
+    """
+    from config.providers import API_PROTOCOL_ANTHROPIC, API_PROTOCOL_CHAT_TEMPLATE, API_PROTOCOL_DASHSCOPE
+
+    if protocol in (API_PROTOCOL_CHAT_TEMPLATE, API_PROTOCOL_DASHSCOPE):
+        return protocol
+    if protocol == "anthropic_messages":
+        from config.providers import KIMI_CODE_DIALECT, is_kimi_code_coding_url
+
+        # Manual slots have no Kimi Code protocol (config.providers.is_kimi_code_coding_url).
+        if is_kimi_code_coding_url(base_url):
+            return KIMI_CODE_DIALECT
+        if _is_official_anthropic_url(base_url):
+            return API_PROTOCOL_ANTHROPIC
+    return ""
+
+
+def slot_dialect(slot: ModelSlot) -> str:
+    """Request dialect of a slot: the followed tier's for host-follow, else from its protocol."""
+    if slot.source == "host_follow":
+        return slot.api_dialect
+    return manual_slot_dialect(slot.protocol, slot.base_url)
 
 
 def resolve_host_slot(slot: ModelSlot, *, config_manager: Any = None, for_task_agents: bool = False) -> ModelSlot:
@@ -82,25 +122,28 @@ def materialize_host_slot(slot: ModelSlot, config: dict[str, Any], *, for_task_a
             "The followed main app model uses the ChatGPT subscription, which plugin model slots cannot call",
             409, "model",
         )
+    from config.providers import normalize_api_dialect
+
     protocol = host_protocol(config)
     return slot.model_copy(update={
         "protocol": protocol,
         "base_url": base_url,
         "model": model,
         "api_key": str(config.get("api_key") or ""),
+        "api_dialect": normalize_api_dialect(config.get("api_protocol")),
     })
 
 
-def client_headers(protocol: str, base_url: str) -> dict[str, str]:
+def client_headers(protocol: str, dialect: str) -> dict[str, str]:
     """Extra request headers an endpoint requires of every client.
 
     Kimi Code serves its Messages API only to the coding client's User-Agent;
     the main app's client factory (utils/llm_client/factory.py) sends the
     same value.
     """
-    from utils.llm_client.anthropic_client import _is_kimi_code_anthropic_base_url
+    from config.providers import is_kimi_code_dialect
 
-    if protocol == "anthropic_messages" and _is_kimi_code_anthropic_base_url(base_url):
+    if protocol == "anthropic_messages" and is_kimi_code_dialect(dialect):
         return {"User-Agent": "claude-code/0.1.0"}
     return {}
 
@@ -125,6 +168,8 @@ def adapt_host_follow_request(slot: ModelSlot, request: dict[str, Any]) -> tuple
     ``nekopower/dsh/forward.py:prepare_request`` (itself a mirror of
     ``utils.llm_client.ChatOpenAI``):
 
+    - provider behaviour is looked up by the followed tier's request dialect
+      (``slot.api_dialect``), as the main app does;
     - the output budget moves to the field the endpoint honours
       (``get_token_limit_field``), value unchanged;
     - the task agent extra_body (``get_agent_extra_body`` +
@@ -132,10 +177,13 @@ def adapt_host_follow_request(slot: ModelSlot, request: dict[str, Any]) -> tuple
       request already carries and never adding tools;
     - provider cache headers (``get_cache_kwargs``) are returned for the send.
 
-    Manual slots and the Messages protocol pass through unchanged. The result
-    is deterministic, so the stream_options retry re-derives the same request.
+    A manual slot's request passes through unchanged; it gets its protocol's
+    cache headers (``dashscope``: the DashScope session cache, as the main app
+    sends for that protocol). The Messages protocol passes through unchanged.
+    The result is deterministic, so the stream_options retry re-derives the
+    same request.
     """
-    if slot.source != "host_follow" or wire_protocol(slot.protocol) != "openai_chat":
+    if wire_protocol(slot.protocol) != "openai_chat":
         return request, {}
     from config.providers import (
         get_agent_extra_body,
@@ -144,15 +192,18 @@ def adapt_host_follow_request(slot: ModelSlot, request: dict[str, Any]) -> tuple
         rewrite_router_reasoning,
     )
 
-    base_url = slot.base_url
+    if slot.source != "host_follow":
+        return request, _cache_headers(get_cache_kwargs(manual_slot_dialect(slot.protocol, slot.base_url)))
+
+    dialect = slot.api_dialect
     adapted = dict(request)
-    budget_field = get_token_limit_field(base_url)
+    budget_field = get_token_limit_field(dialect)
     for field in ("max_completion_tokens", "max_tokens"):
         # prepare_chat_request guarantees at most one budget field is present.
         if field in adapted and field != budget_field:
             adapted[budget_field] = adapted.pop(field)
-    extra = get_agent_extra_body(slot.model, base_url) or None
-    extra, effort = rewrite_router_reasoning(base_url, slot.model, extra)
+    extra = get_agent_extra_body(slot.model, dialect) or None
+    extra, effort = rewrite_router_reasoning(dialect, slot.model, extra)
     if effort is not None:
         adapted.setdefault("reasoning_effort", effort)
     for key, value in (extra or {}).items():
@@ -167,11 +218,11 @@ def adapt_host_follow_request(slot: ModelSlot, request: dict[str, Any]) -> tuple
         # here the plugin's explicit request wins over provider defaults.
         if key not in adapted:
             adapted[key] = copy.deepcopy(value)
-    headers = {
-        str(name): str(value)
-        for name, value in (get_cache_kwargs(base_url).get("default_headers") or {}).items()
-    }
-    return adapted, headers
+    return adapted, _cache_headers(get_cache_kwargs(dialect))
+
+
+def _cache_headers(cache_kwargs: dict[str, Any]) -> dict[str, str]:
+    return {str(name): str(value) for name, value in (cache_kwargs.get("default_headers") or {}).items()}
 
 
 def is_free_host_key(api_key: str) -> bool:

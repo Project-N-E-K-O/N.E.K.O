@@ -62,19 +62,13 @@ SITE_BELONGS = "belongs"
 SITE_EMOTION_DISPLAY = "emotion_display"
 SITE_TURN_CHECK = "turn_check"
 
-# Chat endpoints whose answers carry the top-20 candidates of each token
-# (probed 2026-11-27), by host and base path. Only these paths were tested: the
-# plan routes on the same hosts (Ark Coding Plan /api/coding/v3, Step Plan
-# /step_plan/v1) were not, so they keep the site's chat. GLM, Grok and MiniMax
-# return none; Bailian chat caps top_logprobs at 5 and has a native decision
-# model anyway.
-LOGPROB_CHAT_ENDPOINTS: dict[str, frozenset[str]] = {
-    "ark.cn-beijing.volces.com": frozenset({"/api/v3"}),  # Doubao
-    "api.deepseek.com": frozenset({"", "/v1"}),
-    "api.moonshot.cn": frozenset({"/v1"}),  # Kimi
-    "api.stepfun.com": frozenset({"/v1"}),
-}
-LOGPROB_CHAT_HOSTS = frozenset(LOGPROB_CHAT_ENDPOINTS)
+# Chat providers (request dialect, the chosen provider key) whose answers carry
+# the top-20 candidates of each token (probed 2026-11-27 on their own chat
+# endpoints: Ark /api/v3, DeepSeek, Moonshot /v1, StepFun /v1). Only these were
+# tested: the plan routes on the same hosts (Ark Coding Plan, Step Plan) were
+# not, so they keep the site's chat. GLM, Grok and MiniMax return none; Bailian
+# chat caps top_logprobs at 5 and has a native decision model anyway.
+LOGPROB_CHAT_DIALECTS = frozenset({"doubao", "deepseek", "kimi", "step"})
 
 # The built-in free tier. Its gateways take a request only by fixed opening
 # words of the prompt, so a question written for this rework is turned away
@@ -94,12 +88,13 @@ FREE_TIER_LOGPROB_ENDPOINTS: dict[str, frozenset[str]] = {
 }
 FREE_TIER_NEW_PROMPTS_ENABLED = False
 
-# Native decision endpoints that only some sites use. Doubao's decision model
-# costs about 300 input tokens a request however short the question, so only
-# memory recall (one request for all candidates) uses it; its other sites
-# rehost the question on Doubao chat instead (D22-D24).
-NATIVE_DECISION_SITES_BY_HOST: dict[str, frozenset[str]] = {
-    "ark.cn-beijing.volces.com": frozenset({SITE_MEMORY_RECALL}),
+# Native decision endpoints that only some sites use, by the decision slot's
+# request dialect. Doubao's decision model costs about 300 input tokens a
+# request however short the question, so only memory recall (one request for
+# all candidates) uses it; its other sites rehost the question on Doubao chat
+# instead (D22-D24).
+NATIVE_DECISION_SITES_BY_DIALECT: dict[str, frozenset[str]] = {
+    "doubao": frozenset({SITE_MEMORY_RECALL}),
 }
 
 
@@ -122,13 +117,16 @@ def native_decision_usable(decision_config: Mapping[str, Any] | None, site: str)
     endpoint = str(decision_config.get("decision_url") or decision_config.get("base_url") or "")
     protocol = str(decision_config.get("decision_protocol") or "").strip().lower()
     if not protocol:
-        protocol = infer_decision_protocol(decision_config.get("model"), endpoint)
+        protocol = infer_decision_protocol(
+            decision_config.get("model"), endpoint, dialect=decision_config.get("api_protocol"),
+        )
     if not is_native_decision_protocol(protocol):
         return False
     host = _host(endpoint)
     if host in FREE_TIER_HOSTS and not FREE_TIER_NEW_PROMPTS_ENABLED:
         return False
-    only_for = NATIVE_DECISION_SITES_BY_HOST.get(host)
+    dialect = str(decision_config.get("api_protocol") or "").strip().lower()
+    only_for = NATIVE_DECISION_SITES_BY_DIALECT.get(dialect)
     return only_for is None or site in only_for
 
 
@@ -139,10 +137,10 @@ def chat_logprobs_usable(chat_config: Mapping[str, Any] | None) -> bool:
     provider_type = str(chat_config.get("provider_type") or "").strip().lower()
     if provider_type in ("anthropic", "chatgpt", "websocket"):
         return False
+    if str(chat_config.get("api_protocol") or "").strip().lower() in LOGPROB_CHAT_DIALECTS:
+        return True
     url = chat_config.get("base_url")
     host, path = _host(url), _base_path(url)
-    if path in LOGPROB_CHAT_ENDPOINTS.get(host, ()):
-        return True
     if path in FREE_TIER_LOGPROB_ENDPOINTS.get(host, ()):
         return FREE_TIER_NEW_PROMPTS_ENABLED
     return False

@@ -37,10 +37,14 @@ const _aliyunUsApiWarningShownKeys = new Set();
 const MODEL_TYPES = ['conversation', 'memory', 'recognition', 'omni', 'agent', 'agentAdvanced', 'agentSmall', 'tts', 'gameMain', 'gameSummary', 'gameRecognition', 'decision'];
 // Text-model slots that offer an "API protocol" choice when their provider is "custom".
 // Values match config.providers.API_PROTOCOLS: '' = OpenAI-compatible (no rewriting),
+// 'anthropic' / 'gemini' / 'dashscope' = speaks like that vendor's official API,
 // 'chat_template' = llama.cpp / vLLM / SGLang (thinking switch in chat_template_kwargs).
 const API_PROTOCOL_MODEL_TYPES = ['conversation', 'memory', 'recognition', 'decision', 'agent', 'agentAdvanced', 'agentSmall', 'gameMain', 'gameSummary', 'gameRecognition'];
 const API_PROTOCOL_OPTIONS = [
     ['', 'api.apiProtocolOpenAI', 'OpenAI-compatible (default, no rewriting)'],
+    ['anthropic', 'api.apiProtocolAnthropic', 'Anthropic Messages'],
+    ['gemini', 'api.apiProtocolGemini', 'Google Gemini (native)'],
+    ['dashscope', 'api.apiProtocolDashscope', 'Alibaba Cloud Bailian (DashScope)'],
     ['chat_template', 'api.apiProtocolChatTemplate', 'llama.cpp / vLLM / SGLang (thinking switch in chat_template_kwargs)'],
 ];
 // Model types that support connectivity testing.
@@ -1788,6 +1792,15 @@ function ensureApiProtocolRow(modelType) {
         opt.textContent = translateOr(key, fallback);
         sel.appendChild(opt);
     });
+    // The protocol changes how the slot's endpoint is probed and listed: refresh
+    // both the way an endpoint edit does.
+    sel.addEventListener('change', () => {
+        const urlInput = document.getElementById(`${modelType}ModelUrl`);
+        if (urlInput) {
+            urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+            urlInput.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+    });
     row.appendChild(sel);
 
     const hint = document.createElement('em');
@@ -1809,6 +1822,107 @@ function updateApiProtocolVisibility(modelType) {
     if (!row) return;
     const provider = document.getElementById(`${modelType}ModelProvider`)?.value || '';
     row.style.display = provider === 'custom' ? '' : 'none';
+}
+
+// Slots whose old address the upgrade could not turn into a provider choice by
+// itself ({slot, provider}): shown once under the slot, cleared with the next save.
+let _apiProtocolMigrationNotices = [];
+// Whether the server held notices when the page loaded (only then does a save post the list).
+let _apiProtocolMigrationNoticesLoaded = false;
+// Slots whose notice the user actually saw (or dismissed): a notice inside a
+// hidden custom-API section stays saved until it is shown.
+const _apiProtocolMigrationNoticesSeen = new Set();
+
+function apiProtocolNoticeVisible(box) {
+    return !!box && box.getClientRects().length > 0;
+}
+
+function apiProtocolNoticeProviderName(provider) {
+    const translationKey = `api.assistProviderNames.${provider}`;
+    const translated = window.t ? window.t(translationKey) : translationKey;
+    if (translated && translated !== translationKey) return translated;
+    const planKey = `api.subscriptions.plans.${provider}`;
+    const plan = window.t ? window.t(planKey) : planKey;
+    if (plan && plan !== planKey) return plan;
+    return (getProviderInfo(provider) || {}).name || provider;
+}
+
+// Subscription plans are set up in their own panel, not in a slot's provider list.
+function apiProtocolNoticeIsPlan(provider) {
+    return !_assistApiProviders[provider] && !!window.t
+        && window.t(`api.subscriptions.plans.${provider}`) !== `api.subscriptions.plans.${provider}`;
+}
+
+function renderApiProtocolMigrationNotices() {
+    API_PROTOCOL_MODEL_TYPES.forEach(mt => {
+        const row = document.getElementById(`${mt}ModelApiProtocolRow`);
+        if (!row) return;
+        let box = document.getElementById(`${mt}ApiProtocolMigrationNotice`);
+        const notice = _apiProtocolMigrationNotices.find(n => n && n.slot === mt);
+        if (!notice) {
+            if (box) box.remove();
+            return;
+        }
+        if (!box) {
+            box = document.createElement('div');
+            box.id = `${mt}ApiProtocolMigrationNotice`;
+            box.className = 'api-protocol-migration-notice';
+            box.style.flexBasis = '100%';
+            box.style.color = '#b26a00';
+            box.style.fontSize = '0.85em';
+            const text = document.createElement('span');
+            text.className = 'api-protocol-migration-notice-text';
+            box.appendChild(text);
+            const dismiss = document.createElement('button');
+            dismiss.type = 'button';
+            dismiss.className = 'btn-link';
+            dismiss.setAttribute('data-i18n', 'api.apiProtocolMigrationDismiss');
+            dismiss.textContent = translateOr('api.apiProtocolMigrationDismiss', 'Got it');
+            dismiss.addEventListener('click', () => {
+                _apiProtocolMigrationNoticesSeen.add(mt);
+                _apiProtocolMigrationNotices = _apiProtocolMigrationNotices.filter(n => n.slot !== mt);
+                renderApiProtocolMigrationNotices();
+            });
+            box.appendChild(dismiss);
+            row.appendChild(box);
+        }
+        const name = apiProtocolNoticeProviderName(notice.provider);
+        const noticeKey = apiProtocolNoticeIsPlan(notice.provider)
+            ? 'api.apiProtocolMigrationNoticePlan' : 'api.apiProtocolMigrationNotice';
+        box.querySelector('.api-protocol-migration-notice-text').textContent = window.t
+            ? window.t(noticeKey, { provider: name })
+            : `This slot used to be treated as ${name} because of its address. To keep ${name}'s settings, pick "${name}" in the provider list. `;
+        if (apiProtocolNoticeVisible(box)) _apiProtocolMigrationNoticesSeen.add(mt);
+    });
+}
+
+function applyApiProtocolMigrationNotices(notices) {
+    _apiProtocolMigrationNotices = Array.isArray(notices)
+        ? notices.filter(n => n && typeof n.slot === 'string' && typeof n.provider === 'string')
+        : [];
+    // Shown once: the next save posts back only the notices not seen yet.
+    _apiProtocolMigrationNoticesLoaded = _apiProtocolMigrationNotices.length > 0;
+    _apiProtocolMigrationNoticesSeen.clear();
+    renderApiProtocolMigrationNotices();
+}
+
+function apiProtocolMigrationNoticesPayload() {
+    if (!_apiProtocolMigrationNoticesLoaded) return {};
+    _apiProtocolMigrationNotices.forEach(n => {
+        if (apiProtocolNoticeVisible(document.getElementById(`${n.slot}ApiProtocolMigrationNotice`))) {
+            _apiProtocolMigrationNoticesSeen.add(n.slot);
+        }
+    });
+    return {
+        apiProtocolMigrationNotices: _apiProtocolMigrationNotices.filter(n => !_apiProtocolMigrationNoticesSeen.has(n.slot)),
+    };
+}
+
+// The protocol a custom text slot picked ('' for any other slot or provider).
+function slotApiProtocol(modelType) {
+    if (!API_PROTOCOL_MODEL_TYPES.includes(modelType)) return '';
+    const sel = document.getElementById(`${modelType}ModelApiProtocol`);
+    return sel ? normalizeApiProtocol(sel.value) : '';
 }
 
 function apiProtocolSettingsPayload() {
@@ -2262,6 +2376,7 @@ function updateGptSovitsTutorialLink() {
 // 语言切换时同步更新教程文档链接（中文↔其它语言走不同文档）
 window.addEventListener('localechange', updateGptSovitsTutorialLink);
 window.addEventListener('localechange', () => updateLegacyVisionNotice());
+window.addEventListener('localechange', () => renderApiProtocolMigrationNotices());
 window.addEventListener('localechange', () => {
     updateTtsProtocolHint(document.getElementById('ttsModelProvider')?.value || '');
     updateTtsVoiceFallbackHint();
@@ -2628,11 +2743,15 @@ function resolveSlotModelPickerTarget(modelType) {
     if (provider === 'custom' || (ttsMeta && ttsMeta.editable_endpoint)) {
         const urlInput = document.getElementById(`${modelType}ModelUrl`);
         const keyInput = document.getElementById(`${modelType}ModelApiKey`);
-        return buildCustomModelListRequest(
+        const request = buildCustomModelListRequest(
             urlInput ? urlInput.value.trim() : '',
             keyInput ? getRealKey(keyInput) : '',
             modelType
         );
+        // The slot's protocol decides how the endpoint is spoken to (e.g. Anthropic, Gemini).
+        const protocol = provider === 'custom' ? slotApiProtocol(modelType) : '';
+        if (request.body && protocol) request.body.api_protocol = protocol;
+        return request;
     }
 
     if (modelType === 'omni' || modelType === 'tts') return { reason: 'unsupported' };
@@ -3439,6 +3558,7 @@ async function loadCurrentApiKey() {
                     syncProviderSelectDropdowns(protocolSel);
                 }
             });
+            applyApiProtocolMigrationNotices(data.apiProtocolMigrationNotices);
 
             // Load *ModelProvider for each model type and apply
             _isLoadingSavedConfig = true;
@@ -4371,6 +4491,7 @@ async function save_button_down(e) {
         ...imageSettingsPayload(),
         ...(typeof asrSlotSettingsPayload === 'function' ? asrSlotSettingsPayload() : {}),
         ...apiProtocolSettingsPayload(),
+        ...apiProtocolMigrationNoticesPayload(),
         conversationModelUrl, conversationModelId, conversationModelApiKey,
         memoryModelUrl, memoryModelId, memoryModelApiKey,
         gameMainModelUrl, gameMainModelId, gameMainModelApiKey,
@@ -5687,6 +5808,8 @@ const ConnectivityManager = {
                     result.subType = 'openai_tts';
                     result.voiceId = document.getElementById('ttsVoiceId')?.value?.trim() || '';
                 }
+                // The slot's protocol decides how the probe speaks (e.g. Anthropic Messages).
+                result.apiProtocol = slotApiProtocol(mt);
                 result.model = getResolvedCustomModelId(mt, provider);
             } else if (mt === 'tts' && getTtsProviderMeta(provider) && getTtsProviderMeta(provider).editable_endpoint) {
                 // 端点可编辑的 TTS provider（如 vLLM-Omni）：走 Mode 2（custom 路径），
@@ -5804,6 +5927,7 @@ const ConnectivityManager = {
                         result.model,
                         result.voiceId || ''
                     );
+                    if (result.apiProtocol) result.cacheId += `|protocol:${result.apiProtocol}`;
                 }
             }
             return result;
@@ -5868,7 +5992,7 @@ const ConnectivityManager = {
      * @returns {Promise<{success: boolean, error?: string, error_code?: string}>}
      */
     async testKey(params) {
-        const { provider_key, provider_scope, url, api_key: apiKey, model, voice_id: voiceId, provider_type: providerType, sub_type: subType, is_free: isFree, cache_id: cacheId } = params;
+        const { provider_key, provider_scope, url, api_key: apiKey, model, voice_id: voiceId, provider_type: providerType, sub_type: subType, is_free: isFree, cache_id: cacheId, api_protocol: apiProtocol } = params;
         const accountGeneration = this._chatgptAccountGeneration;
         const accountChanged = () => (provider_key === 'chatgpt' || providerType === 'chatgpt')
             && accountGeneration !== this._chatgptAccountGeneration;
@@ -5948,6 +6072,9 @@ const ConnectivityManager = {
                     }
                     if (voiceId) {
                         body.voice_id = voiceId;
+                    }
+                    if (apiProtocol) {
+                        body.api_protocol = apiProtocol;
                     }
                     body.is_free = !!isFree;
                 }
@@ -6104,7 +6231,8 @@ const ConnectivityManager = {
                         provider_key: customResult.providerKey, provider_scope: customResult.providerScope,
                         url: customResult.url, api_key: customResult.key || '', model: model,
                         voice_id: customResult.voiceId || '',
-                        provider_type: customResult.providerType, sub_type: customResult.subType || '', is_free: isFree
+                        provider_type: customResult.providerType, sub_type: customResult.subType || '', is_free: isFree,
+                        api_protocol: customResult.apiProtocol || ''
                     };
                     if (customResult.providerScope === 'decision' && BAILIAN_WORKSPACE_HOST_FIELDS[customResult.providerKey]) {
                         // 与 cacheId 里的 API Host 同一份快照，检测期间改了输入框也不会串到别的缓存。
@@ -6299,7 +6427,8 @@ const ConnectivityManager = {
                         provider_key: customResult.providerKey, provider_scope: customResult.providerScope,
                         url: customResult.url, api_key: customResult.key || '', model: model,
                         voice_id: customResult.voiceId || '',
-                        provider_type: customResult.providerType, sub_type: customResult.subType || '', is_free: isFree
+                        provider_type: customResult.providerType, sub_type: customResult.subType || '', is_free: isFree,
+                        api_protocol: customResult.apiProtocol || ''
                     };
                 }
             });

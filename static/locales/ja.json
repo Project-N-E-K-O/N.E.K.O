@@ -1653,6 +1653,12 @@
         "apiProtocolLabel": "API プロトコル",
         "apiProtocolOpenAI": "OpenAI 互換（既定・書き換えなし）",
         "apiProtocolChatTemplate": "llama.cpp / vLLM / SGLang（思考スイッチを chat_template_kwargs に書き込む）",
+        "apiProtocolAnthropic": "Anthropic Messages",
+        "apiProtocolGemini": "Google Gemini（ネイティブ）",
+        "apiProtocolDashscope": "Alibaba Cloud Bailian（DashScope）",
+        "apiProtocolMigrationNotice": "この枠は以前、アドレスから {{provider}} として扱われていました。{{provider}} 専用の設定を保つには、プロバイダー一覧で「{{provider}}」を選んでください。",
+        "apiProtocolMigrationNoticePlan": "この枠は以前、アドレスから {{provider}} として扱われていました。{{provider}} 専用の設定を保つには、「サブスクリプションとプラン」で {{provider}} を設定してください。",
+        "apiProtocolMigrationDismiss": "了解",
         "apiProtocolHint": "公式の URL を使う場合は、プロバイダー一覧からそのプロバイダーを直接選んでください。「カスタム API」は中継、セルフホスト、ローカル推論エンジン専用です",
         "keyAutoFilledFromModel": "Key は選択したモデル設定に従います",
         "keyBook": {
