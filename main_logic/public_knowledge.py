@@ -76,6 +76,11 @@ def tool_available() -> bool:
     return _tool_available
 
 
+def should_request_turn_context() -> bool:
+    """Let a first text turn ask Memory while its startup status is still unknown."""
+    return tool_available() or _confirmed_at == 0.0
+
+
 def add_availability_listener(owner: Any) -> None:
     """Track a session manager; it must provide ``_on_public_knowledge_availability``."""
     _listeners.add(owner)
@@ -86,7 +91,8 @@ def note_availability(payload: object) -> None:
     global _confirmed_at
     if not isinstance(payload, dict) or not isinstance(payload.get("tool_available"), bool):
         return
-    _confirmed_at = time.monotonic()
+    # A startup reply cannot tell us which packs will be available once ready.
+    _confirmed_at = 0.0 if payload.get("ready") is False else time.monotonic()
     _set_tool_available(payload["tool_available"])
 
 

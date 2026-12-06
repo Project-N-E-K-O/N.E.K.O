@@ -2,7 +2,7 @@
 
 > **Status: current contract.** Describes the knowledge subsystem on `main`; the module ownership table was checked against the code on 2026-12-03.
 
-Public knowledge is reference material the user imports as packs: meme explanations, setting notes, encyclopedia-style entries, dialogue or writing examples. It is not memory. Nothing in it is about the user or a character, and nothing the user says is ever written into it.
+Public knowledge includes the bundled Chinese N.E.K.O. project guide and user-imported packs such as meme explanations, setting notes, encyclopedia-style entries, dialogue or writing examples. It is not memory. Nothing in it is about the user or a character, and nothing the user says is ever written into it.
 
 ## Principle: data isolation, process co-location
 
@@ -165,6 +165,8 @@ vectors fall back to local indexing. Source import, history, export and sharing
 contracts are specified in [the unified knowledge design](/design/personal-knowledge-base-and-pack-sharing).
 
 Limits: 10 MiB per pack file, 5,000 entries and 10,000 chunks per pack, 20,000 entries, 20,000 chunks and 64 MiB of pack files in total.
+
+Memory Server installs the Chinese, English, Japanese, Korean and Russian editions in `assets/knowledge/` as one default-enabled guide. Each JSON is a standalone schema-v1 pack with the same topic order. The installed guide retains the original ID, `neko.project-guide.zh-cn`, so its settings and Chinese card references carry over. The original Chinese-only built-in revision upgrades once, with disabled topics also disabled in the new languages. Removal, custom replacements and pack preferences survive restarts.
 
 New local imports default to retrieval **off**, automatic context **off** and
 local vectors **on**. Local JSON or ZIP body replacements reset retrieval and

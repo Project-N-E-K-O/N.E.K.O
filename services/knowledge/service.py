@@ -134,6 +134,8 @@ MAX_PENDING_IMPORTS = 3
 # Packs are listed whole on the management page; keep that list small.
 MAX_PACKS = 200
 STATUS_SOURCES = 12
+# Canonical SHA-256 of the original, unmodified 108-card built-in edition.
+_CHINESE_PROJECT_GUIDE_SHA256 = "8873ef662f7b84dad379dbe5492982c99c128d97f3bd7a8c23c4832491c6ddf9"
 
 
 class Embedder(Protocol):
@@ -243,8 +245,11 @@ class KnowledgeService(
     _KnowledgeJobsMixin,
     _KnowledgeVectorsMixin,
 ):
-    def __init__(self, root: Path, *, embedder: Embedder | None = None) -> None:
+    def __init__(
+        self, root: Path, *, embedder: Embedder | None = None, project_guide: Path | None = None,
+    ) -> None:
         self.root = Path(root)
+        self._project_guide = project_guide
         self.embedder = embedder
         self.diagnostics = KnowledgeDiagnostics()
         self._store = KnowledgeStore(self.root / DATABASE_FILE)
@@ -425,6 +430,80 @@ class KnowledgeService(
         self._broken_packs = tuple(broken)
         self._load_jobs_blocking()
         self._clean_files_blocking(registry)
+        if self._project_guide is not None:
+            try:
+                self._install_project_guide_blocking(self._project_guide)
+            except Exception as exc:
+                # Keep the existing library available and retry on the next start.
+                logger.warning("[Knowledge] project guide installation deferred (%s)", type(exc).__name__)
+
+    def _install_project_guide_blocking(self, path: Path) -> None:
+        previous = self._registry.packs.get(path.stem)
+        if self._registry.project_guide_initialized:
+            # Upgrade only the exact Chinese-only built-in revision. A removed
+            # guide or a user replacement must stay as the user left it.
+            if (
+                previous is None or previous.origin != "builtin"
+                or previous.subscription is not None or previous.archive_sha256
+                or previous.pack_sha256 != _CHINESE_PROJECT_GUIDE_SHA256
+            ):
+                return
+        elif previous is not None:
+            registry = replace(self._registry, project_guide_initialized=True)
+            save_registry(self.root, registry)
+            self._publish_registry(registry)
+            return
+
+        pack = decode_pack_bytes(_read_bounded(path))
+        if pack.pack_id != path.stem:
+            raise KnowledgePackError("pack_id_mismatch")
+        entries = list(pack.entries)
+        disabled = set(previous.disabled_titles if previous else ())
+        for language in ("en", "ja", "ko", "ru"):
+            translation_path = path.with_name(f"neko.project-guide.{language}.json")
+            translation = decode_pack_bytes(_read_bounded(translation_path))
+            if translation.pack_id != translation_path.stem or len(translation.entries) != len(pack.entries):
+                raise KnowledgePackError("invalid_project_guide_translation")
+            # The language editions use the same topic order. Carry existing
+            # per-card opt-outs across the one-time multilingual upgrade.
+            if previous and previous.disabled_titles:
+                disabled.update(localized.key for original, localized in zip(pack.entries, translation.entries)
+                                if original.key in previous.disabled_titles)
+            entries.extend(translation.entries)
+        if len({entry.key for entry in entries}) != len(entries):
+            raise KnowledgePackError("duplicate_title")
+        source = replace(pack.source, name="N.E.K.O. 使用指南 / User Guide · 中文 / English / 日本語 / 한국어 / Русский")
+        pack = replace(pack, entries=tuple(entries), source=source)
+        raw = canonical_pack_bytes(pack)
+        fit = self._chunk_fit()
+        chunks = _count_admitted_chunks(pack, fit=fit)
+        self._check_commit_capacity(pack, chunks, len(raw), self._active_job_files())
+        now = utc_now()
+        if previous is None:
+            record = PackRecord(
+                pack_id=pack.pack_id, pack_sha256=pack_sha256(raw), source=source,
+                declared_material_type=pack.material_type, entries=len(entries), chunks=chunks,
+                enabled=True, auto_context=True, origin="builtin", installed_at=now, updated_at=now,
+            )
+        else:
+            record = replace(
+                previous, pack_sha256=pack_sha256(raw), source=source, entries=len(entries), chunks=chunks,
+                disabled_titles=tuple(sorted(disabled)), updated_at=now,
+            )
+        registry = replace(self._registry.with_pack(record), project_guide_initialized=True)
+        raw_path = self.root / PACKS_DIR / record.file_name
+        atomic_write_bytes(raw_path, raw)
+        try:
+            actual = self._store.replace_pack(pack, pack_sha256=record.pack_sha256, disabled_keys=disabled, fit=fit)
+            if actual != chunks:
+                raise KnowledgeUnavailable("knowledge_error")
+            save_registry(self.root, registry)
+        except Exception:
+            self._restore_index_blocking(pack.pack_id, previous)
+            raw_path.unlink(missing_ok=True)
+            raise
+        self._publish_registry(registry)
+        self._broken_packs = tuple(key for key in self._broken_packs if key != pack.pack_id)
 
     def _load_jobs_blocking(self) -> None:
         """Reconcile durable task facts against the registry's sole commit point."""

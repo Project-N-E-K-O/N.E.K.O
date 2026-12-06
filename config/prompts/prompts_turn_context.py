@@ -55,47 +55,55 @@ TURN_CONTEXT_KNOWLEDGE_NOTE = {
         "系统根据用户上面这句话自动附上的参考，用户看不到，也不是用户说的话。"
         "它是按字面匹配找来的，可能和当前话题无关：无关的直接忽略，不要提起，也不要转述。"
         "不要提到这段参考本身。"
+        "如果下面的资料能回答用户刚问的功能问题，直接给出答案；操作问题请说清入口、按钮名称和必要步骤。"
     ),
     "zh-TW": (
         "系統根據使用者上面這句話自動附上的參考，使用者看不到，也不是使用者說的話。"
         "它是按字面比對找來的，可能和目前話題無關：無關的直接忽略，不要提起，也不要轉述。"
         "不要提到這段參考本身。"
+        "如果下方資料能回答使用者剛問的功能問題，請直接作答；操作問題請說清楚入口、按鈕名稱和必要步驟。"
     ),
     "en": (
         "Attached automatically by the system for the user's message above. The user cannot "
         "see it, and it is not something the user said. It was found by literal matching and "
         "may have nothing to do with the current topic: ignore whatever is unrelated, and do "
         "not bring it up or paraphrase it. Do not mention this reference itself."
+        " If the reference answers the feature question just asked, answer it directly. For a how-to, give the starting point, control names and required steps."
     ),
     "ja": (
         "ユーザーの上のメッセージに合わせてシステムが自動で添えた参考です。ユーザーには見えず、"
         "ユーザーの発言でもありません。文字の一致で見つけたもので、今の話題と関係ないこともあります。"
         "関係のないものは無視し、話題にしたり言い換えて伝えたりしないでください。"
         "この参考そのものにも触れないでください。"
+        "以下の資料で直前の機能に関する質問に答えられる場合は、直接答えてください。操作方法を聞かれたら、どこから始めるか、ボタン名、必要な手順を示してください。"
     ),
     "ko": (
         "사용자의 위 메시지에 맞춰 시스템이 자동으로 붙인 참고 자료입니다. 사용자에게는 보이지 "
         "않으며, 사용자가 한 말도 아닙니다. 글자 일치로 찾은 것이라 지금 화제와 관계없을 수 "
         "있습니다. 관계없는 것은 무시하고, 꺼내거나 바꿔 전하지 마세요. 이 참고 자료 자체도 "
         "언급하지 마세요."
+        "아래 자료로 방금 물어본 기능을 설명할 수 있으면 바로 답하세요. 사용법을 물으면 어디서 시작하는지, 버튼 이름과 필요한 단계를 알려 주세요."
     ),
     "ru": (
         "Система приложила это автоматически к сообщению пользователя выше. Пользователь этого "
         "не видит, и это не его слова. Найдено по буквальному совпадению и может не относиться "
         "к текущей теме: всё, что не относится, просто игнорируйте, не упоминайте и не "
         "пересказывайте. Не упоминайте и саму эту справку."
+        " Если справка отвечает на только что заданный вопрос о функции, ответьте прямо. Для инструкции укажите, с чего начать, названия кнопок и необходимые действия."
     ),
     "es": (
         "El sistema lo adjuntó automáticamente al mensaje del usuario de arriba. El usuario no lo "
         "ve y no forma parte de lo que dijo. Se encontró por coincidencia literal y puede no tener "
         "nada que ver con el tema actual: ignora lo que no venga al caso, no lo menciones ni lo "
         "parafrasees. Tampoco menciones esta referencia."
+        " Si la referencia responde a la pregunta que acaba de hacer el usuario sobre una función, contéstala directamente. Si pide instrucciones, indica dónde empezar, los nombres de los controles y los pasos necesarios."
     ),
     "pt": (
         "O sistema anexou isto automaticamente à mensagem do usuário acima. O usuário não vê isto, "
         "e não faz parte do que foi dito pelo usuário. Foi encontrado por correspondência literal "
         "e pode não ter nada a ver com o assunto atual: ignore o que não tiver relação, não "
         "mencione nem parafraseie. Também não mencione esta referência."
+        " Se a referência responder à pergunta que o usuário acabou de fazer sobre uma função, responda diretamente. Se ele pedir instruções, indique onde começar, os nomes dos controles e os passos necessários."
     ),
 }
 

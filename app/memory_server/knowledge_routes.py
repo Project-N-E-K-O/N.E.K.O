@@ -59,6 +59,7 @@ from starlette.requests import ClientDisconnect
 from starlette.formparsers import MultiPartParser, MultiPartException
 
 from memory._embeddings.schema import EmbeddingPurpose
+from services.knowledge.querying import MAX_QUERY_BUDGET_MS
 from services.knowledge.service import MAX_PENDING_IMPORTS, KnowledgeService, KnowledgeUnavailable
 from services.knowledge.models import KnowledgePackError
 from services.knowledge.subscriptions import (
@@ -219,7 +220,8 @@ async def start_knowledge_runtime(knowledge_root: Path) -> None:
         return
     try:
         embedding_service = await asyncio.to_thread(_resolve_embedding_service)
-        service = KnowledgeService(Path(knowledge_root), embedder=_SharedEmbedder(embedding_service))
+        guide = Path(__file__).resolve().parents[2] / "assets" / "knowledge" / "neko.project-guide.zh-cn.json"
+        service = KnowledgeService(Path(knowledge_root), embedder=_SharedEmbedder(embedding_service), project_guide=guide)
         _service = service
         await service.start()
     except Exception as exc:
@@ -362,6 +364,16 @@ async def knowledge_turn_context(request: Request):
     budget_ms = payload.get("budget_ms", 1_000)
     if not isinstance(budget_ms, int) or isinstance(budget_ms, bool):
         budget_ms = 1_000
+    # A first turn can arrive while the bundled pack is being indexed. Share
+    # the caller's deadline and leave startup running if the caller goes away.
+    startup = _start_task
+    if startup is not None and not startup.done():
+        clock = asyncio.get_running_loop().time
+        deadline = clock() + min(max(budget_ms, 50), MAX_QUERY_BUDGET_MS) / 1000
+        await asyncio.wait({startup}, timeout=max(0, deadline - clock()))
+        budget_ms = int((deadline - clock()) * 1000)
+        if not startup.done() or budget_ms < 50:
+            return _failure("knowledge_starting", 503)
     excluded = payload.get("exclude_card_ids")
     exclude_card_ids = (
         [card_id for card_id in excluded if isinstance(card_id, str)][:_TURN_CONTEXT_MAX_EXCLUDED]

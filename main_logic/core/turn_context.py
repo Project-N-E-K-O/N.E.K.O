@@ -76,7 +76,7 @@ class TurnContextMixin:
                 language=getattr(self, "user_language", None),
                 exclude_card_ids=session.resident_turn_context_ids(),
                 exclude_memory_ids=exclude_memory_ids,
-                knowledge_available=public_knowledge.tool_available(),
+                knowledge_available=public_knowledge.should_request_turn_context(),
                 session_started_at=started_at.timestamp() if started_at else None,
                 settings_loader=_core_facade.aload_global_conversation_settings,
                 started=started,
