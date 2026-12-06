@@ -171,6 +171,9 @@ def test_choice_rules_handle_conflicting_requests_and_incomplete_metadata():
     assert resolve_choices("enable auto renewal here. do not enable auto renewal there.", members, set()) == ({7, 8}, set())
     assert resolve_choices("do not enable auto renewal", members, {7}) == ({7}, {8})
 
+    members[7] += ("match:sentence-start",)
+    assert resolve_choices("unsure whether to enable auto renewal", members, set()) == (set(), {7, 8})
+    assert resolve_choices("ready? enable auto renewal", members, set()) == ({7}, {8})
     members[7] += ("match:unless-followed-by:later",)
     assert resolve_choices("enable auto renewal later", members, set()) == (set(), {7, 8})
     assert resolve_choices("enable auto renewal today", members, set()) == ({7}, {8})

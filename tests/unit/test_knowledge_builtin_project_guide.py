@@ -90,7 +90,22 @@ async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_pat
         await routes.stop_knowledge_runtime()
 
 
+def test_korean_proactive_chat_instructions_use_the_popup_label():
+    locale = json.loads((GUIDES.parents[1] / "static/locales/ko.json").read_text(encoding="utf-8"))
+    label = locale["settings"]["toggles"]["proactiveChat"]
+    cards = json.loads((GUIDES / "neko.project-guide.ko.json").read_text(encoding="utf-8"))["entries"]
+    topics = {translation(card["tags"])[0]: card for card in cards}
+    for topic in ("guide-033", "guide-043"):
+        assert label in topics[topic]["summary"]
+        assert label in topics[topic]["content"]
+    assert all("사전 예방적 채팅" not in card[field] for card in cards for field in ("summary", "content"))
+
+
 @pytest.mark.parametrize(("language", "question", "expected"), [
+    ("en", "I don't think I want her to see my screen.", None),
+    ("en", "I'm not sure if I want her to see my screen.", None),
+    ("en", "I want her to see my screen.", "Allowing automatic screen viewing"),
+    ("en", "That's settled. How do I allow her to watch my desktop?", "Allowing automatic screen viewing"),
     ("ja", "画面の自動認識について、画面を見るのを止めたいわけではないです。", None),
     ("ja", "自分で画面を見るのを許可したいわけではない", None),
     ("ja", "画面の自動認識について、画面を見るのを止めたい", "プライバシーモードの働き"),
