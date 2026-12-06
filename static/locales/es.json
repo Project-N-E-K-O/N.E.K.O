@@ -1599,6 +1599,7 @@
             "standardcompute": "Standard Compute (enrutador de modelos)",
             "cheaperinference": "Cheaper Inference (pasarela de modelos)",
             "martllm": "MartLLM (pasarela de modelos)",
+            "worldrouter": "WorldRouter (pasarela multimodelo)",
             "vllm_omni": "vLLM-Omni (TTS)",
             "gptsovits": "GPT-SoVITS (autoalojado)"
         },
@@ -1682,6 +1683,7 @@
             "standardcompute": "Standard Compute (enrutador de modelos)",
             "cheaperinference": "Cheaper Inference (pasarela de modelos)",
             "martllm": "MartLLM",
+            "worldrouter": "WorldRouter (pasarela multimodelo)",
             "vllm_omni": "vLLM-Omni (TTS)"
         },
         "freeVersionNoApiKey": "La versión gratuita no requiere clave API",

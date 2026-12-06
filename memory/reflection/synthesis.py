@@ -25,6 +25,7 @@ from datetime import datetime, timedelta
 
 
 from memory.evidence import (
+    awaits_user_signal,
     count_fact_sources,
     initial_reinforcement_from_importance,
     is_ai_disclosure,
@@ -63,6 +64,7 @@ from memory.introspection import (
     retirement_blocks_restatement,
 )
 
+from memory.facts.recheck_manual import SYNTHESIS_CARRIED_KEY
 from utils.cloudsave_runtime import assert_cloudsave_writable
 from utils.file_utils import atomic_write_json_async
 
@@ -82,6 +84,38 @@ from .similarity import ascore_against_queries, vectors_ready
 # row is history; once the copy is rewritten or archived it must not absorb
 # new facts.
 _IMPRESSION_REFLECTION_STATUSES = ('pending', 'confirmed')
+
+
+def _fresh_fact_count(facts: list[dict]) -> int:
+    """How many of ``facts`` no synthesis batch has passed over yet.
+
+    Only these start a batch (``MIN_FACTS_FOR_REFLECTION``); a fact carried
+    over from an earlier batch rides along with the next one instead, so
+    carrying adds no synthesis call.
+    """
+    return sum(
+        1 for f in facts
+        if isinstance(f, dict) and not f.get(SYNTHESIS_CARRIED_KEY)
+    )
+
+
+def _landed_fact_ids(drafts: list[dict]) -> set[str]:
+    """Ids of the batch facts the landed drafts of an answer rest on.
+
+    A draft landed if it restated an existing impression (``covered``) or
+    has text (written, or the same text as one written). A draft without
+    usable ``based_on`` rests on the whole batch, which then absorbs
+    everything as before.
+    """
+    used: set[str] = set()
+    for draft in drafts:
+        if not (draft.get('covered') or draft.get('text')):
+            continue
+        used.update(
+            f.get('id') for f in draft.get('supporting') or ()
+            if isinstance(f, dict) and f.get('id')
+        )
+    return used
 
 
 def _oldest_fact_time(facts: list[dict]) -> str | None:
@@ -158,9 +192,10 @@ def _supporting_facts(based_on, facts: list[dict]) -> list[dict]:
 
     ``based_on`` holds 1-based numbers of the numbered fact list. Unusable
     entries are ignored; with none usable (field missing, older prompt, bad
-    shape) the whole batch counts, as before the field existed. Only the
-    head-start score and ``fact_source_counts`` use this; the reflection
-    still absorbs the whole batch (``source_fact_ids``).
+    shape) the whole batch counts, as before the field existed. Besides the
+    head-start score and ``fact_source_counts``, it decides which facts the
+    batch absorbs: the ones no line rests on are carried to the next batch
+    once (``ReflectionEngine._amark_synthesis_batch``).
     """
     if not isinstance(based_on, list):
         return list(facts)
@@ -263,7 +298,7 @@ class SynthesisMixin:
 
         ready = [
             bucket for bucket in grouped.values()
-            if len(bucket['facts']) >= MIN_FACTS_FOR_REFLECTION
+            if _fresh_fact_count(bucket['facts']) >= MIN_FACTS_FOR_REFLECTION
         ]
         if not ready:
             return []
@@ -324,11 +359,12 @@ class SynthesisMixin:
              (_reflection_id_from_facts).
           2. Before the LLM call, check: if the id for this batch of unabsorbed
              facts already exists in reflections.json → skip the LLM and only
-             re-run mark_absorbed (idempotent).
+             replay the batch's accounting from the saved lines (idempotent).
           3. save_reflections also dedups by id, guarding against concurrent
              synth double-writes.
-          4. Always amark_absorbed at the end, so a restart re-run after "save
-             succeeded but mark failed" really flips the facts' absorbed to True.
+          4. Always account for the batch at the end (absorb the facts a
+             landed line rests on, carry the rest once), so a restart re-run
+             after "save succeeded but mark failed" still settles the facts.
 
         Concurrency (C3 refactor + thinking): the LLM call is outside the lock.
         The lock only guards the tens-of-milliseconds critical section of
@@ -361,7 +397,7 @@ class SynthesisMixin:
             unabsorbed = await self._fact_store.aget_unabsorbed_facts(
                 lanlan_name, subject=memory_subject,
             )
-        if len(unabsorbed) < MIN_FACTS_FOR_REFLECTION:
+        if _fresh_fact_count(unabsorbed) < MIN_FACTS_FOR_REFLECTION:
             return []
 
         # Backoff keys cover **all** unabsorbed facts, computed before capping.
@@ -379,9 +415,12 @@ class SynthesisMixin:
         from config import REFLECTION_SYNTHESIS_FACTS_MAX
         from memory.facts import safe_importance
         if len(unabsorbed) > REFLECTION_SYNTHESIS_FACTS_MAX:
+            # Facts no batch has shown go first: they are what started this
+            # one, and carried facts must not push them to another call.
             unabsorbed = sorted(
                 unabsorbed,
                 key=lambda f: (
+                    bool(f.get(SYNTHESIS_CARRIED_KEY)),
                     -safe_importance(f),
                     str(f.get('created_at') or ''),
                 ),
@@ -397,12 +436,25 @@ class SynthesisMixin:
         # Unlocked advisory checks avoid unnecessary inference; final
         # locked dedup repeats against concurrent writes during LLM calls.
         existing_reflections = await self.aload_reflections(lanlan_name)
-        existing = next((r for r in existing_reflections if _from_batch(r, rid)), None)
-        if existing is not None:
-            await self._fact_store.amark_absorbed(lanlan_name, source_fact_ids)
+        persisted = [r for r in existing_reflections if _from_batch(r, rid)]
+        if persisted:
+            # Replay the batch's accounting from the lines it saved: a fact
+            # only a covered skip used is carried once more instead of
+            # absorbed, never the reverse. A line that lists no facts rests on
+            # the whole batch, as before. Repeats of the same batch are no-ops.
+            used: set[str] = set()
+            for r in persisted:
+                rested_on = [
+                    fid for fid in r.get('source_fact_ids') or ()
+                    if isinstance(fid, str)
+                ]
+                used.update(rested_on or source_fact_ids)
+            await self._amark_synthesis_batch(
+                lanlan_name, source_fact_ids, used, batch_id=rid,
+            )
             logger.info(
                 f"[Reflection] {lanlan_name}: 检测到同批 facts 已合成过 reflection "
-                f"{rid}，跳过 LLM，补跑 mark_absorbed"
+                f"{rid}，跳过 LLM，按已保存的反思补记账"
             )
             return []
 
@@ -577,7 +629,10 @@ class SynthesisMixin:
         if not new_drafts:
             if covered_any:
                 await self._aclear_synth_backoff(lanlan_name, backoff_key)
-                await self._fact_store.amark_absorbed(lanlan_name, source_fact_ids)
+                await self._amark_synthesis_batch(
+                    lanlan_name, source_fact_ids, _landed_fact_ids(drafts),
+                    batch_id=rid,
+                )
                 return []
             await self._abump_synth_backoff(lanlan_name, backoff_key, "empty reflection text")
             return []
@@ -605,10 +660,14 @@ class SynthesisMixin:
             )
             if restated is not None:
                 self._store_as_restatement(lanlan_name, reflection, restated, now_iso)
-            built.append((reflection, draft['text'], restated, restatement_seen))
+            built.append((
+                reflection, draft['text'], restated, restatement_seen,
+                draft.get('supersedes') or [],
+            ))
 
         # ── Lock only reload + deduplicated append + save ──
         created: list[dict] = []
+        persisted_elsewhere = False
         async with self._get_alock(lanlan_name):
             if self._subject_forget_overlapped(
                 lanlan_name, memory_subject, forget_epoch,
@@ -625,11 +684,12 @@ class SynthesisMixin:
             # Reload against concurrent synthesis during inference, deduplicating IDs/appending current lists.
             reflections = await self.aload_reflections(lanlan_name)
             if any(_from_batch(r, rid) for r in reflections):
+                persisted_elsewhere = True
                 logger.info(
                     f"[Reflection] {lanlan_name}: 批次 {rid} 已被并发 synth 写入，跳过重复 append"
                 )
             else:
-                for reflection, text, restated, restatement_seen in built:
+                for reflection, text, restated, restatement_seen, supersedes in built:
                     if restated is None:
                         # Introspection may have retired a matching line after the
                         # unlocked check; reflections are retired under this lock.
@@ -643,6 +703,18 @@ class SynthesisMixin:
                             )
                     reflections.append(reflection)
                     created.append(reflection)
+                    # A line resting only on the AI's own words is held back
+                    # from the chat prompt until the user backs it; it must not
+                    # retire a line the prompt still shows.
+                    if (
+                        restated is None
+                        and supersedes
+                        and not awaits_user_signal(reflection)
+                    ):
+                        self._retire_superseded_locked(
+                            lanlan_name, reflection, supersedes, reflections,
+                            now_iso, subject=memory_subject,
+                        )
                 await self.asave_reflections(lanlan_name, reflections)
 
         # Reflection persisted by us or another writer: clear the full-set synthesis
@@ -650,10 +722,16 @@ class SynthesisMixin:
         # reentrant deadlock.
         await self._aclear_synth_backoff(lanlan_name, backoff_key)
 
-        # Always mark_absorbed idempotently, covering crashes after save before this step.
-        # The whole batch is absorbed, including facts no line rested on.
+        # Always mark idempotently, covering crashes after save before this step.
+        # Facts a landed line rests on are absorbed; the rest get one more batch.
+        # A concurrent run that persisted this batch first accounts for it from
+        # its own lines; ours were discarded, so they decide nothing.
         # fact_store owns locks; reflection locking unnecessary.
-        await self._fact_store.amark_absorbed(lanlan_name, source_fact_ids)
+        if not persisted_elsewhere:
+            await self._amark_synthesis_batch(
+                lanlan_name, source_fact_ids, _landed_fact_ids(drafts),
+                batch_id=rid,
+            )
 
         # Concurrent branches persisted another object's version: return nothing
         # rather than unpersisted ghost reflections (returns are reflections
@@ -669,6 +747,27 @@ class SynthesisMixin:
             if memory_subject is None:
                 print(f"[Reflection] {lanlan_name}: 新反思 {reflection['id']}: {reflection['text'][:50]}...")
         return created
+
+    async def _amark_synthesis_batch(
+        self, lanlan_name: str, source_fact_ids: list[str], used: set[str],
+        *, batch_id: str,
+    ) -> None:
+        """Absorb the batch facts a landed line rests on; carry the rest once.
+
+        ``used`` comes from ``_landed_fact_ids``. A fact no landed line rests
+        on -- say a correction the model did not pick up -- is not absorbed
+        yet: ``FactStore.mark_synthesis_leftover`` keeps it for the next batch
+        once, then absorbs it; ``batch_id`` makes a second accounting of the
+        same batch (a concurrent run, or a replay) count once.
+        """
+        absorbed = [fid for fid in source_fact_ids if fid in used]
+        leftover = [fid for fid in source_fact_ids if fid not in used]
+        if absorbed:
+            await self._fact_store.amark_absorbed(lanlan_name, absorbed)
+        if leftover:
+            await self._fact_store.amark_synthesis_leftover(
+                lanlan_name, leftover, batch_id,
+            )
 
     def _parse_synthesis_draft(
         self, lanlan_name: str, item: dict, unabsorbed: list[dict],
@@ -739,6 +838,11 @@ class SynthesisMixin:
             subject_label = None
         return {
             'skip_key': skip_key,
+            # A restatement retires nothing: only a new line can overturn one.
+            'supersedes': (
+                [] if skip_key is not None
+                else self._synthesis_supersedes(item, impression_candidates)
+            ),
             'text': reflection_text,
             'entity': reflection_entity,
             'relation_type': rel_type,
@@ -812,7 +916,7 @@ class SynthesisMixin:
             'entity': draft['entity'],
             'status': 'pending',  # pending | confirmed | denied | promoted | archived
             # The facts this line rests on (``based_on``, else the whole
-            # batch); the whole batch is absorbed either way.
+            # batch); the batch absorbs these, the rest are carried once.
             'source_fact_ids': supporting_ids,
             # The batch it was synthesized from: lines of one batch share it,
             # and the idempotency checks look for it.
@@ -1087,14 +1191,13 @@ class SynthesisMixin:
 
         from utils.prompt_fence import fence_safe
         from utils.tokenize import take_lines_within_token_budget, truncate_to_tokens
-        lines = [
-            f"[{pool[i][0]}] "
-            + fence_safe(truncate_to_tokens(
-                str(pool[i][2].get('text') or '').strip(),
-                REFLECTION_TEXT_MAX_TOKENS,
-            ))
-            for i in ranked
-        ]
+        lines = []
+        for i in ranked:
+            full_text = str(pool[i][2].get('text') or '').strip()
+            shown_text = truncate_to_tokens(full_text, REFLECTION_TEXT_MAX_TOKENS)
+            # A line the model saw only part of cannot be superseded whole.
+            pool[i][1]['shown_whole'] = shown_text == full_text
+            lines.append(f"[{pool[i][0]}] " + fence_safe(shown_text))
         lines, _dropped = take_lines_within_token_budget(
             lines, REFLECTION_EXISTING_IMPRESSIONS_MAX_TOKENS,
         )
@@ -1109,6 +1212,53 @@ class SynthesisMixin:
             + f"{get_reflection_existing_impressions_note(prompt_lang)}\n\n"
         )
         return block, candidates
+
+    @staticmethod
+    def _retire_superseded_locked(
+        lanlan_name: str, reflection: dict, targets: list[dict],
+        reflections: list[dict], now_iso: str, *, subject=None,
+    ) -> list[str]:
+        """Retire the reflections a new line overturns; call under the lock.
+
+        A target is retired only while it is still the active line the model
+        saw: same text, pending or confirmed, not retired yet, same subject.
+        It stays on disk with the usual retirement marker (issue
+        ``contradiction``, which does not block a later restatement) plus
+        ``superseded_by``; dropping the marker brings it back. The new line
+        records the ids in ``supersedes``. Returns the retired ids.
+        """
+        from memory.scopes import entry_matches_subject
+
+        by_id = {
+            r.get('id'): r for r in reflections
+            if isinstance(r, dict) and r.get('id')
+        }
+        retired: list[str] = []
+        for target in targets:
+            entry = by_id.get(target['id'])
+            if (
+                entry is None
+                or entry is reflection
+                or entry.get('status') not in _IMPRESSION_REFLECTION_STATUSES
+                or entry.get('text') != target['text']
+                or is_permanently_suppressed(entry)
+                or not entry_matches_subject(entry, subject)
+            ):
+                continue
+            marker = build_permanent_suppression(
+                'superseded by a newer reflection', now_iso,
+                issue='contradiction',
+            )
+            marker['superseded_by'] = reflection['id']
+            entry[PERMANENT_SUPPRESSION_KEY] = marker
+            retired.append(entry['id'])
+        if retired:
+            reflection['supersedes'] = retired
+            logger.info(
+                f"[Reflection] {lanlan_name}: 新反思 {reflection['id']} 推翻了 "
+                f"{len(retired)} 条旧反思，已退役: {retired}"
+            )
+        return retired
 
     @staticmethod
     def _store_as_restatement(
@@ -1205,6 +1355,42 @@ class SynthesisMixin:
             if score is not None and score >= best_score:
                 best_key, best_score = key, score
         return best_key
+
+    @staticmethod
+    def _synthesis_supersedes(result: dict, candidates: dict[str, dict]) -> list[dict]:
+        """The shown reflections a new memory says it overturns.
+
+        ``supersedes`` lists candidate ids copied from the existing-impressions
+        block. Only reflections of this batch's candidate set shown whole
+        count (the model cannot carry over what it did not see of a cut
+        line); persona lines, unknown ids and malformed values are ignored,
+        so a bad answer retires nothing. Each target keeps the text the model saw, which the
+        save rechecks.
+        """
+        raw = result.get('supersedes')
+        if not candidates or raw is None:
+            return []
+        if isinstance(raw, str):
+            raw = [raw]
+        if not isinstance(raw, list):
+            return []
+        targets: list[dict] = []
+        seen: set[str] = set()
+        for value in raw:
+            if not isinstance(value, str):
+                continue
+            key = value.strip().strip('[]').strip()
+            target = candidates.get(key)
+            if (
+                target is None
+                or target.get('kind') != 'reflection'
+                or not target.get('shown_whole', True)
+                or target['id'] in seen
+            ):
+                continue
+            seen.add(target['id'])
+            targets.append(target)
+        return targets
 
     @staticmethod
     def _synthesis_skip_key(result: dict, candidates: dict[str, dict]) -> str | None:

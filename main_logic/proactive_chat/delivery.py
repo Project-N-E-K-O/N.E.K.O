@@ -584,6 +584,10 @@ async def _record_committed_delivery(
                 "reflection_ids": list(surfaced_reflection_ids),
                 "commitment_ids": commitment_ids,
             }
+            if surfaced_reflection_ids:
+                # Only the reflections this line brings up wait for the
+                # user's feedback; the rest were offered but not said.
+                surfaced_payload["spoken_text"] = response_text
             if clarification_ids:
                 surfaced_payload["clarification_ids"] = clarification_ids
             await memory_client.post(

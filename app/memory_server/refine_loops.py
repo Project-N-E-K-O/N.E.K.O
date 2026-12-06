@@ -1275,7 +1275,9 @@ async def _periodic_reflection_synthesis_loop():
 
     Gating relies entirely on what's built into
     ``reflection_engine.synthesize_reflections``:
-      - ``len(unabsorbed) < MIN_FACTS_FOR_REFLECTION (=5)`` → returns [] directly
+      - fewer than ``MIN_FACTS_FOR_REFLECTION (=5)`` unabsorbed facts no batch
+        has shown yet → returns [] directly (facts carried over from a batch
+        ride along with the next one and do not count)
       - same batch of source_fact_ids → same-rid idempotent short-circuit; no LLM
         call when there are no new facts
       - ``REFLECTION_SYNTHESIS_FACTS_MAX (=20)`` caps single-run input size
