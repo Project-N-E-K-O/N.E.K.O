@@ -587,22 +587,27 @@ def _contrast_ratio(foreground: str, background: str) -> float:
     return (lighter + 0.05) / (darker + 0.05)
 
 
+def _css_hex(declarations: str, prop_pattern: str, selector: str) -> str | None:
+    match = re.search(prop_pattern + r":\s*(#[0-9A-Fa-f]{6})\b", declarations)
+    if match is None and re.search(prop_pattern + r":", declarations):
+        raise AssertionError(f"{selector} 的颜色不是六位十六进制，这条测试算不了对比度，请同步改测试")
+    return match.group(1) if match else None
+
+
 def test_card_maker_dark_active_panel_tab_text_stays_readable():
     styles = CARD_MAKER_CSS.read_text(encoding="utf-8")
-    hex_color = r"(#[0-9A-Fa-f]{6})\b"
 
     _, day_active = _css_rule(styles, ".panel-tab.active")
-    background = re.search(r"background:\s*" + hex_color, day_active).group(1)
-    dark_base_at, _ = _css_rule(styles, '[data-theme="dark"] .panel-tab')
+    background = _css_hex(day_active, r"background", ".panel-tab.active")
+    assert background, ".panel-tab.active 缺少选中底色"
     dark_hover_at, _ = _css_rule(styles, '[data-theme="dark"] .panel-tab:hover')
     dark_active_at, dark_active = _css_rule(styles, '[data-theme="dark"] .panel-tab.active')
 
-    # 三条夜间规则优先级相同，只能靠先后：选中态写在前面，字色又会被常态或悬停盖回灰色
-    assert dark_active_at > max(dark_base_at, dark_hover_at)
-    dark_background = re.search(r"background:\s*" + hex_color, dark_active)
-    if dark_background:
-        background = dark_background.group(1)
-    color = re.search(r"(?<![-\w])color:\s*" + hex_color, dark_active).group(1)
+    # 夜间选中态和夜间悬停优先级相同（0,3,0），只能靠先后：写在悬停前面，悬停时字色又被盖成浅灰
+    assert dark_active_at > dark_hover_at
+    background = _css_hex(dark_active, r"background", "夜间 .panel-tab.active") or background
+    color = _css_hex(dark_active, r"(?<![-\w])color", "夜间 .panel-tab.active")
+    assert color, "夜间 .panel-tab.active 缺少字色，会被夜间常态的灰字盖掉"
     assert _contrast_ratio(color, background) >= 4.5, (color, background)
 
 

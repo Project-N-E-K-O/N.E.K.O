@@ -4827,7 +4827,7 @@
         "templateLibraryEmpty": "テンプレートはまだありません。取り込むとここに表示されます。",
         "templateInUse": "使用中",
         "removeTemplate": "削除",
-        "templateSwitched": "模板を切り替えました",
+        "templateSwitched": "テンプレートを切り替えました",
         "templateImportHint": "Spineのスケルトン、アトラス、参照するすべてのPNGテクスチャを含むZIPを選択してください。",
         "previewTitle": "プレビュー",
         "undo": "元に戻す",
