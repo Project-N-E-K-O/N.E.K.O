@@ -375,6 +375,8 @@ class Paced:
                 self.rate_limited += 1
                 await self._sleep(delay)
                 delay *= 2
+        # Every attempt either returned or raised above.
+        raise AssertionError("unreachable: the last attempt re-raises")
 
     async def astream(self, messages: list, **kwargs: Any) -> AsyncIterator[Any]:
         async def collect():

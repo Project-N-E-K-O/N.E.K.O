@@ -1664,6 +1664,11 @@ class TurnMixin:
         # A turn she started herself stays hers under the new id.
         if previous_speech_id and getattr(self, "_assistant_turn_speech_id", None) == previous_speech_id:
             self._assistant_turn_speech_id = self.current_speech_id
+        # The same turn for the toolkit too: a play still looking up its song
+        # under the old id is not stale (ToolCallingMixin._toolkit_turn_lineage).
+        remember = getattr(self, "_remember_bounded", None)
+        if previous_speech_id and self.current_speech_id and callable(remember):
+            remember("_tool_continued_from", str(self.current_speech_id), str(previous_speech_id))
 
     def _reply_turn_is_current(self, reply_turn: _ReplyTurn) -> bool:
         """Does this reply still own the host's turn?
