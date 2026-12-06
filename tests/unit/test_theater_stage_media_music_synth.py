@@ -294,19 +294,14 @@ def test_find_music_synth_ignores_symlinked_generation_dir(tmp_path):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize('use_fallback', [False, True])
 def test_is_symlink_or_reparse_point_allows_onedrive_cloud_and_blocks_links(
-    tmp_path, monkeypatch, use_fallback
+    tmp_path, monkeypatch
 ):
     import stat as stat_mod
-    import sys
     from types import SimpleNamespace
 
     sample = tmp_path / 'cloud_file.py'
     sample.write_text('# cloud\n', encoding='utf-8')
-
-    if use_fallback:
-        monkeypatch.setitem(sys.modules, 'plugin.utils.long_path', None)
 
     monkeypatch.setattr(os.path, 'islink', lambda _p: False)
     if hasattr(os.path, 'isjunction'):

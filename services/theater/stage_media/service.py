@@ -24,11 +24,13 @@ Data lives under ``theater_root(config_manager) / "stage"``:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
 import re
 import stat
+import sys
 import threading
 import time
 import unicodedata
@@ -63,7 +65,7 @@ _REPARSE_ATTR = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)
 _LX_SYMLINK_REPARSE_TAG = 0xA000001D
 
 
-def _fallback_is_symlink_or_junction(path):
+def _is_symlink_or_reparse_point(path):
     try:
         if os.path.islink(path):
             return True
@@ -88,25 +90,6 @@ def _fallback_is_symlink_or_junction(path):
         )
         return reparse_tag in link_tags
     return True
-
-
-def _is_symlink_or_reparse_point(path):
-    try:
-        from plugin.utils.long_path import is_symlink_or_junction
-    except ImportError:
-        return _fallback_is_symlink_or_junction(path)
-    if is_symlink_or_junction(path):
-        return True
-    reparse_attr = getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0) or _REPARSE_ATTR
-    if reparse_attr:
-        try:
-            meta = os.lstat(path)
-        except OSError:
-            return False
-        attrs = getattr(meta, 'st_file_attributes', 0) or 0
-        if (attrs & reparse_attr) and getattr(meta, 'st_reparse_tag', 0) == _LX_SYMLINK_REPARSE_TAG:
-            return True
-    return False
 
 
 def _normalize_rel_key(rel_path):
@@ -166,32 +149,133 @@ def _safe_resolve_user_plugin_dir(exec_root, rel_code_path):
     return cursor
 
 
+def _normalize_absolute_path(raw):
+    value = str(raw or '').strip()
+    if not value:
+        return None
+    try:
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            return None
+        return path.resolve(strict=False)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _standard_runtime_root():
+    app_name = 'N.E.K.O'
+    if sys.platform == 'win32':
+        base = os.environ.get('LOCALAPPDATA') or os.environ.get('APPDATA')
+        if base:
+            return Path(base).expanduser().resolve(strict=False) / app_name
+        return Path.home() / 'AppData' / 'Local' / app_name
+    if sys.platform == 'darwin':
+        return Path.home() / 'Library' / 'Application Support' / app_name
+    xdg_data_home = os.environ.get('XDG_DATA_HOME')
+    base = Path(xdg_data_home).expanduser() if xdg_data_home else Path.home() / '.local' / 'share'
+    return base.resolve(strict=False) / app_name
+
+
+def _resolve_active_runtime_data_root():
+    """Mirror L4 runtime data root resolution without violating L2 -> L4 layering."""
+    selected_root = _normalize_absolute_path(os.environ.get('NEKO_STORAGE_SELECTED_ROOT'))
+    if selected_root is not None:
+        return selected_root
+    anchor_root = _normalize_absolute_path(os.environ.get('NEKO_STORAGE_ANCHOR_ROOT')) or _standard_runtime_root()
+    try:
+        payload = json.loads((anchor_root / 'state' / 'storage_policy.json').read_text(encoding='utf-8'))
+    except Exception:  # noqa: BLE001
+        payload = None
+    if isinstance(payload, dict):
+        policy_root = _normalize_absolute_path(payload.get('selected_root'))
+        if policy_root is not None:
+            return policy_root
+    return anchor_root
+
+
+def _filesystem_is_case_insensitive(path: Path) -> bool:
+    probe = path
+    while not probe.exists() and probe.parent != probe:
+        probe = probe.parent
+    while probe.parent != probe:
+        name = probe.name
+        for index, character in enumerate(name):
+            swapped = character.swapcase()
+            if swapped == character:
+                continue
+            alternate = probe.with_name(f'{name[:index]}{swapped}{name[index + 1:]}')
+            try:
+                return os.path.samefile(probe, alternate)
+            except OSError:
+                return False
+        probe = probe.parent
+    return False
+
+
+def _normalise_unicode_path_identity(path: Path) -> str:
+    comparable = os.path.normpath(str(path))
+    nfc = unicodedata.normalize('NFC', comparable)
+    for alternate in {nfc, unicodedata.normalize('NFD', comparable)}:
+        if alternate == comparable:
+            continue
+        try:
+            if os.path.samefile(comparable, alternate):
+                return nfc
+        except OSError:
+            continue
+    return comparable
+
+
+def _comparable_path_identity(path: Path) -> str:
+    resolved = path.expanduser().resolve(strict=False)
+    comparable = _normalise_unicode_path_identity(resolved)
+    if _filesystem_is_case_insensitive(resolved):
+        comparable = comparable.casefold()
+    return comparable
+
+
+def _compute_exec_root_scope(config_root: Path) -> str:
+    """Compute the same 16-hex scope hash as host_state_store.compute_exec_root_scope."""
+    comparable = _comparable_path_identity(Path(config_root))
+    return hashlib.sha256(comparable.encode('utf-8')).hexdigest()[:16]
+
+
 def _resolve_music_synth_locations(root):
     """Return ``(exec_root, host_state_path)`` for ``root``.
 
-    Honours ``NEKO_PLUGIN_HOST_STATE_PATH`` / ``PLUGIN_CONFIG_ROOT`` only when
-    ``root`` matches the active runtime data root so standalone ``find_music_synth``
-    calls on arbitrary directories remain isolated.
+    Honours ``NEKO_PLUGIN_HOST_STATE_PATH`` / ``NEKO_PLUGIN_INSTALL_LOCK_PATH`` /
+    ``PLUGIN_CONFIG_ROOT`` only when ``root`` matches the active runtime data root
+    so standalone ``find_music_synth`` calls on arbitrary directories remain isolated.
     """
     default_exec_root = root / '.neko-plugin-installations' / 'plugins'
     default_host_state = root / 'plugin_host_state.json'
     host_state_override = os.environ.get('NEKO_PLUGIN_HOST_STATE_PATH', '').strip()
+    install_lock_override = os.environ.get('NEKO_PLUGIN_INSTALL_LOCK_PATH', '').strip()
     exec_root_override = os.environ.get('PLUGIN_CONFIG_ROOT', '').strip()
-    if not (host_state_override or exec_root_override):
+    if not (host_state_override or install_lock_override or exec_root_override):
         return default_exec_root, default_host_state
     try:
-        from plugin.sdk.shared.core.base_runtime import resolve_runtime_data_root
-        from plugin.server.infrastructure.host_state_store import resolve_host_state_location
-
-        if root.resolve(strict=False) != resolve_runtime_data_root().resolve(strict=False):
+        active_root = _resolve_active_runtime_data_root()
+        if _comparable_path_identity(root) != _comparable_path_identity(active_root):
             return default_exec_root, default_host_state
+
         exec_root = (
-            Path(exec_root_override).expanduser().resolve()
+            Path(exec_root_override).expanduser().resolve(strict=False)
             if exec_root_override
             else default_exec_root
         )
-        host_state_path, _scope = resolve_host_state_location(state_root=root / 'plugins')
-        return exec_root, host_state_path
+        if host_state_override:
+            return exec_root, Path(host_state_override).expanduser().resolve()
+        if install_lock_override:
+            lock_path = Path(install_lock_override).expanduser().resolve()
+            if lock_path.name == 'plugins.lock.json':
+                return exec_root, lock_path.with_name('plugin_host_state.json')
+            lock_scope = _compute_exec_root_scope(lock_path)
+            return exec_root, lock_path.with_name(f'plugin_host_state.{lock_scope}.json')
+        if _comparable_path_identity(exec_root) == _comparable_path_identity(default_exec_root):
+            return exec_root, default_host_state
+        scope = _compute_exec_root_scope(exec_root)
+        return exec_root, (root / f'plugin_host_state.{scope}.json').resolve(strict=False)
     except Exception:  # noqa: BLE001
         return default_exec_root, default_host_state
 
