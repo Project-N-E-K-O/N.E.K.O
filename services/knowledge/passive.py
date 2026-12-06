@@ -67,8 +67,10 @@ from utils.semantic_calibration import (
     probe_best_scores,
 )
 
-from .retrieval import SemanticMatch, named_in_text
+from .retrieval import SEMANTIC_THRESHOLD, SemanticMatch, named_in_text
 from .store import StoredEntry, VectorSnapshot
+from .text import query_tokens
+from .topics import TopicGroups, whole_names_only
 
 
 logger = logging.getLogger(__name__)
@@ -86,9 +88,64 @@ MAX_BACKGROUNDS = 16
 @dataclass(frozen=True, slots=True)
 class PassiveHit:
     entry_id: int
-    strength: int  # 3 named, 2 keywords + meaning, 1 meaning alone
+    strength: int  # 4 explicit choice, 3 named, 2 keywords + meaning, 1 meaning alone
     score: float
     semantic_chunk: int | None
+
+
+def _leading_topic(
+    matches: Mapping[int, SemanticMatch], topics: TopicGroups, window: Sequence[SemanticMatch],
+    threshold: float, lead: float,
+) -> int | tuple[str, str] | None:
+    distinct = topics.representatives(sorted(matches, key=lambda i: -matches[i].score))
+    best = [matches[i].score for i in distinct]
+    if len(best) == 1 and len(window) == PASSIVE_SEMANTIC_CANDIDATES:
+        # A full window of translations can hide a competing topic just below the cut.
+        best.append(min(match.score for match in window))
+    if leading_take(best, threshold=threshold, lead=lead, max_take=1):
+        return topics.key(distinct[0])
+    return None
+
+
+def recognition_candidate(
+    text: str, entries: Mapping[int, StoredEntry], usable: Collection[int],
+    semantic: Sequence[SemanticMatch], lexical_ids: Sequence[int], topics: TopicGroups,
+    language: str | None, background_high: float, lead: float,
+) -> tuple[SemanticMatch, str] | None:
+    """An authored question can confirm a clear document winner with keyword support."""
+    matches = {m.entry_id: m for m in semantic if m.entry_id in usable}
+    floor = max(SEMANTIC_THRESHOLD, background_high)
+    winner = _leading_topic(matches, topics, semantic, floor, lead)
+    if winner is None:
+        return None
+    lexical = topics.representatives(i for i in lexical_ids if i in usable)
+    if winner not in {topics.key(i) for i in lexical[:PASSIVE_LEXICAL_TOP]}:
+        return None
+    editions = (i for i, match in matches.items() if topics.key(i) == winner and match.score >= floor)
+    i = topics.representatives(editions, language)[0]
+    phrases = entries[i].terms.get("recognition")
+    if not phrases or whole_names_only(entries[i].tags):
+        return None
+    wanted = set(query_tokens(text))
+
+    def overlap(phrase: str) -> float:
+        tokens = set(query_tokens(phrase))
+        return len(wanted & tokens) / max(1, len(wanted | tokens))
+
+    phrase = max(phrases, key=overlap)
+    return (matches[i], phrase) if overlap(phrase) else None
+
+
+def recognition_bar(material_type: str, probes: np.ndarray, question: np.ndarray) -> float | None:
+    """Calibrate question-to-question similarity against the same small-talk probes."""
+    if probes.shape[1] != question.size:
+        return None
+    background = background_from_scores(
+        probes @ question, high_quantile=TURN_CONTEXT_CALIBRATION_HIGH_QUANTILE,
+        base_quantile=TURN_CONTEXT_CALIBRATION_BASE_QUANTILE, min_samples=TURN_CONTEXT_CALIBRATION_MIN_SAMPLES,
+    )
+    bars = thresholds_for(material_type, background)
+    return bars.dual if bars else None
 
 
 def thresholds_for(material_type: str, background: Background | None) -> PassiveThresholds | None:
@@ -113,12 +170,16 @@ def select_hits(
     lexical_ids: Sequence[int],
     semantic: Sequence[SemanticMatch],
     thresholds: PassiveThresholds | None,
+    topics: TopicGroups,
+    language: str | None = None,
     named_ids: Sequence[int] = (),
+    explicit_ids: Collection[int] = (),
+    contrary_ids: Collection[int] = (),
     limit: int = TURN_CONTEXT_MAX_ITEMS_PER_KIND,
 ) -> list[PassiveHit]:
     """The passive hits among one material type's candidates, strongest first.
 
-    Every id passed must already be of that type, usable and not excluded.
+    All candidates belong to this type. Only usable entries can be returned.
     """
     chosen: dict[int, PassiveHit] = {}
     semantic_by_id = {match.entry_id: match for match in semantic if match.entry_id in usable}
@@ -144,22 +205,28 @@ def select_hits(
             offer(PassiveHit(entry_id, 3, match.score if match else 0.0, None))
 
     if thresholds is not None and semantic_by_id:
-        lexical_top = {entry_id for entry_id in lexical_ids[:PASSIVE_LEXICAL_TOP] if entry_id in usable}
+        ranked_words = topics.representatives(i for i in lexical_ids if i in usable)
+        lexical_top = {topics.key(i) for i in ranked_words[:PASSIVE_LEXICAL_TOP]}
         for entry_id, match in semantic_by_id.items():
-            if entry_id in lexical_top and match.score >= thresholds.dual:
+            if topics.key(entry_id) in lexical_top and match.score >= thresholds.dual:
                 offer(PassiveHit(entry_id, 2, match.score, None))
-        ordered = sorted(semantic_by_id.values(), key=lambda match: -match.score)
-        take = leading_take(
-            [match.score for match in ordered],
-            threshold=thresholds.semantic,
-            lead=thresholds.lead,
-            max_take=1,
-        )
-        for match in ordered[:take]:
-            offer(PassiveHit(match.entry_id, 1, match.score, match.chunk_index))
+        leader = _leading_topic(semantic_by_id, topics, semantic, thresholds.semantic, thresholds.lead)
+        if leader is not None:
+            for i, match in semantic_by_id.items():
+                if topics.key(i) == leader and match.score >= thresholds.semantic:
+                    offer(PassiveHit(i, 1, match.score, match.chunk_index))
 
-    ranked = sorted(chosen.values(), key=lambda hit: (-hit.strength, -hit.score))
-    return ranked[:limit]
+    ranked = sorted(chosen, key=lambda i: (-chosen[i].strength, -chosen[i].score))
+    ranked = topics.representatives(ranked, language)[:limit]
+    if explicit_ids or contrary_ids:
+        # Keep the original candidate cut: dropping a conflicting card must
+        # not promote a weak runner-up into a newly vacated slot.
+        explicit = sorted(set(explicit_ids).intersection(usable))
+        for i in explicit:
+            chosen[i] = PassiveHit(i, 4, chosen[i].score if i in chosen else 0.0, None)
+        ordered = dict.fromkeys([*explicit, *(i for i in ranked if i not in contrary_ids)])
+        ranked = topics.representatives(ordered, language)
+    return [chosen[i] for i in ranked[:limit]]
 
 
 class Calibration:

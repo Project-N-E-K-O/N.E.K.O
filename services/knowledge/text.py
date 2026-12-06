@@ -226,7 +226,10 @@ def unglued_cjk_text(value: str) -> str:
 
 def search_view(value: object) -> str:
     """Text normalized the way ``search_tokens`` normalizes each token."""
-    return _strip_marks(unicodedata.normalize("NFKC", str(value or "")).casefold())
+    # Restore Hangul syllables after removing accents. The FTS bigrams and
+    # the CJK phrase matcher both operate on syllables, not decomposed jamo.
+    folded = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    return unicodedata.normalize("NFC", _strip_marks(folded))
 
 
 def search_tokens(value: object, *, unigrams: bool = False) -> list[str]:

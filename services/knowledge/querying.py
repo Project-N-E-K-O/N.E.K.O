@@ -29,6 +29,7 @@ import asyncio
 import logging
 import random
 import time
+import unicodedata
 from typing import TYPE_CHECKING, Any, Sequence
 
 import numpy as np
@@ -36,12 +37,15 @@ import numpy as np
 from config.turn_context_settings import TURN_CONTEXT_ITEM_MAX_TOKENS, TURN_CONTEXT_QUERY_MAX_CHARS
 from .chunking import MAX_HEADER_CHARS, chunk_bodies
 from .models import MATERIAL_TYPES
-from .passive import PASSIVE_SEMANTIC_CANDIDATES, PassiveHit, select_hits, thresholds_for
+from .passive import (
+    PASSIVE_SEMANTIC_CANDIDATES, PassiveHit, recognition_bar, recognition_candidate, select_hits, thresholds_for,
+)
 from .registry import Registry
 from .render import RenderCard, render_reference_block, render_turn_cards
 from .retrieval import LEXICAL_CANDIDATES, RankedHit, SemanticMatch, best_excerpt_index, fuse, semantic_candidates
 from .store import StoredEntry, VectorSnapshot, normalize_vector
 from .text import title_key
+from .topics import TopicGroups
 
 if TYPE_CHECKING:
     from .service import KnowledgeService
@@ -52,6 +56,7 @@ DEFAULT_QUERY_BUDGET_MS = 1_500
 MAX_QUERY_BUDGET_MS = 5_000
 QUERY_RENDER_RESERVE_SECONDS = 0.15
 MAX_QUERY_EMBEDDINGS = 2
+MAX_RECOGNITION_VECTORS = 256
 MAX_QUERY_CHARS = 2_000
 MAX_QUERY_LIMIT = 10
 PASSIVE_DIAGNOSTIC_RESULTS = frozenset({"matched", "timeout", "busy", "error"})
@@ -72,6 +77,8 @@ class QueryEngine:
 
     def __init__(self, runtime: KnowledgeService) -> None:
         self._runtime = runtime
+        self._recognition_revision: tuple | None = None
+        self._recognition_vectors: dict[str, np.ndarray] = {}
 
     def _allowed_pack_ids(self, registry: Registry, material_type: str) -> list[str]:
         wanted = MATERIAL_TYPES if material_type in ("", "auto", "all") else (material_type,)
@@ -158,7 +165,7 @@ class QueryEngine:
                         retrieval_mode = "sample"
                     else:
                         ranked, retrieval_mode = await self._lookup(
-                            query, allowed, limit, deadline, registry
+                            query, allowed, limit, deadline, registry, language
                         )
                     if not ranked:
                         return finish("miss", retrieval_mode=retrieval_mode)
@@ -251,7 +258,7 @@ class QueryEngine:
                     if not allowed:
                         return finish("miss")
                     picked, retrieval_mode = await self._passive_pick(
-                        text, allowed, deadline, registry, excluded
+                        text, allowed, deadline, registry, excluded, language
                     )
                     if not any(picked.values()):
                         return finish("miss", retrieval_mode=retrieval_mode)
@@ -274,6 +281,7 @@ class QueryEngine:
         deadline: float,
         registry: Registry,
         excluded: set[str],
+        language: str | None = None,
     ) -> tuple[dict[str, list[PassiveHit]], str]:
         """Candidates from all three signals, judged per material type."""
         model_id = self._runtime._current_model_id()
@@ -344,9 +352,13 @@ class QueryEngine:
         candidate_ids = list(dict.fromkeys(
             [*exact_ids, *named_ids, *lexical_ids, *(m.entry_id for m in semantic)]
         ))
-        entries = await self._runtime._query_thread(self._runtime._store.fetch_entries, candidate_ids)
+        entries, explicit_ids, contrary_ids = await self._runtime._query_thread(
+            self._runtime._store.passive_entries, candidate_ids, text, exact_ids,
+        )
+        topics = TopicGroups(entries)
         allowed_set = await self._runtime._query_thread(self._runtime._current_packs, allowed, registry)
         picked: dict[str, list[PassiveHit]] = {}
+        confirmations: dict[str, tuple[tuple[SemanticMatch, str], float]] = {}
         for material_type in MATERIAL_TYPES:
             type_set = {pack_id for pack_id in type_packs[material_type] if pack_id in allowed_set}
             if not type_set:
@@ -356,6 +368,7 @@ class QueryEngine:
                 entry_id
                 for entry_id, entry in entries.items()
                 if entry.pack_id in type_set
+                and entry_id not in excluded_ids
                 and not _disabled_in(entry, registry)
                 and f"{entry.pack_id}/{title_key(entry.title)}" not in excluded
             }
@@ -368,6 +381,8 @@ class QueryEngine:
                 if query_vector is not None and type_vector_packs
                 else None
             )
+            bars = thresholds_for(material_type, background)
+            matches = semantic_by_type.get(material_type, ())
             picked[material_type] = select_hits(
                 text,
                 entries=entries,
@@ -375,22 +390,79 @@ class QueryEngine:
                 exact_ids=[entry_id for entry_id in exact_ids if entry_id in usable],
                 named_ids=[entry_id for entry_id in named_ids if entry_id in usable],
                 lexical_ids=[entry_id for entry_id in lexical_ids if entry_id in usable],
-                semantic=[
-                    match for match in semantic_by_type.get(material_type, ())
-                    if match.entry_id in usable
-                ],
-                thresholds=thresholds_for(material_type, background),
+                semantic=matches,
+                thresholds=bars,
+                topics=topics,
+                language=language,
+                explicit_ids=explicit_ids,
+                contrary_ids=contrary_ids,
             )
+            if not picked[material_type] and bars and background and query_vector is not None and matches:
+                candidate = recognition_candidate(
+                    text, entries, usable, matches, lexical_ids, topics, language, background.high, bars.lead,
+                )
+                if candidate and candidate[0].entry_id not in contrary_ids:
+                    # Small talk can share a subject with a help question. Without an
+                    # explicit question mark, require the higher semantic-only bar.
+                    asks_question = any("QUESTION MARK" in unicodedata.name(ch, "") for ch in text)
+                    confirmation_floor = background.high if asks_question else bars.semantic
+                    confirmations[material_type] = (candidate, confirmation_floor)
+        if not any(picked.values()) and snapshot is not None and query_vector is not None:
+            for material_type, (candidate, high) in confirmations.items():
+                picked[material_type] = await self._match_recognition(
+                    candidate, query_vector, material_type, high, snapshot, registry, deadline,
+                )
         return picked, ("hybrid" if query_vector is not None else "bm25")
 
+    async def _match_recognition(
+        self, candidate: tuple[SemanticMatch, str], vector: np.ndarray, material_type: str, confirmation_floor: float,
+        snapshot: VectorSnapshot, registry: Registry, deadline: float,
+    ) -> list[PassiveHit]:
+        """Use spare inference capacity and leave the turn time to render."""
+        remaining = deadline - time.monotonic() - QUERY_RENDER_RESERVE_SECONDS
+        probes = self._runtime._calibration.probes(snapshot.model_id)
+        if remaining <= 0 or probes is None or self._runtime._registry is not registry:
+            return []
+        body, phrase = candidate
+        revision = (self._runtime._registry_snapshot[1], snapshot.model_id, snapshot.specification)
+        if revision != self._recognition_revision:
+            self._recognition_revision = revision
+            self._recognition_vectors.clear()
+        question = self._recognition_vectors.get(phrase)
+        if question is None:
+            task = self._runtime._start_query_embedding(phrase, limit=MAX_QUERY_EMBEDDINGS - 1)
+            if task is None:
+                return []
+            done, _ = await asyncio.wait({task}, timeout=remaining)
+            if not done or task.cancelled() or task.exception() is not None:
+                return []
+            values = task.result()
+            if values is None or await self._runtime._compatible_vector_snapshot(snapshot) is None:
+                return []
+            if (self._runtime._registry is not registry or self._runtime._current_model_id() != snapshot.model_id
+                    or self._recognition_revision != revision):
+                return []
+            blob = normalize_vector(values)
+            if blob is None or len(blob) != vector.nbytes:
+                return []
+            question = np.frombuffer(blob, dtype="<f4")
+            if len(self._recognition_vectors) >= MAX_RECOGNITION_VECTORS:
+                del self._recognition_vectors[next(iter(self._recognition_vectors))]
+            self._recognition_vectors[phrase] = question
+        bar = recognition_bar(material_type, probes, question)
+        score = float(vector @ question)
+        if bar is not None and score >= max(confirmation_floor, bar):
+            return [PassiveHit(body.entry_id, 1, score, body.chunk_index)]
+        return []
+
     def _excluded_entry_ids(self, card_ids: set[str]) -> set[int]:
-        """Entry ids of ``pack_id/title_key`` card ids."""
+        """Entry ids of carried cards and their declared translations."""
         titles: dict[str, list[str]] = {}
         for card_id in card_ids:
             pack_id, _, key = card_id.partition("/")
             if pack_id and key:
                 titles.setdefault(pack_id, []).append(key)
-        return self._runtime._store.entry_ids_by_title(titles) if titles else set()
+        return self._runtime._store.entry_ids_by_title(titles, include_translations=True) if titles else set()
 
     def _passive_lexical_search(
         self, text: str, pack_ids: list[str], registry: Registry, excluded_cards: set[str]
@@ -494,7 +566,8 @@ class QueryEngine:
         ]
 
     async def _lookup(
-        self, query: str, allowed: list[str], limit: int, deadline: float, registry: Registry
+        self, query: str, allowed: list[str], limit: int, deadline: float, registry: Registry,
+        language: str | None = None,
     ) -> tuple[list[RankedHit], str]:
         embed_task: asyncio.Task[Any] | None = None
         model_id = self._runtime._current_model_id()
@@ -583,6 +656,7 @@ class QueryEngine:
             entries=entries,
             usable=usable,
             limit=limit,
+            language=language,
         )
         return ranked, ("hybrid" if query_vector is not None else "bm25")
 

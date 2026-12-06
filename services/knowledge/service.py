@@ -105,6 +105,7 @@ from .store import (
     count_pack_chunks,
 )
 from .text import title_key
+from .topics import translation as card_translation
 from .importing.sources import SourceStore
 from .importing.projection import project_pack
 from .importing.commit_policy import build_import_record
@@ -136,6 +137,9 @@ MAX_PACKS = 200
 STATUS_SOURCES = 12
 # Canonical SHA-256 of the original, unmodified 108-card built-in edition.
 _CHINESE_PROJECT_GUIDE_SHA256 = "8873ef662f7b84dad379dbe5492982c99c128d97f3bd7a8c23c4832491c6ddf9"
+_FIRST_MULTILINGUAL_GUIDE_SHA256 = "449ff6710574239bb0934cfe0cddf4884d2790ee2e0367b304cd1dd21d341a82"
+_UNTAGGED_GUIDE_SHA256 = "25d2932d893d1f3180e02b34a2d434849bb24aca13de272ef0157f4a1add0ef7"
+_INITIAL_TOPIC_GUIDE_SHA256 = "4c4cce82cca1aad37975f245b2fce404dc6c43c13a99315d9dd40838f3196b71"
 
 
 class Embedder(Protocol):
@@ -440,12 +444,14 @@ class KnowledgeService(
     def _install_project_guide_blocking(self, path: Path) -> None:
         previous = self._registry.packs.get(path.stem)
         if self._registry.project_guide_initialized:
-            # Upgrade only the exact Chinese-only built-in revision. A removed
-            # guide or a user replacement must stay as the user left it.
+            # A removed guide or a user replacement stays as the user left it.
             if (
                 previous is None or previous.origin != "builtin"
                 or previous.subscription is not None or previous.archive_sha256
-                or previous.pack_sha256 != _CHINESE_PROJECT_GUIDE_SHA256
+                or previous.pack_sha256 not in {
+                    _CHINESE_PROJECT_GUIDE_SHA256, _FIRST_MULTILINGUAL_GUIDE_SHA256, _UNTAGGED_GUIDE_SHA256,
+                    _INITIAL_TOPIC_GUIDE_SHA256,
+                }
             ):
                 return
         elif previous is not None:
@@ -459,35 +465,38 @@ class KnowledgeService(
             raise KnowledgePackError("pack_id_mismatch")
         entries = list(pack.entries)
         disabled = set(previous.disabled_titles if previous else ())
+        disabled_topics = set()
+        if previous and previous.pack_sha256 == _CHINESE_PROJECT_GUIDE_SHA256:
+            disabled_topics = {edition[0] for entry in pack.entries if entry.key in disabled
+                               and (edition := card_translation(entry.tags))}
         for language in ("en", "ja", "ko", "ru"):
             translation_path = path.with_name(f"neko.project-guide.{language}.json")
             translation = decode_pack_bytes(_read_bounded(translation_path))
             if translation.pack_id != translation_path.stem or len(translation.entries) != len(pack.entries):
                 raise KnowledgePackError("invalid_project_guide_translation")
-            # The language editions use the same topic order. Carry existing
-            # per-card opt-outs across the one-time multilingual upgrade.
-            if previous and previous.disabled_titles:
-                disabled.update(localized.key for original, localized in zip(pack.entries, translation.entries)
-                                if original.key in previous.disabled_titles)
+            if disabled_topics:
+                disabled.update(entry.key for entry in translation.entries
+                                if (edition := card_translation(entry.tags)) and edition[0] in disabled_topics)
             entries.extend(translation.entries)
         if len({entry.key for entry in entries}) != len(entries):
             raise KnowledgePackError("duplicate_title")
         source = replace(pack.source, name="N.E.K.O. 使用指南 / User Guide · 中文 / English / 日本語 / 한국어 / Русский")
         pack = replace(pack, entries=tuple(entries), source=source)
         raw = canonical_pack_bytes(pack)
+        digest = pack_sha256(raw)
         fit = self._chunk_fit()
         chunks = _count_admitted_chunks(pack, fit=fit)
         self._check_commit_capacity(pack, chunks, len(raw), self._active_job_files())
         now = utc_now()
         if previous is None:
             record = PackRecord(
-                pack_id=pack.pack_id, pack_sha256=pack_sha256(raw), source=source,
+                pack_id=pack.pack_id, pack_sha256=digest, source=source,
                 declared_material_type=pack.material_type, entries=len(entries), chunks=chunks,
                 enabled=True, auto_context=True, origin="builtin", installed_at=now, updated_at=now,
             )
         else:
             record = replace(
-                previous, pack_sha256=pack_sha256(raw), source=source, entries=len(entries), chunks=chunks,
+                previous, pack_sha256=digest, source=source, entries=len(entries), chunks=chunks,
                 disabled_titles=tuple(sorted(disabled)), updated_at=now,
             )
         registry = replace(self._registry.with_pack(record), project_guide_initialized=True)

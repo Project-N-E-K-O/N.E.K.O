@@ -37,6 +37,7 @@ import numpy as np
 
 from .chunking import MAX_EMBED_CHARS, MAX_HEADER_CHARS, KnowledgeChunk, derive_chunks
 from .models import KnowledgeEntry, KnowledgePack
+from .topics import choice_group, content_tags, resolve_choices, translation
 from .text import fts_match_expression, loose_surface, search_tokens, strict_surface, title_key
 
 # Tags compare like titles: width- and case-insensitive.
@@ -166,7 +167,7 @@ def _entry_tokens(entry: KnowledgeEntry) -> str:
     parts = [entry.title, entry.summary, entry.content]
     for values in entry.terms.values():
         parts.extend(values)
-    parts.extend(entry.tags)
+    parts.extend(content_tags(entry.tags))
     return " ".join(search_tokens("\n".join(parts)))
 
 
@@ -245,6 +246,7 @@ class KnowledgeStore:
         # longest-name cache (``_name_lengths``) is valid for one generation.
         self._names_generation = 0
         self._name_lengths_cache: tuple[int, tuple[int, int]] | None = None
+        self._choice_cache: tuple[int, dict[tuple[str, str], dict[int, tuple[str, ...]]]] | None = None
 
     # ── connections ─────────────────────────────────────────────────
 
@@ -364,7 +366,8 @@ class KnowledgeStore:
         }
 
     def entry_ids_by_title(
-        self, titles: Mapping[str, Iterable[str]], *, enabled_only: bool = False
+        self, titles: Mapping[str, Iterable[str]], *, enabled_only: bool = False,
+        include_translations: bool = False,
     ) -> set[int]:
         """Ids of the entries named by ``{pack_id: title keys}``.
 
@@ -378,14 +381,24 @@ class KnowledgeStore:
                 keys = list(keys)
                 if not keys:
                     continue
-                ids.update(
-                    int(row[0])
-                    for row in conn.execute(
-                        "SELECT id FROM entries WHERE pack_id=?"
-                        f" AND title_key IN (SELECT value FROM json_each(?)){flag}",
-                        (pack_id, json.dumps(keys, ensure_ascii=False)),
-                    )
-                )
+                topics = set()
+                for entry_id, raw_tags in conn.execute(
+                    "SELECT id, tags_json FROM entries WHERE pack_id=?"
+                    f" AND title_key IN (SELECT value FROM json_each(?)){flag}",
+                    (pack_id, json.dumps(keys, ensure_ascii=False)),
+                ):
+                    ids.add(entry_id)
+                    if include_translations and (edition := translation(json.loads(raw_tags))):
+                        topics.add(edition[0])
+                if topics:
+                    # Read only tags in packs that have a translated resident card.
+                    for entry_id, raw_tags in conn.execute(
+                        "SELECT id, tags_json FROM entries WHERE pack_id=?"
+                        f" AND tags_json LIKE ?{flag}", (pack_id, '%"translation:%'),
+                    ):
+                        edition = translation(json.loads(raw_tags))
+                        if edition and edition[0] in topics:
+                            ids.add(entry_id)
         return ids
 
     def pack_versions(self) -> dict[str, str]:
@@ -718,6 +731,41 @@ class KnowledgeStore:
                 (expression, *args, limit),
             )
         ]
+
+    def passive_entries(
+        self, ids: Sequence[int], text: str, exact_ids: Sequence[int],
+    ) -> tuple[dict[int, StoredEntry], set[int], set[int]]:
+        """Read candidates and adjudicate only their pack-local choice groups."""
+        entries = self.fetch_entries(ids)
+        groups = {(e.pack_id, group) for e in entries.values() if (group := choice_group(tuple(e.tags)))}
+        if not groups:
+            return entries, set(), set()
+        generation = self._names_generation
+        cached = self._choice_cache
+        if cached is not None and cached[0] == generation:
+            families = cached[1]
+        else:
+            families = {}
+            with self._read() as conn:
+                for row in conn.execute(
+                    """SELECT id, pack_id, tags_json FROM entries WHERE instr(tag_keys_json, '"match:choice:') > 0"""
+                ):
+                    tags = tuple(json.loads(row["tags_json"]))
+                    group = choice_group(tags)
+                    if group:
+                        families.setdefault((row["pack_id"], group), {})[row["id"]] = tags
+            if generation == self._names_generation:
+                self._choice_cache = (generation, families)
+        selected, rejected = set(), set()
+        query, exact = strict_surface(text), set(exact_ids)
+        for group in groups:
+            yes, no = resolve_choices(query, families.get(group, {}), exact)
+            selected.update(yes)
+            rejected.update(no)
+        missing = selected - entries.keys()
+        if missing:
+            entries.update(self.fetch_entries(sorted(missing)))
+        return entries, selected, rejected
 
     def _name_lengths(self) -> tuple[int, int]:
         """Characters in the longest strict and the longest loose name surface.

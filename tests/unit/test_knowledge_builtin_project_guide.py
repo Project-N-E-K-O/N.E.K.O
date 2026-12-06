@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import shutil
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,13 +11,28 @@ import pytest
 from fastapi import FastAPI
 
 from app.memory_server import knowledge_routes as routes
+from services.knowledge import service as knowledge_service
 from services.knowledge.registry import load_registry, save_registry
 from services.knowledge.text import title_key
+from services.knowledge.topics import translation
 from tests.knowledge_fixtures import _import, _pack, _started
 
 pytestmark = pytest.mark.unit
 PACK_ID = "neko.project-guide.zh-cn"
 GUIDES = Path(__file__).resolve().parents[2] / "assets" / "knowledge"
+
+
+def test_each_guide_edition_declares_the_same_distinct_topics():
+    topic_sets = []
+    for language in ("zh-cn", "en", "ja", "ko", "ru"):
+        path = GUIDES / f"neko.project-guide.{language}.json"
+        entries = json.loads(path.read_text(encoding="utf-8"))["entries"]
+        editions = [translation(entry["tags"]) for entry in entries]
+        assert all(edition and edition[1] == language for edition in editions)
+        topics = {edition[0] for edition in editions}
+        assert len(topics) == len(entries) == 108
+        topic_sets.append(topics)
+    assert all(topics == topic_sets[0] for topics in topic_sets)
 
 
 async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_path, monkeypatch):
@@ -30,17 +46,28 @@ async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_pat
         for language, question, title in [
             ("zh-CN", "主动搭话怎么开", "开启主动搭话"),
             ("zh-CN", "隐私模式是什么", "隐私模式的作用"),
+            ("zh-CN", "不愿她自行观察桌面时该点啥", "隐私模式的作用"),
+            ("zh-CN", "想让她自行观察桌面，该开哪项？", "允许猫娘主动看屏幕"),
             ("en", "How do I turn on proactive chat?", "Enabling proactive chat"),
             ("en", "What is privacy mode?", "What privacy mode does"),
+            ("en", "I don't want her to see my screen.", "What privacy mode does"),
             ("ja", "自発的会話の設定はどこ？", "自分から話しかけてもらう設定"),
             ("ja", "プライバシーモードを使うとどうなる？", "プライバシーモードの働き"),
+            ("ja", "画面を見るのを許可したいわけではない", "プライバシーモードの働き"),
             ("ko", "먼저 말 걸기 어떻게 켜요?", "먼저 말 걸기 켜기"),
             ("ko", "프라이버시 모드를 켜면 어떻게 돼요?", "프라이버시 모드의 효과"),
+            ("ko", "프라이버시 모드가 뭐야?", "프라이버시 모드의 효과"),
+            ("ko", "자동으로 내 화면을 보게 하고 싶지 않아요", "프라이버시 모드의 효과"),
+            ("zh-CN", "喵宇宙有什么", "喵宇宙社区有什么"),
             ("ru", "Как включить проактивный чат?", "Как включить инициативные беседы"),
             ("ru", "Что делает приватный режим?", "Действие режима приватности"),
+            ("ru", "Не хочу позволить ей самой смотреть на мой экран.", "Действие режима приватности"),
         ]:
             context = await service.turn_context(text=question, language=language)
             assert context["knowledge"]["card_ids"] == [f"{PACK_ID}/{title_key(title)}"], question
+            if question == "主动搭话怎么开":
+                passage = context["knowledge"]["context"].partition("内容:")[2]
+                assert 0 <= passage.find("总开关") < passage.find("至少一种搭话方式")
         await service.set_pack_auto_context(PACK_ID, False)
         await routes.stop_knowledge_runtime()
         await routes.start_knowledge_runtime(tmp_path)
@@ -84,11 +111,19 @@ async def test_chinese_only_upgrade_keeps_preferences_and_card_opt_outs(tmp_path
         await service.stop()
     registry = load_registry(tmp_path)
     prior = replace(registry.packs[PACK_ID], origin="builtin", enabled=False, auto_context=False)
+    # Simulate the shipped digest with today's Chinese fixture.
+    monkeypatch.setattr(knowledge_service, "_CHINESE_PROJECT_GUIDE_SHA256", prior.pack_sha256)
     save_registry(tmp_path, replace(registry.with_pack(prior), project_guide_initialized=True))
 
-    monkeypatch.setattr(routes, "_resolve_embedding_service", lambda: None)
+    guides = tmp_path / "reordered-editions"
+    shutil.copytree(GUIDES, guides)
+    en_path = guides / "neko.project-guide.en.json"
+    en = json.loads(en_path.read_text(encoding="utf-8"))
+    en["entries"].reverse()
+    en_path.write_text(json.dumps(en, ensure_ascii=False), encoding="utf-8")
+    service = knowledge_service.KnowledgeService(tmp_path, project_guide=guides / f"{PACK_ID}.json")
     try:
-        await routes.start_knowledge_runtime(tmp_path)
+        await service.start()
         record = load_registry(tmp_path).packs[PACK_ID]
         assert record.entries == 540
         assert record.installed_at == prior.installed_at
@@ -100,7 +135,37 @@ async def test_chinese_only_upgrade_keeps_preferences_and_card_opt_outs(tmp_path
             )
         }
     finally:
-        await routes.stop_knowledge_runtime()
+        await service.stop()
+
+
+async def test_multilingual_upgrade_preserves_individual_opt_outs(tmp_path, monkeypatch):
+    old_guides = tmp_path / "previous-edition"
+    shutil.copytree(GUIDES, old_guides)
+    path = old_guides / f"{PACK_ID}.json"
+    old = json.loads(path.read_text(encoding="utf-8"))
+    old["entries"][0]["summary"] = "Previous shipped edition."
+    path.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+    root = tmp_path / "library"
+    service = knowledge_service.KnowledgeService(root, project_guide=path)
+    try:
+        await service.start()
+        previous = load_registry(root).packs[PACK_ID]
+        await service.set_entry_disabled(PACK_ID, "开启主动搭话", True)
+        await service.set_pack_auto_context(PACK_ID, False)
+    finally:
+        await service.stop()
+    monkeypatch.setattr(knowledge_service, "_FIRST_MULTILINGUAL_GUIDE_SHA256", previous.pack_sha256)
+    service = knowledge_service.KnowledgeService(root, project_guide=GUIDES / path.name)
+    try:
+        await service.start()
+        current = load_registry(root).packs[PACK_ID]
+        assert current.pack_sha256 != previous.pack_sha256
+        assert current.installed_at == previous.installed_at and not current.auto_context
+        assert current.disabled_titles == ("开启主动搭话",)
+        result = await service.query(query="How do I turn on proactive chat?", language="en")
+        assert result["card_ids"][0] == f"{PACK_ID}/enabling proactive chat"
+    finally:
+        await service.stop()
 
 
 async def test_first_turn_can_wait_for_startup_within_its_budget(tmp_path, monkeypatch):

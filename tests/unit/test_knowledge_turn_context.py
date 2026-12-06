@@ -18,8 +18,11 @@ import hashlib
 import numpy as np
 import pytest
 
-from services.knowledge.retrieval import named_in_text
+from config.turn_context_settings import TURN_CONTEXT_CALIBRATION_PROBES
+from services.knowledge.passive import recognition_candidate
+from services.knowledge.retrieval import SemanticMatch, named_in_text
 from services.knowledge.store import StoredEntry
+from services.knowledge.topics import TopicGroups
 from tests.knowledge_fixtures import _import, _pack, _started, fast_indexer  # noqa: F401
 from utils.semantic_calibration import (
     Background,
@@ -117,6 +120,107 @@ async def _calibrated(service, text):
 
 
 # ── switches ────────────────────────────────────────────────────────
+
+
+async def test_imported_question_can_confirm_a_paraphrase_only_while_eligible(tmp_path, fast_indexer):
+    query = "My novel is taking longer than expected."
+    phrase = "May I return my novel a week later?"
+    with_quote = query + " Moonbeam"
+    ambiguous = "I can keep this novel"
+    high_background = set(TURN_CONTEXT_CALIBRATION_PROBES[::4])
+
+    class LoanEmbedder(TopicEmbedder):
+        waiting = False
+
+        def __init__(self):
+            super().__init__()
+            self.started = asyncio.Event()
+            self.resume = asyncio.Event()
+
+        @staticmethod
+        def vector(text):
+            if text in (query, phrase, with_quote):
+                return [1.0, 0.0, 0.0]
+            if text in (ambiguous, ambiguous + "？"):
+                return [0.7, 0.3, -0.648]
+            if text.startswith("Borrowing desk\n"):
+                return [0.65, 0.76, 0.0] if "Call a clerk" in text else [-1.0, 0.0, 0.0]
+            # The query leads the body's background but misses its dual bar.
+            return [0.0, 0.79, 0.613] if text in high_background else [0.0, 0.53, 0.848]
+
+        async def embed(self, text):
+            if self.waiting and text == phrase:
+                self.started.set()
+                await self.resume.wait()
+            return self.vector(text)
+
+    embedder = LoanEmbedder()
+    content = "This novel is on display. " * 38 + "\n\nCall a clerk to extend a loan."
+    pack = _pack("library", entries=[_entry("Borrowing desk", content, recognition=[phrase])])
+    quotes = _pack("quotes", material_type="corpus", entries=[_entry("Moonbeam", "Good evening.")])
+    service = await _ready(tmp_path, embedder, packs=[pack, quotes])
+    try:
+        await _calibrated(service, query)
+        result = await service.turn_context(text=query, language="en")
+        assert result["knowledge"]["card_ids"] == ["library/borrowing desk"]
+        assert "Call a clerk" in result["knowledge"]["context"]
+        assert "on display" not in result["knowledge"]["context"]
+        assert phrase not in result["knowledge"]["context"]
+        assert (await service.turn_context(text=query, exclude_card_ids=result["knowledge"]["card_ids"]))["result"] == "miss"
+        assert (await service.turn_context(text=ambiguous))["result"] == "miss"
+        assert (await service.turn_context(text=ambiguous + "？"))["knowledge"]["card_ids"] == result["knowledge"]["card_ids"]
+
+        embedder.waiting = True
+        named = await service.turn_context(text=with_quote)
+        assert named["corpus"]["card_ids"] == ["quotes/moonbeam"]
+        assert not embedder.started.is_set()
+        cached = await service.turn_context(text=query)
+        assert cached["knowledge"]["card_ids"] == result["knowledge"]["card_ids"]
+        assert not embedder.started.is_set()
+        await service.set_pack_auto_context("library", False)
+        await service.set_pack_auto_context("library", True)
+        assert (await service.turn_context(text=query, budget_ms=250))["result"] == "miss"
+        assert embedder.started.is_set()
+        embedder.resume.set()
+        await asyncio.gather(*list(service._query_embeddings))
+        embedder.started.clear()
+        embedder.resume.clear()
+        pending = asyncio.create_task(service.turn_context(text=query))
+        await asyncio.wait_for(embedder.started.wait(), timeout=1)
+        await service.set_pack_auto_context("library", False)
+        embedder.resume.set()
+        assert (await pending)["knowledge"]["card_ids"] == []
+    finally:
+        embedder.resume.set()
+        await service.stop()
+
+
+def test_question_confirmation_requires_a_clear_topic_and_corroborating_words():
+    phrase = "Can I extend the book loan?"
+    entries = {
+        i: StoredEntry(i, "desk", title, {"recognition": [phrase]}, tags, "", "", False)
+        for i, (title, tags) in enumerate([
+            ("Renew", ["translation:renew:en"]),
+            ("Prolonger", ["translation:renew:fr"]),
+            ("Return", []),
+            ("Night mode", ["match:whole-name"]),
+        ])
+    }
+    topics = TopicGroups(entries)
+
+    def pick(text, scores, lexical):
+        return recognition_candidate(
+            text, entries, set(entries), [SemanticMatch(i, score, 0) for i, score in scores],
+            lexical, topics, "en", 0.6, 0.03,
+        )
+
+    query = "When does the book go back?"
+    assert pick(query, [(1, .72), (0, .71), (2, .63)], [1]) == (SemanticMatch(0, .71, 0), phrase)
+    assert pick(query, [(0, .72), (2, .71)], [0]) is None
+    assert pick(query, [(0, .59)], [0]) is None
+    assert pick(query, [(0, .72)], [2]) is None
+    assert pick("駅まで何分ですか", [(0, .72)], [0]) is None
+    assert pick(query, [(3, .8)], [3]) is None
 
 async def test_packs_take_part_only_with_their_own_switch(tmp_path):
     service = await _ready(tmp_path, packs=[_knowledge_pack()], auto=False)
