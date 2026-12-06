@@ -1222,7 +1222,12 @@ async def run_sync_connector(
             and looks_like_builtin_request(user_text, reply_text)
             else None
         )
-        if builtin_serial is None and not looks_like_settings_request(user_text, reply_text):
+        settings_candidate = looks_like_settings_request(user_text, reply_text)
+        if builtin_serial is None and not settings_candidate:
+            return False
+        if not settings_candidate and local_turn_check_task is not None and not local_turn_check_task.done():
+            # A turn that only looks like something she can do herself does not
+            # cut short an earlier settings check; its own check is skipped.
             return False
         # Only cancel an older in-flight local check when a new settings-like turn supersedes it
         # so polite chitchat turns ("thanks") never interrupt an in-flight settings check.
@@ -1966,7 +1971,8 @@ async def run_sync_connector(
                                                     conversation_id=turn_conversation_id or uuid.uuid4().hex,
                                                     language=_current_analyze_language(),
                                                     settings_write_generation=turn_settings_write_generation,
-                                                    user_turn_serial=turn_user_serial,
+                                                    # Only a turn without a toolkit call may get a builtin follow-up.
+                                                    user_turn_serial=None if turn_toolkit_called else turn_user_serial,
                                                 )
                                                 if sent:
                                                     logger.debug(f"[{lanlan_name}] turn check sent (turn_end), messages={len(recent)}")
@@ -2085,7 +2091,9 @@ async def run_sync_connector(
                                                     conversation_id=session_conversation_id or uuid.uuid4().hex,
                                                     language=_current_analyze_language(),
                                                     settings_write_generation=session_settings_write_generation,
-                                                    user_turn_serial=message.get("user_turn_serial"),
+                                                    user_turn_serial=(
+                                                        None if message.get("toolkit_called") else message.get("user_turn_serial")
+                                                    ),
                                                 )
                                                 if sent:
                                                     logger.debug(f"[{lanlan_name}] turn check sent (session_end), messages={len(recent)}")

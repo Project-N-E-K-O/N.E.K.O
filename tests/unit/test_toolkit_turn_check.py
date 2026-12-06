@@ -64,9 +64,40 @@ def test_a_follow_up_wakes_her_and_grants_the_toolkit_once():
     assert callback["summary"] == TOOLKIT_FOLLOWUP_TEXTS["zh"]["not_called"]
     assert callback["source_name"] == TOOLKIT_SOURCE_NAME["zh"]
     assert kwargs["coalesce_key"] == "toolkit:turn_check:5"
-    assert tc.grant_allows(mgr)
+    # Issued, but no turn may use it until one delivers the notice.
+    assert not tc.grant_allows(mgr, "greeting-1")
+    assert not tc.bind_grant(mgr, [{"context_type": "self_settings"}], "report-1")
+    assert not tc.grant_allows(mgr, "report-1")
+    assert tc.bind_grant(mgr, [{"context_type": "self_settings"}, callback], "callback-1")
+    assert tc.grant_allows(mgr, "callback-1")
+    # Another turn she starts is still refused, and a bound grant is not rebound.
+    assert not tc.grant_allows(mgr, "greeting-2")
+    assert not tc.bind_grant(mgr, [callback], "callback-2")
     tc.consume_grant(mgr)
-    assert not tc.grant_allows(mgr)
+    assert not tc.grant_allows(mgr, "callback-1")
+
+
+def test_a_grant_ends_with_the_turn_it_was_bound_to():
+    mgr = _Mgr()
+    mgr._toolkit_followup_grant = (5, float("inf"), "callback-1")
+    tc.release_grant_after_turn(mgr, ("user-turn-7", ""))
+    assert tc.grant_allows(mgr, "callback-1")
+    tc.release_grant_after_turn(mgr, ("callback-1", "callback-1"))
+    assert mgr._toolkit_followup_grant is None
+    # Not yet bound: a turn closing before delivery leaves it alone.
+    mgr._toolkit_followup_grant = (5, float("inf"), None)
+    tc.release_grant_after_turn(mgr, ("callback-1", "callback-1"))
+    assert mgr._toolkit_followup_grant is not None
+
+
+def test_a_realtime_inject_grant_holds_only_while_the_inject_awaits():
+    mgr = _Mgr()
+    mgr._toolkit_followup_grant = (5, float("inf"), None)
+    assert tc.bind_grant(mgr, [{"context_type": "toolkit"}], tc.REALTIME_INJECT)
+    assert tc.grant_allows(mgr, "user-turn-5", realtime_inject=True)
+    assert not tc.grant_allows(mgr, "user-turn-5")
+    tc.release_grant_after_turn(mgr, ("anything", ""))
+    assert mgr._toolkit_followup_grant is None
 
 
 @pytest.mark.parametrize("serial, created_offset, expected", [
@@ -104,13 +135,13 @@ def test_a_follow_up_that_cannot_be_queued_grants_nothing():
 
 def test_the_grant_ends_when_the_user_speaks_or_it_expires():
     mgr = _Mgr()
-    mgr._toolkit_followup_grant = (5, 100.0)
-    assert tc.grant_allows(mgr, now=99.0)
-    assert not tc.grant_allows(mgr, now=101.0)
+    mgr._toolkit_followup_grant = (5, 100.0, "callback-1")
+    assert tc.grant_allows(mgr, "callback-1", now=99.0)
+    assert not tc.grant_allows(mgr, "callback-1", now=101.0)
     assert mgr._toolkit_followup_grant is None
-    mgr._toolkit_followup_grant = (5, 100.0)
+    mgr._toolkit_followup_grant = (5, 100.0, "callback-1")
     mgr._user_turn_serial = 6
-    assert not tc.grant_allows(mgr, now=1.0)
+    assert not tc.grant_allows(mgr, "callback-1", now=1.0)
 
 
 def test_the_handoff_event_is_followed_up_for_its_character():
@@ -145,7 +176,10 @@ def test_a_woken_turn_may_use_the_toolkit_once(monkeypatch):
     mgr._register_toolkit_tool()
     mgr.current_speech_id = mgr._assistant_turn_speech_id = "callback-1"
     assert _call(mgr, {"component": "music", "action": "play", "song": "晴天"}).output["status"] == "not_user_turn"
-    mgr._toolkit_followup_grant = (mgr._user_turn_serial, float("inf"))
+    # A grant bound to another turn she started does not count here.
+    mgr._toolkit_followup_grant = (mgr._user_turn_serial, float("inf"), "callback-0")
+    assert _call(mgr, {"component": "music", "action": "play", "song": "晴天"}).output["status"] == "not_user_turn"
+    mgr._toolkit_followup_grant = (mgr._user_turn_serial, float("inf"), "callback-1")
     assert _call(mgr, {"component": "music", "action": "play", "song": "晴天"}).output["status"] == "handed_to_player"
     # Spent by the play: a second call in her own turn is refused again.
     assert mgr._toolkit_followup_grant is None
@@ -157,7 +191,7 @@ def test_a_grant_does_not_outlive_a_new_user_turn(monkeypatch):
     mgr = _manager()
     mgr._register_toolkit_tool()
     mgr.current_speech_id = mgr._assistant_turn_speech_id = "callback-1"
-    mgr._toolkit_followup_grant = (mgr._user_turn_serial, float("inf"))
+    mgr._toolkit_followup_grant = (mgr._user_turn_serial, float("inf"), "callback-1")
     mgr._user_turn_serial += 1
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
 

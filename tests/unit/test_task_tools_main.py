@@ -1513,6 +1513,94 @@ async def test_sync_connector_nekopower_off_mutual_exclusion_and_single_inflight
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("agent_on", [False, True], ids=["nekopower-off", "nekopower-on"])
+async def test_sync_connector_builtin_gate_needs_a_turn_without_a_toolkit_call(monkeypatch, agent_on):
+    async def memory(endpoint, name, payload, *, timeout_s, language=None, render_language=None):
+        return True, "", {}
+
+    on_calls: list[dict] = []
+    off_calls: list[dict] = []
+    off_started: list[asyncio.Event] = []
+    off_cancelled: list[asyncio.Event] = []
+    allow_finish = asyncio.Event()
+
+    async def fake_on(lanlan_name, trigger, messages, *, conversation_id=None, language=None,
+                      settings_write_generation=None, user_turn_serial=None):
+        on_calls.append({"trigger": trigger, "user_turn_serial": user_turn_serial})
+        return True
+
+    async def fake_off(lanlan_name, *, user_text, reply_text, conversation_id=None, language=None,
+                       source_message_ref=None, initial_write_generation=None, builtin_turn_serial=None):
+        started, cancelled = asyncio.Event(), asyncio.Event()
+        off_started.append(started)
+        off_cancelled.append(cancelled)
+        off_calls.append({"user_text": user_text, "builtin_turn_serial": builtin_turn_serial})
+        started.set()
+        try:
+            await allow_finish.wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    monkeypatch.setattr(cross_server, "_post_memory_server", memory)
+    monkeypatch.setattr(cross_server, "_publish_turn_check_with_fallback", fake_on)
+    monkeypatch.setattr(cross_server, "_run_local_self_settings_turn_check", fake_off)
+    queue: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(
+        cross_server.run_sync_connector(
+            queue, "Lan", config={"monitor": False, "bullet": False},
+            agent_enabled_provider=lambda: agent_on,
+            conversation_id_provider=lambda: "conv-b",
+        )
+    )
+
+    def turn_end(serial, called=False):
+        msg = {"type": "system", "data": "turn end", "user_turn_serial": serial}
+        if called:
+            msg["toolkit_called"] = True
+        return msg
+
+    try:
+        # She called the toolkit (it found nothing): no builtin follow-up for this turn.
+        for item in (_said("放一首晴天"), _replied("没找到这首歌"), turn_end(1, called=True)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        # She did not: the turn is checked with its serial.
+        for item in (_said("放一首晴天"), _replied("我放不了歌"), turn_end(2)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        if agent_on:
+            assert on_calls == [
+                {"trigger": "turn_end", "user_turn_serial": None},
+                {"trigger": "turn_end", "user_turn_serial": 2},
+            ]
+            assert off_calls == []
+            return
+        assert on_calls == []
+        assert [c["builtin_turn_serial"] for c in off_calls] == [2]
+        allow_finish.set()
+        await asyncio.sleep(0.02)
+        allow_finish.clear()
+
+        # A settings check in flight is not cut short by a turn that only looks musical.
+        for item in (_said("帮我打开悬浮字幕"), _replied("好，这就开"), turn_end(3)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        assert len(off_started) == 2
+        await asyncio.wait_for(off_started[1].wait(), timeout=2.0)
+        for item in (_said("放一首晴天"), _replied("我放不了歌"), turn_end(4)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        await asyncio.sleep(0.02)
+        assert not off_cancelled[1].is_set()
+        assert len(off_calls) == 2
+    finally:
+        allow_finish.set()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
 async def test_r2_4_snapshot_settings_write_generation_before_original_output_finish(monkeypatch):
     from main_logic.self_settings import service as ss_service, turn_check as ss_turn_check
 

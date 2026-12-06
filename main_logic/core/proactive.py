@@ -2922,6 +2922,10 @@ class ProactiveMixin:
                 _voice_outcome_gen = inject_gen
                 for cb in voice_snapshot:
                     self._track_task_outcome_callback(cb)
+                # A builtin follow-up in this inject may use the toolkit (main_logic.toolkit.turn_check).
+                from main_logic.toolkit.turn_check import REALTIME_INJECT, bind_grant
+
+                bind_grant(self, voice_snapshot, REALTIME_INJECT)
 
                 def _resolve_voice_ack_after_rejection_window(
                     _snapshot=tuple(voice_snapshot),
@@ -3126,6 +3130,11 @@ class ProactiveMixin:
                 self._tts_done_queued_for_turn = False
                 self._tts_done_pending_until_ready = False
                 proactive_sid = self.current_speech_id
+                # A builtin follow-up in this batch may use the toolkit in
+                # this turn only (main_logic.toolkit.turn_check).
+                from main_logic.toolkit.turn_check import bind_grant
+
+                bind_grant(self, active_callbacks, proactive_sid)
             # SM fires CLAIM, exposing proactive_sid to diagnostics/subscribers,
             # then PHASE2 immediately because prompt_ephemeral has no separable phase1/phase2 boundary.
             await self.state.fire(SessionEvent.PROACTIVE_CLAIM, sid=proactive_sid)

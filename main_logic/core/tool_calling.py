@@ -561,19 +561,19 @@ class ToolCallingMixin:
         if not origin_turn_id:
             return False
         if origin_turn_id == str(getattr(self, "_assistant_turn_speech_id", "") or ""):
-            return self._toolkit_followup_granted()
+            return self._toolkit_followup_granted(origin_turn_id)
         session = getattr(self, "session", None)
         if isinstance(session, OmniRealtimeClient) and getattr(
             session, "_proactive_inject_awaiting_outcome", False
         ):
-            return self._toolkit_followup_granted()
+            return self._toolkit_followup_granted(origin_turn_id, realtime_inject=True)
         return True
 
-    def _toolkit_followup_granted(self) -> bool:
-        """A builtin post-turn follow-up woke her to do what the user asked (main_logic.toolkit.turn_check)."""
+    def _toolkit_followup_granted(self, origin_turn_id: str, *, realtime_inject: bool = False) -> bool:
+        """Whether this turn she started delivers a builtin post-turn follow-up (main_logic.toolkit.turn_check)."""
         from main_logic.toolkit.turn_check import grant_allows
 
-        return grant_allows(self)
+        return grant_allows(self, origin_turn_id, realtime_inject=realtime_inject)
 
     def _toolkit_result_expires(self, call) -> bool:
         from main_logic.toolkit import registry as toolkit_registry

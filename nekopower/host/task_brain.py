@@ -2594,7 +2594,13 @@ class TaskBrain:
         )
         settings_candidate = looks_like_settings_request(user_text, reply_text)
         # Something she can do herself through her toolkit (play a song...).
-        builtin_candidate = looks_like_builtin_request(user_text, reply_text)
+        # main_server sends the user turn's serial only when she called no
+        # toolkit in it, the same condition as its NekoPower-off gate.
+        builtin_candidate = (
+            isinstance(user_turn_serial, int)
+            and not isinstance(user_turn_serial, bool)
+            and looks_like_builtin_request(user_text, reply_text)
+        )
         if not has_external_cap and not settings_candidate and not builtin_candidate:
             # Nothing could take a task or setting change whatever she said.
             return TurnCheck("skipped", skipped="no_capability")
@@ -2641,7 +2647,8 @@ class TaskBrain:
             if self._ledger._clock() - check_started_at > TOOLKIT_TURN_CHECK_TTL_SECONDS:
                 result.skipped = "expired"
             elif not isinstance(user_turn_serial, int) or isinstance(user_turn_serial, bool):
-                # main_server could not tell this turn from a later one.
+                # She called the toolkit in this turn (its result told her
+                # what happened), or main_server could not name the turn.
                 result.skipped = "builtin"
             else:
                 await self._reporter.builtin_turn_check(

@@ -34,9 +34,12 @@ something new (``_user_turn_serial`` moved on) or the check is older than
 ``TOOLKIT_TURN_CHECK_TTL_SECONDS``.
 
 The follow-up wakes her in a turn she starts herself, where the toolkit
-normally refuses calls. Delivering one grants that turn the toolkit once, for
-as long as the user has said nothing new and within the same TTL
-(``grant_allows`` / ``consume_grant``).
+normally refuses calls. Queuing one issues a grant that is bound to the turn
+that delivers the notice (``bind_grant``): only that turn may use the
+toolkit, once it acts, while the user has said nothing new and within the
+same TTL (``grant_allows``). Another turn she starts (a greeting, an
+unrelated report) is still refused, and the grant ends with the turn it was
+bound to (``release_grant_after_turn``).
 
 Nothing here writes what she or the user said to the log; the notice carries
 no words of the turn either, as she has the conversation in front of her.
@@ -94,21 +97,71 @@ def judged_turn_outcomes(mgr: Any, user_turn_serial: int) -> tuple:
     return ()
 
 
-def grant_allows(mgr: Any, *, now: Optional[float] = None) -> bool:
-    """Whether a delivered follow-up still lets a turn she starts use the toolkit."""
+# The grant is bound to a realtime proactive inject rather than to a turn id:
+# such an inject speaks without rotating the speech id.
+REALTIME_INJECT = "realtime-inject"
+
+
+def _grant(mgr: Any) -> Optional[tuple]:
     grant = getattr(mgr, "_toolkit_followup_grant", None)
-    if not (isinstance(grant, tuple) and len(grant) == 2):
+    if isinstance(grant, tuple) and len(grant) == 3:
+        return grant
+    return None
+
+
+def bind_grant(mgr: Any, callbacks: Any, turn: str) -> bool:
+    """Bind a pending grant to ``turn`` when it delivers a follow-up notice.
+
+    ``turn`` is the speech id of the turn that delivers ``callbacks``, or
+    ``REALTIME_INJECT`` for a realtime proactive inject.
+    """
+    grant = _grant(mgr)
+    if grant is None or grant[2] is not None or not turn:
         return False
-    serial, expires_at = grant
+    if not any(
+        isinstance(cb, dict) and cb.get("context_type") == "toolkit"
+        for cb in (callbacks or ())
+    ):
+        return False
+    mgr._toolkit_followup_grant = (grant[0], grant[1], str(turn))
+    return True
+
+
+def grant_allows(
+    mgr: Any,
+    origin_turn_id: str,
+    *,
+    realtime_inject: bool = False,
+    now: Optional[float] = None,
+) -> bool:
+    """Whether the turn ``origin_turn_id`` she started may use the toolkit for a follow-up."""
+    grant = _grant(mgr)
+    if grant is None:
+        return False
+    serial, expires_at, bound = grant
     current = time.monotonic() if now is None else now
     if serial != getattr(mgr, "_user_turn_serial", None) or current > expires_at:
         mgr._toolkit_followup_grant = None
         return False
-    return True
+    if bound is None:
+        # Not delivered yet: whatever turn this is, it is not the follow-up.
+        return False
+    if bound == REALTIME_INJECT:
+        return realtime_inject
+    return bool(origin_turn_id) and bound == origin_turn_id
 
 
 def consume_grant(mgr: Any) -> None:
     mgr._toolkit_followup_grant = None
+
+
+def release_grant_after_turn(mgr: Any, closing_turn_ids: tuple) -> None:
+    """End a grant whose turn just closed (a realtime inject's grant ends with any turn)."""
+    grant = _grant(mgr)
+    if grant is None or grant[2] is None:
+        return
+    if grant[2] == REALTIME_INJECT or grant[2] in closing_turn_ids:
+        mgr._toolkit_followup_grant = None
 
 
 def _submit(mgr: Any, callback: dict, coalesce_key: str) -> bool:
@@ -185,8 +238,8 @@ def deliver_builtin_followup(
         "metadata": {"context_type": "toolkit", "toolkit_turn_check_reason": reason, "lang": lang},
         "context_type": "toolkit",
     }
-    # Granted before the wake-up is queued, so the turn it starts finds it.
-    mgr._toolkit_followup_grant = (user_turn_serial, time.monotonic() + _ttl())
+    # Issued before the wake-up is queued; bound when a turn delivers it.
+    mgr._toolkit_followup_grant = (user_turn_serial, time.monotonic() + _ttl(), None)
     if not _submit(mgr, callback, coalesce_key):
         mgr._toolkit_followup_grant = None
         return "not_delivered"

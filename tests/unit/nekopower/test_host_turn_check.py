@@ -1693,6 +1693,18 @@ async def test_a_music_request_reaches_the_judge_without_any_external_capability
     assert handoff.payload["verdict"] == "unable"
 
 
+async def test_a_music_request_she_called_the_toolkit_in_does_not_open_the_gate(server, hosts, tmp_path):
+    # main_server leaves the serial out when she called the toolkit in the
+    # turn: with no external capability that turn is not judged at all.
+    llm = FakeDecisionLLM(turn=[{"verdict": "unable", "scope": "builtin", "task": "放一首晴天"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(host, "放一首晴天", "没找到这首歌", external_intent=0.0, event_id="ev-b4")
+
+    assert (result.verdict, result.skipped) == ("skipped", "no_capability")
+    assert await outbox(host, "builtin_turn_check") == []
+
+
 async def test_gate_matrix_case4_low_external_intent_enters_judge_turn_on_settings_cue(server, hosts, tmp_path):
     # Case 4: external cap present, external_intent below threshold, settings cue hits -> enters judge_turn,
     # and disables external fallback because external_gate_passed is False.

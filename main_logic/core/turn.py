@@ -1379,6 +1379,16 @@ class TurnMixin:
         if outcomes or not (isinstance(previous, tuple) and previous[0] == serial):
             self._last_closed_turn_toolkit = (serial, outcomes)
         self._turn_toolkit_outcomes = []
+        # A builtin follow-up's toolkit grant ends with the turn it was bound to.
+        from main_logic.toolkit.turn_check import release_grant_after_turn
+
+        release_grant_after_turn(
+            self,
+            (
+                str(getattr(self, "current_speech_id", "") or ""),
+                str(getattr(self, "_assistant_turn_speech_id", "") or ""),
+            ),
+        )
         self._turn_has_spoken = False
         # The user's words belong to the turn they started. A later turn she
         # starts herself (a report, a greeting) must not hand them on with a

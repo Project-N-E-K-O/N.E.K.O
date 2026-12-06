@@ -767,7 +767,9 @@ async def publish_turn_check_reliably(
     if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool):
         event["settings_write_generation"] = settings_write_generation
     # Which user turn this is, handed back with a "builtin" verdict so
-    # main_server can tell whether the user has said something since.
+    # main_server can tell whether the user has said something since. Sent
+    # only for a turn she called no toolkit in: only such a turn may get a
+    # builtin follow-up, and only such a turn opens the builtin gate.
     if isinstance(user_turn_serial, int) and not isinstance(user_turn_serial, bool):
         event["user_turn_serial"] = user_turn_serial
 
