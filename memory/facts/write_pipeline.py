@@ -37,6 +37,10 @@ from ._shared import (
     safe_importance,
 )
 
+# The key names of an event_when payload; any other key is model text and stays out of the log.
+_EVENT_WHEN_KEYS = frozenset({'start', 'end', 'offset', 'unit'})
+
+
 class WritePipelineMixin:
     # Source-tier whitelist. 'user_observation' = ground truth from path A user messages;
     # 'ai_disclosure' = path B AI disclosures/screen context (lower trust tier);
@@ -1050,11 +1054,14 @@ class WritePipelineMixin:
                 event_when_raw = normalize_event_when(fact.get('event_when'))
                 if event_when_raw is None and fact.get('event_when') not in (None, {}, '', 'null'):
                     # Unreadable even in the flattened shape: stored without an event time.
-                    # Only its shape is logged; the fact text stays out of the log file.
+                    # Only its shape is logged: the model can put conversation text in
+                    # the keys too, so only the schema's own key names are printed.
                     raw_when = fact.get('event_when')
+                    known = sorted(k for k in raw_when if k in _EVENT_WHEN_KEYS) if isinstance(raw_when, dict) else []
+                    other = len(raw_when) - len(known) if isinstance(raw_when, dict) else 0
                     _facts_facade.logger.warning(
                         f"[FactStore] {lanlan_name}: event_when 无法解析，按没有事件时间写入"
-                        f"（{type(raw_when).__name__}，键 {sorted(map(str, raw_when)) if isinstance(raw_when, dict) else '-'}）"
+                        f"（{type(raw_when).__name__}，键 {known}，另有 {other} 个其他键）"
                     )
                 # A candidate that waited for retired-assertion review keeps the time it was extracted.
                 from memory.retirement_review_queue import ANCHOR as _review_anchor

@@ -130,6 +130,22 @@ async def test_an_unreadable_event_when_is_logged_without_the_fact_text(tmp_path
     assert all("爬山" not in w and "下周" not in w for w in warnings), "日志只记形状，不记内容"
 
 
+@pytest.mark.asyncio
+async def test_model_text_in_event_when_keys_stays_out_of_the_log(tmp_path, caplog):
+    """A model can write conversation text as a key; only the schema's own key names are logged."""
+    store = _store(tmp_path)
+
+    with caplog.at_level(logging.WARNING):
+        await store._apersist_new_facts(NAME, [
+            {"text": "小满最近去复诊", "importance": 6, "entity": "master",
+             "event_when": {"小满在吃抗过敏药": "昨天", "unit": "day"}},
+        ], semantic_dedup=False)
+
+    warnings = [r.getMessage() for r in caplog.records if "event_when 无法解析" in r.getMessage()]
+    assert warnings and all("抗过敏药" not in w and "复诊" not in w for w in warnings)
+    assert any("'unit'" in w and "1 个其他键" in w for w in warnings), "白名单里的键名和其他键的个数照样记下"
+
+
 # ── extraction prompt rules ──
 
 _NO_FILL = {
