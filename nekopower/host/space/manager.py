@@ -22,7 +22,6 @@ mixins contribute methods only.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import os
 import re
@@ -4771,13 +4770,6 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             ):
                 dates[path.stem] = doc.get(CALL_VERIFIED_AT_KEY).strip() or doc.get("updated").strip() or "unverified"
         return dates, expired_ids
-
-    def _call_audit_dates_for_scope(
-        self, scope: str | None, *, referenced_ids: set[str] | None = None
-    ) -> dict[str, str]:
-        """Return ``{entry_id: call_verified_at}`` for active call-audit entries in ``scope``. Blocking."""
-        dates, _expired = self._call_audit_and_expired_for_scope(scope, referenced_ids=referenced_ids)
-        return dates
 
     def _stray_topics_index_text(self) -> str:
         """Render the concise stray topics summary index for unprojected commissions (0 LLM). Blocking."""

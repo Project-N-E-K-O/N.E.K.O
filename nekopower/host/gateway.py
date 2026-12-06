@@ -1016,11 +1016,6 @@ class CapabilityGateway:
         """Set how a plugin's request for confirmation is put to the user."""
         self._ask_user = ask_user
 
-    @property
-    def can_enable_capabilities(self) -> bool:
-        """Whether a task agent may ask the user to turn on what it finds switched off."""
-        return self._enabler is not None
-
     def can_enable_for(self, commission_id: str) -> bool:
         """Whether this commission's task agent may ask the user to turn something on.
 

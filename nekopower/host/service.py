@@ -3060,10 +3060,6 @@ class NekoPowerHost:
         """Return a disk space breakdown, cleanable worktrees and working dirs, and retention settings."""
         return await self.storage.overview()
 
-    async def storage_settings(self) -> dict[str, Any]:
-        """Return automatic cleanup settings with defaults and bounds."""
-        return await self.storage.settings.describe()
-
     async def set_storage_settings(
         self,
         *,

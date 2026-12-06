@@ -69,7 +69,6 @@ APPROVAL_KINDS: frozenset[str] = frozenset(
         "desktop_governance",
     }
 )
-APPROVAL_STATUSES: frozenset[str] = frozenset({"pending", "approved", "denied", "expired"})
 
 
 @dataclass(frozen=True, slots=True)

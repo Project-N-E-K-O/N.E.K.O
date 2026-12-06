@@ -322,16 +322,6 @@ def _changes_of_checked(raw: str) -> tuple[list[dict[str, Any]] | None, bool]:
     return items, False
 
 
-def _changes_of(raw: str) -> list[dict[str, Any]] | None:
-    """Return the changes a model asked for when it looked over a layer; None when it answered with no list of them.
-
-    Of an answer that was cut off at the cap on what the model may
-    write, the changes that are whole.
-    """
-    changes, _complete = _changes_of_checked(raw)
-    return changes
-
-
 def _named(change: dict[str, Any], handles: dict[str, str]) -> dict[str, Any] | None:
     """Return a change with the entries it names by the ids of their files; None when it names one not shown.
 
@@ -2760,11 +2750,6 @@ class SpaceKeeper:
         finally:
             if self._release_files is not None:
                 self._release_files(session_id)
-
-    async def _clean_copies(self, session_id: str) -> bool:
-        """Remove what was said in the sessions copied from a session. False while one of them is in use."""
-        ok, _freed = await self._clean_copies_result(session_id)
-        return ok
 
     async def _clean_copies_result(
         self, session_id: str, *, measure_fn: Any = None

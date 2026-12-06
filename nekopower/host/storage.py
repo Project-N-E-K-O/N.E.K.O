@@ -219,25 +219,6 @@ def _ancestor_alias_set(paths: Iterable[str | Path | None]) -> frozenset[str]:
     return frozenset(ancestors)
 
 
-def _path_is_or_inside(child: str | Path | None, parent: str | Path | None) -> bool:
-    """Return whether ``child`` equals ``parent`` or lies inside it (lexical or resolved aliases)."""
-    if not child or not parent:
-        return False
-    c_lex = os.path.normcase(os.path.normpath(str(child)))
-    p_lex = os.path.normcase(os.path.normpath(str(parent)))
-    p_lex_prefix = p_lex if p_lex.endswith(os.sep) else p_lex + os.sep
-    if c_lex == p_lex or c_lex.startswith(p_lex_prefix):
-        return True
-    child_forms = _path_aliases(child)
-    parent_forms = _path_aliases(parent)
-    for c in child_forms:
-        for p in parent_forms:
-            p_prefix = p if p.endswith(os.sep) else p + os.sep
-            if c == p or c.startswith(p_prefix):
-                return True
-    return False
-
-
 def _any_path_is_or_inside(children: Iterable[str | Path | None], parent: str | Path | None) -> bool:
     """Blocking: return whether any path in ``children`` equals or lies inside ``parent`` (lexical or resolved)."""
     parent_forms = _path_aliases(parent)
