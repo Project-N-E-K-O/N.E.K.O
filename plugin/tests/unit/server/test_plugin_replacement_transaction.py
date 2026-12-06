@@ -1018,3 +1018,322 @@ async def test_displaced_install_record_is_popped_on_commit_and_restored_on_roll
     assert displaced_key not in snap["installs"]
     assert make_install_key("user", result.rel_code_path) in snap["installs"]
     assert not displaced_dir.exists()
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_partial_gc_deletion_does_not_rollback_to_broken_old_dir(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    import threading
+    from plugin.server.application.plugins.gc import PluginGarbageCollector
+
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    old_rel, old_dir = _seed_active_generation(catalog, store)
+    (old_dir / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+
+    gc = PluginGarbageCollector(catalog=catalog, host_state_store=store)
+    entered_gc = threading.Event()
+    release_gc = threading.Event()
+
+    def _partial_failing_gc_run() -> None:
+        entered_gc.set()
+        assert release_gc.wait(timeout=5.0)
+        (old_dir / "mod.py").unlink()
+        raise PermissionError("locked plugin.toml after partial delete")
+
+    gc.run = _partial_failing_gc_run  # type: ignore[method-assign]
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        gc=gc,
+        refresh_registry=None,
+        check_root_separation=False,
+    )
+
+    new_dirs: list[Path] = []
+
+    async def _prepare(new_dir: Path) -> dict[str, object]:
+        new_dirs.append(new_dir)
+        (new_dir / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+        return {}
+
+    task = asyncio.create_task(
+        tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=_prepare,
+        )
+    )
+    assert await asyncio.to_thread(entered_gc.wait, 5.0)
+    task.cancel()
+    await asyncio.sleep(0.02)
+    release_gc.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    # Old dir still exists on disk, but lost mod.py -> must NOT roll back to broken old_rel!
+    assert old_dir.is_dir()
+    assert not (old_dir / "mod.py").exists()
+    _root_id, new_rel = catalog.rel_code_path_for(new_dirs[0])
+    assert store.get_install_record("demo")["rel_code_path"] == new_rel
+    assert store.get_install_record("demo")["rel_code_path"] != old_rel
+    assert new_dirs[0].is_dir()
+
+
+@pytest.mark.asyncio
+async def test_rollback_after_new_host_started_stops_new_host_before_flip_and_restart(
+    tmp_path: Path,
+) -> None:
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    old_rel, old_dir = _seed_active_generation(catalog, store)
+    events: list[str] = []
+
+    async def _is_running(_pid: str) -> bool:
+        return True
+
+    async def _stop(pid: str) -> None:
+        active_rel = store.get_install_record(pid)["rel_code_path"]
+        events.append(f"stop:{active_rel}")
+
+    async def _start(pid: str) -> None:
+        active_rel = store.get_install_record(pid)["rel_code_path"]
+        events.append(f"start:{active_rel}")
+
+    def _fail_post_start_migrate(_pid: str, manifest_path: Path) -> bool:
+        if manifest_path.parent != old_dir:
+            raise RuntimeError("migrate failed after new host started")
+        return False
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        is_running=_is_running,
+        stop_plugin=_stop,
+        start_plugin=_start,
+        refresh_registry=None,
+        evict_modules=lambda _pid: events.append("evict"),
+        migrate_profiles_fn=_fail_post_start_migrate,
+        check_root_separation=False,
+    )
+
+    new_dirs: list[Path] = []
+
+    async def _prepare(new_dir: Path) -> dict[str, object]:
+        new_dirs.append(new_dir)
+        (new_dir / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+        return {}
+
+    with pytest.raises(InstallTransactionError) as exc_info:
+        await tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=_prepare,
+        )
+
+    assert exc_info.value.stage == "migrate_profiles"
+    assert exc_info.value.rollback_status == "completed"
+    _root_id, new_rel = catalog.rel_code_path_for(new_dirs[0])
+    assert events == [
+        f"stop:{old_rel}",
+        "evict",
+        f"start:{new_rel}",
+        f"stop:{new_rel}",
+        "evict",
+        f"start:{old_rel}",
+    ]
+    assert store.get_install_record("demo")["rel_code_path"] == old_rel
+    assert old_dir.is_dir()
+    assert not new_dirs[0].exists()
+
+
+@pytest.mark.asyncio
+async def test_rollback_skips_old_restart_and_gc_when_stopping_new_host_fails(
+    tmp_path: Path,
+) -> None:
+    from plugin.server.application.plugins.gc import PluginGarbageCollector
+
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    old_rel, old_dir = _seed_active_generation(catalog, store)
+    gc = PluginGarbageCollector(catalog=catalog, host_state_store=store)
+    gc_calls = 0
+    real_gc_run = gc.run
+
+    def _counting_gc_run():
+        nonlocal gc_calls
+        gc_calls += 1
+        return real_gc_run()
+
+    gc.run = _counting_gc_run  # type: ignore[method-assign]
+
+    stop_calls = 0
+    started_rels: list[str] = []
+
+    async def _is_running(_pid: str) -> bool:
+        return True
+
+    async def _stop(pid: str) -> None:
+        nonlocal stop_calls
+        stop_calls += 1
+        if stop_calls == 2:
+            raise RuntimeError("failed to stop newly started host")
+
+    async def _start(pid: str) -> None:
+        started_rels.append(store.get_install_record(pid)["rel_code_path"])
+
+    def _fail_post_start_migrate(_pid: str, manifest_path: Path) -> bool:
+        if manifest_path.parent != old_dir:
+            raise RuntimeError("post-start migrate failed")
+        return False
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        gc=gc,
+        is_running=_is_running,
+        stop_plugin=_stop,
+        start_plugin=_start,
+        refresh_registry=None,
+        evict_modules=lambda _pid: None,
+        migrate_profiles_fn=_fail_post_start_migrate,
+        check_root_separation=False,
+    )
+
+    new_dirs: list[Path] = []
+
+    async def _prepare(new_dir: Path) -> dict[str, object]:
+        new_dirs.append(new_dir)
+        (new_dir / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+        return {}
+
+    with pytest.raises(InstallTransactionError) as exc_info:
+        await tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=_prepare,
+        )
+
+    _root_id, new_rel = catalog.rel_code_path_for(new_dirs[0])
+    assert exc_info.value.stage == "migrate_profiles"
+    assert exc_info.value.rollback_status == "incomplete"
+    assert stop_calls == 2
+    # Old host must NOT be started while the new host is still running
+    assert started_rels == [new_rel]
+    # GC must NOT delete new_dir while the new host is still alive
+    assert gc_calls == 0
+    assert new_dirs[0].is_dir()
+    assert old_dir.is_dir()
+    assert store.get_install_record("demo")["rel_code_path"] == old_rel
+    assert [item["rel_path"] for item in store.list_pending_gc()] == [new_rel]
+
+
+@pytest.mark.asyncio
+async def test_rollback_cleans_newly_created_profiles_toml_on_migrate_cancel(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    import threading
+
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    old_rel, old_dir = _seed_active_generation(catalog, store)
+    profiles_path = tmp_path / "state" / "plugins" / "demo" / "config" / "profiles.toml"
+    assert not profiles_path.exists()
+
+    entered_migrate = threading.Event()
+    release_migrate = threading.Event()
+    migrate_finished = threading.Event()
+
+    def _blocking_migrate(_pid: str, manifest_path: Path) -> bool:
+        if manifest_path.parent == old_dir:
+            return False
+        entered_migrate.set()
+        assert release_migrate.wait(timeout=5.0)
+        try:
+            profiles_path.parent.mkdir(parents=True, exist_ok=True)
+            profiles_path.write_text('[config_profiles]\nactive = "new"\n', encoding="utf-8")
+            return True
+        finally:
+            migrate_finished.set()
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        refresh_registry=None,
+        migrate_profiles_fn=_blocking_migrate,
+        check_root_separation=False,
+    )
+
+    new_dirs: list[Path] = []
+
+    async def _prepare(new_dir: Path) -> dict[str, object]:
+        new_dirs.append(new_dir)
+        (new_dir / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+        return {}
+
+    task = asyncio.create_task(
+        tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=_prepare,
+        )
+    )
+    assert await asyncio.to_thread(entered_migrate.wait, 5.0)
+    task.cancel()
+    await asyncio.sleep(0.02)
+    release_migrate.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert migrate_finished.is_set()
+    assert not profiles_path.exists()
+    assert store.get_install_record("demo")["rel_code_path"] == old_rel
+    assert old_dir.is_dir()
+    assert not new_dirs[0].exists()
+
+
+@pytest.mark.asyncio
+async def test_rollback_preserves_preexisting_profiles_toml(
+    tmp_path: Path,
+) -> None:
+    import asyncio
+    from plugin.server.application.plugins.gc import PluginGarbageCollector
+
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    old_rel, old_dir = _seed_active_generation(catalog, store)
+    profiles_path = tmp_path / "state" / "plugins" / "demo" / "config" / "profiles.toml"
+    profiles_path.parent.mkdir(parents=True, exist_ok=True)
+    original_content = '[config_profiles]\nactive = "existing"\n'
+    profiles_path.write_text(original_content, encoding="utf-8")
+
+    gc = PluginGarbageCollector(catalog=catalog, host_state_store=store)
+    real_gc_run = gc.run
+    gc_calls = 0
+
+    def _fail_first_gc_before_delete():
+        nonlocal gc_calls
+        gc_calls += 1
+        if gc_calls == 1:
+            raise asyncio.CancelledError()
+        return real_gc_run()
+
+    gc.run = _fail_first_gc_before_delete  # type: ignore[method-assign]
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        gc=gc,
+        refresh_registry=None,
+        check_root_separation=False,
+    )
+
+    async def _prepare(new_dir: Path) -> dict[str, object]:
+        (new_dir / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+        return {}
+
+    with pytest.raises(asyncio.CancelledError):
+        await tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=_prepare,
+        )
+
+    assert profiles_path.is_file()
+    assert profiles_path.read_text(encoding="utf-8") == original_content
+    assert store.get_install_record("demo")["rel_code_path"] == old_rel
+    assert old_dir.is_dir()

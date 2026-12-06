@@ -45,6 +45,9 @@ from plugin.server.application.install_source.models import (
     SourceDetailImported,
     SourceDetailMarket,
 )
+from plugin.server.application.plugins.code_catalog import (
+    same_physical_path as _same_physical_path,
+)
 from plugin.server.domain.errors import ServerDomainError
 from plugin.server.infrastructure._legacy_lock_parser import (
     _HEX_CHARS,
@@ -65,6 +68,7 @@ from plugin.server.infrastructure.host_state_store import (
     make_install_key,
     resolve_host_state_location,
 )
+from plugin.utils.long_path import to_long_path
 
 if TYPE_CHECKING:
     from plugin.server.application.install_source.scanner import (
@@ -139,6 +143,12 @@ def resolve_lock_path(*, state_root: Path | None = None) -> Path:
         scope = compute_exec_root_scope(execution_root)
         return base_lock.with_name(f"plugins.{scope}.lock.json").resolve(strict=False)
     return base_lock
+
+
+def _path_exists(path: Path) -> bool:
+    if os.name == "nt" and len(os.fspath(path)) >= 240:
+        return os.path.exists(to_long_path(path))
+    return path.exists()
 
 
 def _normalize_compare_path(path: Path, *, already_resolved: bool) -> Path:
@@ -417,7 +427,7 @@ def _install_record_to_entry(
         removed_at=removed_at,
         source_detail=source_detail,
         package_id=str(inst.get("package_id") or ""),
-        profile_dir=profile_dirs.get((root_id, HostStateStore.normalize_rel_key(rel_code_path)), ""),
+        profile_dir=profile_dirs.get((root_id, rel_code_path), ""),
         profile_installed=profile_installed,
     )
 
@@ -471,9 +481,14 @@ class InstallSourceManager:
         clock: Callable[[], datetime] | None = None,
         host_state_store: HostStateStore | None = None,
     ) -> None:
-        self.lock_path = (
+        self._explicit_lock_path: Path | None = (
             Path(lock_path).expanduser().resolve(strict=False)
             if lock_path is not None
+            else None
+        )
+        self.lock_path = (
+            self._explicit_lock_path
+            if self._explicit_lock_path is not None
             else resolve_lock_path()
         )
         self.builtin_root = Path(builtin_root).expanduser().resolve(strict=False)
@@ -582,6 +597,13 @@ class InstallSourceManager:
             created_at=created_at,
         )
 
+    def _ensure_host_store_ready_locked(self) -> Any:
+        if self._explicit_lock_path is not None:
+            return self._host_store.ensure_imported_or_load(
+                lock_path=self._explicit_lock_path
+            )
+        return self._host_store.ensure_imported_or_load()
+
     def _refresh_store_locked(self) -> dict[str, Any] | None:
         """Refresh ``_host_store`` if changed on disk; enter read-only on errors."""
         maint_errors = _maintenance_mode_error_types()
@@ -594,7 +616,7 @@ class InstallSourceManager:
                 assert_writable = getattr(self._host_store, "_assert_writable", None)
                 if callable(assert_writable):
                     assert_writable(self._host_store.path.name)
-                import_result = self._host_store.ensure_imported_or_load()
+                import_result = self._ensure_host_store_ready_locked()
                 if (
                     getattr(import_result, "status", None) == "corrupt_locked"
                     or self._host_store.corrupt_locked
@@ -639,7 +661,7 @@ class InstallSourceManager:
         with self._lock:
             now = self._now_iso()
             try:
-                import_result = self._host_store.ensure_imported_or_load()
+                import_result = self._ensure_host_store_ready_locked()
                 if getattr(import_result, "status", None) == "corrupt_locked" or self._host_store.corrupt_locked:
                     err = getattr(import_result, "error", None) or self._host_store.corrupt_error
                     self._needs_import_recovery = True
@@ -719,17 +741,26 @@ class InstallSourceManager:
                 )
 
             removed_profile_keys: list[tuple[str, str]] = []
+            migrated_profile_keys: list[tuple[tuple[str, str], tuple[str, str]]] = []
 
             def _apply(draft: dict[str, Any]) -> None:
                 removed_profile_keys.clear()
-                removed_profile_keys.extend(
-                    self._reconcile_draft_installs(draft, discovered=discovered, now=now)
+                migrated_profile_keys.clear()
+                rem, mig = self._reconcile_draft_installs(
+                    draft, discovered=discovered, now=now
                 )
+                removed_profile_keys.extend(rem)
+                migrated_profile_keys.extend(mig)
 
             try:
                 self._host_store.mutate(_apply)
                 for profile_key in removed_profile_keys:
                     self._profile_dirs.pop(profile_key, None)
+                for old_profile_key, new_profile_key in migrated_profile_keys:
+                    if old_profile_key != new_profile_key:
+                        val = self._profile_dirs.pop(old_profile_key, None)
+                        if val is not None:
+                            self._profile_dirs[new_profile_key] = val
                 updated_doc = self._host_store.snapshot()
             except (ServerDomainError, OSError, ValueError, RuntimeError, *maint_errors) as exc:
                 self._enter_degraded_locked(str(exc), recoverable=True)
@@ -750,13 +781,13 @@ class InstallSourceManager:
         now: str,
     ) -> tuple[LockEntry, ...]:
         existing_by_key = {
-            (e.root_id, HostStateStore.normalize_rel_key(e.directory_name)): e
+            (e.root_id, e.directory_name): e
             for e in (self._degraded_entries or ())
         }
         out: list[LockEntry] = []
         seen: set[tuple[str, str]] = set()
         for disc in discovered:
-            pk = (disc.root_id, HostStateStore.normalize_rel_key(disc.directory_name))
+            pk = (disc.root_id, disc.directory_name)
             seen.add(pk)
             prev = existing_by_key.get(pk)
             channel: Channel = (
@@ -794,7 +825,7 @@ class InstallSourceManager:
         *,
         discovered: list[DiscoveredPlugin],
         now: str,
-    ) -> list[tuple[str, str]]:
+    ) -> tuple[list[tuple[str, str]], list[tuple[tuple[str, str], tuple[str, str]]]]:
         installs = draft.setdefault("installs", {})
         if not isinstance(installs, dict):
             installs = {}
@@ -811,6 +842,7 @@ class InstallSourceManager:
 
         changed = False
         removed_profile_keys: list[tuple[str, str]] = []
+        migrated_profile_keys: list[tuple[tuple[str, str], tuple[str, str]]] = []
         # 1. Inspect existing rows for resurrection, active refresh, or soft-delete.
         # Process active rows with exact disk matches before aliased active rows or
         # soft-deleted rows so stale rows cannot steal metadata from exact matches.
@@ -843,9 +875,15 @@ class InstallSourceManager:
                     bucket.remove(disc)
             else:
                 bucket = disc_by_norm.get(norm_key)
-                if bucket:
-                    disc = bucket.pop(0)
-                    disc_by_exact.pop((disc.root_id, disc.directory_name), None)
+                if bucket and root_id in ("builtin", "user") and rel_code_path:
+                    base_root = self.builtin_root if root_id == "builtin" else self.user_root
+                    old_abs = base_root / rel_code_path
+                    if _path_exists(old_abs):
+                        for idx, cand in enumerate(bucket):
+                            if _same_physical_path(old_abs, cand.directory_path):
+                                disc = bucket.pop(idx)
+                                disc_by_exact.pop((disc.root_id, disc.directory_name), None)
+                                break
             if disc is not None:
                 new_pid = disc.plugin_id or str(raw_inst.get("plugin_id") or disc.directory_name)
                 if bool(raw_inst.get("removed", False)):
@@ -865,6 +903,10 @@ class InstallSourceManager:
                     changed = True
                 canonical_key = make_install_key(root_id, disc.directory_name)
                 if disc.directory_name != rel_code_path or canonical_key != key:
+                    if disc.directory_name != rel_code_path:
+                        migrated_profile_keys.append(
+                            ((root_id, rel_code_path), (root_id, disc.directory_name))
+                        )
                     raw_inst["rel_code_path"] = disc.directory_name
                     raw_inst["updated_at"] = now
                     installs.pop(key, None)
@@ -876,9 +918,7 @@ class InstallSourceManager:
                     raw_inst["removed_at"] = now
                     raw_inst["updated_at"] = now
                     changed = True
-                    removed_profile_keys.append(
-                        (root_id, HostStateStore.normalize_rel_key(rel_code_path))
-                    )
+                    removed_profile_keys.append((root_id, rel_code_path))
 
         # 2. Seed newly discovered directories not yet tracked in installs.
         for disc in disc_by_exact.values():
@@ -908,7 +948,7 @@ class InstallSourceManager:
             changed = True
         if changed or meta.get("updated_at") is None:
             meta["updated_at"] = now
-        return removed_profile_keys
+        return removed_profile_keys, migrated_profile_keys
 
     def _mutate_single_entry(
         self,
@@ -928,8 +968,11 @@ class InstallSourceManager:
             install_key = make_install_key(root_id, directory_name)
             now = self._now_iso()
             result_box: list[LockEntry] = []
+            superseded_profile_keys: list[tuple[str, str]] = []
 
             def _apply(draft: dict[str, Any]) -> None:
+                result_box.clear()
+                superseded_profile_keys.clear()
                 installs = draft.setdefault("installs", {})
                 if not isinstance(installs, dict):
                     installs = {}
@@ -950,14 +993,15 @@ class InstallSourceManager:
                             == target_norm
                         ):
                             cand_rel = str(candidate_raw.get("rel_code_path") or "")
-                            if cand_rel:
-                                cand_path = base_root / cand_rel
-                                if cand_path.exists() and new_path.exists():
-                                    try:
-                                        if not os.path.samefile(cand_path, new_path):
-                                            continue
-                                    except OSError:
-                                        continue
+                            if not cand_rel:
+                                continue
+                            cand_path = base_root / cand_rel
+                            if not (
+                                _path_exists(cand_path)
+                                and _path_exists(new_path)
+                                and _same_physical_path(cand_path, new_path)
+                            ):
+                                continue
                             existing_raw = candidate_raw
                             superseded_prior_key = candidate_key
                             if not bool(candidate_raw.get("removed", False)):
@@ -1001,6 +1045,10 @@ class InstallSourceManager:
                     and isinstance(installs.get(effective_superseded), dict)
                 ):
                     sup_raw = installs.pop(effective_superseded)
+                    sup_root = str(sup_raw.get("root_id") or "")
+                    sup_rel = str(sup_raw.get("rel_code_path") or "")
+                    if sup_root and sup_rel:
+                        superseded_profile_keys.append((sup_root, sup_rel))
                     if vendor_key is None:
                         vendor_key = sup_raw.get("vendor_key")
                     if bundle_ref is None:
@@ -1022,7 +1070,10 @@ class InstallSourceManager:
 
             self._host_store.mutate(_apply)
             written = result_box[0]
-            profile_key = (root_id, HostStateStore.normalize_rel_key(directory_name))
+            profile_key = (root_id, directory_name)
+            for sup_pk in superseded_profile_keys:
+                if sup_pk != profile_key:
+                    self._profile_dirs.pop(sup_pk, None)
             if written.removed:
                 self._profile_dirs.pop(profile_key, None)
             elif written.profile_dir:
@@ -1361,13 +1412,28 @@ class InstallSourceManager:
         except InstallSourceError:
             return None
         snap = snapshot if snapshot is not None else self.snapshot()
+        for entry in snap.entries:
+            if entry.root_id == root_id and entry.directory_name == directory_name:
+                if include_removed or not entry.removed:
+                    return entry
+
         target_norm = HostStateStore.normalize_rel_key(directory_name)
+        base_root = self.builtin_root if root_id == "builtin" else self.user_root
+        target_dir = (
+            directory_path.expanduser()
+            if path_resolved
+            else directory_path.expanduser().resolve(strict=False)
+        )
+        if not _path_exists(target_dir):
+            return None
         for entry in snap.entries:
             if (
                 entry.root_id == root_id
                 and HostStateStore.normalize_rel_key(entry.directory_name) == target_norm
+                and (include_removed or not entry.removed)
             ):
-                if include_removed or not entry.removed:
+                cand_dir = base_root / entry.directory_name
+                if _path_exists(cand_dir) and _same_physical_path(cand_dir, target_dir):
                     return entry
         return None
 

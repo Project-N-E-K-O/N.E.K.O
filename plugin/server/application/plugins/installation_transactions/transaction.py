@@ -68,6 +68,7 @@ from pathlib import Path
 import tomllib
 from typing import Any, Literal
 
+from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.logging_config import get_logger
 from plugin.server.application.plugins.code_catalog import (
     PluginCodeCatalog,
@@ -422,6 +423,45 @@ def _cleanup_uncommitted_generation(plugin_dir: Path, *, exec_root: Path) -> Non
         pass
 
 
+def _snapshot_relative_files(root_dir: Path) -> tuple[Path, ...]:
+    """Snapshot relative file paths under *root_dir* before post-commit GC runs."""
+    if not os.path.isdir(to_long_path(root_dir)):
+        return ()
+    rel_files: list[Path] = []
+    long_root = str(to_long_path(root_dir))
+    for dirpath, _dirnames, filenames in os.walk(long_root, followlinks=False):
+        rel_dir = os.path.relpath(dirpath, long_root)
+        rel_base = Path() if rel_dir == "." else Path(rel_dir)
+        for filename in filenames:
+            rel_files.append(rel_base / filename)
+    return tuple(rel_files)
+
+
+def _has_partial_or_complete_deletion(
+    old_plugin_dir: Path,
+    pre_gc_files: tuple[Path, ...],
+) -> bool:
+    """Return True if *old_plugin_dir* was removed or any pre-GC file disappeared."""
+    if not os.path.lexists(to_long_path(old_plugin_dir)):
+        return True
+    return any(
+        not os.path.lexists(to_long_path(old_plugin_dir / rel_file))
+        for rel_file in pre_gc_files
+    )
+
+
+async def _drain_shielded_future(future: asyncio.Future[Any] | None) -> None:
+    """Wait for an in-flight thread future to settle across repeated cancellations."""
+    if future is None:
+        return
+    while not future.done():
+        try:
+            await asyncio.shield(future)
+        except BaseException:
+            if future.done():
+                break
+
+
 class PluginInstallationTransaction:
     """Unified 2-phase transaction engine for install, upgrade, switch, and uninstall."""
 
@@ -588,6 +628,11 @@ class PluginInstallationTransaction:
         stopped_for_flip = False
         committed = False
         commit_perms_changed = False
+        new_host_started = False
+        profiles_path: Path | None = None
+        profiles_existed_before = False
+        migrate_profiles_future: asyncio.Future[Any] | None = None
+        old_dir_pre_gc_files: tuple[Path, ...] = ()
         gc_future: asyncio.Future[Any] | None = None
         displaced_rel = (
             str(request.displaced_rel_code_path).strip()
@@ -802,18 +847,38 @@ class PluginInstallationTransaction:
             if restarted:
                 stage = "restart"
                 await self._start_plugin(plugin_id)
+                new_host_started = True
 
             # ---- PostStart succeeded: migrate new profiles, revoke recovery, run GC ----
             if request.migrate_profiles:
                 stage = "migrate_profiles"
-                await asyncio.to_thread(
-                    self._migrate_profiles,
-                    plugin_id,
-                    new_manifest_path,
+                with suppress(ValueError, OSError):
+                    profiles_path = (
+                        resolve_plugin_layout(
+                            plugin_id,
+                            new_plugin_dir,
+                            storage_root=self._runtime_data_root,
+                        ).config_path.parent
+                        / "profiles.toml"
+                    )
+                    profiles_existed_before = profiles_path.exists()
+                migrate_profiles_future = asyncio.ensure_future(
+                    asyncio.to_thread(
+                        self._migrate_profiles,
+                        plugin_id,
+                        new_manifest_path,
+                    )
                 )
+                await asyncio.shield(migrate_profiles_future)
 
             with suppress(Exception):
                 self._revoke_hot_reload_recovery(plugin_id)
+
+            if old_plugin_dir is not None and old_plugin_dir.is_dir():
+                old_dir_pre_gc_files = await asyncio.to_thread(
+                    _snapshot_relative_files,
+                    old_plugin_dir,
+                )
 
             gc_report: GarbageCollectReport | None = None
             try:
@@ -839,13 +904,8 @@ class PluginInstallationTransaction:
             )
 
         except BaseException as exc:
-            if gc_future is not None:
-                while not gc_future.done():
-                    try:
-                        await asyncio.shield(gc_future)
-                    except BaseException:
-                        if gc_future.done():
-                            break
+            await _drain_shielded_future(migrate_profiles_future)
+            await _drain_shielded_future(gc_future)
 
             if on_rollback_start is not None:
                 with suppress(Exception):
@@ -856,7 +916,10 @@ class PluginInstallationTransaction:
                 if (
                     gc_future is not None
                     and old_plugin_dir is not None
-                    and not old_plugin_dir.exists()
+                    and _has_partial_or_complete_deletion(
+                        old_plugin_dir,
+                        old_dir_pre_gc_files,
+                    )
                 ):
                     if not isinstance(exc, Exception):
                         raise
@@ -865,6 +928,20 @@ class PluginInstallationTransaction:
                         rollback_status="not_needed",
                         cause=exc,
                     ) from exc
+
+                stopped_new_host = True
+                if new_host_started:
+                    stopped_new_host = False
+                    try:
+                        await self._stop_plugin(plugin_id)
+                        stopped_new_host = True
+                    except Exception as stop_exc:
+                        recovered = False
+                        logger.error(
+                            "rollback failed to stop newly started plugin plugin_id={} err_type={}",
+                            plugin_id,
+                            type(stop_exc).__name__,
+                        )
 
                 # Single atomic RollbackFlip back to pre-commit HostStateStore snapshot
                 now_iso = _utc_now_iso()
@@ -967,7 +1044,16 @@ class PluginInstallationTransaction:
                 elif was_running:
                     recovered = False
 
-                if rollback_flip_succeeded:
+                if (
+                    rollback_flip_succeeded
+                    and migrate_profiles_future is not None
+                    and profiles_path is not None
+                    and not profiles_existed_before
+                ):
+                    with suppress(OSError):
+                        profiles_path.unlink(missing_ok=True)
+
+                if rollback_flip_succeeded and stopped_new_host:
                     with suppress(Exception):
                         await asyncio.to_thread(self.gc.run)
             else:

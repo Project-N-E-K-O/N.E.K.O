@@ -825,3 +825,195 @@ def test_mutate_and_commit_imported_do_not_cache_concurrent_external_sig(
     assert store2.refresh_if_changed() is True
     assert store2.state_rev == 2
     assert store2.list_legacy_layout_migrated_ids() == ["external_after_import"]
+
+
+def test_refresh_if_changed_retries_retryable_read_error_but_caches_corrupt_sig(
+    monkeypatch, tmp_path: Path
+):
+    state_path = tmp_path / HOST_STATE_FILENAME
+    seed = make_empty_host_state()
+    seed["state_rev"] = 2
+    state_path.write_text(
+        __import__("json").dumps(seed, indent=2),
+        encoding="utf-8",
+    )
+
+    store = HostStateStore(path=state_path)
+    real_read = hss.read_json_tolerating_replace
+    attempts = {"count": 0}
+
+    def _transient_permission_error(path: Path):
+        attempts["count"] += 1
+        if attempts["count"] == 1:
+            raise PermissionError("file temporarily locked")
+        return real_read(path)
+
+    monkeypatch.setattr(hss, "read_json_tolerating_replace", _transient_permission_error)
+    assert store.refresh_if_changed() is True
+    assert store.corrupt_locked is True
+    assert store.corrupt_error is not None
+    assert store.corrupt_error.details["retryable"] is True
+    assert store._file_sig is None
+
+    # Next refresh_if_changed() retries despite identical stat signature and recovers.
+    assert store.refresh_if_changed() is True
+    assert store.corrupt_locked is False
+    assert store.state_rev == 2
+    assert attempts["count"] == 2
+
+    # Non-retryable corrupt JSON caches file_sig so unchanged file is not re-parsed.
+    state_path.write_text("{not valid json", encoding="utf-8")
+    parse_calls = {"count": 0}
+
+    def _counting_corrupt_read(path: Path):
+        parse_calls["count"] += 1
+        return real_read(path)
+
+    monkeypatch.setattr(hss, "read_json_tolerating_replace", _counting_corrupt_read)
+    assert store.refresh_if_changed() is True
+    assert store.corrupt_locked is True
+    assert store.corrupt_error is not None
+    assert store.corrupt_error.details["retryable"] is False
+    assert store._file_sig is not None
+    assert parse_calls["count"] == 1
+
+    assert store.refresh_if_changed() is False
+    assert parse_calls["count"] == 1
+
+
+def test_sig_invalidated_rebuilds_empty_snapshot_when_post_write_file_disappears(
+    monkeypatch, tmp_path: Path
+):
+    state_path = tmp_path / HOST_STATE_FILENAME
+    store = HostStateStore(path=state_path)
+    store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("p1"))
+    assert store.state_rev == 1
+
+    real_atomic_write = hss.atomic_write_json
+
+    def _vanishing_write(path: Path, data, **kwargs):
+        real_atomic_write(path, data, **kwargs)
+        path.unlink()
+
+    monkeypatch.setattr(hss, "atomic_write_json", _vanishing_write)
+    store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("p2"))
+    monkeypatch.setattr(hss, "atomic_write_json", real_atomic_write)
+
+    assert store._file_sig is None
+    assert store._sig_invalidated is True
+
+    # Missing file on disk must NOT hit the empty-disk fast-path; it must rebuild empty state.
+    assert store.refresh_if_changed() is True
+    assert store._sig_invalidated is False
+    assert store.state_rev == 0
+    assert store.list_legacy_layout_migrated_ids() == []
+
+    # Subsequent refresh with file still absent takes the fast-path cleanly.
+    assert store.refresh_if_changed() is False
+
+
+def test_snapshot_epoch_increments_across_load_import_reset_and_mutate(tmp_path: Path):
+    state_path = tmp_path / HOST_STATE_FILENAME
+    store = HostStateStore(path=state_path)
+    epochs = [store.snapshot_epoch]
+
+    assert store.refresh_if_changed() is True
+    epochs.append(store.snapshot_epoch)
+
+    store.mutate(lambda d: d["legacy_layout_migrated_ids"].append("a"))
+    epochs.append(store.snapshot_epoch)
+
+    store.reset_cache()
+    epochs.append(store.snapshot_epoch)
+
+    assert store.refresh_if_changed() is True
+    epochs.append(store.snapshot_epoch)
+
+    import_store = HostStateStore(path=tmp_path / "import_state.json")
+    e0 = import_store.snapshot_epoch
+    assert import_store.commit_imported_document(make_empty_host_state()) is True
+    assert import_store.snapshot_epoch > e0
+
+    assert epochs == sorted(epochs)
+    assert len(set(epochs)) == len(epochs)
+
+
+def test_reclaim_pending_flag_and_legacy_import_ledger_and_archive_guards(
+    monkeypatch, tmp_path: Path
+):
+    from plugin.server.infrastructure import legacy_host_state_import as imp
+
+    # 1. Pending flag set/consume lifecycle
+    store = HostStateStore(path=tmp_path / "clean" / HOST_STATE_FILENAME)
+    assert store.consume_untracked_generation_reclaim_pending() is False
+    res_empty = imp.ensure_imported_or_load(
+        store,
+        data_root=tmp_path / "clean",
+        config_dir=tmp_path / "clean" / "config",
+    )
+    assert res_empty.status == "no_legacy_files"
+    assert store.consume_untracked_generation_reclaim_pending() is True
+    assert store.consume_untracked_generation_reclaim_pending() is False
+
+    # 2. Ledger path filtering by resolved_user_exec_root (including uninstalled target dir)
+    data_root = tmp_path / "scoped"
+    exec_a = tmp_path / "exec_a"
+    exec_b = tmp_path / "exec_b"
+    exec_a.mkdir(parents=True)
+    exec_b.mkdir(parents=True)
+    ledger_path = data_root / imp.LEGACY_LAYOUT_LEDGER_FILENAME
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    ledger_path.write_text(
+        __import__("json").dumps(
+            {
+                "version": 1,
+                "entries": [
+                    {"plugin_id": "only_a", "new_path": str(exec_a / "only_a")},
+                    {"plugin_id": "in_b_uninstalled", "new_path": str(exec_b / "in_b_uninstalled")},
+                    {"plugin_id": "in_b_gen", "new_path": str(exec_b / ".g" / "1234abcd" / "in_b_gen")},
+                    {"plugin_id": "wrong_name", "new_path": str(exec_b / "other_dir")},
+                    {"plugin_id": "escaped", "new_path": str(exec_b / ".." / "exec_a" / "escaped")},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    store_b = HostStateStore(path=data_root / "plugin_host_state.b.json")
+    res_b = imp.ensure_imported_or_load(
+        store_b,
+        data_root=data_root,
+        config_dir=data_root / "config",
+        user_exec_root=exec_b,
+    )
+    assert res_b.status == "imported"
+    assert store_b.list_legacy_layout_migrated_ids() == ["in_b_gen", "in_b_uninstalled"]
+    assert store_b.consume_untracked_generation_reclaim_pending() is True
+
+    # Subsequent already_exists call does NOT re-arm pending reclaim flag
+    res_again = imp.ensure_imported_or_load(
+        store_b,
+        data_root=data_root,
+        config_dir=data_root / "config",
+        user_exec_root=exec_b,
+    )
+    assert res_again.status == "already_exists"
+    assert store_b.consume_untracked_generation_reclaim_pending() is False
+
+    # 3. _archive_migrated_files handles OSError when creating archive_dir
+    src_file = tmp_path / "legacy_to_archive.json"
+    src_file.write_text("{}", encoding="utf-8")
+    orig_mkdir = Path.mkdir
+
+    def _fail_archive_mkdir(self: Path, *args, **kwargs):
+        if imp.ARCHIVE_DIRNAME in self.parts:
+            raise PermissionError("cannot create archive dir")
+        return orig_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", _fail_archive_mkdir)
+    archive_dir, archived = imp._archive_migrated_files(
+        data_root=tmp_path,
+        files=[src_file],
+    )
+    assert archive_dir is None
+    assert archived == ()
+    assert src_file.exists()

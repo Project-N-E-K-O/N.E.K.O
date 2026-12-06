@@ -2403,6 +2403,43 @@ def test_plugin_autostart_settings_match_reads_host_state_and_falls_back_to_lega
     (t3 / "config" / "plugin_autostart_pending.json").write_text('{"pending":[]}', encoding="utf-8")
     assert _plugin_autostart_settings_match(s3, t3) is False
 
+    # Scoped host_state_entries must NOT fall back to target's default plugin_host_state.json;
+    # when the scoped file is absent on target, target falls back to target/config/.
+    s4, t4 = tmp_path / "s4", tmp_path / "t4"
+    s4.mkdir()
+    (t4 / "config").mkdir(parents=True)
+    scoped_entry = "plugin_host_state.0123456789abcdef.json"
+    (s4 / scoped_entry).write_text(
+        _make_host_state_doc({"alpha": _entry(True, True, "approved")}),
+        encoding="utf-8",
+    )
+    # Default plugin_host_state.json on target matches s4, while target/config/ has a mismatch.
+    (t4 / "plugin_host_state.json").write_text(
+        _make_host_state_doc({"alpha": _entry(True, True, "approved")}),
+        encoding="utf-8",
+    )
+    (t4 / "config" / "plugin_runtime_overrides.json").write_text(
+        '{"alpha":{"enabled":false,"auto_start":false}}',
+        encoding="utf-8",
+    )
+    assert (
+        _plugin_autostart_settings_match(s4, t4, host_state_entries=(scoped_entry,))
+        is False
+    )
+    # Updating target/config/ to match s4 makes scoped comparison match even with mismatched default file.
+    (t4 / "plugin_host_state.json").write_text(
+        _make_host_state_doc({"alpha": _entry(False, False, "pending")}),
+        encoding="utf-8",
+    )
+    (t4 / "config" / "plugin_runtime_overrides.json").write_text(
+        '{"alpha":{"enabled":true,"auto_start":true}}',
+        encoding="utf-8",
+    )
+    assert (
+        _plugin_autostart_settings_match(s4, t4, host_state_entries=(scoped_entry,))
+        is True
+    )
+
 
 @pytest.mark.unit
 def test_plugin_autostart_settings_match_normalizes_tier3_host_state_sparsity(tmp_path):

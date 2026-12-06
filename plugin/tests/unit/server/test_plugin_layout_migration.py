@@ -924,3 +924,63 @@ async def test_destination_is_preserved_when_ledger_rollback_also_fails(
         "earlier_plugin",
         "rollback_ledger",
     ]
+
+
+@pytest.mark.asyncio
+async def test_promoted_rollback_uses_rmtree_long_and_falls_back_to_staging_cleanup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    state_root = tmp_path / "user" / "plugins"
+    exec_root = tmp_path / "exec" / "plugins"
+    _write_plugin(state_root, "rollback_busy")
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+
+    monkeypatch.setattr(
+        migration_module,
+        "_record_host_state_migrated_id",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("host state write denied")),
+    )
+
+    rmtree_long_calls: list[Path] = []
+    real_rmtree = shutil.rmtree
+
+    def _failing_rmtree_long(path: Path | str, **_kwargs: object) -> None:
+        rmtree_long_calls.append(Path(path))
+        raise OSError("locked destination")
+
+    def _failing_finally_staging_rmtree(path: Path | str, *args: object, **kwargs: object) -> None:
+        if Path(path).name.startswith(".neko-layout-v1-rollback_busy-"):
+            raise OSError("staging still locked during rollback")
+        real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(migration_module, "rmtree_long", _failing_rmtree_long)
+    monkeypatch.setattr(shutil, "rmtree", _failing_finally_staging_rmtree)
+
+    result = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        ledger_path=state_root.parent / LAYOUT_LEDGER_FILENAME,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+
+    assert rmtree_long_calls == [exec_root / "rollback_busy"]
+    assert result.migrated == ()
+    assert not (exec_root / "rollback_busy").exists()
+    staging_leftovers = list(exec_root.glob(".neko-layout-v1-rollback_busy-*.staging"))
+    assert len(staging_leftovers) == 1
+
+    # On the next startup (without rollback failures), _cleanup_staging removes it cleanly.
+    monkeypatch.undo()
+    next_result = await migrate_legacy_plugin_layout(
+        state_root=state_root,
+        exec_root=exec_root,
+        ledger_path=state_root.parent / LAYOUT_LEDGER_FILENAME,
+        builtin_root=tmp_path / "builtin",
+        host_state_store=store,
+    )
+    assert str(staging_leftovers[0]) in next_result.cleaned_staging
+    assert not staging_leftovers[0].exists()

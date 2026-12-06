@@ -358,6 +358,34 @@ def _plugin_running(plugin_id: str) -> bool:
         return plugin_id in state.plugin_hosts
 
 
+def _find_running_plugin_using_vendor_key(
+    vendor_key: str,
+    *,
+    exclude_plugin_id: str,
+    snap: Mapping[str, Any],
+) -> str | None:
+    """Return another running plugin ID that currently uses ``vendor_key``, if any."""
+    from plugin.core.state import state
+
+    with state.acquire_plugin_hosts_read_lock():
+        running_hosts = list(state.plugin_hosts.items())
+
+    for pid, host_obj in running_hosts:
+        if pid == exclude_plugin_id:
+            continue
+        startup_opts = getattr(host_obj, "_startup_options", None)
+        host_vk = startup_opts.get("vendor_key") if isinstance(startup_opts, Mapping) else None
+        if isinstance(host_vk, str) and host_vk.strip() == vendor_key:
+            return pid
+        for _install_key, inst in iter_installs_in_doc(
+            snap, root_id="user", include_removed=False, plugin_id=pid
+        ):
+            inst_vk = inst.get("vendor_key")
+            if isinstance(inst_vk, str) and inst_vk.strip() == vendor_key:
+                return pid
+    return None
+
+
 # ---------------------------------------------------------------------------
 # Plugin lookup and the dependency check
 
@@ -952,9 +980,25 @@ async def _commit(task: _Task, staging: Path) -> None:
                         "The plugin was replaced by a newer generation while its dependencies were installed",
                     )
 
-            token_file.unlink()
             vendor_key = make_vendor_key(current_digest)
             vendor_root = catalog.vendor_root
+            target = vendor_root / vendor_key
+            if os.path.lexists(to_long_path(target)) and not (
+                _external_vendor_matches(target, current_digest)
+                and not missing_requirements(task.plugin_dir, target)
+            ):
+                running_user = _find_running_plugin_using_vendor_key(
+                    vendor_key,
+                    exclude_plugin_id=task.plugin_id,
+                    snap=snap,
+                )
+                if running_user is not None:
+                    raise _Failure(
+                        "plugin_running",
+                        f"Shared vendor '{vendor_key}' is currently in use by running plugin '{running_user}'",
+                    )
+
+            token_file.unlink()
             os.makedirs(to_long_path(vendor_root), exist_ok=True)
             _swap_in_external_vendor(
                 vendor_root,

@@ -298,6 +298,7 @@ def _collect_plugin_python_requirement_paths(
                 ext_vendor = resolve_effective_vendor_dir(plugin_dir, plugin_id=plugin_id)
                 if ext_vendor is not None and ext_vendor.is_dir():
                     return [ext_vendor]
+            return []
     except (ImportError, OSError):
         pass
     if vendor_dir.is_dir():

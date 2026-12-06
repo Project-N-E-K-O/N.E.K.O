@@ -86,6 +86,7 @@ from plugin.server.infrastructure.host_state_store import (
     HOST_STATE_READ_FAILED,
     HOST_STATE_UNSUPPORTED_VERSION,
     HostStateStore,
+    _comparable_path_identity,
     build_host_state_error,
     compute_exec_root_scope,
     get_install_record_in_doc,
@@ -720,7 +721,39 @@ def _parse_legacy_lock_file(
     return installs_by_key, meta
 
 
-def _parse_legacy_layout_ledger(path: Path) -> list[str]:
+def _ledger_entry_belongs_to_exec_root(
+    item: dict[str, Any],
+    *,
+    plugin_id: str,
+    user_exec_root: Path,
+) -> bool:
+    recorded_new_path = item.get("new_path")
+    if not isinstance(recorded_new_path, str) or not recorded_new_path.strip():
+        return False
+    try:
+        resolved_root = user_exec_root.expanduser().resolve(strict=False)
+        expected_destination = (resolved_root / plugin_id).resolve(strict=False)
+        recorded_destination = Path(recorded_new_path).expanduser().resolve(strict=False)
+    except (OSError, RuntimeError, ValueError):
+        return False
+    if _comparable_path_identity(recorded_destination) == _comparable_path_identity(
+        expected_destination
+    ):
+        return True
+    try:
+        rel_parts = Path(_comparable_path_identity(recorded_destination)).relative_to(
+            Path(_comparable_path_identity(resolved_root))
+        ).parts
+    except ValueError:
+        return False
+    return bool(rel_parts) and recorded_destination.name == plugin_id
+
+
+def _parse_legacy_layout_ledger(
+    path: Path,
+    *,
+    user_exec_root: Path | None = None,
+) -> list[str]:
     """Extract unique sorted migrated plugin IDs from ``.neko-plugin-layout-v1.json``."""
     try:
         raw = read_json_tolerating_replace(path)
@@ -750,7 +783,14 @@ def _parse_legacy_layout_ledger(path: Path) -> list[str]:
         if isinstance(item, dict):
             pid = item.get("plugin_id")
             if isinstance(pid, str) and pid.strip():
-                ids.add(pid.strip())
+                normalized_pid = pid.strip()
+                if user_exec_root is not None and not _ledger_entry_belongs_to_exec_root(
+                    item,
+                    plugin_id=normalized_pid,
+                    user_exec_root=user_exec_root,
+                ):
+                    continue
+                ids.add(normalized_pid)
     return sorted(ids)
 
 
@@ -963,7 +1003,15 @@ def _archive_migrated_files(
     while archive_dir.exists():
         archive_dir = archive_base / f"{_archive_timestamp()}_{suffix}"
         suffix += 1
-    archive_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        archive_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        logger.warning(
+            "legacy_host_state_import: failed to create archive directory {}: {}",
+            archive_dir,
+            type(exc).__name__,
+        )
+        return None, ()
 
     resolved_data_root = data_root.resolve(strict=False)
     archived: list[Path] = []
@@ -980,8 +1028,8 @@ def _archive_migrated_files(
             while dst.exists():
                 dst = dst.with_name(f"{dst.stem}_{counter}{dst.suffix}")
                 counter += 1
-        dst.parent.mkdir(parents=True, exist_ok=True)
         try:
+            dst.parent.mkdir(parents=True, exist_ok=True)
             try:
                 replace_with_busy_retry(src, dst)
             except FileNotFoundError:
@@ -1186,6 +1234,9 @@ def _ensure_imported_or_load_locked(
 
         if not present_legacy_files and not flat_user_installs:
             store.refresh_if_changed()
+            mark_pending = getattr(store, "mark_untracked_generation_reclaim_pending", None)
+            if callable(mark_pending):
+                mark_pending()
             return LegacyImportResult(status="no_legacy_files")
 
         # 3. Parse all legacy files strictly BEFORE writing anything to disk.
@@ -1279,7 +1330,10 @@ def _ensure_imported_or_load_locked(
 
         # 3f. Layout migration ledger IDs
         if has_layout_ledger:
-            doc["legacy_layout_migrated_ids"] = _parse_legacy_layout_ledger(resolved_ledger_path)
+            doc["legacy_layout_migrated_ids"] = _parse_legacy_layout_ledger(
+                resolved_ledger_path,
+                user_exec_root=resolved_user_exec_root,
+            )
             imported_sources.append(LEGACY_LAYOUT_LEDGER_FILENAME)
 
         # 4. Assemble unified plugins map.
@@ -1350,6 +1404,9 @@ def _ensure_imported_or_load_locked(
     created = store.commit_imported_document(doc)
     if not created:
         return LegacyImportResult(status="raced_existing")
+    mark_pending = getattr(store, "mark_untracked_generation_reclaim_pending", None)
+    if callable(mark_pending):
+        mark_pending()
 
     # 6. Move migrated legacy files into <DATA_ROOT>/.migrated-v1-archive/<timestamp>/.
     shared_candidates = (

@@ -2441,3 +2441,71 @@ async def test_p1_16_put_master_switch_serializes_with_plugin_operation_lock():
     finally:
         plugin_permission_switch._write = old_write
         assert plugin_permission_switch._write is orig_write
+
+
+def test_source_cache_invalidates_on_snapshot_epoch_change_at_same_state_rev(
+    monkeypatch, tmp_path: Path
+):
+    from plugin.server.application.install_source.manager import InstallSourceManager
+    from plugin.server.application.install_source.scanner import PluginDirectoryScanner
+    from plugin.server.infrastructure import config_paths
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    user_root = tmp_path / "user_plugins"
+    builtin_root = tmp_path / "builtin_plugins"
+    plugin_dir = user_root / "demo"
+    plugin_dir.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
+    manifest = plugin_dir / "plugin.toml"
+    manifest.write_text(
+        '[plugin]\nid = "demo"\nname = "Demo"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    mgr = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=user_root,
+        scanner=PluginDirectoryScanner(builtin_root, user_root, host_state_store=store),
+        host_state_store=store,
+    )
+    mgr.load()
+    mgr.record_import(
+        directory_path=plugin_dir,
+        package_filename="demo.neko",
+        package_sha256="aa" * 32,
+        plugin_id="demo",
+    )
+    rev_before = store.state_rev
+
+    monkeypatch.setattr(
+        config_paths, "_registered_plugin_config_candidates", lambda _pid: (str(manifest),)
+    )
+    monkeypatch.setattr(permission_service, "_source_cache", {})
+    monkeypatch.setattr(install_source_module, "get_install_source_manager", lambda: mgr)
+
+    first = permission_service.current_source("demo")
+    assert first == PluginSource("imported", "aa" * 32)
+    assert permission_service._source_cache["demo"][1] == rev_before
+
+    # Replace plugin_host_state.json on disk at the EXACT same state_rev with a different source.
+    doc = store.snapshot()
+    for inst in doc["installs"].values():
+        inst["channel"] = "market"
+        inst["source_detail"] = {
+            "plugin_market_id": "mkt-restored",
+            "version": "1.0.0",
+            "channel": "stable",
+            "package_url": "https://example.invalid/demo.zip",
+            "package_sha256": "bb" * 32,
+            "payload_hash": "cc" * 32,
+            "published_at": "2026-01-01T00:00:00Z",
+        }
+    doc["state_rev"] = rev_before
+    store.path.write_text(json.dumps(doc, indent=2), encoding="utf-8")
+    store.reset_cache()
+
+    restored = permission_service.current_source("demo")
+    assert store.state_rev == rev_before
+    assert restored == PluginSource("market", "mkt-restored")

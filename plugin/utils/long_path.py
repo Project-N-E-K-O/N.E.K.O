@@ -153,15 +153,16 @@ def _normalize_compare_path(path: str | Path) -> str:
     return os.path.normpath(os.path.abspath(raw))
 
 
-def _is_strictly_under_root(candidate: str, root_target: str | Path | None) -> bool:
+def _is_at_or_under_root(candidate: str, root_target: str | Path | None) -> bool:
     if root_target is None:
         return True
     cand_norm = _normalize_compare_path(candidate)
     root_norm = _normalize_compare_path(root_target)
     if cand_norm == root_norm:
-        return False
+        return True
     try:
-        return Path(cand_norm).relative_to(Path(root_norm)) != Path(".")
+        Path(cand_norm).relative_to(Path(root_norm))
+        return True
     except ValueError:
         return False
 
@@ -173,10 +174,18 @@ def _clear_readonly_and_retry(
     *,
     ignore_errors: bool,
     root_target: str | Path | None = None,
+    retried_dirs: set[str] | None = None,
 ) -> None:
     if is_symlink_or_junction(failed_path):
         if not ignore_errors:
             raise exc
+        return
+    if (
+        isinstance(exc, FileNotFoundError)
+        and func is os.rmdir
+        and retried_dirs is not None
+        and _normalize_compare_path(failed_path) in retried_dirs
+    ):
         return
     if isinstance(exc, PermissionError):
         try:
@@ -201,7 +210,7 @@ def _clear_readonly_and_retry(
         parent = os.path.dirname(failed_path)
         if (
             parent
-            and _is_strictly_under_root(parent, root_target)
+            and _is_at_or_under_root(parent, root_target)
             and not is_symlink_or_junction(parent)
         ):
             try:
@@ -212,6 +221,28 @@ def _clear_readonly_and_retry(
                     os.chmod(parent, stat.S_IMODE(p_st.st_mode) | stat.S_IRWXU)
             except OSError:
                 pass
+        if func is os.close:
+            return
+        if func in (os.open, os.scandir):
+            is_dir = st is not None and stat.S_ISDIR(st.st_mode)
+            if not is_dir or is_symlink_or_junction(failed_path):
+                if ignore_errors:
+                    return
+                raise exc
+            norm_failed = _normalize_compare_path(failed_path)
+            active_retried = retried_dirs if retried_dirs is not None else set()
+            if norm_failed in active_retried:
+                if ignore_errors:
+                    return
+                raise exc
+            active_retried.add(norm_failed)
+            rmtree_long(
+                failed_path,
+                ignore_errors=ignore_errors,
+                _retried_dirs=active_retried,
+                _root_target=root_target,
+            )
+            return
         try:
             func(failed_path)
             return
@@ -223,11 +254,20 @@ def _clear_readonly_and_retry(
         raise exc
 
 
-def rmtree_long(path: Path | str, *, ignore_errors: bool = False) -> None:
+def rmtree_long(
+    path: Path | str,
+    *,
+    ignore_errors: bool = False,
+    _retried_dirs: set[str] | None = None,
+    _root_target: str | Path | None = None,
+) -> None:
     """Recursively remove a directory tree with Windows long-path & read-only support."""
     target = to_long_path(path)
     if ignore_errors and not os.path.lexists(target):
         return
+
+    retried_dirs = _retried_dirs if _retried_dirs is not None else set()
+    root_target = target if _root_target is None else _root_target
 
     if sys.version_info >= (3, 12):
 
@@ -237,7 +277,8 @@ def rmtree_long(path: Path | str, *, ignore_errors: bool = False) -> None:
                 failed_path,
                 exc,
                 ignore_errors=ignore_errors,
-                root_target=target,
+                root_target=root_target,
+                retried_dirs=retried_dirs,
             )
 
         shutil.rmtree(target, onexc=_onexc)
@@ -252,7 +293,8 @@ def rmtree_long(path: Path | str, *, ignore_errors: bool = False) -> None:
                 failed_path,
                 exc,
                 ignore_errors=ignore_errors,
-                root_target=target,
+                root_target=root_target,
+                retried_dirs=retried_dirs,
             )
 
         shutil.rmtree(target, onerror=_onerror)

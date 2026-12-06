@@ -567,7 +567,17 @@ class ServerLifecycleService:
                 "skipping startup plugin garbage collection because host state import/load failed or was deferred"
             )
         else:
-            if self._host_state_no_legacy_files:
+            from plugin.server.infrastructure.host_state_store import get_host_state_store
+
+            try:
+                store = get_host_state_store()
+            except Exception:
+                store = None
+            consume_pending = getattr(
+                store, "consume_untracked_generation_reclaim_pending", None
+            )
+            pending_reclaim = bool(callable(consume_pending) and consume_pending())
+            if self._host_state_no_legacy_files or pending_reclaim:
                 try:
                     reclaimed = await asyncio.to_thread(reclaim_untracked_generations_sync)
                     if reclaimed:

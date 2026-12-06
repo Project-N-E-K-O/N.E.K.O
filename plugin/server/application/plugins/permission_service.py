@@ -104,11 +104,12 @@ def _plugin_directory(plugin_id: str, candidates: tuple[str, ...] | None = None)
 
 
 # plugin_id -> (manager, state_rev, lock snapshot, registered config paths and
-# whether each exists, source). Keyed on HostStateStore.state_rev plus candidate
-# paths key for O(1) zero-I/O hot reads; also includes snapshot identity so test
-# stub managers without a HostStateStore remain accurately invalidated.
+# whether each exists, source, snapshot_epoch). Keyed on
+# HostStateStore.state_rev + HostStateStore.snapshot_epoch plus candidate paths
+# key for O(1) zero-I/O hot reads; also includes snapshot identity so test stub
+# managers without a HostStateStore remain accurately invalidated.
 _source_cache: dict[
-    str, tuple[object, int | None, object, tuple[object, ...], PluginSource | None]
+    str, tuple[object, int | None, object, tuple[object, ...], PluginSource | None, int | None]
 ] = {}
 _source_cache_lock = threading.Lock()
 _SOURCE_CACHE_LIMIT = 1024
@@ -212,6 +213,9 @@ def current_source(plugin_id: str) -> PluginSource | None:
         if manager.is_degraded:
             return None
     state_rev: int | None = host_store.state_rev if host_store is not None else None
+    snapshot_epoch: int | None = (
+        getattr(host_store, "snapshot_epoch", None) if host_store is not None else None
+    )
     key = _candidates_key(candidates)
     if state_rev is not None:
         with _source_cache_lock:
@@ -220,6 +224,7 @@ def current_source(plugin_id: str) -> PluginSource | None:
                 cached is not None
                 and cached[0] is manager
                 and cached[1] == state_rev
+                and cached[5] == snapshot_epoch
                 and cached[3] == key
             ):
                 return cached[4]
@@ -237,6 +242,7 @@ def current_source(plugin_id: str) -> PluginSource | None:
         and cached is not None
         and cached[0] is manager
         and cached[1] == state_rev
+        and cached[5] == snapshot_epoch
         and (state_rev is not None or cached[2] is snapshot)
         and cached[3] == key
     ):
@@ -247,12 +253,15 @@ def current_source(plugin_id: str) -> PluginSource | None:
         return None  # not cached: a busy registry or lock error is not an answer
     if snapshot is None:
         return source
-    if host_store is not None and host_store.state_rev != state_rev:
+    if host_store is not None and (
+        host_store.state_rev != state_rev
+        or getattr(host_store, "snapshot_epoch", None) != snapshot_epoch
+    ):
         return source
     with _source_cache_lock:
         if len(_source_cache) >= _SOURCE_CACHE_LIMIT:
             _source_cache.clear()
-        _source_cache[plugin_id] = (manager, state_rev, snapshot, key, source)
+        _source_cache[plugin_id] = (manager, state_rev, snapshot, key, source, snapshot_epoch)
     return source
 
 

@@ -1992,7 +1992,7 @@ def _plugin_autostart_settings_match(
         host_state_entries=host_state_entries or None,
     )
     target_candidates = (
-        tuple(dict.fromkeys((*host_state_entries, _PLUGIN_HOST_STATE_ENTRY)))
+        tuple(dict.fromkeys(host_state_entries))
         if host_state_entries
         else None
     )

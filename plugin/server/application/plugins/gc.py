@@ -69,6 +69,7 @@ from plugin.server.infrastructure.host_state_store import (
     make_install_key,
     validate_relative_path,
 )
+from plugin.utils.asyncio_utils import await_cancellation_safe
 from plugin.utils.long_path import rmtree_long, to_long_path
 
 logger = get_logger("server.application.plugins.gc")
@@ -192,10 +193,23 @@ def _unlink_vendor_lock_marker(v_path: Path) -> None:
             os.unlink(long_marker)
 
 
+def _lexists_strict(long_path: str | Path) -> bool:
+    """Return True if *long_path* exists (without following symlinks), False if absent.
+
+    Unlike ``os.path.lexists``, ``PermissionError`` and other unexpected
+    ``OSError`` failures propagate instead of falsely reporting absence.
+    """
+    try:
+        os.lstat(long_path)
+        return True
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
 def _delete_target_long(target: Path) -> bool:
     """Delete a directory or regular file via long-path helpers; return True if gone."""
     long_target = to_long_path(target)
-    if not os.path.lexists(long_target):
+    if not _lexists_strict(long_target):
         return True
     if is_symlink_or_reparse_point(target):
         raise ValueError(f"Refusing to delete symlink or reparse point: {target}")
@@ -203,7 +217,7 @@ def _delete_target_long(target: Path) -> bool:
         rmtree_long(target)
     else:
         os.unlink(long_target)
-    return not os.path.lexists(long_target)
+    return not _lexists_strict(long_target)
 
 
 def _prune_empty_generation_parent(target: Path, *, exec_root: Path) -> None:
@@ -386,8 +400,8 @@ def _scan_valid_generation_candidates(
 ) -> dict[str, list[tuple[int, str]]] | None:
     """Scan ``gen_root`` for manifest-bearing ``<8hex>/<id>`` dirs not queued in ``pending_gc``.
 
-    Returns ``None`` when ``gen_root`` (or an untracked candidate generation
-    dir without any confirmed candidates) cannot be scanned due to ``OSError``.
+    Returns ``None`` when ``gen_root`` or any candidate generation dir cannot be
+    scanned or inspected due to ``OSError``.
     """
     candidates_by_pid: dict[str, list[tuple[int, str]]] = {}
     try:
@@ -454,7 +468,7 @@ def _scan_valid_generation_candidates(
                 continue
             candidates_by_pid.setdefault(plugin_id, []).append((mtime_ns, rel_code_path))
 
-    if not candidates_by_pid and had_scan_error:
+    if had_scan_error:
         return None
     return candidates_by_pid
 
@@ -526,9 +540,21 @@ def reclaim_untracked_generations_sync(
     if not candidates_by_pid:
         return ()
 
+    from plugin.server.application.plugin_lock_dependencies import (
+        resolve_reusable_vendor_key,
+    )
+
     newest_by_pid = {
         pid: max(cands, key=lambda item: (item[0], item[1]))[1]
         for pid, cands in candidates_by_pid.items()
+    }
+    vendor_key_by_pid = {
+        pid: resolve_reusable_vendor_key(
+            exec_root / rel_code_path,
+            store=store,
+            user_exec_root=exec_root,
+        )
+        for pid, rel_code_path in newest_by_pid.items()
     }
 
     def _apply_reclaim(draft: dict[str, Any]) -> tuple[str, ...]:
@@ -561,7 +587,7 @@ def reclaim_untracked_generations_sync(
                 "channel": "manual",
                 "reason": "user_requested",
                 "source_detail": None,
-                "vendor_key": None,
+                "vendor_key": vendor_key_by_pid.get(pid),
                 "installed_at": now_iso,
                 "updated_at": now_iso,
                 "last_seen_at": now_iso,
@@ -1081,12 +1107,15 @@ class PluginGarbageCollector:
     ) -> GarbageCollectReport:
         """Run GC asynchronously under ``plugin_operation_lock``."""
         async with plugin_operation_lock.hold():
-            return await asyncio.to_thread(
-                self.run,
-                orphan_grace_seconds=orphan_grace_seconds,
-                staging_grace_seconds=staging_grace_seconds,
-                include_stale_staging=include_stale_staging,
+            gc_task = asyncio.ensure_future(
+                asyncio.to_thread(
+                    self.run,
+                    orphan_grace_seconds=orphan_grace_seconds,
+                    staging_grace_seconds=staging_grace_seconds,
+                    include_stale_staging=include_stale_staging,
+                )
             )
+            return await await_cancellation_safe(gc_task)
 
 
 __all__ = [

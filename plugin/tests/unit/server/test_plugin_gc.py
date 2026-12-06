@@ -1582,7 +1582,7 @@ class TestTransactionHardeningTrack1B:
                 prepare_payload=_prepare,
             )
         )
-        await asyncio.to_thread(entered_commit.wait, 5.0)
+        assert await asyncio.to_thread(entered_commit.wait, 5.0)
         task1.cancel()
         await asyncio.sleep(0.02)
         release_commit.set()
@@ -1619,7 +1619,7 @@ class TestTransactionHardeningTrack1B:
                 prepare_payload=_prepare,
             )
         )
-        await asyncio.to_thread(entered_gc.wait, 5.0)
+        assert await asyncio.to_thread(entered_gc.wait, 5.0)
         task2.cancel()
         await asyncio.sleep(0.02)
         release_gc.set()
@@ -1629,9 +1629,12 @@ class TestTransactionHardeningTrack1B:
         assert gc_finished.is_set()
         active_rel = store.get_install_record("demo")["rel_code_path"]
         active_dir = catalog.resolve_rel_code_path(active_rel, root_id="user")
+        _root_id, new_rel = catalog.rel_code_path_for(new_dirs[0])
+        assert active_rel == new_rel
         assert active_dir.is_dir()
+        assert not old_dir.exists()
+        assert new_dirs[0].is_dir()
         assert store.list_pending_gc() == []
-        assert old_dir.exists() != new_dirs[0].exists()
 
         # 3. Cancel while gc.run() fails without deleting old_dir -> rollback waits for gc_future
         #    before running _apply_rollback_flip and restores old_rel cleanly.
@@ -1660,7 +1663,7 @@ class TestTransactionHardeningTrack1B:
                 prepare_payload=_prepare,
             )
         )
-        await asyncio.to_thread(entered_gc_fail.wait, 5.0)
+        assert await asyncio.to_thread(entered_gc_fail.wait, 5.0)
         task3.cancel()
         await asyncio.sleep(0.02)
         release_gc_fail.set()
@@ -1671,3 +1674,170 @@ class TestTransactionHardeningTrack1B:
         assert active_dir_before.is_dir()
         assert not new_dirs[0].exists()
         assert store.list_pending_gc() == []
+
+    def test_delete_target_long_propagates_lstat_permission_error_and_retains_pending_gc(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import plugin.server.application.plugins.gc as gc_mod
+
+        exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+        _active_rel, _active_dir = _seed_active_gen(store, catalog, "active_p")
+        locked_rel, locked_dir = catalog.allocate_generation_dir("locked_p")
+        _write_manifest(locked_dir, "locked_p")
+        store.mutate(lambda d: enqueue_pending_gc_in_draft(d, locked_rel, kind="code_gen"))
+
+        # Absent target is confirmed absent without raising
+        assert gc_mod._delete_target_long(exec_root / "does_not_exist") is True
+
+        locked_norm = os.path.normcase(os.path.normpath(str(to_long_path(locked_dir))))
+        real_lstat = gc_mod.os.lstat
+
+        def _perm_lstat(path, *args, **kwargs):
+            if os.path.normcase(os.path.normpath(str(path))) == locked_norm:
+                raise PermissionError("EACCES during lstat")
+            return real_lstat(path, *args, **kwargs)
+
+        monkeypatch.setattr(gc_mod.os, "lstat", _perm_lstat)
+        with pytest.raises(PermissionError):
+            gc_mod._delete_target_long(locked_dir)
+
+        report = gc.run()
+        assert report.pending_gc_deleted == ()
+        assert report.pending_gc_failed == (locked_rel,)
+        assert [item["rel_path"] for item in store.list_pending_gc()] == [locked_rel]
+
+    def test_partial_generation_scan_error_aborts_reclaim_and_orphan_sweep(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import plugin.server.application.plugins.gc as gc_mod
+
+        exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+        _rel_ok, ok_dir = catalog.allocate_generation_dir("ok_plugin")
+        _write_manifest(ok_dir, "ok_plugin")
+        _rel_bad, bad_dir = catalog.allocate_generation_dir("bad_plugin")
+        _write_manifest(bad_dir, "bad_plugin")
+        vendor_dir = exec_root / ".v" / "cp312-abcd12345678"
+        vendor_dir.mkdir(parents=True)
+
+        bad_gen_norm = os.path.normcase(os.path.normpath(str(to_long_path(bad_dir.parent))))
+        real_scandir = gc_mod.os.scandir
+
+        def _partial_scandir(path="."):
+            if os.path.normcase(os.path.normpath(str(path))) == bad_gen_norm:
+                raise PermissionError("transient EACCES on second generation")
+            return real_scandir(path)
+
+        monkeypatch.setattr(gc_mod.os, "scandir", _partial_scandir)
+
+        # Partial scan must abort reclaim conservatively even though ok_dir was scanned
+        assert (
+            gc_mod._scan_valid_generation_candidates(exec_root / ".g", set()) is None
+        )
+        assert (
+            reclaim_untracked_generations_sync(
+                user_exec_root=exec_root,
+                host_state_store=store,
+            )
+            == ()
+        )
+        assert not store.path.exists()
+
+        # Restored empty HostStateStore must also abort orphan sweep conservatively
+        store.mutate(lambda _d: None)
+        report = gc.run()
+        assert report.total_deleted == 0
+        assert ok_dir.is_dir()
+        assert bad_dir.is_dir()
+        assert vendor_dir.is_dir()
+
+    def test_reclaim_untracked_generations_binds_reusable_external_vendor_key(
+        self, tmp_path: Path
+    ) -> None:
+        from plugin.neko_plugin_cli.core import uv_lock_install as lock_install
+        from plugin.server.application.plugin_lock_dependencies import make_vendor_key
+
+        exec_root, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+        rel_gen, gen_dir = catalog.allocate_generation_dir("locked_dep_p")
+        _write_manifest(gen_dir, "locked_dep_p", version="1.0.0")
+        (gen_dir / "pyproject.toml").write_text(
+            '[project]\nname = "locked-dep-p"\nversion = "1"\ndependencies = ["demo-lib==1"]\n',
+            encoding="utf-8",
+        )
+        lock_text = "version = 1\n"
+        (gen_dir / "uv.lock").write_bytes(lock_text.encode("utf-8"))
+        digest = hashlib.sha256(lock_text.encode("utf-8")).hexdigest()
+        expected_vendor_key = make_vendor_key(digest)
+        vendor_dir = exec_root / ".v" / expected_vendor_key
+        dist_info = vendor_dir / "demo_lib-1.dist-info"
+        dist_info.mkdir(parents=True)
+        (dist_info / "METADATA").write_text(
+            "Metadata-Version: 2.1\nName: demo-lib\nVersion: 1\n",
+            encoding="utf-8",
+        )
+        lock_install.write_lock_marker(vendor_dir, digest)
+
+        reclaimed = reclaim_untracked_generations_sync(
+            user_exec_root=exec_root,
+            host_state_store=store,
+        )
+        assert reclaimed == (rel_gen,)
+        inst = store.snapshot()["installs"][make_install_key("user", rel_gen)]
+        assert inst["vendor_key"] == expected_vendor_key
+
+        report = gc.run()
+        assert report.orphan_vendors_deleted == ()
+        assert vendor_dir.is_dir()
+
+    @pytest.mark.asyncio
+    async def test_collect_now_holds_operation_lock_until_worker_finishes_on_cancel(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import asyncio
+        import threading
+        from plugin.server.application.plugins.operation_lock import plugin_operation_lock
+
+        _exec, _builtin, _rt, store, catalog, gc = _make_env(tmp_path)
+        monkeypatch.setenv("NEKO_PLUGIN_OPERATION_LOCK_PATH", str(tmp_path / ".op.lock"))
+        store.mutate(lambda _d: None)
+
+        entered_run = threading.Event()
+        release_run = threading.Event()
+        exited_run = threading.Event()
+        real_run = gc.run
+
+        def _blocking_run(*args, **kwargs):
+            entered_run.set()
+            assert release_run.wait(timeout=5.0)
+            try:
+                return real_run(*args, **kwargs)
+            finally:
+                exited_run.set()
+
+        monkeypatch.setattr(gc, "run", _blocking_run)
+
+        collect_task = asyncio.create_task(gc.collect_now())
+        assert await asyncio.to_thread(entered_run.wait, 5.0)
+
+        second_acquired = asyncio.Event()
+
+        async def _contender() -> None:
+            async with plugin_operation_lock.hold():
+                assert exited_run.is_set()
+                second_acquired.set()
+
+        contender_task = asyncio.create_task(_contender())
+        await asyncio.sleep(0.02)
+
+        collect_task.cancel()
+        await asyncio.sleep(0.05)
+        # Lock must remain held until gc.run() finishes in the worker thread.
+        assert not collect_task.done()
+        assert not second_acquired.is_set()
+
+        release_run.set()
+        with pytest.raises(asyncio.CancelledError):
+            await collect_task
+
+        await asyncio.wait_for(contender_task, timeout=5.0)
+        assert exited_run.is_set()
+        assert second_acquired.is_set()

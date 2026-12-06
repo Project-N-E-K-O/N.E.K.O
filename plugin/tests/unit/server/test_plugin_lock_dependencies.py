@@ -1012,3 +1012,359 @@ def test_workbench_project_directory_is_rejected_consistently(
     with pytest.raises(deps.ServerDomainError) as caught:
         asyncio.run(deps.request_dependency_install("demo_proj"))
     assert caught.value.code == "PLUGIN_DEPENDENCIES_NOT_APPLICABLE"
+
+
+def test_deleted_external_vendor_does_not_fall_back_to_local_vendor_in_registry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import logging
+
+    from plugin.core import registry
+    from plugin.core.state import state
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+        reset_host_state_store_for_testing,
+    )
+
+    exec_root = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    plugin_dir = exec_root / "demo"
+    exec_root.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
+    plugin_dir.mkdir(parents=True)
+
+    toml_path = plugin_dir / "plugin.toml"
+    toml_path.write_text(
+        '[plugin]\nid = "demo"\nname = "Demo"\nversion = "1.0.0"\nentry = "plugins.demo:DemoPlugin"\n',
+        encoding="utf-8",
+    )
+    (plugin_dir / "pyproject.toml").write_text(
+        '[project]\nname = "demo"\nversion = "1"\ndependencies = ["orjson>=3"]\n',
+        encoding="utf-8",
+    )
+    (plugin_dir / "uv.lock").write_text(_LOCK, encoding="utf-8")
+
+    # Local vendor/ has a matching lock marker and satisfies orjson,
+    # while the bound external .v/<vendor_key> has been deleted.
+    local_vendor = plugin_dir / "vendor"
+    dist = local_vendor / "orjson-3.13.0.dist-info"
+    dist.mkdir(parents=True)
+    (dist / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: orjson\nVersion: 3.13.0\n",
+        encoding="utf-8",
+    )
+    digest = lock_install.lock_sha256(plugin_dir)
+    lock_install.write_lock_marker(local_vendor, digest)
+    vendor_key = deps.make_vendor_key(digest)
+
+    host_state_path = tmp_path / "plugin_host_state.json"
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(exec_root))
+    monkeypatch.setenv("NEKO_PLUGIN_BUILTIN_CONFIG_ROOT", str(builtin_root))
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(host_state_path))
+    reset_host_state_store_for_testing()
+    with state.acquire_plugins_write_lock():
+        orig_plugins = dict(state.plugins)
+        state.plugins.clear()
+    with state.acquire_plugin_hosts_write_lock():
+        orig_hosts = dict(state.plugin_hosts)
+        state.plugin_hosts.clear()
+    try:
+        store = HostStateStore()
+        store.mutate(
+            lambda d: d["installs"].update(
+                {
+                    make_install_key("user", "demo"): {
+                        "root_id": "user",
+                        "rel_code_path": "demo",
+                        "channel": "imported",
+                        "reason": "user_requested",
+                        "source_detail": None,
+                        "vendor_key": vendor_key,
+                        "installed_at": "2026-01-01T00:00:00.000000Z",
+                        "updated_at": "2026-01-01T00:00:00.000000Z",
+                        "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                        "plugin_id": "demo",
+                        "removed": False,
+                    }
+                }
+            )
+        )
+        monkeypatch.setattr(deps, "get_host_state_store", lambda: store)
+        monkeypatch.setattr(
+            deps,
+            "PluginCodeCatalog",
+            lambda **_kw: PluginCodeCatalog(
+                user_exec_root=exec_root,
+                builtin_root=builtin_root,
+                host_state_store=store,
+                project_records_provider=list,
+            ),
+        )
+        monkeypatch.setattr(registry, "is_builtin_plugin_dir", lambda _d: False)
+
+        assert deps.dependencies_pending(plugin_dir, plugin_id="demo", store=store, user_exec_root=exec_root) is True
+        assert registry._collect_plugin_python_requirement_paths(toml_path, plugin_id="demo") == []
+
+        started: list[str] = []
+
+        def _fail_factory(plugin_id: str, *_args, **_kwargs):
+            started.append(plugin_id)
+            raise AssertionError("process_host_factory must not run when dependencies are pending")
+
+        registry.load_plugins_from_roots([exec_root], logging.getLogger("test.registry"), _fail_factory)
+        assert started == []
+        with state.acquire_plugins_read_lock():
+            meta = state.plugins["demo"]
+        assert meta["runtime_load_state"] == "failed"
+        assert meta["runtime_load_error_type"] == registry.PYTHON_DEPENDENCIES_PENDING
+
+        # When lock_install_applies is False (no uv.lock), local vendor/ fallback still works.
+        (plugin_dir / "uv.lock").unlink()
+        assert registry._collect_plugin_python_requirement_paths(toml_path, plugin_id="demo") == [
+            local_vendor
+        ]
+    finally:
+        with state.acquire_plugins_write_lock():
+            state.plugins.clear()
+            state.plugins.update(orig_plugins)
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts.clear()
+            state.plugin_hosts.update(orig_hosts)
+        reset_host_state_store_for_testing()
+
+
+@pytest.mark.parametrize("running_via", ["startup_options", "host_state"])
+def test_repairing_broken_shared_vendor_while_other_plugin_running_raises_plugin_running(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    running_via: str,
+) -> None:
+    from types import SimpleNamespace
+
+    from plugin.core.state import state
+    from plugin.server.application.plugins import operation_lock
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+        reset_host_state_store_for_testing,
+    )
+
+    exec_root = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    alpha_dir = exec_root / "alpha"
+    beta_dir = exec_root / "beta"
+    for d, pid in ((alpha_dir, "alpha"), (beta_dir, "beta")):
+        d.mkdir(parents=True)
+        (d / "plugin.toml").write_text(f'[plugin]\nid = "{pid}"\n', encoding="utf-8")
+        (d / "pyproject.toml").write_text(
+            f'[project]\nname = "{pid}"\nversion = "1"\ndependencies = ["orjson>=3"]\n',
+            encoding="utf-8",
+        )
+        (d / "uv.lock").write_text(_LOCK, encoding="utf-8")
+    builtin_root.mkdir(parents=True)
+
+    host_state_path = tmp_path / "plugin_host_state.json"
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(exec_root))
+    monkeypatch.setenv("NEKO_PLUGIN_BUILTIN_CONFIG_ROOT", str(builtin_root))
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(host_state_path))
+    monkeypatch.setattr(operation_lock, "serialized_plugin_operation", lambda fn: fn)
+    reset_host_state_store_for_testing()
+
+    with state.acquire_plugin_hosts_write_lock():
+        orig_hosts = dict(state.plugin_hosts)
+        state.plugin_hosts.clear()
+    try:
+        store = HostStateStore()
+        digest = lock_install.lock_sha256(beta_dir)
+        vendor_key = deps.make_vendor_key(digest)
+
+        def _seed(draft: dict) -> None:
+            installs = draft.setdefault("installs", {})
+            installs[make_install_key("user", "alpha")] = {
+                "root_id": "user",
+                "rel_code_path": "alpha",
+                "channel": "imported",
+                "reason": "user_requested",
+                "source_detail": None,
+                "vendor_key": vendor_key if running_via == "host_state" else None,
+                "installed_at": "2026-01-01T00:00:00.000000Z",
+                "updated_at": "2026-01-01T00:00:00.000000Z",
+                "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                "plugin_id": "alpha",
+                "removed": False,
+            }
+            installs[make_install_key("user", "beta")] = {
+                "root_id": "user",
+                "rel_code_path": "beta",
+                "channel": "imported",
+                "reason": "user_requested",
+                "source_detail": None,
+                "vendor_key": None,
+                "installed_at": "2026-01-01T00:00:00.000000Z",
+                "updated_at": "2026-01-01T00:00:00.000000Z",
+                "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                "plugin_id": "beta",
+                "removed": False,
+            }
+
+        store.mutate(_seed)
+        monkeypatch.setattr(
+            deps,
+            "PluginCodeCatalog",
+            lambda **_kw: PluginCodeCatalog(
+                user_exec_root=exec_root,
+                builtin_root=builtin_root,
+                host_state_store=store,
+                project_records_provider=list,
+            ),
+        )
+
+        # Broken shared .v/<vendor_key> (matching marker, missing orjson dist-info).
+        shared_target = exec_root / ".v" / vendor_key
+        shared_target.mkdir(parents=True)
+        lock_install.write_lock_marker(shared_target, digest)
+        (shared_target / "sentinel.txt").write_text("in-use", encoding="utf-8")
+
+        staging = exec_root / ".v" / ".staging-repair"
+        dist = staging / "orjson-3.13.0.dist-info"
+        dist.mkdir(parents=True)
+        (dist / "METADATA").write_text(
+            "Metadata-Version: 2.1\nName: orjson\nVersion: 3.13.0\n",
+            encoding="utf-8",
+        )
+        lock_install.write_lock_marker(staging, digest)
+        (staging / deps._STAGING_TOKEN_NAME).write_text("tok-repair", encoding="utf-8")
+
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts["alpha"] = SimpleNamespace(
+                _startup_options={"vendor_key": vendor_key} if running_via == "startup_options" else {}
+            )
+
+        task = deps._Task("beta", beta_dir)
+        task.plan = (digest, ())
+        task.staging_token = "tok-repair"
+
+        with pytest.raises(deps._Failure) as exc_info:
+            asyncio.run(deps._commit(task, staging))
+
+        assert exc_info.value.code == "plugin_running"
+        assert (shared_target / "sentinel.txt").read_text(encoding="utf-8") == "in-use"
+        assert not staging.exists()
+        assert store.snapshot()["installs"][make_install_key("user", "beta")]["vendor_key"] is None
+    finally:
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts.clear()
+            state.plugin_hosts.update(orig_hosts)
+        reset_host_state_store_for_testing()
+
+
+def test_healthy_shared_vendor_reuse_succeeds_while_other_plugin_running(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from plugin.core.state import state
+    from plugin.server.application.plugins import operation_lock
+    from plugin.server.application.plugins.code_catalog import PluginCodeCatalog
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+        reset_host_state_store_for_testing,
+    )
+
+    exec_root = tmp_path / "exec"
+    builtin_root = tmp_path / "builtin"
+    beta_dir = exec_root / "beta"
+    beta_dir.mkdir(parents=True)
+    builtin_root.mkdir(parents=True)
+    (beta_dir / "plugin.toml").write_text('[plugin]\nid = "beta"\n', encoding="utf-8")
+    (beta_dir / "pyproject.toml").write_text(
+        '[project]\nname = "beta"\nversion = "1"\ndependencies = ["orjson>=3"]\n',
+        encoding="utf-8",
+    )
+    (beta_dir / "uv.lock").write_text(_LOCK, encoding="utf-8")
+
+    host_state_path = tmp_path / "plugin_host_state.json"
+    monkeypatch.setenv("PLUGIN_CONFIG_ROOT", str(exec_root))
+    monkeypatch.setenv("NEKO_PLUGIN_BUILTIN_CONFIG_ROOT", str(builtin_root))
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(host_state_path))
+    monkeypatch.setattr(operation_lock, "serialized_plugin_operation", lambda fn: fn)
+    reset_host_state_store_for_testing()
+
+    with state.acquire_plugin_hosts_write_lock():
+        orig_hosts = dict(state.plugin_hosts)
+        state.plugin_hosts.clear()
+    try:
+        store = HostStateStore()
+        digest = lock_install.lock_sha256(beta_dir)
+        vendor_key = deps.make_vendor_key(digest)
+
+        store.mutate(
+            lambda d: d["installs"].update(
+                {
+                    make_install_key("user", "beta"): {
+                        "root_id": "user",
+                        "rel_code_path": "beta",
+                        "channel": "imported",
+                        "reason": "user_requested",
+                        "source_detail": None,
+                        "vendor_key": None,
+                        "installed_at": "2026-01-01T00:00:00.000000Z",
+                        "updated_at": "2026-01-01T00:00:00.000000Z",
+                        "last_seen_at": "2026-01-01T00:00:00.000000Z",
+                        "plugin_id": "beta",
+                        "removed": False,
+                    }
+                }
+            )
+        )
+        monkeypatch.setattr(
+            deps,
+            "PluginCodeCatalog",
+            lambda **_kw: PluginCodeCatalog(
+                user_exec_root=exec_root,
+                builtin_root=builtin_root,
+                host_state_store=store,
+                project_records_provider=list,
+            ),
+        )
+
+        # Healthy shared .v/<vendor_key> already populated and matching.
+        shared_target = exec_root / ".v" / vendor_key
+        dist = shared_target / "orjson-3.13.0.dist-info"
+        dist.mkdir(parents=True)
+        (dist / "METADATA").write_text(
+            "Metadata-Version: 2.1\nName: orjson\nVersion: 3.13.0\n",
+            encoding="utf-8",
+        )
+        lock_install.write_lock_marker(shared_target, digest)
+        (shared_target / "sentinel.txt").write_text("healthy", encoding="utf-8")
+
+        staging = exec_root / ".v" / ".staging-reuse"
+        staging.mkdir(parents=True)
+        (staging / deps._STAGING_TOKEN_NAME).write_text("tok-reuse", encoding="utf-8")
+
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts["alpha"] = SimpleNamespace(
+                _startup_options={"vendor_key": vendor_key}
+            )
+
+        task = deps._Task("beta", beta_dir)
+        task.plan = (digest, ())
+        task.staging_token = "tok-reuse"
+
+        asyncio.run(deps._commit(task, staging))
+
+        assert (shared_target / "sentinel.txt").read_text(encoding="utf-8") == "healthy"
+        assert not staging.exists()
+        assert store.snapshot()["installs"][make_install_key("user", "beta")]["vendor_key"] == vendor_key
+    finally:
+        with state.acquire_plugin_hosts_write_lock():
+            state.plugin_hosts.clear()
+            state.plugin_hosts.update(orig_hosts)
+        reset_host_state_store_for_testing()

@@ -170,7 +170,8 @@ def test_clear_readonly_and_retry_rejects_symlinks_and_parent_at_or_above_root(
         )
     assert chmod_calls == []
 
-    # 2. Failed path directly under root: parent == root (at root) MUST NOT be chmodded
+    # 2. Failed path directly under root: parent == root (at root) IS chmodded
+    # so top-level files inside a read-only deletion root can be unlinked.
     monkeypatch.setattr(long_path.os.path, "islink", lambda _p: False)
     long_path._clear_readonly_and_retry(
         lambda _p: None,
@@ -179,8 +180,9 @@ def test_clear_readonly_and_retry_rejects_symlinks_and_parent_at_or_above_root(
         ignore_errors=False,
         root_target=str(root),
     )
-    assert [p for p, _ in chmod_calls] == [str(file_in_root)]
+    assert [p for p, _ in chmod_calls] == [str(file_in_root), str(root)]
     assert chmod_calls[0][1] & (stat.S_IRUSR | stat.S_IWUSR) == (stat.S_IRUSR | stat.S_IWUSR)
+    assert (chmod_calls[1][1] & stat.S_IRWXU) == stat.S_IRWXU
 
     # 3. Failed dir inside sub: chmods dir with S_IRWXU and parent strictly under root
     chmod_calls.clear()
@@ -247,3 +249,173 @@ def test_is_symlink_or_junction_checks_raw_path_islink_before_long_path(
 
     monkeypatch.setattr(long_path.os.path, "islink", lambda p: str(p) == str(target))
     assert is_symlink_or_junction(str(target)) is True
+
+
+@pytest.mark.parametrize("callback", [os.open, os.scandir])
+def test_clear_readonly_and_retry_handles_open_and_scandir_via_single_rmtree(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    callback,
+) -> None:
+    root = tmp_path / "tree"
+    sub = root / "sub"
+    sub.mkdir(parents=True)
+    (sub / "payload.txt").write_text("data", encoding="utf-8")
+
+    chmod_calls: list[str] = []
+    real_chmod = os.chmod
+    monkeypatch.setattr(
+        long_path.os,
+        "chmod",
+        lambda p, m: (chmod_calls.append(str(p)), real_chmod(p, m))[1],
+    )
+
+    rmtree_calls: list[str] = []
+    real_rmtree = long_path.rmtree_long
+
+    def tracking_rmtree(path, *, ignore_errors=False, _retried_dirs=None, _root_target=None):
+        rmtree_calls.append(str(path))
+        return real_rmtree(
+            path,
+            ignore_errors=ignore_errors,
+            _retried_dirs=_retried_dirs,
+            _root_target=_root_target,
+        )
+
+    monkeypatch.setattr(long_path, "rmtree_long", tracking_rmtree)
+
+    long_path._clear_readonly_and_retry(
+        callback,
+        str(sub),
+        PermissionError("denied"),
+        ignore_errors=False,
+        root_target=str(root),
+    )
+
+    assert not sub.exists()
+    assert rmtree_calls == [str(sub)]
+    assert chmod_calls == [str(sub), str(root)]
+
+
+def test_clear_readonly_and_retry_noops_on_os_close(tmp_path: Path) -> None:
+    root = tmp_path / "tree"
+    sub = root / "sub"
+    sub.mkdir(parents=True)
+
+    # Would raise TypeError if os.close(str(sub)) were ever called directly.
+    long_path._clear_readonly_and_retry(
+        os.close,
+        str(sub),
+        PermissionError("denied"),
+        ignore_errors=False,
+        root_target=str(root),
+    )
+    assert sub.exists()
+
+
+@pytest.mark.parametrize("callback", [os.open, os.scandir])
+def test_rmtree_long_open_or_scandir_failed_chmod_retries_only_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    callback,
+) -> None:
+    root = tmp_path / "tree"
+    sub = root / "sub"
+    sub.mkdir(parents=True)
+    (sub / "file.txt").write_text("x", encoding="utf-8")
+
+    # Simulate chmod failing to restore permissions.
+    monkeypatch.setattr(long_path.os, "chmod", lambda _p, _m: None)
+
+    invocations = 0
+
+    def failing_shutil_rmtree(target, onexc=None, onerror=None):
+        nonlocal invocations
+        invocations += 1
+        handler = onexc or onerror
+        assert handler is not None
+        if onexc is not None:
+            handler(callback, str(sub), PermissionError("still denied"))
+        else:
+            handler(callback, str(sub), (PermissionError, PermissionError("still denied"), None))
+
+    monkeypatch.setattr(long_path.shutil, "rmtree", failing_shutil_rmtree)
+
+    with pytest.raises(PermissionError, match="still denied"):
+        long_path.rmtree_long(root, ignore_errors=False)
+    assert invocations == 2
+
+    invocations = 0
+    long_path.rmtree_long(root, ignore_errors=True)
+    assert invocations == 2
+
+
+def test_rmtree_long_cleans_readonly_root_and_scandir_subdir(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "ro-root"
+    sub = root / "ro-sub"
+    sub.mkdir(parents=True)
+    top_file = root / "top.txt"
+    top_file.write_text("top", encoding="utf-8")
+    nested_file = sub / "nested.txt"
+    nested_file.write_text("nested", encoding="utf-8")
+    os.chmod(root, stat.S_IREAD | stat.S_IXUSR)
+
+    real_rmtree = long_path.shutil.rmtree
+    chmod_calls: list[str] = []
+    real_chmod = os.chmod
+    monkeypatch.setattr(
+        long_path.os,
+        "chmod",
+        lambda p, m: (chmod_calls.append(str(p)), real_chmod(p, m))[1],
+    )
+
+    injected = {"scandir": False, "unlink": False}
+
+    def simulated_rmtree(target, onexc=None, onerror=None):
+        norm = long_path._normalize_compare_path(target)
+        handler = onexc or onerror
+        assert handler is not None
+        if norm == long_path._normalize_compare_path(root):
+            if not injected["scandir"]:
+                injected["scandir"] = True
+                if onexc is not None:
+                    handler(os.scandir, str(sub), PermissionError("scandir denied"))
+                    # Mirror shutil._rmtree_unsafe calling os.rmdir(sub) after onexc(os.scandir, sub).
+                    try:
+                        os.rmdir(sub)
+                    except OSError as rmdir_exc:
+                        handler(os.rmdir, str(sub), rmdir_exc)
+                else:
+                    handler(
+                        os.scandir,
+                        str(sub),
+                        (PermissionError, PermissionError("scandir denied"), None),
+                    )
+                    try:
+                        os.rmdir(sub)
+                    except OSError as rmdir_exc:
+                        handler(os.rmdir, str(sub), (type(rmdir_exc), rmdir_exc, None))
+            if not injected["unlink"]:
+                injected["unlink"] = True
+                if onexc is not None:
+                    handler(os.unlink, str(top_file), PermissionError("unlink denied"))
+                else:
+                    handler(
+                        os.unlink,
+                        str(top_file),
+                        (PermissionError, PermissionError("unlink denied"), None),
+                    )
+        if onexc is not None:
+            return real_rmtree(target, onexc=onexc)
+        return real_rmtree(target, onerror=onerror)
+
+    monkeypatch.setattr(long_path.shutil, "rmtree", simulated_rmtree)
+
+    long_path.rmtree_long(root)
+
+    assert not root.exists()
+    assert str(root) in chmod_calls
+    assert str(sub) in chmod_calls

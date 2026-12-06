@@ -10,6 +10,7 @@ import re
 import shutil
 import tomllib
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -30,7 +31,7 @@ from plugin.settings import (
     get_user_package_profiles_root,
     get_user_plugin_exec_root,
 )
-from plugin.utils.long_path import is_symlink_or_junction
+from plugin.utils.long_path import is_symlink_or_junction, rmtree_long
 
 LAYOUT_LEDGER_FILENAME = ".neko-plugin-layout-v1.json"
 LAYOUT_LEDGER_VERSION = 1
@@ -697,9 +698,10 @@ def _migrate_legacy_plugin_layout_sync(
                     ledger_rollback_failed = True
             if promoted and not ledger_rollback_failed:
                 try:
-                    shutil.rmtree(destination)
+                    rmtree_long(destination)
                 except OSError:
-                    pass
+                    with suppress(OSError):
+                        os.replace(destination, staging)
             code = (
                 exc.code
                 if isinstance(exc, _LayoutMigrationBlocked)

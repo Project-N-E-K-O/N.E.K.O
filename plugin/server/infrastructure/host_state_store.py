@@ -837,11 +837,14 @@ class HostStateStore:
         self._loaded_path: Path | None = None
         self._loaded_scope: str | None = None
         self._file_sig: tuple[int, int, int] | None = None
+        self._sig_invalidated: bool = False
         self._snapshot: dict[str, Any] | None = None
+        self._snapshot_epoch: int = 0
         self._corrupt_locked: bool = False
         self._corrupt_from_legacy_import: bool = False
         self._corrupt_error: ServerDomainError | None = None
         self._importing_legacy: bool = False
+        self._untracked_generation_reclaim_pending: bool = False
 
     @staticmethod
     def normalize_rel_key(rel_code_path: Any) -> str:
@@ -908,6 +911,24 @@ class HostStateStore:
                 return 0
             return int(self._snapshot["state_rev"])
 
+    @property
+    def snapshot_epoch(self) -> int:
+        """Monotonic in-memory epoch incremented whenever the cached snapshot changes."""
+        with self._lock:
+            return self._snapshot_epoch
+
+    def mark_untracked_generation_reclaim_pending(self) -> None:
+        """Mark that startup should reclaim untracked ``.g`` generations."""
+        with self._lock:
+            self._untracked_generation_reclaim_pending = True
+
+    def consume_untracked_generation_reclaim_pending(self) -> bool:
+        """Return and clear the pending untracked-generation reclaim flag."""
+        with self._lock:
+            pending = self._untracked_generation_reclaim_pending
+            self._untracked_generation_reclaim_pending = False
+            return pending
+
     def loaded_cache_state(self) -> tuple[Path | None, int | None, bool]:
         """Return ``(loaded_path, cached_state_rev, corrupt_locked)`` without disk I/O."""
         with self._lock:
@@ -968,7 +989,9 @@ class HostStateStore:
             self._loaded_path = path
             self._loaded_scope = scope
             self._file_sig = file_sig
+            self._sig_invalidated = False
             self._snapshot = None
+            self._snapshot_epoch += 1
             self._corrupt_locked = True
             self._corrupt_from_legacy_import = from_legacy_import
             self._corrupt_error = error
@@ -979,10 +1002,13 @@ class HostStateStore:
             self._loaded_path = None
             self._loaded_scope = None
             self._file_sig = None
+            self._sig_invalidated = False
             self._snapshot = None
+            self._snapshot_epoch += 1
             self._corrupt_locked = False
             self._corrupt_from_legacy_import = False
             self._corrupt_error = None
+            self._untracked_generation_reclaim_pending = False
 
     def _ensure_loaded_locked(self) -> None:
         if self._path_override is None and self._loaded_path is not None:
@@ -1006,7 +1032,9 @@ class HostStateStore:
 
             if path_changed:
                 self._file_sig = None
+                self._sig_invalidated = False
                 self._snapshot = None
+                self._snapshot_epoch += 1
                 self._corrupt_locked = False
                 self._corrupt_from_legacy_import = False
                 self._corrupt_error = None
@@ -1018,12 +1046,20 @@ class HostStateStore:
                     # Stay fail-closed once locked until a valid host state
                     # file appears or an explicit reset/force reload occurs.
                     return False
-                if self._loaded_path == path and self._file_sig is None and self._snapshot is not None and not force:
+                if (
+                    self._loaded_path == path
+                    and self._file_sig is None
+                    and not self._sig_invalidated
+                    and self._snapshot is not None
+                    and not force
+                ):
                     return False
                 self._loaded_path = path
                 self._loaded_scope = scope
                 self._file_sig = None
+                self._sig_invalidated = False
                 self._snapshot = make_empty_host_state(exec_root_scope=scope)
+                self._snapshot_epoch += 1
                 self._corrupt_locked = False
                 self._corrupt_from_legacy_import = False
                 self._corrupt_error = None
@@ -1050,17 +1086,21 @@ class HostStateStore:
                     path.name,
                     type(exc).__name__,
                 )
+                error = _error_from_load_exception(exc)
+                retryable = bool(error.details.get("retryable", False))
                 self.enter_corrupt_locked(
-                    _error_from_load_exception(exc),
+                    error,
                     from_legacy_import=False,
-                    file_sig=sig,
+                    file_sig=None if retryable else sig,
                 )
                 return True
 
             self._loaded_path = path
             self._loaded_scope = scope
             self._file_sig = sig
+            self._sig_invalidated = False
             self._snapshot = validated
+            self._snapshot_epoch += 1
             self._corrupt_locked = False
             self._corrupt_from_legacy_import = False
             self._corrupt_error = None
@@ -1079,19 +1119,23 @@ class HostStateStore:
         self._corrupt_from_legacy_import = False
         self._corrupt_error = None
         self._snapshot = expected_doc
+        self._snapshot_epoch += 1
         try:
             sig_before = _stat_signature(path)
             on_disk = read_json_tolerating_replace(path)
             sig_after = _stat_signature(path)
         except (OSError, ValueError, UnicodeError):
             self._file_sig = None
+            self._sig_invalidated = True
             return
         if sig_before == sig_after and on_disk == expected_doc:
             self._file_sig = sig_after
+            self._sig_invalidated = False
         else:
             # Another writer replaced the file concurrently; clear _file_sig so
             # the next refresh_if_changed() reloads instead of sticking.
             self._file_sig = None
+            self._sig_invalidated = True
 
     def commit_imported_document(self, document: dict[str, Any]) -> bool:
         """Atomically publish a freshly imported document iff ``plugin_host_state.json`` is absent.
