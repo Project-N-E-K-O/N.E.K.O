@@ -17,7 +17,7 @@ import unicodedata
 import zipfile
 
 from utils.knowledge_package import (
-    CHUNKING_VERSION, DEFAULT_LIMITS, FORMAT_VERSION, PACKAGE_FORMAT, PACKAGE_SUFFIX,
+    CHUNKING_VERSION, DEFAULT_LIMITS, FORMAT_VERSION, PACKAGE_FORMAT, PACKAGE_SUFFIX, PROCESSING_VERSION,
     PackageError, canonical_json, compatible_dimension, hash_file,
     validate_package, validate_specification,
 )
@@ -149,6 +149,10 @@ def export_archive(output_dir: Path, pack_payload: dict, *, version: str = "1",
         if specification is None:
             raise KnowledgePackError("embedding_unavailable")
         spec = validate_specification(specification)
+        # Only the current encoding is published. Vectors still in an older
+        # one (stored before an upgrade, not yet recomputed) are not ready.
+        if spec["processing_version"] != PROCESSING_VERSION:
+            raise KnowledgePackError("vectors_not_ready")
         if not vectors or len(vectors) > DEFAULT_LIMITS.max_chunks:
             raise KnowledgePackError("vectors_not_ready")
         dim = spec["dimension"]
