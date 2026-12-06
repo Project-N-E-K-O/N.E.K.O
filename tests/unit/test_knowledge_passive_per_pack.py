@@ -35,6 +35,7 @@ from services.knowledge.passive import (
 )
 from services.knowledge.querying import QueryEngine
 from services.knowledge.retrieval import PackMaterial, SemanticMatch, pack_semantic_matches
+from services.knowledge import passive as passive_module
 from services.knowledge import store as store_module
 from services.knowledge.store import KnowledgeStore, StoredEntry, VectorSnapshot
 from services.knowledge.text import passage_terms
@@ -273,6 +274,30 @@ async def test_the_keyword_hop_reads_the_index_over_one_connection(tmp_path, fas
         await service.stop()
 
 
+async def test_a_type_without_vectors_is_not_looked_up_for_passages(tmp_path, fast_indexer, monkeypatch):  # noqa: F811
+    service = await _ready(tmp_path, MarkerEmbedder(_MEME_MARKERS), [_meme_pack()])
+    try:
+        lines = _pack("lines", material_type="corpus", entries=[_entry("台词", "我们毫无还手之力啊。")])
+        await _import(service, lines)
+        await service.set_pack_auto_context("lines", True)
+        await service.set_pack_local_embedding("lines", False)
+        text = "对面太强了，我们毫无还手之力"
+        await _calibrated(service, text, ["memes"])
+        groups = []
+        lookup = KnowledgeStore.rare_passage_counts
+
+        def watched(store, terms, **kwargs):
+            groups.append([list(group) for group in kwargs["pack_groups"]])
+            return lookup(store, terms, **kwargs)
+
+        monkeypatch.setattr(KnowledgeStore, "rare_passage_counts", watched)
+        result = await service.turn_context(text=text)
+        assert result["knowledge"]["card_ids"] == ["memes/按在地上摩擦"]
+        assert groups == [[["memes"]]]
+    finally:
+        await service.stop()
+
+
 # ── keyword candidates and rare passages in the index ────────────────
 
 def _store(tmp_path, *packs, disabled=()):
@@ -442,6 +467,11 @@ def test_a_passage_not_settled_within_the_matches_checked_is_not_rare(tmp_path, 
     monkeypatch.setattr(store_module, "MAX_PASSAGE_MATCHES", 64)
     assert store.rare_passage_counts(["星河图"], pack_groups=[["memes"]], max_entries=2, min_shared=1) == {}
     few = _store(tmp_path / "few", _pack("memes", entries=[*pack["entries"][:3]]))
+    assert few.rare_passage_counts(["星河图"], pack_groups=[["memes"]], max_entries=2, min_shared=1) == {
+        _ids(few, "memes")["丙"]: 1,
+    }
+    # Exactly as many matches as are checked, all of them checked: settled.
+    monkeypatch.setattr(store_module, "MAX_PASSAGE_MATCHES", 3)
     assert few.rare_passage_counts(["星河图"], pack_groups=[["memes"]], max_entries=2, min_shared=1) == {
         _ids(few, "memes")["丙"]: 1,
     }
@@ -723,7 +753,7 @@ async def test_a_background_stays_while_the_packs_rows_stay():
     assert len(calibration._backgrounds) == 1
 
 
-async def test_a_failed_measurement_does_not_stop_the_next_pack():
+async def test_a_failed_measurement_does_not_stop_the_next_pack(monkeypatch):
     probes = np.tile(np.eye(1, 4, dtype=np.float32), (40, 1))
     snapshot = SimpleNamespace(model_id="m", specification=None, matrix=np.eye(2, 4, dtype=np.float32))
     materials = {
@@ -743,9 +773,14 @@ async def test_a_failed_measurement_does_not_stop_the_next_pack():
     await _settled(calibration)
     known = calibration.backgrounds(snapshot, materials, flaky)
     assert "a" not in known and known["b"].high == pytest.approx(1.0)
-    # The failure was not kept: asked again, the pack is measured again.
+    # Not asked again before the retry delay...
+    assert not calibration._pending and not calibration._tasks
+    # ...and the failure was not kept: after it, the pack is measured again.
+    monkeypatch.setattr(passive_module, "BACKGROUND_RETRY_SECONDS", 0.0)
+    calibration.backgrounds(snapshot, materials, flaky)
     await _settled(calibration)
     assert calibration.backgrounds(snapshot, materials, flaky)["a"].high == pytest.approx(1.0)
+    assert not calibration._failed_at
 
 
 async def test_a_replaced_snapshot_is_read_but_never_measured():

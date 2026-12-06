@@ -970,13 +970,14 @@ class KnowledgeStore:
                     if not is_cjk_token(term):
                         holders = [int(row[0]) for row in conn.execute(sql, (phrase, *group, max_entries + 1))]
                     else:
-                        cursor = conn.execute(sql, (phrase, *group, MAX_PASSAGE_MATCHES))
+                        # One match more than checked tells "exactly that many" from "more".
+                        cursor = conn.execute(sql, (phrase, *group, MAX_PASSAGE_MATCHES + 1))
                         holders, matched = [], 0
                         while len(holders) <= max_entries and (rows := cursor.fetchmany(max_entries + 1)):
                             matched += len(rows)
                             holders.extend(holding([int(row[0]) for row in rows], term))
                         cursor.close()
-                        if len(holders) <= max_entries and matched >= MAX_PASSAGE_MATCHES:
+                        if len(holders) <= max_entries and matched > MAX_PASSAGE_MATCHES:
                             continue  # not settled within the matches checked
                     if 0 < len(holders) <= max_entries:
                         held.update(holders)

@@ -352,9 +352,16 @@ class QueryEngine:
         # stay out of the vector cut and the calibration background too.
         # Shared passages only count together with a vector score: without
         # a query vector on the way they are not looked up at all.
+        # Only a type with vectors can use shared passages; its packs without
+        # vectors still count as holders when a passage's rarity is judged.
+        scored = set(vector_packs) & set(snapshot.pack_ids) if snapshot is not None else set()
+        passage_packs = {
+            material_type: packs
+            for material_type, packs in type_packs.items()
+            if scored & set(packs)
+        } if embed_task is not None else {}
         lexical = await self._runtime._query_thread(
-            self._passive_lexical_search, text, allowed, registry, excluded,
-            type_packs if embed_task is not None else {},
+            self._passive_lexical_search, text, allowed, registry, excluded, passage_packs,
         )
         query_vector: np.ndarray | None = None
         if embed_task is not None:

@@ -43,6 +43,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Collection, Hashable, Mapping, Sequence
 
@@ -94,6 +95,9 @@ PASSIVE_PACK_LEADERS = 4
 # Backgrounds kept at once: one per pack and model, with room for the packs
 # whose rows are changing while they are being indexed.
 MAX_BACKGROUNDS = 512
+# A pack whose measurement failed is not measured again for this long, like
+# the probes after a failed embedding (``ProbeVectors.retry_after``).
+BACKGROUND_RETRY_SECONDS = 600.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,6 +275,8 @@ class Calibration:
         # leaves one background behind, not one per reload.
         self._latest: dict[tuple[str, str], tuple[Hashable, ...]] = {}
         self._pending: dict[tuple[Hashable, ...], tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        # When a measurement last failed, per key; dropped once it succeeds.
+        self._failed_at: dict[tuple[Hashable, ...], float] = {}
         self._worker: asyncio.Task[Any] | None = None
         self._tasks: set[asyncio.Task[Any]] = set()
 
@@ -320,7 +326,7 @@ class Calibration:
             key = (snapshot.model_id, resources, pack_id, material.key)
             if key in self._backgrounds:
                 known[pack_id] = self._backgrounds[key]
-            elif schedule and key not in self._pending:
+            elif schedule and key not in self._pending and not self._backing_off(key):
                 self._pending[key] = (probes, snapshot.matrix, material.rows)
         if self._pending and (self._worker is None or self._worker.done()):
             self._worker = asyncio.create_task(self._compute_pending(run_in_thread))
@@ -335,11 +341,18 @@ class Calibration:
             try:
                 result = await run_in_thread(_measure_background, probes, matrix, rows)
             except Exception as exc:
-                # Not kept: the next lookup that needs it asks again.
+                # Not kept: a lookup asks again once the retry delay is over.
                 logger.warning("[Knowledge] calibration failed: %s", type(exc).__name__)
+                now = time.monotonic()
+                self._failed_at = {
+                    failed: at for failed, at in self._failed_at.items()
+                    if now - at < BACKGROUND_RETRY_SECONDS
+                }
+                self._failed_at[key] = now
                 continue
             finally:
                 self._pending.pop(key, None)
+            self._failed_at.pop(key, None)
             model_id, _resources, pack_id, _material = key
             previous = self._latest.get((model_id, pack_id))
             if previous is not None:
@@ -354,6 +367,10 @@ class Calibration:
                     "[Knowledge] passive calibration %s/%s: high=%.3f base=%.3f n=%d",
                     model_id, pack_id, result.high, result.base, result.samples,
                 )
+
+    def _backing_off(self, key: tuple[Hashable, ...]) -> bool:
+        failed = self._failed_at.get(key)
+        return failed is not None and time.monotonic() - failed < BACKGROUND_RETRY_SECONDS
 
     def cancel(self) -> None:
         self._probes.cancel()
