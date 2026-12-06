@@ -151,6 +151,27 @@ def _reflection_priors(hit: dict, by_id: dict, max_lines: int) -> list[dict]:
     return _newest(found, max_lines)
 
 
+def _history_reason(row: dict):
+    """The reason a snapshot was written with.
+
+    A long-term sync snapshot has a short vocabulary of reasons and carries
+    every other one as ``refine_modify`` with the original in ``detail``
+    (``memory.long_term_sync``); an entry read back from a snapshot keeps
+    that form. The reasons this module tells apart are read through it, so a
+    manual edit still stops the walk on the device that received it. A plain
+    ``refine_modify`` stays what it is.
+    """
+    reason = row.get('reason')
+    detail = row.get('detail')
+    if (
+        reason == 'refine_modify'
+        and isinstance(detail, str)
+        and (detail in PERSONA_MANUAL_REASONS or detail in PERSONA_REPLACED_REASONS)
+    ):
+        return detail
+    return reason
+
+
 def _same_speaker(row: dict, hit: dict, reason) -> bool:
     """Whether a history snapshot is known to be the entry's own speaker's.
 
@@ -176,7 +197,7 @@ def _persona_priors(hit: dict, max_lines: int) -> list[dict]:
     for row in reversed(history):
         if not isinstance(row, dict):
             continue
-        reason = row.get('reason')
+        reason = _history_reason(row)
         if reason in PERSONA_MANUAL_REASONS:
             break
         if reason not in PERSONA_REPLACED_REASONS:

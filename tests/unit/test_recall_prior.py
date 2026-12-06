@@ -184,7 +184,7 @@ async def test_recall_memory_shows_what_the_entry_replaced_and_when(tmp_path):
     assert lines[0].startswith("1. ") and NEW_TEXT in lines[0] and OLD_TEXT not in lines[0]
     assert lines[1] == _prior_line(OLD_TEXT)
     # The label reads as history: void, replaced by the line above, on that day.
-    assert "已作废" in lines[1] and "被上面这条取代" in lines[1] and REPLACED_DAY in lines[1]
+    assert "已作废" in lines[1] and "被上方带编号的那条取代" in lines[1] and REPLACED_DAY in lines[1]
     # The stores' own rows are not written to.
     assert all("_prior" not in row and "prior" not in row for row in reflections)
 
@@ -361,6 +361,9 @@ async def test_only_the_two_most_recently_replaced_are_shown_newest_first(tmp_pa
         _prior_line("杭州出差又改到周五", day="2026-03-10"),
         _prior_line("杭州出差改到周四", day="2026-03-09"),
     ]
+    # Both name the numbered entry, not "the line above": the line above the
+    # second prior line is the first, which replaced nothing.
+    assert all("带编号" in line and "上面这条" not in line for line in lines[1:])
 
 
 async def test_a_chain_is_not_followed_past_what_the_entry_itself_replaced(tmp_path):
@@ -448,10 +451,26 @@ async def test_a_persona_rewording_for_any_other_reason_is_not_history(tmp_path,
     ([_snapshot("用户住在东京", "2026-02-01T10:00:00", "manual_correction_merge")], []),
     ([_snapshot("用户住在东京", "2026-02-01T10:00:00", "manual_correction_keep_new",
                 speaker_id="guest")], []),
+    # Read back from a long-term sync snapshot, a manual edit is spelled
+    # refine_modify + detail, and still stops the walk.
+    ([_snapshot("用户住在东京", "2026-02-01T10:00:00", "correction"),
+      {"text": "用户住在京都", "replaced_at": "2026-03-01T10:00:00",
+       "reason": "refine_modify", "detail": "manual_edit"}],
+     []),
+    # ... while a rewording that only carries some other detail does not.
+    ([_snapshot("用户住在东京", "2026-02-01T10:00:00", "correction"),
+      {"text": "用户目前居住于大阪", "replaced_at": "2026-03-01T10:00:00",
+       "reason": "refine_modify", "detail": "introspection: 表述空洞"}],
+     ["用户住在东京"]),
+    # A synced manual resolution lost who said the old wording: not shown.
+    ([{"text": "用户住在东京", "replaced_at": "2026-02-01T10:00:00",
+       "reason": "refine_modify", "detail": "manual_correction_keep_new"}],
+     []),
 ], ids=[
     "three_corrections", "reworded_since", "hand_edited_since", "hand_edit_before",
     "same_wording", "other_speaker", "mixed_speakers", "no_replaced_day",
     "manual_keep_new_unstated", "manual_merge_unstated", "manual_other_speaker",
+    "synced_hand_edit_since", "synced_rewording_since", "synced_manual_resolution",
 ])
 async def test_which_persona_history_rows_count(tmp_path, history, expected):
     res = await _hybrid(tmp_path, "大阪", left_out=[_persona(history)])
@@ -685,6 +704,11 @@ def test_the_prior_label_covers_every_locale():
     for lang in ALL_LANGS:
         template = RECALL_PRIOR_LINE_PREFIX[lang]
         assert template.count("{date}") == 1 and template.startswith("   ↳ ")
+        # Points at the numbered entry: "the line above" would be wrong on a second prior line.
+        assert not any(phrase in template for phrase in (
+            "line above", "上面这条", "上面這條", "上の行", "строкой выше",
+            "línea de arriba", "linha acima",
+        ))
         # Short enough that the label never eats the room it labels.
         assert count_tokens(template.format(date=REPLACED_DAY)) <= RECALL_RENDER_LINE_OVERHEAD_TOKENS
 
