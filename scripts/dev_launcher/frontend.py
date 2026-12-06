@@ -48,6 +48,10 @@ def frontend_files_changed(paths: Sequence[str]) -> bool:
             return True
         if path in {"build_frontend.bat", "build_frontend.sh"}:
             return True
+        if path.startswith("assets/") and path.endswith(".tar.gz"):
+            # Built-in Live2D models: the build scripts unpack assets/<model>.tar.gz
+            # into static/<model>/, so a new archive needs a build to show up.
+            return True
     return False
 
 

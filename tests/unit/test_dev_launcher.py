@@ -2361,3 +2361,24 @@ def test_dev_mode_skips_the_static_build_when_the_install_fails(
     saved = LaunchState.load(state_file)
     assert saved.node_deps_pending == {"frontend/plugin-manager": True}
     assert saved.frontend_pending is True
+
+
+# --------------------------------------------------------------------------- #
+# Built-in Live2D model archives count as frontend inputs (round-11 item 2)
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize("mode", ["build", "dev"])
+def test_a_model_archive_change_alone_requires_a_build(tmp_path: Path, mode: str) -> None:
+    config = _config(
+        tmp_path, frontend=FrontendConfig(mode=mode, dev_servers=("plugin-manager",))
+    )
+
+    plan = Pipeline(config, LogBus(), state=LaunchState())._plan_work(["assets/yui-lolita.tar.gz"])
+
+    assert plan.frontend is True
+
+
+def test_unrelated_assets_do_not_require_a_build() -> None:
+    assert frontend_mod.frontend_files_changed(["assets/readme.md"]) is False
+    assert frontend_mod.frontend_files_changed(["docs/yui-lolita.tar.gz"]) is False
