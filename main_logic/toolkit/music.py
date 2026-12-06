@@ -71,12 +71,8 @@ async def _send(connections: list, payload: dict) -> bool:
 
 # What may follow the requested title in a candidate's name: a version or
 # edition tag such as "晴天 (Live)" or "Song - Remastered 2011".
-_VERSION_TAG_OPENERS = "-—–_·([（【「『《〈"
-
-
-def _fold_title(title: str) -> str:
-    # Apostrophes vary across catalogs ("Don't" / "Don’t" / "Dont").
-    return title.strip().casefold().translate({ord(c): None for c in "'’‘`´"})
+_BRACKET_TAG_OPENERS = "([（【「『《〈"
+_SEPARATOR_TAG_OPENERS = "-—–_·"
 
 
 def _title_matches(requested: str, candidate: str) -> bool:
@@ -86,16 +82,26 @@ def _title_matches(requested: str, candidate: str) -> bool:
     """
     from utils.music_crawlers import _normalize_song_match_text
 
-    if not _normalize_song_match_text(requested):
+    wanted = _normalize_song_match_text(requested)
+    if not wanted:
         return False
-    if _normalize_song_match_text(requested) == _normalize_song_match_text(candidate):
-        return True
-    wanted = _fold_title(requested)
-    name = _fold_title(candidate)
-    if not name.startswith(wanted) or len(name) == len(wanted):
-        return False
-    rest = name[len(wanted):].lstrip()
-    return rest[:1] in _VERSION_TAG_OPENERS or rest.startswith(("feat.", "feat ", "ft.", "ft "))
+    name = candidate.strip()
+    # The title body is compared as the search compares titles (case,
+    # apostrophes, punctuation and spaces aside); what follows it in the
+    # candidate's own text must then be nothing or a version tag.
+    for end in range(1, len(name) + 1):
+        if _normalize_song_match_text(name[:end]) != wanted:
+            continue
+        tail = name[end:]
+        rest = tail.lstrip().casefold()
+        if not rest or rest[:1] in _BRACKET_TAG_OPENERS:
+            return True
+        # A dash or "feat." tag stands apart: "One - Live", not "One-Eyed".
+        if tail[:1].isspace() and (
+            rest[:1] in _SEPARATOR_TAG_OPENERS or rest.startswith(("feat.", "feat ", "ft.", "ft "))
+        ):
+            return True
+    return False
 
 
 async def _resolve_track(song: str, artist: str) -> tuple[str, dict | None]:

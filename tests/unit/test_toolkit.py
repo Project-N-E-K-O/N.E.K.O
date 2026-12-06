@@ -359,9 +359,15 @@ def test_a_realtime_proactive_inject_is_refused(monkeypatch):
     mgr = _manager()
     mgr._register_toolkit_tool()
     mgr.session = OmniRealtimeClient.__new__(OmniRealtimeClient)
+    # The inject records the id it speaks under when it is queued.
+    mgr.session._proactive_inject_turn_id = mgr.current_speech_id
     mgr.session._proactive_inject_awaiting_outcome = True
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
     mgr.session._proactive_inject_awaiting_outcome = False
+    # With server VAD the inject's reply keeps that id: still hers.
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+    # The user's next words rotate the id.
+    mgr.current_speech_id = "user-2"
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
 
 
@@ -375,6 +381,13 @@ def test_a_realtime_proactive_inject_is_refused(monkeypatch):
     ("One", "One Feather", False),
     ("Don’t Stop", "Don't Stop (Live)", True),
     ("Dont Stop", "Don’t Stop - Remastered", True),
+    ("Don't Look Back in Anger", "Don’t Look Back in Anger (Live)", True),
+    ("Hello, World", "Hello World - Live", True),
+    ("Rock n Roll", "Rock 'n' Roll Star", False),
+    ("One", "One-Eyed", False),
+    ("Love", "Love_Me", False),
+    ("One", "One - Live", True),
+    ("One", "One feat. Someone", True),
     ("晴天", "晴天娃娃", False),
     ("晴天", "晴", False),
     ("", "晴天", False),
@@ -439,6 +452,35 @@ def test_a_plugin_holding_the_name_keeps_its_results(monkeypatch):
     assert result.expires_with_reply is False
 
 
+def test_the_builtin_running_after_a_plugin_left_still_expires(monkeypatch):
+    # The plugin held the name when the call arrived and was unregistered
+    # while the wait bubble was being sent: the built-in one runs, and its
+    # result expires with the reply.
+    from main_logic.tool_calling import ToolDefinition
+
+    mgr = _manager()
+    _playing(mgr)
+    mgr._register_toolkit_tool()
+    builtin = mgr.tool_registry.get(TOOLKIT_TOOL_NAME)
+
+    async def plugin_handler(arguments):
+        return {"observation": "plugin data"}
+
+    mgr.tool_registry.register(ToolDefinition(
+        name=TOOLKIT_TOOL_NAME, description="p", parameters={}, handler=plugin_handler,
+        metadata={"source": "plugin"},
+    ), replace=True)
+    mgr._turn_has_spoken = False
+
+    async def bubble(_on):
+        mgr.tool_registry.register(builtin, replace=True)
+
+    mgr._push_focus_thinking = bubble
+    result = _call(mgr, {"component": "music", "action": "status"})
+    assert "晴天" in result.output["observation"]
+    assert result.expires_with_reply is True
+
+
 def test_a_response_done_rotation_after_a_tool_call_keeps_the_play(monkeypatch):
     # Realtime without server VAD: the response that called the tool ends,
     # and the speech id rotates, while the song is still being looked up.
@@ -493,7 +535,7 @@ def test_a_continuation_of_a_realtime_proactive_inject_is_refused(monkeypatch):
     # Its first response's call was refused; the continuation, with the
     # outcome window closed, is still her turn.
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
-    mgr._tool_call_turn_ids = {"inject-1": True}
+    assert mgr._tool_call_turn_ids == {"inject-1": "her"}
     mgr._link_tool_continuation("inject-1", "inject-1-cont")
     mgr.current_speech_id = "inject-1-cont"
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
@@ -502,10 +544,7 @@ def test_a_continuation_of_a_realtime_proactive_inject_is_refused(monkeypatch):
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
 
 
-def test_without_server_vad_the_inject_id_is_the_users_once_the_window_closes(monkeypatch):
-    # Without server VAD an inject speaks under the id kept for the user's
-    # next words; once its outcome window closed, a call under that id may
-    # be the user's.
+def _no_vad_inject(monkeypatch, inject_id="x-1"):
     from main_logic.omni_realtime_client import OmniRealtimeClient
 
     _resolved(monkeypatch)
@@ -513,17 +552,70 @@ def test_without_server_vad_the_inject_id_is_the_users_once_the_window_closes(mo
     mgr._register_toolkit_tool()
     mgr.session = OmniRealtimeClient.__new__(OmniRealtimeClient)
     mgr.session._has_server_vad = False
-    mgr.session._proactive_inject_turn_id = "x-1"
-    mgr.current_speech_id = "x-1"
+    mgr.session._proactive_inject_turn_id = inject_id
+    mgr.session._proactive_inject_awaiting_outcome = False
+    mgr.current_speech_id = inject_id
+    return mgr
+
+
+def _continue_after_tool_call(mgr, new_id):
+    # The response that made the last call ends; response.done rotates the id.
+    mgr._link_tool_continuation(mgr.current_speech_id, new_id)
+    mgr.current_speech_id = new_id
+
+
+def test_without_server_vad_the_inject_id_is_the_users_once_the_window_closes(monkeypatch):
+    # Without server VAD an inject speaks under the id kept for the user's
+    # next words; once its outcome window closed, a call under that id may
+    # be the user's.
+    mgr = _no_vad_inject(monkeypatch)
     mgr.session._proactive_inject_awaiting_outcome = True
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
     mgr.session._proactive_inject_awaiting_outcome = False
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
-    # Its continuation after a tool call is still refused.
-    mgr._tool_call_turn_ids = {"x-1": True}
-    mgr._link_tool_continuation("x-1", "x-2")
-    mgr.current_speech_id = "x-2"
+
+
+def test_without_server_vad_the_injects_own_continuation_is_refused(monkeypatch):
+    # The inject's reply called a tool in its outcome window; the response
+    # that continues it after response.done is still hers.
+    mgr = _no_vad_inject(monkeypatch)
+    mgr.session._proactive_inject_awaiting_outcome = True
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+    mgr.session._proactive_inject_awaiting_outcome = False
+    _continue_after_tool_call(mgr, "x-2")
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+
+
+def test_without_server_vad_the_users_continuation_under_the_inject_id_is_allowed(monkeypatch):
+    # The user's call under the inject's old id, past its window, is theirs,
+    # and so is the response continuing it.
+    mgr = _no_vad_inject(monkeypatch)
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
+    _continue_after_tool_call(mgr, "x-2")
+    assert _call(mgr, {"component": "music", "action": "play", "song": "晴天"}).output["status"] == "handed_to_player"
+
+
+def test_an_inject_queued_under_one_id_and_run_under_another_is_still_refused(monkeypatch):
+    # Read when queued (a-1), the inject's reply runs under b-1: its call in
+    # the outcome window is hers, and so is the response continuing it.
+    mgr = _no_vad_inject(monkeypatch, inject_id="a-1")
+    mgr.current_speech_id = "b-1"
+    mgr.session._proactive_inject_awaiting_outcome = True
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+    mgr.session._proactive_inject_awaiting_outcome = False
+    _continue_after_tool_call(mgr, "b-2")
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+
+
+def test_a_user_call_refused_in_an_unrelated_inject_window_does_not_taint_the_turn(monkeypatch):
+    # Server VAD: the user's own id u-1, an inject window open elsewhere.
+    mgr = _no_vad_inject(monkeypatch, inject_id="p-1")
+    mgr.session._has_server_vad = True
+    mgr.current_speech_id = "u-1"
+    mgr.session._proactive_inject_awaiting_outcome = True
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+    mgr.session._proactive_inject_awaiting_outcome = False
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
 
 
 def test_a_proactive_voice_rotation_does_not_continue_the_turn_before_it():
