@@ -420,3 +420,108 @@ test('gaining control still sends a language clear this page has pending', () =>
   assert.deepEqual(other.sent, [{ render_language: 'en' }]);
   assert.equal(other.S._conversationLanguageClearPending, null);
 });
+
+test('a desktop chat window asks once for its role when its socket opens', () => {
+  // It borrows the pet window's socket and may open after that socket's role
+  // frame. Pet windows, browser pages and unlocked pages ask nothing.
+  const cases = [
+    ['/chat', true, 1],
+    ['/chat_full', true, 1],
+    ['/', true, 0],
+    ['/chat', false, 0],
+  ];
+  for (const [pathname, multiWindow, expected] of cases) {
+    const listeners = {};
+    const { sent, stop } = loadModule([], {
+      window: {
+        addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+        __NEKO_MULTI_WINDOW__: multiWindow,
+        location: { pathname, href: 'http://127.0.0.1' + pathname },
+      },
+    });
+    (listeners['voice-input-socket-open'] || []).forEach((fn) => fn({}));
+    const syncs = sent.filter((message) => message.op === 'sync');
+    assert.deepEqual(
+      syncs,
+      expected ? [{ action: 'terminal_control', op: 'sync', initial: true }] : [],
+      `${pathname} multiWindow=${multiWindow}`,
+    );
+    stop();
+  }
+});
+
+function cardDocument() {
+  const byId = new Map();
+  const makeElement = () => {
+    const attrs = new Map();
+    const children = new Map();
+    const el = {
+      hidden: false,
+      textContent: '',
+      setAttribute: (key, value) => attrs.set(key, String(value)),
+      getAttribute: (key) => (attrs.has(key) ? attrs.get(key) : null),
+      addEventListener() {},
+      appendChild() {},
+      querySelector(selector) {
+        if (!children.has(selector)) children.set(selector, makeElement());
+        return children.get(selector);
+      },
+      set innerHTML(_value) {},
+    };
+    return el;
+  };
+  const body = {
+    appendChild(el) { if (el.id) byId.set(el.id, el); },
+  };
+  return {
+    byId,
+    doc: {
+      body,
+      head: { appendChild() {} },
+      documentElement: {},
+      getElementById: (id) => byId.get(id) || null,
+      querySelectorAll: () => [],
+      createElement: makeElement,
+    },
+  };
+}
+
+test('the locked card is an island of the desktop chat window and not shown in its pet window', () => {
+  // The desktop pet window only takes clicks where its shell lists them; the
+  // chat window reports its own islands, so the card is shown there instead.
+  const cases = [
+    ['/', false, true],
+    ['/chat', true, true],
+    ['/', true, false],
+  ];
+  for (const [pathname, multiWindow, shown] of cases) {
+    const { byId, doc } = cardDocument();
+    const refreshes = [];
+    const { control, stop } = loadModule([], {
+      window: {
+        __NEKO_MULTI_WINDOW__: multiWindow,
+        location: { pathname, href: 'http://127.0.0.1' + pathname },
+        dispatchEvent: (event) => refreshes.push(event.type),
+      },
+      globals: {
+        document: doc,
+        CustomEvent: class { constructor(type) { this.type = type; } },
+      },
+    });
+    control.receive({ event: 'role', role: 'readonly' });
+    control.showLockedPrompt();
+    const card = byId.get('neko-terminal-queue-card');
+    const label = `${pathname} multiWindow=${multiWindow}`;
+    if (!shown) {
+      assert.equal(card, undefined, label);
+      stop();
+      continue;
+    }
+    assert.equal(card.hidden, false, label);
+    assert.equal(card.className, 'neko-terminal-queue-card', label);
+    assert.equal(card.getAttribute('data-compact-geometry-owner'), 'surface', label);
+    assert.equal(card.getAttribute('data-compact-geometry-item'), 'terminalControlCard', label);
+    assert.ok(refreshes.includes('neko:compact-interaction-geometry-refresh'), label);
+    stop();
+  }
+});

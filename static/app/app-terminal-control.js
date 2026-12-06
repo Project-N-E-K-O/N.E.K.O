@@ -287,22 +287,46 @@
         (document.head || document.documentElement).appendChild(style);
     }
 
+    // The desktop pet window only takes clicks on the areas its shell lists,
+    // and this card is not one of them: there the shell's chat window shows it.
+    function cardShownHere() {
+        return !(window.__NEKO_MULTI_WINDOW__ === true && !isShellChatWindow());
+    }
+
+    // The desktop chat window is transparent outside the areas it reports to
+    // its shell. The card lives outside the React root, so it registers as an
+    // island the way the theater dialog does, and asks for a recount.
+    function refreshCompactGeometry() {
+        try {
+            window.dispatchEvent(new CustomEvent('neko:compact-interaction-geometry-refresh'));
+        } catch (_) { /* noop */ }
+    }
+
+    function setCardHidden(card, hidden) {
+        if (card.hidden === hidden) return;
+        card.hidden = hidden;
+        refreshCompactGeometry();
+    }
+
     function ensureCard() {
         var card = document.getElementById(CARD_ID);
         if (card) return card;
         installCardStyle();
         card = document.createElement('div');
         card.id = CARD_ID;
+        card.className = CARD_ID;
         card.hidden = true;
         card.setAttribute('role', 'status');
         card.setAttribute('data-neko-readonly-allow', '');
+        card.setAttribute('data-compact-geometry-owner', 'surface');
+        card.setAttribute('data-compact-geometry-item', 'terminalControlCard');
         card.innerHTML = '<button type="button" class="neko-tq-hide"></button>'
             + '<div class="neko-tq-text"></div>'
             + '<div class="neko-tq-actions">'
             + '<button type="button" class="neko-tq-cancel"></button>'
             + '<button type="button" class="neko-tq-take"></button>'
             + '</div>';
-        card.querySelector('.neko-tq-hide').addEventListener('click', function () { card.hidden = true; });
+        card.querySelector('.neko-tq-hide').addEventListener('click', function () { setCardHidden(card, true); });
         card.querySelector('.neko-tq-cancel').addEventListener('click', cancelRequest);
         // Locked prompt: ask for control; queue card: take control now.
         card.querySelector('.neko-tq-take').addEventListener('click', function () {
@@ -313,6 +337,7 @@
     }
 
     function fillCard(mode, text, takeLabel) {
+        if (!cardShownHere()) return;
         var card = ensureCard();
         card.setAttribute('data-mode', mode);
         var hide = card.querySelector('.neko-tq-hide');
@@ -325,7 +350,7 @@
         var take = card.querySelector('.neko-tq-take');
         take.textContent = takeLabel || '';
         take.hidden = !takeLabel;
-        card.hidden = false;
+        setCardHidden(card, false);
     }
 
     function showQueueCard(state) {
@@ -356,7 +381,7 @@
         queueState = null;
         clearTimeout(requestResetTimer);
         var card = document.getElementById(CARD_ID);
-        if (card) card.hidden = true;
+        if (card) setCardHidden(card, true);
     }
 
     function requestControl(takeNow) {
@@ -649,7 +674,7 @@
 
     function hideHandoverCard() {
         var card = document.getElementById(CARD_ID);
-        if (card && card.getAttribute('data-mode') === 'handover') card.hidden = true;
+        if (card && card.getAttribute('data-mode') === 'handover') setCardHidden(card, true);
     }
 
     // ---- Role changes ----------------------------------------------------------
@@ -860,7 +885,14 @@
     // The new connection may have become the controller without any frame
     // (single terminal left), so a locked page asks for its role once.
     window.addEventListener('voice-input-socket-open', function () {
-        if (role !== 'readonly') return;
+        if (role !== 'readonly') {
+            // A shell chat window opened after its pet window was told it is
+            // read-only never saw that frame: ask once. The backend answers
+            // only a read-only connection, so a controller (and a single
+            // terminal) gets nothing.
+            if (isShellChatWindow()) sendControl('sync', { initial: true });
+            return;
+        }
         syncPending = true;
         sendControl('sync');
     });

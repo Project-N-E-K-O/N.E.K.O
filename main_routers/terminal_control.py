@@ -31,7 +31,9 @@ Wire protocol (all new frames appear only with two or more terminals):
   ``op`` one of ``request``, ``take_now``, ``cancel`` (read-only terminals),
   ``check_reply`` (controller; ``check_id``, ``answer``: ``ok`` / ``busy``
   / ``confirming`` / ``declined``) and ``sync`` (a page that was locked asks
-  for its current role after reconnecting; answered with a ``role`` frame).
+  for its current role after reconnecting; answered with a ``role`` frame;
+  with ``initial`` a desktop chat window asks once on opening, answered
+  only when its connection is read-only).
 """
 
 from __future__ import annotations
@@ -1142,6 +1144,10 @@ async def handle_control(terminal: Terminal | None, message: dict) -> None:
         # A page that was locked before reconnecting asks for its role: the new
         # connection may be the controller without any frame (it is the only
         # terminal left). Only a page that has been read-only sends this.
+        # ``initial``: a desktop chat window that opened after its pet window's
+        # role frame asks too; only a read-only connection needs an answer.
+        if message.get("initial") is True and terminal.role != ROLE_READONLY:
+            return
         if terminal.role in (ROLE_CONTROLLER, ROLE_READONLY):
             _send_control(terminal, "role", role=terminal.role)
         return

@@ -1194,6 +1194,35 @@ async def test_locked_page_asking_for_its_role_after_reconnect_is_told(monkeypat
     await _close((alone, alone_task), (reader, reader_task))
 
 
+@pytest.mark.asyncio
+async def test_desktop_chat_window_asking_on_open_is_answered_only_when_read_only(monkeypatch) -> None:
+    # The desktop chat window borrows its pet window's socket and may open
+    # after that socket's role frame: it asks once. A single terminal and a
+    # controller get nothing new; a read-only connection is told again.
+    manager = _Manager()
+    _install(monkeypatch, manager)
+    alone = _LiveSocket("tid-a", "pid-a")
+    alone_task = _connect(alone)
+    await _until(lambda: manager.websocket is alone)
+    alone.push({"action": terminal_control.CONTROL_TYPE, "op": "sync", "initial": True})
+    await _settle()
+    await asyncio.sleep(0.02)
+    assert alone.control() == []
+
+    desktop = _LiveSocket("tid-d", "pid-d")
+    desktop_task = _connect(desktop)
+    await _until(lambda: desktop.control("role"))
+    desktop.push({"action": terminal_control.CONTROL_TYPE, "op": "sync", "initial": True})
+    await _until(lambda: len(desktop.control("role")) == 2)
+    assert desktop.control("role")[-1]["role"] == "readonly"
+
+    alone.push({"action": terminal_control.CONTROL_TYPE, "op": "sync", "initial": True})
+    await _settle()
+    await asyncio.sleep(0.02)
+    assert alone.control() == []  # the controller is not told anything
+    await _close((alone, alone_task), (desktop, desktop_task))
+
+
 # ---------------------------------------------------------------------------
 # Handover races (review round 1)
 # ---------------------------------------------------------------------------

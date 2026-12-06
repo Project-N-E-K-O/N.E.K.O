@@ -290,3 +290,19 @@ def test_promotion_reconciles_the_game_route_like_onopen() -> None:
     assert "syncGameWindowStateOnWsConnect();" in onopen
     assert "syncGameWindowStateOnWsConnect();" in _promotion_handshake(source)
     assert "game_window_state_change" in NOT_COPIED
+
+
+# ---- The desktop chat window counts the card as a clickable island -----------
+
+
+def test_desktop_chat_window_counts_the_terminal_card_as_an_island() -> None:
+    # Outside the islands it reports, the desktop chat window lets clicks pass
+    # through to the desktop. The card lives outside the React root, so the
+    # island collector has to list it, as it lists the theater dialog.
+    collector = _read("static/app/app-react-chat-window/geometry-and-messages.js")
+    surface = collector[collector.index("function collectCompactSurfaceGeometryItems"):]
+    assert "!element.classList.contains('neko-terminal-queue-card')" in surface
+    control = _read("static/app/app-terminal-control.js")
+    assert "var CARD_ID = 'neko-terminal-queue-card';" in control
+    assert "card.setAttribute('data-compact-geometry-owner', 'surface');" in control
+    assert "neko:compact-interaction-geometry-refresh" in control
