@@ -769,7 +769,7 @@ async def test_tools_refusal_flag_judges_the_projected_request(current_image, mo
     assert seen == [(not current_image, current_image)]
 
 
-@pytest.mark.parametrize("owner", ["other_reply", "this_reply", "this_reply_copy"])
+@pytest.mark.parametrize("owner", ["other_reply", "other_reply_same_id", "this_reply", "this_reply_copy"])
 def test_screen_evidence_after_the_user_message_belongs_to_its_reply(owner):
     """Reply A's round can land after reply B's user message while B waits to start."""
     from tests.unit.test_offline_turn_cancellation_e2e import _client
@@ -792,14 +792,18 @@ def test_screen_evidence_after_the_user_message_belongs_to_its_reply(owner):
     ]
     # Reply B's own rounds: none yet, or (as a control) A's round is its own.
     # A partly answered own round reaches the view as a copy with a new list.
+    # A partly answered own round reaches the view as a copy with a new
+    # list of the same call dicts. Another reply may reuse a filled-in ID.
     own_rounds = (
         [a_round] if owner == "this_reply"
         else [{**a_round, "tool_calls": list(a_round["tool_calls"])}] if owner == "this_reply_copy"
+        else [{"role": "assistant", "content": "", "tool_calls": [dict(a_round["tool_calls"][0])]}]
+        if owner == "other_reply_same_id"
         else []
     )
     view = client._dialog_messages_for_provider(history, own_rounds=own_rounds)
     text = json.dumps(view, ensure_ascii=False, default=repr)
-    if owner != "other_reply":
+    if owner.startswith("this_reply"):
         assert "Synthetic Window" in text and "image_url" in text
     else:
         assert "Synthetic Window" not in text and "snap-a" not in text and "image_url" not in text

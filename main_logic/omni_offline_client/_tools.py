@@ -272,23 +272,22 @@ class _ToolingMixin(_TurnContextMixin):
             # evidence. Another reply's rounds can land there while this one
             # waits to start; its window list and pixels are not this reply's
             # to send, and its consent is not rechecked by this reply.
-            # Pairing may copy a partly answered round with a shorter call
-            # list, so match call IDs as well as the list itself.
+            # Match by identity, never by call ID: IDs filled in for a
+            # provider that sent none (call_0, ...) repeat across replies.
+            # Pairing may copy a partly answered round with a shorter list,
+            # but it keeps the call dicts themselves.
             own_calls = [
                 round_.get("tool_calls") for round_ in own_rounds
                 if isinstance(round_, dict) and round_.get("tool_calls") is not None
             ]
-            own_ids = {
-                call.get("id") for calls in own_calls for call in calls
-                if isinstance(call, dict) and call.get("id")
-            }
+            own_call_ids = {id(call) for calls in own_calls for call in calls}
             own = False
             for index in range(last_user + 1, len(paired)):
                 message = paired[index]
                 calls = message.get("tool_calls") if isinstance(message, dict) else None
                 if calls is not None:
                     own = any(calls is own_call for own_call in own_calls) or any(
-                        isinstance(call, dict) and call.get("id") in own_ids for call in calls
+                        id(call) in own_call_ids for call in calls
                     )
                 elif not own and is_screen_evidence(message):
                     released.add(index)
