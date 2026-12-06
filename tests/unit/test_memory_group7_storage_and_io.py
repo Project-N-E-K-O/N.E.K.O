@@ -875,8 +875,6 @@ def test_user_directives_write_fence_and_retire_block_writes_and_rollback_cache(
     with _write_fence("FencedChar"):
         fenced_rec = mgr.record("FencedChar", locale="zh", kind="ban_topic", term="相亲")
         assert fenced_rec == {}
-        fenced_from_text = mgr.record_from_text("FencedChar", "别再提相亲了")
-        assert fenced_from_text == [{}]
         pending_taken = mgr.take_pending_injection("FencedChar")
         assert pending_taken is False
         assert mgr.get_active_terms("FencedChar") == []

@@ -201,6 +201,12 @@ def test_a_muted_topic_matches_title_or_text_whatever_the_case():
     assert _drop_muted_experiences(rows, []) is rows
 
 
+def test_a_muted_topic_is_not_spelled_across_title_and_text():
+    """The title's last characters and the text's first ones are not one word."""
+    rows = [{"id": "a", "title": "上周月考", "text": "研究社的活动很热闹"}]
+    assert [row["id"] for row in _drop_muted_experiences(rows, ["考研"])] == ["a"]
+
+
 async def test_a_topic_the_user_banned_takes_its_card_out_until_the_ban_ends(tmp_path, store):
     _card(store, "watch:1", "沙丘", "两人一起看完了沙丘第二部", when=datetime(2026, 11, 20, 21, 0))
     assert (await _active(tmp_path, "沙丘第二部", store, muted=["沙丘"]))["results"] == []

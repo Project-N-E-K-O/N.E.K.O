@@ -65,6 +65,8 @@ class TestKeybookSaveLoad:
         'assistApiKeyOpper': 'ASSIST_API_KEY_OPPER',
         'assistApiKeyAtlascloud': 'ASSIST_API_KEY_ATLASCLOUD',
         'assistApiKeyStandardcompute': 'ASSIST_API_KEY_STANDARDCOMPUTE',
+        'assistApiKeyCheaperinference': 'ASSIST_API_KEY_CHEAPERINFERENCE',
+        'assistApiKeyMartllm': 'ASSIST_API_KEY_MARTLLM',
         'assistApiKeyWorldrouter': 'ASSIST_API_KEY_WORLDROUTER',
     }
 
@@ -114,6 +116,8 @@ class TestKeybookSaveLoad:
                        'ASSIST_API_KEY_OPPER',
                        'ASSIST_API_KEY_ATLASCLOUD',
                        'ASSIST_API_KEY_STANDARDCOMPUTE',
+                       'ASSIST_API_KEY_CHEAPERINFERENCE',
+                       'ASSIST_API_KEY_MARTLLM',
                        'ASSIST_API_KEY_WORLDROUTER',
                        'ASSIST_API_KEY_QWEN_INTL',
                        'ASSIST_API_KEY_MINIMAX', 'ASSIST_API_KEY_MINIMAX_INTL',
@@ -512,11 +516,80 @@ class TestStandardComputeResolution:
             assert resolved['provider_type'] == 'openai_compatible', task
 
 
+class TestCheaperInferenceResolution:
+    @pytest.mark.unit
+    @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
+    @pytest.mark.parametrize('ci_key', ['', 'apikey-cheaperinference-dedicated'])
+    def test_selected_provider_credentials_and_models(
+        self, config_manager, core_provider, ci_key,
+    ):
+        """Resolve each Cheaper Inference task without borrowing another provider's key."""
+        core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+        _write_core_config(config_manager, {
+            'coreApi': core_provider,
+            'coreApiKey': core_key,
+            'assistApi': 'cheaperinference',
+            'assistApiKeyCheaperinference': ci_key,
+        })
+        cfg = config_manager.get_core_config()
+        assert cfg['ASSIST_API_KEY_CHEAPERINFERENCE'] == ci_key
+        assert cfg['OPENROUTER_API_KEY'] == ci_key
+        assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
+        assert cfg['AGENT_MODEL_API_KEY'] == ci_key
+        for task, model in {
+            'conversation': 'gpt-5.6-luna',
+            'memory': 'gpt-5.6-luna',
+            'recognition': 'gpt-5.6-luna',
+            'decision': 'gpt-5.6-luna',
+            'vision': 'gpt-5.6-luna',
+            'agent': 'gpt-5.6-terra',
+        }.items():
+            resolved = config_manager.get_model_api_config(task)
+            assert resolved['api_key'] == ci_key, task
+            assert resolved['base_url'] == 'https://api.cheaperinference.com/v1', task
+            assert resolved['model'] == model, task
+            assert resolved['provider_type'] == 'openai_compatible', task
+
+
+class TestMartLLMResolution:
+    @pytest.mark.unit
+    @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
+    @pytest.mark.parametrize('martllm_key', ['', 'sk-martllm-dedicated'])
+    def test_selected_provider_credentials_and_models(
+        self, config_manager, core_provider, martllm_key,
+    ):
+        """Resolve each MartLLM task without borrowing another provider's key."""
+        core_key = 'free-access' if core_provider == 'free' else 'sk-other-core'
+        _write_core_config(config_manager, {
+            'coreApi': core_provider,
+            'coreApiKey': core_key,
+            'assistApi': 'martllm',
+            'assistApiKeyMartllm': martllm_key,
+        })
+        cfg = config_manager.get_core_config()
+        assert cfg['ASSIST_API_KEY_MARTLLM'] == martllm_key
+        assert cfg['OPENROUTER_API_KEY'] == martllm_key
+        assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
+        assert cfg['AGENT_MODEL_API_KEY'] == martllm_key
+        for task, model in {
+            'conversation': 'google/gemini-3.1-flash-lite',
+            'memory': 'deepseek/deepseek-v4-flash',
+            'recognition': 'google/gemini-3.5-flash-lite',
+            'decision': 'deepseek/deepseek-v4-flash',
+            'vision': 'google/gemini-3.1-flash-lite',
+            'agent': 'google/gemini-3-flash-preview',
+        }.items():
+            resolved = config_manager.get_model_api_config(task)
+            assert resolved['api_key'] == martllm_key, task
+            assert resolved['base_url'] == 'https://api.martllm.com/v1', task
+            assert resolved['model'] == model, task
+            assert resolved['provider_type'] == 'openai_compatible', task
+
 
 class TestWorldRouterResolution:
     @pytest.mark.unit
     @pytest.mark.parametrize('core_provider', ['qwen', 'openai', 'free'])
-    @pytest.mark.parametrize('wr_key', ['', 'sk-wr-dedicated'])
+    @pytest.mark.parametrize('wr_key', ['', 'sk-worldrouter-dedicated'])
     def test_selected_provider_credentials_and_models(
         self, config_manager, core_provider, wr_key,
     ):
@@ -531,16 +604,16 @@ class TestWorldRouterResolution:
         cfg = config_manager.get_core_config()
         assert cfg['ASSIST_API_KEY_WORLDROUTER'] == wr_key
         assert cfg['OPENROUTER_API_KEY'] == wr_key
+        assert cfg['AUDIO_API_KEY'] == (core_key if core_provider != 'free' else '')
         assert cfg['AGENT_MODEL_API_KEY'] == wr_key
-        expected_models = {
+        for task, model in {
             'conversation': 'claude-sonnet-4-6:value-lite',
             'memory': 'deepseek-v4-flash',
             'recognition': 'deepseek-v4-flash',
             'decision': 'deepseek-v4-flash',
             'vision': 'claude-sonnet-4-6:value-lite',
             'agent': 'claude-sonnet-4-6:value-lite',
-        }
-        for task, model in expected_models.items():
+        }.items():
             resolved = config_manager.get_model_api_config(task)
             assert resolved['api_key'] == wr_key, task
             assert resolved['base_url'] == 'https://inference-api.worldrouter.ai/v1', task
@@ -553,7 +626,10 @@ class TestAssistOnlyKeyIsolation:
 
     @pytest.mark.unit
     def test_catalog_has_assist_only_providers(self):
-        assert {'deepseek', 'orcarouter', 'requesty', 'opper', 'atlascloud', 'standardcompute', 'worldrouter'} <= set(_ASSIST_ONLY_PROVIDERS)
+        assert {
+            'deepseek', 'orcarouter', 'requesty', 'opper', 'atlascloud', 'standardcompute', 'cheaperinference',
+            'martllm', 'worldrouter',
+        } <= set(_ASSIST_ONLY_PROVIDERS)
         assert not {'qwen', 'openai', 'free'} & set(_ASSIST_ONLY_PROVIDERS)
 
     @pytest.mark.unit
@@ -1191,6 +1267,8 @@ class TestProviderExclusion:
             'opper',
             'atlascloud',
             'standardcompute',
+            'cheaperinference',
+            'martllm',
             'worldrouter',
             'elevenlabs',
             'qwen_intl',

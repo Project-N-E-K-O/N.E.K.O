@@ -276,6 +276,7 @@ class TaskAgentManager(
         self._dialogue_active: set[str] = set()
         self._dialogue_budget: dict[str, dict[str, Any]] = {}
         self._closed_dialogue_sessions: dict[str, None] = {}
+        self._delivered_dialogue_wakes: dict[int, str] = {}
         self._on_dialogue_compacted: Callable[[str], Awaitable[Any]] | None = None
         # Session-level matched/chosen stray topic slugs (0 LLM carry-over across follow-ups).
         self._session_topics: dict[str, str] = {}
@@ -378,6 +379,12 @@ class TaskAgentManager(
         # ``nekopower.host.cron.CronScheduler``, or None: backs the on-demand ``cron`` tool.
         self._cron: Any = None
         self._cron_rulings: dict[str, tuple[dict[str, Any], PermissionDecision, float]] = {}
+        # Cross-session Messenger hooks injected by ``NekoPowerHost`` for ``ask_session("main")``,
+        # ``dialogue`` note delivery, and dynamic ``dialogue_ask_max_requests`` / ``side_answer_max_per_hour``.
+        self._memory_bridge: Any = None
+        self._governance: Any = None
+        self._deliver_dialogue_note: Any = None
+        self._ask_dialogue_fork_max_requests: dict[str, int] = {}
         # What she and the user said just before a commission was handed
         # over (``conversation.Turn``), kept from then until its session is
         # opened: a commission may wait for its place, and what is said
@@ -927,19 +934,35 @@ class TaskAgentManager(
                     if exc.args == (DENIED_BY_SETTINGS,):
                         record.status = "denied"
                     raise
-                if reads and (not live() or not self._permissions.grant_active(grant)):
+                delivers_sync = reads or (tool == "ask_session" and record.scope_ref == "main")
+                if delivers_sync and (not live() or not self._permissions.grant_active(grant)):
                     record.status, record.reason = "denied", "delivery_revoked"
                     raise RuntimeError("session records could not be delivered")
-            if reads:
+            delivers_sync = reads or (tool == "ask_session" and record.scope_ref == "main")
+            if delivers_sync:
                 if not record.closed:
                     raise RuntimeError("session records could not be audited")
                 # Closing the row also awaited SQLite. Check again before releasing the result.
-                if not live() or not self._permissions.grant_active(grant):
-                    await self._correct_undelivered_read(record, "denied", "delivery_revoked")
+                tainted_main = (
+                    tool == "ask_session"
+                    and record.scope_ref == "main"
+                    and (
+                        commission_id in self._tainted_commissions
+                        or (self._session_of.get(commission_id) or "") in self._tainted_sessions
+                        or bool(self._pending_input_taint.get(commission_id))
+                    )
+                )
+                if not live() or not self._permissions.grant_active(grant) or tainted_main:
+                    await self._correct_undelivered_read(
+                        record,
+                        "denied",
+                        "tainted_before_delivery" if tainted_main else "delivery_revoked",
+                    )
                     raise RuntimeError("session records could not be delivered")
             return result
         except asyncio.CancelledError:
-            if reads and record is not None and record.closed and record.status == "completed":
+            delivers_sync = reads or (tool == "ask_session" and record is not None and record.scope_ref == "main")
+            if delivers_sync and record is not None and record.closed and record.status == "completed":
                 await self._correct_undelivered_read(record, "cancelled")
             raise
         finally:
@@ -977,6 +1000,21 @@ class TaskAgentManager(
     def set_waker(self, waker: Any) -> None:
         """Set what is told that something waits to be handed to a session (``wakes.SessionWakes``)."""
         self._waker = waker
+
+    def set_cross_session_hooks(
+        self,
+        *,
+        memory_bridge: Any = None,
+        governance: Any = None,
+        deliver_dialogue_note: Any = None,
+    ) -> None:
+        """Attach host hooks for ``ask_session('main')``, ``dialogue`` note delivery, and dynamic limits."""
+        if memory_bridge is not None:
+            self._memory_bridge = memory_bridge
+        if governance is not None:
+            self._governance = governance
+        if deliver_dialogue_note is not None:
+            self._deliver_dialogue_note = deliver_dialogue_note
 
     def set_cron(self, cron: Any) -> None:
         """Set the built-in CronScheduler backing the on-demand ``cron`` tool."""
@@ -3133,8 +3171,20 @@ class TaskAgentManager(
             # Only the leader of a project hands a commission over, or starts a team for one.
             withheld.update(("hand_over", "start_team"))
         # A copy that answers a question makes no more requests than this,
-        # and no session more than its preset allows.
-        most = [SESSION_ASK_MAX_REQUESTS] if commission.source == "ask" else []
+        # and no session more than its preset allows. Dialogue forks use the
+        # tighter ``dialogue_ask_max_requests`` ceiling (default 3).
+        ask_cap = SESSION_ASK_MAX_REQUESTS
+        if commission.source == "ask":
+            dialogue_cap = self._ask_dialogue_fork_max_requests.get(commission.id)
+            if dialogue_cap is None and kept.kind == "fork" and kept.forked_from:
+                fork_src = await self._ledger.get_session(kept.forked_from)
+                if fork_src is not None and fork_src.kind == "dialogue":
+                    from config.nekopower_settings import MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS
+
+                    dialogue_cap = int(MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS)
+            if dialogue_cap is not None:
+                ask_cap = max(1, int(dialogue_cap))
+        most = [ask_cap] if commission.source == "ask" else []
         if template.max_requests is not None:
             most.append(template.max_requests)
         limits = RuntimeLimits(max_turns=min(most)) if most else RuntimeLimits()
@@ -3369,6 +3419,13 @@ class TaskAgentManager(
 
         owner = session.commission_id
         live = self._permissions.current_run(owner)
+        has_dialogue_answer = any(
+            isinstance(part, _Unsaid) and getattr(part, "from_dialogue", False) for part in parts
+        )
+        owner_comm_db: Any = None
+        owner_space_tainted = False
+        # The persisted taint is read once, AFTER the permission check below (it may wait on an approval
+        # prompt), so the final synchronous handoff sees the state as of the last await.
         async with AsyncExitStack() as stack:
             # The answer was produced elsewhere. Its delivery belongs to the recipient.
             stack.enter_context(call_audit.commission_entry())
@@ -3395,12 +3452,45 @@ class TaskAgentManager(
             grant = decision.grant_id
             stack.callback(self._permissions.release_grant, grant)
             record.grant_id = self._permissions.authorization_ref(grant)
+            if has_dialogue_answer:
+                # The permission check above may have waited a long time (approval prompts): the ledger can
+                # have marked the recipient's session tainted meanwhile without touching the in-memory sets,
+                # so read the persisted taint again now, after the last await before the synchronous handoff.
+                try:
+                    owner_comm_db = await self._ledger.get(owner)
+                    owner_space_tainted = bool(await self._ledger.commission_is_space_tainted(owner))
+                except Exception as exc:  # noqa: BLE001 - fail closed if live taint status cannot be verified
+                    logger.warning(
+                        "could not re-verify live taint after permission check (%s)", type(exc).__name__
+                    )
+                    owner_space_tainted = True
             def render(texts: list[str], *, steer: bool = False) -> str:
                 if not live():
                     return withheld(texts, unavailable)  # The unsubmitted receipt stays cancelled.
                 has_tainted = any(isinstance(part, _Unsaid) and getattr(part, "tainted", False) for part in texts)
+                dialogue_in_texts = any(
+                    isinstance(part, _Unsaid) and getattr(part, "from_dialogue", False) for part in texts
+                )
+                recipient_tainted = False
+                if dialogue_in_texts:
+                    # Re-check live taint synchronously right at final handoff so external
+                    # tool returns arriving after fork launch block private dialogue answers.
+                    if (
+                        owner_space_tainted
+                        or owner in self._tainted_commissions
+                        or session.session_id in self._tainted_sessions
+                        or bool(self._pending_input_taint.get(owner))
+                        or has_tainted
+                    ):
+                        recipient_tainted = True
+                    elif owner_comm_db is not None and (
+                        str(getattr(owner_comm_db, "origin_trust_tier", "T0") or "T0") not in ("T0", "T1")
+                        or self._is_externally_tainted(owner_comm_db)
+                    ):
+                        recipient_tainted = True
                 if (
                     decision.allow and self._permissions.grant_active(grant)
+                    and not recipient_tainted
                     and all(part.recipient == owner for part in texts if isinstance(part, _Unsaid))
                 ):
                     record.status = "running"  # The runtime's taken or refusal event settles the row.
@@ -3410,6 +3500,8 @@ class TaskAgentManager(
                         self._pending_input_taint.setdefault(owner, {})[input_num] = session.session_id
                     return "\n\n".join(texts)
                 record.status = "denied"
+                if recipient_tainted:
+                    record.reason = "tainted_before_delivery"
                 if not decision.allow and decision.reason != DENIED_BY_SETTINGS:
                     return withheld(texts, unavailable)
                 return withheld(texts)
@@ -3712,6 +3804,9 @@ class TaskAgentManager(
                 # taken up again when the user says more: its checks are kept for that.)
                 desk.forget(commission.id)
             self._tainted_commissions.discard(commission.id)
+            # Only a commission that can never restart drops its governed request ceiling: ``failed`` /
+            # ``blocked`` ones may resume and must keep honouring the ceiling that was in force.
+            self._ask_dialogue_fork_max_requests.pop(commission.id, None)
             self._voice_dispatched.discard(commission.id)
             self._pending_input_taint.pop(commission.id, None)
             self._pending_external_calls.pop(commission.id, None)
@@ -6111,9 +6206,10 @@ class TaskAgentManager(
             # (sent at once, kept for when the asker is started, or taking
             # it up again). Carry taint directly on the envelope so queued or
             # resumed answers never lose it under backlog.
+            asked_name, asked_from_dialogue = await self._asked_source(commission)
             answer_env = _Unsaid(
                 words.frame(
-                    words.ASK_ANSWER_FRAME.format(name=await self._asked_name(commission), status=status, nonce=nonce)
+                    words.ASK_ANSWER_FRAME.format(name=asked_name, status=status, nonce=nonce)
                     + waits,
                     await _format_child_body(words.ASK_ANSWER_NOTHING),
                     nonce,
@@ -6122,6 +6218,8 @@ class TaskAgentManager(
             )
             if child_tainted:
                 answer_env.tainted = True  # type: ignore[attr-defined]
+            if asked_from_dialogue:
+                answer_env.from_dialogue = True  # type: ignore[attr-defined]
             message: str = answer_env
         else:
             message = words.frame(

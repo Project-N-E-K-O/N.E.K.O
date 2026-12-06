@@ -555,6 +555,21 @@ _ATLASCLOUD_REASONING = RouterReasoningConfig(
     },
     efforts=ATLASCLOUD_REASONING_EFFORT,
 )
+# MartLLM (api.martllm.com/v1). Observed (2026-12-05, reasoning tokens on a short logic prompt):
+#   - DeepSeek (deepseek/deepseek-v4-flash) thinks by default (~90-160). Top-level
+#     reasoning_effort and reasoning:{effort} work both ways (none -> 0, low -> ~80-100).
+#     thinking:{type} and enable_thinking turn thinking off whatever their value, so the
+#     registered native forms would leave Focus turns without thinking; the effort table
+#     replaces them.
+#   - Gemini honours the registered OpenRouter form: reasoning:{effort:minimal} keeps
+#     3.1-flash-lite / 3.5-flash-lite at 0; 3-flash-preview still thinks (~450).
+MARTLLM_REASONING_EFFORT: dict[str, tuple[str, str]] = {
+    "deepseek/deepseek-v4-flash": ("none", "low"),
+}
+_MARTLLM_REASONING = RouterReasoningConfig(
+    strip_prefixes=("deepseek/",),
+    efforts=MARTLLM_REASONING_EFFORT,
+)
 # Subscription plan gateways that list upstream models under their own ids. They pass
 # the vendor's thinking knob through (assumed; not yet tested with real plan keys), so
 # only the ids are mapped onto registry entries; the body is sent unchanged.
@@ -581,6 +596,7 @@ ROUTER_REASONING: dict[str, RouterReasoningConfig] = {
     "api.opper.ai": _OPPER_REASONING,
     "api.orcarouter.ai": _ORCAROUTER_REASONING,
     "api.atlascloud.ai": _ATLASCLOUD_REASONING,
+    "api.martllm.com": _MARTLLM_REASONING,
     "tokenhub.tencentmaas.com": _TENCENT_TOKEN_PLAN_REASONING,
     "ollama.com": _LOWERCASE_MINIMAX_REASONING,
     "opencode.ai": _LOWERCASE_MINIMAX_REASONING,
@@ -855,7 +871,7 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         min_cache_tokens=1024,
         auto_cache=True,
         cache_price=0.10,
-        creation_price=0.125,
+        creation_price=1.25,
         cached_token_field="prompt_tokens_details.cached_tokens",
     ),
     "qwen_us": CacheProviderConfig(
@@ -874,7 +890,7 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         min_cache_tokens=1024,
         auto_cache=True,
         cache_price=0.10,
-        creation_price=0.125,
+        creation_price=1.25,
         cached_token_field="prompt_tokens_details.cached_tokens",
     ),
     "qwen_coding_intl": CacheProviderConfig(
@@ -893,7 +909,7 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         min_cache_tokens=1024,
         auto_cache=True,
         cache_price=0.10,
-        creation_price=0.125,
+        creation_price=1.25,
         cached_token_field="prompt_tokens_details.cached_tokens",
     ),
     "qwen_token_plan_intl": CacheProviderConfig(
@@ -912,7 +928,7 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         min_cache_tokens=1024,
         auto_cache=True,
         cache_price=0.10,
-        creation_price=0.125,
+        creation_price=1.25,
         cached_token_field="prompt_tokens_details.cached_tokens",
     ),
     "qwen_token_plan": CacheProviderConfig(
@@ -931,7 +947,7 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         min_cache_tokens=1024,
         auto_cache=True,
         cache_price=0.10,
-        creation_price=0.125,
+        creation_price=1.25,
         cached_token_field="prompt_tokens_details.cached_tokens",
     ),
     "qwen": CacheProviderConfig(
@@ -950,7 +966,7 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         min_cache_tokens=1024,
         auto_cache=True,
         cache_price=0.10,
-        creation_price=0.125,
+        creation_price=1.25,
         cached_token_field="prompt_tokens_details.cached_tokens",
     ),
     "openai": CacheProviderConfig(

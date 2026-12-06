@@ -366,6 +366,7 @@ async def test_main_server_manual_startup_performs_fallback_import_and_continues
     with contextlib.ExitStack() as stack:
         # This storage test does not own optional sync work on its temporary loop.
         stack.enter_context(patch("services.chat_sync.runtime.schedule_desktop_chat_sync_start"))
+        stack.enter_context(patch("main_logic.watch_together.maintenance.schedule"))
         stack.enter_context(patch.object(main_server, "_IS_MAIN_PROCESS", True))
         stack.enter_context(_isolate_main_limited_mode(main_server))
         stack.enter_context(patch.object(main_server, "_runtime_startup_init_completed", False))
@@ -887,7 +888,7 @@ async def test_release_storage_startup_barrier_starts_integration_workers_after_
     ) as mock_start_workers, patch(
         # Sync startup and shutdown have their own lifecycle regression coverage.
         "services.chat_sync.runtime.schedule_desktop_chat_sync_start",
-    ):
+    ), patch("main_logic.watch_together.maintenance.schedule"):
         result = await main_server.release_storage_startup_barrier(reason="unit_test")
 
     assert result == {"ok": True, "initialized": True}

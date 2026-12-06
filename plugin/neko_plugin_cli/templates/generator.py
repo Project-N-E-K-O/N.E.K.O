@@ -877,7 +877,22 @@ def _render_vscode_tasks(
 '''
 
 
-def render_verify_workflow(spec: PluginSpec) -> str:
+def _render_optional_workflow_inputs(plugin_directory: str, package_name: str) -> str:
+    lines = []
+    if plugin_directory:
+        lines.append(f"      plugin-directory: {plugin_directory}\n")
+    if package_name:
+        lines.append(f"      package-name: {package_name}\n")
+    return "".join(lines)
+
+
+def render_verify_workflow(
+    spec: PluginSpec,
+    *,
+    plugin_directory: str = "",
+    package_name: str = "",
+) -> str:
+    extra_inputs = _render_optional_workflow_inputs(plugin_directory, package_name)
     return MARKET_ACTIONS_MANAGED_HEADER + f'''name: Verify N.E.K.O Plugin
 
 on:
@@ -887,18 +902,26 @@ on:
 
 permissions:
   contents: read
+  id-token: write
+  attestations: write
 
 jobs:
   verify:
     uses: {MARKET_ACTIONS_NEKO_REPOSITORY}/.github/workflows/plugin-market-verify.yml@{MARKET_ACTIONS_NEKO_REF}
     with:
       plugin-id: {spec.plugin_id}
-      neko-repository: {MARKET_ACTIONS_NEKO_REPOSITORY}
+{extra_inputs}      neko-repository: {MARKET_ACTIONS_NEKO_REPOSITORY}
       neko-ref: {MARKET_ACTIONS_NEKO_REF}
 '''
 
 
-def render_release_workflow(spec: PluginSpec) -> str:
+def render_release_workflow(
+    spec: PluginSpec,
+    *,
+    plugin_directory: str = "",
+    package_name: str = "",
+) -> str:
+    extra_inputs = _render_optional_workflow_inputs(plugin_directory, package_name)
     return MARKET_ACTIONS_MANAGED_HEADER + f'''name: Release N.E.K.O Plugin
 
 on:
@@ -917,7 +940,7 @@ jobs:
     uses: {MARKET_ACTIONS_NEKO_REPOSITORY}/.github/workflows/plugin-market-release.yml@{MARKET_ACTIONS_NEKO_REF}
     with:
       plugin-id: {spec.plugin_id}
-      neko-repository: {MARKET_ACTIONS_NEKO_REPOSITORY}
+{extra_inputs}      neko-repository: {MARKET_ACTIONS_NEKO_REPOSITORY}
       neko-ref: {MARKET_ACTIONS_NEKO_REF}
 '''
 

@@ -2,15 +2,20 @@
 
 Both are fixed data files in ``tests/nekobox/simuser/data/``:
 
-- ``persona_<id>.json`` -- who the person is, how they talk, and the stable
-  facts about them (each with an id).
+- ``persona_<id>.json`` -- who the person is, how they talk, the stable
+  facts about them (each with an id), and ``install``: why she installed
+  the companion and on what. She installs it on day 1, so every run starts
+  with a new user.
 - ``calendar_<id>.json`` -- what happens to them on each simulated day. Every
   event carries facts, each with an id; a fact with ``supersedes`` takes back
   or corrects one said on an earlier day. An event's ``time`` says from when
   on that day she knows it: a part of the day (``morning``, ``day``,
   ``evening``, ``night``) or a clock time (``"21:10"``). "Worked late until
   nine" is not something she can tell at seven in the evening, so anything
-  that names its own hour gets a clock time after that hour.
+  that names its own hour gets a clock time after that hour. A day may
+  also say when she can get at her computer that day (``schedule``: she
+  worked late, she is out, she is at home), which moves that day's slots of
+  the routine: see ``tests/nekobox/schedule.py``.
 
 Fact ids are what ties a sentence the simulated user says to an entry of the
 truth ledger, so the loader checks they are unique and that every
@@ -25,11 +30,13 @@ from pathlib import Path
 from typing import Any
 
 from tests.nekobox import paths
+from tests.nekobox.config import SLOT_KINDS
 
 SHARE_LEVELS = ("eager", "normal", "reluctant")
 #: The hour each named part of the day starts at.
 TIME_SLOTS = {"morning": 6, "day": 12, "evening": 19, "night": 22}
 _CLOCK_TIME = re.compile(r"^([01]?[0-9]|2[0-3]):([0-5][0-9])$")
+_DATA_NAME = re.compile(r"^[A-Za-z0-9_-]+$")
 #: Ids of facts the simulated user made up during a run. The ledger numbers
 #: them; no fact of a persona card or calendar may use the prefix.
 IMPROVISED_PREFIX = "improvised-"
@@ -75,6 +82,17 @@ class Event:
 
 
 @dataclass(frozen=True)
+class DaySchedule:
+    """How a day of the calendar moves the routine's slots of that day."""
+
+    #: Stretches (from, to; HH:MM, may run past midnight) in which she cannot get at her computer:
+    #: a slot that overlaps one is cut to what is left of it, and dropped when too little is.
+    busy: tuple[tuple[str, str], ...] = ()
+    #: Slots of this day: one of a kind the routine has for the day replaces it, another one is added.
+    slots: tuple[tuple[str, str, str, float], ...] = ()
+
+
+@dataclass(frozen=True)
 class Day:
     day: int
     #: Her mood from waking up. It must not give away anything that only
@@ -85,6 +103,17 @@ class Day:
     #: notation as an event's ``time``. A day's mood is as much something she
     #: knows as its events are: "lost the match" is no morning mood.
     mood_changes: tuple[tuple[str, str], ...] = ()
+    schedule: DaySchedule = DaySchedule()
+
+
+@dataclass(frozen=True)
+class Install:
+    """How she came to have the companion. She installs it on the first day of the calendar, a new user."""
+
+    #: Why she installed it, in her own terms.
+    why: str
+    #: What she installed it on.
+    device: str
 
 
 @dataclass
@@ -97,6 +126,8 @@ class Persona:
     days: list[Day]
     starts_on_weekday: int
     facts_by_id: dict[str, Fact] = field(default_factory=dict)
+    #: The persona file's ``install``; None for a persona written before runs began with a new user.
+    install: Install | None = None
 
     def day(self, number: int) -> Day | None:
         for day in self.days:
@@ -202,7 +233,10 @@ def parse_persona(persona_raw: dict[str, Any], calendar_raw: dict[str, Any]) -> 
                 raise PersonaError(f"day {number}: a mood change at {change_time!r} has no mood")
             mood_changes.append((change_time, change_mood))
         days.append(
-            Day(day=number, mood=str(day_raw.get("mood") or ""), events=tuple(events), mood_changes=tuple(mood_changes))
+            Day(
+                day=number, mood=str(day_raw.get("mood") or ""), events=tuple(events), mood_changes=tuple(mood_changes),
+                schedule=_day_schedule(day_raw.get("schedule"), number),
+            )
         )
     days.sort(key=lambda day: day.day)
     if [day.day for day in days] != list(range(1, len(days) + 1)):
@@ -229,14 +263,75 @@ def parse_persona(persona_raw: dict[str, Any], calendar_raw: dict[str, Any]) -> 
         days=days,
         starts_on_weekday=weekday,
         facts_by_id=facts_by_id,
+        install=_install(persona_raw.get("install")),
     )
 
 
-def load_persona(persona_id: str, *, data_dir: Path | None = None) -> Persona:
+#: The calendar day she installs the companion on: every run begins with it, so it is the first.
+INSTALL_DAY = 1
+
+
+def _install(raw: Any) -> Install | None:
+    """A persona's ``install``: on day 1, why, and on what. Absent is None; anything else wrong is refused."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict) or set(raw) - {"day", "why", "device"}:
+        raise PersonaError("'install' is an object with 'day', 'why' and 'device'")
+    if raw.get("day") != INSTALL_DAY:
+        raise PersonaError(f"'install.day' must be {INSTALL_DAY}: a run begins on the day she installs the companion")
+    why, device = str(raw.get("why") or "").strip(), str(raw.get("device") or "").strip()
+    if not why or not device:
+        raise PersonaError("'install' needs 'why' and 'device'")
+    return Install(why=why, device=device)
+
+
+def _clock_time(value: Any, where: str) -> str:
+    """A clock time written as ``HH:MM`` (``7:00`` reads as ``07:00``), or an error."""
+    text = str(value or "")
+    match = _CLOCK_TIME.match(text)
+    if match is None:
+        raise PersonaError(f"{where}: {value!r} is not a clock time such as '21:10'")
+    return f"{int(match.group(1)):02d}:{match.group(2)}"
+
+
+def _day_schedule(raw: Any, day: int) -> DaySchedule:
+    """A calendar day's ``schedule``: ``busy`` stretches and ``slots`` of its own, checked."""
+    if raw is None:
+        return DaySchedule()
+    if not isinstance(raw, dict) or set(raw) - {"busy", "slots", "_note"}:
+        raise PersonaError(f"day {day}: 'schedule' is an object with 'busy' and 'slots' (and a '_note')")
+    busy = []
+    for item in raw.get("busy") or []:
+        if not isinstance(item, list) or len(item) != 2:
+            raise PersonaError(f"day {day}: a busy stretch is [from, to]")
+        start, end = (_clock_time(value, f"day {day}: busy") for value in item)
+        if start == end:
+            raise PersonaError(f"day {day}: a busy stretch from {start} to {end} is empty")
+        busy.append((start, end))
+    slots = []
+    for item in raw.get("slots") or []:
+        if not isinstance(item, list) or len(item) != 4:
+            raise PersonaError(f"day {day}: a slot is [kind, from, to, chance]")
+        kind, start, end, chance = item
+        if kind not in SLOT_KINDS or kind in {slot[0] for slot in slots}:
+            raise PersonaError(f"day {day}: slot kind {kind!r} is not one of {list(SLOT_KINDS)}, or comes twice")
+        start, end = _clock_time(start, f"day {day}: slot"), _clock_time(end, f"day {day}: slot")
+        if isinstance(chance, bool) or not isinstance(chance, (int, float)) or not 0.0 <= chance <= 1.0 or start == end:
+            raise PersonaError(f"day {day}: slot {kind!r} needs a chance between 0 and 1 and a window that is not empty")
+        slots.append((str(kind), start, end, float(chance)))
+    return DaySchedule(busy=tuple(busy), slots=tuple(slots))
+
+
+def load_persona(persona_id: str, *, data_dir: Path | None = None, calendar: str = "") -> Persona:
+    """A persona with its life calendar. ``calendar`` names another calendar written for the same persona card."""
     directory = data_dir or paths.SIMUSER_DATA_DIR
+    calendar = calendar or persona_id
+    if not _DATA_NAME.match(persona_id) or not _DATA_NAME.match(calendar):
+        # Both become file names below the data directory, nothing else.
+        raise PersonaError("a persona and a calendar are named with letters, digits, '-' and '_'")
     return parse_persona(
         _read_json(directory / f"persona_{persona_id}.json"),
-        _read_json(directory / f"calendar_{persona_id}.json"),
+        _read_json(directory / f"calendar_{calendar}.json"),
     )
 
 
@@ -244,8 +339,11 @@ __all__ = [
     "IMPROVISED_PREFIX",
     "TIME_SLOTS",
     "Day",
+    "DaySchedule",
     "Event",
     "Fact",
+    "INSTALL_DAY",
+    "Install",
     "Persona",
     "PersonaError",
     "known_from_minute",

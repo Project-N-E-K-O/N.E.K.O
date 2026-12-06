@@ -101,7 +101,7 @@ from memory.recent import (
     restored_theater_history,
 )
 from .runtime import app
-from utils.recent_file import VISIT_DIARY_KEY_RE as _KEYED_CACHE_KEY_RE  # noqa: E402
+from utils.recent_file import KEYED_CACHE_KEY_RE as _KEYED_CACHE_KEY_RE  # noqa: E402
 from contextlib import contextmanager
 
 
@@ -859,6 +859,82 @@ async def api_restore_legacy_ingame_cleanup(request: Request, lanlan_name: str):
     }
 
 
+class OwnerDmMessageProvenance(BaseModel):
+    source_id: str = Field(default="", max_length=256)
+    created_at: float | None = None
+
+
+class OwnerDmExtractRequest(BaseModel):
+    platform: str = Field(min_length=1, max_length=64)
+    sender_id: str = Field(min_length=1, max_length=128)
+    messages: list[str] = Field(min_length=1, max_length=40)
+    message_provenance: list[OwnerDmMessageProvenance] | None = Field(default=None, max_length=40)
+    language: str | None = Field(default=None, max_length=32)
+
+
+@app.post(
+    "/internal/memory/{lanlan_name}/owner_dm_extract",
+    dependencies=[Depends(_refuse_browsers), Depends(_require_json_content_type)],
+)
+async def api_owner_dm_extract(req: OwnerDmExtractRequest, lanlan_name: str):
+    """Run Stage-1 private fact extraction for verified-owner DM human messages (Decision 1C).
+
+    Verifies live owner status directly against ``memory.trust_store`` (never
+    trusts caller-claimed tier), fails closed on unloaded trust pool or
+    non-owner senders, and writes extracted facts into the character's main
+    private corpus (``subject=None``) using the same Stage-1 path as
+    ``received_extraction``.
+    """
+    from memory import trust_store
+    from memory.facts import FactExtractionFailed
+    from memory.long_term_sync import FactEvidenceUnavailable
+    from .received_extraction import extract_owner_dm_messages
+
+    lanlan_name = validate_lanlan_name(lanlan_name)
+    platform = req.platform.strip().lower()
+    sender_id = req.sender_id.strip()
+    if not platform or not sender_id:
+        raise HTTPException(status_code=422, detail={"ok": False, "reason": "invalid_sender"})
+    snap = trust_store.trust_snapshot()
+    if not snap.loaded:
+        raise HTTPException(status_code=503, detail={"ok": False, "reason": "trust_pool_unloaded"})
+    account_id = f"{platform}:{sender_id}"
+    profile = snap.profile(account_id)
+    if not isinstance(profile, dict) or not profile.get("is_owner"):
+        raise HTTPException(status_code=403, detail={"ok": False, "reason": "not_verified_owner"})
+
+    raw_prov = req.message_provenance if isinstance(req.message_provenance, list) else None
+    clean_messages: list[str] = []
+    clean_prov: list[dict] = []
+    for idx, m in enumerate(req.messages):
+        if isinstance(m, str) and m.strip():
+            clean_messages.append(m.strip())
+            if raw_prov is not None:
+                clean_prov.append(raw_prov[idx].model_dump() if idx < len(raw_prov) else {})
+    if not clean_messages:
+        raise HTTPException(status_code=422, detail={"ok": False, "reason": "empty_messages"})
+
+    memory_language = await _resolve_foreground_memory_language(
+        lanlan_name,
+        req.language,
+        render_language=None,
+    )
+    try:
+        with language_context(memory_language):
+            if raw_prov is not None:
+                processed = await extract_owner_dm_messages(
+                    lanlan_name,
+                    clean_messages,
+                    message_provenance=clean_prov,
+                )
+            else:
+                processed = await extract_owner_dm_messages(lanlan_name, clean_messages)
+    except (FactExtractionFailed, FactEvidenceUnavailable, MaintenanceModeError) as exc:
+        logger.warning(f"[OwnerDmExtract] {lanlan_name}: 提取失败，fail-closed: {type(exc).__name__}")
+        raise HTTPException(status_code=503, detail={"ok": False, "reason": "extraction_failed"}) from exc
+    return {"ok": True, "processed": processed}
+
+
 @app.post("/cache/{lanlan_name}")
 async def cache_conversation(request: HistoryRequest, lanlan_name: str):
     """The "lightweight persistence" endpoint at every turn end: writes recent.json +
@@ -1045,7 +1121,7 @@ async def cache_conversation(request: HistoryRequest, lanlan_name: str):
             return {"status": "error", "message": str(e)}
 
 
-_RESERVED_KEY_PREFIXES = ("visit-debrief:", "visit-facts:")
+_RESERVED_KEY_PREFIXES = ("visit-debrief:", "visit-facts:", "owner-dm-memo:")
 
 
 def _keyed_cache_session_id(key: str) -> str:
@@ -1134,9 +1210,10 @@ async def _cache_keyed(
                             session_id, input_history, lanlan_name,
                         )
                     outcome = await runtime.recent_history_manager.append_keyed(input_history, lanlan_name, key)
-                    if outcome == "written":
-                        # First real write of this diary only: a retry that finds
-                        # it present must not put back a card a forget removed.
+                    if outcome == "written" and key.startswith("visit-debrief:"):
+                        # First real write of a visit diary only: a retry that finds
+                        # it present must not put back a card a forget removed, and
+                        # owner-dm-memo writes own their channel experience card separately.
                         await experience_routes.record_visit_experience(
                             lanlan_name, key, _extract_ai_response(input_history),
                             experience_forget_keys, language,
@@ -2364,41 +2441,36 @@ async def _new_dialog(
                 'locale_admission_order': locale_admission_order,
                 'generation': generation,
             }
-            try:
-                op_id = await runtime.outbox.aappend_pending(
+            async with outbox_infra._outbox_enqueue(lanlan_name):
+                try:
+                    op_id = await runtime.outbox.aappend_pending(
+                        lanlan_name,
+                        OP_PERSIST_PROMPT_LOCALE,
+                        payload,
+                    )
+                except Exception as outbox_exc:
+                    logger.error(
+                        "[PromptLocale] %s: durable locale retry registration failed; "
+                        "rejecting new-dialog admission: %s",
+                        lanlan_name,
+                        outbox_exc,
+                    )
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Prompt locale persistence is unavailable",
+                    ) from outbox_exc
+                _promote_new_dialog_locale_generation(lanlan_name, generation)
+                # This retry outlives /new_dialog and must be tracked through release.
+                outbox_infra._spawn_outbox_op(
                     lanlan_name,
-                    OP_PERSIST_PROMPT_LOCALE,
-                    payload,
-                )
-            except Exception as outbox_exc:
-                logger.error(
-                    "[PromptLocale] %s: durable locale retry registration failed; "
-                    "rejecting new-dialog admission: %s",
-                    lanlan_name,
-                    outbox_exc,
-                )
-                raise HTTPException(
-                    status_code=503,
-                    detail="Prompt locale persistence is unavailable",
-                ) from outbox_exc
-            else:
-                _promote_new_dialog_locale_generation(
-                    lanlan_name,
-                    generation,
-                )
-                operation = _run_durable_new_dialog_locale_retry(
-                    lanlan_name,
-                    language,
-                    generation,
-                    locale_admission_order=locale_admission_order,
-                    op_id=op_id,
-                )
-                # This retry outlives /new_dialog: without registration, middleware release would count
-                # as drained, yet it could write prompt_locale.json after rename/delete,
-                # recreating the old identity's directory.
-                post_turn._track_character_post_turn_task(
-                    lanlan_name,
-                    runtime._spawn_background_task(operation),
+                    op_id,
+                    _run_durable_new_dialog_locale_retry(
+                        lanlan_name,
+                        language,
+                        generation,
+                        locale_admission_order=locale_admission_order,
+                        op_id=op_id,
+                    ),
                 )
         else:
             _promote_new_dialog_locale_generation(

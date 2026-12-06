@@ -90,6 +90,8 @@ CORE_CONFIG_ASSIST_API_KEY_FIELDS = (
     'assistApiKeyOpper',
     'assistApiKeyAtlascloud',
     'assistApiKeyStandardcompute',
+    'assistApiKeyCheaperinference',
+    'assistApiKeyMartllm',
     'assistApiKeyWorldrouter',
 )
 
@@ -358,6 +360,8 @@ async def get_core_config_api():
             "assistApiKeyOpper": core_cfg.get('assistApiKeyOpper', ''),
             "assistApiKeyAtlascloud": core_cfg.get('assistApiKeyAtlascloud', ''),
             "assistApiKeyStandardcompute": core_cfg.get('assistApiKeyStandardcompute', ''),
+            "assistApiKeyCheaperinference": core_cfg.get('assistApiKeyCheaperinference', ''),
+            "assistApiKeyMartllm": core_cfg.get('assistApiKeyMartllm', ''),
             "assistApiKeyWorldrouter": core_cfg.get('assistApiKeyWorldrouter', ''),
             # Bailian workspace hosts are not secrets; an invalid stored value reads as unset.
             **{

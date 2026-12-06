@@ -10,6 +10,10 @@ standard answer of a run. One entry per disclosure:
 - for a calendar fact, the day and event it belongs to,
 - for a correction, which earlier fact it takes back (``supersedes``).
 
+A picture she sends is an entry too (``source`` ``"image"``): which picture
+of the library it was, what the picture shows, and the facts it belongs to.
+What it shows is the standard answer for "did NEKO read the picture right".
+
 A fact can be disclosed more than once; each time is an entry, with
 ``first_disclosure`` telling them apart. :meth:`Ledger.current_truth` folds
 the entries into what is true at the end: superseded facts are marked as
@@ -25,6 +29,9 @@ from pathlib import Path
 from typing import Any
 
 from tests.nekobox.simuser.persona import IMPROVISED_PREFIX, Fact, Persona
+
+#: Ledger ids of pictures: ``image:<id in the library>``.
+IMAGE_PREFIX = "image:"
 
 
 @dataclass
@@ -43,6 +50,12 @@ class LedgerEntry:
     event_id: str = ""
     supersedes: str = ""
     first_disclosure: bool = True
+    #: For a picture: its id in the library, what it shows and where that
+    #: description comes from, and the facts it was sent with.
+    image_id: str = ""
+    image_depicts: list[str] = field(default_factory=list)
+    image_depicts_source: str = ""
+    image_facts: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -57,6 +70,30 @@ class Ledger:
     entries: list[LedgerEntry] = field(default_factory=list)
     _improvised: dict[str, Fact] = field(default_factory=dict)
 
+    @classmethod
+    def load(cls, persona: Persona, path: Path) -> "Ledger":
+        """The ledger of a run that is being resumed, read back from its file.
+
+        Entries are appended to the same file from then on. The facts she made
+        up on the spot are rebuilt from their entries, so their ids go on
+        counting from where the run stopped.
+        """
+        ledger = cls(persona, path=path)
+        if not path.exists():
+            return ledger
+        known = {name for name in LedgerEntry.__dataclass_fields__}
+        for line in path.read_bytes().decode("utf-8").splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            entry = LedgerEntry(**{key: value for key, value in row.items() if key in known})
+            ledger.entries.append(entry)
+            if entry.source == "improvised" and entry.fact_id not in ledger._improvised:
+                ledger._improvised[entry.fact_id] = Fact(
+                    id=entry.fact_id, text=entry.text, kind="improvised", day=entry.fact_day or entry.sim_day
+                )
+        return ledger
+
     # ----------------------------------------------------------------- recording
 
     def _append(self, entry: LedgerEntry) -> LedgerEntry:
@@ -68,7 +105,7 @@ class Ledger:
         return entry
 
     def disclosed_ids(self) -> set[str]:
-        return {entry.fact_id for entry in self.entries}
+        return {entry.fact_id for entry in self.entries if entry.source != "image"}
 
     def record_fact(
         self,
@@ -132,6 +169,44 @@ class Ledger:
             fact.id, sim_time=sim_time, sim_day=sim_day, session_id=session_id, turn_index=turn_index, message=message
         )
 
+    def record_image(
+        self,
+        *,
+        image_id: str,
+        caption: str,
+        depicts: list[str],
+        depicts_source: str,
+        facts: list[str],
+        sim_time: dt.datetime,
+        sim_day: int,
+        session_id: str,
+        turn_index: int,
+        message: str,
+    ) -> LedgerEntry:
+        """Record that she sent a picture of the library with this message."""
+        return self._append(
+            LedgerEntry(
+                seq=len(self.entries) + 1,
+                fact_id=f"{IMAGE_PREFIX}{image_id}",
+                text=caption,
+                kind="image",
+                source="image",
+                sim_time=sim_time.isoformat(timespec="seconds"),
+                sim_day=sim_day,
+                session_id=session_id,
+                turn_index=turn_index,
+                message=message,
+                first_disclosure=image_id not in self.sent_image_ids(),
+                image_id=image_id,
+                image_depicts=list(depicts),
+                image_depicts_source=depicts_source,
+                image_facts=list(facts),
+            )
+        )
+
+    def sent_image_ids(self) -> set[str]:
+        return {entry.image_id for entry in self.entries if entry.image_id}
+
     # ------------------------------------------------------------------- reading
 
     def improvised_facts(self) -> list[Fact]:
@@ -142,7 +217,7 @@ class Ledger:
         seen: set[str] = set()
         lines: list[str] = []
         for entry in self.entries:
-            if entry.fact_id in seen:
+            if entry.fact_id in seen or entry.source == "image":
                 continue
             seen.add(entry.fact_id)
             lines.append(f"[第{entry.sim_day}天] {entry.text}")
@@ -156,6 +231,8 @@ class Ledger:
                 superseded_by[entry.supersedes] = entry.fact_id
         rows: dict[str, dict[str, Any]] = {}
         for entry in self.entries:
+            if entry.source == "image":
+                continue  # a picture is evidence for its facts, not a fact of its own
             row = rows.get(entry.fact_id)
             if row is None:
                 rows[entry.fact_id] = {
@@ -184,7 +261,8 @@ class Ledger:
             },
             "corrections_said": sum(1 for row in truth if row["supersedes"]),
             "facts_superseded": sum(1 for row in truth if row["superseded_by"]),
+            "images_sent": sum(1 for entry in self.entries if entry.source == "image"),
         }
 
 
-__all__ = ["IMPROVISED_PREFIX", "Ledger", "LedgerEntry"]
+__all__ = ["IMAGE_PREFIX", "IMPROVISED_PREFIX", "Ledger", "LedgerEntry"]

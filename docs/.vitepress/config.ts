@@ -10,6 +10,7 @@ const DOCS_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const SRC_EXCLUDE = new Set([
   'README_en.md',
   'README_ja.md',
+  'README_ko.md',
   'README_ru.md',
   'README_zh-CN.md',
 ])
@@ -391,6 +392,7 @@ function pluginsSidebar(lang: 'en' | 'zh-CN' | 'ja') {
         ...(lang === 'ja' ? [] : [{ text: t.hosted, link: `${p}/plugins/hosted-ui` }]),
         { text: t.themePackages, link: lang === 'ja' ? '/ja/plugins/theme-packages' : '/plugins/theme-packages' },
         ...(lang === 'ja' ? [] : [{ text: lang === 'zh-CN' ? 'HTML 聊天卡片' : 'HTML Chat Cards', link: `${p}/plugins/chat-cards` }]),
+        ...(lang === 'en' ? [{ text: 'Workbench Python dependencies', link: '/plugins/project-python-packages' }] : []),
         { text: t.ex, link: `${p}/plugins/examples` },
         { text: t.adv, link: `${p}/plugins/advanced` },
         { text: t.best, link: `${p}/plugins/best-practices` },

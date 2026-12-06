@@ -1,10 +1,11 @@
 /** Types of the shared plugin tool layer (plugin/server/infrastructure/plugin_tool_runtime.py). */
 
 /**
- * The phases of plugin_tool_runtime.ProgressPhase this page has text for.
- * Any other phase the server sends reads as the generic "preparing".
+ * Mirrors plugin_tool_runtime.ProgressPhase. A phase a page has no own label
+ * for (such as a future one) shows its generic "preparing" text.
  */
-export type ToolProgressPhase = 'downloading_uv' | 'checking_uv' | 'installing_python' | 'checking_python'
+export type ToolProgressPhase =
+  'downloading_uv' | 'checking_uv' | 'installing_python' | 'checking_python' | (string & {})
 /** Mirrors plugin_tool_runtime.ErrorCode. */
 export type ToolErrorCode =
   | 'unsupported_platform'
@@ -15,6 +16,8 @@ export type ToolErrorCode =
   | 'canceled'
   | 'timeout'
   | 'internal_error'
+  // Anything else shows the generic failure text.
+  | (string & {})
 export interface ToolProgress {
   phase: ToolProgressPhase
   downloaded_bytes: number | null

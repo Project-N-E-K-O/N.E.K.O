@@ -407,7 +407,7 @@ async def test_knowledge_embeddings_never_disable_vectors_for_memory(monkeypatch
     assert await shared.embed("x") is None
     assert service.is_available()  # memory keeps its vectors
     # A failure of memory's own call is still sticky, as before.
-    assert await service.embed_batch(["x"]) == [None]
+    assert await service.embed_batch(["x"], purpose="document") == [None]
     assert service.is_disabled()
 
 

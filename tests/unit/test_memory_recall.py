@@ -16,6 +16,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from memory._embeddings.schema import EmbeddingPurpose
+
 from memory.embeddings import (
     _embedding_text_sha256,
     _encode_vector_fp16,
@@ -47,7 +49,9 @@ class _FakeService:
     def model_id(self):
         return self._model_id if self._available else None
 
-    async def embed_batch(self, texts):
+    async def embed_batch(self, texts, *, purpose):
+        # Fact texts used as queries compare entry-to-entry (#4489).
+        assert purpose is EmbeddingPurpose.DOCUMENT
         self.embed_calls.append(list(texts))
         return [self._vector_factory(t) if t else None for t in texts]
 

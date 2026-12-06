@@ -196,6 +196,40 @@ async def test_import_failure_is_terminal_and_preserves_staging(tmp_path, monkey
 
 
 @pytest.mark.asyncio
+async def test_imported_preparation_leaves_neither_frames_nor_a_staging_copy(tmp_path, monkeypatch):
+    received = []
+
+    class Engine:
+        def __init__(self, root, *_args, **_kwargs):
+            self.root = root
+
+        async def vision_config(self):
+            return {}
+
+        async def prepare(self, job, *_args, **_kwargs):
+            folder = self.root / job["id"]
+            (folder / "frames").mkdir(parents=True)
+            (folder / "frames" / "0001.jpg").write_bytes(b"frame")
+            (folder / "video.mp4").write_bytes(b"video")
+            job["status"] = "ready"
+
+    def import_sources(sources, *, only_job, **_kwargs):
+        folder = sources[0] / only_job
+        received.append(sorted(path.relative_to(folder).as_posix() for path in folder.rglob("*")))
+
+    monkeypatch.setattr(preparation, "Engine", Engine)
+    monkeypatch.setattr(preparation, "application_library", lambda: SimpleNamespace(root=tmp_path, import_sources=import_sources))
+    monkeypatch.setattr(preparation, "jobs", {})
+    monkeypatch.setattr(preparation, "tasks", set())
+    manager = SimpleNamespace(preflight_game_speech_audio=speech_ready, game_speech_audio_cache_identity=lambda *args, **kwargs: ("key", "voice"))
+    result = await preparation.prepare("video", manager, "cat")
+    await asyncio.gather(*preparation.tasks)
+    assert received == [["timeline.json", "video.mp4"]]
+    assert preparation.jobs[result["id"]]["status"] == "ready"
+    assert list((tmp_path / "preparations").iterdir()) == []
+
+
+@pytest.mark.asyncio
 async def test_ready_job_waits_for_persistence(tmp_path, monkeypatch):
     import threading
     started, release = threading.Event(), threading.Event()
@@ -571,9 +605,14 @@ async def test_surrogate_in_failure_detail_still_prints_and_persists(tmp_path, m
             (self.root / job['id']).mkdir(parents=True)
             raise RuntimeError('decoded name frame-\udcff.jpg')
     imported = []
+
+    def import_sources(sources, *, only_job, **kwargs):
+        # The staging copy is deleted once imported; read what the library received.
+        imported.append((sources[0] / only_job / 'timeline.json').read_text(encoding='utf-8'))
+
     monkeypatch.setattr(preparation, 'Engine', Engine)
     monkeypatch.setattr(preparation, 'application_library', lambda: SimpleNamespace(
-        root=tmp_path, import_sources=lambda *args, **kwargs: imported.append(True)))
+        root=tmp_path, import_sources=import_sources))
     monkeypatch.setattr(preparation, 'tasks', set())
     monkeypatch.setattr(preparation, 'jobs', {})
     manager = SimpleNamespace(preflight_game_speech_audio=speech_ready,
@@ -582,7 +621,7 @@ async def test_surrogate_in_failure_detail_still_prints_and_persists(tmp_path, m
     await asyncio.gather(*preparation.tasks)
     job = preparation.jobs[result['id']]
     assert job['stage'] == 'Preparation failed' and imported
-    saved = json.loads((tmp_path / 'preparations' / result['id'] / 'timeline.json').read_text(encoding='utf-8'))
+    saved = json.loads(imported[0])
     assert saved['error_detail']['chain'][0]['message'] == 'decoded name frame-\\udcff.jpg'
     assert 'Watch preparation failed: RuntimeError' in capsys.readouterr().out
 

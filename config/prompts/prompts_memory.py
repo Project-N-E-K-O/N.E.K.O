@@ -5285,6 +5285,10 @@ RECALL_ENTRY_ENTITY_LABEL = {
         "zh": "串门", "zh-TW": "串門", "en": "visit", "ja": "お出かけ", "ko": "놀러가기",
         "ru": "визит в гости", "es": "visita", "pt": "visita",
     },
+    "experience_channel": {
+        "zh": "频道聊过", "zh-TW": "頻道聊過", "en": "channel chat", "ja": "チャンネルでの会話",
+        "ko": "채널 대화", "ru": "общение в канале", "es": "charla en canal", "pt": "conversa no canal",
+    },
     "master": {
         "zh": "关于用户", "zh-TW": "關於使用者", "en": "about the user", "ja": "ユーザーについて",
         "ko": "사용자에 대해", "ru": "о пользователе",

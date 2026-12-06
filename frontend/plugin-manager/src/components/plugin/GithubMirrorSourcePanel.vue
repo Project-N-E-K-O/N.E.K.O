@@ -41,6 +41,7 @@
 
           <el-form-item :label="t('mirrorSource.pypiSource')">
             <el-select :model-value="specifiedPypiSourceId" @update:model-value="setSpecifiedPypiSourceFromSelect">
+              <el-option :label="t('mirrorSource.pypiAuto')" :value="pypiAutoSourceId" />
               <el-option
                 v-for="item in pypiSources"
                 :key="item.id"
@@ -89,6 +90,7 @@ const {
   specifiedPypiSourceId,
   sources,
   pypiSources,
+  pypiAutoSourceId,
   saveFailed,
   setMode,
   setSpecifiedSourceId,
@@ -110,6 +112,10 @@ function setSpecifiedSourceFromSelect(value: string | number | boolean | undefin
 }
 
 function setSpecifiedPypiSourceFromSelect(value: string | number | boolean | undefined) {
+  if (value === pypiAutoSourceId) {
+    setSpecifiedPypiSourceId(pypiAutoSourceId)
+    return
+  }
   const source = pypiSources.find((item) => item.id === value)
   if (source) setSpecifiedPypiSourceId(source.id)
 }

@@ -375,10 +375,10 @@ async def test_channel_bindings_1_to_1_crud_and_sync_mirrors(tmp_path: Path) -> 
         assert created4 is True and s4.kind == "dialogue"
         assert any(item.id == b4.id for item in ledger.list_channel_bindings_sync(channel_kind="wechat"))
 
-        # Schema version bumped to 17 and UNIQUE constraint enforced at SQLite level.
+        # Schema version bumped to 19 and UNIQUE constraint enforced at SQLite level.
         conn = sqlite3.connect(tmp_path / "ledger.db")
         try:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 17
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == 19
             with pytest.raises(sqlite3.IntegrityError):
                 conn.execute(
                     "INSERT INTO channel_bindings "

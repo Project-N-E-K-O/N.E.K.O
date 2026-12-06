@@ -21,6 +21,7 @@ Split out of the former monolithic ``main_routers/characters_router.py``.
 
 from ._shared import logger
 
+import asyncio
 import json
 import httpx
 import uuid
@@ -103,6 +104,7 @@ async def notify_memory_server_reload(
     reason: str = "",
     resume_derived_task_names: list[str] | tuple[str, ...] = (),
     release_derived_task_claims: dict[str, list[str] | tuple[str, ...]] | None = None,
+    replay_released_outbox: bool = False,
 ) -> bool:
     try:
         from utils.internal_http_client import internal_service_event_hooks
@@ -126,6 +128,7 @@ async def notify_memory_server_reload(
                         for name, tokens in (release_derived_task_claims or {}).items()
                         if name and tokens
                     },
+                    "replay_released_outbox": replay_released_outbox,
                 },
                 timeout=5.0,
             )
@@ -150,6 +153,34 @@ async def notify_memory_server_reload(
     except Exception as exc:
         logger.warning("⚠️ 通知记忆服务器重新加载配置时出错: %s（reason=%s）", exc, reason)
     return False
+
+
+async def notify_memory_server_outbox_replay(character_name: str) -> None:
+    """Request one character's outbox replay after its on-disk lifecycle change."""
+    from urllib.parse import quote
+    from utils.internal_http_client import get_internal_http_client
+
+    url = f"http://127.0.0.1:{MEMORY_SERVER_PORT}/replay_character_outbox/{quote(character_name, safe='')}"
+    try:
+        client = get_internal_http_client()
+        # The publication caller still owns the lifecycle lock. Keep all
+        # attempts within the original notification budget.
+        async with asyncio.timeout(2.0):
+            for retry_delay in (0.15, 0.35, None):
+                try:
+                    response = await client.post(url, timeout=0.5)
+                    response.raise_for_status()
+                    return
+                except (httpx.TransportError, httpx.HTTPStatusError) as exc:
+                    if retry_delay is None:
+                        raise
+                    if isinstance(exc, httpx.HTTPStatusError):
+                        response = exc.response
+                        if response.status_code not in {408, 409} and not response.is_server_error:
+                            raise
+                    await asyncio.sleep(retry_delay)
+    except Exception as exc:
+        logger.warning("未能通知记忆服务器重放 %s 的 outbox: %s", character_name, exc)
 
 
 async def release_memory_server_character(

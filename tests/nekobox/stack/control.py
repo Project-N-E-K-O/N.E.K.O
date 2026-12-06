@@ -8,12 +8,14 @@ no route to, and reads no state of, the product apps.
 Routes (all under ``/nekobox``):
 
 - ``GET  /state``       -- simulated and real time, readiness, what is in flight
-- ``POST /advance``     -- fast-forward to a simulated time, wake point by wake point
+- ``POST /advance``     -- fast-forward to a simulated time, wake point by wake point (or in one jump)
 - ``POST /wait_quiet``  -- wait in real time until nothing is in flight
 - ``GET  /timers``      -- pending timers with who scheduled them (diagnostics)
 - ``GET  /calls``       -- outbound calls finished since a cursor
 - ``GET  /wakes``       -- wake points fired since a cursor
 - ``GET  /net``         -- host names resolved and addresses connected to
+- ``GET  /desktop``     -- the simulated user's desktop as the product is shown it
+- ``POST /desktop``     -- set it: window title, process, picture on screen, last input
 - ``POST /shutdown``    -- stop the servers in order and exit
 """
 from __future__ import annotations
@@ -29,6 +31,7 @@ from pydantic import BaseModel
 
 from tests.nekobox.clock.sim_clock import SimClock
 from tests.nekobox.clock.sim_loop import SimEventLoop
+from tests.nekobox.stack.desktop import SimDesktop
 from tests.nekobox.stack.instrument import CallTracker, NetAudit
 
 
@@ -42,6 +45,8 @@ class ChildState:
     audit: NetAudit
     ports: dict[str, int]
     shims: list[str] = field(default_factory=list)
+    desktop: SimDesktop = field(default_factory=SimDesktop)
+    boot: int = 1
     ready: bool = False
     failure: str = ""
     shutdown_requested: asyncio.Event | None = None
@@ -58,6 +63,8 @@ class AdvanceRequest(BaseModel):
     to_epoch: float | None = None
     by_seconds: float | None = None
     max_real_seconds: float | None = None
+    #: One jump, waking nobody on the way (the lid of the laptop closed): see SimEventLoop.advance_to.
+    at_once: bool = False
 
 
 class WaitQuietRequest(BaseModel):
@@ -68,6 +75,18 @@ class ShutdownRequest(BaseModel):
     reason: str = "orchestrator"
 
 
+class DesktopRequest(BaseModel):
+    """Only the fields that are sent change. ``touch`` marks a key press or click now."""
+
+    window_title: str | None = None
+    process_name: str | None = None
+    screenshot_path: str | None = None
+    gpu_utilization: float | None = None
+    cpu_percent: float | None = None
+    attended: bool | None = None
+    touch: bool = False
+
+
 def build_control_app(state: ChildState) -> FastAPI:
     app = FastAPI(title="nekobox control", docs_url=None, redoc_url=None, openapi_url=None)
 
@@ -75,6 +94,7 @@ def build_control_app(state: ChildState) -> FastAPI:
     async def get_state() -> dict[str, Any]:
         return {
             "pid": os.getpid(),
+            "boot": state.boot,
             "ready": state.ready,
             "failure": state.failure,
             "ports": state.ports,
@@ -97,7 +117,9 @@ def build_control_app(state: ChildState) -> FastAPI:
             # Simulated time never goes back; say so instead of silently doing nothing.
             return {"stats": {"reached": True, "already_past_seconds": now - target}, "clock": state.clock.snapshot()}
         try:
-            stats = await state.loop.advance_to(target, max_real_seconds=request.max_real_seconds)
+            stats = await state.loop.advance_to(
+                target, max_real_seconds=request.max_real_seconds, at_once=request.at_once
+            )
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"stats": stats.to_dict(), "clock": state.clock.snapshot()}
@@ -125,6 +147,22 @@ def build_control_app(state: ChildState) -> FastAPI:
     @app.get("/nekobox/net")
     async def net() -> dict[str, Any]:
         return state.audit.snapshot()
+
+    @app.get("/nekobox/desktop")
+    async def get_desktop() -> dict[str, Any]:
+        return state.desktop.snapshot()
+
+    @app.post("/nekobox/desktop")
+    async def set_desktop(request: DesktopRequest) -> dict[str, Any]:
+        fields = request.model_dump(exclude_unset=True)
+        if fields.get("cpu_percent") is None:
+            fields.pop("cpu_percent", None)
+        if fields.get("attended") is None:
+            fields.pop("attended", None)
+        try:
+            return state.desktop.update(fields)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post("/nekobox/shutdown")
     async def shutdown(request: ShutdownRequest) -> dict[str, Any]:

@@ -60,7 +60,16 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   vi.spyOn(console, 'error').mockImplementation(() => {})
 })
-afterEach(() => { cleanup(); cleanup = () => {}; vi.restoreAllMocks() })
+afterEach(async () => {
+  cleanup(); cleanup = () => {}; vi.restoreAllMocks()
+  // A refresh with a failed part raises an ElMessage toast on document.body, outside
+  // the app, with a 3s auto-close timer. Close it while happy-dom is still up and wait
+  // until it is removed (which clears the timer); otherwise the timer can run the leave
+  // transition after teardown and fail the run with an unhandled
+  // `requestAnimationFrame is not defined`.
+  ElMessage.closeAll()
+  await vi.waitFor(() => expect(document.querySelector('.el-message')).toBeNull())
+})
 
 describe('plugin list states through its real store and filter', () => {
   it('suppresses an older refresh warning after the newest refresh succeeds', async () => {

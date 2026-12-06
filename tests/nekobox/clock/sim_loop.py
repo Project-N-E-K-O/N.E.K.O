@@ -420,12 +420,19 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
 
     # ---------------------------------------------------------------- advance
 
-    async def advance_to(self, target_epoch: float, *, max_real_seconds: float | None = None) -> AdvanceStats:
+    async def advance_to(
+        self, target_epoch: float, *, max_real_seconds: float | None = None, at_once: bool = False
+    ) -> AdvanceStats:
         """Move simulated wall time forward to ``target_epoch``, wake point by wake point.
 
         Returns as soon as simulated time reaches the target, whether or not
         work is still in flight: time also passes on its own, at real speed.
         Jumps only happen while nothing is in flight.
+
+        ``at_once``: one jump to the target, waking nobody on the way, as a
+        laptop with its lid closed: nothing runs in those hours, and when it
+        opens every timer that came due in between fires, once, together.
+        The jump still waits until nothing is in flight.
         """
         if self._nb_advancing:
             raise RuntimeError("another advance is already running")
@@ -463,7 +470,7 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
                 quiet = 0
                 loop_now = self.time()
                 loop_target = loop_now + remaining
-                next_wake = self.nb_next_wake()
+                next_wake = None if at_once else self.nb_next_wake()
                 if next_wake is None:
                     destination = loop_target
                 else:
@@ -481,6 +488,9 @@ class SimEventLoop(_BaseLoop):  # type: ignore[misc, valid-type]
             stats.executor_jobs = dict(self._nb_advance_executor.most_common(12))
             self._nb_advance_executor = None
             stats.real_seconds = clock.real_monotonic() - started_real
+            # The shifts of this fast-forward go to the run's journal now: a
+            # stack that is killed keeps what it wrote up to its last one.
+            clock.flush_journal()
         return stats
 
     async def wait_quiet(self, *, max_real_seconds: float = 30.0) -> bool:

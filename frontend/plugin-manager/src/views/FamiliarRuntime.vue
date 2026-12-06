@@ -20,6 +20,7 @@
       <el-tab-pane :label="t('power.runtime.tabs.permissions')" name="permissions" lazy>
         <PermissionsTab />
         <LandingCard />
+        <RemoteUnlockCard />
       </el-tab-pane>
       <el-tab-pane :label="t('power.runtime.tabs.roles')" name="roles" lazy>
         <RoleModelsTab />
@@ -61,6 +62,7 @@ import WindowTab from '@/components/power/WindowTab.vue'
 
 const CronTab = defineAsyncComponent(() => import('@/components/power/CronTab.vue'))
 const ChannelsTab = defineAsyncComponent(() => import('@/components/power/ChannelsTab.vue'))
+const RemoteUnlockCard = defineAsyncComponent(() => import('@/components/power/RemoteUnlockCard.vue'))
 const SettingChangesTab = defineAsyncComponent(() => import('@/components/power/SettingChangesTab.vue'))
 
 const TABS = ['runtime', 'plugins', 'builtin', 'permissions', 'roles', 'window', 'cron', 'channels', 'places', 'settings']

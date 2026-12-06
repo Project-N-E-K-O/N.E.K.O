@@ -480,6 +480,9 @@ describe('mutation CSRF guard', () => {
     ['post', '/plugin-projects/create'],
     ['post', '/plugin-projects/register'],
     ['put', '/plugin-projects/demo-project/in-development'],
+    ['put', '/plugin-projects/demo-project/python-packages/requirements'],
+    ['post', '/plugin-projects/demo-project/python-packages/tasks'],
+    ['post', '/plugin-projects/demo-project/python-packages/tasks/t1/cancel'],
   ] as const)('sends the token with a token-only plugin server route (%s %s)', async (method, url) => {
     vi.resetModules()
     const fresh = (await import('./request')).default
@@ -591,6 +594,9 @@ describe('CSRF bootstrap error policy', () => {
     ['post', '/plugin-projects/create'],
     ['post', '/plugin-projects/register'],
     ['put', '/plugin-projects/demo-project/in-development'],
+    ['put', '/plugin-projects/demo-project/python-packages/requirements'],
+    ['post', '/plugin-projects/demo-project/python-packages/tasks'],
+    ['post', '/plugin-projects/demo-project/python-packages/tasks/t1/cancel'],
   ] as const)('never sends a token-only request (%s %s) when token bootstrap fails', async (method, url) => {
     const fresh = (await import('./request')).default
     const bootstrap = vi.spyOn(axios, 'get').mockRejectedValue(new Error('bootstrap unavailable'))

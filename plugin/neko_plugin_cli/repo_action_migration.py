@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -18,14 +19,15 @@ from .templates.generator import (
 )
 
 # Exact normalized fingerprints of the inline workflows emitted at PR base
-# d5f4b36, the first thin callers emitted at a250623, and the managed release
-# caller emitted before it requested attestation permissions. Dynamic values
-# are normalized by _is_known_legacy_template before hashing.
+# d5f4b36, the first thin callers emitted at a250623, and the managed verify
+# and release callers emitted before they requested attestation permissions.
+# Dynamic values are normalized by _is_known_legacy_template before hashing.
 _LEGACY_TEMPLATE_FINGERPRINTS = {
     Path(".github/workflows/verify.yml"): frozenset(
         {
             "fef67dc6fcc51cdab28c7a2b6ddd7534792b4b1f5cdf00918608b4476d758164",
             "d564c7e4f5a8ebbc3477c342321f5b1d6a218821f04bd57312a9b9d73a35112f",
+            "afed72bcadd91a1a1037c6181481688d4c0f04467257c2cf422e696b97617e58",
         }
     ),
     Path(".github/workflows/release.yml"): frozenset(
@@ -82,8 +84,9 @@ def migrate_github_actions(
         Path(".github/workflows/release.yml"): render_release_workflow(spec),
     }
     changes: list[ActionFileChange] = []
-    for relative_path, content in rendered.items():
+    for relative_path, default_content in rendered.items():
         path = target_dir / relative_path
+        content = default_content
         if path.is_symlink() or _has_conflicting_parent(path, target_dir):
             status = ActionFileStatus.CONFLICT
         elif not path.exists():
@@ -94,6 +97,22 @@ def migrate_github_actions(
             except UnicodeDecodeError:
                 status = ActionFileStatus.CONFLICT
             else:
+                preserved_dir, preserved_pkg = _extract_preserved_workflow_inputs(
+                    relative_path, existing, spec
+                )
+                if preserved_dir or preserved_pkg:
+                    if relative_path == Path(".github/workflows/verify.yml"):
+                        content = render_verify_workflow(
+                            spec,
+                            plugin_directory=preserved_dir,
+                            package_name=preserved_pkg,
+                        )
+                    elif relative_path == Path(".github/workflows/release.yml"):
+                        content = render_release_workflow(
+                            spec,
+                            plugin_directory=preserved_dir,
+                            package_name=preserved_pkg,
+                        )
                 if existing == content:
                     status = ActionFileStatus.CURRENT
                 elif existing == content.removeprefix(MARKET_ACTIONS_MANAGED_HEADER):
@@ -102,7 +121,12 @@ def migrate_github_actions(
                     relative_path, frozenset()
                 ):
                     status = ActionFileStatus.CURRENT
-                elif _is_known_legacy_template(relative_path, existing, spec):
+                elif _is_known_legacy_template(
+                    relative_path,
+                    existing,
+                    spec,
+                    strip_preserved_inputs=bool(preserved_dir or preserved_pkg),
+                ):
                     status = ActionFileStatus.UPGRADE
                 else:
                     status = ActionFileStatus.CONFLICT
@@ -124,15 +148,98 @@ def migrate_github_actions(
     return changes
 
 
+_PACKAGE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*\.neko-plugin")
+_YAML_SPECIAL_PREFIXES = ("&", "*", "!", "[", "]", "{", "}", ",", "|", ">", "%", "@", "`", "'", '"')
+
+
+def _is_safe_plain_plugin_directory(value: str) -> bool:
+    if (
+        not value
+        or len(value) > 500
+        or value.startswith("/")
+        or value.startswith(_YAML_SPECIAL_PREFIXES)
+        or (value.startswith("-") and (len(value) == 1 or value[1].isspace()))
+        or " #" in value
+        or any(c in value for c in "\\:%?#")
+        or any(ord(c) < 32 or ord(c) == 127 for c in value)
+    ):
+        return False
+    return True
+
+
+def _extract_preserved_workflow_inputs(
+    relative_path: Path,
+    content: str,
+    spec: PluginSpec,
+) -> tuple[str, str]:
+    """Extract optional ``plugin-directory`` / ``package-name`` right after ``plugin-id``."""
+    if relative_path not in {
+        Path(".github/workflows/verify.yml"),
+        Path(".github/workflows/release.yml"),
+    }:
+        return "", ""
+    anchor = f"      plugin-id: {spec.plugin_id}"
+    lines = content.splitlines()
+    matches = [idx for idx, line in enumerate(lines) if line == anchor]
+    if len(matches) != 1:
+        return "", ""
+    plugin_directory = ""
+    package_name = ""
+    seen_dir = False
+    seen_pkg = False
+    for line in lines[matches[0] + 1 :]:
+        if line.startswith("      plugin-directory: "):
+            if seen_dir:
+                return "", ""
+            val = line.removeprefix("      plugin-directory: ").strip()
+            if not _is_safe_plain_plugin_directory(val):
+                return "", ""
+            plugin_directory = val
+            seen_dir = True
+        elif line.startswith("      package-name: "):
+            if seen_pkg:
+                return "", ""
+            val = line.removeprefix("      package-name: ").strip()
+            if len(val) > 255 or _PACKAGE_NAME_RE.fullmatch(val) is None:
+                return "", ""
+            package_name = val
+            seen_pkg = True
+        else:
+            break
+    return plugin_directory, package_name
+
+
+def _strip_preserved_workflow_inputs(content: str, spec: PluginSpec) -> str:
+    anchor = f"      plugin-id: {spec.plugin_id}"
+    lines = content.splitlines(keepends=True)
+    matches = [
+        idx for idx, line in enumerate(lines) if line.rstrip("\r\n") == anchor
+    ]
+    if len(matches) != 1:
+        return content
+    idx = matches[0]
+    end = idx + 1
+    while end < len(lines) and (
+        lines[end].startswith("      plugin-directory: ")
+        or lines[end].startswith("      package-name: ")
+    ):
+        end += 1
+    return "".join([*lines[: idx + 1], *lines[end:]])
+
+
 def _is_known_legacy_template(
     relative_path: Path,
     content: str,
     spec: PluginSpec,
+    *,
+    strip_preserved_inputs: bool = False,
 ) -> bool:
     fingerprints = _LEGACY_TEMPLATE_FINGERPRINTS.get(relative_path)
     if not fingerprints:
         return False
     normalized = content.removeprefix(MARKET_ACTIONS_MANAGED_HEADER)
+    if strip_preserved_inputs:
+        normalized = _strip_preserved_workflow_inputs(normalized, spec)
     for current, placeholder in (
         (f"  PLUGIN_ID: {spec.plugin_id}", "  PLUGIN_ID: <PLUGIN_ID>"),
         (

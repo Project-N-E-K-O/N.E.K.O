@@ -63,6 +63,7 @@ import asyncio
 import logging
 import re
 
+from memory._embeddings.schema import EmbeddingPurpose
 from memory.introspection import is_permanently_suppressed
 
 try:
@@ -344,8 +345,10 @@ class MemoryRecallReranker:
         if model_id is None:
             return evidence_sorted[:k]
 
+        # The "queries" here are fact texts (signal stage / reflection
+        # synthesis) compared entry-to-entry, so they are embedded as DOCUMENT.
         query_vectors = await self._service.embed_batch(
-            [t for t in query_texts if t],
+            [t for t in query_texts if t], purpose=EmbeddingPurpose.DOCUMENT,
         )
         query_vectors = [v for v in query_vectors if v is not None]
         if not query_vectors:
@@ -514,7 +517,10 @@ class MemoryRecallReranker:
         if not cleaned_queries:
             return []
 
-        query_vectors_raw = await self._service.embed_batch(cleaned_queries)
+        # Fact texts used as queries: entry-to-entry, DOCUMENT (see above).
+        query_vectors_raw = await self._service.embed_batch(
+            cleaned_queries, purpose=EmbeddingPurpose.DOCUMENT,
+        )
         query_vectors_raw = [v for v in query_vectors_raw if v is not None]
         if not query_vectors_raw:
             return []

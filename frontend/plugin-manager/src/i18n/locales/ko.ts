@@ -3,11 +3,13 @@ import modelBindingsMessages from '../model-bindings/ko'
 import marketFeedbackMessages from '../market-feedback/ko'
 import authoringMessages from '../authoring/ko'
 import powerMessages from '../power/ko'
+import pythonPackageMessages from '../python-packages/ko'
 
 /**
  * 한국어 언어 팩
  */
 export default {
+  pythonPackages: pythonPackageMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -469,7 +471,7 @@ export default {
     },
     zones: {
       game: '게임',
-      companion: '컴패니언',
+      companion: '동반자',
       function: '기능',
       entertainment: '엔터테인먼트',
       tool: '도구'
@@ -534,6 +536,27 @@ export default {
     updateAllProgress: '업데이트 중 {done}/{total}',
     updateSucceeded: '업데이트 완료: {name}',
     manualRequired: '이 플러그인은 마켓 페이지에서 업데이트하세요',
+    bundleUpgradeUnavailable: '마켓에서는 단일 플러그인 패키지만 덮어써서 업데이트할 수 있습니다.',
+    previewTitle: '업그레이드 미리보기',
+    previewVersions: '버전 {from} → {to}',
+    previewPermission: {
+      added: '추가된 권한 선언: {permission}',
+      removed: '제거된 권한 선언: {permission}',
+      changed: '사용 조건이 바뀐 권한: {permission}',
+    },
+    previewPermissionsUnchanged: '권한 항목과 사용 조건에 변경이 없습니다.',
+    previewPermissionsUnknown: '일부 권한 선언을 비교할 수 없습니다.',
+    previewUndeclaredPermission: {
+      while_in_use_only: '선언되지 않은 권한은 ‘내가 사용할 때만’ 허용할 수 있습니다.',
+      anytime_available: '선언되지 않은 권한도 ‘언제든지’ 허용할 수 있게 됩니다.',
+    },
+    previewLockChanged: '의존성 잠금 파일이 변경되었습니다. 업그레이드 후 처음 실행할 때 의존성을 설치해야 할 수 있습니다.',
+    previewPythonMismatch: '새 버전의 Python 요구 사항은 {required}입니다. 이 기기의 N.E.K.O는 {current}을 사용합니다.',
+    previewLockPythonUnknown: '의존성 잠금 파일에서 Python 요구 사항을 확인할 수 없습니다.',
+    previewConfirm: '업그레이드 확인',
+    previewUnavailable: '이 업그레이드를 미리 볼 수 없습니다. 마켓 페이지에서 릴리스를 확인하세요.',
+    previewExpired: '미리보기 시간이 만료되었습니다. 업데이트를 다시 시작하세요.',
+    previewConfirmFailed: '업그레이드를 확인할 수 없습니다. 상태를 확인한 뒤 다시 시도하세요.',
   },
   settings: {
     channel: '업데이트 채널',
@@ -589,6 +612,7 @@ export default {
     autoPending: '실제 패키지로 경로를 선택하고 다운로드 중에도 조정합니다.',
     githubSource: 'GitHub 프록시',
     pypiSource: 'PyPI 미러(플러그인 종속성)',
+    pypiAuto: '자동(속도를 측정해 가장 빠른 곳 선택)',
     resetHistory: '다음 설치 시 경로 다시 선택',
     resetSuccess: '최근 기록을 지웠습니다. 다음 설치 시 경로를 다시 선택합니다.',
     resetFailed: '최근 전송 기록을 지우지 못했습니다.',
@@ -842,6 +866,7 @@ export default {
       controlError: '플러그인 UI 컨트롤 오류',
       hostedRuntimePending: 'Vue 컨테이너가 이 Surface를 인식했습니다. TSX/Markdown/Auto 렌더러는 이후 단계에서 연결됩니다.',
       parseDocumentConfirm: '플러그인 "{plugin}"이(가) 문서 "{file}"을(를) 구문 분석하도록 허용하시겠습니까?',
+      parseDocumentConfirmBatch: '플러그인 "{plugin}"이(가) 다음 문서 {count}개를 구문 분석하도록 허용하시겠습니까?',
       actionConfirmTitle: '플러그인 "{plugin}"의 작업 확인',
       actionConfirmDefault: '이 작업을 실행하시겠습니까?',
       actionConfirmTimeout: '확인 시간이 초과되어 작업이 실행되지 않았습니다.',
@@ -1200,7 +1225,7 @@ export default {
   welcome: {
     about: {
       title: 'N.E.K.O. 소개',
-      description: 'N.E.K.O. (Networked Emotional Knowing Organism)는 당신과 함께 만들어가는 "살아있는" AI 컴패니언 메타버스입니다. 오픈소스 기반의 공익 지향 UGC 플랫폼으로, 현실 세계와 밀접하게 연결된 AI 네이티브 메타버스를 구축하는 것을 목표로 합니다.'
+      description: 'N.E.K.O. (Networked Emotional Knowing Organism)는 당신과 함께 만들어가는 "살아있는" AI 동반자 메타버스입니다. 오픈소스 기반의 공익 지향 UGC 플랫폼으로, 현실 세계와 밀접하게 연결된 AI 네이티브 메타버스를 구축하는 것을 목표로 합니다.'
     },
     pluginManagement: {
       title: '플러그인 관리',

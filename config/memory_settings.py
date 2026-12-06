@@ -27,7 +27,20 @@ TIME_COMPRESSED_TABLE_NAME = "time_indexed_compressed"
 # changes behavior; see RFC §6.5 pre-merge reviewer gates.
 
 # §3.1.4 Derived-state thresholds.
-EVIDENCE_CONFIRMED_THRESHOLD = 1.0   # score ≥ 1 → confirmed
+# Confirmed sits a little below one explicit confirmation (USER_CONFIRM_DELTA).
+# Reinforcement decays from the moment it is written (read-time decay, half-life
+# EVIDENCE_REIN_HALF_LIFE_DAYS), so a reflection the user confirmed once from a
+# zero score is already a hair under 1.0 when the pass reads it, and a gate of
+# exactly 1.0 never let it through. At 0.95 a score of 1.0 counts while it is
+# read within 30 * log2(1 / 0.95) ≈ 2.2 days of its last signal; the score-driven
+# pass runs right after the feedback check and every few minutes besides.
+# With sync on, only the organizing device runs that pass (memory.organizer): a
+# confirmation given on another device counts once the organizer, or a device
+# that takes the role over after two hours without renewal, reads it within
+# those 2.2 days (on its own clock). Read later, the score-driven pass leaves
+# it pending; confirming it again when it is brought up (2.0), or by hand in the
+# memory browser, still confirms it.
+EVIDENCE_CONFIRMED_THRESHOLD = 0.95  # score ≥ 0.95 → confirmed
 EVIDENCE_PROMOTED_THRESHOLD = 2.0    # score ≥ 2 → promoted
 EVIDENCE_ARCHIVE_THRESHOLD = -2.0    # score ≤ -2 → archive_candidate
 
@@ -1443,6 +1456,45 @@ NEGATIVE_KEYWORD_CHECK_CONTEXT_ITEMS = 3
 - Purpose: memory_server._amaybe_trigger_negative_keyword_hook takes the final N
   user messages as LLM context.
 - Upstream: conversation stream."""
+
+# Ban-topic directive confirmation (memory/directive_extraction.py). Runs only
+# for user messages that hit prompts_directives.has_explicit_ban_cue (~0.6% of
+# messages), in the memory server's post-turn background task.
+USER_DIRECTIVE_EXTRACTION_MODEL_TIER = "recognition"
+"""Tier for the directive confirmation call: short, latency-tolerant, cheap."""
+
+USER_DIRECTIVE_EXTRACTION_FALLBACK_MODEL_TIER = "conversation"
+"""Tier tried when the recognition tier is unusable (no model / no key, e.g.
+a local deployment that leaves recognition empty) or its call fails.
+When both fail the turn records nothing (fail-open)."""
+
+USER_DIRECTIVE_EXTRACTION_MAX_MESSAGES = 3
+"""Most user messages judged in one call (the latest cue hits of the turn)."""
+
+USER_DIRECTIVE_EXTRACTION_MESSAGE_MAX_TOKENS = 200
+"""Token cap for each judged user message.
+- Upstream: raw user text (typed or ASR); a ban request is one short sentence,
+  so this only bites on pasted walls of text."""
+
+USER_DIRECTIVE_EXTRACTION_CONTEXT_LINES = 4
+"""Most recent conversation lines (both speakers) shown as context, so the model
+can tell a joke or idiom from a request and resolve "别提这个了"."""
+
+USER_DIRECTIVE_EXTRACTION_CONTEXT_LINE_MAX_TOKENS = 120
+"""Token cap for each context line (character replies can be long)."""
+
+USER_DIRECTIVE_EXTRACTION_CONTEXT_MAX_TOKENS = 400
+"""Token cap for the whole context block; the newest lines are kept."""
+
+USER_DIRECTIVE_EXTRACTION_MAX_OUTPUT_TOKENS = 128
+"""Output cap: at most three short terms in a tiny JSON object."""
+
+USER_DIRECTIVE_EXTRACTION_TIMEOUT_SECONDS = 15.0
+"""Per-tier timeout. Background work, never on the reply path; a slow tier is
+abandoned and the fallback tier tried within the same post-turn task."""
+
+USER_DIRECTIVE_EXTRACTION_MAX_TERMS = 3
+"""Most terms stored from one call; extra entries in the model output are ignored."""
 
 # §3.9 merge-on-promote throttling (used by PR-3).
 EVIDENCE_PROMOTE_RETRY_BACKOFF_MINUTES = 30      # Consecutive failure throttling window.

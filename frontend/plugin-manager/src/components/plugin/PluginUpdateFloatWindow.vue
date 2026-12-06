@@ -69,7 +69,7 @@
               </el-tag>
             </div>
             <div v-if="candidate.needsManualUpgrade" class="update-item__note">
-              {{ t('pluginUpdates.manualRequired') }}
+              {{ t(candidate.errorKey ?? 'pluginUpdates.manualRequired') }}
             </div>
             <div
               v-else-if="candidate.status === 'failed' && candidate.errorKey"
@@ -92,8 +92,66 @@
       </ul>
     </div>
 
-    <div v-if="showProgress" class="update-float__progress-panel">
+    <div
+      v-if="showProgress"
+      class="update-float__progress-panel"
+      :class="{ 'update-float__progress-panel--preview': installTask.upgradePreview }"
+    >
+      <section
+        v-if="installTask.upgradePreview"
+        class="upgrade-preview"
+        aria-labelledby="plugin-upgrade-preview-title"
+      >
+        <h3 id="plugin-upgrade-preview-title">{{ t('pluginUpdates.previewTitle') }}</h3>
+        <p>{{ t('pluginUpdates.previewVersions', {
+          from: installTask.upgradePreview.current_version || '—',
+          to: installTask.upgradePreview.target_version,
+        }) }}</p>
+        <ul v-if="installTask.upgradePreview.permission_changes?.length">
+          <li
+            v-for="permission in installTask.upgradePreview.permission_changes"
+            :key="permission.id"
+          >
+            {{ t(`pluginUpdates.previewPermission.${permission.change}`, { permission: permission.id }) }}
+          </li>
+        </ul>
+        <p v-else-if="installTask.upgradePreview.permission_changes === null">
+          {{ t('pluginUpdates.previewPermissionsUnknown') }}
+        </p>
+        <p v-else-if="!installTask.upgradePreview.undeclared_permission_change">
+          {{ t('pluginUpdates.previewPermissionsUnchanged') }}
+        </p>
+        <p v-if="installTask.upgradePreview.undeclared_permission_change">
+          {{ t(`pluginUpdates.previewUndeclaredPermission.${installTask.upgradePreview.undeclared_permission_change}`) }}
+        </p>
+        <p v-if="installTask.upgradePreview.lock_changed">{{ t('pluginUpdates.previewLockChanged') }}</p>
+        <p v-if="installTask.upgradePreview.excluding_python_requirement" class="upgrade-preview__warning">
+          {{ t('pluginUpdates.previewPythonMismatch', {
+            current: installTask.upgradePreview.python_version,
+            required: installTask.upgradePreview.excluding_python_requirement,
+          }) }}
+        </p>
+        <p v-else-if="installTask.upgradePreview.lock_python_check_incomplete" class="upgrade-preview__warning">
+          {{ t('pluginUpdates.previewLockPythonUnknown') }}
+        </p>
+        <div class="upgrade-preview__actions">
+          <el-button
+            size="small"
+            :loading="installTask.cancelling"
+            :disabled="installTask.upgradeConfirmation === 'sending' || installTask.task?.cancel_requested"
+            @click="handleCancelUpdate"
+          >{{ t('common.cancel') }}</el-button>
+          <el-button
+            type="primary"
+            size="small"
+            :loading="installTask.upgradeConfirmation === 'sending'"
+            :disabled="installTask.cancelling || installTask.task?.cancel_requested"
+            @click="handleConfirmUpgrade"
+          >{{ t('pluginUpdates.previewConfirm') }}</el-button>
+        </div>
+      </section>
       <MarketInstallProgress
+        v-else
         compact
         show-cancel
         :show-version-transition="false"
@@ -154,6 +212,41 @@ watch(
     if (!open && done && reservation !== 'float') installTask.dismiss('float')
   },
 )
+
+// Closing during the download also cancels the preview when the first poll
+// delivers it. Watch the ID so later polls of the same task cannot resend it.
+const hiddenPreviewTaskId = computed(() => !updates.popupOpen && installTask.owner === 'float'
+  && installTask.upgradePreview && installTask.upgradeConfirmation === 'idle'
+  && !installTask.task?.cancel_requested ? installTask.taskId : null)
+
+let cancellationRequest: { taskId: string | null; result: ReturnType<typeof installTask.cancel> } | null = null
+
+// Let the close watcher share a cancel that the user has already started.
+async function cancelUpdate() {
+  const taskId = installTask.taskId
+  if (cancellationRequest?.taskId === taskId) return cancellationRequest.result
+  const cancellation = { taskId, result: installTask.cancel('float') }
+  cancellationRequest = cancellation
+  let accepted = false
+  try {
+    const result = await cancellation.result
+    accepted = result === 'ok'
+    return result
+  } finally {
+    // A poll started before the request can still show the preview after it succeeds.
+    if (!accepted && cancellationRequest === cancellation) cancellationRequest = null
+  }
+}
+
+watch(hiddenPreviewTaskId, async (taskId, _previousTaskId, onCleanup) => {
+  if (!taskId) return
+  let active = true
+  onCleanup(() => { active = false })
+  const result = await cancelUpdate()
+  if (result === 'failed' && active && hiddenPreviewTaskId.value === taskId) {
+    await cancelUpdate()
+  }
+})
 
 // ─── drag handle ────────────────────────────────────────────────────────────
 //
@@ -341,7 +434,7 @@ function announceOutcome(pluginId: string, name: string, succeeded: boolean): vo
   // row simply disappears, which is the whole answer.
   if (!candidate) return
   if (candidate.needsManualUpgrade) {
-    ElMessage.warning(t('pluginUpdates.manualRequired'))
+    ElMessage.warning(t(candidate.errorKey ?? 'pluginUpdates.manualRequired'))
     return
   }
   if (candidate.status === 'failed' && candidate.errorKey) {
@@ -351,12 +444,19 @@ function announceOutcome(pluginId: string, name: string, succeeded: boolean): vo
 
 async function handleUpdate(pluginId: string): Promise<void> {
   const name = updates.candidates.find((entry) => entry.pluginId === pluginId)?.name || pluginId
-  const succeeded = await updates.updateOne(pluginId)
+  const succeeded = await updates.updateOne(pluginId, { preview: true })
   announceOutcome(pluginId, name, succeeded)
 }
 
+async function handleConfirmUpgrade(): Promise<void> {
+  const result = await installTask.confirmUpgrade()
+  if (result === 'unpaired') ElMessage.warning(t('market.pairRequired'))
+  else if (result === 'unavailable') ElMessage.warning(t('pluginUpdates.previewConfirmFailed'))
+}
+
 async function handleCancelUpdate(): Promise<void> {
-  const result = await installTask.cancel('float')
+  const result = await cancelUpdate()
+  if (!updates.popupOpen) return
   if (result === 'unpaired') ElMessage.warning(t('market.pairRequired'))
   else if (result !== 'ok') ElMessage.warning(t('market.cancelInstallUnavailable'))
 }
@@ -536,6 +636,44 @@ async function handleUpdateAll(): Promise<void> {
 .update-float__progress-panel {
   padding: 10px 16px;
   border-top: 1px solid var(--el-border-color-lighter);
+}
+
+.update-float__progress-panel--preview {
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.upgrade-preview {
+  display: grid;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--el-text-color-regular);
+  overflow-wrap: anywhere;
+}
+
+.upgrade-preview h3,
+.upgrade-preview p,
+.upgrade-preview ul {
+  margin: 0;
+}
+
+.upgrade-preview h3 {
+  font-size: 13px;
+  color: var(--el-text-color-primary);
+}
+
+.upgrade-preview ul {
+  padding-inline-start: 18px;
+}
+
+.upgrade-preview__warning {
+  color: var(--el-color-warning-dark-2);
+}
+
+.upgrade-preview__actions {
+  display: flex;
+  justify-content: flex-end;
 }
 
 .update-float__footer {

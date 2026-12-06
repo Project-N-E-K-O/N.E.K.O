@@ -244,8 +244,11 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # (lanlan_name, channel_kind, session_key) 1:1 to a dialogue task agent
 # session. 17: external channel tables (plugin bindings, channel policies,
 # quarantine rejections, messages, outbox, pairing codes, memseen_state,
-# share_no_entities) and ``commissions.origin_trust_tier``.)
-_SCHEMA_VERSION = 17
+# share_no_entities) and ``commissions.origin_trust_tier``. 18: composable
+# messenger governance, unified limit bonuses, single-use Q<id> approvals,
+# remote 1A unlocks, audit, and zero-copy shared artifacts / grants. 19:
+# per-channel consolidation cursors and owner inbox queue for proactive turns.)
+_SCHEMA_VERSION = 19
 # The first version in which a task agent that lasts is a row of its own
 # (``agents``): the sessions of a ledger of an earlier one are given theirs.
 _AGENTS_SINCE_VERSION = 11
@@ -541,6 +544,39 @@ CREATE TABLE IF NOT EXISTS channel_bindings (
     UNIQUE (lanlan_name, channel_kind, session_key)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS channel_bindings_by_session ON channel_bindings (session_id);
+CREATE TABLE IF NOT EXISTS channel_consolidation_cursors (
+    channel_slug TEXT PRIMARY KEY,
+    lanlan_name TEXT NOT NULL DEFAULT '',
+    platform TEXT NOT NULL DEFAULT '',
+    external_chat_id TEXT NOT NULL DEFAULT '',
+    chat_type TEXT NOT NULL DEFAULT 'group',
+    last_message_id INTEGER NOT NULL DEFAULT 0,
+    memo_message_id INTEGER NOT NULL DEFAULT 0,
+    extracted_message_id INTEGER NOT NULL DEFAULT 0,
+    pending_memo_key TEXT NOT NULL DEFAULT '',
+    pending_memo_text TEXT NOT NULL DEFAULT '',
+    last_consolidated_at REAL NOT NULL DEFAULT 0.0,
+    last_attempt_at REAL NOT NULL DEFAULT 0.0,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    updated_at REAL NOT NULL DEFAULT 0.0
+);
+CREATE INDEX IF NOT EXISTS channel_consolidation_due ON channel_consolidation_cursors (last_consolidated_at);
+CREATE TABLE IF NOT EXISTS owner_inbox_messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    lanlan_name TEXT NOT NULL,
+    source_kind TEXT NOT NULL DEFAULT 'channel_consolidation',
+    source_channel TEXT NOT NULL DEFAULT '',
+    source_label TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL,
+    created_at REAL NOT NULL,
+    expires_at REAL NOT NULL,
+    view_count INTEGER NOT NULL DEFAULT 0,
+    max_views INTEGER NOT NULL DEFAULT 3,
+    delivered_at REAL,
+    acked_at REAL,
+    dedup_hash TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS owner_inbox_pending ON owner_inbox_messages (lanlan_name, acked_at, expires_at, id);
 """
 
 
@@ -1859,8 +1895,9 @@ class Ledger:
             # As the ledger was left: 0 for one that is made now.
             version = int(conn.execute("PRAGMA user_version").fetchone()[0])
             from nekopower.host.channel_adapter import EXTERNAL_CHANNEL_SCHEMA
+            from nekopower.host.governance_schema import GOVERNANCE_SCHEMA
 
-            conn.executescript(_SCHEMA + call_audit.SCHEMA + EXTERNAL_CHANNEL_SCHEMA)
+            conn.executescript(_SCHEMA + call_audit.SCHEMA + EXTERNAL_CHANNEL_SCHEMA + GOVERNANCE_SCHEMA)
             self._add_columns(conn)
             # Not in the script above: in a ledger of an earlier build the
             # column is only there once it was added.
@@ -1931,10 +1968,13 @@ class Ledger:
                              ("channel_policies", (("expand_cross_group", "INTEGER NOT NULL DEFAULT 0"),)),
                              ("channel_messages", (("chat_type", "TEXT NOT NULL DEFAULT 'group'"),
                                                    ("lanlan_name", "TEXT NOT NULL DEFAULT ''"),
-                                                   ("dispatch_pending", "INTEGER NOT NULL DEFAULT 0"))),
+                                                   ("dispatch_pending", "INTEGER NOT NULL DEFAULT 0"),
+                                                   ("prefilter_passed", "INTEGER NOT NULL DEFAULT 0"))),
                              ("channel_outbox", (("chat_type", "TEXT NOT NULL DEFAULT 'group'"),
                                                  ("peer_sender_id", "TEXT NOT NULL DEFAULT ''"),
-                                                 ("lease_token", "TEXT NOT NULL DEFAULT ''")))):
+                                                 ("lease_token", "TEXT NOT NULL DEFAULT ''"))),
+                             ("budget_usage_ledger", (("platform", "TEXT NOT NULL DEFAULT ''"),
+                                                      ("chat_type", "TEXT NOT NULL DEFAULT ''")))):
             present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
             for name, kind in added:
                 if name not in present:
@@ -2293,10 +2333,11 @@ class Ledger:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 result = work(conn)
+                conn.execute("COMMIT")
             except BaseException:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
-            conn.execute("COMMIT")
             if written is not None:
                 written(result)
             return result
@@ -2320,10 +2361,11 @@ class Ledger:
             conn.execute("BEGIN IMMEDIATE")
             try:
                 result = work(conn)
+                conn.execute("COMMIT")
             except BaseException:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
-            conn.execute("COMMIT")
             return result
 
         return executor.submit(call).result()
@@ -2377,6 +2419,7 @@ class Ledger:
         title: str = "",
         duty: str = "",
         rotate: bool = False,
+        expected_session_id: str | None = None,
     ) -> tuple[ChannelBinding, Session, bool]:
         if not lanlan_name or not lanlan_name.strip():
             raise ValueError("lanlan_name is required")
@@ -2386,6 +2429,9 @@ class Ledger:
             raise ValueError("session_key is required")
         now = self._clock()
         existing = self._get_channel_binding_work(conn, lanlan_name, channel_kind, session_key)
+        if expected_session_id is not None:
+            if existing is None or existing.session_id != expected_session_id:
+                raise ValueError("channel_binding_rotated")
         if existing is not None:
             bound_session = _session(
                 conn.execute("SELECT * FROM sessions WHERE id = ?", (existing.session_id,)).fetchone()
@@ -2548,6 +2594,7 @@ class Ledger:
         title: str = "",
         duty: str = "",
         rotate: bool = False,
+        expected_session_id: str | None = None,
     ) -> tuple[ChannelBinding, Session, bool]:
         """Atomically look up or create the 1:1 dialogue session bound to a channel."""
         return await self.run(
@@ -2565,6 +2612,7 @@ class Ledger:
                 title=title,
                 duty=duty,
                 rotate=rotate,
+                expected_session_id=expected_session_id,
             )
         )
 
@@ -5731,6 +5779,7 @@ class Ledger:
         notify_when_done: bool,
         notice_after: float,
         limits: MessageLimits,
+        forbid_tainted_sender: bool = False,
     ) -> tuple[Message | None, str, float]:
         """Put a note of one session for another on record, to be handed over; ``(message, refusal, wait)``.
 
@@ -5757,9 +5806,16 @@ class Ledger:
             if from_commission is not None:
                 # As it stands now, in this transaction, and not as it stood
                 # when the call came in.
-                writer = conn.execute("SELECT status FROM commissions WHERE id = ?", (from_commission,)).fetchone()
+                writer = conn.execute(
+                    "SELECT status, origin_trust_tier FROM commissions WHERE id = ?",
+                    (from_commission,),
+                ).fetchone()
                 if writer is None or writer["status"] not in ("working", "waiting_user"):
                     return None, "over", 0.0
+                if forbid_tainted_sender and str(writer["origin_trust_tier"] or "T0") not in ("T0", "T1"):
+                    return None, "tainted", 0.0
+            if forbid_tainted_sender and self._session_is_tainted_conn(conn, from_session):
+                return None, "tainted", 0.0
             digest = body_hash(body)
             # What counts against a note is what was written in the time
             # before it. A note with a later time than now was written
@@ -6266,6 +6322,57 @@ class Ledger:
         if not ids:
             return []
         return await self.run(lambda conn: self._fire(conn, ids, into))
+
+    async def wakes_complete_dialogue(self, wake_ids: Iterable[int], *, session_id: str) -> list[int]:
+        """Atomically mark pending note wakes as fired and taken for a direct dialogue delivery.
+
+        Unlike ``wakes_fire`` + ``wakes_taken``, dialogue note delivery does not create a
+        commission (so no commission ``events`` row is emitted), yet it still transitions
+        ``wake_requests`` out of ``pending`` (with ``taken_at`` set) and marks queued
+        ``messages`` as ``delivered`` so ``wakes_due`` never re-delivers the same note.
+        """
+        ids = [int(item) for item in wake_ids]
+        sid = str(session_id or "").strip()
+        if not ids or not sid:
+            return []
+
+        def work(conn: sqlite3.Connection) -> list[int]:
+            now = self._clock()
+            order = self._fired_high = self._fired_high + 1
+            marks = ", ".join("?" for _ in ids)
+            rows = conn.execute(
+                f"SELECT * FROM wake_requests WHERE id IN ({marks}) AND status = 'pending' ORDER BY id",
+                ids,
+            ).fetchall()
+            completed: list[int] = []
+            for row in rows:
+                if row["reason"] == "message" and row["message_id"] is not None:
+                    note = conn.execute(
+                        "SELECT status, status_reason FROM messages WHERE id = ?",
+                        (row["message_id"],),
+                    ).fetchone()
+                    if note is None or note["status"] == "void":
+                        conn.execute(
+                            "UPDATE wake_requests SET status = 'void', status_reason = ? WHERE id = ?",
+                            (note["status_reason"] if note is not None else "its note is gone", row["id"]),
+                        )
+                        continue
+                conn.execute(
+                    "UPDATE wake_requests "
+                    "SET status = 'fired', fired_at = ?, fired_order = ?, fired_into = ?, taken_at = ? "
+                    "WHERE id = ?",
+                    (now, order, sid, now, row["id"]),
+                )
+                completed.append(int(row["id"]))
+                if row["message_id"] is not None and row["reason"] == "message":
+                    conn.execute(
+                        "UPDATE messages SET status = 'delivered', delivered_at = ?, delivered_to = ? "
+                        "WHERE id = ? AND status = 'queued'",
+                        (now, sid, row["message_id"]),
+                    )
+            return completed
+
+        return await self.run(work)
 
     async def create_for_wakes(
         self, wake_ids: Iterable[int], *, wanted: Callable[[], bool] | None = None, **values: Any
@@ -8234,5 +8341,202 @@ class Ledger:
                         "has_artifacts": has_artifacts,
                     }
             return flags
+
+        return await self.run(work)
+
+    async def get_channel_binding_by_session(self, session_id: str) -> ChannelBinding | None:
+        """Return the ``ChannelBinding`` bound to ``session_id``, or None."""
+        clean = str(session_id or "").strip()
+        if not clean:
+            return None
+
+        def work(conn: sqlite3.Connection) -> ChannelBinding | None:
+            row = conn.execute(
+                "SELECT * FROM channel_bindings WHERE session_id = ?",
+                (clean,),
+            ).fetchone()
+            return _channel_binding(row) if row is not None else None
+
+        return await self.run(work)
+
+    async def enqueue_owner_inbox(
+        self,
+        lanlan_name: str,
+        body: str,
+        *,
+        source_kind: str = "channel_consolidation",
+        source_channel: str = "",
+        source_label: str = "",
+        ttl_seconds: float | None = None,
+        max_views: int | None = None,
+        dedup_seconds: float = 3_600.0,
+    ) -> dict[str, Any] | None:
+        """Enqueue one bounded ``for_owner`` item into ``owner_inbox_messages`` with deduplication."""
+        import hashlib
+        from config import nekopower_settings as settings
+
+        clean_name = str(lanlan_name or "").strip()
+        clean_body = " ".join(str(body or "").split())[:600]
+        if not clean_name or not clean_body:
+            return None
+        ttl = (
+            float(ttl_seconds)
+            if ttl_seconds is not None and float(ttl_seconds) > 0
+            else float(settings.MESSENGER_OWNER_INBOX_TTL_SECONDS)
+        )
+        views_cap = max(
+            1,
+            int(max_views if max_views is not None else settings.MESSENGER_OWNER_INBOX_MAX_VIEWS),
+        )
+        dedup_hash = hashlib.sha256(f"{clean_name}|{clean_body}".encode("utf-8")).hexdigest()[:32]
+
+        def work(conn: sqlite3.Connection) -> dict[str, Any]:
+            now = float(self._clock())
+            existing = conn.execute(
+                "SELECT id, created_at FROM owner_inbox_messages "
+                "WHERE lanlan_name = ? AND dedup_hash = ? AND acked_at IS NULL "
+                "AND expires_at > ? AND created_at >= ? "
+                "ORDER BY id DESC LIMIT 1",
+                (clean_name, dedup_hash, now, now - max(0.0, float(dedup_seconds))),
+            ).fetchone()
+            if existing is not None:
+                return {"id": int(existing["id"]), "duplicate": True}
+            cur = conn.execute(
+                "INSERT INTO owner_inbox_messages "
+                "(lanlan_name, source_kind, source_channel, source_label, body, "
+                "created_at, expires_at, view_count, max_views, dedup_hash) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
+                (
+                    clean_name,
+                    str(source_kind or "channel_consolidation")[:48],
+                    str(source_channel or "")[:128],
+                    str(source_label or "")[:64],
+                    clean_body,
+                    now,
+                    now + ttl,
+                    views_cap,
+                    dedup_hash,
+                ),
+            )
+            row_id = int(cur.lastrowid or 0)
+            # Keep pending inbox bounded as a 20-item FIFO ring buffer per character so offline
+            # accumulation never deadlocks consolidation; expire evicted items instead of setting
+            # ``acked_at`` so ``acked_at`` strictly records confirmed delivery.
+            conn.execute(
+                "UPDATE owner_inbox_messages SET expires_at = ? "
+                "WHERE lanlan_name = ? AND acked_at IS NULL AND expires_at > ? AND id NOT IN ("
+                "  SELECT id FROM owner_inbox_messages "
+                "  WHERE lanlan_name = ? AND acked_at IS NULL AND expires_at > ? "
+                "  ORDER BY id DESC LIMIT 20"
+                ")",
+                (now, clean_name, now, clean_name, now),
+            )
+            return {"id": row_id, "duplicate": False}
+
+        return await self.run(work)
+
+    async def peek_owner_inbox(self, lanlan_name: str, *, limit: int = 5) -> list[dict[str, Any]]:
+        """Peek pending ``for_owner`` notes without consuming delivery attempts.
+
+        Uncommitted / ``[PASS]`` proactive turns never exhaust queued notes; items stay
+        queued until ``ack_owner_inbox`` confirms a delivered turn or ``expires_at`` passes.
+        """
+        clean_name = str(lanlan_name or "").strip()
+        if not clean_name:
+            return []
+        capped = max(1, min(int(limit), 10))
+
+        def work(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            now = float(self._clock())
+            rows = conn.execute(
+                "SELECT id, lanlan_name, source_kind, source_channel, source_label, body, "
+                "created_at, expires_at, view_count, max_views "
+                "FROM owner_inbox_messages "
+                "WHERE lanlan_name = ? AND acked_at IS NULL AND expires_at > ? "
+                "ORDER BY id ASC LIMIT ?",
+                (clean_name, now, capped),
+            ).fetchall()
+            if not rows:
+                return []
+            return [
+                {
+                    "id": int(r["id"]),
+                    "lanlan_name": str(r["lanlan_name"]),
+                    "source_kind": str(r["source_kind"]),
+                    "source_channel": str(r["source_channel"]),
+                    "source_label": str(r["source_label"]),
+                    "body": str(r["body"]),
+                    "created_at": float(r["created_at"]),
+                    "expires_at": float(r["expires_at"]),
+                    "view_count": int(r["view_count"]),
+                    "max_views": int(r["max_views"]),
+                }
+                for r in rows
+            ]
+
+        return await self.run(work)
+
+    async def ack_owner_inbox(self, lanlan_name: str, item_ids: Iterable[int]) -> int:
+        """Mark ``for_owner`` items delivered/acked ONLY after a non-[PASS] proactive turn delivered."""
+        clean_name = str(lanlan_name or "").strip()
+        clean_ids = sorted({int(i) for i in (item_ids or ()) if isinstance(i, int) and not isinstance(i, bool) and i > 0})
+        if not clean_name or not clean_ids:
+            return 0
+
+        def work(conn: sqlite3.Connection) -> int:
+            now = float(self._clock())
+            marks = ", ".join("?" for _ in clean_ids)
+            cur = conn.execute(
+                f"UPDATE owner_inbox_messages SET delivered_at = ?, acked_at = ? "
+                f"WHERE lanlan_name = ? AND acked_at IS NULL AND id IN ({marks})",
+                (now, now, clean_name, *clean_ids),
+            )
+            return int(cur.rowcount or 0)
+
+        return await self.run(work)
+
+    async def side_answer_record_and_check(
+        self,
+        *,
+        from_session: str,
+        from_commission: str | None,
+        question: str,
+        max_per_hour: int,
+    ) -> tuple[int | None, str, float]:
+        """Enforce the GLOBAL hourly rate limit and audit a ``side_answer`` call inside ``messages``.
+
+        The cap is counted across every requester (``from_session`` is audit-only) so it matches the
+        ``side_answer_max_per_hour`` limit that is registered with ``scope="global"``.
+        """
+        import hashlib
+
+        clean_from = str(from_session or "").strip()
+        clean_q = str(question or "").strip()
+        cap = max(1, int(max_per_hour))
+        q_hash = hashlib.sha256(clean_q.encode("utf-8")).hexdigest()[:32]
+
+        def work(conn: sqlite3.Connection) -> tuple[int | None, str, float]:
+            now = float(self._clock())
+            window_start = now - 3_600.0
+            rows = conn.execute(
+                "SELECT created_at FROM messages "
+                "WHERE kind = 'side_answer' AND status != 'void' AND created_at > ? "
+                "ORDER BY created_at ASC",
+                (window_start,),
+            ).fetchall()
+            if len(rows) >= cap:
+                # The slot that actually frees up is the (len - cap)-th oldest request: when the cap was
+                # lowered below the current count, waiting for the oldest alone would still be refused.
+                releasing = float(rows[len(rows) - cap]["created_at"])
+                wait = max(1.0, (releasing + 3_600.0) - now)
+                return None, "hourly_limit", wait
+            cur = conn.execute(
+                "INSERT INTO messages "
+                "(from_session, from_commission, to_session, kind, body, body_hash, depth, "
+                "notify_when_done, status, status_reason, created_at, delivered_at) "
+                "VALUES (?, ?, 'main', 'side_answer', ?, ?, 1, 0, 'delivered', '', ?, ?)",
+                (clean_from, from_commission, clean_q, q_hash, now, now),
+            )
+            return int(cur.lastrowid or 0), "", 0.0
 
         return await self.run(work)

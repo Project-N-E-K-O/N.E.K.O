@@ -141,6 +141,8 @@ class DialogueTurnResult:
     tools_called: tuple[str, ...] = ()
     session_id: str | None = None
     reason: str = ""
+    tokens_used: int = 0
+    duration_seconds: float = 0.0
 
     def to_dict(self) -> dict[str, Any]:
         """Return the JSON-serializable HTTP payload shape."""
@@ -674,13 +676,19 @@ class ChannelService:
         subjects: Sequence[Any] = (),
         boundary_subjects: Sequence[Any] | None = None,
         expand_cross_group: bool = False,
+        owner_private_access: bool = False,
+        owner_private_provenance: bool = False,
         context_tier: str = CONTEXT_TIER_SCREEN,
         language: str | None = None,
         max_output_tokens: int = settings.DIALOGUE_TURN_DEFAULT_OUTPUT_TOKENS,
         max_requests: int = settings.DIALOGUE_TURN_MAX_REQUESTS,
         max_requests_ceiling: int = settings.DIALOGUE_TURN_MAX_REQUESTS,
         extra_tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] | None = None,
+        inherited_tool_wrapper: Callable[[str, CustomToolHandler], CustomToolHandler] | None = None,
         prompt_builder: Callable[[str, bool], Awaitable[str]] | None = None,
+        usage_sink: dict[str, Any] | None = None,
+        expected_session_id: str | None = None,
+        use_binding_policy: bool = False,
     ) -> DialogueTurnResult:
         """Run one bounded silent dialogue turn on the 1:1 Messenger task agent for a channel."""
         if self._closing or self._closed:
@@ -708,11 +716,15 @@ class ChannelService:
             low=settings.DIALOGUE_TURN_MIN_OUTPUT_TOKENS,
             high=settings.DIALOGUE_TURN_MAX_OUTPUT_TOKENS,
         )
+        hard_ceiling = (
+            int(settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS)
+            + int(settings.MESSENGER_DIALOGUE_EXTERNAL_MAX_REQUESTS_BONUS)
+        )
         effective_ceiling = _clamp_int(
             max_requests_ceiling,
             default=settings.DIALOGUE_TURN_MAX_REQUESTS,
             low=1,
-            high=settings.DIALOGUE_EXTERNAL_TURN_MAX_REQUESTS,
+            high=hard_ceiling,
         )
         clamped_reqs = _clamp_int(
             max_requests,
@@ -730,6 +742,8 @@ class ChannelService:
             allow_propose=False,
             context_tier=str(context_tier or CONTEXT_TIER_SCREEN).strip(),
             expand_cross_group=bool(expand_cross_group),
+            owner_private_access=bool(owner_private_access),
+            owner_private_provenance=bool(owner_private_provenance),
         ).normalized()
         validated_images = validate_inbound_images(images)
 
@@ -767,6 +781,14 @@ class ChannelService:
                     existing = await _await_with_deadline(
                         self._ledger.get_channel_binding(clean_name, clean_channel, clean_key), deadline
                     )
+                    if expected_session_id is not None:
+                        if existing is None or existing.session_id != expected_session_id:
+                            return DialogueTurnResult(
+                                ok=False,
+                                fallback=True,
+                                session_id=existing.session_id if existing is not None else None,
+                                reason="channel_binding_rotated",
+                            )
                     rotate = False
                     stored_policy = policy
                     if existing is not None:
@@ -783,7 +805,12 @@ class ChannelService:
                                 reason="agent_dismissed",
                             )
                         prev_policy = MemoryAccessPolicy.from_dict(existing.memory_policy())
-                        if policy_tightened(prev_policy, policy):
+                        if use_binding_policy:
+                            # Adopt the locked binding's authoritative policy rather than a pre-lock
+                            # snapshot so concurrent policy tightening can never be undone.
+                            policy = prev_policy
+                            stored_policy = prev_policy
+                        elif policy_tightened(prev_policy, policy):
                             # Rotate to a fresh clean dialogue session so previously persisted
                             # private memories or ambient window/screen cues cannot enter this turn.
                             rotate = True
@@ -791,19 +818,27 @@ class ChannelService:
                         else:
                             stored_policy = merge_policy_high_water(prev_policy, policy)
 
-                    _binding, session, created = await _await_with_deadline(
-                        self._ledger.bind_channel_session(
-                            clean_name,
-                            clean_channel,
-                            clean_key,
-                            runtime_set="builtin",
-                            memory_policy_json=json.dumps(stored_policy.to_dict(), ensure_ascii=False),
-                            title=f"{clean_channel}:{clean_key}",
-                            duty="1:1 dialogue messenger session",
-                            rotate=rotate,
-                        ),
-                        deadline,
-                    )
+                    try:
+                        _binding, session, created = await _await_with_deadline(
+                            self._ledger.bind_channel_session(
+                                clean_name,
+                                clean_channel,
+                                clean_key,
+                                runtime_set="builtin",
+                                memory_policy_json=json.dumps(stored_policy.to_dict(), ensure_ascii=False),
+                                title=f"{clean_channel}:{clean_key}",
+                                duty="1:1 dialogue messenger session",
+                                rotate=rotate,
+                                expected_session_id=expected_session_id,
+                            ),
+                            deadline,
+                        )
+                    except ValueError as exc:
+                        if str(exc) == "channel_binding_rotated":
+                            return DialogueTurnResult(
+                                ok=False, fallback=True, reason="channel_binding_rotated"
+                            )
+                        raise
                 except asyncio.TimeoutError:
                     return DialogueTurnResult(ok=False, fallback=True, reason="timeout")
                 return await self._execute_locked_turn(
@@ -820,8 +855,10 @@ class ChannelService:
                     policy=policy,
                     language=language,
                     extra_tools=extra_tools,
+                    inherited_tool_wrapper=inherited_tool_wrapper,
                     prompt_builder=prompt_builder,
                     session_rotated=bool(rotate or created),
+                    usage_sink=usage_sink,
                 )
         finally:
             if current_task is not None:
@@ -843,8 +880,10 @@ class ChannelService:
         policy: MemoryAccessPolicy,
         language: str | None,
         extra_tools: dict[str, tuple[dict[str, Any], CustomToolHandler]] | None = None,
+        inherited_tool_wrapper: Callable[[str, CustomToolHandler], CustomToolHandler] | None = None,
         prompt_builder: Callable[[str, bool], Awaitable[str]] | None = None,
         session_rotated: bool = False,
+        usage_sink: dict[str, Any] | None = None,
     ) -> DialogueTurnResult:
         from nekopower.host.templates import (
             MESSENGER_WITHHELD,
@@ -950,6 +989,11 @@ class ChannelService:
         disabled_tools = sorted(template.withheld() | baseline_withheld | {"report"})
         turn_id = f"dialogue:{session.id}:{uuid.uuid4().hex[:12]}"
         custom_tools = self._build_dialogue_tools(lanlan_name=lanlan_name, language=language, policy=policy)
+        if inherited_tool_wrapper is not None:
+            custom_tools = {
+                t_name: (t_def, inherited_tool_wrapper(t_name, t_handler))
+                for t_name, (t_def, t_handler) in custom_tools.items()
+            }
         if extra_tools:
             for tool_name, tool_entry in extra_tools.items():
                 if tool_name not in custom_tools:
@@ -989,9 +1033,95 @@ class ChannelService:
         ended_stop_reason: str | None = None
         tools_called: list[str] = []
         turn_tokens_used = 0
+        turn_started_mono = time.monotonic()
+        if usage_sink is not None:
+            usage_sink["session_id"] = session.id
+            usage_sink["tokens_used"] = 0
+            usage_sink["duration_seconds"] = 0.0
+            usage_sink["started"] = False
         quota_exhausted = False
         ended_reason = ""
         error_reason = ""
+        early_result_reason: str | None = None
+        turn_prefix_sig = ""
+        first_counted_usage_seen = False
+
+        def _sync_usage_sink() -> None:
+            if usage_sink is not None:
+                usage_sink["session_id"] = session.id
+                usage_sink["tokens_used"] = turn_tokens_used
+                usage_sink["duration_seconds"] = (
+                    max(0.0, time.monotonic() - turn_started_mono)
+                    if start_requested
+                    else 0.0
+                )
+
+        def _accumulate_usage_event(ev: dict[str, Any]) -> tuple[int, int, int, int]:
+            nonlocal turn_tokens_used
+            in_tok = int(ev.get("input") or 0)
+            out_tok = int(ev.get("output") or 0)
+            cache_r = int(ev.get("cache_read") or 0)
+            cache_w = int(ev.get("cache_write") or 0)
+            turn_tokens_used += max(0, in_tok) + max(0, out_tok) + max(0, cache_r) + max(0, cache_w)
+            budget_state["tokens_used"] = turn_tokens_used
+            _sync_usage_sink()
+            return in_tok, out_tok, cache_r, cache_w
+
+        async def _persist_usage_event(
+            ev: dict[str, Any],
+            in_tok: int,
+            out_tok: int,
+            cache_r: int,
+            cache_w: int,
+        ) -> bool:
+            nonlocal first_counted_usage_seen
+            ctx_tok = ev.get("context_tokens")
+            is_summary = bool(ev.get("summary"))
+            cache_w_1h = ev.get("cache_write_1h")
+            raw_req_started = ev.get("request_started_at")
+            req_started_val = (
+                float(raw_req_started)
+                if isinstance(raw_req_started, (int, float))
+                and not isinstance(raw_req_started, bool)
+                else None
+            )
+            prefix_changed_val = bool(ev.get("prefix_changed"))
+            is_fallback = bool(ev.get("fallback"))
+            is_first_counted_usage = (
+                not is_summary and not is_fallback and not first_counted_usage_seen
+            )
+            if is_first_counted_usage and turn_prefix_sig:
+                prev_sig = self._last_dialogue_prefix_sig.get(session.id)
+                if prev_sig is not None and prev_sig != turn_prefix_sig:
+                    prefix_changed_val = True
+            still_ok = await self._task_agents.record_dialogue_usage(
+                session.id,
+                free=is_free,
+                input_tokens=in_tok,
+                output_tokens=out_tok,
+                cache_read=cache_r,
+                cache_write=cache_w,
+                cache_write_1h=int(cache_w_1h) if isinstance(cache_w_1h, int) else None,
+                context_tokens=int(ctx_tok) if isinstance(ctx_tok, int) and ctx_tok > 0 else None,
+                count_request=not is_summary,
+                base_url=getattr(model_cfg, "base_url", None),
+                model=str(getattr(model_cfg, "model", "") or ""),
+                request_started_at=req_started_val,
+                prefix_changed=prefix_changed_val,
+                summary=is_summary,
+                fallback=is_fallback,
+                fallback_model=str(getattr(getattr(model_cfg, "fallback_model", None), "model", "") or ""),
+            )
+            if is_first_counted_usage and turn_prefix_sig:
+                first_counted_usage_seen = True
+                self._last_dialogue_prefix_sig.pop(session.id, None)
+                self._last_dialogue_prefix_sig[session.id] = turn_prefix_sig
+                while len(self._last_dialogue_prefix_sig) > 64:
+                    oldest_sid = next(iter(self._last_dialogue_prefix_sig))
+                    if oldest_sid == session.id:
+                        break
+                    self._last_dialogue_prefix_sig.pop(oldest_sid, None)
+            return bool(still_ok)
 
         async def _record_model_cap(ev: dict[str, Any]) -> None:
             await self._task_agents.record_dialogue_model_capability(
@@ -1000,14 +1130,49 @@ class ChannelService:
                 event=ev,
             )
 
-        async def _drain_queued_model_caps() -> None:
+        def _drain_queued_usage_sync() -> tuple[
+            list[tuple[dict[str, Any], int, int, int, int]],
+            list[dict[str, Any]],
+        ]:
+            """Synchronously fold queued usage events into ``turn_tokens_used`` and return usage/cap events."""
+            usages: list[tuple[dict[str, Any], int, int, int, int]] = []
+            caps: list[dict[str, Any]] = []
             while not event_queue.empty():
                 try:
                     queued = event_queue.get_nowait()
                 except asyncio.QueueEmpty:
                     break
-                if queued.get("type") == "model_capability":
-                    await _record_model_cap(queued)
+                qtype = queued.get("type")
+                if qtype == "usage":
+                    in_tok, out_tok, cache_r, cache_w = _accumulate_usage_event(queued)
+                    usages.append((queued, in_tok, out_tok, cache_r, cache_w))
+                elif qtype == "model_capability":
+                    caps.append(queued)
+            _sync_usage_sink()
+            return usages, caps
+
+        async def _flush_drained_events(
+            usages: list[tuple[dict[str, Any], int, int, int, int]],
+            caps: list[dict[str, Any]],
+        ) -> None:
+            for usage_ev, in_tok, out_tok, cache_r, cache_w in usages:
+                try:
+                    await _persist_usage_event(usage_ev, in_tok, out_tok, cache_r, cache_w)
+                except Exception as exc:  # noqa: BLE001 - best-effort per-event usage flush during cleanup
+                    logger.warning(
+                        "[Dialogue] failed to flush drained usage event for session=%s (exc_type=%s)",
+                        session.id,
+                        type(exc).__name__,
+                    )
+            for cap_ev in caps:
+                try:
+                    await _record_model_cap(cap_ev)
+                except Exception as exc:  # noqa: BLE001 - best-effort per-event capability flush during cleanup
+                    logger.warning(
+                        "[Dialogue] failed to flush drained capability event for session=%s (exc_type=%s)",
+                        session.id,
+                        type(exc).__name__,
+                    )
 
         try:
             # Synchronously claim the session before stopping compaction so an
@@ -1132,9 +1297,12 @@ class ChannelService:
             runtime = self._task_agents.dialogue_runtime()
 
             async def _drive_turn() -> None:
-                nonlocal start_requested, ended_text, ended_stop_reason, turn_tokens_used
+                nonlocal start_requested, ended_text, ended_stop_reason, turn_tokens_used, turn_started_mono
                 nonlocal quota_exhausted, ended_reason, error_reason, first_counted_usage_seen
                 start_requested = True
+                turn_started_mono = time.monotonic()
+                if usage_sink is not None:
+                    usage_sink["started"] = True
                 await runtime.start(spec)
                 while True:
                     ev = await event_queue.get()
@@ -1185,58 +1353,8 @@ class ChannelService:
                             err_model = str(ev.get("model") or getattr(model_cfg, "model", "") or "")
                             record_err(model=err_model, summary=bool(ev.get("summary")))
                     elif ev_type == "usage":
-                        in_tok = int(ev.get("input") or 0)
-                        out_tok = int(ev.get("output") or 0)
-                        cache_r = int(ev.get("cache_read") or 0)
-                        cache_w = int(ev.get("cache_write") or 0)
-                        ctx_tok = ev.get("context_tokens")
-                        is_summary = bool(ev.get("summary"))
-                        turn_tokens_used += max(0, in_tok) + max(0, out_tok) + max(0, cache_r) + max(0, cache_w)
-                        budget_state["tokens_used"] = turn_tokens_used
-                        cache_w_1h = ev.get("cache_write_1h")
-                        raw_req_started = ev.get("request_started_at")
-                        req_started_val = (
-                            float(raw_req_started)
-                            if isinstance(raw_req_started, (int, float))
-                            and not isinstance(raw_req_started, bool)
-                            else None
-                        )
-                        prefix_changed_val = bool(ev.get("prefix_changed"))
-                        is_fallback = bool(ev.get("fallback"))
-                        is_first_counted_usage = (
-                            not is_summary and not is_fallback and not first_counted_usage_seen
-                        )
-                        if is_first_counted_usage:
-                            prev_sig = self._last_dialogue_prefix_sig.get(session.id)
-                            if prev_sig is not None and prev_sig != turn_prefix_sig:
-                                prefix_changed_val = True
-                        still_ok = await self._task_agents.record_dialogue_usage(
-                            session.id,
-                            free=is_free,
-                            input_tokens=in_tok,
-                            output_tokens=out_tok,
-                            cache_read=cache_r,
-                            cache_write=cache_w,
-                            cache_write_1h=int(cache_w_1h) if isinstance(cache_w_1h, int) else None,
-                            context_tokens=int(ctx_tok) if isinstance(ctx_tok, int) and ctx_tok > 0 else None,
-                            count_request=not is_summary,
-                            base_url=getattr(model_cfg, "base_url", None),
-                            model=str(getattr(model_cfg, "model", "") or ""),
-                            request_started_at=req_started_val,
-                            prefix_changed=prefix_changed_val,
-                            summary=is_summary,
-                            fallback=is_fallback,
-                            fallback_model=str(getattr(getattr(model_cfg, "fallback_model", None), "model", "") or ""),
-                        )
-                        if is_first_counted_usage:
-                            first_counted_usage_seen = True
-                            self._last_dialogue_prefix_sig.pop(session.id, None)
-                            self._last_dialogue_prefix_sig[session.id] = turn_prefix_sig
-                            while len(self._last_dialogue_prefix_sig) > 64:
-                                oldest_sid = next(iter(self._last_dialogue_prefix_sig))
-                                if oldest_sid == session.id:
-                                    break
-                                self._last_dialogue_prefix_sig.pop(oldest_sid, None)
+                        in_tok, out_tok, cache_r, cache_w = _accumulate_usage_event(ev)
+                        still_ok = await _persist_usage_event(ev, in_tok, out_tok, cache_r, cache_w)
                         if not still_ok:
                             quota_exhausted = True
                             budget_state["quota_exhausted"] = True
@@ -1276,40 +1394,46 @@ class ChannelService:
                 raise asyncio.TimeoutError
             await asyncio.wait_for(_drive_turn(), timeout=remaining)
         except asyncio.TimeoutError:
+            _queued_usages, _queued_caps = _drain_queued_usage_sync()
             try:
                 if start_requested and runtime is not None:
                     await asyncio.wait_for(runtime.abort(session.id), timeout=2.0)
             except Exception:  # noqa: BLE001 - best-effort bounded abort on timeout
                 pass
-            try:
-                await asyncio.wait_for(_drain_queued_model_caps(), timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS)
-            except Exception:  # noqa: BLE001 - best-effort bounded capability drain on timeout
-                pass
-            return DialogueTurnResult(
-                ok=False,
-                fallback=True,
-                tool_used=bool(tools_called),
-                tools_called=tuple(tools_called),
-                session_id=session.id,
-                reason="timeout",
-            )
+            _more_usages, _more_caps = _drain_queued_usage_sync()
+            _queued_usages.extend(_more_usages)
+            _queued_caps.extend(_more_caps)
+            if _queued_usages or _queued_caps:
+                try:
+                    await asyncio.wait_for(
+                        _flush_drained_events(_queued_usages, _queued_caps),
+                        timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS,
+                    )
+                except Exception:  # noqa: BLE001 - best-effort bounded drain on timeout
+                    pass
+            early_result_reason = "timeout"
         except asyncio.CancelledError:
+            _cancel_usages, _cancel_caps = _drain_queued_usage_sync()
             try:
                 if start_requested and runtime is not None:
                     await asyncio.wait_for(runtime.abort(session.id), timeout=2.0)
             except Exception:  # noqa: BLE001 - best-effort bounded abort on cancellation
                 pass
+            _more_usages, _more_caps = _drain_queued_usage_sync()
+            _cancel_usages.extend(_more_usages)
+            _cancel_caps.extend(_more_caps)
+            if _cancel_usages or _cancel_caps:
+                try:
+                    await asyncio.wait_for(
+                        _flush_drained_events(_cancel_usages, _cancel_caps),
+                        timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS,
+                    )
+                except Exception:  # noqa: BLE001 - best-effort bounded drain on cancel
+                    pass
             raise
         except Exception as exc:  # noqa: BLE001 - degrade cleanly to legacy proactive fallback
             logger.warning("[Dialogue] silent turn failed for session=%s (exc_type=%s)", session.id, type(exc).__name__)
-            return DialogueTurnResult(
-                ok=False,
-                fallback=True,
-                tool_used=bool(tools_called),
-                tools_called=tuple(tools_called),
-                session_id=session.id,
-                reason="runtime_error",
-            )
+            early_result_reason = "runtime_error"
         finally:
             try:
                 if start_requested and runtime is not None:
@@ -1317,70 +1441,96 @@ class ChannelService:
             except Exception:  # noqa: BLE001 - best-effort runtime session cleanup
                 pass
             finally:
-                if listener_registered:
-                    self._task_agents.unregister_dialogue_listener(session.id)
-                if token_issued:
-                    self._gateway.revoke(turn_id)
-                if ledger_marked_running and self._session_turn_gen.get(session.id) == turn_gen:
-                    close_write = asyncio.ensure_future(
-                        self._ledger.update_session(session.id, status="closed", last_active_at=time.time())
-                    )
-                    try:
-                        await asyncio.wait_for(
-                            asyncio.shield(close_write), timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS
+                try:
+                    # Fold and persist any final usage/model_capability events emitted during runtime.close()
+                    # before detaching the listener so DialogueTurnResult, usage_sink, TokenTracker, and
+                    # capability caches all see every event exactly once.
+                    _close_usages, _close_caps = _drain_queued_usage_sync()
+                    if _close_usages or _close_caps:
+                        try:
+                            await asyncio.wait_for(
+                                _flush_drained_events(_close_usages, _close_caps),
+                                timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS,
+                            )
+                        except Exception:  # noqa: BLE001 - best-effort bounded flush on close
+                            pass
+                finally:
+                    if listener_registered:
+                        self._task_agents.unregister_dialogue_listener(session.id)
+                    if token_issued:
+                        self._gateway.revoke(turn_id)
+                    if ledger_marked_running and self._session_turn_gen.get(session.id) == turn_gen:
+                        close_write = asyncio.ensure_future(
+                            self._ledger.update_session(session.id, status="closed", last_active_at=time.time())
                         )
-                    except asyncio.TimeoutError:
-                        self._track_cleanup_task(close_write)
-                    except asyncio.CancelledError:
-                        self._track_cleanup_task(close_write)
+                        try:
+                            await asyncio.wait_for(
+                                asyncio.shield(close_write), timeout=_STATUS_CLEANUP_TIMEOUT_SECONDS
+                            )
+                        except asyncio.TimeoutError:
+                            self._track_cleanup_task(close_write)
+                        except asyncio.CancelledError:
+                            self._track_cleanup_task(close_write)
+                            if turn_claimed:
+                                release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
+                                if callable(release_turn):
+                                    release_turn(session.id)
+                            self._schedule_idle_after_close_write(
+                                session.id, turn_gen, close_write, turn_idle_stops
+                            )
+                            raise
+                        except Exception:  # noqa: BLE001 - best-effort status settle
+                            pass
                         if turn_claimed:
                             release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
                             if callable(release_turn):
                                 release_turn(session.id)
-                        self._schedule_idle_after_close_write(
-                            session.id, turn_gen, close_write, turn_idle_stops
-                        )
-                        raise
-                    except Exception:  # noqa: BLE001 - best-effort status settle
-                        pass
-                    if turn_claimed:
+                        schedule_idle = getattr(self._task_agents, "schedule_dialogue_idle_compact", None)
+                        if callable(schedule_idle) and not self._closing and not self._closed:
+                            try:
+                                if turn_idle_stops is not None:
+                                    try:
+                                        await schedule_idle(session.id, stops=turn_idle_stops)
+                                    except TypeError:
+                                        await schedule_idle(session.id)
+                                else:
+                                    await schedule_idle(session.id)
+                            except Exception:  # noqa: BLE001 - best-effort idle timer scheduling
+                                pass
+                    elif turn_claimed:
                         release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
                         if callable(release_turn):
                             release_turn(session.id)
-                    schedule_idle = getattr(self._task_agents, "schedule_dialogue_idle_compact", None)
-                    if callable(schedule_idle) and not self._closing and not self._closed:
-                        try:
-                            if turn_idle_stops is not None:
-                                try:
-                                    await schedule_idle(session.id, stops=turn_idle_stops)
-                                except TypeError:
+                        schedule_idle = getattr(self._task_agents, "schedule_dialogue_idle_compact", None)
+                        if (
+                            callable(schedule_idle)
+                            and not compaction_still_running
+                            and not self._closing
+                            and not self._closed
+                        ):
+                            try:
+                                if turn_idle_stops is not None:
+                                    try:
+                                        await schedule_idle(session.id, stops=turn_idle_stops)
+                                    except TypeError:
+                                        await schedule_idle(session.id)
+                                else:
                                     await schedule_idle(session.id)
-                            else:
-                                await schedule_idle(session.id)
-                        except Exception:  # noqa: BLE001 - best-effort idle timer scheduling
-                            pass
-                elif turn_claimed:
-                    release_turn = getattr(self._task_agents, "release_dialogue_turn", None)
-                    if callable(release_turn):
-                        release_turn(session.id)
-                    schedule_idle = getattr(self._task_agents, "schedule_dialogue_idle_compact", None)
-                    if (
-                        callable(schedule_idle)
-                        and not compaction_still_running
-                        and not self._closing
-                        and not self._closed
-                    ):
-                        try:
-                            if turn_idle_stops is not None:
-                                try:
-                                    await schedule_idle(session.id, stops=turn_idle_stops)
-                                except TypeError:
-                                    await schedule_idle(session.id)
-                            else:
-                                await schedule_idle(session.id)
-                        except Exception:  # noqa: BLE001 - best-effort idle timer scheduling
-                            pass
+                            except Exception:  # noqa: BLE001 - best-effort idle timer scheduling
+                                pass
 
+        elapsed_sec = max(0.0, time.monotonic() - turn_started_mono) if start_requested else 0.0
+        if early_result_reason is not None:
+            return DialogueTurnResult(
+                ok=False,
+                fallback=True,
+                tool_used=bool(tools_called),
+                tools_called=tuple(tools_called),
+                session_id=session.id,
+                reason=early_result_reason,
+                tokens_used=turn_tokens_used,
+                duration_seconds=elapsed_sec,
+            )
         if quota_exhausted or bool(budget_state.get("quota_exhausted")):
             return DialogueTurnResult(
                 ok=False,
@@ -1389,6 +1539,8 @@ class ChannelService:
                 tools_called=tuple(tools_called),
                 session_id=session.id,
                 reason="quota_exhausted",
+                tokens_used=turn_tokens_used,
+                duration_seconds=elapsed_sec,
             )
         if error_reason or ended_reason != "completed":
             return DialogueTurnResult(
@@ -1398,6 +1550,8 @@ class ChannelService:
                 tools_called=tuple(tools_called),
                 session_id=session.id,
                 reason="images_unsupported" if error_reason == "images_unsupported" else "runtime_error",
+                tokens_used=turn_tokens_used,
+                duration_seconds=elapsed_sec,
             )
         if ended_stop_reason != "stop":
             return DialogueTurnResult(
@@ -1407,6 +1561,8 @@ class ChannelService:
                 tools_called=tuple(tools_called),
                 session_id=session.id,
                 reason="empty_reply",
+                tokens_used=turn_tokens_used,
+                duration_seconds=elapsed_sec,
             )
         reply = ended_text.strip()
         if not reply:
@@ -1417,6 +1573,8 @@ class ChannelService:
                 tools_called=tuple(tools_called),
                 session_id=session.id,
                 reason="empty_reply",
+                tokens_used=turn_tokens_used,
+                duration_seconds=elapsed_sec,
             )
         return DialogueTurnResult(
             ok=True,
@@ -1426,4 +1584,141 @@ class ChannelService:
             tools_called=tuple(tools_called),
             session_id=session.id,
             reason="",
+            tokens_used=turn_tokens_used,
+            duration_seconds=elapsed_sec,
         )
+
+    async def deliver_session_note(
+        self,
+        target_session: Any,
+        framed_body: str,
+        notes: Sequence[Any] = (),
+    ) -> str:
+        """Deliver a ``SESSION_NOTE_FRAME`` cross-session note to a ``dialogue`` session via one bounded silent turn.
+
+        Creates zero commissions and zero task HUD cards. Returns ``"delivered"`` on success,
+        ``"permanent:<reason>"`` when the target session cannot accept notes (e.g. rotated/missing
+        binding or empty payload, so the caller drops/voids the wake), or ``"transient:<reason>"``
+        when delivery should be retried with backoff.
+        """
+        del notes
+        if self._closing or self._closed:
+            return "transient:host_closing"
+        sid = str(getattr(target_session, "id", "") or "").strip()
+        if not sid or not str(framed_body or "").strip():
+            return "permanent:invalid_note_target"
+        binding = await self._ledger.get_channel_binding_by_session(sid)
+        if binding is None:
+            return "permanent:channel_binding_missing"
+        policy = MemoryAccessPolicy.from_dict(binding.memory_policy())
+        result = await self.run_dialogue_turn(
+            lanlan_name=binding.lanlan_name,
+            prompt_text=str(framed_body).strip(),
+            session_key=binding.session_key,
+            channel_kind=binding.channel_kind,
+            memory_scope=policy.scope,
+            subjects=list(policy.subjects),
+            context_tier=policy.context_tier,
+            boundary_subjects=policy.boundary_subjects,
+            expand_cross_group=policy.expand_cross_group,
+            owner_private_access=policy.owner_private_access,
+            owner_private_provenance=policy.owner_private_provenance,
+            expected_session_id=sid,
+            use_binding_policy=True,
+            max_output_tokens=300,
+            max_requests=2,
+            timeout_seconds=float(settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS),
+        )
+        if result.ok:
+            return "delivered"
+        reason = str(result.reason or "dialogue_turn_failed").strip() or "dialogue_turn_failed"
+        if reason in ("session_cleared", "invalid_request", "channel_binding_missing", "channel_binding_rotated"):
+            return f"permanent:{reason}"
+        return f"transient:{reason}"
+
+    async def ask_dialogue_via_fork(
+        self,
+        target_session_id: str,
+        question: str,
+        *,
+        caller_label: str = "",
+        max_requests: int | None = None,
+        timeout_seconds: float | None = None,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        """Answer a read-only question against a (possibly closed) dialogue session via disk ``ForkCommand``.
+
+        Forks the target session's transcript on disk (zero runtime modifications),
+        runs a bounded read-only turn capped at ``max_requests`` (default 3) with
+        ``SCOPE_NONE`` (no write/exec/cross-session tools), and discards the temporary
+        fork copy cleanly in ``finally``.
+        """
+        from nekopower.host.memory_bridge import CONTEXT_TIER_PRIVATE, SCOPE_NONE
+        from utils.prompt_fence import fence_safe
+        from utils.tokenize import truncate_to_tokens
+
+        if self._closing or self._closed:
+            return {"ok": False, "answer": "", "reason": "host_shutting_down"}
+        clean_target = str(target_session_id or "").strip()
+        clean_q = truncate_to_tokens(str(question or "").strip(), int(settings.MESSENGER_MESSAGE_SESSION_MAX_TOKENS))
+        if not clean_target or not clean_q:
+            return {"ok": False, "answer": "", "reason": "invalid_request"}
+
+        target_sess = await self._ledger.get_session(clean_target)
+        if target_sess is None or target_sess.kind != "dialogue" or target_sess.status == "cleared":
+            return {"ok": False, "answer": "", "reason": "target_unavailable"}
+
+        req_cap = _clamp_int(
+            max_requests if max_requests is not None else settings.MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS,
+            default=int(settings.MESSENGER_ASK_SESSION_DIALOGUE_MAX_REQUESTS),
+            low=1,
+            high=10,
+        )
+        clamped_timeout = _clamp_float(
+            timeout_seconds if timeout_seconds is not None else settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS,
+            default=float(settings.DIALOGUE_TURN_DEFAULT_TIMEOUT_SECONDS),
+            low=float(settings.DIALOGUE_TURN_MIN_TIMEOUT_SECONDS),
+            high=float(settings.DIALOGUE_TURN_MAX_TIMEOUT_SECONDS),
+        )
+        copy = None
+        try:
+            copy = await self._task_agents.fork_session(clean_target)
+        except Exception as exc:  # noqa: BLE001 - fail cleanly on fork refusal
+            logger.warning("[Dialogue] fork_session failed for %s: %s", clean_target, exc)
+            return {"ok": False, "answer": "", "reason": f"fork_refused:{exc}"}
+
+        try:
+            safe_caller = fence_safe(" ".join(str(caller_label or "internal_session").split())[:80])
+            prompt_text = (
+                f"[Internal read-only side question from {safe_caller}]\n"
+                "Answer concisely using ONLY the minimum necessary facts from this conversation transcript. "
+                "Do not take actions, do not reveal unrelated private details, and say clearly if the "
+                "transcript does not contain the answer.\n\n"
+                f"Question:\n{fence_safe(clean_q)}"
+            )
+            deadline = time.monotonic() + clamped_timeout
+            res = await self._execute_locked_turn(
+                session=copy,
+                lanlan_name=target_sess.lanlan_name,
+                channel_slug=f"fork_{copy.id[:12]}",
+                prompt_text=prompt_text,
+                system_context="",
+                images=[],
+                deadline=deadline,
+                timeout_seconds=clamped_timeout,
+                max_output_tokens=300,
+                max_requests=req_cap,
+                policy=MemoryAccessPolicy(scope=SCOPE_NONE, context_tier=CONTEXT_TIER_PRIVATE),
+                language=language,
+            )
+            if res.ok and res.text.strip():
+                return {"ok": True, "answer": res.text.strip(), "reason": "", "max_requests": req_cap}
+            return {"ok": False, "answer": "", "reason": res.reason or "empty_reply", "max_requests": req_cap}
+        finally:
+            if copy is not None:
+                discard = getattr(self._task_agents, "_discard_copy", None)
+                if callable(discard):
+                    try:
+                        await discard(copy)
+                    except Exception:  # noqa: BLE001 - best-effort temp fork cleanup
+                        logger.debug("[Dialogue] failed discarding temp fork %s", copy.id)

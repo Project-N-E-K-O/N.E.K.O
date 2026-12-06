@@ -1,11 +1,13 @@
 """Trusted media library endpoints used exclusively by the official SDK host."""
 import asyncio
 import math
+import sqlite3
 from urllib.parse import urlparse
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse
 
+from main_logic.watch_together import maintenance
 from main_logic.watch_together.library import application_library
 from main_logic.watch_together.telemetry import count
 
@@ -15,6 +17,12 @@ _LIVE_BUSY_KEY = "_watch_live_busy"
 # Route-state keys: the viewing session each counter last counted, and whether the route has played.
 _COUNTED_KEYS = {"play": "_watch_counted_play", "ended": "_watch_counted_ended"}
 _ROUTE_PLAYED_KEY = "_watch_route_played"
+
+
+@router.on_event("shutdown")
+async def stop_maintenance():
+    # Started by the main server once storage is ready; see maintenance.schedule.
+    await maintenance.stop()
 
 
 def _library_call(method, *args):
@@ -36,16 +44,32 @@ async def watches(limit: int = Query(50, ge=1, le=100), offset: int = Query(0, g
 
 @router.get("/jobs/{job}/{version}")
 async def timeline(job: str, version: str):
+    def load():
+        library = application_library()
+        # The scene loads a video here before playing it; cleanup keeps its media
+        # for a while. Recorded first: a cleanup run either sees it or has finished.
+        try:
+            library.mark_opened(job, version)
+        except sqlite3.Error as exc:
+            # Only the cleanup protection is lost; the video still loads.
+            print(f"Watch open record failed: {type(exc).__name__}")
+        return library.timeline(job, version)
     try:
-        return await asyncio.to_thread(_library_call, "timeline", job, version)
+        return await asyncio.to_thread(load)
     except (KeyError, ValueError, OSError):
         raise HTTPException(404, "Timeline unavailable")
 
 
 @router.get("/media/{job}/{version}/{filename:path}")
 async def media(job: str, version: str, filename: str):
+    def locate():
+        path = _library_call("resource", job, version, filename)
+        # Cleanup deletes evicted videos' media and analysis frames; their manifest entries stay.
+        if not path.is_file():
+            raise KeyError(filename)
+        return path
     try:
-        path = await asyncio.to_thread(_library_call, "resource", job, version, filename)
+        path = await asyncio.to_thread(locate)
     except KeyError:
         raise HTTPException(404)
     # Resource names come from the immutable manifest, never a filesystem join.
