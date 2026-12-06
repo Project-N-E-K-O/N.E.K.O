@@ -162,8 +162,13 @@ async def test_unset_live_locale_still_isolates_when_the_durable_value_changed(m
     assert len(manager.settled) == 1
 
 
-async def test_differing_live_locale_isolates_even_without_a_durable_change(monkeypatch):
-    """A live session speaking another language is real evidence, and still counts."""
+async def test_differing_live_locale_without_durable_change_keeps_recent_history(monkeypatch):
+    """A live-locale mismatch alone must never delete conversation history.
+
+    Re-submitting the already-durable language (e.g. a same-value UI-language
+    PUT) only realigns the drifted live manager; clearing recent.json here
+    destroyed real user conversations, so no durable change means no clear.
+    """
     manager = _IdleManager()
     manager.user_language = "en"
     manager._user_language_explicit = True
@@ -173,8 +178,12 @@ async def test_differing_live_locale_isolates_even_without_a_durable_change(monk
 
     result = await preference_router.apply_character_language_preference("Mimi", "ja")
 
-    assert result["recent_history_cleared"] is True
-    assert any(call[0] == "clear_recent" for call in calls)
+    assert result["success"] is True
+    assert result["recent_history_cleared"] is False
+    assert result["session_reset"] is False
+    assert manager.user_language == "ja"
+    assert not any(call[0] == "clear_recent" for call in calls)
+    assert manager.settled == []
 
 
 async def test_session_reconciliation_runs_without_the_config_transaction(monkeypatch):
