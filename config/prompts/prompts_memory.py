@@ -5473,6 +5473,31 @@ def render_recall_entry_tag(
     entity_text = _loc(entity_table, lang) if entity_table else (entity_key or "-")
     return f"[{tier_text}/{entity_text}]"
 
+
+# -- Recall-entry prior line --
+# Under a recalled entry that replaced an earlier wording: that wording and the
+# day it was replaced. The label has to make the model read the line as
+# history, not as a second current memory: it says the wording is void, that
+# the numbered entry above took its place, and when. "The numbered entry", not
+# "the line above": an entry can have two prior lines, and the line above the
+# second one is the first, which replaced nothing. The old wording follows the
+# label untranslated, like every recalled text.
+RECALL_PRIOR_LINE_PREFIX = {
+    "zh": "   ↳ 旧说法，已作废（{date} 被上方带编号的那条取代）：",
+    "zh-TW": "   ↳ 舊說法，已作廢（{date} 被上方帶編號的那條取代）：",
+    "en": "   ↳ Earlier version, no longer current (replaced on {date} by the numbered entry above): ",
+    "ja": "   ↳ 以前の内容、現在は無効（{date} に上の番号付きの項目へ置き換え済み）：",
+    "ko": "   ↳ 이전 내용, 현재는 무효 ({date}에 위의 번호가 붙은 항목으로 대체됨): ",
+    "ru": "   ↳ Прежняя версия, уже неактуальна (заменена {date} пронумерованной записью выше): ",
+    "es": "   ↳ Versión anterior, ya no vigente (sustituida el {date} por la entrada numerada de arriba): ",
+    "pt": "   ↳ Versão anterior, já não vigente (substituída em {date} pela entrada numerada acima): ",
+}
+
+
+def render_recall_prior_prefix(date: str, lang: str = "zh") -> str:
+    """Localized label that opens one prior line; the old wording follows it."""
+    return _loc(RECALL_PRIOR_LINE_PREFIX, lang).format(date=date)
+
 GROUP_DIGEST_SPEAKER_LABEL = {
     "zh": "群聊成员们（每条消息开头标注了实际发言人）",
     "zh-TW": "群組成員們（每條訊息開頭標注了實際發言人）",

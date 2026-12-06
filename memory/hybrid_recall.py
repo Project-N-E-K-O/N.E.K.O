@@ -120,6 +120,7 @@ from config import (
     HYBRID_RECALL_TOKEN_CACHE_MAX_BYTES,
     HYBRID_RECALL_VEC_CACHE_MAX_BYTES,
     HYBRID_RECALL_WINDOW_LIST_MAX,
+    RECALL_PRIOR_MAX_LINES,
     RECALL_RENDER_WINDOW_LIST_MAX_TOKENS,
     RECALL_RENDER_WINDOW_LIST_SLACK_TOKENS,
 )
@@ -1507,8 +1508,13 @@ def _overlaps_window(entry: dict, win_start, win_end) -> bool:
 
 
 def _recall_row(d: dict, score: float | None) -> dict:
-    """One entry as ``/query_memory`` returns it."""
-    return {
+    """One entry as ``/query_memory`` returns it.
+
+    ``prior`` (what the entry replaced, ``memory.recall_prior``) is present
+    only on an entry that has some: every other row is exactly what it was
+    before the key existed.
+    """
+    row = {
         "id": d.get('id') or '',
         "text": d.get('text') or '',
         "tier": d.get('_tier') or 'unknown',
@@ -1525,6 +1531,10 @@ def _recall_row(d: dict, score: float | None) -> dict:
         "event_start_at": d.get('event_start_at'),
         "event_end_at": d.get('event_end_at'),
     }
+    prior = d.get('_prior')
+    if prior:
+        row["prior"] = prior
+    return row
 
 
 def _window_listing(in_window: list[dict]) -> list[dict] | None:
@@ -1608,6 +1618,7 @@ def _prepare_recall_pools(
     include_legacy_private: bool | None,
     time_window: tuple | None,
     experiences: list[dict] | None = None,
+    with_prior: bool = False,
 ) -> tuple[list[dict], list[dict]]:
     """Build ``(bm25_pool, embedding_pool)`` from the loaded rows.
 
@@ -1657,6 +1668,17 @@ def _prepare_recall_pools(
         experience_tagged, subjects, include_legacy_private=include_legacy_private,
     )
 
+    if with_prior:
+        # What an entry replaced, read off the rows already loaded (retired
+        # reflections are in ``active_reflections``; they never enter a pool,
+        # the hard filter below drops them). After the scope filter: a prior
+        # belongs to the subject of an entry that already passed it.
+        from memory.recall_prior import attach_priors
+        attach_priors(
+            refl_tagged + persona_tagged, active_reflections,
+            max_lines=RECALL_PRIOR_MAX_LINES,
+        )
+
     # Joint semantic + time retrieval: given time_window, hard-filter candidate pool by event time
     # before subsequent BM25/cosine scoring.
     if time_window is not None:
@@ -1693,6 +1715,7 @@ async def hybrid_recall(
     budget_ms: int | None = None,
     experience_store=None,
     list_window: bool = False,
+    with_prior: bool = False,
 ) -> dict[str, Any]:
     """End-to-end hybrid recall — the function the ``/query_memory``
     HTTP endpoint should call.
@@ -1719,6 +1742,9 @@ async def hybrid_recall(
         ``recall_memory`` asks for it: it renders the listing with its own
         budget, while callers that cut results to a few lines need the best
         matches first.
+      with_prior: add ``prior`` to the entries that replaced an earlier
+        wording (``memory.recall_prior``). Asked for by the main chat's
+        ``recall_memory`` alone; other callers get the rows as before.
 
     Returns:
       ::
@@ -1792,6 +1818,7 @@ async def hybrid_recall(
         include_legacy_private=include_legacy_private,
         time_window=time_window,
         experiences=list(experiences),
+        with_prior=with_prior,
     )
 
     if list_window and time_window is not None and bm25_pool:
@@ -1918,6 +1945,7 @@ def _rank_recall_by_time(
     subjects=None,
     include_legacy_private: bool | None = None,
     list_window: bool = False,
+    with_prior: bool = False,
 ) -> tuple[list[dict], int, int, bool]:
     """Build and temporally rank the candidate pool off the event loop.
 
@@ -1942,6 +1970,9 @@ def _rank_recall_by_time(
     pool_raw = filter_entries_for_subjects(
         pool_raw, subjects, include_legacy_private=include_legacy_private,
     )
+    if with_prior:
+        from memory.recall_prior import attach_priors
+        attach_priors(pool_raw, active_reflections, max_lines=RECALL_PRIOR_MAX_LINES)
     pool = MemoryRecallReranker._hard_filter(pool_raw)
 
     # (outside-window flag 0/1, distance seconds, event start s, doc).
@@ -1991,6 +2022,7 @@ async def recall_by_time(
     persona_manager=None,
     experience_store=None,
     list_window: bool = False,
+    with_prior: bool = False,
 ) -> dict[str, Any]:
     """Time-based recall — return the few entries (facts, reflections,
     left-out persona, and shared experiences) whose event time is **closest
@@ -2072,6 +2104,7 @@ async def recall_by_time(
         subjects=subjects,
         include_legacy_private=include_legacy_private,
         list_window=list_window,
+        with_prior=with_prior,
     )
     fallback_nearest = bool(results) and in_window_count == 0
     elapsed_ms = (time.time() - start_t) * 1000.0

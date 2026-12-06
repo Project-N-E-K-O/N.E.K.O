@@ -75,6 +75,7 @@ from config.turn_context_settings import (
     TURN_CONTEXT_MEMORY_BM25_MIN_COVERAGE,
     TURN_CONTEXT_MEMORY_EXTRA_STEPS,
     TURN_CONTEXT_MEMORY_FLOOR,
+    TURN_CONTEXT_PRIOR_MAX_LINES,
     TURN_CONTEXT_QUERY_MAX_CHARS,
     TURN_CONTEXT_RARE_TERM_MAX_DOCS,
     TURN_CONTEXT_RARE_TERM_MIN_CJK_CHARS,
@@ -240,7 +241,13 @@ def _assemble_passive_pools(
     """Filter, scope-check, and hard-filter passive pools off the event loop."""
     from memory.hybrid_recall import _tag_tier
     from memory.recall import MemoryRecallReranker
+    from memory.recall_prior import attach_priors
     from memory.scopes import filter_entries_for_subjects
+
+    # Every reflection as loaded, retired ones included: where an entry that
+    # replaced an older line finds that line. Kept before the residency cut
+    # below; a retired line is never resident.
+    all_reflections = reflections
 
     if session_started_at is not None:
         # Facts written during this session come from a conversation the
@@ -272,6 +279,13 @@ def _assemble_passive_pools(
         tier: filter_entries_for_subjects(rows, None, include_legacy_private=None)
         for tier, rows in tagged.items()
     }
+    # What an entry replaced rides on the entry (``_prior``), read off the
+    # rows this pass already holds: no file is opened for it, and an entry
+    # that replaced nothing costs two dict lookups.
+    attach_priors(
+        tagged['reflection'] + tagged['persona'], all_reflections,
+        max_lines=TURN_CONTEXT_PRIOR_MAX_LINES,
+    )
     bm25_pool = MemoryRecallReranker._hard_filter(
         tagged['fact'] + tagged['reflection'] + tagged['fact_archive'] + tagged['persona']
         + tagged['experience']
@@ -532,6 +546,7 @@ def _render(picked: list[dict], lang: str) -> tuple[str, int, list[dict]]:
                 "created_at": doc.get('created_at'),
                 "event_start_at": doc.get('event_start_at'),
                 "event_end_at": doc.get('event_end_at'),
+                "prior": doc.get('_prior'),
             }
             for doc in non_empty
         ],
