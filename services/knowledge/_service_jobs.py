@@ -660,7 +660,7 @@ class _KnowledgeJobsMixin:
         arrived_at = self._reserve_arrival()
         options = {"kind": job.kind, "origin": job.origin, "enabled": job.initial_enabled, "frozen_input": job.frozen_input}
         if job.archive_sha256:
-            path = self.artifact_path(job.archive_sha256)
+            path = await self._thread(self.artifact_path, job.archive_sha256)
             from utils.knowledge_package import DEFAULT_LIMITS, hash_file
 
             digest, _size = await self._thread(hash_file, path, DEFAULT_LIMITS.max_archive_bytes)

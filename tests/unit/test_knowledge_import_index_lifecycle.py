@@ -438,6 +438,13 @@ async def test_seed_attempt_retries_when_the_policy_record_changed(tmp_path, mon
         result = await service.import_pack(make_archive(tmp_path / "package.zip"))
         assert (await _finished(service, result))["state"] == "active"
         original = archive.read_archive
+        lookup = service.artifact_path
+        loop_thread = threading.get_ident()
+        lookup_threads = []
+
+        def observed_lookup(artifact_id):
+            lookup_threads.append(threading.get_ident())
+            return lookup(artifact_id)
 
         def paused(*args, **kwargs):
             entered.set()
@@ -445,6 +452,7 @@ async def test_seed_attempt_retries_when_the_policy_record_changed(tmp_path, mon
             return original(*args, **kwargs)
 
         monkeypatch.setattr(archive, "read_archive", paused)
+        monkeypatch.setattr(service, "artifact_path", observed_lookup)
         pending = asyncio.create_task(service._indexer._seed_retained_packages(["imp.example"], specification()))
         assert await asyncio.to_thread(entered.wait, 2)
         await service.set_pack_enabled("imp.example", False)
@@ -454,6 +462,7 @@ async def test_seed_attempt_retries_when_the_policy_record_changed(tmp_path, mon
         await service._indexer._seed_retained_packages(["imp.example"], specification())
         assert service._seeded_artifacts
         assert service._store.chunk_stats(specification()["model_id"])["imp.example"]["ready"] == 1
+        assert len(lookup_threads) == 2 and loop_thread not in lookup_threads
     finally:
         release.set()
         if pending is not None:

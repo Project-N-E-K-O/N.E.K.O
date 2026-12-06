@@ -241,7 +241,7 @@ class VectorIndexer:
             try:
                 # Resolved inside the guard: a missing retained ZIP must not
                 # stop ordinary backfill of this or any other pack.
-                path = self._runtime.artifact_path(record.archive_sha256)
+                path = await self._runtime._thread(self._runtime.artifact_path, record.archive_sha256)
                 checked = await self._runtime._thread(read_archive, path, expected_spec=specification)
                 if checked["artifact_sha256"] != record.archive_sha256:
                     self._runtime._seed_failures[key] = stamp
