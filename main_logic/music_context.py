@@ -79,9 +79,11 @@ def _clean(value: Any, limit: int) -> str:
 def receipt_is_routine(manager: Any, state: str) -> bool:
     """A receipt that only updates the record and is not delivered to the model.
 
-    Only text sessions read the record through the listening tools. A realtime
-    (voice) session has no such tools and keeps getting routine receipts as
-    passive background, folded into its next hot-swap prime as before.
+    Text sessions read the record through the toolkit's ``music.status``,
+    whose result expires with the reply. A realtime (voice) session can call
+    ``music.status`` too, but has no such expiry and no listening packet, so
+    it keeps getting routine receipts as passive background, folded into its
+    next hot-swap prime as before.
     """
     if state not in _ROUTINE_STATES:
         return False

@@ -117,6 +117,17 @@ TOOLKIT_RESULT_NOTES = {
         "es": "«{name}» de {artist} entregada al reproductor. Si empieza o no lo dirá el reproductor; no digas que ya suena.",
         "pt": "\"{name}\" de {artist} entregue ao player. Se começa ou não, o player é quem informa; não diga que já está tocando.",
     },
+    # The same, when neither the track nor the request names an artist.
+    "handed_to_player_no_artist": {
+        "zh": "已把《{name}》交给播放器。开没开播以播放器回执为准，别说已经在放。",
+        "zh-TW": "已把《{name}》交給播放器。有沒有開播以播放器回報為準，別說已經在播。",
+        "en": "Handed \"{name}\" to the player. Whether it starts is up to the player's report; do not say it is playing.",
+        "ja": "「{name}」をプレイヤーに渡した。再生が始まったかはプレイヤーの報告次第なので、もう流れているとは言わない。",
+        "ko": "「{name}」을 플레이어에 넘겼다. 재생 시작 여부는 플레이어 보고에 따르니, 이미 나온다고 말하지 마라.",
+        "ru": "«{name}» передана плееру. Начнётся ли она, покажет отчёт плеера; не говори, что уже играет.",
+        "es": "«{name}» entregada al reproductor. Si empieza o no lo dirá el reproductor; no digas que ya suena.",
+        "pt": "\"{name}\" entregue ao player. Se começa ou não, o player é quem informa; não diga que já está tocando.",
+    },
     "stopped": {
         "zh": "已让播放器停下。", "zh-TW": "已讓播放器停下。", "en": "Told the player to stop.",
         "ja": "プレイヤーに停止を伝えた。", "ko": "플레이어에 정지를 전달했다.", "ru": "Плееру передана команда остановиться.",
@@ -187,8 +198,16 @@ def toolkit_prompt_locale(language) -> str:
     return normalize_prompt_locale(language, simplified="zh")
 
 
+# Notes with a variant for a value that came back empty: (status, value) -> variant.
+_EMPTY_VALUE_VARIANTS = {("handed_to_player", "artist"): "handed_to_player_no_artist"}
+
+
 def toolkit_result_note(status: str, language, **values) -> str:
     """The localized note for ``status``; "" for an unknown status."""
+    for (variant_of, key), variant in _EMPTY_VALUE_VARIANTS.items():
+        if status == variant_of and not str(values.get(key) or "").strip():
+            status = variant
+            break
     table = TOOLKIT_RESULT_NOTES.get(status)
     if not table:
         return ""

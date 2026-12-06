@@ -74,6 +74,11 @@ async def _send(connections: list, payload: dict) -> bool:
 _VERSION_TAG_OPENERS = "-—–_·([（【「『《〈"
 
 
+def _fold_title(title: str) -> str:
+    # Apostrophes vary across catalogs ("Don't" / "Don’t" / "Dont").
+    return title.strip().casefold().translate({ord(c): None for c in "'’‘`´"})
+
+
 def _title_matches(requested: str, candidate: str) -> bool:
     """Whether ``candidate`` is the requested song itself, possibly with a version tag.
 
@@ -85,8 +90,8 @@ def _title_matches(requested: str, candidate: str) -> bool:
         return False
     if _normalize_song_match_text(requested) == _normalize_song_match_text(candidate):
         return True
-    wanted = requested.strip().casefold()
-    name = candidate.strip().casefold()
+    wanted = _fold_title(requested)
+    name = _fold_title(candidate)
     if not name.startswith(wanted) or len(name) == len(wanted):
         return False
     rest = name[len(wanted):].lstrip()

@@ -369,6 +369,8 @@ def test_a_realtime_proactive_inject_is_refused(monkeypatch):
     ("晴天", "晴天 feat. 某某", True),
     ("One", "One More Time", False),
     ("One", "One Feather", False),
+    ("Don’t Stop", "Don't Stop (Live)", True),
+    ("Dont Stop", "Don’t Stop - Remastered", True),
     ("晴天", "晴天娃娃", False),
     ("晴天", "晴", False),
     ("", "晴天", False),
@@ -531,6 +533,34 @@ def test_every_realtime_proactive_inject_records_its_turn():
     marks = source.count("self._proactive_inject_awaiting_outcome = True")
     assert marks == 2
     assert source.count("self._proactive_inject_turn_id = self._read_host_turn_id()") == marks
+
+
+@pytest.mark.parametrize("lang", ["zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"])
+def test_a_track_without_an_artist_gets_a_note_without_one(lang):
+    from config.prompts.prompts_toolkit import TOOLKIT_RESULT_NOTES, toolkit_result_note
+
+    note = toolkit_result_note("handed_to_player", lang, name="晴天", artist="")
+    assert note == TOOLKIT_RESULT_NOTES["handed_to_player_no_artist"][lang].format(name="晴天")
+    assert "（）" not in note and "()" not in note and " by " not in note
+    with_artist = toolkit_result_note("handed_to_player", lang, name="晴天", artist="周杰伦")
+    assert "周杰伦" in with_artist
+
+
+def test_a_carried_reply_keeps_a_play_still_looking_up_its_song(monkeypatch):
+    from main_logic.core.turn import TurnMixin
+
+    mgr = _manager()
+    mgr._open_reply_turn = None
+    mgr._register_toolkit_tool()
+
+    async def resolve(song, artist):
+        # A hot-swap promotion or truncation recovery re-speaks the reply under a new id.
+        mgr.current_speech_id = "user-1-carried"
+        TurnMixin._carry_reply_turn(mgr, "user-1")
+        return "ok", {"name": "晴天", "artist": "周杰伦", "url": "/u"}
+
+    monkeypatch.setattr(toolkit_music, "_resolve_track", resolve)
+    assert _call(mgr, {"component": "music", "action": "play", "song": "晴天"}).output["status"] == "handed_to_player"
 
 
 def test_every_turn_she_starts_records_its_speech_id():
