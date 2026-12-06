@@ -133,6 +133,9 @@ class RecordSurfacedRequest(BaseModel):
     clarification_ids: list[str] = Field(default_factory=list)
     clarification_count_ask: bool = True
     reflection_ids: list[str] = Field(default_factory=list)
+    # The delivered line. Only the reflections it brings up wait for the
+    # user's feedback; omitted, every offered reflection counts as said.
+    spoken_text: str | None = None
 
     @field_validator("commitment_ids", "clarification_ids", "reflection_ids", mode="before")
     @classmethod
@@ -775,7 +778,10 @@ async def api_user_profile(
     dependencies=[Depends(_refuse_browsers), Depends(_require_json_content_type)],
 )
 async def api_record_surfaced(request: Request, lanlan_name: str):
-    """Record which reflections this proactive chat mentioned, refreshing the cooldown.
+    """Record the reflections this proactive chat was offered, refreshing the cooldown.
+
+    ``spoken_text`` is the delivered line: only the reflections it brings up
+    wait for the user's feedback.
 
     ``commitment_ids`` (the promise from /followup_topics, when it was
     offered) start that promise's own offer cooldown in the pinned section;
@@ -812,7 +818,9 @@ async def api_record_surfaced(request: Request, lanlan_name: str):
     if not reflection_ids:
         return result
     try:
-        await runtime.reflection_engine.arecord_surfaced(lanlan_name, reflection_ids)
+        await runtime.reflection_engine.arecord_surfaced(
+            lanlan_name, reflection_ids, spoken_text=payload.spoken_text,
+        )
     except Exception as e:
         logger.debug(f"[ReflectAPI] {lanlan_name}: record_surfaced 失败: {e}")
     return result
@@ -1819,6 +1827,14 @@ class QueryMemoryRequest(BaseModel):
     # recall_memory's budget: past it the vector half is dropped and the
     # keyword half still answers. Omitted: no limit (legacy callers).
     budget_ms: int | None = None
+    # With a parsable time: return a small window whole, oldest first
+    # (``hybrid_recall._window_listing``). Only the main chat's recall_memory
+    # sets it; callers that keep just a few lines need the ranked results.
+    list_window: bool = False
+    # Add ``prior`` to entries that replaced an earlier wording: that wording
+    # and when it was replaced (``memory.recall_prior``). Only the main chat's
+    # recall_memory sets it; every other caller gets the rows as before.
+    with_prior: bool = False
 
 
 @app.post("/query_memory/{lanlan_name}")
@@ -1903,6 +1919,8 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
                         subjects=subjects,
                         persona_manager=getattr(runtime, "persona_manager", None),
                         experience_store=getattr(runtime, "experience_store", None),
+                        list_window=req.list_window,
+                        with_prior=req.with_prior,
                     )
         # query (+ optional time_window) → semantic retrieval; nonempty time_window combines semantic +
         # temporal search (query ranking within window).
@@ -1919,6 +1937,8 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
                 persona_manager=getattr(runtime, "persona_manager", None),
                 budget_ms=req.budget_ms,
                 experience_store=getattr(runtime, "experience_store", None),
+                list_window=req.list_window,
+                with_prior=req.with_prior,
             )
     except Exception as exc:
         # Never let recall failure kill a tool call: return empty results; main_server
@@ -2441,41 +2461,36 @@ async def _new_dialog(
                 'locale_admission_order': locale_admission_order,
                 'generation': generation,
             }
-            try:
-                op_id = await runtime.outbox.aappend_pending(
+            async with outbox_infra._outbox_enqueue(lanlan_name):
+                try:
+                    op_id = await runtime.outbox.aappend_pending(
+                        lanlan_name,
+                        OP_PERSIST_PROMPT_LOCALE,
+                        payload,
+                    )
+                except Exception as outbox_exc:
+                    logger.error(
+                        "[PromptLocale] %s: durable locale retry registration failed; "
+                        "rejecting new-dialog admission: %s",
+                        lanlan_name,
+                        outbox_exc,
+                    )
+                    raise HTTPException(
+                        status_code=503,
+                        detail="Prompt locale persistence is unavailable",
+                    ) from outbox_exc
+                _promote_new_dialog_locale_generation(lanlan_name, generation)
+                # This retry outlives /new_dialog and must be tracked through release.
+                outbox_infra._spawn_outbox_op(
                     lanlan_name,
-                    OP_PERSIST_PROMPT_LOCALE,
-                    payload,
-                )
-            except Exception as outbox_exc:
-                logger.error(
-                    "[PromptLocale] %s: durable locale retry registration failed; "
-                    "rejecting new-dialog admission: %s",
-                    lanlan_name,
-                    outbox_exc,
-                )
-                raise HTTPException(
-                    status_code=503,
-                    detail="Prompt locale persistence is unavailable",
-                ) from outbox_exc
-            else:
-                _promote_new_dialog_locale_generation(
-                    lanlan_name,
-                    generation,
-                )
-                operation = _run_durable_new_dialog_locale_retry(
-                    lanlan_name,
-                    language,
-                    generation,
-                    locale_admission_order=locale_admission_order,
-                    op_id=op_id,
-                )
-                # This retry outlives /new_dialog: without registration, middleware release would count
-                # as drained, yet it could write prompt_locale.json after rename/delete,
-                # recreating the old identity's directory.
-                post_turn._track_character_post_turn_task(
-                    lanlan_name,
-                    runtime._spawn_background_task(operation),
+                    op_id,
+                    _run_durable_new_dialog_locale_retry(
+                        lanlan_name,
+                        language,
+                        generation,
+                        locale_admission_order=locale_admission_order,
+                        op_id=op_id,
+                    ),
                 )
         else:
             _promote_new_dialog_locale_generation(

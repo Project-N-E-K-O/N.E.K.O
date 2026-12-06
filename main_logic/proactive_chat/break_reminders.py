@@ -380,6 +380,7 @@ async def _deliver_break_reminder_via_llm(
                 chat_base_url,
                 chat_api_key,
                 provider_type=chat_provider_type,
+                api_protocol=chat_config.get("api_protocol"),
                 max_completion_tokens=PROACTIVE_PHASE2_GENERATE_MAX_TOKENS,
                 streaming=True,
                 timeout=timeout_seconds,
@@ -511,6 +512,7 @@ async def _deliver_break_reminder_via_llm(
                     chat_base_url,
                     chat_api_key,
                     provider_type=chat_provider_type,
+                    api_protocol=chat_config.get("api_protocol"),
                     max_completion_tokens=PROACTIVE_PHASE2_GENERATE_MAX_TOKENS,
                     timeout=regen_timeout,
                 ) as regen_llm:

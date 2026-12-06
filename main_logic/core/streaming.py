@@ -846,12 +846,13 @@ class StreamingMixin:
                            if message.get("_conversation_input_id") else {}),
                     )
 
-                    # Dispatch above synchronously extracts and persists ban-topic instructions. If it found
-                    # a new instruction this turn, update the next-session cache's ban block to catch the
-                    # warming hot swap (warmup already finalized its prompt, swap awaits next
-                    # turn end, otherwise instructions saved in between are missed). Do not write current session:
-                    # original text remains visible in _conversation_history. Voice has a symmetric site in
-                    # handle_input_transcript.
+                    # Ban-topic directives are confirmed by the memory server after a turn ends and
+                    # written to the shared directive file. If anything new landed since this process
+                    # last looked (typically the previous turn's request), update the next-session
+                    # cache's ban block to catch the warming hot swap (warmup already finalized its
+                    # prompt, swap awaits next turn end, otherwise directives saved in between are
+                    # missed). Do not write current session: original text remains visible in
+                    # _conversation_history. Voice has a symmetric site in handle_input_transcript.
                     await self._inject_pending_user_directives()
 
                     # Mini-game invitation keyword fallback for text (PR #1141 follow-up E2).

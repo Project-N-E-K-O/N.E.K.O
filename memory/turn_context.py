@@ -30,7 +30,10 @@ than ``recall_memory``'s:
   that names the work a shown card is about gives way to the card, so one
   thing is not shown twice.
 * **rare term** - the message and a memory share a term of at least three
-  CJK characters or four letters that at most two memories contain;
+  CJK characters or four letters that at most two memories contain, and the
+  memory's cosine reaches the median of the small-talk probes' best cosines
+  against the pool; without a usable vector signal it must share two such
+  terms instead;
 * **keywords and meaning** - a top BM25 hit whose cosine clears the dual bar;
   without a usable vector signal this becomes a very high keyword bar
   instead (most of the message's terms in the memory, near the BM25 top);
@@ -72,6 +75,7 @@ from config.turn_context_settings import (
     TURN_CONTEXT_MEMORY_BM25_MIN_COVERAGE,
     TURN_CONTEXT_MEMORY_EXTRA_STEPS,
     TURN_CONTEXT_MEMORY_FLOOR,
+    TURN_CONTEXT_PRIOR_MAX_LINES,
     TURN_CONTEXT_QUERY_MAX_CHARS,
     TURN_CONTEXT_RARE_TERM_MAX_DOCS,
     TURN_CONTEXT_RARE_TERM_MIN_CJK_CHARS,
@@ -237,7 +241,13 @@ def _assemble_passive_pools(
     """Filter, scope-check, and hard-filter passive pools off the event loop."""
     from memory.hybrid_recall import _tag_tier
     from memory.recall import MemoryRecallReranker
+    from memory.recall_prior import attach_priors
     from memory.scopes import filter_entries_for_subjects
+
+    # Every reflection as loaded, retired ones included: where an entry that
+    # replaced an older line finds that line. Kept before the residency cut
+    # below; a retired line is never resident.
+    all_reflections = reflections
 
     if session_started_at is not None:
         # Facts written during this session come from a conversation the
@@ -269,6 +279,13 @@ def _assemble_passive_pools(
         tier: filter_entries_for_subjects(rows, None, include_legacy_private=None)
         for tier, rows in tagged.items()
     }
+    # What an entry replaced rides on the entry (``_prior``), read off the
+    # rows this pass already holds: no file is opened for it, and an entry
+    # that replaced nothing costs two dict lookups.
+    attach_priors(
+        tagged['reflection'] + tagged['persona'], all_reflections,
+        max_lines=TURN_CONTEXT_PRIOR_MAX_LINES,
+    )
     bm25_pool = MemoryRecallReranker._hard_filter(
         tagged['fact'] + tagged['reflection'] + tagged['fact_archive'] + tagged['persona']
         + tagged['experience']
@@ -529,6 +546,7 @@ def _render(picked: list[dict], lang: str) -> tuple[str, int, list[dict]]:
                 "created_at": doc.get('created_at'),
                 "event_start_at": doc.get('event_start_at'),
                 "event_end_at": doc.get('event_end_at'),
+                "prior": doc.get('_prior'),
             }
             for doc in non_empty
         ],
@@ -776,6 +794,7 @@ async def _arecall(
             return finish("superseded")
 
         thresholds = None
+        rare_bar: float | None = None
         cosine: list[tuple[dict, float]] = []
         if query_vector is not None and model_id:
             dim = parse_dim_from_model_id(model_id) or int(query_vector.size)
@@ -807,14 +826,23 @@ async def _arecall(
                         lead_steps=TURN_CONTEXT_LEAD_STEPS,
                         lead_floor=TURN_CONTEXT_LEAD_FLOOR,
                     )
+                    # The shared rare term is already the specific evidence;
+                    # the vector only has to agree that the memory is about
+                    # more than small talk, so this bar is the background
+                    # median (each probe's best cosine against this pool,
+                    # then their median) rather than the dual bar. Small talk
+                    # scores high against everyday memories, which put the
+                    # dual bar above anything a message about one of them
+                    # reached.
+                    rare_bar = max(TURN_CONTEXT_MEMORY_FLOOR, background.base)
 
-        # Rare-term route: with calibrated vectors the memory must also clear
-        # the dual cosine bar; a memory without a vector (or no calibration)
-        # must share at least two distinct rare terms instead.
-        cosine_by_doc = {id(doc): score for doc, score in cosine} if thresholds is not None else {}
+        # Rare-term route: with calibrated vectors the memory must also reach
+        # that background median; a memory without a vector (or no
+        # calibration) must share at least two distinct rare terms instead.
+        cosine_by_doc = {id(doc): score for doc, score in cosine} if rare_bar is not None else {}
         for doc, score, shared in rare_docs:
             cos = cosine_by_doc.get(id(doc))
-            if (cos >= thresholds.dual) if cos is not None else len(shared) >= RARE_TERMS_WITHOUT_VECTOR:
+            if (cos >= rare_bar) if cos is not None else len(shared) >= RARE_TERMS_WITHOUT_VECTOR:
                 offer(doc, 3, score)
 
         bm25_top = [

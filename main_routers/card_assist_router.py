@@ -279,6 +279,7 @@ async def _build_assist_llm():
             base_url,
             api_key,
             provider_type=(api_cfg or {}).get("provider_type"),
+            api_protocol=(api_cfg or {}).get("api_protocol"),
             timeout=_LLM_TIMEOUT_SECONDS,
             max_retries=1,
             max_completion_tokens=LLM_OUTPUT_GUARD_MAX_TOKENS,  # runaway guard; generous so variable-length structured suggestions aren't truncated

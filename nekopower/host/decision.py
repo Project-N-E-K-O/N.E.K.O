@@ -382,7 +382,7 @@ class ConfiguredDecisionLLM:
 
         slot = self._slot(tier)
         config = await asyncio.to_thread(get_config_manager(migrate=False).get_model_api_config, slot)
-        key = (slot, config.get("api_key"), config.get("base_url"), config.get("model"), config.get("provider_type"), budget)
+        key = (slot, config.get("api_key"), config.get("base_url"), config.get("model"), config.get("provider_type"), config.get("api_protocol"), budget)
         client = self._clients.get(key)
         if client is None:
             from utils.http.pool_utils import DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS
@@ -397,6 +397,7 @@ class ConfiguredDecisionLLM:
                 timeout=120.0,
                 keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
                 provider_type=config.get("provider_type"),
+                api_protocol=config.get("api_protocol"),
             )
             self._clients[key] = client
         return client

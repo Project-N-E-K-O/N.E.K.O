@@ -238,6 +238,7 @@ async def _call_extractor_llm(
             max_completion_tokens=SELF_SETTINGS_EXTRACTOR_OUTPUT_MAX_TOKENS,
             timeout=SELF_SETTINGS_EXTRACTOR_TIMEOUT_SECONDS,
             provider_type=cfg.get("provider_type"),
+            api_protocol=cfg.get("api_protocol"),
         )
     except asyncio.CancelledError:
         raise

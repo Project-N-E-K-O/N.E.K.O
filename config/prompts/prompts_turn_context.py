@@ -294,3 +294,16 @@ RECALL_MEMORY_TIME_FALLBACK_HEADER = {
     "es": "No se encontraron registros en ese período; aquí tienes las {n} memorias más cercanas en el tiempo como referencia:",
     "pt": "Não foram encontrados registros nesse período; seguem as {n} memórias mais próximas no tempo para referência:",
 }
+
+# Overview sentence when recall_memory with a time window lists that small
+# window whole, oldest first, instead of the best matches.
+RECALL_MEMORY_WINDOW_LIST_HEADER = {
+    "zh": "这段时间记下的记忆一共 {n} 条，按时间先后全部列出（不一定都和问题有关）：",
+    "zh-TW": "這段時間記下的記憶一共 {n} 條，按時間先後全部列出（不一定都和問題有關）：",
+    "en": "All {n} memories recorded in that time range, oldest first (not all of them bear on the question):",
+    "ja": "その期間に記録された記憶 {n} 件を、古い順にすべて並べます（すべてが質問に関係するとは限りません）：",
+    "ko": "해당 기간에 기록된 기억 {n} 건을 오래된 순으로 모두 보여드립니다(모두 질문과 관련 있는 것은 아닙니다):",
+    "ru": "Все {n} воспоминаний за этот период, от ранних к поздним (не все из них относятся к вопросу):",
+    "es": "Las {n} memorias registradas en ese período, de la más antigua a la más reciente (no todas tienen que ver con la pregunta):",
+    "pt": "As {n} memórias registradas nesse período, da mais antiga à mais recente (nem todas têm a ver com a pergunta):",
+}

@@ -82,6 +82,8 @@ async def parked_reader(blocking_queue):
 
 START = dt.datetime(2027, 3, 1, 7, 30, 0)
 ADVANCE_SECONDS = 3600.0
+#: The lid of the laptop closed this long (one jump, see SimEventLoop.advance_to).
+LID_SECONDS = 8 * 3600.0
 
 
 def _load_fake_product(work_dir: Path):
@@ -198,6 +200,23 @@ def main(argv: list[str] | None = None) -> int:
         result["wakes"] = counts
         result["executor_jobs"] = loop.nb_executor_jobs()
         result["quiet_after"] = await loop.wait_quiet(max_real_seconds=5.0)
+
+        # The lid closed for eight hours: one jump, nobody woken on the way; on opening every sleeper
+        # that came due fires once, and after that each goes on at its own pace.
+        counts_before = [len(every_40), len(every_300), len(timeouts_60)]
+        lid_from = time.time()
+        lid = await loop.advance_to(lid_from + LID_SECONDS, at_once=True)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        result["lid"] = lid.to_dict()
+        result["lid_sim_elapsed"] = time.time() - lid_from
+        result["lid_woken_once"] = [
+            now - before for now, before in zip([len(every_40), len(every_300), len(timeouts_60)], counts_before)
+        ]
+        result["lid_woke_after_the_jump"] = bool(every_40) and every_40[-1] >= lid_from + LID_SECONDS - 1.0
+        after_lid = len(every_40)
+        await loop.advance_to(time.time() + 125.0)
+        result["after_lid_every_40"] = len(every_40) - after_lid
 
         # A job whose future the caller cancels goes on running in its thread.
         abandoned = loop.run_in_executor(None, real_sleep, 0.6)

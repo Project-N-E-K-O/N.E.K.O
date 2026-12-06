@@ -22,6 +22,8 @@ _ASSIST_API_KEY_FIELDS = (
     'assistApiKeyAtlascloud',
     'assistApiKeyStandardcompute',
     'assistApiKeyCheaperinference',
+    'assistApiKeyMartllm',
+    'assistApiKeyWorldrouter',
 )
 
 _MODEL_TYPES = (
@@ -278,6 +280,8 @@ def test_opper_readback_uses_only_its_dedicated_key(
     ('atlascloud', 'assistApiKeyAtlascloud'),
     ('standardcompute', 'assistApiKeyStandardcompute'),
     ('cheaperinference', 'assistApiKeyCheaperinference'),
+    ('martllm', 'assistApiKeyMartllm'),
+    ('worldrouter', 'assistApiKeyWorldrouter'),
 ])
 @pytest.mark.parametrize('use_dedicated_key', [False, True])
 def test_assist_only_gateway_readback_uses_only_its_dedicated_key(
@@ -516,6 +520,8 @@ def test_placeholder_promotes_same_provider_key_when_core_key_is_empty(
 @pytest.mark.parametrize(('assist_provider', 'key_field', 'endpoint', 'model'), [
     ('standardcompute', 'assistApiKeyStandardcompute', 'https://api.stdcmpt.com/v1', 'StandardCompute'),
     ('cheaperinference', 'assistApiKeyCheaperinference', 'https://api.cheaperinference.com/v1', 'gpt-5.6-luna'),
+    ('martllm', 'assistApiKeyMartllm', 'https://api.martllm.com/v1', 'google/gemini-3.1-flash-lite'),
+    ('worldrouter', 'assistApiKeyWorldrouter', 'https://inference-api.worldrouter.ai/v1', 'claude-sonnet-4-6:value-lite'),
 ])
 def test_assist_only_gateway_key_survives_save_and_placeholder_resave(
     config_manager,

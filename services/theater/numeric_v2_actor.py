@@ -983,6 +983,7 @@ class NumericV2Actor:
                     str(config["base_url"]),
                     config.get("api_key"),
                     provider_type=config.get("provider_type"),
+                    api_protocol=config.get("api_protocol"),
                     timeout=NUMERIC_V2_ACTOR_TIMEOUT_SECONDS,
                     max_retries=0,
                     max_completion_tokens=max_output_tokens,

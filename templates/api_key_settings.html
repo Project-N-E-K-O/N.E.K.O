@@ -80,57 +80,25 @@
                 </div>
             </div>
             <div class="container-content">
-                <div class="plugin-model-settings-link">
+                <div class="api-settings-actions">
                     <!-- data-in-app-window：本地插件面板入口，由 api_key_settings.js 以应用内窗口
                          （neko_plugin_dashboard）打开，不走外链拦截器的系统浏览器路径 -->
-                    <a href="/api/agent/user_plugin/dashboard?page=model-api" target="_blank" rel="noopener"
+                    <a class="plugin-model-settings-link" href="/api/agent/user_plugin/dashboard?page=model-api" target="_blank" rel="noopener"
                         id="plugin-api-settings-link" data-in-app-window="true"
                         data-i18n="api.pluginApiSettings">Plugin API 设置 ↗</a>
                 </div>
-                <div class="api-key-info">
-                    <h3>
-                        <img src="/static/icons/key.png" alt=""
-                            style="width: 48px; height: 48px; vertical-align: middle; margin-right: 8px;">
-                        <span data-i18n="api.quickStart">快速开始</span>
-                    </h3>
-                    <ul>
-                        <li><strong data-i18n="api.freeVersion">免费版（推荐新手）：</strong><br><span
-                                data-i18n="api.freeVersionDesc">无需注册，在下方高级选项中选择"免费版"即可使用</span></li>
-                        <li><strong data-i18n="api.fullVersion">完整版（获取API Key）：</strong></li>
-                        <li><em data-i18n="api.fullVersionNote">这只是一个例子，你完全可以使用OpenAI，Gemini或其他选项</em></li>
-                        <li>1. <span data-i18n="api.step1">在阿里云注册账号并</span> <a
-                                href="https://myaccount.console.aliyun.com/overview" target="_blank"
-                                data-i18n="api.step1Link">完成实名认证</a></li>
-                        <li>2. <span data-i18n="api.step2">访问阿里云百炼平台</span> <a
-                                href="https://bailian.console.aliyun.com/cn-beijing/?tab=model#/api-key" target="_blank"
-                                data-i18n="api.step2Link">APIKey管理页面</a></li>
-                        <li>3. <span data-i18n="api.step3">创建新的API Key并点击复制按钮</span></li>
-                        <li>4. <span data-i18n="api.step4">将API Key粘贴到下方输入框中</span></li>
-                    </ul>
-                </div>
-
-
-
                 <div class="section">
-                    <div class="api-key-info newbie-recommend">
-                        <h3>
-                            <img src="/static/icons/emotion_model_icon.png" alt=""
-                                style="width: 48px; height: 48px; vertical-align: middle; margin-right: 8px;">
-                            <span data-i18n="api.newbieRecommendTitle">新手推荐</span>
-                        </h3>
-                        <div style="color: var(--text-blue); font-weight: 500;">
-                            <strong data-i18n="api.newbieRecommend">如果您还没有API
-                                Key，可以直接在下方高级选项中选择"免费版"开始使用，无需注册任何账号！</strong>
-                        </div>
-                    </div>
-
                     <!-- ============ Area 1: Core API Section ============ -->
                     <div class="api-key-info">
-                        <h3>
-                            <img src="/static/icons/exclamation.png" alt=""
-                                style="width: 48px; height: 48px; vertical-align: middle; margin-right: 8px;">
-                            <span data-i18n="api.coreApiKey">语音模型 API Key</span>
-                        </h3>
+                        <div class="api-key-info-heading">
+                            <h3>
+                                <img src="/static/icons/exclamation.png" alt="" width="48" height="48">
+                                <span data-i18n="api.coreApiKey">语音模型 API Key</span>
+                            </h3>
+                            <button type="button" id="api-quick-start-button" class="api-guide-trigger"
+                                aria-haspopup="dialog" aria-controls="api-quick-start-dialog"
+                                data-i18n="api.quickStart">快速开始</button>
+                        </div>
                         <div class="tips"
                             style="color: var(--text-blue-sub); font-weight: 500; margin-bottom: 16px;">
                             <span data-i18n="api.tip">请确保API Key格式正确。配置后请注意点击屏幕下方的"保存设置"。</span>
@@ -247,19 +215,31 @@
                                 autocomplete="off" spellcheck="false"
                                 aria-describedby="bailianWorkspaceIdHint bailianWorkspaceIdError bailianWorkspaceRegionNote"
                                 style="max-width: 600px; width: 100%;">
-                            <em id="bailianWorkspaceIdHint" style="font-weight: normal; color: #888; font-size: 0.85em;">
-                                <span data-i18n="api.bailianWorkspaceIdHint">没填时，决策模型用普通聊天模型代替。打开百炼控制台的「业务空间管理」页，复制「API Host」那一列（形如 ws-xxxx.cn-beijing.maas.aliyuncs.com）粘贴到这里；创建 API Key 的弹窗里也有。只填前面的业务空间 ID 也行，地域按 API Key 所在地域。</span>
-                                <a id="bailianWorkspaceConsoleLink" href="https://bailian.console.aliyun.com/cn-beijing/settings/workspace"
-                                    target="_blank" rel="noopener noreferrer"
-                                    data-i18n="api.bailianWorkspaceConsoleLink">打开业务空间管理页</a>
-                                <a id="bailianWorkspaceIdDocLink" href="https://help.aliyun.com/zh/model-studio/regions#h2_migrate_domain"
-                                    target="_blank" rel="noopener noreferrer"
-                                    data-i18n="api.bailianWorkspaceIdDocLink">查看官方说明</a>
-                            </em>
                             <em id="bailianWorkspaceIdError" role="alert" data-i18n="api.bailianWorkspaceIdInvalid"
                                 style="display: none; font-weight: normal; color: #c0392b; font-size: 0.85em;">百炼 API Host 格式不对：请粘贴控制台里的 API Host（如 ws-xxxx.cn-beijing.maas.aliyuncs.com），或只填业务空间 ID</em>
                             <em id="bailianWorkspaceRegionNote" role="status"
                                 style="display: none; font-weight: normal; color: #b9770e; font-size: 0.85em;"></em>
+                            <div class="bailian-host-help">
+                                <p id="bailianWorkspaceIdHint" data-i18n="api.bailianWorkspaceIdHint">用于配置阿里百炼或阿里国际版的专用决策接口。沿用阿里的默认决策地址时，留空会改用普通聊天模型。</p>
+                                <details>
+                                    <summary data-i18n="api.bailianWorkspaceGuideTitle">如何填写</summary>
+                                    <div class="bailian-host-guide">
+                                        <ol>
+                                            <li>
+                                                <a id="bailianWorkspaceConsoleLink" href="https://bailian.console.aliyun.com/cn-beijing/settings/workspace"
+                                                    target="_blank" rel="noopener noreferrer"
+                                                    data-i18n="api.bailianWorkspaceConsoleLink">打开业务空间管理页</a>
+                                                <div data-i18n="api.bailianWorkspaceGuideFind">找到创建决策模型 API Key 时选的业务空间，通常是「默认业务空间」。</div>
+                                            </li>
+                                            <li data-i18n="api.bailianWorkspaceGuideSave">复制该空间「API Host」列的完整域名，粘贴到上方输入框，再点击「保存设置」。</li>
+                                        </ol>
+                                        <p data-i18n="api.bailianWorkspaceGuideAlternatives">创建 API Key 成功的弹窗里也能复制 API Host。这里也支持只填业务空间 ID。</p>
+                                        <a id="bailianWorkspaceIdDocLink" href="https://help.aliyun.com/zh/model-studio/regions#h2_migrate_domain"
+                                            target="_blank" rel="noopener noreferrer"
+                                            data-i18n="api.bailianWorkspaceIdDocLink">查看官方说明</a>
+                                    </div>
+                                </details>
+                            </div>
                         </div>
                         <div class="field-row" style="margin-top: 10px;">
                             <label class="disable-tts-toggle">
@@ -1056,6 +1036,34 @@
             </div>
         </div>
 
+        <dialog id="api-quick-start-dialog" class="api-guide-dialog" closedby="any"
+            data-i18n-aria="api.quickStart" aria-label="快速开始">
+            <header class="api-guide-header">
+                <h2 data-i18n="api.newbieRecommendTitle">新手推荐</h2>
+                <form method="dialog">
+                    <button type="submit" class="api-guide-close" data-i18n-aria="common.close" aria-label="关闭" autofocus></button>
+                </form>
+            </header>
+            <div class="api-guide-content">
+                <p class="api-guide-recommendation" data-i18n="api.newbieRecommend">在「语音模型供应商」和「通用模型供应商」中选择「免费版」，然后点击「保存设置」。无需注册或填写 API Key。</p>
+                <section aria-labelledby="api-guide-key-title">
+                    <h2 id="api-guide-key-title" data-i18n="api.fullVersion">获取 API Key</h2>
+                    <p class="api-guide-example" data-i18n="api.fullVersionNote">以下以阿里云百炼中国站为例，你也可以使用其他供应商。</p>
+                    <ol class="api-guide-steps">
+                        <li><span data-i18n="api.step1">在阿里云注册账号并</span> <a
+                                href="https://myaccount.console.aliyun.com/overview" target="_blank" rel="noopener noreferrer"
+                                data-i18n="api.step1Link">完成实名认证</a></li>
+                        <li><span data-i18n="api.step2">访问阿里云百炼平台</span> <a
+                                href="https://bailian.console.aliyun.com/cn-beijing/?tab=model#/api-key" target="_blank" rel="noopener noreferrer"
+                                data-i18n="api.step2Link">API Key 管理页面</a></li>
+                        <li data-i18n="api.step3">创建新的 API Key 并点击复制按钮</li>
+                        <li data-i18n="api.step4">回到 API 设置，选择对应的模型供应商，粘贴 API Key，然后点击「保存设置」。</li>
+                    </ol>
+                    <p id="api-quick-start-link-status" class="status" role="alert"></p>
+                </section>
+            </div>
+        </dialog>
+
         <!-- 阿里美国 API 提醒 -->
         <div id="aliyun-us-api-warning-modal" class="modal-overlay" onclick="closeAliyunUsApiWarningModal()">
             <div class="modal-warning" onclick="event.stopPropagation()">
@@ -1159,6 +1167,14 @@
 
     <!-- 初始化 -->
     <script>
+        const apiQuickStartButton = document.getElementById('api-quick-start-button');
+        const apiQuickStartDialog = document.getElementById('api-quick-start-dialog');
+        apiQuickStartButton.addEventListener('click', () => {
+            // 原生弹窗关闭时会把焦点交回打开前的元素。
+            apiQuickStartButton.focus({ preventScroll: true });
+            apiQuickStartDialog.showModal();
+        });
+
         document.addEventListener('DOMContentLoaded', function () {
             if (typeof initUniversalTutorialManager === 'function') {
                 initUniversalTutorialManager();

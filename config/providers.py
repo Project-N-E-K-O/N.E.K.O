@@ -415,6 +415,9 @@ UPSTREAM_REASONING_FLOOR: dict[str, str] = {
     "gemini-3.8-flash": "low",
     "gpt-5-nano": "minimal",
     "minimax-m3.1-flash": "low",
+    # MiniMax M4 requires adaptive thinking and shares the Flash effort range.
+    # https://platform.minimax.cn/docs/api-reference/text-openai-api
+    "minimax-m4": "low",
 }
 UPSTREAM_REASONING_FLOOR_PREFIXES: tuple[tuple[str, str], ...] = (
     ("claude-", "low"),
@@ -555,6 +558,43 @@ _ATLASCLOUD_REASONING = RouterReasoningConfig(
     },
     efforts=ATLASCLOUD_REASONING_EFFORT,
 )
+# MartLLM (api.martllm.com/v1). Observed (2026-12-05, reasoning tokens on a short logic prompt):
+#   - DeepSeek (deepseek/deepseek-v4-flash) thinks by default (~90-160). Top-level
+#     reasoning_effort and reasoning:{effort} work both ways (none -> 0, low -> ~80-100).
+#     thinking:{type} and enable_thinking turn thinking off whatever their value, so the
+#     registered native forms would leave Focus turns without thinking; the effort table
+#     replaces them.
+#   - Gemini honours the registered OpenRouter form: reasoning:{effort:minimal} keeps
+#     3.1-flash-lite / 3.5-flash-lite at 0; 3-flash-preview still thinks (~450).
+MARTLLM_REASONING_EFFORT: dict[str, tuple[str, str]] = {
+    "deepseek/deepseek-v4-flash": ("none", "low"),
+}
+_MARTLLM_REASONING = RouterReasoningConfig(
+    strip_prefixes=("deepseek/",),
+    efforts=MARTLLM_REASONING_EFFORT,
+)
+# WorldRouter (inference-api.worldrouter.ai/v1). Observed (2026-12-06):
+#   - claude-sonnet-4-6:value-lite does not think by default (0 reasoning tokens), accepts
+#     thinking:{type:disabled} (200, 0 reasoning tokens), and turns thinking on with
+#     thinking:{type:adaptive} (116-185 reasoning tokens on logic prompts) or top-level
+#     reasoning_effort=low (22-125; reasoning_effort=none returns 400). Aliasing it onto
+#     claude-sonnet-4-6 keeps regular turns explicitly disabled and matches native Claude /
+#     OrcaRouter / Atlas Cloud on Focus (kept off until Claude gets an adaptive enable form
+#     repo-wide, which this row then inherits). max_completion_tokens and max_tokens both
+#     cap its output.
+#   - deepseek-v4-flash already resolves to the native DeepSeek entry (thinking:{type:disabled}),
+#     but WorldRouter ignores every thinking-off knob tried on it (18-40 reasoning tokens on a
+#     short arithmetic prompt; 728-2250 on a ~2.6KB memory-extraction prompt) and silently
+#     ignores max_completion_tokens, while max_tokens caps reasoning + content together and
+#     can leave content empty under a tight cap. It stays the memory / recognition / decision
+#     default for now; deepseek-v4-1-flash returned 403 and the v4.1 uncensored variant still
+#     thinks (200-250 reasoning tokens).
+_WORLDROUTER_REASONING = RouterReasoningConfig(
+    strip_prefixes=("",),
+    model_aliases={
+        "claude-sonnet-4-6:value-lite": "claude-sonnet-4-6",
+    },
+)
 # Subscription plan gateways that list upstream models under their own ids. They pass
 # the vendor's thinking knob through (assumed; not yet tested with real plan keys), so
 # only the ids are mapped onto registry entries; the body is sent unchanged.
@@ -581,6 +621,8 @@ ROUTER_REASONING: dict[str, RouterReasoningConfig] = {
     "api.opper.ai": _OPPER_REASONING,
     "api.orcarouter.ai": _ORCAROUTER_REASONING,
     "api.atlascloud.ai": _ATLASCLOUD_REASONING,
+    "api.martllm.com": _MARTLLM_REASONING,
+    "inference-api.worldrouter.ai": _WORLDROUTER_REASONING,
     "tokenhub.tencentmaas.com": _TENCENT_TOKEN_PLAN_REASONING,
     "ollama.com": _LOWERCASE_MINIMAX_REASONING,
     "opencode.ai": _LOWERCASE_MINIMAX_REASONING,
@@ -650,6 +692,64 @@ def rewrite_router_reasoning(
     if effort is None:
         return extra_body, None
     return extra_body, clamp_reasoning_effort(model, effort)
+
+
+# Interface protocol a user picks for a hand-entered ("custom") API slot.
+# The empty value is the plain OpenAI-compatible default and rewrites nothing.
+# ``chat_template`` is the local inference engines (llama.cpp ``--jinja``,
+# vLLM, SGLang) that read the thinking switch only from the chat template's
+# kwargs, ``{"chat_template_kwargs": {"enable_thinking": ...}}``; the top-level
+# knobs of hosted providers are ignored there. The protocol comes only from the
+# user's explicit choice, never from the address or the model name.
+API_PROTOCOL_DEFAULT = ""
+API_PROTOCOL_CHAT_TEMPLATE = "chat_template"
+API_PROTOCOLS: tuple[str, ...] = (API_PROTOCOL_DEFAULT, API_PROTOCOL_CHAT_TEMPLATE)
+# Text-model slots (core_config.json field prefixes) that carry
+# ``{prefix}ModelApiProtocol``; the realtime, TTS, image and ASR slots speak
+# other wire protocols and have no such field.
+API_PROTOCOL_SLOT_PREFIXES: tuple[str, ...] = (
+    "conversation", "memory", "recognition", "decision", "agent", "agentAdvanced",
+    "agentSmall", "gameMain", "gameSummary", "gameRecognition",
+)
+
+
+def normalize_api_protocol(value: Any) -> str:
+    """Return a known protocol value; anything unknown is the default (no rewriting)."""
+    protocol = str(value or "").strip().lower()
+    return protocol if protocol in API_PROTOCOLS else API_PROTOCOL_DEFAULT
+
+
+def apply_api_protocol_thinking(
+    api_protocol: Any, body: dict | None, *, thinking_on: bool = False,
+) -> dict | None:
+    """Write the thinking switch the way the slot's protocol expects it.
+
+    Only ``chat_template`` changes anything: ``chat_template_kwargs.enable_thinking``
+    is set to ``thinking_on`` (False on regular turns, True on Focus turns). An
+    ``enable_thinking`` the caller already put inside ``chat_template_kwargs``
+    wins, then an explicit top-level ``enable_thinking`` (a registered model's
+    own knob), then ``thinking_on``. Other kwargs entries are kept, the top-level
+    ``enable_thinking`` stays where it is, and the input is never mutated. For
+    every other protocol the input object is returned as is.
+
+    A ``thinking_on=True`` caller must also pass the Focus form of the body
+    (``focus_extra_body``): a registered model's top-level ``enable_thinking``
+    outranks ``thinking_on``, so the regular (thinking-off) body would keep
+    thinking off."""
+    if normalize_api_protocol(api_protocol) != API_PROTOCOL_CHAT_TEMPLATE:
+        return body
+    existing = (body or {}).get("chat_template_kwargs")
+    if existing is not None and not isinstance(existing, dict):
+        # A caller-supplied value of another shape is theirs to keep.
+        return body
+    kwargs = dict(existing or {})
+    if "enable_thinking" not in kwargs:
+        kwargs["enable_thinking"] = (
+            body["enable_thinking"] if body and "enable_thinking" in body else bool(thinking_on)
+        )
+    rewritten = dict(body or {})
+    rewritten["chat_template_kwargs"] = kwargs
+    return rewritten
 
 
 # Background memory calls intentionally enabling thinking (review, signal detection, refine, reflection synthesis, etc.) normally omit

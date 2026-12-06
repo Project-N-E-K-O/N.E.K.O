@@ -36,14 +36,19 @@ back to the initial pace.
 
 What is an approximation, and why it is acceptable for a text-only sandbox:
 
-- The page has gates this model treats as always open: tutorial and
-  ice-breaker periods, the goodbye state, a game route being active, another
-  window being the leader, the system having just woken from sleep.
+- The new-user icebreaker's hold (while it runs, and for two hours after
+  one left unfinished) and the conversation settings (proactive chat off,
+  its modes, its interval) are the page's features
+  (:mod:`tests.nekobox.frontend.features`); the engine asks them before every
+  firing. The tour itself is not played. The other gates of the page are
+  treated as always open: the goodbye state, a game route being active,
+  another window being the leader, the system having just woken from sleep.
 - "The input box is focused or the user is typing" delays the page's timer by
   at least 30 s; here the simulated user never has a half-typed message while
   idle, so only the rule "no request within 20 s of a user message" is kept.
 - Music modes need a player; the headless frontend always reports that
-  nothing is playing.
+  nothing is playing. A song card waiting for a decision counts as music
+  taken, as on the page; an accepted song is never played.
 - The page skips a firing while NEKO is still speaking; speech is off here.
 """
 from __future__ import annotations
@@ -100,6 +105,23 @@ class ProactiveTimer:
         else:
             self.cap1 = math.ceil(math.log(TARGET_SECONDS / self.base) / math.log(M1))
         self.cap2 = self.cap1 + SLOW_LEVELS
+
+    def state(self) -> dict[str, object]:
+        """Where the back-off stands, for a run's checkpoint: a resumed run goes on with the same window's timer."""
+        return {
+            "level": self.level, "first": self._first, "fixed_mode": self.fixed_mode, "unanswered": self.unanswered,
+            "unanswered_since": self.unanswered_since, "stopped": self.stopped,
+        }
+
+    def restore(self, state: dict[str, object]) -> None:
+        """Take up the back-off where :meth:`state` left it."""
+        self.level = int(state.get("level") or 0)
+        self._first = bool(state.get("first", True))
+        self.fixed_mode = bool(state.get("fixed_mode"))
+        self.unanswered = int(state.get("unanswered") or 0)
+        since = state.get("unanswered_since")
+        self.unanswered_since = float(since) if since is not None else None
+        self.stopped = bool(state.get("stopped"))
 
     def reset(self) -> None:
         """The user sent a message: back to the shortest interval, nothing unanswered."""

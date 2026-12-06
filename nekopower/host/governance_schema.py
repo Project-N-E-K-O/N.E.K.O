@@ -89,13 +89,20 @@ def build_limit_registry() -> dict[str, LimitSpec]:
     """Build the PR 3/4 registry of runtime-wired raisable numeric limits.
 
     ``dialogue_external_max_requests`` (``enforced_by="always"``) enforces its default
-    directly on every external turn in ``ExternalChannelAdapter.process_batch``.
+    directly on every external turn (``ExternalChannelAdapter._admit_dialogue_turn``).
     ``channel_daily_*`` (``enforced_by="budget_rule"``) provide temporary additive bonuses
     on top of enabled ``budget_rules`` matching that dimension in
     ``GovernanceEngine._check_budgets_conn`` (when no budget rule is configured for a
     dimension, no cap is enforced and ``default`` serves only as a reference baseline).
     PR 4/4 consolidation / cross-session / side-answer limit keys are registered in PR 4/4
     alongside their runtime enforcement sites.
+    ``session_messages_per_hour`` and ``session_asks_per_hour`` are the hourly caps on
+    ``message_session`` / ``ask_session`` of any session (task agent or messenger dialogue),
+    read in ``MessagingMixin`` with ``scope_key="global"``. ``session_ask_max_requests`` is
+    the request ceiling of the copy that answers an ``ask_session`` of a session that is not
+    a messenger dialogue (those use ``dialogue_ask_max_requests``), fixed when it is asked.
+    ``task_agent_max_concurrent`` is the number of task agents at work at the same time,
+    read where ``TaskAgentManager`` gives places (``_read_limit``).
     """
     specs = (
         LimitSpec(
@@ -179,6 +186,44 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             max_bonus=6.0,
             enforced_by="always",
         ),
+        LimitSpec(
+            key="session_messages_per_hour",
+            default=float(settings.SESSION_MESSAGES_PER_HOUR),
+            unit="count",
+            scope="global",
+            min_value=1.0,
+            max_bonus=80.0,
+            enforced_by="always",
+        ),
+        LimitSpec(
+            key="session_asks_per_hour",
+            default=float(settings.SESSION_ASKS_PER_HOUR),
+            unit="count",
+            scope="global",
+            min_value=1.0,
+            max_bonus=40.0,
+            enforced_by="always",
+        ),
+        LimitSpec(
+            key="session_ask_max_requests",
+            default=float(settings.SESSION_ASK_MAX_REQUESTS),
+            unit="requests",
+            scope="global",
+            min_value=1.0,
+            max_bonus=24.0,
+            enforced_by="always",
+        ),
+        LimitSpec(
+            key="task_agent_max_concurrent",
+            default=float(settings.TASK_AGENT_MAX_CONCURRENT),
+            unit="count",
+            scope="global",
+            min_value=1.0,
+            # Below ``DSH_SESSION_SLOTS`` (16) with the bonus at its most: a session that is
+            # closing still holds its slot while the next one starts.
+            max_bonus=5.0,
+            enforced_by="always",
+        ),
     )
     return {spec.key: spec for spec in specs}
 
@@ -230,7 +275,8 @@ CREATE TABLE IF NOT EXISTS budget_usage_ledger (
     dimension TEXT NOT NULL,
     amount REAL NOT NULL,
     recorded_at REAL NOT NULL,
-    reference_id TEXT NOT NULL DEFAULT ''
+    reference_id TEXT NOT NULL DEFAULT '',
+    lease_token TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS budget_usage_window ON budget_usage_ledger (dimension, scope_key, recorded_at);
 

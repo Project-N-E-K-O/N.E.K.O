@@ -999,6 +999,7 @@ class ChatFallbackDecisionAdapter(DecisionAdapter):
         decision_url: str = "",
         provider_type: str | None = None,
         timeout: float = 8.0,
+        api_protocol: str | None = None,
     ) -> DecisionResponse:
         from config import DECISION_CHAT_FALLBACK_MAX_TOKENS
         from utils.llm_client import create_chat_llm_async
@@ -1012,6 +1013,7 @@ class ChatFallbackDecisionAdapter(DecisionAdapter):
             timeout=timeout,
             max_retries=0,
             provider_type=provider_type,
+            api_protocol=api_protocol,
         )
         try:
             resp = await llm.ainvoke(messages)  # noqa: LLM_INPUT_BUDGET  # state is truncated to DECISION_STATE_MAX_TOKENS inside _build_messages.

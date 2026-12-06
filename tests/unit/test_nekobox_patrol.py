@@ -16,10 +16,9 @@ import pytest
 from tests.nekobox import probes, runctl
 from tests.nekobox.config import RunConfigError, load_run_config, parse_run_config
 from tests.nekobox.evals import patrol, report as report_module, scenarios, tasks as tasks_module
-from tests.nekobox.schedule import build_downtimes, build_schedule
-from tests.nekobox.simuser.ledger import Ledger
+from tests.nekobox.schedule import build_plan, summarize
 from tests.nekobox.simuser.persona import PersonaError, load_persona
-from tests.nekobox.simuser.simulated_user import TurnContext, build_turn_prompt
+from tests.nekobox.engine import preflight
 
 # ---------------------------------------------------------------------- scenarios
 
@@ -48,11 +47,10 @@ def test_every_shipped_scenario_plans_a_run_on_the_free_tier_with_speech_off(nam
     assert (config.neko.core_api, config.neko.assist_api, config.neko.free_route) == ("free", "free", "mainland")
     persona = load_persona(config.persona, calendar=config.calendar)
     assert config.start.weekday() == persona.starts_on_weekday and config.days <= persona.length_in_days
-    sessions = build_schedule(
-        config.routine, run_start=config.start, days=config.days, seed=config.seed,
-        close_linger_seconds=config.proactive.linger_seconds, walk_away_linger_seconds=config.routine.walk_away_linger_seconds,
-    )
-    downtimes, kept = build_downtimes(config.app_closed, sessions, run_start=config.start, days=config.days, seed=config.seed)
+    plan = build_plan(config, persona)
+    downtimes, kept = plan.downtimes, plan.sessions
+    # She sleeps in at the weekend, whatever the scenario.
+    assert summarize(kept, days=config.days)["weekend_sessions_before_9"] == 0
     assert kept, "a scenario without a single session tests nothing"
     asked_on = probes.probe_days(
         enabled=config.probes.enabled, days=config.probes.days, every_days=config.probes.every_days,
@@ -81,7 +79,8 @@ def test_the_specials_each_stress_what_they_say():
     crash = scenarios.load("crash_resume")
     assert crash.run_config().app_closed.crashes >= 2 and crash.interrupt == {"kill_after_day": 1}
     pictures = scenarios.load("image_heavy").run_config()
-    assert pictures.visuals.enabled and pictures.visuals.send_images and pictures.routine.noon_probability == 1.0
+    assert pictures.visuals.enabled and pictures.visuals.send_images
+    assert all(dict((slot[0], slot[3]) for slot in pictures.routine.day_slots(weekday))["noon"] == 1.0 for weekday in range(6))
 
 
 def _scenario(**changes):
@@ -171,19 +170,16 @@ def test_the_probes_section_of_a_run_configuration_is_checked():
             parse_run_config({"name": "x", "start": "2027-03-01T07:30:00", "probes": bad})
 
 
-def test_on_a_probe_turn_she_is_told_what_to_ask_about_and_not_to_give_it_away():
-    persona = load_persona("xiaoman")
-    context = TurnContext(
-        session_id="d05-evening", session_kind="evening", sim_now=dt.datetime(2027, 3, 5, 20, 30), sim_day=5, turn_index=2,
-        planned_turns=6, character_name="奈奈", probe={"fact_id": "d01-hamster-2", "expected": "汤圆今年一岁", "said_on_day": 1},
-    )
-    prompt, _offered = build_turn_prompt(persona, Ledger(persona), context, [])
-    asked = prompt.split("# 这一条")[1]
-    assert "汤圆今年一岁" in asked and "第 1 天说的" in asked and "不要把答案说出来" in asked
-    assert "大概还会聊" not in asked, "a question is not a moment to wind the session down"
-    context.probe = None
-    plain = build_turn_prompt(persona, Ledger(persona), context, [])[0].split("# 这一条")[1]
-    assert "汤圆今年一岁" not in plain and "大概还会聊" in plain
+def test_memory_questions_are_hers_now_and_a_configuration_that_asks_for_them_is_told_so():
+    # The engine no longer makes her ask: she tests NEKO's memory herself when she wants to. A configuration
+    # with probes on still loads (the shipped weekly one has them), and the run says what became of them.
+    pytest.importorskip("time_machine")  # the preflight refuses to go on without it
+    config = load_run_config("one_day")
+    config.probes.enabled = True
+    warnings = preflight(config, load_persona(config.persona))
+    assert any("say.checking" in warning and "min_age_days" in warning for warning in warnings)
+    config.probes.enabled = False
+    assert not any("say.checking" in warning for warning in preflight(config, load_persona(config.persona)))
 
 
 # ------------------------------------------------------------------------- patrol
@@ -191,7 +187,7 @@ def test_on_a_probe_turn_she_is_told_what_to_ask_about_and_not_to_give_it_away()
 
 def _report(run, total, parts, *, days=1, judge="model:m", issues=()):
     return {
-        "run": run, "format": report_module.REPORT_FORMAT, "judge_used": judge, "config": {"days": days},
+        "run": run, "format": report_module.REPORT_FORMAT, "judge_used": judge, "config": {"days": days, "plan_fingerprint": "plan"},
         "scores": {"total": total, "parts": {name: parts.get(name) for name in report_module.WEIGHTS}},
         "product_issues": [{"id": issue} for issue in issues], "cost_and_time": {"run_real_seconds": 600.0, "total_usd": 0.5},
     }
@@ -630,15 +626,20 @@ def test_a_baseline_whose_report_an_earlier_version_wrote_is_read_again_before_i
     earlier = {key: value for key, value in json.loads(path.read_bytes()).items() if key != "format"}
     path.write_bytes(json.dumps(earlier).encode("utf-8"))
     rebuilt = []
+    judges = []
 
-    def rebuild_report(run_dir, **_kwargs):
+    def rebuild_report(run_dir, **kwargs):
         rebuilt.append(run_dir.name)
+        judges.append(kwargs.get("prefer"))
         path.write_bytes(json.dumps({**earlier, "format": report_module.REPORT_FORMAT}).encode("utf-8"))
+        return {"run": run_dir.name, "judge_used": earlier.get("judge_used")}
 
     monkeypatch.setattr(patrol.pipeline, "rebuild_report", rebuild_report, raising=False)
     second = _go(patrolled, 60.0, {"retention_active": 0.5})
     # Built again with what is on file, then compared like any other.
     assert rebuilt == ["smoke-run1"] and second["baseline_report_rebuilt"] == "smoke-run1"
+    # With the judge the report was made with, not whoever judged most.
+    assert judges == [earlier.get("judge_used")]
     assert second["comparison"]["regressions"] == ["retention_active"] and second["exit_code"] == patrol.EXIT_REGRESSION
     third = _go(patrolled, 80.0, {"retention_active": 0.8})
     assert rebuilt == ["smoke-run1"] and "baseline_report_rebuilt" not in third, "a report of this make is read as it is"
@@ -658,3 +659,52 @@ def test_a_baseline_whose_report_an_earlier_version_wrote_is_read_again_before_i
     # A run that failed keeps the code that says so.
     patrolled["next"]["failure"] = "stack died"
     assert _go(patrolled, 10.0, {"retention_active": 0.1})["exit_code"] == patrol.EXIT_RUN_FAILED
+
+
+def test_a_baseline_built_again_keeps_its_judge_and_falls_back_when_that_judge_has_nothing_left(tmp_path, monkeypatch):
+    run_dir = tmp_path / "smoke-old"
+    report_path = tasks_module.eval_dir(run_dir) / report_module.REPORT_JSON
+    report_path.parent.mkdir(parents=True)
+    asked = []
+    left = {"mcp:claude": True}
+
+    def rebuild_report(run_dir, *, judge="auto", prefer=None):
+        asked.append(prefer)
+        used = prefer if prefer and left.get(prefer) else "model:m"
+        report_path.write_bytes(json.dumps({"run": run_dir.name, "format": report_module.REPORT_FORMAT, "judge_used": used}).encode("utf-8"))
+        return {"run": run_dir.name, "judge_used": used}
+
+    monkeypatch.setattr(patrol.pipeline, "rebuild_report", rebuild_report)
+
+    def old_report(judge):
+        report_path.write_bytes(json.dumps({"run": run_dir.name, "format": 1, "judge_used": judge}).encode("utf-8"))
+
+    # Its verdicts still stand: built again with the judge it was made with, and nothing to say about it.
+    old_report("mcp:claude")
+    said, result = [], {}
+    assert patrol._baseline_report(run_dir, result, said.append)["judge_used"] == "mcp:claude"
+    assert asked == ["mcp:claude"] and result["baseline_report_rebuilt"] == run_dir.name
+    assert not any("none of the verdicts" in line for line in said)
+    # None of them do any more: built with whoever judged most, and the patrol says so.
+    left["mcp:claude"] = False
+    old_report("mcp:claude")
+    said = []
+    assert patrol._baseline_report(run_dir, {}, said.append)["judge_used"] == "model:m"
+    assert asked[-1] == "mcp:claude" and any("none of the verdicts of mcp:claude" in line for line in said)
+    # A report made without a judge prefers none.
+    old_report(None)
+    patrol._baseline_report(run_dir, {}, said.append)
+    assert asked[-1] is None
+
+
+@pytest.mark.parametrize("name", ["weekly", "release"])
+def test_with_their_own_seed_the_days_kept_from_skipping_each_have_a_moment(name):
+    # Not drawing "a day without the app" does not by itself put a moment on a day: every slot of it could miss.
+    # With the scenario's own seed, every day it keeps has one, so the corrections of those days can be told.
+    config = scenarios.load(name).run_config()
+    plan = build_plan(config, load_persona(config.persona, calendar=config.calendar))
+    kept = set(config.routine.never_skip_days)
+    if all(value == 0 for value in config.routine.skip_day_probability):
+        kept |= set(range(1, config.days + 1))
+    days = {session.day for session in plan.sessions}
+    assert kept - set(config.app_closed.away_days) <= days

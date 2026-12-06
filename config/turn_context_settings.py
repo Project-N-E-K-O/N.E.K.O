@@ -51,6 +51,11 @@ TURN_CONTEXT_MAX_ITEMS_PER_KIND = 2
 TURN_CONTEXT_ITEM_MAX_TOKENS = 400
 """Token cap per injected entry, matching memory recall's RECALL_RENDER_ENTRY_MAX_TOKENS."""
 
+TURN_CONTEXT_PRIOR_MAX_LINES = 1
+"""Earlier wordings shown under one passively injected memory (recall_memory shows up to
+RECALL_PRIOR_MAX_LINES). Nobody asked for this memory, so it brings one line of history at most;
+the line comes out of the entry's own token allowance either way."""
+
 TURN_CONTEXT_RESIDENT_KNOWLEDGE_MAX_TOKENS = 2400
 """Resident in-session knowledge-token budget, independent of hot-switch history thresholds.
 - When full, evict the oldest block for new knowledge; subsequent request prefixes change once for the removed block."""
@@ -83,6 +88,8 @@ of the user's content words must appear in a memory, which must also include a r
 # Automatic threshold calibration: built-in small-talk probes score the material using the current semantic model to obtain
 # an irrelevant-small-talk score distribution. Threshold = upper background quantile + k × background spread (upper quantile − median),
 # then take the maximum with the tool threshold. Changing models/dimensions automatically recalibrates.
+# Exception: the memory rare-term route already has a shared rare term as evidence, so its bar is only the background
+# median (the base quantile), again never below the tool threshold.
 TURN_CONTEXT_CALIBRATION_HIGH_QUANTILE = 0.99
 TURN_CONTEXT_CALIBRATION_BASE_QUANTILE = 0.5
 TURN_CONTEXT_CALIBRATION_MIN_SAMPLES = 32

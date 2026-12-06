@@ -344,8 +344,14 @@ USER_PROFILE_RHYTHM_MIN_SAMPLES = 10
 """Minimum user-utterance timestamp samples required before surfacing an
 activity-rhythm summary in proactive prompts."""
 
-USER_PROFILE_ITEM_TEXT_MAX_TOKENS = 40
-"""Per-item text cap enforced when normalizing synthesized profile entries."""
+USER_PROFILE_ITEM_TEXT_MAX_TOKENS = 60
+"""Per-item text cap enforced when normalizing synthesized profile entries.
+
+The synthesis prompts ask for one short sentence per entry (about 30 CJK
+characters / 20 words, roughly 20 to 30 tokens); this cap leaves twice that
+as headroom. At 40, 15 to 23 percent of entries in recorded long runs were
+cut. Over-long entries are shortened at a sentence or clause boundary
+(``truncate_to_tokens_at_boundary``)."""
 
 USER_PROFILE_SYNTHESIS_CURRENT_MAX_TOKENS = 1200
 """Token budget for the serialized existing profile fed into synthesis."""
@@ -364,8 +370,13 @@ do not truncate mid-JSON-array and loop daily failures.
 USER_PROFILE_IDLE_CHECK_INTERVAL_SECONDS = 600
 """Minimum interval (seconds) between idle-loop user-profile disk scans."""
 
-USER_PROFILE_DIALOG_RENDER_MAX_TOKENS = 250
-"""Token budget for the main-dialog ``/new_dialog`` user profile slice."""
+USER_PROFILE_DIALOG_RENDER_MAX_TOKENS = 400
+"""Token budget for the main-dialog ``/new_dialog`` user profile slice.
+
+Was 250: in recorded long runs that was full from day 3 on (239 to 251
+tokens) while the profile held 15 to 21 entries of these three groups, so
+only 8 to 10 reached the dialog, the less recently updated half never. At
+400 most of them fit, all once entries follow the one-short-sentence rule."""
 
 USER_PROFILE_PROACTIVE_P1_RENDER_MAX_TOKENS = 200
 """Token budget for the proactive Phase 1 (interests/fatigue) profile slice."""
@@ -452,6 +463,30 @@ RECALL_RENDER_ENTRY_MAX_TOKENS = 400
 RECALL_RENDER_LINE_OVERHEAD_TOKENS = 40
 RECALL_RENDER_LINE_SEPARATOR_TOKENS = 1  # "\n": gap cost in take_lines_within_token_budget.
 RECALL_RENDER_TOTAL_MAX_TOKENS = 2204
+# Budget for a whole-window listing (HYBRID_RECALL_WINDOW_LIST_MAX), header included.
+# The memory server renders the listing in every locale against this budget less the slack
+# below and ranks the window as before when any locale would drop a line, so the cap never
+# cuts a day in half. The three recorded windowed calls (18-24 entries) rendered to 766-962
+# tokens; 4000 leaves room for 30 longer ones.
+RECALL_RENDER_WINDOW_LIST_MAX_TOKENS = 4000
+# The main side renders a moment after the server's check; a relative-date label changing
+# in between (a day rolling over) must not push the last line out.
+RECALL_RENDER_WINDOW_LIST_SLACK_TOKENS = 50
+
+# ── What a recalled entry replaced ("prior" lines) ──────────────────────────
+# A recalled reflection or persona entry that replaced an earlier wording shows that wording,
+# with the day it was replaced, on a line of its own under the entry (memory.recall_prior
+# picks them, memory.recall_render lays them out). The lines come out of the entry's own
+# allowance (RECALL_RENDER_ENTRY_MAX_TOKENS + RECALL_RENDER_LINE_OVERHEAD_TOKENS): the entry's
+# line is laid out first, and a prior line that no longer fits is cut or left out, so an entry
+# with prior lines is never longer than one without could already be.
+RECALL_PRIOR_MAX_LINES = 2
+# Cap on one earlier wording. Reflections and persona entries run 30-80 tokens; 160 holds a
+# long merged one whole without letting it take over the entry.
+RECALL_PRIOR_TEXT_MAX_TOKENS = 160
+# A prior line is left out rather than cut below this much of its wording: a label followed
+# by three words tells the model nothing.
+RECALL_PRIOR_TEXT_MIN_TOKENS = 12
 
 # ── Scoped batch extraction (segments form of write path /scoped_history) ────
 # Member memory extraction previously scaled with speaker count: one subject = one LLM
@@ -666,6 +701,12 @@ _assert_activity_bonus_reachable()
 HYBRID_RECALL_BUDGET_EACH = 4            # Per-channel (BM25 / embedding) top-K cap.
 HYBRID_RECALL_BUDGET_TOTAL = 8           # Total cap after RRF fusion (deduplicate both channels and take top N by score).
 HYBRID_RECALL_TIME_BUDGET = 8            # Maximum nearest entries returned for temporal recall (recall_memory time parameter).
+# The main chat's recall_memory with a time window: a window holding at most this many
+# entries comes back whole, oldest first, instead of the few best matches (owner decision
+# 2026-12-06). Asked "what did I do the evening before last", the query has no words to rank
+# by: in recorded runs the right entry sat 14th-18th of 20-26 in-window entries, outside the
+# top four per channel. Larger windows, and every other /query_memory caller, keep ranking.
+HYBRID_RECALL_WINDOW_LIST_MAX = 30
 HYBRID_RECALL_COSINE_THRESHOLD = 0.3     # cosine below threshold is irrelevant.
 HYBRID_RECALL_BM25_THRESHOLD = 0.1       # BM25 below threshold is irrelevant (retain small-pool exact matches).
 HYBRID_RECALL_RRF_K = 60                 # RRF constant (k=60, Elastic / OpenSearch default).
@@ -1456,6 +1497,45 @@ NEGATIVE_KEYWORD_CHECK_CONTEXT_ITEMS = 3
 - Purpose: memory_server._amaybe_trigger_negative_keyword_hook takes the final N
   user messages as LLM context.
 - Upstream: conversation stream."""
+
+# Ban-topic directive confirmation (memory/directive_extraction.py). Runs only
+# for user messages that hit prompts_directives.has_explicit_ban_cue (~0.6% of
+# messages), in the memory server's post-turn background task.
+USER_DIRECTIVE_EXTRACTION_MODEL_TIER = "recognition"
+"""Tier for the directive confirmation call: short, latency-tolerant, cheap."""
+
+USER_DIRECTIVE_EXTRACTION_FALLBACK_MODEL_TIER = "conversation"
+"""Tier tried when the recognition tier is unusable (no model / no key, e.g.
+a local deployment that leaves recognition empty) or its call fails.
+When both fail the turn records nothing (fail-open)."""
+
+USER_DIRECTIVE_EXTRACTION_MAX_MESSAGES = 3
+"""Most user messages judged in one call (the latest cue hits of the turn)."""
+
+USER_DIRECTIVE_EXTRACTION_MESSAGE_MAX_TOKENS = 200
+"""Token cap for each judged user message.
+- Upstream: raw user text (typed or ASR); a ban request is one short sentence,
+  so this only bites on pasted walls of text."""
+
+USER_DIRECTIVE_EXTRACTION_CONTEXT_LINES = 4
+"""Most recent conversation lines (both speakers) shown as context, so the model
+can tell a joke or idiom from a request and resolve "别提这个了"."""
+
+USER_DIRECTIVE_EXTRACTION_CONTEXT_LINE_MAX_TOKENS = 120
+"""Token cap for each context line (character replies can be long)."""
+
+USER_DIRECTIVE_EXTRACTION_CONTEXT_MAX_TOKENS = 400
+"""Token cap for the whole context block; the newest lines are kept."""
+
+USER_DIRECTIVE_EXTRACTION_MAX_OUTPUT_TOKENS = 128
+"""Output cap: at most three short terms in a tiny JSON object."""
+
+USER_DIRECTIVE_EXTRACTION_TIMEOUT_SECONDS = 15.0
+"""Per-tier timeout. Background work, never on the reply path; a slow tier is
+abandoned and the fallback tier tried within the same post-turn task."""
+
+USER_DIRECTIVE_EXTRACTION_MAX_TERMS = 3
+"""Most terms stored from one call; extra entries in the model output are ignored."""
 
 # §3.9 merge-on-promote throttling (used by PR-3).
 EVIDENCE_PROMOTE_RETRY_BACKOFF_MINUTES = 30      # Consecutive failure throttling window.

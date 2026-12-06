@@ -1080,12 +1080,16 @@ function switchTab(platformKey, btnElement, isReRender = false) {
 
     // 更新提交按钮文本
     const submitText = document.getElementById('submit-text');
-    if (submitText) {
-        const translatedText = config.authMode === 'deviceCode'
-            ? safeT('cookiesLogin.twitchAuth.start', '开始 Twitch 授权')
-            : safeT('cookiesLogin.saveConfig', '保存配置');
-        submitText.textContent = `${config.name} ${translatedText}`;
+    if (submitText) submitText.textContent = submitButtonLabel(config);
+}
+
+// 提交按钮的常态文案。设备码授权的文案自己就带平台名（「开始 Twitch 授权」），
+// 再在前面拼一次平台名就成了「Twitch 开始 Twitch 授权」；保存配置那种照旧拼平台名。
+function submitButtonLabel(config) {
+    if (config.authMode === 'deviceCode') {
+        return safeT('cookiesLogin.twitchAuth.start', '开始 Twitch 授权');
     }
+    return `${config.name} ${safeT('cookiesLogin.saveConfig', '保存配置')}`;
 }
 
 function twitchClientId() {
@@ -1337,11 +1341,7 @@ async function submitCurrentCookie() {
     } finally {
         releaseSubmitButtonLock(submitLock);
         if (submitText && currentPlatform === submittedPlatform) {
-            const activeConfig = PLATFORM_CONFIG[submittedPlatform];
-            const translatedText = activeConfig.authMode === 'deviceCode'
-                ? safeT('cookiesLogin.twitchAuth.start', '开始 Twitch 授权')
-                : safeT('cookiesLogin.saveConfig', '保存配置');
-            submitText.textContent = `${activeConfig.name} ${translatedText}`;
+            submitText.textContent = submitButtonLabel(PLATFORM_CONFIG[submittedPlatform]);
         }
     }
 }

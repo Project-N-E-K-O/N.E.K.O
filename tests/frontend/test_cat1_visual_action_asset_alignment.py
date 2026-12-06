@@ -10,23 +10,23 @@ APPEARANCE_ROOT = (
 )
 IDLE_ASSET = APPEARANCE_ROOT / "idle/cat-idle-cat1.webp"
 VISUAL_ACTIONS = (
-    ("cat-idle-cat1-happy.webp", "normal", (512, 512), 4040),
-    ("cat-idle-cat1-touch.webp", "normal", (512, 512), 6040),
-    ("cat-idle-cat1-cos-1.webp", "normal", (512, 512), 4040),
-    ("cat-idle-cat1-change.webp", "normal", (512, 512), 6040),
-    ("cat-idle-cat1-cos-2.webp", "normal", (512, 512), 6040),
-    ("cat-idle-cat1-eat-2.webp", "normal", (512, 512), 5040),
-    ("cat-idle-cat1-eat-3.webp", "normal", (512, 512), 4040),
-    ("cat-idle-cat1-laugh.webp", "normal", (512, 512), 4040),
-    ("cat-idle-cat1-lion_dance.webp", "tall-bottom", (512, 704), 4040),
-    ("cat-idle-cat1-love-1.webp", "normal", (512, 512), 4040),
-    ("cat-idle-cat1-mouse.webp", "wide-centered", (896, 512), 5040),
-    ("cat-idle-cat1-oiia.webp", "normal", (512, 512), 1960),
-    ("cat-idle-cat1-wave.webp", "normal", (512, 512), 4040),
-    ("cat-idle-cat1-sad-1.webp", "normal", (512, 512), 4040),
-    ("cat-idle-cat1-scared.webp", "normal", (512, 512), 4040),
-    ("cat-idle-cat1-stroke.webp", "normal", (512, 512), 7980),
-    ("cat-idle-cat1-wagging.webp", "normal", (512, 512), 4040),
+    ("cat-idle-cat1-happy.webp", "normal", (256, 256), 4040),
+    ("cat-idle-cat1-touch.webp", "normal", (256, 256), 6040),
+    ("cat-idle-cat1-cos-1.webp", "normal", (256, 256), 4040),
+    ("cat-idle-cat1-change.webp", "normal", (256, 256), 6040),
+    ("cat-idle-cat1-cos-2.webp", "normal", (256, 256), 6040),
+    ("cat-idle-cat1-eat-2.webp", "normal", (256, 256), 5040),
+    ("cat-idle-cat1-eat-3.webp", "normal", (256, 256), 4040),
+    ("cat-idle-cat1-laugh.webp", "normal", (256, 256), 4040),
+    ("cat-idle-cat1-lion_dance.webp", "tall-bottom", (256, 352), 4040),
+    ("cat-idle-cat1-love-1.webp", "normal", (256, 256), 4040),
+    ("cat-idle-cat1-mouse.webp", "wide-centered", (448, 256), 5040),
+    ("cat-idle-cat1-oiia.webp", "normal", (256, 256), 1960),
+    ("cat-idle-cat1-wave.webp", "normal", (256, 256), 4040),
+    ("cat-idle-cat1-sad-1.webp", "normal", (256, 256), 4040),
+    ("cat-idle-cat1-scared.webp", "normal", (256, 256), 4040),
+    ("cat-idle-cat1-stroke.webp", "normal", (256, 256), 7980),
+    ("cat-idle-cat1-wagging.webp", "normal", (256, 256), 4040),
 )
 
 
@@ -44,10 +44,10 @@ def _edge_frame_alpha_boxes(asset: Path) -> tuple[tuple[int, int, int, int], ...
 def _map_to_cat1_box(
     box: tuple[int, int, int, int], layout: str
 ) -> tuple[float, float, float, float]:
-    # Both compensated layouts render at one source pixel per 1/512 of the
+    # Both compensated layouts render at one source pixel per 1/256 of the
     # normal CAT1 box. The overflow is centered horizontally or bottom-aligned.
-    offset_x = -192 if layout == "wide-centered" else 0
-    offset_y = -192 if layout == "tall-bottom" else 0
+    offset_x = -96 if layout == "wide-centered" else 0
+    offset_y = -96 if layout == "tall-bottom" else 0
     left, top, right, bottom = box
     return (
         left + offset_x,

@@ -49,7 +49,7 @@
             "storageChanged": "서버 데이터 디렉터리가 변경되었습니다. 아바타 편집기를 다시 연 후 저장하세요."
         }
     },
-    "chatSync": {"setupNeedsSave":"{{name}}의 동기화 설정을 확인한 후 캐릭터를 다시 저장하세요.","title":"채팅 동기화","close":"닫기","pending":"등록된 업로드 대기: {{originals}}개, 삭제 대기: {{deletions}}개.","working":"처리 중…","loginRequired":"커뮤니티 계정에 로그인한 후 다시 시도하세요.","unknownTime":"원래 시간 알 수 없음","userLabel":"나","profileConflict":"사용할 캐릭터 설정 선택","profileRenamePending":"캐릭터 이름 변경 확인","profileLocal":"이 기기의 설정","profileRemote":"클라우드 설정","profileUseLocal":"기기 설정 업로드","profileUseRemote":"클라우드 설정 사용","profileRenameConfirm":"{{oldName}}을(를) {{newName}}(으)로 바꾸고 클라우드 설정 전체를 사용할까요?","profileChanged":"설정이 바뀌었거나 동기화를 사용할 수 없습니다. 두 버전을 보관하고 다시 확인하세요.","profileUploadConfirm":"{{name}}의 저장한 설정을 업로드할까요?","profileUnsupported":"아직 동기화할 수 없는 항목이 있습니다. 기기에 저장한 내용은 유지됩니다.","profileSaveFailed":"설정 동기화를 완료하지 못했습니다. 저장한 내용과 두 버전은 유지됩니다.","profileName":"이름","profileNickname":"별명","profileSetting":"원본 설정","profileStyle":"말투","cloudImport":"클라우드에서 캐릭터 생성","cloudEmpty":"클라우드에 캐릭터가 없습니다.","cloudProfileEmpty":"이 캐릭터의 설정은 아직 게시되지 않았습니다.","cloudCreate":"이 기기에 생성","cloudExisting":"{{name}}이(가) 이미 있습니다. 현재 동기화 설정을 유지합니다.","cloudCreated":"{{name}}을(를) 생성하고 연결했습니다.","cloudNameConflict":"같은 이름의 캐릭터가 있습니다. 먼저 기기의 캐릭터 이름을 바꾸거나 가져오기를 취소하세요.","profileNeedsBinding":"캐릭터 편집 화면에서 동기화 스위치를 켜고 저장하여 캐릭터를 연결하세요.","writerRecoveryRequired":"이 설치의 확인이 필요하여 동기화가 일시 중지되었습니다. 로컬 채팅은 계속 사용할 수 있습니다.","recoverWriter":"확인 후 동기화 복구","recoveryChecked":"확인이 완료되었습니다. 캐릭터 편집 화면에서 동기화 스위치를 켜고 저장하면 캐릭터와 이전 채팅의 동기화를 계속할 수 있습니다.","recoveryCloudCopiesKept":"이 기기에서 이전에 삭제한 메시지 {{count}}개는 더 이상 클라우드에 삭제를 동기화할 수 없습니다. 클라우드에 사본이 있으면 그대로 유지됩니다.","moreOptions":"추가 설정","newRoleSync":"캐릭터 설정과 최근 기억","newSyncFailed":"캐릭터는 기기에 저장했습니다. 동기화 설정은 아직 완료되지 않았습니다. 나중에 다시 시도하세요.","syncChoiceSaved":"캐릭터를 저장하고 동기화 설정을 업데이트했습니다.","recoverWriterHelp":"동기화 확인 및 복구 안내","recoverWriterTooltip":"백업 복원, 동기화 데이터 복사 또는 쓰기 중단으로 이전 동기화 상태를 확인할 수 없을 때 사용합니다. 계정, 캐릭터 연결 및 클라우드 기록을 대조하여 중복 업로드나 삭제한 채팅의 복원을 방지합니다. 평소에는 조작할 필요가 없습니다.","recoveryNotRequired":"현재 확인이 필요하지 않습니다.","errorDetail":"{{message}} 오류 코드: {{code}}.","errorAccountMismatch":"현재 클라우드 ID가 이 캐릭터에 저장된 소유자와 다릅니다. 커뮤니티 계정을 확인하세요. 계속 같은 계정을 사용했다면 이전 연결을 조사하고 복구해야 하며, 반복 재시도로는 해결되지 않습니다. 로컬 채팅은 보존됩니다.","errorWriterRecovery":"이전 동기화 기록을 확인해야 합니다. 추가 설정에서 동기화 확인 및 복구를 실행하고, 성공하면 동기화를 켠 상태로 캐릭터를 다시 저장하세요.","errorSessionChanged":"작업 중 로그인 상태가 변경되었습니다. 현재 커뮤니티 계정을 확인하고 다시 시도하세요.","errorSessionUnavailable":"저장된 로그인 상태를 일시적으로 확인할 수 없습니다. 연결을 확인하고 다시 시도하세요. 계속 실패하면 계정 페이지에서 다시 로그인하세요.","errorRecentWriteUnconfirmed":"이 캐릭터의 최근 기억 동기화가 중지되었습니다. 마지막 쓰기가 완료되었는지 확인할 수 없습니다. 채팅과 로컬 기억에는 영향이 없습니다.","errorRecentFileUnreadable":"이 캐릭터의 최근 기억 파일이 손상되어 읽을 수 없으므로 최근 기억 동기화를 일시 중지했습니다. 파일을 다시 읽을 수 있게 되면 자동으로 재개됩니다.","errorNetwork":"동기화 서비스에 연결할 수 없거나 요청 시간이 초과되었습니다. 연결을 확인하고 다시 시도하세요. 로컬 채팅과 대기 작업은 보존됩니다.","errorRetryLater":"동기화 서비스가 요청을 제한하거나 재시도 대기 중입니다. 나중에 다시 시도하세요. 반복 클릭해도 대기 시간이 줄어들지 않습니다.","errorServiceRejected":"동기화 서비스가 요청을 거부했습니다. 나중에 다시 시도하고, 계속 실패하면 이 오류 코드를 알려 주세요.","errorBindingChanged":"캐릭터 또는 동기화 연결이 변경되었습니다. 편집기를 다시 열어 캐릭터와 동기화 스위치를 확인한 후 저장하세요.","errorProfileChanged":"저장된 캐릭터 설정이 변경되었습니다. 편집기를 다시 열어 설정을 확인하고 동기화 설정을 다시 저장하세요.","errorUnknown":"동기화를 완료하지 못했습니다. 추가 설정을 다시 열어 재시도해 주세요. 계속 실패하면 실패한 작업 단계를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","errorLongTermCapacity":"이번 장기 기억 스냅샷은 20,000개 항목을 초과하여 동기화되지 않았습니다. 로컬 기억은 모두 유지됩니다. 이후 기억이 업데이트되면 다시 시도합니다.","errorLongTermEvidenceCapacity":"장기 기억의 정정 기록 또는 확인 기록이 20,000개를 초과하여 이번에는 동기화되지 않았습니다. 로컬 기억은 모두 유지됩니다. 기억을 정리하는 기기가 가장 오래된 기록을 정리하고 그 내용이 동기화되면 자동으로 다시 진행됩니다.","noticeLongTermEvidenceTrimmed":"장기 기억의 정정 기록 또는 확인 기록이 너무 많아져 가장 오래된 기록을 자동으로 삭제했습니다. 별도의 조치는 필요하지 않습니다. 이 알림은 7일 동안 표시됩니다.","errorLongTermPending":"장기 기억 처리 대기 중: 아직 적용되지 않은 클라우드 스냅샷이 있습니다. 로컬 기억과 클라우드 근거는 보존됩니다. 기존 재시도를 계속하는 동안 업로드는 대기합니다.","errorArchiveSubject":"장기 기억 동기화가 일시 중지되었습니다. 오래된 프로필 보관 기록의 대상이 확인되지 않습니다. 로컬 기록은 보존됩니다. 대상 정보나 원본 이벤트가 포함된 백업을 복원한 후 다시 시도하세요.","errorUnavailable":"동기화를 일시적으로 사용할 수 없으며 원인은 아직 확인되지 않았습니다. 나중에 다시 시도하고 계속되면 오류 코드를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","errorInternal":"내부 오류로 이 항목의 동기화를 완료하지 못했습니다. 오류 코드와 실패한 작업 단계를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","channelRecent":"최근 채팅","channelLongTerm":"장기 기억","channelProfile":"캐릭터 정보","channelModel":"모델","channelStatus":"{{channel}}: {{status}}","channelSuccess":"최근 동기화 성공","channelWaiting":"동기화 대기 중","channelError":"확인 필요","channelDisabled":"동기화 꺼짐","channelPaused":"일시 중지됨"},
+    "chatSync": {"setupNeedsSave":"{{name}}의 동기화 설정을 확인한 후 캐릭터를 다시 저장하세요.","title":"채팅 동기화","close":"닫기","pending":"등록된 업로드 대기: {{originals}}개, 삭제 대기: {{deletions}}개.","working":"처리 중…","loginRequired":"커뮤니티 계정에 로그인한 후 다시 시도하세요.","unknownTime":"원래 시간 알 수 없음","userLabel":"나","profileConflict":"사용할 캐릭터 설정 선택","profileRenamePending":"캐릭터 이름 변경 확인","profileLocal":"이 기기의 설정","profileRemote":"클라우드 설정","profileUseLocal":"기기 설정 업로드","profileUseRemote":"클라우드 설정 사용","profileRenameConfirm":"{{oldName}}을(를) {{newName}}(으)로 바꾸고 클라우드 설정 전체를 사용할까요?","profileChanged":"설정이 바뀌었거나 동기화를 사용할 수 없습니다. 두 버전을 보관하고 다시 확인하세요.","profileUploadConfirm":"{{name}}의 저장한 설정을 업로드할까요?","profileUnsupported":"아직 동기화할 수 없는 항목이 있습니다. 기기에 저장한 내용은 유지됩니다.","profileSaveFailed":"설정 동기화를 완료하지 못했습니다. 저장한 내용과 두 버전은 유지됩니다.","profileName":"이름","profileNickname":"별명","profileSetting":"원본 설정","profileStyle":"말투","cloudImport":"클라우드에서 캐릭터 생성","cloudEmpty":"클라우드에 캐릭터가 없습니다.","cloudProfileEmpty":"이 캐릭터의 설정은 아직 게시되지 않았습니다.","cloudCreate":"이 기기에 생성","cloudExisting":"{{name}}이(가) 이미 있습니다. 현재 동기화 설정을 유지합니다.","cloudCreated":"{{name}}을(를) 생성하고 연결했습니다.","cloudNameConflict":"같은 이름의 캐릭터가 있습니다. 먼저 기기의 캐릭터 이름을 바꾸거나 가져오기를 취소하세요.","profileNeedsBinding":"캐릭터 편집 화면에서 동기화 스위치를 켜고 저장하여 캐릭터를 연결하세요.","writerRecoveryRequired":"이 설치의 확인이 필요하여 동기화가 일시 중지되었습니다. 로컬 채팅은 계속 사용할 수 있습니다.","recoverWriter":"확인 후 동기화 복구","recoveryChecked":"확인이 완료되었습니다. 캐릭터 편집 화면에서 동기화 스위치를 켜고 저장하면 캐릭터와 이전 채팅의 동기화를 계속할 수 있습니다.","recoveryCloudCopiesKept":"이 기기에서 이전에 삭제한 메시지 {{count}}개는 더 이상 클라우드에 삭제를 동기화할 수 없습니다. 클라우드에 사본이 있으면 그대로 유지됩니다.","moreOptions":"추가 설정","newRoleSync":"캐릭터 설정과 최근 기억","newSyncFailed":"캐릭터는 기기에 저장했습니다. 동기화 설정은 아직 완료되지 않았습니다. 나중에 다시 시도하세요.","syncChoiceSaved":"캐릭터를 저장하고 동기화 설정을 업데이트했습니다.","recoverWriterHelp":"동기화 확인 및 복구 안내","recoverWriterTooltip":"백업 복원, 동기화 데이터 복사 또는 쓰기 중단으로 이전 동기화 상태를 확인할 수 없을 때 사용합니다. 계정, 캐릭터 연결 및 클라우드 기록을 대조하여 중복 업로드나 삭제한 채팅의 복원을 방지합니다. 평소에는 조작할 필요가 없습니다.","recoveryNotRequired":"현재 확인이 필요하지 않습니다.","errorDetail":"{{message}} 오류 코드: {{code}}.","errorAccountMismatch":"현재 클라우드 ID가 이 캐릭터에 저장된 소유자와 다릅니다. 커뮤니티 계정을 확인하세요. 계속 같은 계정을 사용했다면 이전 연결을 조사하고 복구해야 하며, 반복 재시도로는 해결되지 않습니다. 로컬 채팅은 보존됩니다.","errorWriterRecovery":"이전 동기화 기록을 확인해야 합니다. 추가 설정에서 동기화 확인 및 복구를 실행하고, 성공하면 동기화를 켠 상태로 캐릭터를 다시 저장하세요.","errorSessionChanged":"작업 중 로그인 상태가 변경되었습니다. 현재 커뮤니티 계정을 확인하고 다시 시도하세요.","errorSessionUnavailable":"저장된 로그인 상태를 일시적으로 확인할 수 없습니다. 연결을 확인하고 다시 시도하세요. 계속 실패하면 계정 페이지에서 다시 로그인하세요.","errorRecentWriteUnconfirmed":"이 캐릭터의 최근 기억 동기화가 중지되었습니다. 마지막 쓰기가 완료되었는지 확인할 수 없습니다. 채팅과 로컬 기억에는 영향이 없습니다.","errorRecentFileUnreadable":"이 캐릭터의 최근 기억 파일이 손상되어 읽을 수 없으므로 최근 기억 동기화를 일시 중지했습니다. 파일을 다시 읽을 수 있게 되면 자동으로 재개됩니다.","errorNetwork":"동기화 서비스에 연결할 수 없거나 요청 시간이 초과되었습니다. 연결을 확인하고 다시 시도하세요. 로컬 채팅과 대기 작업은 보존됩니다.","errorRetryLater":"동기화 서비스가 요청을 제한하거나 재시도 대기 중입니다. 나중에 다시 시도하세요. 반복 클릭해도 대기 시간이 줄어들지 않습니다.","errorServiceRejected":"동기화 서비스가 요청을 거부했습니다. 나중에 다시 시도하고, 계속 실패하면 이 오류 코드를 알려 주세요.","errorBindingChanged":"캐릭터 또는 동기화 연결이 변경되었습니다. 편집기를 다시 열어 캐릭터와 동기화 스위치를 확인한 후 저장하세요.","errorProfileChanged":"저장된 캐릭터 설정이 변경되었습니다. 편집기를 다시 열어 설정을 확인하고 동기화 설정을 다시 저장하세요.","errorUnknown":"동기화를 완료하지 못했습니다. 추가 설정을 다시 열어 재시도해 주세요. 계속 실패하면 실패한 작업 단계를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","errorLongTermCapacity":"이번 장기 기억 스냅샷은 20,000개 항목을 초과하여 동기화되지 않았습니다. 로컬 기억은 모두 유지됩니다. 이후 기억이 업데이트되면 다시 시도합니다.","errorLongTermEvidenceCapacity":"장기 기억의 정정 기록 또는 확인 기록이 20,000개를 초과하여 이번에는 동기화되지 않았습니다. 로컬 기억은 모두 유지됩니다. 기억을 정리하는 기기가 가장 오래된 기록을 정리하고 그 내용이 동기화되면 자동으로 다시 진행됩니다.","noticeLongTermEvidenceTrimmed":"장기 기억의 정정 기록 또는 확인 기록이 너무 많아져 가장 오래된 기록을 자동으로 삭제했습니다. 별도의 조치는 필요하지 않습니다. 이 알림은 7일 동안 표시됩니다.","errorLongTermPending":"장기 기억 처리 대기 중: 아직 적용되지 않은 클라우드 스냅샷이 있습니다. 로컬 기억과 클라우드 근거는 보존됩니다. 기존 재시도를 계속하는 동안 업로드는 대기합니다.","errorArchiveSubject":"장기 기억 동기화가 일시 중지되었습니다. 오래된 페르소나 보관 기록의 대상이 확인되지 않습니다. 로컬 기록은 보존됩니다. 대상 정보나 원본 이벤트가 포함된 백업을 복원한 후 다시 시도하세요.","errorUnavailable":"동기화를 일시적으로 사용할 수 없으며 원인은 아직 확인되지 않았습니다. 나중에 다시 시도하고 계속되면 오류 코드를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","errorInternal":"내부 오류로 이 항목의 동기화를 완료하지 못했습니다. 오류 코드와 실패한 작업 단계를 알려 주세요. 로컬 채팅과 대기 중인 작업은 유지됩니다.","channelRecent":"최근 채팅","channelLongTerm":"장기 기억","channelProfile":"캐릭터 정보","channelModel":"모델","channelStatus":"{{channel}}: {{status}}","channelSuccess":"최근 동기화 성공","channelWaiting":"동기화 대기 중","channelError":"확인 필요","channelDisabled":"동기화 꺼짐","channelPaused":"일시 중지됨"},
     "instanceAccess": {"title":"NEKO 연결","description":"서버 소유자가 제공한 인스턴스 접근 키를 입력하세요. 이 기기는 연결을 30일 동안 기억합니다.","key":"인스턴스 접근 키","keyHelp":"N.E.K.O.를 실행하는 컴퓨터의 데스크톱 앱에 원격 접속 설정이 있는 경우, 해당 컴퓨터의 시스템 트레이에서 설정 → 고급 → 원격 접속을 열고 키 복사를 선택하세요.","connect":"연결","failed":"연결이 거부되었습니다. 키를 확인하고 다시 시도하세요.","httpsRequired":"HTTPS 또는 신뢰할 수 있는 HTTPS 터널로 연결하세요.","insecureWarning":"이 연결은 암호화되지 않았습니다(HTTP). 같은 네트워크 경로의 다른 사람이 키와 세션을 볼 수 있습니다. 가능하면 HTTPS를 사용하세요."},
     "common": {
         "load": "로드",
@@ -118,13 +118,13 @@
     "contextPrompt": {
         "play": {
             "title": "같이 화면 봐도 될까?",
-            "message": "게임 / 영상 보는 중이구나. 자발적 말걸기의 화면 공유를 켜면 지금 화면에 맞춰 같이 떠들고 태클도 걸 수 있어. 켤까?",
+            "message": "게임 / 영상 보는 중이구나. 먼저 말 걸기의 화면 공유를 켜면 지금 화면에 맞춰 같이 떠들고 태클도 걸 수 있어. 켤까?",
             "accept": "응, 켜줘",
             "decline": "지금은 됐어"
         },
         "work": {
             "title": "조용히 하고 화면도 안 볼까?",
-            "message": "집중해서 일하는 것 같네. 자발적 말걸기의 화면 공유 소스를 끌 수 있어. 방해도 안 되고 훔쳐보는 것처럼 보이지도 않게. 끌까?",
+            "message": "집중해서 일하는 것 같네. 먼저 말 걸기의 화면 공유 소스를 끌 수 있어. 방해도 안 되고 훔쳐보는 것처럼 보이지도 않게. 끌까?",
             "accept": "응, 화면 공유 꺼줘",
             "decline": "아니, 그대로 둬"
         },
@@ -337,8 +337,8 @@
         "contentFolderPlaceholder": "로컬 항목에서 얻은 콘텐츠 폴더 경로",
         "previewImagePath": "미리보기 이미지 경로 *",
         "previewImagePlaceholder": "미리보기 이미지를 선택하거나 로컬 아이템에서 자동 획득",
-        "previewImageSizeHint": "참고: Steam 미리보기 이미지 크기는 1MB 미만이어야 합니다. 워크숍 폴더 외부의 로컬 이미지는 '파일 선택'을 사용하세요.",
-        "uploadInstructions": "먼저 '로컬 항목 관리' 섹션에서 게시되지 않은 항목을 선택한 다음 '워크샵에 업로드' 버튼을 클릭하세요. 콘텐츠 폴더 경로와 미리보기 이미지 경로가 자동으로 채워집니다.",
+        "previewImageSizeHint": "참고: Steam 미리보기 이미지 크기는 1MB 미만이어야 합니다. 창작마당 폴더 외부의 로컬 이미지는 '파일 선택'을 사용하세요.",
+        "uploadInstructions": "먼저 '로컬 항목 관리' 섹션에서 게시되지 않은 항목을 선택한 다음 '창작마당에 업로드' 버튼을 클릭하세요. 콘텐츠 폴더 경로와 미리보기 이미지 경로가 자동으로 채워집니다.",
         "unnamedItem": "이름이 없는 항목",
         "unknownItem": "알 수 없는 항목",
         "unknownAuthor": "알 수 없는 작성자",
@@ -478,7 +478,7 @@
         "uploadTime": "업로드 시간",
         "workshopItemId": "아이템 ID",
         "viewSnapshot": "업로드된 버전 보기",
-        "updateToWorkshop": "워크샵 업데이트",
+        "updateToWorkshop": "창작마당 업데이트",
         "uploadedVersionSnapshot": "업로드된 버전 스냅샷",
         "snapshotDescription": "설명",
         "snapshotTags": "태그",
@@ -496,7 +496,7 @@
         "applySyncDataError": "동기화 데이터 적용 오류: {{error}}",
         "selectFolderFailed": "폴더를 선택하지 못했습니다: {{error}}",
         "findPreviewImageFailed": "미리보기 이미지를 찾지 못했습니다: {{error}}",
-        "workshopComparisonFailed": "워크샵 비교 실패: {{error}}",
+        "workshopComparisonFailed": "창작마당 비교 실패: {{error}}",
         "getWorkshopItemsFailed": "창작마당 아이템을 가져오지 못했습니다: {{error}}",
         "checkUploadMarkerFailed": "업로드 마커 파일을 확인하지 못했습니다: {{error}}",
         "prepareUploadFailed": "업로드 준비 실패: {{error}}",
@@ -523,7 +523,7 @@
         "loadCharacterCardsFromFolderFailed": "Character_cards 폴더에서 캐릭터 카드를 로드하지 못했습니다: {{error}}",
         "parseFileFailed": "{{file}} 파일을 구문 분석하지 못했습니다: {{error}}",
         "getModelFileListFailed": "{{modelName}} 모델의 파일 ​​목록을 가져오지 못했습니다: {{error}}",
-        "getWorkshopStatusFailed": "워크샵 상태를 가져오지 못했습니다: {{error}}",
+        "getWorkshopStatusFailed": "창작마당 상태를 가져오지 못했습니다: {{error}}",
         "characterCardLoaded": "캐릭터 카드 로드됨",
         "tempDirectoryDeleted": "임시 디렉터리가 삭제되었습니다.",
         "deleteTempDirectoryFailed": "임시 디렉터리를 삭제하지 못했습니다: {{error}}",
@@ -913,7 +913,7 @@
         "minimizedNewMessage": "새 메시지",
         "reactWindowRestore": "채팅 창 복원",
         "reactWindowRestoreShort": "복원",
-        "nekoPowerAskWaitingBadge": "NekoPower가 답변을 기다리고 있어요",
+        "nekoPowerAskWaitingBadge": "냥파워가 답변을 기다리고 있어요",
         "imagePreviewLabel": "[이미지]",
         "cardPreviewLabel": "[카드]",
         "copyCode": "복사",
@@ -1507,16 +1507,16 @@
         "pluginApiSettings": "Plugin API 설정 ↗",
         "settingsTitle": "API 키 설정 - 프로젝트 Lanlan",
         "quickStart": "빠른 시작",
+        "openExternalLinkFailed": "기본 브라우저에서 링크를 열 수 없습니다.",
         "freeVersion": "무료 버전(초보자에게 권장)",
-        "freeVersionDesc": "등록이 필요하지 않습니다. 아래 고급 옵션에서 \"무료 버전\"을 선택하세요.",
-        "fullVersion": "정식 버전(예: Alibaba를 사용하여 API 키 가져오기)",
-        "fullVersionNote": "이것은 단지 Alibaba Cloud의 예입니다. OpenAI, Gemini 또는 기타 옵션을 사용할 수도 있습니다.",
+        "fullVersion": "API 키 발급",
+        "fullVersionNote": "아래에서는 Alibaba Cloud Bailian의 중국 사이트를 예로 설명합니다. 다른 제공업체도 사용할 수 있습니다.",
         "step1": "Alibaba Cloud에 계정을 등록하고",
         "step1Link": "실명 확인 완료",
         "step2": "Alibaba Cloud Bailian 플랫폼 방문",
         "step2Link": "API 키 관리 페이지",
         "step3": "새 API 키를 생성하고 복사 버튼을 클릭합니다.",
-        "step4": "API 키를 아래 입력 상자에 붙여넣습니다.",
+        "step4": "API 설정으로 돌아가 해당 모델 제공업체를 선택한 뒤 API 키를 붙여넣고 ‘설정 저장’을 클릭하세요.",
         "tip": "API 키 형식이 올바른지 확인하세요. 설정 후 화면 하단의 \"설정 저장\"을 클릭하세요.",
         "coreApiKey": "음성 모델 API 키",
         "freeVersionHint": "(무료 버전에는 필요하지 않음)",
@@ -1525,7 +1525,7 @@
         "saveSettings": "설정 저장",
         "closeSettings": "닫기",
         "newbieRecommendTitle": "초보자 추천",
-        "newbieRecommend": "아직 API 키가 없다면 아래 고급 옵션에서 \"무료 버전\"을 선택하여 계정 등록 없이 사용할 수 있습니다!",
+        "newbieRecommend": "‘음성 모델 제공업체’와 ‘범용 모델 제공업체’ 모두에서 ‘무료 버전’을 선택한 뒤 ‘설정 저장’을 클릭하세요. 가입하거나 API 키를 입력할 필요가 없습니다.",
         "coreApiTitle": "음성 모델 제공업체는 음성 채팅을 담당합니다:",
         "freeVersionCore": "무료 버전: 무료, API 키 필요 없음, 사용 한도 있음",
         "aliCore": "Alibaba: 포괄적인 기능, 빠른 속도",
@@ -1598,6 +1598,8 @@
             "atlascloud": "Atlas Cloud(모델 통합 플랫폼)",
             "standardcompute": "Standard Compute(모델 라우터)",
             "cheaperinference": "Cheaper Inference(모델 게이트웨이)",
+            "martllm": "MartLLM(모델 게이트웨이)",
+            "worldrouter": "WorldRouter(멀티 모델 게이트웨이)",
             "vllm_omni": "vLLM-Omni (TTS)",
             "gptsovits": "GPT-SoVITS (자체 호스팅)"
         },
@@ -1648,6 +1650,10 @@
         "customModelProviderFollowEmotion": "인식 모델 따르기",
         "customModelProviderFollowAgent": "사역마 모델·범용 따르기",
         "customModelProviderCustom": "사용자 지정 API",
+        "apiProtocolLabel": "API 프로토콜",
+        "apiProtocolOpenAI": "OpenAI 호환(기본값, 변환 없음)",
+        "apiProtocolChatTemplate": "llama.cpp / vLLM / SGLang(생각 스위치를 chat_template_kwargs에 기록)",
+        "apiProtocolHint": "공식 주소를 사용한다면 제공업체 목록에서 해당 업체를 직접 선택하세요. \"사용자 지정 API\"는 중계, 자체 호스팅 서비스, 로컬 추론 엔진 전용입니다",
         "keyAutoFilledFromModel": "Key는 선택한 모델 구성을 따릅니다",
         "keyBook": {
             "qwen": "Alibaba 백련(Qwen)",
@@ -1676,6 +1682,8 @@
             "atlascloud": "Atlas Cloud",
             "standardcompute": "Standard Compute",
             "cheaperinference": "Cheaper Inference",
+            "martllm": "MartLLM",
+            "worldrouter": "WorldRouter",
             "vllm_omni": "vLLM-Omni(TTS)"
         },
         "freeVersionNoApiKey": "무료 버전에는 API 키가 필요하지 않습니다.",
@@ -1801,7 +1809,11 @@
         "mimoTokenPlanKeyHint": "활성화하면 MiMo는 이 Token Plan 키와 엔드포인트만 사용하며 일반 MiMo API 키는 잠깁니다.",
         "bailianWorkspaceIdLabel": "Bailian API Host(의사결정 모델)",
         "bailianWorkspaceIdPlaceholder": "예: ws-xxxxxxxxxxxxxxxx.ap-southeast-1.maas.aliyuncs.com",
-        "bailianWorkspaceIdHint": "비워 두면 의사결정 모델 대신 일반 채팅 모델을 사용합니다. Bailian(Model Studio) 콘솔의 워크스페이스 관리 페이지를 열고 'API Host' 열의 값(예: ws-xxxx.ap-southeast-1.maas.aliyuncs.com)을 복사해 붙여 넣으세요. API 키를 만들 때 나오는 팝업에도 있습니다. 앞부분의 워크스페이스 ID만 넣어도 되며, 이때 리전은 API 키의 리전을 따릅니다.",
+        "bailianWorkspaceIdHint": "Bailian(Model Studio) 전용 의사결정 모델의 호스트를 설정합니다. Bailian의 기본 의사결정 엔드포인트를 사용하는 경우, 비워 두면 일반 채팅 모델이 의사결정을 처리합니다.",
+        "bailianWorkspaceGuideTitle": "입력 방법",
+        "bailianWorkspaceGuideFind": "의사결정 모델의 API 키를 만들 때 선택한 워크스페이스를 찾으세요. 일반적으로 기본 워크스페이스입니다.",
+        "bailianWorkspaceGuideSave": "해당 워크스페이스의 ‘API Host’ 열에서 전체 도메인을 복사해 위 입력란에 붙여 넣고 ‘설정 저장’을 클릭하세요.",
+        "bailianWorkspaceGuideAlternatives": "API 키 생성 완료 창에서도 API Host를 복사할 수 있습니다. 워크스페이스 ID만 입력해도 됩니다.",
         "bailianWorkspaceIdDocLink": "공식 문서 보기",
         "bailianWorkspaceIdInvalid": "API Host 형식이 올바르지 않습니다: 콘솔의 API Host(예: ws-xxxx.ap-southeast-1.maas.aliyuncs.com)나 워크스페이스 ID만 입력하세요",
         "bailianWorkspaceConsoleLink": "워크스페이스 관리 페이지 열기",
@@ -2340,14 +2352,14 @@
         "nativePresetLabel": "{{provider}} 네이티브 음성",
         "nativePresetLabelGeneric": "네이티브 프리셋 음성",
         "nativePresetBadge": "네이티브",
-        "workshopSourceBadge": "워크숍 참조 음성",
-        "workshopSourceTitle": "워크숍 참조 음성",
-        "workshopSourceLoading": "워크숍 참조 음성을 불러오는 중...",
-        "workshopSourceUnavailable": "이 워크숍 아이템에는 사용할 수 있는 참조 음성이 없습니다.",
+        "workshopSourceBadge": "창작마당 참조 음성",
+        "workshopSourceTitle": "창작마당 참조 음성",
+        "workshopSourceLoading": "창작마당 참조 음성을 불러오는 중...",
+        "workshopSourceUnavailable": "이 창작마당 아이템에는 사용할 수 있는 참조 음성이 없습니다.",
         "workshopSourceMeta": "샘플: {{sample}} | 접두사: {{prefix}} | 언어: {{language}}",
         "workshopSourceReady": "참조 음성을 미리 불러왔습니다. 제출 시 파일 업로드 복제 흐름을 사용합니다.",
-        "workshopSourceLoadFailed": "워크숍 참조 음성을 불러오지 못했습니다",
-        "workshopPreloaded": " (워크숍 사전 로드)",
+        "workshopSourceLoadFailed": "창작마당 참조 음성을 불러오지 못했습니다",
+        "workshopPreloaded": " (창작마당 사전 로드)",
         "freeVoice": {
             "playfulGirl": "장난기 많은 소녀",
             "cuteGirl": "귀여운 소녀",
@@ -2568,7 +2580,7 @@
         "externalImportEta": "예상 약 {{est}}초 (최대 8분) · {{elapsed}}초 경과.",
         "externalImportSuccess": "페르소나 {{persona}}개와 사실 {{facts}}개를 가져오고 중복 {{duplicates}}개를 건너뛰었습니다.",
         "externalImportPartial": "페르소나 {{persona}}개와 사실 {{facts}}개를 저장한 뒤 가져오기가 중단되었습니다. 다시 시도하면 계속 진행되며 중복 항목은 건너뜁니다.",
-        "externalImportContinue": "가져오기 일부가 완료되었습니다: 인격 {{persona}}개, 사실 {{facts}}개를 저장했고 일기 {{days}}일 분은 다음으로 넘겼습니다. 한 번 더 가져오면 이어서 가져오며, 이미 가져온 내용은 자동으로 건너뜁니다.",
+        "externalImportContinue": "가져오기 일부가 완료되었습니다: 페르소나 {{persona}}개, 사실 {{facts}}개를 저장했고 일기 {{days}}일 분은 다음으로 넘겼습니다. 한 번 더 가져오면 이어서 가져오며, 이미 가져온 내용은 자동으로 건너뜁니다.",
         "externalImportOversizedDaysNote": "그 밖에 {{count}}일 분의 일기는 하루만으로 1회 가져오기 한도를 넘습니다. 먼저 해당 날짜의 파일을 나눠 주세요.",
         "externalImportFailedDaysNote": "그중 {{count}}일 분의 일기는 추출에 실패했으며, 한 번 더 가져오면 다시 시도합니다.",
         "externalImportTooLargeToFuse": "가져올 기억이 너무 많아 한 번에 융합할 수 없습니다. 워크스페이스를 더 작은 파일로 나눠 개별적으로 가져오세요.",
@@ -3283,7 +3295,7 @@
         "moliliAttachmentsNote": "첨부파일 {{count}}개와 원본 채팅은 기억으로 이전되지 않습니다. 필요하다면 미리 저장해 두세요",
         "moliliChatsNote": "원본 채팅 {{count}}개는 기억으로 이전되지 않습니다. 필요하다면 미리 저장해 두세요",
         "moliliOwnedItemsNote": "보유 아이템 {{count}}개는 이전되지 않습니다",
-        "moliliStageFusion": "페르소나 융합 중...",
+        "moliliStageFusion": "성격 융합 중...",
         "moliliStageDaily":  "기억 배치 정리 중 {{done}}/{{total}}...",
         "moliliMasterOverwrite": "위 신원으로 프로필 업데이트 (주의: 프로필은 모든 캐릭터가 공유하며 이 변경은 모두에게 영향을 줍니다)",
         "moliliParsing": "Molili 아카이브 분석 중...",
@@ -3307,12 +3319,12 @@
         "moliliImportFailed": "Molili 가져오기 실패: {{error}}",
         "moliliImportBusy": "Molili 가져오기가 이미 진행 중입니다. 완료된 후에 다른 아카이브를 선택해 주세요",
         "moliliArchiveTooLarge": "아카이브가 {{max}} MB를 초과하여 가져올 수 없습니다",
-        "moliliExtraAgentsNote": "아카이브에 캐릭터 {{count}}개의 인격이 더 있지만 가져오지 않습니다 (이번에는 첫 번째 캐릭터만 가져옵니다)",
-        "moliliImportPartial": "가져오기가 도중에 중단되었습니다: 인격 {{persona}}개, 사실 {{facts}}개가 저장되었습니다. 가져오기를 한 번 더 실행하면 나머지가 채워지며, 이미 가져온 내용은 자동으로 건너뜁니다.",
-        "moliliImportContinue": "가져오기 일부가 완료되었습니다: 인격 {{persona}}개, 사실 {{facts}}개를 저장했고 일상 기억 {{days}}일 분은 다음으로 넘겼습니다. 가져오기를 한 번 더 실행하면 이어서 가져오며, 이미 가져온 내용은 자동으로 건너뜁니다.",
+        "moliliExtraAgentsNote": "아카이브에 캐릭터 {{count}}개의 성격이 더 있지만 가져오지 않습니다 (이번에는 첫 번째 캐릭터만 가져옵니다)",
+        "moliliImportPartial": "가져오기가 도중에 중단되었습니다: 페르소나 {{persona}}개, 사실 {{facts}}개가 저장되었습니다. 가져오기를 한 번 더 실행하면 나머지가 채워지며, 이미 가져온 내용은 자동으로 건너뜁니다.",
+        "moliliImportContinue": "가져오기 일부가 완료되었습니다: 페르소나 {{persona}}개, 사실 {{facts}}개를 저장했고 일상 기억 {{days}}일 분은 다음으로 넘겼습니다. 가져오기를 한 번 더 실행하면 이어서 가져오며, 이미 가져온 내용은 자동으로 건너뜁니다.",
         "moliliOversizedDaysNote": "그 밖에 {{count}}일 분은 하루만으로 1회 가져오기 한도를 넘습니다. 먼저 해당 날짜의 내용을 나눠 주세요.",
         "moliliFailedDaysNote": "그중 {{count}}일 분은 추출에 실패했으며, 한 번 더 가져오면 다시 시도합니다.",
-        "moliliImportTooLarge": "일상 기억이 1회 가져오기 한도를 넘어 이 부분은 가져오지 못했습니다 (인격 {{persona}}개, 사실 {{facts}}개는 저장됨).",
+        "moliliImportTooLarge": "일상 기억이 1회 가져오기 한도를 넘어 이 부분은 가져오지 못했습니다 (페르소나 {{persona}}개, 사실 {{facts}}개는 저장됨).",
         "manager": "캐릭터 관리자",
         "name": "이름",
         "age": "나이",
@@ -4464,13 +4476,13 @@
             "yarnMass": "털실 공 무게",
             "catAudio": "고양이 효과음",
             "catAudioTooltip": "고양이 모드일 때 고양이 울음소리 등 효과음을 재생합니다",
-            "proactiveChat": "사전 예방적 채팅",
+            "proactiveChat": "먼저 말 걸기",
             "proactiveVision": "프라이버시 모드",
-            "proactiveVisionTooltip": "꺼짐: 네코는 활성 창 제목에 따라 활발함과 대화 모드를 조정합니다. 사전 예방적 채팅과 그 안의 '화면 공유'를 모두 켜면 말을 걸 때와 음성 통화 중에 화면을 봅니다.\n켜짐: 네코는 스스로 화면을 볼 수 없고 당신이 무엇을 하고 있는지 알 수 없습니다. 스크린샷 전송이나 수동 화면 공유는 계속 할 수 있습니다.",
+            "proactiveVisionTooltip": "꺼짐: 네코는 활성 창 제목에 따라 활발함과 대화 모드를 조정합니다. 먼저 말 걸기와 그 안의 '화면 공유'를 모두 켜면 말을 걸 때와 음성 통화 중에 화면을 봅니다.\n켜짐: 네코는 스스로 화면을 볼 수 없고 당신이 무엇을 하고 있는지 알 수 없습니다. 스크린샷 전송이나 수동 화면 공유는 계속 할 수 있습니다.",
             "activityContextPrompt": "화면 공유 제안",
             "activityContextPromptTooltip": "업무나 여가 활동을 시작하면 화면 공유를 변경할지 묻습니다. 꺼도 화면 공유와 먼저 말 걸기 설정은 유지됩니다.",
             "proactiveVisionChat": "화면 공유",
-            "proactiveVisionChatTooltip": "켜면 네코가 말을 걸 때와 음성 통화 중에 화면을 봅니다. 사전 예방적 채팅을 활성화하고 프라이버시 모드를 비활성화해야 합니다.",
+            "proactiveVisionChatTooltip": "켜면 네코가 말을 걸 때와 음성 통화 중에 화면을 봅니다. 먼저 말 걸기를 활성화하고 프라이버시 모드를 비활성화해야 합니다.",
             "proactiveNewsChat": "뉴스 웹사이트",
             "proactiveNewsChatTooltip": "Twitter/X 인기 주제, Google 트렌드, Steam 인기작으로 대화 (중국 본토에서는 웨이보·바이두 톄바·小黑盒)",
             "proactiveCommunityChat": "먀오 우주",
@@ -4818,7 +4830,7 @@
         "wardrobeMarkImageFailed": "이미지를 불러올 수 없습니다. 참조 이미지를 확인하거나 부품을 다시 선택하세요.",
         "wardrobeInvalidMarks": "자르기 상자가 올바르지 않습니다. 크기와 개수를 확인하세요.",
         "wardrobeClose": "닫기",
-        "templateLibraryEmpty": "현재 이 템플릿 하나뿐입니다. 가져오면 여기에 나란히 표시됩니다.",
+        "templateLibraryEmpty": "아직 템플릿이 없습니다. 가져오면 여기에 표시됩니다.",
         "templateInUse": "사용 중",
         "removeTemplate": "제거",
         "templateSwitched": "템플릿을 전환했습니다",
@@ -4904,7 +4916,7 @@
         },
         "contentFilterError": "냥파워가 탐색한 웹 페이지 내용이 AI 모델의 안전 필터에 의해 거부되어 작업이 중단되었습니다. 페이지에 민감한 주제가 포함된 경우 발생합니다. 다른 키워드나 웹사이트를 시도해 주세요.",
         "ask": {
-            "title": "NekoPower · 답변 대기",
+            "title": "냥파워 · 답변 대기",
             "always": "항상 허용",
             "session": "이 일에서는 허용",
             "once": "이번만",
@@ -4926,7 +4938,7 @@
             "failed": "전달되지 않았어요. 다시 시도해 주세요.",
             "unsure": "전달됐는지 아직 알 수 없어요. 잠시 후 다시 확인해 주세요.",
             "goneUnsure": "이 질문은 끝났어요. 이번 답이 반영됐는지는 알 수 없어요.",
-            "wideBlocked": "여기서는 전체 내용을 볼 수 없어요. \"항상 허용\" 같은 선택은 NekoPower 화면에서 해 주세요",
+            "wideBlocked": "여기서는 전체 내용을 볼 수 없어요. \"항상 허용\" 같은 선택은 냥파워 화면에서 해 주세요",
             "cwd": "디렉터리",
             "enableNekoPowerTitle": "냥파워 켜기",
             "enableNekoPowerQuestion": "{{name}}이(가) 냥파워를 켜서 컴퓨터에서 대신 일을 하고 싶어 합니다. 허락할까요?",
@@ -4973,8 +4985,8 @@
                 "restartsSession": "이 변경으로 현재 음성 또는 채팅 세션이 종료됩니다.",
                 "clearsRecentHistory": "이 변경으로 최근 대화 기록이 삭제됩니다(되돌려도 삭제된 대화는 복구되지 않습니다).",
                 "conflicts": {
-                    "privacy_mode_blocks_vision": "현재 프라이버시 모드가 켜져 있어 시각 기반 사전 예방적 채팅이 동작하지 않습니다. 끄려면 '{{location}}'에서 직접 변경하세요.",
-                    "proactive_main_switch_off": "사전 예방적 채팅 전체 스위치가 현재 꺼져 있어, 이 항목은 사전 예방적 채팅을 켠 뒤에 적용됩니다(전체 스위치를 자동으로 켜지 않습니다).",
+                    "privacy_mode_blocks_vision": "현재 프라이버시 모드가 켜져 있어 먼저 말 걸기의 화면 보기가 동작하지 않습니다. 끄려면 '{{location}}'에서 직접 변경하세요.",
+                    "proactive_main_switch_off": "먼저 말 걸기 전체 스위치가 현재 꺼져 있어, 이 항목은 먼저 말 걸기를 켠 뒤에 적용됩니다(전체 스위치를 자동으로 켜지 않습니다).",
                     "custom_prompt_conflicts_with_preset": "현재 캐릭터 카드에 사용자 지정 설정이 있어 페르소나 프리셋과 충돌하거나 일부 덮어쓸 수 있습니다. 원본 설정을 수정하려면 '{{location}}'으로 이동하세요.",
                     "voice_incompatible_or_starting": "이 음성은 현재 음성 경로와 호환되지 않거나 음성 세션이 시작 중입니다. '{{location}}'을(를) 확인하거나 잠시 후 다시 시도하세요.",
                     "independent_asr_disabled": "독립 ASR이 현재 꺼져 있어, 이 음성 인식 제공자 설정은 독립 ASR을 켠 뒤에 적용됩니다.",
@@ -4997,9 +5009,9 @@
                 },
                 "settingKeys": {
                     "proactive": {
-                        "mode": "사전 예방적 채팅 모드"
+                        "mode": "먼저 말 걸기 모드"
                     },
-                    "proactiveChatEnabled": "사전 예방적 채팅",
+                    "proactiveChatEnabled": "먼저 말 걸기",
                     "proactiveVisionChatEnabled": "화면 공유",
                     "proactiveNewsChatEnabled": "뉴스 웹사이트",
                     "proactiveCommunityChatEnabled": "먀오 우주",
@@ -5009,7 +5021,7 @@
                     "proactiveMemeEnabled": "밈 공유",
                     "proactiveMiniGameInviteEnabled": "미니게임 초대",
                     "proactiveTheaterInviteEnabled": "작은 극장",
-                    "proactiveChatInterval": "사전 예방적 채팅 간격",
+                    "proactiveChatInterval": "먼저 말 걸기 간격",
                     "proactiveVisionInterval": "화면 채팅 간격",
                     "subtitleEnabled": "실시간 자막",
                     "mergeMessagesEnabled": "메시지 병합",
@@ -5171,7 +5183,7 @@
                 "inspection": "작업은 끝났지만 감독 고양이의 검수를 {{rounds}}번 모두 통과하지 못해 변경 내용이 아직 반영되지 않았습니다.",
                 "ask": "작업이 끝났습니다. 변경 내용은 사본에 둔 채, 반영할지 말지 말씀해 주시기를 기다리고 있습니다.",
                 "stopped": "작업이 끝나기 전에 멈췄습니다. 그때까지의 변경 내용은 사본에 남아 있고 반영되지 않았습니다.",
-                "restart": "NekoPower가 다시 시작될 때 이 작업의 변경 내용이 아직 반영되지 않았습니다. 사본에 남아 있습니다.",
+                "restart": "냥파워가 다시 시작될 때 이 작업의 변경 내용이 아직 반영되지 않았습니다. 사본에 남아 있습니다.",
                 "where": " 변경 내용 위치: {{path}}",
                 "files": " 충돌한 파일: {{files}}",
                 "copies": " 프로젝트 폴더의 일부 파일을 원래대로 되돌리지 못했습니다. 원본은 여기에 있습니다: {{path}}",
@@ -5447,7 +5459,7 @@
             "desc": "설정 패널을 엽니다. 각 설정을 소개하겠습니다~"
         },
         "step13": {
-            "title": "💬 사전 예방적 채팅",
+            "title": "💬 먼저 말 걸기",
             "desc": "동반자는 주기적으로 대화를 시작합니다. 여기서 간격을 조정하세요~"
         },
         "step14": {
@@ -5681,11 +5693,11 @@
             },
             "step6": {
                 "title": "🐱 캐릭터 프로필",
-                "desc": "여러 컴패니언 캐릭터를 생성하고 관리합니다. 각각 독특한 개성과 Live2D의 외모, 목소리를 가지고 있습니다. 언제든지 전환할 수 있습니다."
+                "desc": "여러 동반자 캐릭터를 생성하고 관리합니다. 각각 독특한 개성과 Live2D의 외모, 목소리를 가지고 있습니다. 언제든지 전환할 수 있습니다."
             },
             "step7": {
                 "title": "➕ 새 캐릭터 추가",
-                "desc": "클릭하면 새로운 컴패니언 캐릭터를 생성할 수 있습니다. 이름, 성격, 외모, 목소리 등을 설정하세요. 각 캐릭터는 자신의 기억과 독립적입니다."
+                "desc": "클릭하면 새로운 동반자 캐릭터를 생성할 수 있습니다. 이름, 성격, 외모, 목소리 등을 설정하세요. 각 캐릭터는 자신의 기억과 독립적입니다."
             },
             "step8": {
                 "title": "📋 캐릭터 카드",
@@ -7886,8 +7898,8 @@
             "body": "캐릭터가 먼저 말을 걸도록 설정해요. 현재 설정을 유지해도 돼요."
         },
         "privacy": {
-            "title": "개인정보 보호 모드",
-            "body": "능동적인 시각 접근을 제어해요. 원하는 개인정보 설정을 유지하세요."
+            "title": "프라이버시 모드",
+            "body": "먼저 말 걸기가 화면을 볼지 여기서 정해요. 원하는 개인정보 설정을 유지하세요."
         },
         "memory": {
             "title": "기억 브라우저",
@@ -7967,7 +7979,7 @@
             "unavailable": "지금은 아직 나갈 수 없어요. 다시 시도해 주세요"
         },
         "socialHub": {
-            "windowTitle": "네코버스 놀러가기",
+            "windowTitle": "먀오 우주 놀러가기",
             "friendFallback": "친구",
             "selfFallback": "나",
             "avatarFallbackChar": "냥",

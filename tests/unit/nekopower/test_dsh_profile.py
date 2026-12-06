@@ -408,6 +408,16 @@ def test_the_settings_fit_together() -> None:
     assert all(host.startswith("https://") for host in settings.DSH_DOWNLOAD_HOSTS)
 
 
+def test_a_raise_of_the_places_of_task_agents_still_leaves_a_dsh_slot_free() -> None:
+    from config import nekopower_settings as settings
+    from nekopower.host.governance_schema import LIMIT_REGISTRY
+
+    # As for the default: a closing session still holds its slot while the next one starts.
+    spec = LIMIT_REGISTRY["task_agent_max_concurrent"]
+    assert spec.max_bonus is not None
+    assert spec.default + spec.max_bonus < settings.DSH_SESSION_SLOTS
+
+
 def test_the_host_looks_for_the_note_under_the_name_the_driver_writes_it() -> None:
     from nekopower.host.paths import DSH_SESSION_NAME
 

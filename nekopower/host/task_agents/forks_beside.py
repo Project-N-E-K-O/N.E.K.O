@@ -460,6 +460,8 @@ class ForksBesideMixin:
             kept = await self._ledger.get_session(main) or kept
         except Exception:  # noqa: BLE001 - looked at as it was read before
             logger.warning("reading a session again after it was copied failed", exc_info=True)
+        # The places read anew before one is taken below, with nothing awaited between.
+        await self._read_limit()
         if not may() or not self._still_side_question(commission_id):
             await self._discard_copy(copy)
             return
@@ -1167,6 +1169,8 @@ class ForksBesideMixin:
                 raise
             except Exception:  # noqa: BLE001 - it is the member's all the same, and is looked at again as it starts
                 logger.warning("noting where the member made for commission %s works failed", commission_id, exc_info=True)
+            # The places read anew before one is taken in ``finally``, where nothing is awaited.
+            await self._read_limit()
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - it waits for the member as it would have

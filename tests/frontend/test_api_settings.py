@@ -75,6 +75,27 @@ def test_api_key_settings(mock_page: Page, running_server: str):
 
 
 @pytest.mark.frontend
+def test_api_quick_start_restores_focus_to_its_button(mock_page: Page, running_server: str):
+    mock_page.add_init_script("window.localStorage.setItem('neko_tutorial_settings', 'true')")
+    mock_page.goto(f"{running_server}/api_key")
+    expect(mock_page.locator("#loading-overlay")).to_be_hidden(timeout=10000)
+
+    other_link = mock_page.locator("#plugin-api-settings-link")
+    trigger = mock_page.locator("#api-quick-start-button")
+    dialog = mock_page.locator("#api-quick-start-dialog")
+    other_link.focus()
+    expect(other_link).to_be_focused()
+
+    # Simulate activation in a browser that does not focus buttons on click.
+    trigger.evaluate("button => button.click()")
+    expect(dialog).to_be_visible()
+    mock_page.keyboard.press("Escape")
+
+    expect(dialog).to_be_hidden()
+    expect(trigger).to_be_focused()
+
+
+@pytest.mark.frontend
 def test_api_help_tooltips_follow_neko_theme_and_fit_viewport(
     mock_page: Page, running_server: str
 ):

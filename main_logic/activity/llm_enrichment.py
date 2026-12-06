@@ -517,6 +517,7 @@ async def _invoke_emotion_tier(prompt: str, *, timeout: float, label: str) -> st
             max_completion_tokens=512,
             timeout=timeout,  # same budget the asyncio.wait_for below enforces
             provider_type=cfg.get('provider_type'),
+            api_protocol=cfg.get('api_protocol'),
         )
     except Exception as e:
         _report_failure(label, 'emotion_llm_init_failed', _failure_detail(e))
@@ -571,6 +572,7 @@ async def _invoke_capable_tier(prompt: str, *, timeout: float, label: str) -> st
             max_completion_tokens=256,
             timeout=timeout,  # same budget the asyncio.wait_for below enforces
             provider_type=cfg.get('provider_type'),
+            api_protocol=cfg.get('api_protocol'),
         )
     except Exception as e:
         _report_failure(label, 'summary_llm_init_failed', _failure_detail(e))

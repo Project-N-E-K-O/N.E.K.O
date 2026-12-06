@@ -383,6 +383,9 @@ class TaskAgentManager(
         # ``dialogue`` note delivery, and dynamic ``dialogue_ask_max_requests`` / ``side_answer_max_per_hour``.
         self._memory_bridge: Any = None
         self._governance: Any = None
+        # The places with temporary ``limit_bonuses`` counted in, as last read
+        # (``_read_limit``); None until read, or when governance cannot be read.
+        self._governed_most: int | None = None
         self._deliver_dialogue_note: Any = None
         self._ask_dialogue_fork_max_requests: dict[str, int] = {}
         # What she and the user said just before a commission was handed
@@ -666,9 +669,46 @@ class TaskAgentManager(
     def limit(self) -> int:
         if self._max_concurrent is not None:
             return self._max_concurrent
+        if self._governed_most is not None:
+            return self._governed_most
         from config.nekopower_settings import TASK_AGENT_MAX_CONCURRENT
 
         return TASK_AGENT_MAX_CONCURRENT
+
+    async def _read_limit(self, *, give_out: bool = True) -> None:
+        """Read the places anew, temporary ``limit_bonuses`` counted in.
+
+        Read wherever a commission is given a place (``submit``,
+        ``_start_next``, ``_take_up_again``, ``_carry_on_in_copy``,
+        ``_beside``), before the looks there that nothing awaited may come
+        between: ``limit`` stays what was read last for the looks that cannot
+        wait. A bonus that runs out is seen at the next of these; what is at
+        work then goes on, and nothing more starts until fewer are. One that
+        runs out while it is being read (after the ledger looked, before this
+        has what it found) is seen at the read after: until then a place may
+        still be given by it, never more than default and ``max_bonus``
+        together, which stay below ``DSH_SESSION_SLOTS``. Without
+        governance, or when it cannot be read, the default holds. With
+        ``give_out``, places more than before go to those queued as well.
+        """
+        if self._max_concurrent is not None:
+            # Set by whoever made the manager: no raise counts.
+            return
+        before = self.limit
+        governance = self._governance
+        most: int | None = None
+        if governance is not None and callable(getattr(governance, "effective_limit", None)):
+            try:
+                most = max(1, int(await governance.effective_limit("task_agent_max_concurrent", scope_key="global")))
+            except Exception:  # noqa: BLE001 - fall back to the default
+                if self._governed_most is not None:
+                    # Read before: a raise granted then counts no more from here on.
+                    logger.warning("reading the places of task agents failed; back to the default", exc_info=True)
+                else:
+                    logger.debug("reading the places of task agents failed; using the default", exc_info=True)
+        self._governed_most = most
+        if give_out and self.limit > before and self._queue and not self._closed:
+            self._spawn(self._start_next())
 
     @property
     def running(self) -> list[str]:
@@ -1598,6 +1638,8 @@ class TaskAgentManager(
                     except Exception:  # noqa: BLE001 - finalizer never masks launch outcome
                         logger.warning("launch result callback failed for %s", commission.id, exc_info=True)
                 return False
+        # Before the looks below, which nothing awaited may come between.
+        await self._read_limit()
         if self._closed:
             self._candidates.pop(commission.id, None)
             self._excerpts.pop(commission.id, None)
@@ -1624,6 +1666,8 @@ class TaskAgentManager(
             try:
                 await self._settle_for_the_queue(commission.id)
                 queueable = await self._still_queueable(commission.id)
+                # A raise may have run out while it was settled: read before the looks below.
+                await self._read_limit()
             finally:
                 self._settling_for_queue.discard(commission.id)
             stopped = commission.id in self._stopped_while_settling
@@ -3101,6 +3145,25 @@ class TaskAgentManager(
                             config = {**config, "fallback_model": fb_model}
         return ModelConfig(**config)
 
+    async def model_cache_supported(self, model: Any) -> bool:
+        """Whether prompt caching has been seen working for ``model`` (a ``ModelConfig``), for ``TaskAgentSpec.cache_supported``.
+
+        False when nothing is known, and when looking it up fails: it is a hint
+        to the session and must not keep one from opening.
+        """
+        if self._model_capabilities is None or not getattr(model, "model", None):
+            return False
+        try:
+            ttl_info = await self._model_capabilities.cache_ttl_info(
+                getattr(model, "base_url", None),
+                model.model,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - optional hint must not block opening
+            return False
+        return ttl_info.get("cache_supported") is True
+
     async def _spec(
         self, commission: Commission, kept: Session, model: Any, *, workdir: str, session_dir: str, gateway: Any,
         idle_compaction: bool = False, template: Any = None, head_of: str = "",
@@ -3198,18 +3261,7 @@ class TaskAgentManager(
                 space_root = str(self._paths.space().root)
             except Exception:  # noqa: BLE001 - optional hint must not block opening
                 space_root = None
-        cache_supported = False
-        if self._model_capabilities is not None and getattr(model, "model", None):
-            try:
-                ttl_info = await self._model_capabilities.cache_ttl_info(
-                    getattr(model, "base_url", None),
-                    model.model,
-                )
-                cache_supported = ttl_info.get("cache_supported") is True
-            except asyncio.CancelledError:
-                raise
-            except Exception:  # noqa: BLE001 - optional hint must not block opening
-                cache_supported = False
+        cache_supported = await self.model_cache_supported(model)
         return TaskAgentSpec(
             session_id=kept.id,
             workdir=workdir,
@@ -3914,6 +3966,8 @@ class TaskAgentManager(
         """Give free places to queued commissions, in the order they were queued."""
         # Those found, on a second look, to have to wait for another that changes files in their project.
         waits: set[str] = set()
+        # How many places there are now, temporary raises counted in.
+        await self._read_limit(give_out=False)
         # A session a commission waits for while the user is asked about it may have come free:
         # what is asked is taken back, and nothing starts in that session until that is seen
         # to. Before places are looked at: taken back though none is free for it to start at.
@@ -3940,6 +3994,8 @@ class TaskAgentManager(
             # about to start: its preset may say otherwise than when it was queued (a template
             # changed meanwhile), and it is opened by what the preset says now.
             await self._note_writer(self._session_of.get(commission_id))
+            # A raise may have run out while that was read (or while the last one started).
+            await self._read_limit(give_out=False)
             if self._closed or len(self._sessions) >= self.limit:
                 # The last place went to another while that was read: it stays queued, for the next one that comes free.
                 return
@@ -6776,6 +6832,8 @@ class TaskAgentManager(
         # process has not had the commission in hand before.
         if not await self._know_session(commission_id) or self._closed:
             return False
+        # Before the looks below, which nothing awaited may come between.
+        await self._read_limit()
         if still_wanted is not None and not still_wanted():
             # Stopped while the ledger was read.
             return False

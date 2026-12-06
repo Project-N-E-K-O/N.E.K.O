@@ -525,6 +525,8 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
     them are kept untouched, and its evidence replaces the local evidence
     instead of being joined with it.
     """
+    from memory.facts.recheck_manual import SYNTHESIS_CARRIED_KEY
+
     incoming = coldened(document(incoming))
     previous_state = existing.get('sync') or {}
     validate_retirement_subjects(previous_state.get('evidence', {}).get('retirements', []),
@@ -735,6 +737,10 @@ def import_document(incoming, existing, *, merged=False, source_evidence=None, k
                     native.setdefault('schema_version', previous['schema_version'])
             if previous.get('text') == native['text'] and previous.get('extraction_path'):
                 native['extraction_path'] = previous['extraction_path']
+            if previous.get('text') == native['text'] and previous.get(SYNTHESIS_CARRIED_KEY):
+                # This device already showed the same wording to one synthesis
+                # batch; a rebuilt row must not count as unseen and start another.
+                native[SYNTHESIS_CARRIED_KEY] = previous[SYNTHESIS_CARRIED_KEY]
             if previous.get('text') == native['text'] and previous.get('external_import'):
                 native['external_import'] = deepcopy(previous['external_import'])
                 if previous.get('hash'):
@@ -952,6 +958,25 @@ def retirement_evidence(directory):
             for row in state.get('evidence', {}).get('retirements', [])]
 
 
+def message_said_at(message) -> datetime | None:
+    """When a chat message was said (naive local time), or None when unknown."""
+    _identity, at = trusted_message_source(message)
+    stamp = iso(at) if at is not None else None
+    return datetime.fromisoformat(stamp) if stamp is not None else None
+
+
+def conversation_present(messages, wall_clock: datetime | None = None) -> datetime | None:
+    """When the latest of ``messages`` was said, never after the wall clock; None when none is timed.
+
+    The one clock a fact prompt states as "now" and the pinned section resolves
+    the same ``event_when`` offsets against.
+    """
+    said = [at for at in map(message_said_at, messages or ()) if at is not None]
+    if not said:
+        return None
+    return min(max(said), wall_clock or datetime.now())
+
+
 def retirement_source_prompt(
     directory,
     messages,
@@ -961,7 +986,15 @@ def retirement_source_prompt(
     lang=None,
     per_message_max_tokens: int | None = None,
     total_max_tokens: int | None = None,
+    now: datetime | None = None,
 ):
+    """The numbered conversation for a fact prompt and its source instruction.
+
+    ``now``: the clock the prompt states; each line whose time is known then
+    carries when it was said (``[MM-DD HH:MM]``, the year too when it is not
+    ``now``'s), so a line said before midnight is not read as today's. Without
+    it no line is timed.
+    """
     if not messages:
         return formatted, ''
     from config.prompts.prompts_memory import (
@@ -970,6 +1003,11 @@ def retirement_source_prompt(
     )
     from memory.facts import FactStore
     from memory.message_sources import message_line_context, message_playing_game
+    from memory.temporal import prompt_clock
+
+    def said_at(message):
+        at = message_said_at(message) if now is not None else None
+        return f"[{prompt_clock(at, today=now.date())}]" if at is not None else ''
 
     def mark(message):
         # A line said while the screen was shared, or a reply relaying a system
@@ -989,7 +1027,7 @@ def retirement_source_prompt(
             if playing_game is not None
             else ''
         )
-        combined = f'{context_tag}{game_tag}'
+        combined = ' '.join(part for part in (said_at(message), f'{context_tag}{game_tag}') if part)
         return f' {combined}' if combined else ''
 
     # Exactly one source position per stored message, including multiline bodies;
@@ -1176,10 +1214,14 @@ async def verify_retired_assertions(retirements, extracted, messages, request, *
     cites_correction = set()
 
     async def review(pairs):
-        lines = '\n'.join(f'[{index}] candidate: {json.dumps(fact["text"], ensure_ascii=False)} | existing: {json.dumps(row["text"], ensure_ascii=False)}'
+        from utils.prompt_fence import fenced_json_string, render_prompt_template
+        lines = '\n'.join(f'[{index}] candidate: {fenced_json_string(fact["text"])} | existing: {fenced_json_string(row["text"])}'
                           for index, (fact, row) in enumerate(pairs))
-        prompt = get_fact_dedup_prompt(_detect_fact_dedup_prompt_language(lines, ui_language=get_global_language_full()))
-        prompt = prompt.replace('{COUNT}', str(len(pairs))).replace('{PAIRS}', lines)
+        # One pass, as memory/fact_dedup.py and the legacy dedup render the same prompt.
+        prompt = render_prompt_template(
+            get_fact_dedup_prompt(_detect_fact_dedup_prompt_language(lines, ui_language=get_global_language_full())),
+            {'PAIRS': lines, 'COUNT': str(len(pairs))},
+        )
         if await acount_tokens(prompt) > 8000:
             if len(pairs) == 1:
                 raise FactExtractionFailed('retired_assertion_context_exceeds_budget')
