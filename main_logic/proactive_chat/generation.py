@@ -285,8 +285,9 @@ class Phase2PromptContext:
         """Render persona, fixed rules, then the blocks that change every round.
 
         The returned text knows where the fixed rules end (``static_prefix_len``):
-        everything up to the output format section stays the same from one
-        round to the next, everything after it does not.
+        everything up to the end of the output format section changes only
+        when the round's mix of material (screen, web, music, meme) does;
+        everything after it changes every round.
         """
         template = get_proactive_generate_prompt(
             proactive_lang,

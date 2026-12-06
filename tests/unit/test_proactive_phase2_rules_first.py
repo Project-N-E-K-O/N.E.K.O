@@ -362,7 +362,7 @@ def test_messenger_prompt_keeps_the_rules_whole_when_it_has_to_cut(lang, monkeyp
     assert format_section.strip() in prompt and DECISION_CLOSE.format(master_name=MASTER) in prompt
     assert prompt.endswith("TRIGGER")
     assert "STATE-TEXT" in prompt  # the tail of the round blocks survives next to the trigger
-    assert count_tokens(prompt) <= messenger.PROACTIVE_MESSENGER_PROMPT_MAX_TOKENS + 16
+    assert count_tokens(prompt) <= messenger.PROACTIVE_MESSENGER_PROMPT_MAX_TOKENS
 
 
 @pytest.mark.parametrize("lang", LANGS)

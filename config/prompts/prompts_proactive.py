@@ -3532,9 +3532,10 @@ SCREEN_IMG_HINT = {
 # "only what the material says" rule were largely ignored while they sat in
 # the middle of the system prompt; the same content as the last thing in the
 # user turn is followed. {master} is replaced with the user's name.
-# The do-not-disturb half carries the two limits of the system rule it
-# echoes: it lapses overnight, and a promise that is coming due is still
-# kept. The promise is named the way TOPIC_COMMITMENT_CUE_INTROS names it.
+# The do-not-disturb half states two limits of its own, a concrete form of
+# the system rule's "in this conversation" and "unless important or urgent":
+# it lapses overnight, and a promise that is coming due is still kept. The
+# promise is named the way TOPIC_COMMITMENT_CUE_INTROS names it.
 PROACTIVE_PHASE2_BEGIN_REMINDER = {
     "zh": "（开口前先看对话历史：{master}说过在忙、别打扰、想一个人待会或晚安，且之后没撤回、也还没过夜，就只输出 [PASS]；快到期的「答应过的事」照常兑现。开口时只说素材和对话里真有的事：素材只有标题就别替它补内容，{master}没说过的话别说成{master}说过，时间和数字照原样说。）",
     "zh-TW": "（開口前先看對話紀錄：{master}說過在忙、別打擾、想一個人靜一靜或晚安，而且之後沒有收回、也還沒過夜，就只輸出 [PASS]；快到期的「答應過的事」照常兌現。開口時只說素材和對話裡真的有的事：素材只有標題就別幫它補內容，{master}沒說過的話別說成{master}說過，時間和數字照原樣說。）",

@@ -318,6 +318,10 @@ async def ack_owner_inbox(
         return False
 
 
+# Tokens set aside for the blank line between the fixed rules and what follows.
+_RULES_JOINER_TOKENS = 2
+
+
 def build_messenger_prompt_text(
     *,
     prompt_context: Any | None,
@@ -397,8 +401,8 @@ def build_messenger_prompt_text(
     budget = PROACTIVE_MESSENGER_PROMPT_MAX_TOKENS
     if fixed_rules:
         rules_tokens = count_tokens(fixed_rules)
-        if rules_tokens < budget:
-            budget -= rules_tokens
+        if rules_tokens + _RULES_JOINER_TOKENS < budget:
+            budget -= rules_tokens + _RULES_JOINER_TOKENS
         else:
             # Rules alone reach the cap: bound the whole text as one piece.
             combined = "\n\n".join(part for part in (fixed_rules, combined) if part)
