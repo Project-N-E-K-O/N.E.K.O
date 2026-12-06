@@ -683,7 +683,11 @@ class TaskAgentManager(
         ``_beside``), before the looks there that nothing awaited may come
         between: ``limit`` stays what was read last for the looks that cannot
         wait. A bonus that runs out is seen at the next of these; what is at
-        work then goes on, and nothing more starts until fewer are. Without
+        work then goes on, and nothing more starts until fewer are. One that
+        runs out while it is being read (after the ledger looked, before this
+        has what it found) is seen at the read after: until then a place may
+        still be given by it, never more than default and ``max_bonus``
+        together, which stay below ``DSH_SESSION_SLOTS``. Without
         governance, or when it cannot be read, the default holds. With
         ``give_out``, places more than before go to those queued as well.
         """
