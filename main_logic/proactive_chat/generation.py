@@ -55,7 +55,9 @@ from memory.anti_repeat_effects import (
     record_anti_repeat_decision,
 )
 from utils.llm_client import (
+    CACHE_STATIC_PREFIX_LEN_KEY,
     HumanMessage,
+    StaticPrefixText,
     SystemMessage,
     ThinkingStreamStripper,
     chat_retry_error_types,
@@ -258,6 +260,13 @@ def _chat_image_refusal_hook(model_config: ProactiveModelConfig) -> Callable[[],
     return mark
 
 
+# The Phase 2 templates read: persona and decision rules that never change
+# with the round, then (from this slot on) the rules written for the round's
+# mix of material, ending with the output format slot, then the round blocks.
+_PHASE2_MATERIAL_RULES_SLOT = "{source_instruction}"
+_PHASE2_RULES_END_SLOT = "{output_format_section}"
+
+
 @dataclass(frozen=True, slots=True)
 class Phase2PromptContext:
     """Bounded business context used to render the existing Phase 2 prompt."""
@@ -275,27 +284,71 @@ class Phase2PromptContext:
     source_instruction: str
     output_format_section: str
 
-    def render(self, *, proactive_lang: str, master_name: str) -> str:
-        return get_proactive_generate_prompt(
+    def render_parts(self, *, proactive_lang: str, master_name: str) -> tuple[str, str, str]:
+        """Render the prompt as three consecutive pieces.
+
+        The first is the persona and the decision rules, identical in every
+        round whatever material it has. The second is the rest of the rules,
+        written for the round's mix of material (screen, web, music, meme):
+        the source instructions and the output format. The third is the
+        blocks that change every round. Joined in order they are the prompt.
+        """
+        template = get_proactive_generate_prompt(
             proactive_lang,
             self.music_playing_hint,
             has_music=bool(self.music_section),
             has_meme=bool(self.meme_section),
             master_name=master_name,
-        ).format(
-            character_prompt=self.character_prompt,
-            inner_thoughts=self.inner_thoughts,
-            state_section=self.state_section,
-            memory_context=self.memory_context,
-            recent_chats_section=self.recent_chats_section,
-            screen_section=self.screen_section,
-            external_section=self.external_section,
-            music_section=self.music_section,
-            meme_section=self.meme_section,
-            master_name=master_name,
-            source_instruction=self.source_instruction,
-            output_format_section=self.output_format_section,
         )
+        values = {
+            "character_prompt": self.character_prompt,
+            "inner_thoughts": self.inner_thoughts,
+            "state_section": self.state_section,
+            "memory_context": self.memory_context,
+            "recent_chats_section": self.recent_chats_section,
+            "screen_section": self.screen_section,
+            "external_section": self.external_section,
+            "music_section": self.music_section,
+            "meme_section": self.meme_section,
+            "master_name": master_name,
+            "source_instruction": self.source_instruction,
+            "output_format_section": self.output_format_section,
+        }
+        rules_tpl, slot, rounds_tpl = template.partition(_PHASE2_RULES_END_SLOT)
+        if not slot:
+            return "", template.format(**values), ""
+        head_tpl, material_slot, material_tpl = (rules_tpl + slot).partition(
+            _PHASE2_MATERIAL_RULES_SLOT
+        )
+        return (
+            head_tpl.format(**values),
+            (material_slot + material_tpl).format(**values),
+            rounds_tpl.format(**values),
+        )
+
+    def render(self, *, proactive_lang: str, master_name: str) -> str:
+        """Render persona, rules, then the blocks that change every round.
+
+        The returned text knows where its unchanging head ends
+        (``static_prefix_len``): right before the rules that depend on the
+        round's mix of material, so the head is the same text in every round.
+        """
+        head, material_rules, rounds = self.render_parts(
+            proactive_lang=proactive_lang, master_name=master_name
+        )
+        return StaticPrefixText(head + material_rules + rounds, len(head))
+
+
+def _phase2_system_message(system_prompt: str) -> SystemMessage:
+    """Build the Phase 2 system message, marking where its unchanging head ends.
+
+    Providers that take a cache breakpoint in the request body split the
+    message at the end of its unchanging head; for every other provider the offset is dropped before
+    sending and the text goes out as one plain string.
+    """
+    split_pos = getattr(system_prompt, "static_prefix_len", None)
+    metadata = {CACHE_STATIC_PREFIX_LEN_KEY: split_pos} if split_pos else {}
+    return SystemMessage(content=str(system_prompt), metadata=metadata)
 
 
 def _proactive_llm_retry_error_types() -> tuple[type[BaseException], ...]:
@@ -350,11 +403,15 @@ async def _make_proactive_llm(
     live_consent_check: Callable[[], bool] | None = None,
     round_is_current: Callable[[], bool] | None = None,
     vision_consent_required: bool = False,
+    cache_static_prefix: bool = False,
 ):
     """Create the configured proactive-chat model without owning lifecycle state.
 
     ``vision_consent_required`` gates a text-only call whose prompt carries
     screen- or window-derived material the same way as an image call.
+    ``cache_static_prefix`` asks for one cache breakpoint at the end of the
+    system message's fixed head and none on the conversation; it does
+    nothing on providers without request-body breakpoints.
     """
     needs_vision_consent = use_vision or vision_consent_required
 
@@ -394,6 +451,9 @@ async def _make_proactive_llm(
     }
     if api_protocol:
         kwargs["api_protocol"] = api_protocol
+    if cache_static_prefix:
+        kwargs["explicit_cache"] = True
+        kwargs["cache_conversation"] = False
     if not disable_thinking:
         kwargs["extra_body"] = focus_extra_body(model, base_url)
         if api_protocol:
@@ -902,7 +962,7 @@ async def _run_phase2_generation(
     else:
         human_content = human_text
     messages = [
-        SystemMessage(content=system_prompt),
+        _phase2_system_message(system_prompt),
         HumanMessage(content=human_content),
     ]
     actual_model = (
@@ -933,6 +993,7 @@ async def _run_phase2_generation(
         live_consent_check=live_consent_check,
         round_is_current=round_is_current,
         vision_consent_required=vision_consent_required,
+        cache_static_prefix=True,
     )
     pending_degraded_system_prompt = degraded_system_prompt
 
@@ -945,7 +1006,7 @@ async def _run_phase2_generation(
         ):
             try:
                 if await privacy_mode_check():
-                    messages[0] = SystemMessage(content=pending_degraded_system_prompt)
+                    messages[0] = _phase2_system_message(pending_degraded_system_prompt)
                     pending_degraded_system_prompt = None
                     if on_privacy_degraded is not None:
                         on_privacy_degraded()
@@ -1027,10 +1088,10 @@ async def _run_phase2_generation(
                     proactive_lang=proactive_lang,
                     master_name=master_name,
                 )
-                messages[0] = SystemMessage(content=safe_legacy_prompt)
+                messages[0] = _phase2_system_message(safe_legacy_prompt)
                 pending_degraded_system_prompt = None
             elif pending_degraded_system_prompt is not None:
-                messages[0] = SystemMessage(content=pending_degraded_system_prompt)
+                messages[0] = _phase2_system_message(pending_degraded_system_prompt)
                 pending_degraded_system_prompt = None
             if on_privacy_degraded is not None:
                 on_privacy_degraded()
