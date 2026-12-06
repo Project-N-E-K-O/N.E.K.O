@@ -430,6 +430,7 @@ class Pipeline:
             self.stop_dev_servers()
             raise
         report.ready = result.ready
+        report.attached = result.attached
         report.instance_id = result.instance_id
         report.ports = dict(result.ports)
 
@@ -447,6 +448,16 @@ class Pipeline:
                     kind=KIND_CANCELLED,
                 )
             return self._fail(report, text, exit_code=result.exit_code)
+
+        if result.attached:
+            backend.attached = True
+            backend.instance_id = result.instance_id
+            backend.ports = dict(result.ports)
+            self.bus.write("已有 N.E.K.O 实例就绪，复用该实例（本次不启动前端 dev server）")
+            self.state("已就绪", f"复用实例 {report.instance_id[:8]}")
+            return PipelineResult(
+                ok=True, report=report, backend=backend, dev_servers=[]
+            )
 
         if config.frontend.mode == "dev":
             # Started only now: the backend may have moved the plugin server off its

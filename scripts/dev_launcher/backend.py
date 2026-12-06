@@ -190,6 +190,9 @@ class Backend:
         self.internal_ports: dict[str, int] = {}
         self.events: list[LaunchEvent] = []
         self.failure_message = ""
+        #: Set when the backend lost the single-instance lock to another runtime;
+        #: holds that owner's record (possibly empty) from the event payload.
+        self._duplicate_owner: dict | None = None
         self._lock = threading.Lock()
         self._reader: threading.Thread | None = None
 
@@ -249,6 +252,15 @@ class Backend:
                 continue
             with self._lock:
                 self.events.append(event)
+                if self._duplicate_owner is None and (
+                    event.name == "startup_in_progress"
+                    or (
+                        event.name == "single_instance"
+                        and event.payload.get("role") == "duplicate"
+                    )
+                ):
+                    owner = event.payload.get("owner")
+                    self._duplicate_owner = owner if isinstance(owner, dict) else {}
                 if event.name == "startup_failure":
                     self.failure_message = str(
                         event.payload.get("message") or event.payload.get("reason") or ""
@@ -264,6 +276,11 @@ class Backend:
                 internal = event.payload.get("internal_selected")
                 if isinstance(internal, dict):
                     self.internal_ports.update(_int_ports(internal))
+
+    def duplicate_owner(self) -> dict | None:
+        """The other runtime's record when this backend exited as a duplicate."""
+        with self._lock:
+            return self._duplicate_owner
 
     def plugin_server_port(self) -> int | None:
         """The plugin-server port the backend negotiated, when it reported one."""
@@ -287,6 +304,11 @@ class Backend:
 
     def exited(self) -> bool:
         return self.process is not None and self.process.poll() is not None
+
+    def drain_events(self, timeout: float = 1.0) -> None:
+        """Wait briefly for the stdout reader thread after the process exits."""
+        if self._reader is not None and self._reader.is_alive():
+            self._reader.join(timeout=timeout)
 
     @property
     def exit_code(self) -> int | None:
@@ -321,6 +343,57 @@ class ReadyResult:
     instance_id: str = ""
     ports: dict[str, int] = dataclasses.field(default_factory=dict)
     exit_code: int | None = None
+    #: Ready because another runtime that was already starting came up, not ours.
+    attached: bool = False
+
+
+def _wait_for_existing_instance(
+    owner: dict,
+    *,
+    deadline: float,
+    on_progress: Callable[[str], None] | None,
+    should_stop: Callable[[], bool] | None,
+) -> ReadyResult:
+    """Our backend stepped aside for a runtime that is still starting; wait for that one.
+
+    The same readiness contract applies: the runtime record names the instance and
+    its ports, and every service must answer ``/health`` with that instance id.
+    """
+    expected = str(owner.get("instance_id") or "")
+    owner_ports = _int_ports(owner["ports"]) if isinstance(owner.get("ports"), dict) else {}
+    if on_progress:
+        on_progress("已有 N.E.K.O 实例正在启动，等待它就绪")
+    while True:
+        if should_stop is not None and should_stop():
+            return ReadyResult(ready=False, reason="用户取消了启动")
+        record = read_runtime_record()
+        ports: dict[str, int] = {}
+        record_id = ""
+        if record is not None and record.alive_state and (
+            not expected or record.instance_id == expected
+        ):
+            ports = record.ports
+            record_id = record.instance_id
+        if not ports and owner_ports:
+            ports = owner_ports
+            record_id = expected
+        if ports:
+            snapshot = probe_services(ports, timeout=1.0)
+            target_id = record_id or expected
+            if snapshot.ready and (not target_id or snapshot.instance_id == target_id):
+                return ReadyResult(
+                    ready=True,
+                    reason="existing",
+                    instance_id=snapshot.instance_id,
+                    ports=dict(ports),
+                    attached=True,
+                )
+        if time.monotonic() >= deadline:
+            return ReadyResult(
+                ready=False,
+                reason="已有 N.E.K.O 实例正在启动，等待超时仍未就绪，请稍后重试",
+            )
+        time.sleep(0.25)
 
 
 def wait_until_ready(
@@ -386,6 +459,24 @@ def wait_until_ready(
             return ReadyResult(ready=False, reason=backend.failure_message, exit_code=backend.exit_code)
 
         if backend.exited():
+            drain = getattr(backend, "drain_events", None)
+            if callable(drain):
+                drain()
+            if backend.saw_failure_event():
+                return ReadyResult(
+                    ready=False, reason=backend.failure_message, exit_code=backend.exit_code
+                )
+            owner_of = getattr(backend, "duplicate_owner", None)
+            owner = owner_of() if callable(owner_of) else None
+            if owner is not None:
+                # Another runtime already held the single-instance lock and is still
+                # starting; ours exited on purpose. That is not a startup failure.
+                return _wait_for_existing_instance(
+                    owner,
+                    deadline=hard_deadline,
+                    on_progress=on_progress,
+                    should_stop=should_stop,
+                )
             return ReadyResult(
                 ready=False,
                 reason="后端进程提前退出",

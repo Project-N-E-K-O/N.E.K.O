@@ -2522,3 +2522,117 @@ def test_dev_mode_installs_plugin_manager_when_it_has_no_dev_server(
     saved = LaunchState.load(state_file)
     assert saved.node_deps_pending == {}
     assert saved.frontend_pending is False
+
+
+# --------------------------------------------------------------------------- #
+# Waiting for an already-starting instance instead of failing (round-12 item 3)
+# --------------------------------------------------------------------------- #
+
+
+def test_duplicate_event_captures_the_running_owner(tmp_path: Path) -> None:
+    import io
+
+    backend = backend_mod.Backend(_config(tmp_path), LogBus())
+    payload = {
+        "event": "single_instance",
+        "payload": {
+            "role": "duplicate",
+            "owner": {"instance_id": "winner-1", "ports": {"MAIN_SERVER_PORT": 48911}},
+        },
+    }
+
+    class FakeProcess:
+        stdout = io.StringIO("NEKO_EVENT " + json.dumps(payload) + "\n")
+
+    backend.process = FakeProcess()
+    backend._pump()
+
+    assert backend.duplicate_owner() == {
+        "instance_id": "winner-1",
+        "ports": {"MAIN_SERVER_PORT": 48911},
+    }
+
+
+def test_wait_attaches_to_an_existing_instance_that_was_still_starting(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """When our backend exits as a duplicate, wait for the owner instead of failing."""
+    class DuplicateBackend:
+        ports: dict = {}
+        instance_id = ""
+
+        def saw_ready_event(self) -> bool:
+            return False
+
+        def healthy(self):
+            return backend_mod.HealthSnapshot(False, "", {}, backend_mod.SERVICE_PORTS)
+
+        def saw_failure_event(self) -> bool:
+            return False
+
+        def exited(self) -> bool:
+            return True
+
+        def duplicate_owner(self) -> dict:
+            return {"instance_id": "winner-1"}
+
+        @property
+        def exit_code(self) -> int:
+            return 0
+
+    owner_ports = {"MAIN_SERVER_PORT": 48911, "MEMORY_SERVER_PORT": 48912, "TOOL_SERVER_PORT": 48913}
+    records = iter(
+        [
+            backend_mod.RuntimeRecord("winner-1", "starting", {}),
+            backend_mod.RuntimeRecord("winner-1", "ready", owner_ports),
+        ]
+    )
+    monkeypatch.setattr(backend_mod, "read_runtime_record", lambda path=None: next(records, None))
+    monkeypatch.setattr(
+        backend_mod,
+        "probe_services",
+        lambda ports, timeout=1.0: backend_mod.HealthSnapshot(
+            True, "winner-1", {"MAIN_SERVER_PORT": "main"}, ()
+        ),
+    )
+
+    result = backend_mod.wait_until_ready(
+        DuplicateBackend(),
+        _config(tmp_path, startup=StartupConfig(timeout_seconds=5, slow_seconds=5)),
+    )
+
+    assert result.ready is True
+    assert result.attached is True
+    assert result.instance_id == "winner-1"
+    assert result.ports == owner_ports
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_pipeline_attaches_to_starting_instance_without_dev_servers(
+    tmp_path: Path, monkeypatch
+) -> None:
+    _seed_, work = _seed(tmp_path)
+    starts: list[bool] = []
+
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(frontend_mod, "start_dev_servers", lambda *a, **k: starts.append(True) or [])
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
+    monkeypatch.setattr(backend_mod.Backend, "spawn", lambda self: None)
+    monkeypatch.setattr(
+        backend_mod,
+        "wait_until_ready",
+        lambda *a, **k: backend_mod.ReadyResult(
+            ready=True,
+            reason="existing",
+            instance_id="winner-1",
+            ports={"MAIN_SERVER_PORT": 48911},
+            attached=True,
+        ),
+    )
+
+    result = Pipeline(_dev_config(work), LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert result.ok is True
+    assert result.report.attached is True
+    assert result.backend is not None and result.backend.attached is True
+    assert starts == []
