@@ -698,9 +698,9 @@ def parse_resolve_decisions(
     ``extra_removals`` given, each such remove naming another listed id is
     appended to it in parse_retirements' shape (outcome ``invalid``, the
     candidate as evidence), so the caller can apply it as a retirement.
-    The same holds whatever the order: a replace that follows a remove for
-    the same candidate becomes its decision, and the remove's target goes
-    to ``extra_removals`` instead.
+    The same holds whatever the order: a replace of another entry that
+    follows a remove for the same candidate becomes its decision, and the
+    remove's target goes to ``extra_removals`` instead.
     """
     decisions: Dict[int, Tuple[str, Optional[str]]] = {}
     if isinstance(results, dict):
@@ -726,10 +726,13 @@ def parse_resolve_decisions(
                 extra_removals.append(
                     _extra_removal(target, index, item.get("reason")),
                 )
-            elif action == ACTION_REPLACE and decided_action in (ACTION_REMOVE, None):
+            elif (action == ACTION_REPLACE and decided_action in (ACTION_REMOVE, None)
+                    and decided_target != target):
                 # "remove B, replace A": replacing A is what the candidate
-                # itself does; B still goes, as a retirement.
-                if decided_target is not None and decided_target != target:
+                # itself does; B still goes, as a retirement. A remove and a
+                # replace of the same entry keep the remove: a candidate that
+                # may only retract (see _retraction_only) can still apply it.
+                if decided_target is not None:
                     extra_removals.append(_extra_removal(decided_target, index, None))
                 decisions[index] = (ACTION_REPLACE, target)
             continue

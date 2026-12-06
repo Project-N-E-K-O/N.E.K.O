@@ -17,11 +17,15 @@ from utils.tokenize import count_tokens, truncate_to_tokens, truncate_to_tokens_
 # Exact cut positions below are worked out for the tiktoken encoding. Without
 # it (a packaged build missing the encoding file) the heuristic counter puts
 # the cap elsewhere and a plain cut at the cap is the documented outcome; that
-# path has its own test.
-_needs_tiktoken = pytest.mark.skipif(
-    _tok._get_encoder(PERSONA_RENDER_ENCODING) is None,
-    reason="tiktoken encoding unavailable; heuristic path covered separately",
-)
+# path has its own test. The encoder is looked up when such a test runs, not at
+# collection, so a slow or failing encoding load never stalls collection.
+@pytest.fixture
+def needs_tiktoken():
+    if _tok._get_encoder(PERSONA_RENDER_ENCODING) is None:
+        pytest.skip("tiktoken encoding unavailable; heuristic path covered separately")
+
+
+_needs_tiktoken = pytest.mark.usefixtures("needs_tiktoken")
 
 
 def _body(cut: str) -> str:

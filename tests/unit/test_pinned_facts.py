@@ -404,6 +404,34 @@ def test_a_replace_after_a_remove_still_becomes_the_decision():
     assert [(e["target"], e["candidate"], e["outcome"]) for e in extra] == [("pin_b", 0, "invalid")]
     # Existing callers keep first-decision-wins.
     assert parse_resolve_decisions(results, 1, valid) == {0: ("remove", "pin_b")}
+    # A remove and a replace of the same entry keep the remove.
+    same = [
+        {"candidate": 1, "action": "remove", "target": "pin_a"},
+        {"candidate": 1, "action": "replace", "target": "pin_a"},
+    ]
+    extra = []
+    assert parse_resolve_decisions(same, 1, valid, extra_removals=extra) == {0: ("remove", "pin_a")}
+    assert extra == []
+
+
+def test_an_outdated_candidate_still_removes_when_the_model_also_says_replace(
+    tmp_path, monkeypatch,
+):
+    # A candidate whose own lifetime ran out may only retract; a replace of
+    # the same entry given after the remove must not cancel the removal.
+    store = _store(tmp_path)
+    [exam] = asyncio.run(_seed(store, [("主人下周三考试", 14)]))
+    _install_model(monkeypatch, _Model([
+        {"candidate": 1, "action": "remove", "target": exam["id"]},
+        {"candidate": 1, "action": "replace", "target": exam["id"]},
+    ]))
+
+    counts = asyncio.run(store.aadmit_extracted(
+        _NAME, [_pin("主人的考试取消了", 3)], noted_at=_T0 + _DAY, now=_T0 + 5 * _DAY,
+    ))
+
+    assert counts["outdated"] == 1 and counts["removed"] == 1
+    assert store.get_active(_NAME, now=_T0 + 5 * _DAY) == []
 
 
 def test_a_rejected_retire_does_not_block_an_evidenced_removal_of_the_same_entry(
