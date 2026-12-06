@@ -3976,6 +3976,8 @@ class TaskAgentManager(
             # about to start: its preset may say otherwise than when it was queued (a template
             # changed meanwhile), and it is opened by what the preset says now.
             await self._note_writer(self._session_of.get(commission_id))
+            # A raise may have run out while that was read (or while the last one started).
+            await self._read_limit(give_out=False)
             if self._closed or len(self._sessions) >= self.limit:
                 # The last place went to another while that was read: it stays queued, for the next one that comes free.
                 return

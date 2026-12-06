@@ -396,6 +396,62 @@ async def test_a_raise_of_the_places_lets_more_work_at_once_until_it_runs_out(ho
     await wait_status(host, late[5].id, "done")
 
 
+async def test_a_raise_that_runs_out_while_places_are_given_out_starts_no_more(hosts, tmp_path, monkeypatch):
+    first_ten, the_rest = _gate()
+    picked: list[str] = []
+    each: list[asyncio.Event] = []
+
+    def pick(spec: Any) -> ScriptedLLM:
+        picked.append(spec.session_id)
+        if 10 < len(picked) <= 15:
+            done = asyncio.Event()
+            each.append(done)
+
+            async def wait() -> None:
+                await done.wait()
+
+            return ScriptedLLM([[wait, say("done"), finish()]])
+        return ScriptedLLM([[the_rest, say("done"), finish()]])
+
+    host = _host(hosts, tmp_path, pick)
+    agents = host.task_agents
+    await host.governance.apply_limit_bonus(
+        limit_key="task_agent_max_concurrent", delta=5.0, duration_hours=1.0, reason="a busy afternoon"
+    )
+    for index in range(18):
+        await agents.submit(await _filed(host, f"sort the photos of {2000 + index}"))
+    assert len(agents.running) == 15 and len(agents.queued) == 3
+    waiting = list(agents.queued)
+
+    # The raise runs out while the first that waits is looked at before it starts
+    # (``_note_writer``), with nothing read since.
+    looked_at = {agents._session_of[commission_id] for commission_id in waiting}
+    ran_out: list[bool] = []
+    note_writer = agents._note_writer
+
+    async def raised(limit_key: str, scope_key: str = "global") -> float:
+        return 10.0 if ran_out else 15.0
+
+    async def looking(session_id: Any, *args: Any, **kwargs: Any) -> Any:
+        result = await note_writer(session_id, *args, **kwargs)
+        if session_id in looked_at:
+            ran_out.append(True)
+        return result
+
+    monkeypatch.setattr(host.governance, "effective_limit", raised)
+    monkeypatch.setattr(agents, "_note_writer", looking)
+    each[0].set()
+    # Whether it starts is settled with nothing awaited after it is looked at.
+    await wait_until(lambda: bool(ran_out), what="the first that waits looked at")
+    await agents.settle()
+    assert agents.queued == waiting and len(agents.running) == 14
+    for done in each:
+        done.set()
+    first_ten.set()
+    for commission_id in waiting:
+        await wait_status(host, commission_id, "done", timeout=10)
+
+
 async def test_one_taken_up_again_after_a_raise_ran_out_waits_for_a_place(hosts, tmp_path):
     import time
 
