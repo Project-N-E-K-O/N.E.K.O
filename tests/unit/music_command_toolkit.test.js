@@ -119,10 +119,12 @@ function jukeboxHarness(win) {
 }
 
 test('a stop reaches a jukebox that has its own player or a standalone owner window', () => {
-    const own = jukeboxHarness({ Jukebox: { State: { player: {} } } });
-    own.handle({ op: 'stop' });
-    assert.equal(own.forwarded.length, 1);
-    assert.equal(own.forwarded[0].command.action, 'stop');
+    for (const State of [{ player: {}, isPlaying: true }, { player: {}, isPaused: true }]) {
+        const own = jukeboxHarness({ Jukebox: { State } });
+        own.handle({ op: 'stop' });
+        assert.equal(own.forwarded.length, 1);
+        assert.equal(own.forwarded[0].command.action, 'stop');
+    }
 
     const owner = jukeboxHarness({ __nekoJukeboxLoader: { hasControlOwner: () => true } });
     owner.handle({ op: 'stop' });
@@ -192,4 +194,21 @@ test('a stop takes the jukebox stop path when its song plays on the shared playe
         assert.equal(forwarded[0].command.action, 'stop');
         assert.equal(voided, 0);
     }
+});
+
+test('a second stop after the jukebox stopped its own player leaves the idle restore alone', () => {
+    // stopPlayback keeps State.player; a restore in progress waits on playRequestId.
+    const State = { player: {}, isPlaying: false, isPaused: false, isVMDPlaying: false, playCancelEpoch: 0, playRequestId: 5 };
+    const { handle, forwarded } = jukeboxHarness({
+        __nekoJukeboxLoader: { hasControlOwner: () => false },
+        Jukebox: {
+            State,
+            voidPendingPlay: () => { State.playCancelEpoch += 1; },
+            cancelActivePlayback: () => { State.playRequestId += 1; },
+        },
+    });
+    handle({ type: 'music_command', op: 'stop' });
+    assert.deepEqual(forwarded, []);
+    assert.equal(State.playRequestId, 5);
+    assert.equal(State.playCancelEpoch, 1);
 });
