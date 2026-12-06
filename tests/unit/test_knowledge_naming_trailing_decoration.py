@@ -410,6 +410,7 @@ def test_shapes_without_a_trailing_decoration_behave_as_before(text, title, expe
         ("python" + VS16, "python" + VS16),
         ("pythoni" + VS16, "pythoni" + VS16),
         ("pythoni" + VS16 + "~", "pythoni" + VS16 + "~"),
+        ("pythoni" + chr(0xFE0E), "pythoni" + chr(0xFE0E)),  # the text selector too
         ("yyds" + KEYCAP_ONE, "yyds" + KEYCAP_ONE),
         # Not decorations at all, drawn as emoji or not.
         ("python" + chr(0x23F1), "python" + chr(0x23F1)),  # stopwatch drawn as text
