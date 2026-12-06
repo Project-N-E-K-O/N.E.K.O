@@ -13,7 +13,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 
 class TestNode {}
 
-function fixture({ withAdapter = false, withPreview = false, electron = true } = {}) {
+function fixture({ withAdapter = false, withPreview = false, electron = true, logger = console } = {}) {
   const calls = [];
   const events = [];
   let header = null;
@@ -42,7 +42,7 @@ function fixture({ withAdapter = false, withPreview = false, electron = true } =
     nekoLocalMutationSecurity: { async getMutationHeaders() { return { 'X-CSRF-Token': 'test-csrf' }; } },
   };
   const ctx = vm.createContext({
-    window, console, Date, AbortController,
+    window, console: logger, Date, AbortController,
     Node: TestNode,
     document: { addEventListener() {}, documentElement: { dataset: {} } },
     CustomEvent: class { constructor(type, options = {}) { this.type = type; this.detail = options.detail; } },
@@ -106,6 +106,69 @@ function fixture({ withAdapter = false, withPreview = false, electron = true } =
   }
   return { I, window, calls, events, header, node: () => new TestNode(), expire() { for (const fn of [...timers.values()]) fn(); } };
 }
+
+test('host reports an empty completed message and keeps an empty streaming placeholder', () => {
+  const warnings = [];
+  const { I } = fixture({ logger: { ...console, warn: (...args) => warnings.push(args) } });
+
+  assert.equal(I.appendMessage({ id: 'empty', role: 'assistant' }), null);
+  assert.equal(I.state.messages.length, 0);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][1].id, 'empty');
+
+  const pending = I.appendMessage(message('pending', { role: 'assistant', status: 'streaming', blocks: [] }));
+  assert.equal(pending.id, 'pending');
+  const updated = I.updateMessage('pending', { blocks: [{ type: 'text', text: 'First reply block' }] });
+  assert.equal(updated.blocks[0].text, 'First reply block');
+
+  const actionOnly = I.appendMessage(message('action', {
+    blocks: [], actions: [{ id: 'continue', action: 'continue', label: 'Continue' }],
+  }));
+  assert.equal(actionOnly.id, 'action');
+  assert.equal(warnings.length, 1);
+});
+
+test('host removes an empty placeholder that finishes without content', () => {
+  const warnings = [];
+  const { I } = fixture({ logger: { ...console, warn: (...args) => warnings.push(args) } });
+  I.appendMessage(message('pending', { role: 'assistant', status: 'streaming', blocks: [] }));
+
+  assert.equal(I.updateMessage('pending', { status: 'sent' }), null);
+  assert.equal(I.state.messages.length, 0);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][1].id, 'pending');
+});
+
+test('history restore reports an empty saved message and keeps a live placeholder', () => {
+  const warnings = [];
+  const { I, window, events } = fixture({ logger: { ...console, warn: (...args) => warnings.push(args) } });
+  I.appendMessage(message('live', { role: 'assistant', turnId: 'live-turn', status: 'streaming', blocks: [] }));
+  window.currentTurnGeminiBubbles = [{ dataset: { reactChatMessageId: 'live' } }];
+
+  I.restoreChatHistory({ updatedAt: 50, messages: [
+    { id: 'legacy-empty', role: 'assistant', status: 'sent' },
+    message('saved-reply', { role: 'assistant' }),
+  ] });
+
+  assert.equal(I.state.messages.some(row => row.id === 'legacy-empty'), false);
+  assert.equal(I.state.messages.find(row => row.id === 'live').status, 'streaming');
+  assert.equal(I.state.messages.find(row => row.id === 'saved-reply').blocks.length, 1);
+  assert.equal(events.at(-1).detail.restoredReplyKeys.includes('message:legacy-empty'), false);
+  assert.equal(warnings.length, 1);
+  assert.equal(warnings[0][1].id, 'legacy-empty');
+});
+
+test('a saved message without blocks can be matched with its live reply', () => {
+  const { I, window } = fixture();
+  I.appendMessage(message('live', { role: 'assistant', turnId: 'live-turn', status: 'streaming' }));
+  window.currentTurnGeminiBubbles = [{ dataset: { reactChatMessageId: 'live' } }];
+
+  I.restoreChatHistory({ updatedAt: 50, messages: [{ id: 'live', role: 'assistant', sortKey: 1 }] });
+
+  assert.equal(I.state.messages.length, 1);
+  assert.equal(I.state.messages[0].blocks.length, 1);
+  assert.equal(I.state.messages[0].status, 'streaming');
+});
 
 test('host replacement distinguishes an empty reset from an ordinary snapshot', () => {
   const { I, events } = fixture();

@@ -204,11 +204,16 @@ class _StreamingMixin:
     @staticmethod
     def _build_initial_system_message(instructions: str) -> SystemMessage:
         from config.prompts.prompts_memory import find_static_prefix_end
-        from utils.llm_client import CACHE_STATIC_PREFIX_LEN_KEY
+        from utils.llm_client import CACHE_STATIC_PREFIX_LEN_KEY, StaticPrefixText
 
-        split_pos = find_static_prefix_end(instructions)
+        if isinstance(instructions, StaticPrefixText):
+            # The session's assembler says where the head that stays the same
+            # between sessions ends (``NotifyMixin._compose_session_prompt``).
+            split_pos = instructions.static_prefix_len
+        else:
+            split_pos = find_static_prefix_end(instructions)
         metadata = {CACHE_STATIC_PREFIX_LEN_KEY: split_pos} if split_pos else {}
-        return SystemMessage(content=instructions, metadata=metadata)
+        return SystemMessage(content=str(instructions), metadata=metadata)
 
     async def connect(self, instructions: str, native_audio=False) -> None:
         """Initialize the client with system instructions."""
@@ -272,10 +277,12 @@ class _StreamingMixin:
                 base_url = self.vision_base_url
                 api_key = self.vision_api_key if self.vision_api_key and self.vision_api_key != '' else None
                 provider_type = getattr(self, "vision_provider_type", None)
+                api_protocol = getattr(self, "vision_api_protocol", "")
             else:
                 base_url = self.base_url
                 api_key = self.api_key
                 provider_type = getattr(self, "provider_type", None)
+                api_protocol = getattr(self, "api_protocol", "")
 
             # Matching model IDs alone cannot return early: vision and conversation may share an ID but use
             # different URL / key / protocol (e.g. a local Ollama multimodal host, or an Anthropic-style
@@ -284,7 +291,7 @@ class _StreamingMixin:
             if new_model == self.model and _same_route(
                 base_url, api_key, provider_type,
                 self.base_url, self.api_key, getattr(self, "provider_type", None),
-            ):
+            ) and (api_protocol or "") == (getattr(self, "api_protocol", "") or ""):
                 return True
 
             logger.info(f"Switching model from {self.model} to {new_model}")
@@ -323,6 +330,7 @@ class _StreamingMixin:
                 timeout=DIALOG_LLM_STREAM_TIMEOUT_SECONDS,  # hang-guard; generous so normal/long replies aren't truncated
                 keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
                 provider_type=provider_type,
+                api_protocol=api_protocol,
                 explicit_cache=bool(getattr(self, "_explicit_cache", True)),
                 cache_conversation=bool(getattr(self, "_cache_conversation", True)),
             )
@@ -360,6 +368,7 @@ class _StreamingMixin:
             # Sync protocol with route too: next switch_model no-op check and conversation branch
             # both read it; stale values make an already-switched session appear unswitched.
             self.provider_type = provider_type
+            self.api_protocol = api_protocol
             if route_changed:
                 # Defensive getattr matches this file: test stubs using __new__ to bypass __init__
                 # lack this field, and the helper is also a no-op for None.
@@ -727,6 +736,7 @@ class _StreamingMixin:
                 max_completion_tokens=400,
                 timeout=30,
                 provider_type=emotion_provider_type,
+                api_protocol=emotion_config.get('api_protocol'),
             )
         except Exception as e:
             logger.warning("summary: 构造 emotion LLM 失败: %s", e)
@@ -777,7 +787,7 @@ class _StreamingMixin:
     @staticmethod
     def _focus_stream_overrides(
         thinking_on: bool, model: str, base_max_tokens: int | None = None,
-        base_url: str | None = None,
+        base_url: str | None = None, api_protocol: str | None = None,
     ) -> dict:
         """Per-call streaming overrides for a Focus turn.
 
@@ -797,7 +807,9 @@ class _StreamingMixin:
         unknown models → None, non-thinking providers only preserving their
         non-thinking extras) there is no reasoning to reserve for, and a needless
         +800 could push a request past a model's output ceiling near the cap /
-        summary floor. The bump is layered on ``base_max_tokens`` (the live
+        summary floor. A ``chat_template`` slot is the exception: it turns thinking
+        on through ``chat_template_kwargs`` even for an unknown model, so it gets the
+        headroom unless the model's own explicit switch keeps thinking off. The bump is layered on ``base_max_tokens`` (the live
         instance ceiling, already reflecting summary-mode lift / vision-model
         switch), so it composes with both. ``base_max_tokens=None`` (unlimited
         budget) omits the field — the request stays uncapped. The Python-side
@@ -812,9 +824,20 @@ class _StreamingMixin:
         """
         if not thinking_on:
             return {}
-        from config.providers import focus_extra_body, get_extra_body
+        from config.providers import (
+            API_PROTOCOL_CHAT_TEMPLATE,
+            apply_api_protocol_thinking,
+            focus_extra_body,
+            get_extra_body,
+            normalize_api_protocol,
+        )
         fb = focus_extra_body(model, base_url)
-        overrides: dict = {"extra_body": fb}
+        # ``thinking_on`` tells a chat_template slot that this is a thinking-on
+        # turn. It is set on every Focus turn, not only when the current slot has
+        # a protocol: a tool loop can switch to a vision slot mid-turn and reuses
+        # these overrides. Every client drops the marker before the request is
+        # built, so slots without a protocol send exactly what they sent before.
+        overrides: dict = {"extra_body": fb, "thinking_on": True}
         # Headroom only when Focus actually enables thinking for this provider:
         # ``fb is None`` ⇒ no thinking-enable override at all (unknown model);
         # ``fb == get_extra_body(model)`` ⇒ focus form equals the regular
@@ -822,11 +845,16 @@ class _StreamingMixin:
         # preserving their own extras). Either way there's no reasoning to
         # reserve for, and a needless +800 could push a request past a model's
         # output ceiling.
-        if (
-            base_max_tokens is not None
-            and fb is not None
-            and fb != get_extra_body(model, base_url)
-        ):
+        thinking_engaged = fb is not None and fb != get_extra_body(model, base_url)
+        if not thinking_engaged and normalize_api_protocol(api_protocol) == API_PROTOCOL_CHAT_TEMPLATE:
+            # A chat_template slot turns thinking on through chat_template_kwargs
+            # even for an unregistered model (fb None), unless the model's own
+            # explicit switch keeps it off; reserve the same headroom then.
+            kwargs = (apply_api_protocol_thinking(api_protocol, fb, thinking_on=True) or {}).get(
+                "chat_template_kwargs"
+            )
+            thinking_engaged = isinstance(kwargs, dict) and kwargs.get("enable_thinking") is True
+        if base_max_tokens is not None and thinking_engaged:
             overrides["max_completion_tokens"] = base_max_tokens + FOCUS_THINKING_EXTRA_TOKENS
         return overrides
 
@@ -1555,6 +1583,9 @@ class _StreamingMixin:
             # releasing in its inner finally would replace pixels with placeholders after a retryable failure,
             # yet retries reuse the same history.
             _turn_tool_image_slots: list = []
+            # This reply's context tools (fixed for every attempt); their
+            # results expire in the finally below.
+            _turn_context_tools = self._open_context_tool_turn(response_generation)
             # Same rationale for the other half: staged tool frames awaiting bus copies must survive attempts,
             # otherwise a successful retry lets the model see images that plugins cannot read.
             _turn_tool_bus_frames: list = []
@@ -1892,6 +1923,7 @@ class _StreamingMixin:
                         # uncapped.
                         _focus_overrides = self._focus_stream_overrides(
                             thinking_on, self.model, base_url=getattr(self, "base_url", None),
+                            api_protocol=getattr(self, "api_protocol", None),
                             base_max_tokens=(
                                 getattr(getattr(self, "llm", None), "max_completion_tokens", None)
                             ),
@@ -2877,6 +2909,7 @@ class _StreamingMixin:
             response_cancelled = self._active_response_generation != response_generation
             interrupter_owned = self._take_interrupter_ownership(response_generation)
             self._release_tool_image_slots(_turn_tool_image_slots)
+            self._close_context_tool_turn(_turn_context_tools)
             self._finish_response_generation(response_generation)
             # Do not retain resident blocks without provider response: request unsent, interrupted
             # before text, or displaced by a newer message. A tool round proves provider response.

@@ -176,6 +176,8 @@ def handle_release_check(args: argparse.Namespace) -> int:
         target_dir.mkdir(parents=True, exist_ok=True)
         package_path = target_dir / f"{source.plugin_id}.neko-plugin"
         build_result = core.build_plugin(plugin_dir, package_path)
+        for warning in build_result.warnings:
+            print(f"[WARN] {warning}", file=sys.stderr)
         inspect_result = core.inspect_package(build_result.package_path)
         if inspect_result.payload_hash_verified is not True:
             print("[FAIL] package payload hash verification failed", file=sys.stderr)

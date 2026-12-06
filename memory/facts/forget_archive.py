@@ -1333,3 +1333,151 @@ class ForgetArchiveMixin:
             self._restore_subject_facts, name, subject, restored_at_iso,
             archived_after_iso,
         )
+
+    # ── archived-fact embeddings ─────────────────────────────────────
+    #
+    # Reflection synthesis ranks archived facts too (``aload_facts_full``)
+    # and only uses rows whose vector is valid for the current model id.
+    # The embedding worker therefore re-embeds archived rows as well; these
+    # two methods are its collect / apply halves, the same shape as the
+    # shared-experience store's ``aembedding_backlog`` / ``aapply_embeddings``.
+
+    def archived_embedding_backlog(
+        self, name: str, model_id: str, budget: int, *, clean_signature: tuple | None = None,
+    ) -> tuple[list[str], tuple | None]:
+        """Texts of archived (non-cold) facts lacking a valid vector, and the archive's signature.
+
+        The signature is every archive file with its mtime and size, or None
+        when the read was incomplete or there is no archive. ``clean_signature``
+        is the signature an earlier call returned while finding no backlog for
+        the same ``model_id``: while every file keeps its version, nothing can
+        have become stale, so the files are not read again. An unreadable file
+        raises (``RuntimeError``) instead of reading as "nothing stale", so a
+        caller never marks a partly read archive as clean.
+        """
+        from memory._embeddings.schema import is_cached_embedding_valid
+        from memory.archive_shards import fact_archive_file_paths, read_fact_archive_sync
+        from memory.long_term_sync import consistent_view_read
+
+        char_dir = self._character_dir(name)
+        archive_path = self._facts_archive_path(name)
+        # Taken before reading: a write during the read changes it, so the
+        # caller never caches a signature older than what it saw.
+        signature = _archive_signature(fact_archive_file_paths(char_dir, legacy_path=archive_path))
+        if not signature or budget <= 0:
+            return [], None
+        if clean_signature is not None and signature == clean_signature:
+            return [], signature
+        # consistent_view_read refuses (LongTermMemoryRecoveryRequired) while a
+        # long-term snapshot commit or recovery owns the character's files.
+        with consistent_view_read(archive_path):
+            rows = read_fact_archive_sync(
+                char_dir,
+                strict=True,
+                identity_fn=_fact_scoped_identity,
+                legacy_path=archive_path,
+            )
+        texts: list[str] = []
+        seen: set[str] = set()
+        for row in rows:
+            if len(texts) >= budget:
+                break
+            if not isinstance(row, dict) or _is_cold_row(row):
+                continue
+            text = row.get('text')
+            if not isinstance(text, str) or not text.strip() or text in seen:
+                continue
+            if is_cached_embedding_valid(row, text, model_id):
+                continue
+            seen.add(text)
+            texts.append(text)
+        return texts, signature
+
+    async def aarchived_embedding_backlog(
+        self, name: str, model_id: str, budget: int, *, clean_signature: tuple | None = None,
+    ) -> tuple[list[str], tuple | None]:
+        return await _facts_facade.asyncio.to_thread(
+            self.archived_embedding_backlog, name, model_id, budget, clean_signature=clean_signature,
+        )
+
+    def apply_archived_embeddings(
+        self, name: str, vectors: dict, model_id: str, limit: int,
+    ) -> int:
+        """Stamp archived facts whose current text was embedded; returns how many rows.
+
+        Reloads every archive file under the fact lock and stamps every row
+        that still lacks a valid vector and still carries an embedded text.
+        ``limit`` bounds the distinct texts used (the collect phase's share of
+        the budget, which is counted in distinct texts), not the rows: one
+        fact stored twice (legacy flat file and a shard) or many rows sharing a
+        wording all get the one vector in the same pass. A shard that cannot be
+        read is left alone.
+        """
+        from memory._embeddings.schema import is_cached_embedding_valid, stamp_embedding_fields
+        from memory.archive_shards import rewrite_fact_archive_sync
+        from memory.long_term_sync import consistent_view_read
+
+        touched = 0
+        used: set[str] = set()
+
+        def _stamp(rows: list) -> tuple[list, bool]:
+            nonlocal touched
+            changed = False
+            for row in rows:
+                if not isinstance(row, dict) or _is_cold_row(row):
+                    continue
+                text = row.get('text')
+                if not isinstance(text, str) or vectors.get(text) is None:
+                    continue
+                if text not in used and len(used) >= limit:
+                    continue
+                if is_cached_embedding_valid(row, text, model_id):
+                    continue
+                stamp_embedding_fields(row, vectors[text], text, model_id)
+                used.add(text)
+                touched += 1
+                changed = True
+            return rows, changed
+
+        def _assert_writable(_path: str) -> None:
+            _facts_facade.assert_cloudsave_writable(
+                self._config_manager,
+                operation="save",
+                target=f"memory/{name}/facts_archive.json",
+            )
+
+        archive_path = self._facts_archive_path(name)
+        with self._get_lock(name):
+            # Like every other fact reader / writer: never rewrite the archive
+            # while a long-term snapshot commit or recovery owns these files.
+            with consistent_view_read(archive_path):
+                rewrite_fact_archive_sync(
+                    self._character_dir(name),
+                    _stamp,
+                    assert_writable=_assert_writable,
+                    strict=False,
+                    legacy_path=archive_path,
+                    write_fn=_facts_facade.atomic_write_json,
+                )
+        return touched
+
+    async def aapply_archived_embeddings(
+        self, name: str, vectors: dict, model_id: str, limit: int,
+    ) -> int:
+        # Lock order is persist -> fact everywhere (see aforget_subject).
+        async with self._get_persist_alock(name):
+            return await _facts_facade.asyncio.to_thread(
+                self.apply_archived_embeddings, name, vectors, model_id, limit,
+            )
+
+
+def _archive_signature(paths: list[str]) -> tuple:
+    """Each archive file with its mtime and size; files gone meanwhile are left out."""
+    entries = []
+    for path in paths:
+        try:
+            stat = os.stat(path)
+        except OSError:
+            continue
+        entries.append((os.path.abspath(path), stat.st_mtime_ns, stat.st_size))
+    return tuple(sorted(entries))

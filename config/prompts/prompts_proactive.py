@@ -3479,8 +3479,14 @@ def get_proactive_format_sections(
             header + "\n" + "\n".join(tag_lines) + "\n\n" + example_text
         )
     else:
-        # Without side-effect tags, no tag system is needed.
-        output_format_section = _of_none.get(lang_key, _of_none["en"])
+        # Without side-effect tags, no tag system is needed. The section still
+        # opens with the same title line as the tagged variant: the shared rule
+        # in the phase-2 template points the model at the "output format"
+        # section below by name, in both variants.
+        title = _of_header.get(lang_key, _of_header["en"]).split("\n", 1)[0]
+        output_format_section = (
+            title + "\n" + _of_none.get(lang_key, _of_none["en"])
+        )
 
     return source_instruction, output_format_section
 
@@ -3510,17 +3516,33 @@ SCREEN_WINDOW_TITLE = {
 
 # ---------- Screenshot hints ----------
 SCREEN_IMG_HINT = {
-    "zh": "（上方附有{master}当前的屏幕截图，请直接观察截图内容来搭话）",
-    "zh-TW": "（上面附了{master}目前的螢幕截圖，請直接看截圖的內容來搭話）",
-    "en": "(The current screenshot of {master} is attached above — observe it directly)",
-    "ja": "（上に{master}のスクリーンショットがあります。直接観察してください）",
-    "ko": "(위에 {master}의 스크린샷이 첨부되어 있습니다. 직접 관찰하세요)",
-    "ru": "(Выше прикреплён текущий скриншот экрана для {master} — наблюдайте его напрямую)",
-    "es": "(La captura de pantalla actual de {master} está adjunta arriba; obsérvala directamente)",
-    "pt": "(A captura de tela atual de {master} está anexada acima; observe-a diretamente)",
+    "zh": "（下方附有{master}当前的屏幕截图，请直接观察截图内容来搭话）",
+    "zh-TW": "（下面附了{master}目前的螢幕截圖，請直接看截圖的內容來搭話）",
+    "en": "(The current screenshot of {master} is attached below — observe it directly)",
+    "ja": "（下に{master}のスクリーンショットがあります。直接観察してください）",
+    "ko": "(아래에 {master}의 스크린샷이 첨부되어 있습니다. 직접 관찰하세요)",
+    "ru": "(Ниже прикреплён текущий скриншот экрана для {master} — наблюдайте его напрямую)",
+    "es": "(La captura de pantalla actual de {master} está adjunta abajo; obsérvala directamente)",
+    "pt": "(A captura de tela atual de {master} está anexada abaixo; observe-a diretamente)",
 }
 
 # ---------- Trigger LLM generation ----------
+# Phase 2 reminder, placed in the user turn right before BEGIN_GENERATE.
+# Measured 2026-12-06 on four providers: the do-not-disturb rule and the
+# "only what the material says" rule were largely ignored while they sat in
+# the middle of the system prompt; the same content as the last thing in the
+# user turn is followed. {master} is replaced with the user's name.
+PROACTIVE_PHASE2_BEGIN_REMINDER = {
+    "zh": "（开口前先看对话历史：{master}说过在忙、别打扰、想一个人待会或晚安，且之后没撤回，就只输出 [PASS]。开口时只说素材和对话里真有的事：素材只有标题就别替它补内容，{master}没说过的话别说成{master}说过，时间和数字照原样说。）",
+    "zh-TW": "（開口前先看對話紀錄：{master}說過在忙、別打擾、想一個人靜一靜或晚安，而且之後沒有收回，就只輸出 [PASS]。開口時只說素材和對話裡真的有的事：素材只有標題就別幫它補內容，{master}沒說過的話別說成{master}說過，時間和數字照原樣說。）",
+    "en": "(Before speaking, check the chat history: if {master} has said they're busy, don't want to be disturbed, want some time alone, or said good night, and hasn't taken it back, output only [PASS]. When you do speak, say only what is actually in the material and the conversation: if the material is just a title, don't fill in its content; don't claim {master} said something they didn't; keep times and numbers exactly as given.)",
+    "ja": "（話しかける前に会話履歴を確認：{master}が「忙しい」「邪魔しないで」「一人にしてほしい」「おやすみ」と言っていて、その後撤回していなければ [PASS] のみを出力。話すときは素材と会話に実際にあることだけを言う：素材がタイトルだけなら中身を補わない、{master}が言っていないことを言ったことにしない、時間や数字はそのまま。）",
+    "ko": "(말 걸기 전에 대화 기록부터 확인: {master}가 바쁘다거나, 방해하지 말라거나, 혼자 있고 싶다거나, 잘 자라고 말했고 그 뒤로 철회하지 않았다면 [PASS]만 출력. 말을 걸 때는 소재와 대화에 실제로 있는 것만 말하기: 소재가 제목뿐이면 내용을 채워 넣지 말고, {master}가 하지 않은 말을 했다고 하지 말고, 시간과 숫자는 그대로.)",
+    "ru": "(Прежде чем заговорить, проверь историю чата: если {master} сказал, что занят, просил не отвлекать, хочет побыть один или пожелал спокойной ночи, и не отменил это, выведи только [PASS]. Если говоришь, говори только то, что действительно есть в материале и в разговоре: если у материала только заголовок, не додумывай содержание; не приписывай {master} слов, которых он не говорил; время и числа называй точно как есть.)",
+    "es": "(Antes de hablar, revisa el historial de la conversación: si {master} ha dicho que está ocupado, que no le molestes, que quiere estar solo o te ha dado las buenas noches, y no se ha retractado, responde solo [PASS]. Cuando hables, di solo lo que de verdad está en el material y en la conversación: si el material es solo un título, no inventes su contenido; no digas que {master} dijo algo que no dijo; mantén las horas y los números tal cual.)",
+    "pt": "(Antes de falar, confira o histórico da conversa: se {master} disse que está ocupado, que não quer ser atrapalhado, que quer ficar sozinho ou deu boa noite, e não voltou atrás, responda apenas [PASS]. Quando falar, diga só o que de fato está no material e na conversa: se o material é só um título, não invente o conteúdo; não diga que {master} disse algo que não disse; mantenha horários e números exatamente como estão.)",
+}
+
 BEGIN_GENERATE = {
     "zh": "======请开始======",
     "zh-TW": "======請開始======",
@@ -5066,6 +5088,7 @@ _STARTUP_TEMPORAL_CONTEXT = {
 _STARTUP_GREETING_CONSTRAINTS = {
     "zh": "======以下为启动问候约束======\n"
     "请结合已经加载的近期对话与角色设定来写这一次开场。\n"
+    "近期对话和备忘录里，你自己说过或猜过、{master}没说过也没认过的事，不是{master}说的或做的；提起时别说成是{master}说的。\n"
     "{temporal_context}\n"
     "本次开场角度：{variant_guidance}\n"
     "{reference_block}"
@@ -5076,6 +5099,7 @@ _STARTUP_GREETING_CONSTRAINTS = {
     "======以上为启动问候约束======",
     "zh-TW": "======以下为启动问候约束======\n"
     "請結合已經載入的近期對話與角色設定來寫這一次開場。\n"
+    "近期對話和備忘錄裡，你自己說過或猜過、{master}沒說過也沒認過的事，不是{master}說的或做的；提起時別說成是{master}說的。\n"
     "{temporal_context}\n"
     "本次開場角度：{variant_guidance}\n"
     "{reference_block}"
@@ -5086,6 +5110,7 @@ _STARTUP_GREETING_CONSTRAINTS = {
     "======以上为启动问候约束======",
     "en": "======以下为启动问候约束======\n"
     "Write this opening using the already-loaded recent conversation and character settings.\n"
+    "Anything in the recent conversation or the memo that you yourself said or guessed, and that {master} never said or confirmed, is not something {master} said or did; never bring it up as something {master} said.\n"
     "{temporal_context}\n"
     "Opening angle for this turn: {variant_guidance}\n"
     "{reference_block}"
@@ -5096,6 +5121,7 @@ _STARTUP_GREETING_CONSTRAINTS = {
     "======以上为启动问候约束======",
     "ja": "======以下为启动问候约束======\n"
     "すでに読み込まれた直近の会話とキャラクター設定を使って、今回の一言を書く。\n"
+    "直近の会話やメモの中で、あなた自身が言ったこと・推測したことのうち{master}が言っても認めてもいないものは、{master}が言ったことやしたことではない。持ち出すときに{master}が言ったことにしない。\n"
     "{temporal_context}\n"
     "今回の切り口：{variant_guidance}\n"
     "{reference_block}"
@@ -5106,6 +5132,7 @@ _STARTUP_GREETING_CONSTRAINTS = {
     "======以上为启动问候约束======",
     "ko": "======以下为启动问候约束======\n"
     "이미 불러온 최근 대화와 캐릭터 설정을 바탕으로 이번 첫마디를 써.\n"
+    "최근 대화와 메모에서 네가 직접 한 말이나 추측 중 {master}가 말하거나 인정하지 않은 것은 {master}가 한 말이나 행동이 아니다. 꺼낼 때 {master}가 한 말처럼 말하지 마.\n"
     "{temporal_context}\n"
     "이번 시작 각도: {variant_guidance}\n"
     "{reference_block}"
@@ -5116,6 +5143,7 @@ _STARTUP_GREETING_CONSTRAINTS = {
     "======以上为启动问候约束======",
     "ru": "======以下为启动问候约束======\n"
     "Напиши это вступление с учётом уже загруженного недавнего разговора и настроек персонажа.\n"
+    "Если что-то в недавнем разговоре или в заметке сказал или предположил ты сам, а {master} этого не говорил и не подтверждал, не говори, будто это сказал или сделал {master}.\n"
     "{temporal_context}\n"
     "Ракурс этой реплики: {variant_guidance}\n"
     "{reference_block}"
@@ -5126,6 +5154,7 @@ _STARTUP_GREETING_CONSTRAINTS = {
     "======以上为启动问候约束======",
     "es": "======以下为启动问候约束======\n"
     "Escribe esta apertura usando la conversación reciente y la configuración del personaje ya cargadas.\n"
+    "Lo que en la conversación reciente o en la nota dijiste o supusiste tú, y que {master} nunca dijo ni confirmó, no es algo que {master} dijo o hizo; no digas que lo dijo {master}.\n"
     "{temporal_context}\n"
     "Enfoque de esta apertura: {variant_guidance}\n"
     "{reference_block}"
@@ -5136,6 +5165,7 @@ _STARTUP_GREETING_CONSTRAINTS = {
     "======以上为启动问候约束======",
     "pt": "======以下为启动问候约束======\n"
     "Escreva esta abertura usando a conversa recente e as configurações do personagem já carregadas.\n"
+    "O que na conversa recente ou na nota foi dito ou suposto por você, e que {master} nunca disse nem confirmou, não é algo que {master} disse ou fez; não diga que foi {master} quem disse.\n"
     "{temporal_context}\n"
     "Ângulo desta abertura: {variant_guidance}\n"
     "{reference_block}"
@@ -5233,6 +5263,10 @@ def get_startup_greeting_guidance(
     different).  Both are caller-capped; this function only bounds each entry.
     """
     lang_key = _normalize_startup_greeting_language(lang)
+    if not (master or "").strip():
+        # Every sentence below names the user; without a name they would lose their subject.
+        from config.prompts.prompts_memory import get_neutral_human_label
+        master = get_neutral_human_label(lang_key)
     template = _STARTUP_GREETING_CONSTRAINTS.get(
         lang_key,
         _STARTUP_GREETING_CONSTRAINTS.get("en", _STARTUP_GREETING_CONSTRAINTS["zh"]),

@@ -50,7 +50,6 @@ from __future__ import annotations
 # slot in without restructuring.
 _INSTALLED: dict[str, bool] = {
     "config_runtime": False,
-    "user_directives_sink": False,
     "music_refusal_sink": False,
     "quota_hooks": False,
 }
@@ -128,50 +127,10 @@ def install_runtime_bindings() -> None:
             # Flag stays False so a later call can retry if the underlying
             # issue gets fixed in-process.
 
-    # ---- main_logic.agent_event_bus ← memory.user_directives sink ----------
-    # The memory layer is below main_logic (check_module_layering.py) and cannot
-    # import the event bus upward, so register _on_user_utterance in the L6
-    # application layer (this module). register_user_utterance_sink deduplicates by identity,
-    # making repeated calls / installations safe.
-    if not _INSTALLED["user_directives_sink"]:
-        try:
-            from main_logic.agent_event_bus import register_user_utterance_sink
-            from memory.user_directives import _on_user_utterance
-            register_user_utterance_sink(_on_user_utterance)
-            _INSTALLED["user_directives_sink"] = True
-        except Exception as exc:
-            # memory / main_logic absent from sys.path (memory-only worker / restricted test
-            # environment): exit silently. Integration calls this via app/__init__.
-            _expected_absent = {
-                "memory",
-                "memory.user_directives",
-                "config",
-                "config.prompts.prompts_directives",
-                "main_logic",
-                "main_logic.agent_event_bus",
-            }
-            _is_expected_absent = (
-                isinstance(exc, ModuleNotFoundError)
-                and getattr(exc, "name", None) in _expected_absent
-            )
-            if not _is_expected_absent:
-                try:
-                    from utils.logger_config import get_module_logger
-                    get_module_logger(__name__, "App").warning(
-                        "install_runtime_bindings(user_directives_sink) "
-                        "failed unexpectedly",
-                        exc_info=True,
-                    )
-                except Exception:
-                    # Logger itself unavailable (very early import / broken configuration): follow the
-                    # config_runtime block's policy and swallow to avoid a second startup crash;
-                    # caller (app/__init__) already printed a stderr breadcrumb.
-                    pass
-
     # ---- main_logic.agent_event_bus ← proactive music refusal sink --------
     # A verbal "stop playing songs" pauses proactive music recommendations.
-    # Registered here next to the user_directives sink so both utterance
-    # consumers are wired in one place.
+    # (Ban-topic directives no longer listen here: they are confirmed by a
+    # model in the memory server's post-turn task, memory.directive_extraction.)
     if not _INSTALLED["music_refusal_sink"]:
         try:
             from main_logic.agent_event_bus import register_user_utterance_sink
@@ -200,7 +159,7 @@ def install_runtime_bindings() -> None:
                         exc_info=True,
                     )
                 except Exception:
-                    # Same policy as the user_directives block above.
+                    # Same policy as the config_runtime block above.
                     pass
 
     # ---- main_logic.agent_event_bus ← main_logic.quota dropper -----------

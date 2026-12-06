@@ -817,6 +817,19 @@ def test_selection_job_does_not_install_the_app(workflow):
     assert "uv sync" not in runs and "pip install" not in runs
 
 
+def test_frontend_suites_run_after_merge_only(workflow):
+    # plugin-manager vitest / boot e2e and react-neko-chat vitest each used to
+    # start on every push to every PR. They run on push to main and on demand.
+    for name, check_name in (
+        ("plugin-manager-vitest", "Plugin manager vitest"),
+        ("plugin-manager-e2e", "Plugin manager boot e2e"),
+        ("react-neko-chat-checks", "React chat typecheck & vitest"),
+    ):
+        job = workflow["jobs"][name]
+        assert job["name"] == check_name
+        assert job["if"] == "github.event_name != 'pull_request'", name
+
+
 def test_selector_never_imports_application_code():
     import ast
 

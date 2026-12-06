@@ -146,6 +146,8 @@ class MemoryAccessPolicy:
     context_tier: str = CONTEXT_TIER_SCREEN
     boundary_subjects: tuple[MemorySubjectSpec, ...] | None = None
     expand_cross_group: bool = False
+    owner_private_access: bool = False
+    owner_private_provenance: bool = False
 
     def normalized(self) -> MemoryAccessPolicy:
         """Return a sanitized copy with clamped token budget and validated scope/subjects/context_tier."""
@@ -171,6 +173,8 @@ class MemoryAccessPolicy:
             norm_boundary = tuple(b_deduped)
         max_tokens = max(64, min(int(self.max_tokens), DIALOGUE_MEMORY_RECALL_MAX_TOKENS))
         tier = self.context_tier if self.context_tier in ALLOWED_CONTEXT_TIERS else CONTEXT_TIER_PRIVATE
+        owner_priv_prov = bool(self.owner_private_provenance)
+        owner_priv_acc = bool(self.owner_private_access) or owner_priv_prov
         return MemoryAccessPolicy(
             scope=scope,
             subjects=tuple(deduped),
@@ -179,6 +183,8 @@ class MemoryAccessPolicy:
             context_tier=tier,
             boundary_subjects=norm_boundary,
             expand_cross_group=bool(self.expand_cross_group) if scope == SCOPE_SCOPED else False,
+            owner_private_access=owner_priv_acc,
+            owner_private_provenance=owner_priv_prov,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -195,6 +201,10 @@ class MemoryAccessPolicy:
             out["boundary_subjects"] = [item.to_dict() for item in norm.boundary_subjects]
         if norm.expand_cross_group:
             out["expand_cross_group"] = True
+        if norm.owner_private_access:
+            out["owner_private_access"] = True
+        if norm.owner_private_provenance:
+            out["owner_private_provenance"] = True
         return out
 
     @classmethod
@@ -235,6 +245,8 @@ class MemoryAccessPolicy:
             context_tier=tier,
             boundary_subjects=boundary_subjects,
             expand_cross_group=bool(data.get("expand_cross_group", False)),
+            owner_private_access=bool(data.get("owner_private_access", False)),
+            owner_private_provenance=bool(data.get("owner_private_provenance", False)),
         ).normalized()
 
 
@@ -242,6 +254,8 @@ def policy_tightened(previous: MemoryAccessPolicy, current: MemoryAccessPolicy) 
     """Return True when ``current`` restricts memory or ambient context relative to ``previous``."""
     prev = previous.normalized()
     curr = current.normalized()
+    if (prev.owner_private_access or prev.owner_private_provenance) and not curr.owner_private_access:
+        return True
     if _SCOPE_RANK[curr.scope] < _SCOPE_RANK[prev.scope]:
         return True
     if prev.scope == SCOPE_SCOPED and curr.scope == SCOPE_MAIN:
@@ -298,6 +312,8 @@ def merge_policy_high_water(previous: MemoryAccessPolicy, current: MemoryAccessP
         )
         if curr.scope == SCOPE_SCOPED
         else False,
+        owner_private_access=bool(prev.owner_private_access or curr.owner_private_access),
+        owner_private_provenance=bool(prev.owner_private_provenance or curr.owner_private_provenance),
     ).normalized()
 
 
@@ -387,6 +403,53 @@ class MemoryBridge(Protocol):
         policy: MemoryAccessPolicy,
     ) -> dict[str, Any]:
         """Fetch follow-up topic candidates (read-only; never marks topics surfaced)."""
+
+    async def write_channel_experience(
+        self,
+        lanlan_name: str,
+        *,
+        key: str,
+        title: str,
+        summary: str,
+        outcome: str = "",
+        status: str = "completed",
+        event_start_at: str | None = None,
+        event_end_at: str | None = None,
+        forget_keys: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        """Upsert one ``kind='channel'`` shared experience card tagged with ``forget_keys``."""
+
+    async def write_owner_dm_memo(
+        self,
+        lanlan_name: str,
+        *,
+        idempotency_key: str,
+        memo_text: str,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        """Write one idempotent ``owner-dm-memo:<id>`` assistant memo via ``POST /cache/{name}``."""
+
+    async def extract_owner_dm_facts(
+        self,
+        lanlan_name: str,
+        *,
+        platform: str,
+        sender_id: str,
+        messages: Sequence[str],
+        message_provenance: Sequence[dict[str, Any]] | None = None,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        """Run Stage-1 private fact extraction on verified-owner DM human messages (Decision 1C)."""
+
+    async def ask_main_side_answer(
+        self,
+        lanlan_name: str,
+        *,
+        question: str,
+        caller_label: str = "",
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        """Ask the main process for a silent, read-only body-side side-answer."""
 
 
 class NullMemoryBridge:
@@ -483,6 +546,57 @@ class NullMemoryBridge:
     ) -> dict[str, Any]:
         del lanlan_name, policy
         return {"topics": [], "commitment": None}
+
+    async def write_channel_experience(
+        self,
+        lanlan_name: str,
+        *,
+        key: str,
+        title: str,
+        summary: str,
+        outcome: str = "",
+        status: str = "completed",
+        event_start_at: str | None = None,
+        event_end_at: str | None = None,
+        forget_keys: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        del lanlan_name, key, title, summary, outcome, status, event_start_at, event_end_at, forget_keys
+        return {"ok": False, "result": "unavailable", "id": ""}
+
+    async def write_owner_dm_memo(
+        self,
+        lanlan_name: str,
+        *,
+        idempotency_key: str,
+        memo_text: str,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        del lanlan_name, idempotency_key, memo_text, language
+        return {"ok": False, "status": "unavailable"}
+
+    async def extract_owner_dm_facts(
+        self,
+        lanlan_name: str,
+        *,
+        platform: str,
+        sender_id: str,
+        messages: Sequence[str],
+        message_provenance: Sequence[dict[str, Any]] | None = None,
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        del lanlan_name, platform, sender_id, messages, message_provenance, language
+        return {"ok": False, "processed": 0, "reason": "unavailable"}
+
+    async def ask_main_side_answer(
+        self,
+        lanlan_name: str,
+        *,
+        question: str,
+        caller_label: str = "",
+        language: str | None = None,
+    ) -> dict[str, Any]:
+        del lanlan_name, question, caller_label, language
+        return {"ok": False, "answer": "", "reason": "unavailable"}
 
 
 def format_memory_results(payload: Any, *, max_tokens: int = DIALOGUE_MEMORY_RECALL_MAX_TOKENS) -> str:

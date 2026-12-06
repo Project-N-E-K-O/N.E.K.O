@@ -77,15 +77,6 @@ def keys_file() -> Path:
     return data_dir() / KEYS_FILE_NAME
 
 
-#: Scoring schemas shipped with the code (phase 3 material).
-BUILTIN_SCHEMAS_DIR: Path = CODE_DIR / "judge" / "scoring_schemas"
-
-
-def user_schemas_dir() -> Path:
-    """Scoring schemas a developer adds locally, next to the run data."""
-    return data_dir() / "scoring_schemas"
-
-
 #: Fixed data files of the simulated user (persona cards, life calendars).
 SIMUSER_DATA_DIR: Path = CODE_DIR / "simuser" / "data"
 
@@ -100,8 +91,9 @@ nekobox（长程记忆沙箱）的本地运行数据，整个目录被 `.gitigno
 | --- | --- |
 | `runs/<运行名>/root/` | 这次运行的隔离数据根（被测栈的 config、memory、logs 都在这里） |
 | `runs/<运行名>/record/` | 这次运行的记录：对话、模型调用、后台循环触发、真值账本 |
+| `runs/<运行名>/eval/` | 这次运行的评测：裁判任务、判决、报告 |
+| `patrol/<场景名>/` | 巡检的基线、历史和每次的结果 |
 | `nekobox_keys.local.json` | 模拟用户和裁判用的 key，只放本机 |
-| `scoring_schemas/` | 本机自己加的打分表 |
 
 可以随时删除 `runs/` 下的目录；`nekobox_keys.local.json` 删了要自己再填。
 """

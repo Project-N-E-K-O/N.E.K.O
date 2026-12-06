@@ -106,6 +106,8 @@ class NekoWorkshopModel:
                 response_format = None
             budget = min(2048, max_tokens // 2) if staged_writing or branch_writing else 2048
             quality_options["extra_body"] = {**focus_extra_body(model), "thinking_budget": budget}
+            if settings.get("api_protocol"):
+                quality_options["thinking_on"] = True
         messages = _with_workshop_watermark(messages)
         # Count the exact request. A quality format retry can omit only its
         # malformed completion excerpt, retaining the author input and correction.
@@ -125,7 +127,7 @@ class NekoWorkshopModel:
         try:
             client = create_chat_llm(model=model, base_url=settings.get("base_url"),
                 # Explicit keyless endpoints must not inherit a process-wide key.
-                api_key=settings.get("api_key") or "", provider_type=settings.get("provider_type"),
+                api_key=settings.get("api_key") or "", provider_type=settings.get("provider_type"), api_protocol=settings.get("api_protocol"),
                 timeout=self.request_timeout(max_tokens), max_retries=0,
                 max_completion_tokens=max_tokens, **quality_options)
             # User-selected providers use the host's token/thinking policy and

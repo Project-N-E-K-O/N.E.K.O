@@ -25,8 +25,9 @@ This module does, once a week per character with thinking on:
 
 1. Render the injected block exactly as ``/new_dialog`` does, through the same
    pipeline (``arender_injected_memory``), with a ``RenderAnnotator`` attached.
-   The annotator only prefixes each bullet with a number and records which
-   entry the number stands for; the text is otherwise byte-identical, which
+   The annotator only prefixes each bullet with a number (and the day the
+   line dates from) and records which entry the number stands for; the text
+   is otherwise byte-identical, which
    ``test_annotated_render_matches_injected_render`` holds in place.
 2. Ask the summary-tier model to suppress, rewrite or merge entries that
    are contradictory, redundant, hollow, stale or unclear.
@@ -55,8 +56,9 @@ from __future__ import annotations
 import re
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 
+from memory.temporal import entry_written_at, prompt_date
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Memory")
@@ -194,12 +196,19 @@ class RenderAnnotator:
     ``mark_persona`` (scoped review) tags editable persona lines ``[n P]``:
     a subject's persona lines and impressions share one heading there, and
     a merge must stay within one kind.
+
+    A line whose entry carries a time also gets the day its wording dates
+    from (``entry_written_at``), as in ``[n · MM-DD]``: relative words such as
+    "next Wednesday" were said on that day, and today is the only other date
+    the prompt shows. Pinned lines print their own "noted" date in the text.
+    ``today`` decides when the year is printed too.
     """
 
-    def __init__(self, *, mark_persona: bool = False) -> None:
+    def __init__(self, *, mark_persona: bool = False, today: date | None = None) -> None:
         self.lines: dict[int, AnnotatedLine] = {}
         self._section_of: dict[int, str] = {}
         self._mark_persona = mark_persona
+        self._today = today or datetime.now().date()
 
     def bind_persona(self, persona_view: dict) -> None:
         for section_key, section in persona_view.items():
@@ -209,7 +218,9 @@ class RenderAnnotator:
                 if isinstance(entry, dict):
                     self._section_of[id(entry)] = section_key
 
-    def tag(self, kind: str, entry: dict) -> str:
+    def tag(self, kind: str, entry: dict, *, dated: bool = True) -> str:
+        """The prefix for one bullet. ``dated=False``: a line that prints its
+        own time label (the past block's "N days ago") gets no second date."""
         number = len(self.lines) + 1
         entry_id = str(entry.get('id') or '')
         if kind == KIND_PERSONA:
@@ -231,10 +242,14 @@ class RenderAnnotator:
             readonly=readonly,
         )
         if readonly:
-            return f"[{number} RO] "
-        if self._mark_persona and kind == KIND_PERSONA:
-            return f"[{number} P] "
-        return f"[{number}] "
+            marker = " RO"
+        elif self._mark_persona and kind == KIND_PERSONA:
+            marker = " P"
+        else:
+            marker = ""
+        written_at = None if kind == KIND_PINNED or not dated else entry_written_at(entry)
+        day = f" · {prompt_date(written_at, today=self._today)}" if written_at else ""
+        return f"[{number}{marker}{day}] "
 
     def has_editable_lines(self) -> bool:
         return any(not line.readonly for line in self.lines.values())
@@ -391,7 +406,7 @@ class IntrospectionPlan:
 
 _NUMBER_RE = re.compile(r'\d+')
 # A numbered bullet as the render writes it: the tag opens its own line.
-_TAG_LINE_RE = re.compile(r'(?m)^[ \t]*- \[(\d+)(?: P)?( RO)?\] ')
+_TAG_LINE_RE = re.compile(r'(?m)^[ \t]*- \[(\d+)(?: P)?( RO)?(?: · [0-9-]+)?\] ')
 # The time label older reflections carry between the tag and the text.
 _TIME_LABEL_RE = re.compile(r'\[[^\]\n]*\] ')
 
@@ -719,7 +734,9 @@ async def arun_introspection(
         _, _, _, _, name_mapping, _, _, _, _ = await config_manager.aget_character_data()
         master_name = str((name_mapping or {}).get('human') or '').strip()
     for round_no in range(1, MEMORY_INTROSPECTION_MAX_ROUNDS + 1):
-        annotator = RenderAnnotator(mark_persona=scoped)
+        # One clock per round: the line dates and "today" in the prompt.
+        now = datetime.now()
+        annotator = RenderAnnotator(mark_persona=scoped, today=now.date())
         if scoped:
             memory_text = await arender_scoped_injected_memory(
                 persona_manager, reflection_engine, name, [subject],
@@ -735,6 +752,7 @@ async def arun_introspection(
         prompt, shown_lines = _build_prompt(
             memory_text, ai_name=name, master_name=master_name,
             lines=annotator.lines, scoped=scoped,
+            today=now.strftime("%Y-%m-%d"),
         )
         result.shown.update(
             (line.kind, line.entry_id, line.text) for line in shown_lines.values()

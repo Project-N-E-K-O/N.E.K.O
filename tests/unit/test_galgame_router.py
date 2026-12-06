@@ -52,6 +52,7 @@ def _expected_llm_kwargs():
     return {
         "max_completion_tokens": galgame_router.GALGAME_OPTION_MAX_TOKENS,
         "provider_type": None,
+        "api_protocol": None,
         "timeout": galgame_router.GALGAME_OPTION_TIMEOUT_SECONDS,
     }
 
@@ -174,6 +175,7 @@ async def test_galgame_option_generation_timeout_returns_fallback(monkeypatch):
     assert captured["kwargs"] == {
         "max_completion_tokens": galgame_router.GALGAME_OPTION_MAX_TOKENS,
         "provider_type": None,
+        "api_protocol": None,
         "timeout": 0.01,
     }
 

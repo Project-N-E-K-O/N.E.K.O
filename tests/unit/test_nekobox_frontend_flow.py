@@ -551,6 +551,58 @@ async def test_a_proactive_request_carries_the_screen_only_when_she_lets_it_look
         page.set_screen(None)
         await page.proactive_chat(enabled_modes=["video"], base_interval_seconds=15.0, now=1200.0)
         assert seen[5]["body"]["enabled_modes"] == ["window", "video"] and "screenshot_data" not in seen[5]["body"]
+
+        # Chat about the screen turned off in the settings: the page does not look, access or not.
+        page.set_screen(JPEG)
+        result = await page.proactive_chat(enabled_modes=["video"], base_interval_seconds=15.0, now=1300.0,
+                                           vision_chat_enabled=False)
+        assert seen[6]["body"]["enabled_modes"] == ["video"]
+        assert "screenshot_data" not in seen[6]["body"] and "window_title" not in seen[6]["body"]
+        assert result["sent"]["screenshot"] is False
+
+        # The screen was all it had to talk about, and neither a picture nor a title came: the page sends nothing,
+        # invitations or not. So when it looked too short a while ago.
+        page.set_screen(None)
+        title.update(success=False)
+        result = await page.proactive_chat(enabled_modes=[], base_interval_seconds=15.0, now=1400.0)
+        assert result["skipped"] == "no_mode_left" and result["status"] is None and len(seen) == 7
+        title.update(success=True)
+        await page.proactive_chat(enabled_modes=[], base_interval_seconds=15.0, now=1500.0)
+        assert seen[7]["body"]["enabled_modes"] == ["window"]
+        result = await page.proactive_chat(enabled_modes=[], base_interval_seconds=15.0, now=1505.0)
+        assert result["skipped"] == "no_mode_left" and len(seen) == 8
+        # Not allowed to look: the invitations alone still make a request.
+        page.vision_enabled = False
+        await page.proactive_chat(enabled_modes=[], base_interval_seconds=15.0, now=1600.0)
+        assert seen[8]["body"]["enabled_modes"] == []
+    finally:
+        await page._http.aclose()
+
+
+async def test_a_proactive_request_looks_at_the_screen_only_as_often_as_the_settings_say():
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/get_window_title":
+            return httpx.Response(200, json={"success": True, "window_title": "Stardew Valley"})
+        seen.append(json.loads(request.content))
+        return httpx.Response(200, json={"success": True, "action": "chat", "reason_code": "CHAT_DELIVERED"})
+
+    page = _page_with_http(handler)
+    page.vision_enabled = True
+    page.set_screen(JPEG)
+    try:
+        # A page that has not looked yet looks, however early its clock and however long the interval.
+        await page.proactive_chat(enabled_modes=["video"], base_interval_seconds=15.0, now=1000.0,
+                                  vision_interval_seconds=3600.0)
+        assert seen[0]["enabled_modes"] == ["vision", "window", "video"]
+        # A minute on: past the default ten seconds, not past the hour the settings ask for.
+        await page.proactive_chat(enabled_modes=["video"], base_interval_seconds=15.0, now=1060.0,
+                                  vision_interval_seconds=3600.0)
+        assert seen[1]["enabled_modes"] == ["video"] and "screenshot_data" not in seen[1]
+        await page.proactive_chat(enabled_modes=["video"], base_interval_seconds=15.0, now=4600.0,
+                                  vision_interval_seconds=3600.0)
+        assert seen[2]["enabled_modes"] == ["vision", "window", "video"]
     finally:
         await page._http.aclose()
 

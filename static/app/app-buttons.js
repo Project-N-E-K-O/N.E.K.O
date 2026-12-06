@@ -3656,6 +3656,12 @@
             }
             var isReactWindowSource = options.source === 'react-chat-window';
             var messageSource = typeof options.source === 'string' ? options.source.trim() : '';
+            // While music is audible: observe the avatar's listening pose before this
+            // reply starts and retires it. Resolves to null at once otherwise.
+            var listeningContext = text && options.visitLine !== true
+                && ['', 'react-chat-window', 'legacy-text-button'].indexOf(messageSource) !== -1
+                && window.nekoListeningContext
+                ? await window.nekoListeningContext.capture(requestId) : null;
             var reactOptimisticMessageId = '';
             var reactOptimisticMessageAppended = null;
             var sentUserContent = false;
@@ -3998,6 +4004,11 @@
                         };
                         if (memoryText) {
                             textMessage.memory_text = memoryText;
+                        }
+                        var currentListeningContext = window.nekoListeningContext
+                            ? window.nekoListeningContext.forMessage(listeningContext) : null;
+                        if (currentListeningContext) {
+                            textMessage.listening_context = currentListeningContext;
                         }
                         if (messageSource) {
                             textMessage.source = messageSource;

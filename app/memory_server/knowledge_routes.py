@@ -58,6 +58,7 @@ from starlette.datastructures import UploadFile
 from starlette.requests import ClientDisconnect
 from starlette.formparsers import MultiPartParser, MultiPartException
 
+from memory._embeddings.schema import EmbeddingPurpose
 from services.knowledge.service import MAX_PENDING_IMPORTS, KnowledgeService, KnowledgeUnavailable
 from services.knowledge.models import KnowledgePackError
 from services.knowledge.subscriptions import (
@@ -124,7 +125,13 @@ class _SharedEmbedder:
         return "loading"
 
     def model_id(self) -> str | None:
-        return self._service.model_id() if self._service is not None else None
+        """The raw algorithm's id, which published packs and local indexes carry.
+
+        Not ``service.model_id()``: that one names memory's prefixed vectors.
+        """
+        if self._service is None:
+            return None
+        return self._service.knowledge_model_id()
 
     def spec(self) -> dict | None:
         """Fingerprint the local model files; blocking IO, callers run it off-loop.
@@ -157,7 +164,12 @@ class _SharedEmbedder:
     async def embed(self, text: str) -> list[float] | None:
         if self._service is None:
             return None
-        return await self._service.embed(text, sticky_failure=False)
+        # Knowledge vectors (published packs, local indexes) are computed
+        # without the Query/Document prefixes; memory's prefixed space is not
+        # theirs. RAW keeps them comparable with what packs ship.
+        return await self._service.embed(
+            text, purpose=EmbeddingPurpose.RAW, sticky_failure=False,
+        )
 
     async def embed_query(self, text: str) -> list[float] | None:
         """Interactive lookup goes straight to the shared model, never queued."""
@@ -171,7 +183,9 @@ class _SharedEmbedder:
     async def embed_batch(self, texts: list[str]) -> list[list[float] | None]:
         if self._service is None:
             return [None] * len(texts)
-        vectors = await self._service.embed_batch(texts, sticky_failure=False)
+        vectors = await self._service.embed_batch(
+            texts, purpose=EmbeddingPurpose.RAW, sticky_failure=False,
+        )
         if len(texts) > 1 and all(v is None for v in vectors) and self._service.is_available():
             # The whole batch failed while the model is fine: one bad text
             # (a non-sticky failure) would otherwise cost its neighbours an

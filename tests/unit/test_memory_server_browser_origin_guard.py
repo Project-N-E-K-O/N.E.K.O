@@ -144,7 +144,9 @@ def test_record_surfaced_accepts_valid_internal_json(memory_client):
     )
     assert resp.status_code == 200
     assert resp.json() == {"ok": True, "commitments_recorded": True}
-    runtime.reflection_engine.arecord_surfaced.assert_awaited_once_with("Neko", ["r1"])
+    runtime.reflection_engine.arecord_surfaced.assert_awaited_once_with(
+        "Neko", ["r1"], spoken_text=None,
+    )
 
 
 _MEMORY_BROWSER_GET_PATHS = [

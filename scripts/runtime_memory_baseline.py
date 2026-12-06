@@ -661,7 +661,11 @@ async def _embedding_scenario(args: argparse.Namespace) -> dict[str, Any]:
             interval=args.interval,
         )
     )
-    vector = await service.embed("N.E.K.O runtime memory baseline")
+    from memory._embeddings.schema import EmbeddingPurpose
+
+    vector = await service.embed(
+        "N.E.K.O runtime memory baseline", purpose=EmbeddingPurpose.DOCUMENT,
+    )
     if vector is None:
         raise RuntimeError(
             f"embedding inference failed after READY: {service.disable_reason()}"

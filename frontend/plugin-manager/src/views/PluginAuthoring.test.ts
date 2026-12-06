@@ -1,8 +1,11 @@
 // @vitest-environment happy-dom
+import { pythonPackagesSnapshot, pythonRequirement } from '@/test/fixtures/pythonPackages'
+import pythonPackagesEnUs from '@/i18n/python-packages/en-US'
+import pythonPackagesZhCn from '@/i18n/python-packages/zh-CN'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createApp, markRaw, nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
-import ElementPlus from 'element-plus'
+import ElementPlus, { ElMessage } from 'element-plus'
 import PluginAuthoring from './PluginAuthoring.vue'
 import authoringEnUs from '@/i18n/authoring/en-US'
 import authoringZhCn from '@/i18n/authoring/zh-CN'
@@ -21,6 +24,7 @@ import type {
 } from '@/api/pluginProjects'
 import { RELEASE_WORKFLOW_PATH } from '@/api/pluginProjects'
 
+const pythonPackageMessages = { 'en-US': pythonPackagesEnUs, 'zh-CN': pythonPackagesZhCn }
 const authoringMessages = { 'en-US': authoringEnUs, 'zh-CN': authoringZhCn, 'zh-TW': authoringZhTw, ja: authoringJa, ko: authoringKo, ru: authoringRu, es: authoringEs, pt: authoringPt }
 
 const api = vi.hoisted(() => ({
@@ -30,6 +34,8 @@ const api = vi.hoisted(() => ({
   createPluginProjectRepo: vi.fn(),
   registerPluginProject: vi.fn(),
   removePluginProject: vi.fn(),
+  getProjectPythonPackages: vi.fn(),
+  saveProjectPythonRequirements: vi.fn(),
   pickProjectDirectory: vi.fn(),
   openProjectDirectory: vi.fn(),
   updatePluginProjectMetadata: vi.fn(),
@@ -76,7 +82,14 @@ vi.mock('@/api/pluginProjects', async (importOriginal) => ({
   getPluginToolchain: api.getPluginToolchain,
   preparePluginToolEnvironment: api.preparePluginToolEnvironment,
 }))
+vi.mock('@/api/projectPythonPackages', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/api/projectPythonPackages')>()),
+  getProjectPythonPackages: api.getProjectPythonPackages,
+  saveProjectPythonRequirements: api.saveProjectPythonRequirements,
+}))
 vi.mock('vue-router', () => ({
+  onBeforeRouteLeave: vi.fn(),
+  onBeforeRouteUpdate: vi.fn(),
   useRoute: () => api.route,
   useRouter: () => ({ push: api.push }),
 }))
@@ -289,6 +302,7 @@ async function mount() {
   app.use(ElementPlus)
   const messages = {
     'en-US': {
+      pythonPackages: pythonPackageMessages['en-US'],
       plugins: { typePlugin: 'Plugin', typeAdapter: 'Adapter' },
       common: {
         cancel: 'Cancel',
@@ -297,10 +311,13 @@ async function mount() {
         loading: 'Loading',
         edit: 'Edit',
         save: 'Save',
+        refresh: 'Refresh',
+        confirm: 'Confirm',
       },
       status: { running: 'Running', stopped: 'Stopped' },
     },
     'zh-CN': {
+      pythonPackages: pythonPackageMessages['zh-CN'],
       plugins: { typePlugin: '插件', typeAdapter: '适配器' },
       common: { cancel: '取消', close: '关闭', edit: '编辑', save: '保存' },
       status: { running: '运行中', stopped: '已停止' },
@@ -354,7 +371,7 @@ async function openTab(container: HTMLElement, index: number) {
 }
 
 async function openPublish(container: HTMLElement) {
-  await openTab(container, 1)
+  await openTab(container, 2)
   return container.querySelector('.authoring-publish')!
 }
 
@@ -408,10 +425,17 @@ beforeEach(() => {
   market.listMarketZones.mockResolvedValue([{ id: 'game', name: 'Game' }])
 })
 
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers()
   cleanup?.()
   cleanup = undefined
+  // The workbench reports results through ElMessage toasts, which live outside the
+  // app with a 3s auto-close timer. Clearing document.body only detaches them; close
+  // them while happy-dom is still up and wait until they are removed (which clears the
+  // timer), so the timer cannot run the leave transition after teardown and fail the
+  // run with an unhandled `requestAnimationFrame is not defined`.
+  ElMessage.closeAll()
+  await vi.waitFor(() => expect(document.querySelector('.el-message')).toBeNull())
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
@@ -512,7 +536,7 @@ describe('authoring workbench backed by the server project list', () => {
     api.listPluginProjects.mockResolvedValue([listed])
     const container = await mount()
     const tabs = [...container.querySelectorAll('.authoring-tabs > .el-tabs__header [role="tab"]')]
-    expect(tabs.map((tab) => tab.textContent)).toEqual([en.tabOverview, en.publishTab])
+    expect(tabs.map((tab) => tab.textContent)).toEqual([en.tabOverview, pythonPackageMessages['en-US'].tab, en.publishTab])
     expect(tabs[0]?.getAttribute('aria-selected')).toBe('true')
     const header = container.querySelector('.authoring-header')!
     expect(header.textContent).toContain(listed.name)
@@ -2061,6 +2085,32 @@ describe('authoring workbench backed by the server project list', () => {
     await settle()
     expect(api.removePluginProject).toHaveBeenCalledWith('p1')
     expect(api.push).toHaveBeenCalledWith({ path: '/workbench' })
+  })
+
+  it('keeps unsaved dependency changes when the removal discard prompt is canceled', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getProjectPythonPackages.mockResolvedValue(pythonPackagesSnapshot({
+      requirements: [pythonRequirement('demo', {
+        requirement: 'demo>=1', specifier: '>=1', installed_version: '1.2.0',
+      })],
+      installed: [],
+      dependency_graph: { roots: [], other_roots: [], nodes: [] },
+    }))
+    const container = await mount()
+    await openTab(container, 1)
+    await click(pythonPackageMessages['en-US'].pin)
+    await click(en.removeProject)
+    await settle()
+    expect(messageBox()?.textContent).toContain(pythonPackageMessages['en-US'].discard)
+    await click('Cancel', { last: true })
+    await settle()
+    expect(api.removePluginProject).not.toHaveBeenCalled()
+    expect(api.saveProjectPythonRequirements).not.toHaveBeenCalled()
+    expect(container.querySelector('.python-package-declaration code')?.textContent).toBe(
+      'demo==1.2.0'
+    )
+    expect(api.push).not.toHaveBeenCalled()
   })
 
   it('keeps the project when removal is cancelled', async () => {

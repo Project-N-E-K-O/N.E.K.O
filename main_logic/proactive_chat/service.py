@@ -111,6 +111,9 @@ from main_logic.proactive_chat.generation import (
     _run_unified_phase1,
 )
 from main_logic.proactive_chat.messenger import (
+    ack_owner_inbox,
+    format_for_owner_block,
+    peek_owner_inbox,
     query_messenger_image_support,
     should_use_messenger_proactive,
 )
@@ -232,6 +235,8 @@ def _proactive_model_config(
         vision_provider_type=image_config.get("provider_type"),
         vision_is_custom=bool(image_config.get("is_custom")),
         image_choice=image_choice,
+        conversation_api_protocol=conversation_config.get("api_protocol"),
+        vision_api_protocol=image_config.get("api_protocol"),
     )
     return image_choice, model_config
 
@@ -2945,6 +2950,12 @@ async def handle_proactive_chat(
         except Exception:
             messenger_locale = proactive_lang
 
+        for_owner_block = ""
+        for_owner_ids: list[int] = []
+        if messenger_candidate:
+            for_owner_items = await peek_owner_inbox(lanlan_name=lanlan_name, log=logger)
+            for_owner_block, for_owner_ids = format_for_owner_block(for_owner_items)
+
         # Recorded as offered once the model answered, whatever the answer: a
         # [PASS] must not bring the same promise (and another Phase 2 call)
         # back next round. The reply only sets a flag; the record goes out
@@ -2990,6 +3001,7 @@ async def handle_proactive_chat(
             messenger_supports_images=(
                 messenger_can_see_images if (vision_content and messenger_candidate) else None
             ),
+            for_owner_block=for_owner_block,
             log=logger,
         )
         await commitment_offer.record_if_offered()
@@ -3055,6 +3067,8 @@ async def handle_proactive_chat(
         committed_delivery = delivery_commit.delivery
         if committed_delivery is None:  # Defensive: the stage contract is exhaustive.
             raise RuntimeError("delivery commit returned neither result nor delivery")
+        if for_owner_ids:
+            await ack_owner_inbox(lanlan_name=lanlan_name, item_ids=for_owner_ids, log=logger)
         if (
             committed_delivery.is_music_used
             and committed_delivery.delivered_music_link

@@ -35,11 +35,20 @@ export const PYPI_INDEX_SOURCES = [
 
 export type PypiIndexSourceId = (typeof PYPI_INDEX_SOURCES)[number]['id']
 
+/** Not a mirror: measure the PyPI routes and take the fastest, as auto mode
+ *  does. The default; ``PYPI_AUTO_SOURCE_ID`` in ``package_sources.py``. */
+export const PYPI_AUTO_SOURCE_ID = 'pypi-auto'
+
+/** The PyPI default before measuring became it. */
+const LEGACY_DEFAULT_PYPI_SOURCE_ID = 'pypi-tuna'
+
+export type PypiChoice = PypiIndexSourceId | typeof PYPI_AUTO_SOURCE_ID
+
 /** One mode for every source family, one specified mirror per family. */
 interface DownloadPreferences {
   mode: GithubMirrorMode
   specified_source_id: GithubProxySourceId
-  specified_pypi_source_id: PypiIndexSourceId
+  specified_pypi_source_id: PypiChoice
 }
 
 interface ServerDownloadPreferences extends DownloadPreferences {
@@ -50,7 +59,7 @@ interface ServerDownloadPreferences extends DownloadPreferences {
 const DEFAULT_PREFERENCES: DownloadPreferences = {
   mode: 'auto',
   specified_source_id: 'gh-proxy-com',
-  specified_pypi_source_id: 'pypi-tuna',
+  specified_pypi_source_id: PYPI_AUTO_SOURCE_ID,
 }
 
 function isMode(value: unknown): value is GithubMirrorMode {
@@ -61,12 +70,12 @@ function isProxySourceId(value: unknown): value is GithubProxySourceId {
   return GITHUB_PROXY_SOURCES.some((source) => source.id === value)
 }
 
-function isPypiSourceId(value: unknown): value is PypiIndexSourceId {
-  return PYPI_INDEX_SOURCES.some((source) => source.id === value)
+function isPypiSourceId(value: unknown): value is PypiChoice {
+  return value === PYPI_AUTO_SOURCE_ID || PYPI_INDEX_SOURCES.some((source) => source.id === value)
 }
 
-/** A missing or unknown PyPI mirror (a setting from before it existed) is the default. */
-function pypiSourceIdOr(value: unknown): PypiIndexSourceId {
+/** A missing or unknown PyPI choice (a setting from before it existed) is the default. */
+function pypiSourceIdOr(value: unknown): PypiChoice {
   return isPypiSourceId(value) ? value : DEFAULT_PREFERENCES.specified_pypi_source_id
 }
 
@@ -116,7 +125,7 @@ function cachePreferences(preferences: DownloadPreferences) {
 const cached = loadCachedPreferences()
 const mode = ref<GithubMirrorMode>(cached.mode)
 const specifiedSourceId = ref<GithubProxySourceId>(cached.specified_source_id)
-const specifiedPypiSourceId = ref<PypiIndexSourceId>(cached.specified_pypi_source_id)
+const specifiedPypiSourceId = ref<PypiChoice>(cached.specified_pypi_source_id)
 const saveFailed = ref(false)
 /** Set on the first edit, so a late server answer cannot revert the form. */
 let edited = false
@@ -192,11 +201,20 @@ async function loadServerPreferences() {
   let preferences = await requestPreferences()
   if (!preferences.configured) {
     // `initialize_only` keeps whatever another window stored in the meantime.
-    // The PyPI mirror never lived only in the browser: the server keeps its
-    // own (one still valid in a damaged file, else the default).
-    preferences = await putPreferences({
-      mode: cached.mode, specified_source_id: cached.specified_source_id, initialize_only: true,
-    })
+    // The browser's PyPI choice is used only by a server without one of its
+    // own (it keeps one still valid in a damaged file), so a reset plugin
+    // state directory gets it back.
+    const seed: Partial<DownloadPreferences> & { initialize_only: boolean } = {
+      mode: cached.mode,
+      specified_source_id: cached.specified_source_id,
+      initialize_only: true,
+    }
+    // A cached Tsinghua mirror may be the old default copied from the
+    // server, not a choice: leave the server its own default then.
+    if (cached.specified_pypi_source_id !== LEGACY_DEFAULT_PYPI_SOURCE_ID) {
+      seed.specified_pypi_source_id = cached.specified_pypi_source_id
+    }
+    preferences = await putPreferences(seed)
   }
   loaded = {
     mode: preferences.mode,
@@ -272,7 +290,7 @@ function setSpecifiedSourceId(next: GithubProxySourceId) {
   void save({ specified_source_id: next })
 }
 
-function setSpecifiedPypiSourceId(next: PypiIndexSourceId) {
+function setSpecifiedPypiSourceId(next: PypiChoice) {
   void save({ specified_pypi_source_id: next })
 }
 
@@ -320,6 +338,7 @@ export function useGithubMirrorSource() {
     saveFailed,
     sources: GITHUB_PROXY_SOURCES,
     pypiSources: PYPI_INDEX_SOURCES,
+    pypiAutoSourceId: PYPI_AUTO_SOURCE_ID as typeof PYPI_AUTO_SOURCE_ID,
     setMode,
     setSpecifiedSourceId,
     setSpecifiedPypiSourceId,

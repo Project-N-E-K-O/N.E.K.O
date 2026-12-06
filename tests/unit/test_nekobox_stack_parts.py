@@ -793,10 +793,10 @@ def test_the_route_and_the_content_region_are_run_configuration():
     assert parse_run_config({**raw, "proactive": {"_note": "为什么是这个数", "max_requests_per_linger": 12}}).proactive.max_requests_per_linger == 12
     with pytest.raises(RunConfigError, match="unknown key 'max_requests'"):
         parse_run_config({**raw, "proactive": {"max_requests": 12}})
-    # Both shipped configurations cap proactive requests per idle window, and so does a configuration
-    # that says nothing: the page's pace, three times the model calls, has to be asked for with a 0.
-    assert load_run_config("eighteen_days").proactive.max_requests_per_linger == load_run_config("one_day").proactive.max_requests_per_linger == 12
-    assert parse_run_config(raw).proactive.max_requests_per_linger == 12
+    # Every stay of a window has an insurance of 40 requests (the sandbox's own stop comes long before);
+    # the page's pace, with no cap at all, has to be asked for with a 0.
+    assert load_run_config("eighteen_days").proactive.max_requests_per_linger == load_run_config("one_day").proactive.max_requests_per_linger == 40
+    assert parse_run_config(raw).proactive.max_requests_per_linger == 40
     assert parse_run_config({**raw, "proactive": {"max_requests_per_linger": 0}}).proactive.max_requests_per_linger == 0
     # What a run writes down of its configuration reads back as the same configuration.
     shipped = load_run_config("eighteen_days")
@@ -1136,3 +1136,22 @@ def test_days_roll_over_at_four_in_the_morning(tmp_path):
     path.write_bytes(b'{"event": "a"}\n{"event": "b"\n\n[1, 2]\n{"event": "c"}\n')
     assert [row["event"] for row in records.iter_jsonl(path)] == ["a", "c"]
     assert list(records.iter_jsonl(tmp_path / "absent.jsonl")) == []
+
+
+def test_calls_to_this_machine_are_counted_per_port(tmp_path):
+    tracker = instrument.CallTracker(own_ports={47911}, record_dir=str(tmp_path), record_prompts=False, boot=1)
+    for url, outcome in (
+        ("http://127.0.0.1:47913/health", {"error": "ConnectError: refused"}),
+        ("http://127.0.0.1:47913/health", {"error": "ConnectError: refused"}),
+        ("http://localhost:47911/api/x", {"status": 200}),
+        ("http://127.0.0.1:9/register", {"status": 503}),
+        ("https://www.example.com/a", {"error": "ConnectError: no route"}),
+    ):
+        tracker.end(tracker.begin("GET", url), **outcome)
+    totals = dict(tracker.totals)
+    assert totals == {
+        "loopback_calls": 4, "loopback_failed": 3, "external_calls": 1, "external_failed": 1,
+        "local_calls:47913": 2, "local_failed:47913": 2, "local_calls:47911": 1, "local_calls:9": 1, "local_failed:9": 1,
+    }
+    # Only calls that left the machine are kept one by one.
+    assert [call["host"] for call in tracker.calls] == ["www.example.com"]

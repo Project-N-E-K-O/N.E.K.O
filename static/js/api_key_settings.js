@@ -35,6 +35,14 @@ const _aliyunUsApiWarningShownKeys = new Set();
 // A follower slot comes after the slot it follows: loading a saved config walks this list, and a
 // follower copies its source's fields when its own provider is applied.
 const MODEL_TYPES = ['conversation', 'memory', 'recognition', 'omni', 'agent', 'agentAdvanced', 'agentSmall', 'tts', 'gameMain', 'gameSummary', 'gameRecognition', 'decision'];
+// Text-model slots that offer an "API protocol" choice when their provider is "custom".
+// Values match config.providers.API_PROTOCOLS: '' = OpenAI-compatible (no rewriting),
+// 'chat_template' = llama.cpp / vLLM / SGLang (thinking switch in chat_template_kwargs).
+const API_PROTOCOL_MODEL_TYPES = ['conversation', 'memory', 'recognition', 'decision', 'agent', 'agentAdvanced', 'agentSmall', 'gameMain', 'gameSummary', 'gameRecognition'];
+const API_PROTOCOL_OPTIONS = [
+    ['', 'api.apiProtocolOpenAI', 'OpenAI-compatible (default, no rewriting)'],
+    ['chat_template', 'api.apiProtocolChatTemplate', 'llama.cpp / vLLM / SGLang (thinking switch in chat_template_kwargs)'],
+];
 // Model types that support connectivity testing.
 // All model types including TTS are testable — TTS follows the same
 // provider resolution logic (follow_core/follow_assist/custom).
@@ -802,18 +810,18 @@ function isProviderRestricted(providerKey) {
     return entry && entry.restricted;
 }
 
+const statusHideTimers = new WeakMap();
+
 function showStatus(message, type = 'info', options = {}) {
-    const statusDiv = document.getElementById('status');
+    const statusDiv = options?.target || document.getElementById('status');
     if (!statusDiv) {
         console.warn('[API Key Settings] status element not found');
         return;
     }
 
     // 清除之前的自动隐藏定时器，避免新消息被旧定时器提前关闭
-    if (showStatus._hideTimer) {
-        clearTimeout(showStatus._hideTimer);
-        showStatus._hideTimer = null;
-    }
+    clearTimeout(statusHideTimers.get(statusDiv));
+    statusHideTimers.delete(statusDiv);
 
     statusDiv.textContent = message;
     statusDiv.className = `status ${type}`;
@@ -824,10 +832,10 @@ function showStatus(message, type = 'info', options = {}) {
     }
 
     const delay = type === 'error' ? 5000 : 3000;
-    showStatus._hideTimer = setTimeout(() => {
+    statusHideTimers.set(statusDiv, setTimeout(() => {
         statusDiv.style.display = 'none';
-        showStatus._hideTimer = null;
-    }, delay);
+        statusHideTimers.delete(statusDiv);
+    }, delay));
 }
 
 function setApiSaveInProgress(isBusy) {
@@ -1057,6 +1065,8 @@ function buildProviderSelectDropdownMenu(select) {
             syncProviderSelectDropdowns(select);
             select.dispatchEvent(new Event('change', { bubbles: true }));
             closeProviderSelectDropdown(wrapper);
+            // Keep keyboard focus on the dropdown instead of losing it with the hidden menu.
+            wrapper.querySelector('.api-provider-dropdown-trigger')?.focus();
         });
 
         menuScroll.appendChild(item);
@@ -1158,6 +1168,16 @@ function initProviderSelectDropdown(select) {
         menu.id = `${select.id}-menu`;
         trigger.id = `${select.id}-dropdown-trigger`;
         trigger.setAttribute('aria-controls', menu.id);
+        // Name the button after its label and the current option, so screen readers
+        // announce both; aria-label alone would hide the current value.
+        const labelSpan = document.querySelector(`label[for="${select.id}"] span`);
+        if (labelSpan) {
+            if (!labelSpan.id) labelSpan.id = `${select.id}-label-text`;
+            const current = trigger.querySelector('.api-provider-dropdown-current');
+            current.id = `${select.id}-dropdown-current`;
+            trigger.removeAttribute('aria-label');
+            trigger.setAttribute('aria-labelledby', `${labelSpan.id} ${current.id}`);
+        }
     }
 
     menu.appendChild(menuScroll);
@@ -1722,6 +1742,84 @@ function getResolvedCustomModelId(modelType, providerMode) {
     return typed;
 }
 
+function normalizeApiProtocol(value) {
+    const v = String(value || '').trim().toLowerCase();
+    return API_PROTOCOL_OPTIONS.some(([key]) => key === v) ? v : '';
+}
+
+function translateOr(key, fallback) {
+    if (!window.t) return fallback;
+    const translated = window.t(key);
+    return (translated && translated !== key) ? translated : fallback;
+}
+
+// The protocol row sits right under the provider row of each text slot and is
+// built once; its visibility follows the provider (shown only for "custom").
+function ensureApiProtocolRow(modelType) {
+    if (!API_PROTOCOL_MODEL_TYPES.includes(modelType)) return null;
+    const existing = document.getElementById(`${modelType}ModelApiProtocol`);
+    if (existing) return existing;
+    const providerSel = document.getElementById(`${modelType}ModelProvider`);
+    const providerRow = providerSel ? providerSel.closest('.field-row') : null;
+    if (!providerRow || !providerRow.parentNode) return null;
+
+    const row = document.createElement('div');
+    row.className = 'field-row';
+    row.id = `${modelType}ModelApiProtocolRow`;
+    row.style.display = 'none';
+
+    const label = document.createElement('label');
+    label.setAttribute('for', `${modelType}ModelApiProtocol`);
+    // Text in a span like the provider labels, so the enhanced dropdown names its button after it.
+    const labelText = document.createElement('span');
+    labelText.setAttribute('data-i18n', 'api.apiProtocolLabel');
+    labelText.textContent = translateOr('api.apiProtocolLabel', 'API protocol');
+    label.appendChild(labelText);
+    row.appendChild(label);
+
+    const sel = document.createElement('select');
+    sel.id = `${modelType}ModelApiProtocol`;
+    sel.className = 'api-provider-select';
+    sel.style.maxWidth = '600px';
+    API_PROTOCOL_OPTIONS.forEach(([value, key, fallback]) => {
+        const opt = document.createElement('option');
+        opt.value = value;
+        opt.setAttribute('data-i18n', key);
+        opt.textContent = translateOr(key, fallback);
+        sel.appendChild(opt);
+    });
+    row.appendChild(sel);
+
+    const hint = document.createElement('em');
+    hint.setAttribute('data-i18n', 'api.apiProtocolHint');
+    hint.style.fontWeight = 'normal';
+    hint.style.color = '#888';
+    hint.style.fontSize = '0.85em';
+    hint.textContent = translateOr('api.apiProtocolHint', 'If you use a provider\'s official URL, pick that provider in the provider list instead; "Custom API" is only for relays, self-hosted services and local inference engines');
+    row.appendChild(hint);
+
+    providerRow.parentNode.insertBefore(row, providerRow.nextSibling);
+    // Built after initProviderSelectDropdowns(), so enhance it here to match the provider dropdowns.
+    initProviderSelectDropdown(sel);
+    return sel;
+}
+
+function updateApiProtocolVisibility(modelType) {
+    const row = document.getElementById(`${modelType}ModelApiProtocolRow`);
+    if (!row) return;
+    const provider = document.getElementById(`${modelType}ModelProvider`)?.value || '';
+    row.style.display = provider === 'custom' ? '' : 'none';
+}
+
+function apiProtocolSettingsPayload() {
+    const payload = {};
+    API_PROTOCOL_MODEL_TYPES.forEach(mt => {
+        const sel = document.getElementById(`${mt}ModelApiProtocol`);
+        if (sel) payload[`${mt}ModelApiProtocol`] = normalizeApiProtocol(sel.value);
+    });
+    return payload;
+}
+
 function populateModelProviderDropdowns() {
     MODEL_TYPES.forEach(mt => {
         const sel = document.getElementById(`${mt}ModelProvider`);
@@ -1799,6 +1897,8 @@ function populateModelProviderDropdowns() {
             });
             sel.dataset.providerChangeAttached = 'true';
         }
+        ensureApiProtocolRow(mt);
+        updateApiProtocolVisibility(mt);
     });
 }
 
@@ -1837,6 +1937,7 @@ function onCustomModelProviderChange(modelType, userInitiated = false) {
     }
     // Also remember follow modes that return early below.
     sel.dataset.currentProvider = provider;
+    updateApiProtocolVisibility(modelType);
 
     setModelIdFieldHidden(modelType, false);
 
@@ -3331,6 +3432,14 @@ async function loadCurrentApiKey() {
             // 加载MCPR_TOKEN
             setSecretInputValue('mcpTokenInput', data.mcpToken);
 
+            API_PROTOCOL_MODEL_TYPES.forEach(mt => {
+                const protocolSel = ensureApiProtocolRow(mt);
+                if (protocolSel) {
+                    protocolSel.value = normalizeApiProtocol(data[`${mt}ModelApiProtocol`]);
+                    syncProviderSelectDropdowns(protocolSel);
+                }
+            });
+
             // Load *ModelProvider for each model type and apply
             _isLoadingSavedConfig = true;
             MODEL_TYPES.forEach(mt => {
@@ -3837,6 +3946,11 @@ function confirmClearCustomApi() {
         const keyEl = document.getElementById(`${mt}ModelApiKey`);
         if (urlEl) urlEl.value = '';
         if (idEl) idEl.value = '';
+        const protocolEl = document.getElementById(`${mt}ModelApiProtocol`);
+        if (protocolEl) {
+            protocolEl.value = '';
+            syncProviderSelectDropdowns(protocolEl);
+        }
         if (keyEl) {
             keyEl.value = '';
             // 清除遮蔽状态（如果有）
@@ -3898,6 +4012,7 @@ function confirmClearCustomApi() {
 // Electron 端按窗口名 neko_plugin_dashboard / dashboard 路径识别（setWindowOpenHandler
 // → 应用内子窗口）；纯浏览器部署时退化为普通弹窗。不再交给系统浏览器打开。
 function openPluginApiSettingsInApp(event) {
+    if (event?.defaultPrevented || (event?.type === 'auxclick' && event.button !== 1)) return;
     if (event) event.preventDefault();
 
     const url = new URL('/api/agent/user_plugin/dashboard', document.baseURI || window.location.href);
@@ -3971,27 +4086,37 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     });
 
-    // 拦截所有 target="_blank" 的外部链接，使用系统默认浏览器打开。
-    // data-in-app-window="true" 的链接除外：它们指向本地页面（插件面板 Plugin API 入口），
-    // 要走应用内窗口（openPluginApiSettingsInApp），不能甩给系统浏览器。
-    document.querySelectorAll('a[target="_blank"]').forEach(function (link) {
-        if (link.dataset && link.dataset.inAppWindow === 'true') return;
-        link.addEventListener('click', function (e) {
-            e.preventDefault();
-            var href = link.getAttribute('href');
-            if (!href) return;
-            if (window.electronShell && window.electronShell.openExternal) {
-                // shell.openExternal 不能解析相对路径，先转成绝对地址。
-                window.electronShell.openExternal(new URL(href, window.location.href).href);
-            } else {
-                window.open(href, '_blank', 'noopener,noreferrer');
-            }
-        });
-    });
+    // 在点击时查找链接，覆盖页面更新后插入的链接和鼠标中键。
+    const openSettingsExternalLink = async (event) => {
+        const shell = window.electronShell;
+        if (event.defaultPrevented || typeof shell?.openExternal !== 'function') return;
+        if (event.type === 'auxclick' && event.button !== 1) return;
+
+        const link = event.target?.closest?.('a[target="_blank"][href]');
+        // 同源链接和其他协议交给页面原生处理，应用内入口有自己的窗口逻辑。
+        if (!link || link.dataset.inAppWindow === 'true' || link.origin === window.location.origin) return;
+        if (link.protocol !== 'https:' && link.protocol !== 'http:') return;
+
+        event.preventDefault();
+        try {
+            const result = await shell.openExternal(link.href);
+            if (result?.success !== false) return;
+        } catch {
+            // IPC 拒绝和主进程返回失败使用同一条提示。
+        }
+
+        const dialogStatus = link.closest('#api-quick-start-dialog[open]')
+            ?.querySelector('#api-quick-start-link-status');
+        const message = window.t?.('api.openExternalLinkFailed') || '无法在系统浏览器中打开链接。';
+        showStatus(message, 'error', { target: dialogStatus });
+    };
+    document.addEventListener('click', openSettingsExternalLink);
+    document.addEventListener('auxclick', openSettingsExternalLink);
 
     const pluginApiSettingsLink = document.getElementById('plugin-api-settings-link');
     if (pluginApiSettingsLink) {
         pluginApiSettingsLink.addEventListener('click', openPluginApiSettingsInApp);
+        pluginApiSettingsLink.addEventListener('auxclick', openPluginApiSettingsInApp);
     }
 
 
@@ -4245,6 +4370,7 @@ async function save_button_down(e) {
         ...doubaoVoiceManagementSettingsPayload(),
         ...imageSettingsPayload(),
         ...(typeof asrSlotSettingsPayload === 'function' ? asrSlotSettingsPayload() : {}),
+        ...apiProtocolSettingsPayload(),
         conversationModelUrl, conversationModelId, conversationModelApiKey,
         memoryModelUrl, memoryModelId, memoryModelApiKey,
         gameMainModelUrl, gameMainModelId, gameMainModelApiKey,

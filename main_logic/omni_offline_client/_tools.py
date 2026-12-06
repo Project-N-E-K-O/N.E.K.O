@@ -363,7 +363,12 @@ class _ToolingMixin(_TurnContextMixin):
             logger.debug("on_tool_round_start callback failed (ignored): %s", e)
 
     def has_tools(self) -> bool:
-        return bool(self._tool_definitions) and self.on_tool_call is not None
+        return bool(self._request_tool_definitions())
+
+    def _has_tool_handler(self) -> bool:
+        """Some call of this request can be answered: a bound handler, or a
+        context tool of the running reply."""
+        return self.on_tool_call is not None or bool(self._context_tools())
 
     def _openai_tools_payload(self) -> Optional[List[dict]]:
         """OpenAI Chat Completions ``tools`` param — nested under
@@ -373,7 +378,7 @@ class _ToolingMixin(_TurnContextMixin):
             return None
         if getattr(self, "_openai_tools_unsupported", False):
             return None
-        return [t.to_openai_chat() for t in self._tool_definitions]
+        return [t.to_openai_chat() for t in self._request_tool_definitions()]
 
     @staticmethod
     def _messages_carry_images(messages) -> bool:
@@ -640,7 +645,17 @@ class _ToolingMixin(_TurnContextMixin):
                 if not generation_is_active():
                     break
                 handler = self.on_tool_call
-                if handler is None:
+                context_tool = self._context_tool_named(tool_call.name)
+                if context_tool is not None:
+                    # Read-only evidence answered in process; no await, so it
+                    # reflects the state at the moment of the call.
+                    try:
+                        evidence = context_tool.read()
+                    except Exception as e:
+                        logger.warning("%s: context tool '%s' failed: %s", log_prefix, tool_call.name, e)
+                        evidence = {"status": "unavailable"}
+                    result = ToolResult(call_id=tool_call.call_id, name=tool_call.name, output=evidence)
+                elif handler is None:
                     # No handler — surface a structured error back so the
                     # model can apologize / abort gracefully.
                     result = ToolResult(
@@ -673,6 +688,9 @@ class _ToolingMixin(_TurnContextMixin):
                 }
                 messages.append(tool_result_message)
                 tool_results.append(tool_result_message)
+                if context_tool is not None:
+                    # Expires when this reply ends, never in an image slot.
+                    self._record_context_tool_result(tool_result_message)
                 recalled_ids = getattr(result, "recalled_memory_ids", ())
                 if recalled_ids:
                     recalled_by_message.append((tool_result_message, tuple(recalled_ids)))
@@ -1209,7 +1227,7 @@ class _ToolingMixin(_TurnContextMixin):
         tool_names = {
             tool.name for tool in getattr(self, "_tool_definitions", [])
             if getattr(tool, "name", None)
-        }
+        } | {tool.definition.name for tool in self._context_tools()}
         leak_filter = ToolLeakFilter(tool_names=tool_names)
         provider = getattr(self, "base_url", None) or getattr(self, "model", None)
 
@@ -1436,7 +1454,7 @@ class _ToolingMixin(_TurnContextMixin):
                 finish_reason == "tool_calls"
                 and deltas_per_chunk
                 and tools_payload
-                and self.on_tool_call is not None
+                and self._has_tool_handler()
             ):
                 if tool_leak_filter is not None:
                     tail, event = tool_leak_filter.finalize()

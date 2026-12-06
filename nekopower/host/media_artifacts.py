@@ -157,7 +157,7 @@ def sniff_image_mime(data: bytes) -> str | None:
     return None
 
 
-def _has_forbidden_path_syntax(raw: str) -> bool:
+def has_forbidden_path_syntax(raw: str) -> bool:
     """Return True when ``raw`` contains NUL, control chars, or Windows ADS syntax."""
     if not raw or any(ord(ch) < 32 for ch in raw):
         return True
@@ -170,6 +170,9 @@ def _has_forbidden_path_syntax(raw: str) -> bool:
         if ":" in raw[2:]:
             return True
     return False
+
+
+_has_forbidden_path_syntax = has_forbidden_path_syntax
 
 
 def _is_unc_path(raw: str) -> bool:
@@ -193,7 +196,7 @@ def _is_filesystem_root(path: Path) -> bool:
     return path.parent == path
 
 
-def _normalize_approved_roots(allowed_roots: Iterable[str | os.PathLike[str]]) -> list[Path]:
+def normalize_approved_roots(allowed_roots: Iterable[str | os.PathLike[str]]) -> list[Path]:
     """Resolve and filter approved root directories, skipping missing or root paths."""
     roots: list[Path] = []
     seen: set[str] = set()
@@ -217,7 +220,10 @@ def _normalize_approved_roots(allowed_roots: Iterable[str | os.PathLike[str]]) -
     return roots
 
 
-def _is_within_root(candidate: Path, root: Path) -> bool:
+_normalize_approved_roots = normalize_approved_roots
+
+
+def is_within_root(candidate: Path, root: Path) -> bool:
     """Return True when resolved ``candidate`` lies strictly inside ``root``."""
     if _is_filesystem_root(root):
         return False
@@ -233,6 +239,9 @@ def _is_within_root(candidate: Path, root: Path) -> bool:
         return os.path.commonpath([norm_cand, norm_root]) == norm_root
     except ValueError:
         return False
+
+
+_is_within_root = is_within_root
 
 
 def is_path_within_approved_roots(
@@ -350,7 +359,7 @@ def extract_markdown_local_image_links(text: str) -> list[tuple[str, str]]:
     return found
 
 
-def _read_regular_file_bounded(path: Path, *, max_bytes: int) -> tuple[bytes | None, str]:
+def read_regular_file_bounded(path: Path, *, max_bytes: int) -> tuple[bytes | None, str]:
     """Read a regular file up to ``max_bytes`` with symlink and TOCTOU identity checks."""
     try:
         pre_st = os.lstat(path)
@@ -404,7 +413,10 @@ def _read_regular_file_bounded(path: Path, *, max_bytes: int) -> tuple[bytes | N
             os.close(fd)
 
 
-def _validate_image_bytes(
+_read_regular_file_bounded = read_regular_file_bounded
+
+
+def validate_image_bytes(
     data: bytes,
     *,
     max_pixels: int = TASK_AGENT_MEDIA_ARTIFACT_MAX_PIXELS,
@@ -451,6 +463,9 @@ def _validate_image_bytes(
         return None, "corrupt_image", None
 
     return mime, int(width), int(height)
+
+
+_validate_image_bytes = validate_image_bytes
 
 
 def _stage_artifact_bytes(

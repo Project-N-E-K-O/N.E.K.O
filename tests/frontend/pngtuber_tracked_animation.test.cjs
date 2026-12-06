@@ -571,17 +571,20 @@ function speechEndFixture(options = {}) {
     return {...f,restarts};
 }
 
-test('speech end preserves a running tracked emotion and its original expiry', async () => {
-    const {manager:m,restarts}=speechEndFixture();
+test('speech end preserves a running tracked emotion and its original expiry', () => {
+    // The 160 ms speech cleanup must land while the 350 ms emotion still runs.
+    // On the shared clock a stalled runner can not let the expiry overtake it.
+    const {manager:m,restarts,advance,wallNow}=speechEndFixture({fakeTimers:true});
+    const t0=wallNow()-1_000_000;
     m.setEmotion('angry',{durationMs:350});
     const originalStart=m.layeredAnimationStart,expiry=m.emotionTimer;
     m.setSpeaking(false);
-    await new Promise(r=>setTimeout(r,210));
+    advance(t0+210);
     assert.equal(m.layeredStateIndex,1);
     assert.equal(m.layeredAnimationStart,originalStart);
     assert.equal(m.emotionTimer,expiry);
     assert.deepEqual(restarts,[1]);
-    await new Promise(r=>setTimeout(r,190));
+    advance(t0+400);
     assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,null);
     assert.deepEqual(restarts,[1,0]);
 });

@@ -41,7 +41,12 @@ BACKGROUND_LOOPS: tuple[LoopSpec, ...] = (
     LoopSpec("fact_extraction", "", (r"\[FactStore\].*提取了",), "done by signal extraction or post-turn"),
     LoopSpec("rebuttal", "evidence_loops.py:_periodic_rebuttal_loop", (r"\[Rebuttal\]",),
              "needs confirmed reflections"),
-    LoopSpec("auto_promote", "evidence_loops.py:_periodic_auto_promote_loop", (r"\[AutoPromote\]",)),
+    # The step is not this loop's alone: the product also takes it after a turn, after signal
+    # extraction and at a new dialog, and the loop's own line is printed only when its pass was
+    # the one that moved something. What the step logs wherever it was asked for is the outcome
+    # of a promotion it tried; a reflection short of the score is passed over without a line.
+    LoopSpec("auto_promote", "evidence_loops.py:_periodic_auto_promote_loop", (r"\[AutoPromote\]", r"\[Promote\] .*outcome="),
+             "also taken after a turn, after signal extraction and at a new dialog; work is a promotion that was tried"),
     LoopSpec("reflection_synthesis", "refine_loops.py:_periodic_reflection_synthesis_loop", (r"\[ReflectionSynth\]",),
              "needs 5 unabsorbed facts"),
     LoopSpec("introspection", "refine_loops.py:_periodic_introspection_loop",

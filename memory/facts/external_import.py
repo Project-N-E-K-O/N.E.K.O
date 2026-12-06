@@ -706,7 +706,14 @@ class ExternalImportMixin:
             LLM transient failures / malformed payloads and advance the cursor,
             permanently skipping those messages (CodeRabbit / Codex P1 round-2 +
             Codex P1 round-9 on PR #1408).
+
+        ``conversation_at`` is only the fallback clock of the pinned section:
+        as in path A, it resolves offsets against the time the prompt states
+        as "now" (the latest timed line), which the caller's row time can miss
+        by a day around midnight.
         """
+        from memory.long_term_sync import conversation_present
+        conversation_at = conversation_present(messages) or conversation_at
         extracted = await self._allm_extract_facts_with_known_pool(
             lanlan_name, messages, known_pool,
         )
@@ -799,10 +806,15 @@ class ExternalImportMixin:
         )
         master_name = str(name_mapping.get('human') or '').strip() or get_neutral_human_label(prompt_lang)
         name_mapping['human'] = master_name
-        from memory.long_term_sync import retirement_source_prompt
+        from config.prompts.prompts_memory import render_prompt_now
+        from memory.long_term_sync import conversation_present, retirement_source_prompt
+        # Same clock as path A: the prompt's "now" is the latest timed line,
+        # and each line carries when it was said.
+        wall_clock = datetime.now()
+        now = conversation_present(messages, wall_clock) or wall_clock
         conversation_text, source_instruction = retirement_source_prompt(
             os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None, messages, "", name_mapping,
-            lang=prompt_lang)
+            lang=prompt_lang, now=now)
 
         # Render known pool sorted importance DESC, strongest signals first
         # for LLM, bounded by FACT_EXTRACTION_KNOWN_POOL_MAX_TOKENS so verbose
@@ -848,6 +860,7 @@ class ExternalImportMixin:
                 'KNOWN_POOL': fence_safe(known_block),
                 'LANLAN_NAME': lanlan_name,
                 'MASTER_NAME': master_name,
+                'NOW': render_prompt_now(now, prompt_lang),
             },
         )
 

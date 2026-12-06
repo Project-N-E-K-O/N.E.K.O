@@ -63,6 +63,16 @@ LOCK_MARKER_NAME = ".neko-uv-lock.json"
 _MARKER_SCHEMA = 1
 
 DEFAULT_PYPI_INDEX_URL = "https://pypi.org/simple"
+# PyPI and mirrors serving the same files by the same paths, so the hashes of
+# a lock taken from any of them check out against any other. (route id, simple
+# index base); the server's PyPI source family is this list.
+PYPI_INDEX_ROUTES = (
+    ("pypi-direct", "https://pypi.org/simple/"),
+    ("pypi-tuna", "https://pypi.tuna.tsinghua.edu.cn/simple/"),
+    ("pypi-aliyun", "https://mirrors.aliyun.com/pypi/simple/"),
+    ("pypi-ustc", "https://mirrors.ustc.edu.cn/pypi/simple/"),
+    ("pypi-tencent", "https://mirrors.cloud.tencent.com/pypi/simple/"),
+)
 
 # Index variables a developer environment may carry. They are replaced by the
 # one index given to lock_install_env(), so which index uv uses never depends
@@ -146,17 +156,22 @@ def uv_install_command(
     return command
 
 
+def without_index_env(base: Mapping[str, str]) -> dict[str, str]:
+    """``base`` without any package index setting (compared case-insensitively, as Windows does)."""
+    return {
+        name: value for name, value in base.items()
+        if name.upper() not in _INDEX_ENV_VARS and not name.upper().startswith(_INDEX_ENV_PREFIX)
+    }
+
+
 def lock_install_env(base: Mapping[str, str], index_url: str) -> dict[str, str]:
     """``base`` with exactly one package index, handed to uv as ``UV_DEFAULT_INDEX``.
 
     Environment variables are not configuration files: ``--no-config`` leaves
     them in effect, which is how the index reaches uv. Any other index
-    setting in ``base`` is dropped (compared case-insensitively, as Windows does).
+    setting in ``base`` is dropped.
     """
-    env = {
-        name: value for name, value in base.items()
-        if name.upper() not in _INDEX_ENV_VARS and not name.upper().startswith(_INDEX_ENV_PREFIX)
-    }
+    env = without_index_env(base)
     env["UV_DEFAULT_INDEX"] = index_url
     env["NO_COLOR"] = "1"
     return env

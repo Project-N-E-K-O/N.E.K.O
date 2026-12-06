@@ -155,8 +155,12 @@ def render_recall_block(
     lang: str = "zh",
     *,
     header_template: str | None = None,
+    total_max_tokens: int | None = None,
 ) -> RenderedRecallBlock:
     """Render recall hits as the numbered block the model receives.
+
+    ``total_max_tokens`` replaces ``RECALL_RENDER_TOTAL_MAX_TOKENS`` as the
+    block budget (the whole-window listing has its own).
 
     ``header_template`` is an already-localized string with an ``{n}``
     placeholder (the main app's overview line); pass ``None`` for callers
@@ -218,7 +222,7 @@ def render_recall_block(
         for line in lines
     ]
 
-    budget = RECALL_RENDER_TOTAL_MAX_TOKENS
+    budget = RECALL_RENDER_TOTAL_MAX_TOKENS if total_max_tokens is None else int(total_max_tokens)
     if header_template is not None:
         # Estimate header overhead using n=total item count: final n can only be smaller with fewer digits, so overestimating
         # is safe.

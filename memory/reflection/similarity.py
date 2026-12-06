@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import asyncio
 
+from memory._embeddings.schema import EmbeddingPurpose
+
 from ._shared import logger
 
 
@@ -124,7 +126,10 @@ async def ascore_against_queries(
             i for i, v in enumerate(query_vectors) if v is None and query_texts[i]
         ]
         if missing:
-            fresh = await service.embed_batch([query_texts[i] for i in missing])
+            # Reflection texts compared with other reflections: DOCUMENT.
+            fresh = await service.embed_batch(
+                [query_texts[i] for i in missing], purpose=EmbeddingPurpose.DOCUMENT,
+            )
             for i, raw in zip(missing, fresh):
                 if raw is not None:
                     query_vectors[i] = decode_embedding(raw)

@@ -1410,6 +1410,18 @@ async def on_startup():
         except Exception as _e:
             logger.debug(f"[debug_health] start watchdog failed: {_e}")
 
+        # Started without the launcher (a container, each server by hand),
+        # nothing has recovered interrupted character renames / deletes, and
+        # the servers run on the half-done state. That goes on record, so that
+        # a recovery by a later launch keeps what is written from now on.
+        # One directory listing off the loop when nothing is pending.
+        try:
+            from services.character_operation_journal import defer_pending_character_operations
+
+            await asyncio.to_thread(defer_pending_character_operations, _config_manager)
+        except Exception as _e:
+            logger.warning("pending character operation journals could not be noted: %s", _e)
+
         blocking_reason = get_storage_startup_blocking_reason(_config_manager)
         if blocking_reason:
             _enable_main_storage_limited_mode(blocking_reason)

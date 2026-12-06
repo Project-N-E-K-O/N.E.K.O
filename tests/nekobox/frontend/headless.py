@@ -30,6 +30,13 @@ What it mirrors from ``static/app``:
   asks for a fresh screenshot over the websocket and the page answers
   (``static/app/app-proactive.js``, ``app-websocket.js``).
 
+The page's features (the new-user tour and icebreaker, persona presets,
+settings cards, recommendations, songs) live in
+:mod:`tests.nekobox.frontend.features`. This module only carries their
+requests (:meth:`HeadlessFrontend.call`) and keeps the frames meant for them
+apart from the conversation (:meth:`HeadlessFrontend.take_ui_frames`); the
+turn end of a spoken icebreaker line is not a reply and is dropped.
+
 There is no screen here: :meth:`HeadlessFrontend.set_screen` is given the
 picture that is on the simulated user's screen, from the run's picture
 library, and that is what "capturing the screen" returns.
@@ -59,11 +66,18 @@ START_SESSION_TIMEOUT_SECONDS = 15.0  # the page's own limit (static/app/app-but
 PING_INTERVAL_SECONDS = 30.0
 
 _TURN_END_MARKERS = ("turn end", "turn abandoned")
+#: The turn end the server sends after speaking an icebreaker line (``/api/icebreaker/speak``): no text
+#: comes with it, and the page does not take it for a reply.
+ICEBREAKER_SPEECH_PREFIX = "icebreaker-tts-"
+#: Frames for the page's features rather than for the conversation; kept for
+#: :mod:`tests.nekobox.frontend.features` to read (see :meth:`HeadlessFrontend.take_ui_frames`).
+UI_FRAME_TYPES = frozenset({"nekopower_question", "conversation_settings_changed", "reload_page"})
 #: The only picture format the server takes from the page.
 JPEG_DATA_URL_PREFIX = "data:image/jpeg;base64,"
 #: The page keeps an attached picture below this size (``PENDING_IMAGE_MAX_JPEG_BYTES``).
 MAX_ATTACHED_JPEG_BYTES = 700 * 1024
-#: The page looks at the screen for proactive chat at most this often (``proactiveVisionInterval``).
+#: The page looks at the screen for proactive chat at most this often, unless the settings say otherwise
+#: (``proactiveVisionInterval``, whose default this is).
 MIN_SECONDS_BETWEEN_SCREEN_LOOKS = 10.0
 
 
@@ -164,10 +178,14 @@ class HeadlessFrontend:
         self.vision_enabled = False
         #: The picture on the screen right now, as a JPEG data URL; None for none.
         self._screen: str | None = None
-        self._last_screen_look = 0.0
+        #: When the page last looked at the screen for proactive chat (the caller's clock); None for not yet.
+        #: A page loaded anew starts so (``_lastProactiveChatScreenTime``); a socket that reconnects keeps it.
+        self.last_screen_look: float | None = None
         #: Answers to the server's screenshot requests: (request id, what was sent).
         self.screenshot_requests: list[dict[str, Any]] = []
         self._background: set[asyncio.Task] = set()
+        #: Frames of ``UI_FRAME_TYPES`` not taken yet, in the order they came.
+        self._ui_frames: list[dict[str, Any]] = []
 
     # ------------------------------------------------------------------ page load
 
@@ -263,6 +281,7 @@ class HeadlessFrontend:
         self.text_session_active = False
         self._assembling = None
         leftover = self.take_unsolicited()
+        self._ui_frames.clear()
         self._pending_statuses = []
         while not self._session_events.empty():
             self._session_events.get_nowait()
@@ -359,9 +378,16 @@ class HeadlessFrontend:
                 self._assembling.text = ""
                 self._assembling.bubbles = 0
                 self._assembling.discarded += 1
+        elif kind in UI_FRAME_TYPES:
+            self._ui_frames.append(message)
         elif kind == "system":
             data = str(message.get("data") or "")
             if data.startswith(_TURN_END_MARKERS):
+                if str(message.get("request_id") or "").startswith(ICEBREAKER_SPEECH_PREFIX):
+                    # The end of a spoken icebreaker line: its text was the page's own, not a reply.
+                    # Dropped also while a reply is coming in: it is not that reply's end.
+                    self.message_counts["icebreaker_speech_end"] = self.message_counts.get("icebreaker_speech_end", 0) + 1
+                    return
                 if self._assembling is None:
                     # A turn end with no text: an error path or a cooldown.
                     self._assembling = Turn(kind="unsolicited")
@@ -545,6 +571,11 @@ class HeadlessFrontend:
             turns.append(self._turns.get_nowait())
         return turns
 
+    def take_ui_frames(self) -> list[dict[str, Any]]:
+        """Frames for the page's features (``UI_FRAME_TYPES``) since the last call, in order. Closing forgets them."""
+        frames, self._ui_frames = self._ui_frames, []
+        return frames
+
     @property
     def turn_in_progress(self) -> bool:
         return self._assembling is not None
@@ -555,6 +586,47 @@ class HeadlessFrontend:
         self.text_session_active = False
 
     # ---------------------------------------------------------------------- HTTP
+
+    async def call(
+        self, method: str, path: str, *, json_body: Any = None, params: dict[str, Any] | None = None,
+        timeout: float = 30.0,
+    ) -> tuple[int | None, Any]:
+        """One request of the page's features: (status, body), never an exception.
+
+        Sent with the page's origin and token. A refusal for a stale token
+        (403 ``csrf_validation_failed``) makes the page read the token again
+        and send once more, as its features do. ``status`` is None when the
+        request did not get through; the body is then ``{"error": ...}``.
+        """
+        for attempt in (1, 2):
+            try:
+                response = await self._http.request(
+                    method, path, json=json_body, params=params, headers=self._origin_headers(),
+                    timeout=httpx.Timeout(timeout),
+                )
+            except httpx.HTTPError as exc:
+                return None, {"error": f"{type(exc).__name__}: {exc}"}
+            body = _json_or_text(response)
+            stale_token = (
+                response.status_code == 403 and isinstance(body, dict)
+                and "csrf_validation_failed" in (str(body.get("error_code")), str(body.get("reason")))
+            )
+            if attempt == 1 and stale_token and await self._read_token_again():
+                continue
+            return response.status_code, body
+        raise AssertionError("unreachable")
+
+    async def _read_token_again(self) -> bool:
+        try:
+            response = await self._http.get("/api/config/page_config", params={"lanlan_name": self.character_name})
+            data = response.json()
+        except (httpx.HTTPError, ValueError):
+            return False
+        token = str(data.get("autostart_csrf_token") or "") if isinstance(data, dict) else ""
+        if not token:
+            return False
+        self._csrf_token = token
+        return True
 
     async def analyze_emotion(self, text: str) -> dict[str, Any]:
         """The call the page makes after every reply to pick the avatar's expression."""
@@ -618,38 +690,51 @@ class HeadlessFrontend:
         return None
 
     async def proactive_chat(
-        self, *, enabled_modes: list[str], base_interval_seconds: float, now: float | None = None
+        self, *, enabled_modes: list[str], base_interval_seconds: float, now: float | None = None,
+        is_music_occupied: bool = False, mini_game_invite_enabled: bool = True, theater_invite_enabled: bool = True,
+        vision_chat_enabled: bool = True, vision_interval_seconds: float = MIN_SECONDS_BETWEEN_SCREEN_LOOKS,
     ) -> dict[str, Any]:
         """One firing of the page's proactive-chat timer. The message itself arrives on the websocket.
 
-        With screen access granted the modes ``vision`` and ``window`` are
+        With screen access granted and ``vision_chat_enabled`` (the settings'
+        switch for chat about the screen) the modes ``vision`` and ``window`` are
         added in front, as on the page, and dropped again one by one when
         there is no picture to capture or no window title to read, or when
-        the last look at the screen was less than ten seconds ago. ``now`` is
-        the caller's clock in seconds (the simulated one, in a run); without
-        it the machine's clock is used.
+        the last look at the screen was less than ``vision_interval_seconds``
+        ago (the settings' ``proactiveVisionInterval``). When they
+        were added and no mode is left once they dropped out, the page sends
+        nothing, whatever the invitation switches say: the answer then has
+        ``skipped`` and no status. ``now`` is the caller's clock in seconds
+        (the simulated one, in a run); without it the machine's clock is
+        used. ``is_music_occupied`` and the switches are what the page's
+        features say (see :mod:`tests.nekobox.frontend.features`); nothing
+        plays here, ever.
         """
         modes = list(enabled_modes)
         screenshot: str | None = None
         title: str | None = None
         moment = time.time() if now is None else float(now)
-        if self.vision_enabled and moment - self._last_screen_look >= MIN_SECONDS_BETWEEN_SCREEN_LOOKS:
+        looked_long_enough_ago = self.last_screen_look is None or moment - self.last_screen_look >= vision_interval_seconds
+        if self.vision_enabled and vision_chat_enabled and looked_long_enough_ago:
             screenshot = self._screen
             title = await self.window_title()
             if screenshot is not None or title:
-                self._last_screen_look = moment
+                self.last_screen_look = moment
         modes = (["vision"] if screenshot else []) + (["window"] if title else []) + [
             mode for mode in modes if mode not in ("vision", "window")
         ]
+        sent = {"enabled_modes": modes, "screenshot": bool(screenshot), "window_title": title}
+        if self.vision_enabled and vision_chat_enabled and not modes:
+            return {"status": None, "skipped": "no_mode_left", "body": {}, "sent": sent}
         body: dict[str, Any] = {
             "lanlan_name": self.character_name,
             "enabled_modes": modes,
             "is_playing_music": False,
-            "is_music_occupied": False,
+            "is_music_occupied": bool(is_music_occupied),
             "current_track": None,
             "music_cooldown": False,
-            "theater_invite_enabled": True,
-            "mini_game_invite_enabled": True,
+            "theater_invite_enabled": bool(theater_invite_enabled),
+            "mini_game_invite_enabled": bool(mini_game_invite_enabled),
             "base_interval_seconds": base_interval_seconds,
             "i18n_language": self.language,
             "render_language": self.language,
@@ -659,7 +744,6 @@ class HeadlessFrontend:
             body["screenshot_allow_desktop_fallback"] = True
         if title:
             body["window_title"] = title
-        sent = {"enabled_modes": modes, "screenshot": bool(screenshot), "window_title": title}
         try:
             response = await self._http.post(
                 "/api/proactive_chat", json=body, headers=self._origin_headers(), timeout=httpx.Timeout(120.0)
