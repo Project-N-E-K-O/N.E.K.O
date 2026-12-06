@@ -5,7 +5,6 @@
  *   - createGeminiBubble()
  *   - processRealisticQueue()
  *   - dispatchMusicPlay()
- *   - processMusicCommands()
  *   - appendMessage()
  *   - checkAndUnlockFirstDialogueAchievement()
  *   - 首次交互跟踪变量
@@ -565,9 +564,9 @@
         // 会返回 false，导致并发的第二次 dispatch 被放行，最终两首歌同时响。
         //
         // 注意：这是有意的不对称拦截 —— 仅 source==='proactive'（主动搭话）
-        // 的推荐会被当前播放拦下；插件 music_play_url、
-        // [play_music:] 指令等（app-websocket.js 的 dispatchMusicPlay 调用不带
-        // source 字段）仍允许直接切歌。用户/插件意图 > 被动推荐。
+        // 的推荐会被当前播放拦下；插件 music_play_url、用户在对话里点名的
+        // toolkit 播放（app-websocket.js 的 music_command）仍允许直接切歌。
+        // 用户/插件意图 > 被动推荐。
         if (options.source === 'proactive') {
             var localPlaying = typeof window.isMusicPlaying === 'function' && window.isMusicPlaying();
             var localPending = typeof window.isMusicPending === 'function' && window.isMusicPending();
@@ -682,185 +681,6 @@
     window.dispatchMusicPlay = async function (trackInfo, options) {
         var result = await window.dispatchMusicPlayDetailed(trackInfo, options);
         return result.ok === true;
-    };
-
-    // ======================== 音乐指令解析 ========================
-
-    /**
-     * 解析并处理 AI 文本中的音乐播放指令
-     *
-     * 【当前状态 - 预留功能】
-     * 此函数目前未被调用。当前主动搭话音乐功能走的是另一条路径：
-     *   后端 proactive_chat_prompt_music → 返回搜索关键词 → 后端搜索 → source_links → 前端播放
-     *
-     * 【未来用途】
-     * 当需要在普通对话中让 AI 主动触发音乐播放时，需要在角色系统提示词中添加指令说明，
-     * 让 AI 输出 [play_music: {"name": "歌曲名", "artist": "歌手名"}] 格式的指令。
-     * 届时在消息处理流程中调用此函数即可解析并播放音乐。
-     *
-     * 【指令格式】
-     * [play_music: {"name": "歌曲名", "artist": "歌手名"}]
-     * - name: 必填，歌曲名称
-     * - artist: 可选，歌手名称
-     *
-     * @param {string} text - 可能包含音乐指令的文本
-     */
-    window.processMusicCommands = async function (text) {
-        if (!text) return;
-        var musicRegex = /\[play_music:\s*({[\s\S]*?})\]/g;
-        var match;
-
-        function levenshteinDistance(a, b) {
-            if (!a || !b) return 999;
-            a = a.toLowerCase();
-            b = b.toLowerCase();
-            if (a === b) return 0;
-            var matrix = [];
-            for (var i = 0; i <= b.length; i++) {
-                matrix[i] = [i];
-            }
-            for (var j = 0; j <= a.length; j++) {
-                matrix[0][j] = j;
-            }
-            for (var i = 1; i <= b.length; i++) {
-                for (var j = 1; j <= a.length; j++) {
-                    if (b.charAt(i - 1) === a.charAt(j - 1)) {
-                        matrix[i][j] = matrix[i - 1][j - 1];
-                    } else {
-                        matrix[i][j] = Math.min(
-                            matrix[i - 1][j - 1] + 1,
-                            matrix[i][j - 1] + 1,
-                            matrix[i - 1][j] + 1
-                        );
-                    }
-                }
-            }
-            return matrix[b.length][a.length];
-        }
-
-        function calculateSimilarity(a, b) {
-            if (!a || !b) return 0;
-            a = a.toLowerCase().trim();
-            b = b.toLowerCase().trim();
-            if (a === b) return 100;
-            var distance = levenshteinDistance(a, b);
-            var maxLen = Math.max(a.length, b.length);
-            return Math.max(0, Math.round((1 - distance / maxLen) * 100));
-        }
-
-        function findBestMatch(tracks, targetName, targetArtist) {
-            if (!tracks || tracks.length === 0) return null;
-            
-            var scoredTracks = tracks.map(function(track) {
-                var nameScore = calculateSimilarity(track.name, targetName);
-                var artistScore = targetArtist ? calculateSimilarity(track.artist, targetArtist) : 50;
-                var totalScore = nameScore * 0.6 + artistScore * 0.4;
-                
-                if (targetArtist && track.artist) {
-                    var artistLower = track.artist.toLowerCase();
-                    var targetArtistLower = targetArtist.toLowerCase();
-                    if (artistLower.includes(targetArtistLower) || targetArtistLower.includes(artistLower)) {
-                        totalScore += 20;
-                    }
-                }
-                
-                if (track.name && targetName) {
-                    var nameLower = track.name.toLowerCase();
-                    var targetNameLower = targetName.toLowerCase();
-                    if (nameLower.includes(targetNameLower) || targetNameLower.includes(nameLower)) {
-                        totalScore += 15;
-                    }
-                }
-                
-                return {
-                    track: track,
-                    score: Math.min(totalScore, 100),
-                    nameScore: nameScore,
-                    artistScore: artistScore
-                };
-            });
-            
-            scoredTracks.sort(function(a, b) { return b.score - a.score; });
-            
-            console.log('[Music] 匹配结果排序:');
-            scoredTracks.slice(0, 3).forEach(function(item, idx) {
-                console.log('  #' + (idx + 1) + ' ' + item.track.name + ' - ' + item.track.artist + ' (总分:' + item.score + ', 歌名:' + item.nameScore + ', 歌手:' + item.artistScore + ')');
-            });
-            
-            return scoredTracks[0].track;
-        }
-
-        while ((match = musicRegex.exec(text)) !== null) {
-            try {
-                var aiTrackInfo = JSON.parse(match[1]);
-
-                if (!aiTrackInfo.name) {
-                    console.warn('[Music Parser] 缺少 name 字段，跳过:', match[1]);
-                    continue;
-                }
-
-                var query = (aiTrackInfo.name + ' ' + (aiTrackInfo.artist || '')).trim();
-
-                if (query) {
-                    var myEpoch = ++window._musicSearchEpoch;
-
-                    var response = await fetch('/api/music/search?query=' + encodeURIComponent(query));
-                    var result = await response.json();
-
-                    if (myEpoch !== window._musicSearchEpoch) {
-                        console.log('[Music] 指令搜索结果过时，已丢弃: "' + query + '"');
-                        continue;
-                    }
-
-                    if (result.netease_cookie_invalid && typeof window.showStatusToast === 'function') {
-                        var now = Date.now();
-                        if (!window._cookieWarnLastTime || now - window._cookieWarnLastTime > 300000) {
-                            var musiccookieWarnMsg = (window.t && window.t('music.cookieExpired')) || '音乐Cookie已失效';
-                            window.showStatusToast(musiccookieWarnMsg, 5000);
-                            window._cookieWarnLastTime = now;
-                        }
-                    }
-
-                    if (!result.success) {
-                        console.error('[Music] Search API failed:', result.error);
-                        if (window.showStatusToast) {
-                            var failMsg = window.safeT ? window.safeT('music.searchFailed', '音乐搜索失败') : '音乐搜索失败';
-                            window.showStatusToast(result.message || result.error || failMsg, 3000);
-                        }
-                        continue;
-                    }
-
-                    if (result.data && result.data.length > 0) {
-                        var realTrack = findBestMatch(result.data, aiTrackInfo.name, aiTrackInfo.artist);
-                        if (!realTrack) {
-                            console.warn('[Music] 智能匹配失败，使用第一条结果');
-                            realTrack = result.data[0];
-                        }
-                        console.log('[Music] 指令搜歌最终选择:', realTrack.name, '-', realTrack.artist);
-
-                        if (typeof window.dispatchMusicPlay === 'function') {
-                            window.dispatchMusicPlay(realTrack);
-                        } else {
-                            console.warn('[Music] dispatchMusicPlay 不可用，尝试直接发送');
-                            window.sendMusicMessage(realTrack);
-                        }
-                    } else {
-                        if (window.showStatusToast) {
-                            var defaultStr = '找不到歌曲: ' + aiTrackInfo.name;
-                            var notFoundMsg = window.t ? window.t('music.notFound', {
-                                query: aiTrackInfo.name,
-                                defaultValue: defaultStr
-                            }) : defaultStr;
-
-                            if (typeof notFoundMsg !== 'string') notFoundMsg = defaultStr;
-                            window.showStatusToast(notFoundMsg, 3000);
-                        }
-                    }
-                }
-            } catch (e) {
-                console.error('[Music Parser] 音乐指令解析或请求失败:', e);
-            }
-        }
     };
 
     // ======================== appendMessage ========================

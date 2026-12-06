@@ -324,6 +324,23 @@ class LLMSessionManager(
         self._turn_acted_through_tools = False
         self._turn_has_spoken = False
         self._tool_wait_bubble = False
+        # The speech id of the latest turn she started herself (proactive
+        # chat, greetings, avatar interactions, agent callbacks). The toolkit
+        # refuses calls belonging to it (TurnMixin._carry_reply_turn keeps it
+        # across the rotations that start no turn).
+        self._assistant_turn_speech_id = None
+        # Realtime turns that called a tool, and which turn continues which
+        # after such a call (ToolCallingMixin._link_tool_continuation).
+        self._tool_call_turn_ids = {}
+        # Provisional acted marks of calls under a name another source holds
+        # (ToolCallingMixin._on_tool_call); the turn counts them as acted.
+        self._turn_provisional_acts = set()
+        self._tool_continued_from = {}
+        # Bumped by every toolkit music stop: a play still resolving drops.
+        self._toolkit_music_stop_generation = 0
+        # The track the toolkit last handed to the player, until a stop or
+        # the player's ended / error receipt for it.
+        self._toolkit_music_handed_name = None
         # The user's own words of the current turn (text input or transcript).
         self._latest_user_utterance = ''
         

@@ -66,7 +66,7 @@ import httpx
 
 from tests.nekobox import filelock, keys, loops, paths, realroot, records, runctl, snapshots
 from tests.nekobox.config import CONTENT_REGIONS, FREE_ROUTES, RunConfig, parse_run_config
-from tests.nekobox.frontend.features import HER_LINE, NEKO_LINE, Features, Shown, music_commands, strip_music_commands
+from tests.nekobox.frontend.features import HER_LINE, NEKO_LINE, Features, Shown, strip_music_commands
 from tests.nekobox.frontend.headless import FrontendError, HeadlessFrontend, Turn
 from tests.nekobox.frontend.proactive import MIN_SECONDS_AFTER_USER_INPUT, ProactiveTimer
 from tests.nekobox.llm import LlmCallRecord, LlmError
@@ -572,7 +572,6 @@ class Engine:
         #: What a resumed run puts back into it (the page's local storage), and replies naming a song
         #: whose search the page has still to make.
         self._resume_features: dict[str, Any] = {}
-        self._music_to_search: list[str] = []
         #: Greetings NEKO said, counted so that a look at the page can tell whether one came with it.
         self._greetings_heard = 0
         #: Her memory tests that counted, per simulated day. Kept by the checkpoint.
@@ -1876,9 +1875,6 @@ class Engine:
             # A page loaded anew has not looked at the screen yet; a reconnected one keeps its last look.
             self.front.last_screen_look = None
         await self.front.open()
-        if not reconnect:
-            # Songs named in what an earlier window received were that window's to search for: it is gone.
-            self._music_to_search = []
         self._event("page_opened", session_id=session.session_id, greet=greet, **({"reconnect": True} if reconnect else {}))
         await self._show_screen(session, attended=attended, touch=attended)
         if self.features is not None and not reconnect:
@@ -1961,9 +1957,6 @@ class Engine:
         greetings_before = self._greetings_heard
         now = self.sim_epoch()
         shown = await self.features.take_frames(now)
-        named, self._music_to_search = self._music_to_search, []
-        for text in named:
-            shown.extend((await self.features.on_reply(text, now))[1])
         shown.extend(await self.features.tick(now))
         self._show_features(shown, session)
         if self.features.reload_requested:
@@ -2006,14 +1999,10 @@ class Engine:
         self._log_features()
 
     def _visible(self, text: str, *, end_marker: str) -> str:
-        """A turn as the page shows it: a song it names is taken out of the text, always.
+        """A turn as the page shows it: a ``[play_music:]`` tag is taken out of the text, never searched for.
 
-        It is searched for later only when the turn ended as an answer to
-        her (``turn end``): the page finishes a proactive message or a
-        greeting (``turn end agent_callback``) with ``enableMusic: false``.
+        Songs are asked for through the toolkit tool (``music_command``).
         """
-        if end_marker == "turn end" and music_commands(text):
-            self._music_to_search.append(text)
         return strip_music_commands(text) if "[play_music:" in text else text
 
     def _record_unsolicited(self, turn: Turn, session: PlannedSession, *, kind: str, **extra: Any) -> bool:

@@ -937,11 +937,14 @@
 
     function getMusicPlayUrlClaimKey(response) {
         if (!response || !response.url) return '';
-        return JSON.stringify([
+        var parts = [
             String(response.url || '').trim(),
             String(response.name || '').trim(),
             String(response.artist || '').trim()
-        ]);
+        ];
+        // A toolkit play carries its own id: asking for the same song again is a new request.
+        if (response.request_id) parts.push(String(response.request_id));
+        return JSON.stringify(parts);
     }
 
     function hasMusicPlayUrlClaim(key) {
@@ -1099,8 +1102,13 @@
         return !hasLocalMusicOwnerOrPending() && (hasRemoteMusicLeaderHint() || hasMusicPlayUrlClaim(key));
     }
 
-    async function dispatchMusicPlayUrlResponse(response, reason) {
+    async function dispatchMusicPlayUrlResponse(response, reason, playOptions) {
         if (!response || !response.url || typeof window.dispatchMusicPlay !== 'function') {
+            return false;
+        }
+        playOptions = playOptions || {};
+        if (typeof playOptions.isCurrent === 'function' && !playOptions.isCurrent()) {
+            console.log('[Music] 跳过过期的播放指令：之后已收到停止指令');
             return false;
         }
         var key = getMusicPlayUrlClaimKey(response);
@@ -1113,7 +1121,7 @@
         var dispatchResult;
         try {
             dispatchResult = await window.dispatchMusicPlay(track, {
-                source: 'music_play_url',
+                source: playOptions.source || 'music_play_url',
                 reason: reason || 'websocket'
             });
         } catch (error) {
@@ -1146,7 +1154,7 @@
         return false;
     }
 
-    function handleMusicPlayUrlResponse(response) {
+    function handleMusicPlayUrlResponse(response, playOptions) {
         if (!response || !response.url || typeof window.dispatchMusicPlay !== 'function') {
             return;
         }
@@ -1167,7 +1175,7 @@
                         console.log('[Music] 跳过 music_play_url：其他窗口已接管播放');
                         return;
                     }
-                    dispatchMusicPlayUrlResponse(response, 'chat-fallback');
+                    dispatchMusicPlayUrlResponse(response, 'chat-fallback', playOptions);
                 }, MUSIC_PLAY_URL_SECONDARY_CONFIRM_MS);
             }, getMusicPlayUrlFollowerGraceMs());
             return;
@@ -1178,7 +1186,77 @@
             return;
         }
 
-        dispatchMusicPlayUrlResponse(response, 'websocket');
+        dispatchMusicPlayUrlResponse(response, 'websocket', playOptions);
+    }
+
+    // Player commands of the toolkit tool (main_logic/toolkit/music.py).
+    // A play shares music_play_url's cross-window arbitration: the main window
+    // plays, a multi-window chat page only falls back. A stop is carried out
+    // by whichever window owns the player and is a no-op elsewhere; it also
+    // voids a play that is still waiting for that arbitration.
+    var _musicCommandStopGeneration = 0;
+
+    // Whether the jukebox may be making sound: its own player exists here, or
+    // its standalone window announced itself as the control owner. A stop is
+    // not sent otherwise, so it never loads the jukebox just to stop nothing.
+    function isJukeboxPlaying() {
+        try {
+            var loader = window.__nekoJukeboxLoader;
+            if (loader && typeof loader.hasControlOwner === 'function' && loader.hasControlOwner()) return true;
+            // The native bridge facade has no control path; see the stop branch.
+            if (window.Jukebox && window.Jukebox.__nativeBridgeFacade) return false;
+            var state = window.Jukebox && window.Jukebox.State;
+            // What plays, not what exists: State.player outlives a stop, and a
+            // second stop through the jukebox's own path would cut short the
+            // idle-animation restore the first one started. isPlaying also
+            // covers a song on music_ui's shared player and one still loading
+            // its dance.
+            return !!(state && (state.isPlaying || state.isPaused || state.isVMDPlaying));
+        } catch (_) {
+            return false;
+        }
+    }
+
+    function handleMusicCommandResponse(response) {
+        if (!response || typeof response !== 'object') return;
+        if (response.op === 'play') {
+            if (!response.url) return;
+            var arrivalGeneration = _musicCommandStopGeneration;
+            handleMusicPlayUrlResponse(response, {
+                source: 'toolkit',
+                isCurrent: function () { return arrivalGeneration === _musicCommandStopGeneration; }
+            });
+            return;
+        }
+        if (response.op === 'stop') {
+            _musicCommandStopGeneration++;
+            if (typeof window.cancelQueuedMusicDispatch === 'function') window.cancelQueuedMusicDispatch();
+            // A play already inside the player's start pipeline (URL check,
+            // library load, init) has no player instance yet: void its token.
+            if (typeof window.cancelPendingMusicMediaReady === 'function') window.cancelPendingMusicMediaReady();
+            var player = typeof window.getMusicPlayerInstance === 'function' ? window.getMusicPlayerInstance() : null;
+            if (player && typeof window.destroyMusicPlayer === 'function') {
+                window.destroyMusicPlayer(true, true, true);
+            }
+            // A jukebox play still waiting for its shards to load is voided
+            // like a queued one, without loading anything for it.
+            _jukeboxSupersedeGeneration += 1;
+            // The jukebox runs a player of its own (Jukebox.State.player), or
+            // lives in its own window: stop it through its control path,
+            // which forwards to the owner and dedupes across windows.
+            if (isJukeboxPlaying()) {
+                handleJukeboxControlResponse({ type: 'jukebox_control', command: { action: 'stop' } });
+            } else if (window.Jukebox && window.Jukebox.__nativeBridgeFacade) {
+                // The native bridge facade only runs the dance. Its stopVMD
+                // also voids one still loading and is a no-op when nothing
+                // plays or loads, so an idle restore under way goes on.
+                if (typeof window.Jukebox.stopVMD === 'function') window.Jukebox.stopVMD(false);
+            } else if (window.Jukebox && typeof window.Jukebox.voidPendingPlay === 'function') {
+                // A first jukebox play still resolving its link has no player
+                // yet: void it, without disturbing an idle restore under way.
+                window.Jukebox.voidPendingPlay();
+            }
+        }
     }
 
     // 多窗口分发形态下同一条 WS 消息会被 RAW_MESSAGE 转发给多个窗口，chat 窗口和
@@ -1924,20 +2002,19 @@
         );
     }
 
-    // 一轮 AI 文本说完后的统一收尾：音乐指令（可选）+ 情感分析 + 字幕翻译。
+    // 一轮 AI 文本说完后的统一收尾：情感分析 + 字幕翻译。
     // 'turn end'（用户发起）与 'turn end agent_callback'（主动消息 / 热切换回调）
     // 两条路径共用，避免 emotion / 字幕逻辑再像以前那样在两个分支间悄悄走样
     // ——旧版 agent_callback 分支漏掉了 emotion 分析，导致主动消息时头像表情僵住，
     // 且这类用户在 telemetry 上表现为「有 galgame_options 调用却从无 emotion 调用」。
-    // 唯一保留的分支差异：
-    //   - music commands：proactive 轮默认关闭（主动消息自动放歌过于侵入）；
+    // 保留的分支差异：
+    //   - reactions：proactive 轮关闭；
     //   - proactive 调度：仅 'turn end' 分支 reschedule，agent_callback 不排，
     //     防止 proactive 自己触发下一条 proactive。
     // emotion 本身是只读的（仅向头像推一条表情，不触发对话 / 记忆 / 再投递），
     // 没有自触发风险，因此 proactive 轮也应当照常触发。
     function finalizeAssistantTurn(assistantTurnId, options) {
         options = options || {};
-        var enableMusic = options.enableMusic !== false;
         var reactionTarget = options.enableReactions !== false ? S.messageReactionTarget : null;
         S.messageReactionTarget = null;
 
@@ -1953,12 +2030,8 @@
 
         var fullText = (bufferedFullText && bufferedFullText.trim()) ? bufferedFullText : fallbackFromBubble;
 
-        // Trigger music bubble generation
-        if (enableMusic && typeof window.processMusicCommands === 'function' && fullText) {
-            window.processMusicCommands(fullText);
-        }
-
-        // Strip music commands before emotion analysis / subtitle translation
+        // Strip stray [play_music:] tags before emotion analysis / subtitle translation.
+        // Playback is requested only through the toolkit tool (music_command).
         fullText = fullText.replace(/\[play_music:[^\]]*(\]|$)/g, '').trim();
 
         var isSpokenSplit = window._geminiTurnSpokenSplit === true;
@@ -3139,6 +3212,9 @@
         if (typeof window.cancelQueuedMusicDispatch === 'function') {
             window.cancelQueuedMusicDispatch();
         }
+        // A toolkit play of the old connection may still be waiting out the
+        // cross-window arbitration timers (handleMusicCommandResponse).
+        _musicCommandStopGeneration++;
 
         S._conversationLanguageHydration = hydrateConversationLanguage(currentLanlanName);
         // 新连接重置模型就绪标志，等待模型重新加载
@@ -6065,10 +6141,10 @@
                     clearPendingAssistantTurnStart();
 
                     // 主动消息 / 热切换回调也产生了 AI 文本（来自 send_lanlan_response），
-                    // 与正常 'turn end' 走同一套收尾（emotion + 字幕）。music 关闭——
-                    // 主动消息不自动放歌；也不在此调 scheduleProactiveChat（见上方
+                    // 与正常 'turn end' 走同一套收尾（emotion + 字幕）。不在此调
+                    // scheduleProactiveChat（见上方
                     // "skipping proactive chat schedule"），防 proactive 自触发。
-                    finalizeAssistantTurn(agentCallbackTurnId, { enableMusic: false, enableReactions: false });
+                    finalizeAssistantTurn(agentCallbackTurnId, { enableReactions: false });
 
                 // -------- system turn end --------
                 } else if (response.type === 'system' && response.data === 'turn end') {
@@ -6600,68 +6676,6 @@
                         showAutoCloseMicToast(response);
                     });
 
-                // -------- music action --------
-                } else if (response.action === 'music') {
-                    var searchTerm = response.search_term;
-                    if (searchTerm) {
-                        console.log('[Music] Received music action with search term: ' + searchTerm);
-                        if (typeof window.showStatusToast === 'function') {
-                            var searchMsg = window.t('music.searching', { query: searchTerm, defaultValue: '正在为您搜索: ' + searchTerm });
-                            window.showStatusToast(searchMsg, 2000);
-                        }
-
-                        window._currentMusicSearchEpoch = (window._currentMusicSearchEpoch || 0) + 1;
-                        var myEpoch = window._currentMusicSearchEpoch;
-
-                        fetch('/api/music/search?query=' + encodeURIComponent(searchTerm))
-                            .then(function (res) { return res.json(); })
-                            .then(function (result) {
-                                if (typeof myEpoch !== 'undefined' && typeof window._currentMusicSearchEpoch !== 'undefined') {
-                                    if (myEpoch !== window._currentMusicSearchEpoch) {
-                                        console.log('[Music] 丢弃过期的搜索结果: ' + searchTerm);
-                                        return;
-                                    }
-                                }
-                                if (result.netease_cookie_invalid && typeof window.showStatusToast === 'function') {
-                                    var now2 = Date.now();
-                                    if (!window._cookieWarnLastTime || now2 - window._cookieWarnLastTime > 300000) {
-                                        var musiccookieWarnMsg2 = (window.t && window.t('music.cookieExpired')) || '音乐Cookie已失效';
-                                        window.showStatusToast(musiccookieWarnMsg2, 5000);
-                                        window._cookieWarnLastTime = now2;
-                                    }
-                                }
-
-                                if (result.success) {
-                                    if (result.data && result.data.length > 0) {
-                                        var track = result.data[0];
-                                        if (typeof window.dispatchMusicPlay === 'function') window.dispatchMusicPlay(track);
-                                    } else {
-                                        console.warn('[Music] API did not find a song for: ' + searchTerm);
-                                        if (typeof window.showStatusToast === 'function') {
-                                            var notFoundMsg = window.t('music.notFound', { query: searchTerm, defaultValue: '找不到歌曲: ' + searchTerm });
-                                            window.showStatusToast(notFoundMsg, 3000);
-                                        }
-                                    }
-                                } else {
-                                    console.error('[Music] Music search API returned error:', result.message || result.error);
-                                    if (typeof window.showStatusToast === 'function') {
-                                        var failMsg2 = window.safeT ? window.safeT('music.searchFailed', '音乐搜索失败') : '音乐搜索失败';
-                                        var detailMsg = result.message || result.error || failMsg2;
-                                        window.showStatusToast(detailMsg, 3000);
-                                    }
-                                }
-                            })
-                            .catch(function (e4) {
-                                if (typeof myEpoch !== 'undefined' && typeof window._currentMusicSearchEpoch !== 'undefined') {
-                                    if (myEpoch !== window._currentMusicSearchEpoch) return;
-                                }
-                                console.error('[Music] Music search API call failed:', e4);
-                                if (typeof window.showStatusToast === 'function') {
-                                    var failMsg3 = window.safeT ? window.safeT('music.searchFailed', '音乐搜索失败') : '音乐搜索失败';
-                                    window.showStatusToast(failMsg3, 3000);
-                                }
-                            });
-                    }
                 // -------- music allowlist add --------
                 } else if (response.type === 'music_allowlist_add') {
                     if (window.MusicPluginAPI && (response.domains || response.http_urls)) {
@@ -6672,6 +6686,10 @@
                 // -------- music play url --------
                 } else if (response.type === 'music_play_url') {
                     handleMusicPlayUrlResponse(response);
+
+                // -------- music command (toolkit tool) --------
+                } else if (response.type === 'music_command') {
+                    handleMusicCommandResponse(response);
 
                 // -------- jukebox control --------
                 } else if (response.type === 'jukebox_control') {
