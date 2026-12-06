@@ -41,6 +41,32 @@ CACHE_EPHEMERAL_KEY = "cache_ephemeral"
 _MAX_STATIC_SYSTEM_BREAKPOINTS = 2
 
 
+class StaticPrefixText(str):
+    """A prompt string that knows where its cacheable head ends.
+
+    For a system prompt assembled by one party and turned into a message by
+    another: the assembler says where the part that stays the same from one
+    session to the next ends (``static_prefix_len``, a character offset), and
+    whoever builds the message passes that on as ``CACHE_STATIC_PREFIX_LEN_KEY``
+    instead of guessing it from the text. Otherwise an ordinary ``str``: any
+    operation that makes a new string returns a plain ``str`` without the
+    offset, so it only survives being passed along unchanged.
+    ``static_prefix_len`` is None when no offset inside the text was given.
+    """
+
+    static_prefix_len: int | None
+
+    def __new__(cls, text: str, static_prefix_len: int | None = None) -> "StaticPrefixText":
+        obj = super().__new__(cls, text)
+        valid = (
+            isinstance(static_prefix_len, int)
+            and not isinstance(static_prefix_len, bool)
+            and 0 < static_prefix_len < len(obj)
+        )
+        obj.static_prefix_len = static_prefix_len if valid else None
+        return obj
+
+
 def _message_role(msg: Any) -> str:
     if isinstance(msg, dict):
         if "role" in msg:

@@ -43,7 +43,11 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from config.prompts.prompts_visit import get_family_neutral_term
-from config.visit_settings import VISIT_HISTORY_MAX_MESSAGES, VISIT_RESPONSE_MAX_TOKENS
+from config.visit_settings import (
+    VISIT_HISTORY_MAX_MESSAGES,
+    VISIT_HISTORY_TRIM_TO_MESSAGES,
+    VISIT_RESPONSE_MAX_TOKENS,
+)
 from utils.logger_config import get_module_logger
 from utils.tokenize import count_tokens
 
@@ -231,16 +235,30 @@ def tag_last_turn(session: VisitSession, *, prompt_key: SortKey | None, reply_ke
             session.tag(history[idx], prompt_key)
 
 
-def trim_visit_history(session: VisitSession, max_messages: int = VISIT_HISTORY_MAX_MESSAGES) -> None:
-    """Keep the system prefix plus the newest ``max_messages`` messages."""
+def trim_visit_history(
+    session: VisitSession,
+    max_messages: int = VISIT_HISTORY_MAX_MESSAGES,
+    keep_messages: int = VISIT_HISTORY_TRIM_TO_MESSAGES,
+) -> None:
+    """Keep the system prefix; past ``max_messages`` after it, cut down to the newest ``keep_messages``.
+
+    Cutting in one batch leaves the start of the history unchanged until the
+    next cut, so the prefix cache keeps matching past the system prompt
+    (see ``VISIT_HISTORY_TRIM_TO_MESSAGES``). ``keep_messages`` is clamped
+    to ``max_messages``. As with the old one-by-one trim, the first message
+    left may be either role (the Anthropic converter pads a leading
+    assistant turn); batching adds no new case.
+    """
     history = session.history
     if len(history) <= 1:
         return
     head = _system_prefix_len(history)
-    excess = len(history) - head - max(0, int(max_messages))
-    if excess > 0:
-        del history[head:head + excess]
-        session.forget_untracked()
+    limit = max(0, int(max_messages))
+    if len(history) - head <= limit:
+        return
+    keep = min(limit, max(0, int(keep_messages)))
+    del history[head:len(history) - keep]
+    session.forget_untracked()
 
 
 def _content_text(message: Any) -> str:

@@ -1827,6 +1827,10 @@ class QueryMemoryRequest(BaseModel):
     # recall_memory's budget: past it the vector half is dropped and the
     # keyword half still answers. Omitted: no limit (legacy callers).
     budget_ms: int | None = None
+    # With a parsable time: return a small window whole, oldest first
+    # (``hybrid_recall._window_listing``). Only the main chat's recall_memory
+    # sets it; callers that keep just a few lines need the ranked results.
+    list_window: bool = False
 
 
 @app.post("/query_memory/{lanlan_name}")
@@ -1911,6 +1915,7 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
                         subjects=subjects,
                         persona_manager=getattr(runtime, "persona_manager", None),
                         experience_store=getattr(runtime, "experience_store", None),
+                        list_window=req.list_window,
                     )
         # query (+ optional time_window) → semantic retrieval; nonempty time_window combines semantic +
         # temporal search (query ranking within window).
@@ -1927,6 +1932,7 @@ async def query_memory(lanlan_name: str, req: QueryMemoryRequest):
                 persona_manager=getattr(runtime, "persona_manager", None),
                 budget_ms=req.budget_ms,
                 experience_store=getattr(runtime, "experience_store", None),
+                list_window=req.list_window,
             )
     except Exception as exc:
         # Never let recall failure kill a tool call: return empty results; main_server

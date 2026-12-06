@@ -571,6 +571,46 @@ def test_card_maker_selected_sticker_uses_overlay_selection_frame():
     assert "const target = (s.layer === 'below') ? below : above;" in script
 
 
+def _css_rule(styles: str, selector: str) -> tuple[int, str]:
+    match = re.search(r"(?m)^" + re.escape(selector) + r"\s*\{([^}]*)\}", styles)
+    assert match, f"card_maker.css 缺少规则 {selector}"
+    return match.start(), match.group(1)
+
+
+def _contrast_ratio(foreground: str, background: str) -> float:
+    def luminance(hex_color: str) -> float:
+        channels = [int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    lighter, darker = sorted((luminance(foreground), luminance(background)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def _css_hex(declarations: str, prop_pattern: str, selector: str) -> str | None:
+    match = re.search(prop_pattern + r":\s*(#[0-9A-Fa-f]{6})\b", declarations)
+    if match is None and re.search(prop_pattern + r":", declarations):
+        raise AssertionError(f"{selector} 的颜色不是六位十六进制，这条测试算不了对比度，请同步改测试")
+    return match.group(1) if match else None
+
+
+def test_card_maker_dark_active_panel_tab_text_stays_readable():
+    styles = CARD_MAKER_CSS.read_text(encoding="utf-8")
+
+    _, day_active = _css_rule(styles, ".panel-tab.active")
+    background = _css_hex(day_active, r"background", ".panel-tab.active")
+    assert background, ".panel-tab.active 缺少选中底色"
+    dark_hover_at, _ = _css_rule(styles, '[data-theme="dark"] .panel-tab:hover')
+    dark_active_at, dark_active = _css_rule(styles, '[data-theme="dark"] .panel-tab.active')
+
+    # 夜间选中态和夜间悬停优先级相同（0,3,0），只能靠先后：写在悬停前面，悬停时字色又被盖成浅灰
+    assert dark_active_at > dark_hover_at
+    background = _css_hex(dark_active, r"background", "夜间 .panel-tab.active") or background
+    color = _css_hex(dark_active, r"(?<![-\w])color", "夜间 .panel-tab.active")
+    assert color, "夜间 .panel-tab.active 缺少字色，会被夜间常态的灰字盖掉"
+    assert _contrast_ratio(color, background) >= 4.5, (color, background)
+
+
 def test_card_maker_deleting_selected_sticker_inherits_selection():
     script = CARD_MAKER_JS.read_text(encoding="utf-8")
 

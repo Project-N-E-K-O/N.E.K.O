@@ -204,11 +204,16 @@ class _StreamingMixin:
     @staticmethod
     def _build_initial_system_message(instructions: str) -> SystemMessage:
         from config.prompts.prompts_memory import find_static_prefix_end
-        from utils.llm_client import CACHE_STATIC_PREFIX_LEN_KEY
+        from utils.llm_client import CACHE_STATIC_PREFIX_LEN_KEY, StaticPrefixText
 
-        split_pos = find_static_prefix_end(instructions)
+        if isinstance(instructions, StaticPrefixText):
+            # The session's assembler says where the head that stays the same
+            # between sessions ends (``NotifyMixin._compose_session_prompt``).
+            split_pos = instructions.static_prefix_len
+        else:
+            split_pos = find_static_prefix_end(instructions)
         metadata = {CACHE_STATIC_PREFIX_LEN_KEY: split_pos} if split_pos else {}
-        return SystemMessage(content=instructions, metadata=metadata)
+        return SystemMessage(content=str(instructions), metadata=metadata)
 
     async def connect(self, instructions: str, native_audio=False) -> None:
         """Initialize the client with system instructions."""
