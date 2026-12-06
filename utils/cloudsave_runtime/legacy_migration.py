@@ -476,8 +476,6 @@ def _merge_characters_payloads(
             merged_payload["当前猫娘"] = current_current_name
     elif legacy_current_name and legacy_current_name in merged_catgirls:
         merged_payload["当前猫娘"] = legacy_current_name
-    elif current_current_name and current_current_name in merged_catgirls:
-        merged_payload["当前猫娘"] = current_current_name
     elif merged_catgirls:
         merged_payload["当前猫娘"] = next(iter(merged_catgirls))
     else:

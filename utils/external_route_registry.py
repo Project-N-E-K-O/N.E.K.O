@@ -465,11 +465,6 @@ def _snapshot_for_tests() -> Dict[str, ExternalRouteKind]:
     return dict(_kinds)
 
 
-def _restore_for_tests(snapshot: Dict[str, ExternalRouteKind]) -> None:
-    _kinds.clear()
-    _kinds.update(snapshot)
-
-
 def _reset_for_tests() -> None:
     _kinds.clear()
     _mutating_characters.clear()

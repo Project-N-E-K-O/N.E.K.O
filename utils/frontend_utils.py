@@ -1207,9 +1207,6 @@ def find_model_directory(model_name: str):
         model_name_safe = repr(model_name) if len(model_name) <= 100 else repr(model_name[:100]) + '...'
         logging.warning(f"模型名称包含非法路径字符: {model_name_safe}")
         return (None, None)
-    
-    # Define the allowed base directories.
-    allowed_base_dirs = []
 
     # Get the readable live2d directory for CFA scenarios (possibly None).
     readable_live2d = None

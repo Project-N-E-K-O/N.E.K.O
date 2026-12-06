@@ -762,11 +762,6 @@ def _resolve_binding_file_path(
                 continue
 
             for discovered_path in discovered_files:
-                try:
-                    relative_path = discovered_path.relative_to(item_root).as_posix()
-                except Exception:
-                    relative_path = discovered_path.name
-
                 ranked_candidates.append(
                     _rank_live2d_model3_path(
                         discovered_path,

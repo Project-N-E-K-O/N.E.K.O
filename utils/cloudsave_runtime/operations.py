@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import time
 from collections.abc import Callable
@@ -1153,7 +1152,6 @@ def import_cloudsave_character_unit(
         backup_targets = set(runtime_targets) | delete_file_targets | delete_dir_targets
         if backup_before_overwrite or not local_exists:
             backup_targets.add(target_memory_dir)
-        recent_target = target_memory_dir / "recent.json"
         recent_targets = list_character_recent_paths(config_manager, character_name)
         held_locks = acquire_recent_file_locks(recent_targets)
         recent_transaction = {

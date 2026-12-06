@@ -148,7 +148,7 @@ def _norm_lang(lang: str) -> str:
 _SEMANTICALLY_EMPTY_TERMS_BY_LOCALE: dict[str, frozenset[str]] = {  # noqa: PROMPT_ZH_TW  # Criterion vocabulary, not rendered templates; traditional forms inline in zh.
     "zh": frozenset({
         "这个", "這個", "那个", "那個", "这些", "這些", "那些",
-        "这事", "這事", "那事", "这件事", "這件事", "那件事", "那件事",
+        "这事", "這事", "那事", "这件事", "這件事", "那件事",
         "这话题", "這話題", "那话题", "那話題",
         "这个话题", "這個話題", "那个话题", "那個話題",
         "这种事", "這種事", "那种事", "那種事",

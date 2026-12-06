@@ -12,41 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import base64
 import wave
 import io
 import pathlib
-
-def make_wav_header(data_length, sample_rate, num_channels, sample_width):
-    buffer = io.BytesIO()
-    with wave.open(buffer, 'wb') as wf:
-        wf.setnchannels(num_channels)
-        wf.setsampwidth(sample_width)
-        wf.setframerate(sample_rate)
-        wf.writeframes(b'\x00' * data_length)  # Write only the length.
-    return buffer.getvalue()[:44]  # Read only the header.
-
-def wav_to_base64(wav_file_path):
-    # Open the WAV file in binary mode.
-    with open(wav_file_path, "rb") as wav_file:
-        # Read the file contents.
-        wav_data = wav_file.read()
-        # Encode binary data as base64.
-        base64_encoded = base64.b64encode(wav_data)
-        # Convert bytes to a string.
-        base64_string = base64_encoded.decode('utf-8')
-        return base64_string
-
-def pcm_to_wav(pcm_data, sample_rate=16000, channels=1, sample_width=2):
-    wav_buffer = io.BytesIO()
-    with wave.open(wav_buffer, 'wb') as wav_file:
-        wav_file.setnchannels(channels)  # Mono.
-        wav_file.setsampwidth(sample_width)  # 16-bit audio.
-        wav_file.setframerate(sample_rate)  # Sample rate.
-        wav_file.writeframes(pcm_data)
-
-    wav_buffer.seek(0)  # Important: reset the pointer to the beginning.
-    return wav_buffer.getvalue(), wav_buffer
 
 
 def select_voice_clone_sample_rate(sample_rate: int) -> int:

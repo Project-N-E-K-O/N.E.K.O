@@ -1367,18 +1367,7 @@ INNER_THOUGHTS_HEADER = {
     "pt": "\n\n======Pensamentos internos de {name}======\n",
 }
 
-INNER_THOUGHTS_BODY = {
-    "zh": "{name}的脑海里经常想着自己和{master}的事情，她记得{settings}\n\n现在时间是{time}。开始聊天前，{name}又在脑海内整理了近期发生的事情。\n",
-    "zh-TW": "{name}的腦海裡經常想著自己和{master}的事情，她記得{settings}\n\n現在時間是{time}。開始聊天前，{name}又在腦海裡整理了近期發生的事情。\n",
-    "en": "{name} often thinks about herself and {master}. She remembers: {settings}\n\nThe current time is {time}. Before the conversation begins, {name} is mentally reviewing recent events.\n",
-    "ja": "{name}はいつも自分と{master}のことを考えています。彼女が覚えていること：{settings}\n\n現在の時刻は{time}です。会話を始める前に、{name}は最近の出来事を頭の中で整理しています。\n",
-    "ko": "{name}은 항상 자신과 {master}에 대해 생각합니다. 그녀가 기억하는 것: {settings}\n\n현재 시간은 {time}입니다. 대화를 시작하기 전에 {name}은 최근 있었던 일들을 마음속으로 정리하고 있습니다.\n",
-    "ru": "{name} часто думает о себе и {master}. Она помнит: {settings}\n\nТекущее время: {time}. Перед началом разговора {name} мысленно перебирает последние события.\n",
-    "es": "{name} suele pensar en sí misma y en {master}. Recuerda: {settings}\n\nLa hora actual es {time}. Antes de iniciar la conversación, {name} repasa mentalmente los acontecimientos recientes.\n",
-    "pt": "{name} costuma pensar em si mesma e em {master}. Ela se lembra de: {settings}\n\nA hora atual é {time}. Antes de iniciar a conversa, {name} revisa mentalmente os acontecimentos recentes.\n",
-}
-
-# ---------- Inner thoughts dynamic part (split from INNER_THOUGHTS_BODY) ----------
+# ---------- Inner thoughts dynamic part ----------
 INNER_THOUGHTS_DYNAMIC = {
     "zh": "现在时间是{time}。开始聊天前，{name}又在脑海内整理了近期发生的事情。\n",
     "zh-TW": "現在時間是{time}。開始聊天前，{name}又在腦海裡整理了近期發生的事情。\n",
