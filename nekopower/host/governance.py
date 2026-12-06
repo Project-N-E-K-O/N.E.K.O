@@ -3479,9 +3479,13 @@ class GovernanceEngine:
                 ):
                     raise _HostRaisePendingError(clean_rule)
 
+        if waiting:
+            waiting_text = f"{waiting} approved message(s) are waiting for it."
+        else:
+            waiting_text = "no approved message is waiting for it; a raise applies to the messages that come after."
         reason = (
             f"Budget {clean_rule} ({dimension} per {period}, limit {limit_value:g}) is used up for {clean_slug}; "
-            f"{waiting} approved message(s) are waiting for it."
+            f"{waiting_text}"
         )
         try:
             return await self.request_limit_raise(

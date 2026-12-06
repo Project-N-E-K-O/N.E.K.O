@@ -972,3 +972,77 @@ async def test_enabling_a_binding_wakes_held_wakes_even_when_its_caller_is_cance
         assert (await message_state(host.ledger, wake_id))["outcome"] == "replied"
     finally:
         await host.shutdown()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("fail_times", "outbox_status"), [(1, "expired"), (3, "pending")])
+async def test_the_step_after_storing_a_reply_never_reruns_the_reply_transition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fail_times: int, outbox_status: str
+) -> None:
+    """The owner unbinds while the reply is stored: the expiry write is retried on its own, and
+    when it keeps failing the stored reply stays as it is (the turn is not closed a second time)."""
+    now = [_START]
+    turns = _Turns()
+    host = await _open_host(tmp_path / "host", now, turns)
+    try:
+        adapter = host.channel_adapter
+        adapter._retry_base_delay = 0.0
+        real_insert = adapter._insert_outbox_conn
+
+        def _insert_then_unbind(conn: Any, prep: Any) -> Any:
+            res = real_insert(conn, prep)
+            adapter._owner_unbind_epoch[prep.dm_epoch_key] += 1
+            return (res[0], res[1], res[2], True)
+
+        adapter._insert_outbox_conn = _insert_then_unbind  # type: ignore[method-assign]
+        real_close = adapter._close_with_reply
+        closes: list[int] = []
+
+        async def _counted_close(*args: Any, **kwargs: Any) -> Any:
+            closes.append(1)
+            return await real_close(*args, **kwargs)
+
+        adapter._close_with_reply = _counted_close  # type: ignore[method-assign]
+        real_run = host.ledger.run
+        failures = {"left": fail_times}
+
+        async def _run(work: Any, *args: Any, **kwargs: Any) -> Any:
+            if getattr(work, "__name__", "") == "_expire_raced_dm" and failures["left"] > 0:
+                failures["left"] -= 1
+                raise sqlite3.OperationalError("database is locked")
+            return await real_run(work, *args, **kwargs)
+
+        monkeypatch.setattr(host.ledger, "run", _run)
+        await _send(host, "m_unbind_race", "hello")
+        await adapter.drain_pending_dispatches()
+        assert failures["left"] == 0
+        assert closes == [1]
+        assert (await state_by_external(host.ledger, "m_unbind_race"))["outcome"] == "replied"
+        rows = await real_run(
+            lambda conn: [dict(r) for r in conn.execute("SELECT status, last_error FROM channel_outbox").fetchall()]
+        )
+        assert [r["status"] for r in rows] == [outbox_status]
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_host_raise_card_with_no_approved_message_waiting_says_the_raise_is_for_later(tmp_path: Path) -> None:
+    """Nothing approved is held back: the card says the raise applies to later messages."""
+    now = [_START]
+    host = await _open_host(tmp_path / "host", now, _Turns())
+    try:
+        rule = await host.governance.upsert_budget_rule(
+            scope_kind="channel", scope_value=_DM_SLUG, dimension="tokens", period="daily", limit_value=100.0,
+            created_by="desktop_ui",
+        )
+        card = await host.governance.request_host_budget_raise(
+            budget_rule_id=str(rule["id"]), budget_scope_key=_DM_SLUG, channel_slug=_DM_SLUG,
+            lanlan_name="Xiao8", blocked_usage={"tokens": 150.0},
+        )
+        assert card is not None
+        reason = str(card["reason"])
+        assert "0 approved message" not in reason
+        assert "applies to the messages that come after" in reason
+    finally:
+        await host.shutdown()

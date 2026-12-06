@@ -4994,12 +4994,15 @@ class ExternalChannelAdapter:
         last_reason = ""
         for attempt in range(_FINISH_ATTEMPTS):
             try:
-                await self._close_with_reply(plan, turn, result, charge, owner_private_mark_failed)
-                return
+                stored = await self._close_with_reply(plan, turn, result, charge, owner_private_mark_failed)
             except _FinishRetry as exc:
                 last_reason = str(exc)
             except sqlite3.OperationalError:
                 last_reason = "ledger_unavailable"
+            else:
+                if stored is not None:
+                    await self._after_reply_stored(plan, *stored)
+                return
             if self._closed:
                 break
             delay = min(2.0, self._retry_base_delay * (2 ** attempt))
@@ -5015,8 +5018,12 @@ class ExternalChannelAdapter:
         result: DialogueTurnResult,
         charge: _Charge,
         owner_private_mark_failed: bool,
-    ) -> None:
-        """T6: settle, close piggybacked notices and enqueue the reply, all in one transaction."""
+    ) -> tuple[_PreparedOutbound, tuple[int, bool, str, bool]] | None:
+        """T6: settle, close piggybacked notices and enqueue the reply, all in one transaction.
+
+        Returns the stored reply for the step after the commit (``_after_reply_stored``), which
+        runs outside the T6 retry: the transition is over once this returns.
+        """
         claim = plan.claim
         text = result.text.strip()
         outcome = OUTCOME_SILENT
@@ -5105,8 +5112,24 @@ class ExternalChannelAdapter:
 
         inserted = await self._ledger.run(work)
         if prepared is not None and inserted is not None and not inserted[2]:
+            return prepared, inserted
+        return None
+
+    async def _after_reply_stored(
+        self, plan: _TurnPlan, prepared: _PreparedOutbound, inserted: tuple[int, bool, str, bool]
+    ) -> None:
+        """After T6 committed: the owner-unbind race check and the direct push. A failure is only logged."""
+        try:
             await self._after_outbox_insert(
                 prepared, outbox_id=inserted[0], deduped=inserted[1], used_unconfigured_dm=inserted[3]
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the reply is stored; Pull delivers it
+            logger.warning(
+                "[Messenger] step after storing the reply for %s failed (exc_type=%s)",
+                plan.channel_slug,
+                type(exc).__name__,
             )
 
     # ------------------------------------------------------------------
@@ -5287,7 +5310,7 @@ class ExternalChannelAdapter:
                     (outbox_id,),
                 )
 
-            await self._ledger.run(_expire_raced_dm)
+            await self._run_transition(_expire_raced_dm)
             return {"queued": False, "reason": "channel_revoked"}
         wire_item = {"outbox_id": outbox_id, "attempt_token": prep.initial_lease_token, **prep.wire_payload}
         pushed = False
@@ -5309,7 +5332,7 @@ class ExternalChannelAdapter:
                             (outbox_id,),
                         )
 
-                    await self._ledger.run(_expire_revoked_owner_notice)
+                    await self._run_transition(_expire_revoked_owner_notice)
                     return {"queued": False, "reason": "channel_revoked"}
                 elif self._closed:
                     push_result = False
