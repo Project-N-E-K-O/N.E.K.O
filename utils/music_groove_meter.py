@@ -39,6 +39,8 @@ import time
 from collections import deque
 from typing import Any, Callable, Iterable
 
+import psutil
+
 from utils.logger_config import get_module_logger
 
 logger = get_module_logger(__name__, "Music")
@@ -493,8 +495,6 @@ class _WindowsSessionMeters:
 
 
 def _process_name(pid: int, cache: dict[int, tuple[float, str]]) -> str:
-    import psutil
-
     try:
         proc = psutil.Process(pid)
         created = proc.create_time()

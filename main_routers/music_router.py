@@ -30,6 +30,8 @@ from fastapi import APIRouter, Query, Request
 from fastapi.responses import RedirectResponse, Response, JSONResponse, StreamingResponse
 from cachetools import TTLCache
 import httpx
+from main_routers import local_access
+from utils import music_groove_meter
 from utils.music_crawlers import (
     fetch_music_content,
     MUSIC_SOURCE_DOMAINS,
@@ -554,19 +556,17 @@ async def music_groove_stream(request: Request, include_self: bool = Query(False
     """
     import json
 
-    from main_routers.local_access import is_direct_loopback_request, is_same_origin_browser_request
-    from utils.music_groove_meter import MusicGrooveMonitor, get_music_groove_monitor
 
     # Which app is playing is local state: only this app's own pages may read it.
-    if not is_direct_loopback_request(request) or not is_same_origin_browser_request(request):
+    if not local_access.is_direct_loopback_request(request) or not local_access.is_same_origin_browser_request(request):
         return JSONResponse(content={"error": "forbidden"}, status_code=403)
     headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
-    if not MusicGrooveMonitor.supported():
+    if not music_groove_meter.MusicGrooveMonitor.supported():
         async def unsupported():
             yield "event: groove\ndata: " + json.dumps({"mode": "unsupported"}) + "\n\n"
         return StreamingResponse(unsupported(), media_type="text/event-stream", headers=headers)
 
-    monitor = get_music_groove_monitor()
+    monitor = music_groove_meter.get_music_groove_monitor()
 
     async def events():
         monitor.subscribe(include_self)
