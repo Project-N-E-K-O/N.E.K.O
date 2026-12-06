@@ -30,7 +30,9 @@ than ``recall_memory``'s:
   that names the work a shown card is about gives way to the card, so one
   thing is not shown twice.
 * **rare term** - the message and a memory share a term of at least three
-  CJK characters or four letters that at most two memories contain;
+  CJK characters or four letters that at most two memories contain, and the
+  memory's cosine reaches the small-talk background median; without a
+  usable vector signal it must share two such terms instead;
 * **keywords and meaning** - a top BM25 hit whose cosine clears the dual bar;
   without a usable vector signal this becomes a very high keyword bar
   instead (most of the message's terms in the memory, near the BM25 top);
@@ -776,6 +778,7 @@ async def _arecall(
             return finish("superseded")
 
         thresholds = None
+        rare_bar: float | None = None
         cosine: list[tuple[dict, float]] = []
         if query_vector is not None and model_id:
             dim = parse_dim_from_model_id(model_id) or int(query_vector.size)
@@ -807,14 +810,21 @@ async def _arecall(
                         lead_steps=TURN_CONTEXT_LEAD_STEPS,
                         lead_floor=TURN_CONTEXT_LEAD_FLOOR,
                     )
+                    # The shared rare term is already the specific evidence;
+                    # the vector only has to agree that the memory is about
+                    # more than small talk, so this bar is the background
+                    # median rather than the dual bar. Small talk scores high
+                    # against everyday memories, which put the dual bar above
+                    # anything a message about one of them reached.
+                    rare_bar = max(TURN_CONTEXT_MEMORY_FLOOR, background.base)
 
-        # Rare-term route: with calibrated vectors the memory must also clear
-        # the dual cosine bar; a memory without a vector (or no calibration)
-        # must share at least two distinct rare terms instead.
-        cosine_by_doc = {id(doc): score for doc, score in cosine} if thresholds is not None else {}
+        # Rare-term route: with calibrated vectors the memory must also reach
+        # the small-talk background median; a memory without a vector (or no
+        # calibration) must share at least two distinct rare terms instead.
+        cosine_by_doc = {id(doc): score for doc, score in cosine} if rare_bar is not None else {}
         for doc, score, shared in rare_docs:
             cos = cosine_by_doc.get(id(doc))
-            if (cos >= thresholds.dual) if cos is not None else len(shared) >= RARE_TERMS_WITHOUT_VECTOR:
+            if (cos >= rare_bar) if cos is not None else len(shared) >= RARE_TERMS_WITHOUT_VECTOR:
                 offer(doc, 3, score)
 
         bm25_top = [
