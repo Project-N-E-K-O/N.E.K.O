@@ -148,11 +148,14 @@ def test_provider_compatibility():
     print("测试: 提供商兼容性检查")
     print("="*70)
 
-    from config.providers import DIALECT_CACHE_PROVIDER, get_cache_kwargs
+    from config.providers import DIALECT_CACHE_PROVIDER, DIALECTS_WITHOUT_BODY_CACHE, get_cache_kwargs
 
     # Requests reach a row by their dialect (the chosen provider or protocol);
     # rows no dialect maps to are read only by the config migration.
-    dialect_of = {row: dialect for dialect, row in DIALECT_CACHE_PROVIDER.items()}
+    dialect_of = {
+        row: dialect for dialect, row in DIALECT_CACHE_PROVIDER.items()
+        if dialect not in DIALECTS_WITHOUT_BODY_CACHE
+    }
     for provider_id, config in PROVIDER_CACHE_CONFIG.items():
         if provider_id not in dialect_of:
             continue

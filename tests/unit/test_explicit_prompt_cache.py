@@ -78,9 +78,11 @@ def test_dashscope_endpoints_resolve_with_body_flag_and_headers(endpoint_url: st
     assert provider.requires_header is True
     assert provider.memory_thinking_extra_body is not None
 
-    for key in (dialect, "dashscope"):
+    # The built-in provider keeps body-level cache_control; the custom dashscope
+    # protocol (possibly a relay) gets the header only.
+    for key, body_cache in ((dialect, True), ("dashscope", False)):
         cache_kw = get_cache_kwargs(key, model="qwen3.8-flash")
-        assert cache_kw["enable_cache_control"] is True
+        assert cache_kw["enable_cache_control"] is body_cache
         assert cache_kw["default_headers"] == {"x-dashscope-session-cache": "enable"}
 
         for omitted_or_blank in (None, "", "   "):
@@ -110,7 +112,8 @@ def test_non_dashscope_providers_keep_body_flag_disabled() -> None:
             dialect,
             model="qwen3.8-flash" if cfg.body_flag_model_prefixes else None,
         )
-        assert kw["enable_cache_control"] is (provider_id in expected_body_flag_ids), dialect
+        expected = provider_id in expected_body_flag_ids and dialect != "dashscope"
+        assert kw["enable_cache_control"] is expected, dialect
 
     for dialect in ("claude", "anthropic"):
         assert get_cache_kwargs(dialect)["enable_cache_control"] is True

@@ -1272,6 +1272,12 @@ DIALECT_CACHE_PROVIDER: dict[str, str] = {
 }
 
 
+# Dialects that share a row's header / token field / memory body but never get
+# body-level cache_control: the custom ``dashscope`` protocol may front a relay
+# (relays never got the body flag before, and an unknown gateway may reject it).
+DIALECTS_WITHOUT_BODY_CACHE: frozenset[str] = frozenset({API_PROTOCOL_DASHSCOPE})
+
+
 def resolve_cache_provider(dialect: str | None) -> CacheProviderConfig | None:
     """CACHE_PROVIDERS row of a request dialect, or ``None``.
 
@@ -1310,7 +1316,10 @@ def get_cache_kwargs(dialect: str | None, model: str | None = None) -> dict[str,
         headers[provider.header_name] = provider.header_value or ""
     return {
         "default_headers": headers,
-        "enable_cache_control": provider.supports_body_cache_for_model(model),
+        "enable_cache_control": (
+            normalize_api_dialect(dialect) not in DIALECTS_WITHOUT_BODY_CACHE
+            and provider.supports_body_cache_for_model(model)
+        ),
     }
 
 

@@ -237,8 +237,16 @@ def test_target_inventory_is_complete():
 # Helper by helper: dialect lookup == address lookup, for every built-in target
 # ---------------------------------------------------------------------------
 
-def _mismatches(dialect: str, url: str) -> list[str]:
+def _mismatches(dialect: str, url: str, *, body_cache: bool = True) -> list[str]:
+    """Differences between the dialect lookup and the address lookup.
+
+    ``body_cache=False``: the dialect never enables body-level cache_control
+    (the custom dashscope protocol); everything else must match."""
     out: list[str] = []
+
+    def _legacy_cache(*args, **kwargs):
+        kw = _legacy_get_cache_kwargs(*args, **kwargs)
+        return kw if body_cache else {**kw, 'enable_cache_control': False}
 
     def check(label, new, old):
         if new != old:
@@ -248,10 +256,10 @@ def _mismatches(dialect: str, url: str) -> list[str]:
     for cap in (1, 100, 8192, 20000):
         check(f'memory_thinking[{cap}]', P.memory_thinking_extra_body(dialect, cap),
               _legacy_memory_thinking_extra_body(url, cap))
-    check('cache_kwargs[no model]', P.get_cache_kwargs(dialect), _legacy_get_cache_kwargs(url))
+    check('cache_kwargs[no model]', P.get_cache_kwargs(dialect), _legacy_cache(url))
     for model in MODEL_IDS:
         check(f'{model}: cache_kwargs', P.get_cache_kwargs(dialect, model=model),
-              _legacy_get_cache_kwargs(url, model=model))
+              _legacy_cache(url, model=model))
         check(f'{model}: router model', P.resolve_router_model(model, dialect),
               _legacy_resolve_router_model(model, url))
         regular = P.get_extra_body(model, dialect)
@@ -311,8 +319,30 @@ def test_router_table_rows_are_the_shared_configs():
 ])
 def test_custom_protocols_match_the_official_address(protocol, official_url):
     assert P.normalize_api_protocol(protocol) == protocol
-    mismatches = _mismatches(protocol, official_url)
+    # dashscope: everything the official address got except body-level cache_control.
+    mismatches = _mismatches(protocol, official_url, body_cache=protocol != 'dashscope')
     assert not mismatches, mismatches[:20]
+
+
+@pytest.mark.unit
+def test_dashscope_protocol_never_enables_body_cache_but_builtins_keep_it():
+    from utils.llm_client import create_chat_llm
+
+    url = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+    for model in MODEL_IDS:
+        assert P.get_cache_kwargs('dashscope', model=model)['enable_cache_control'] is False, model
+    assert P.get_cache_kwargs('dashscope')['default_headers'] == {'x-dashscope-session-cache': 'enable'}
+    assert P.memory_thinking_extra_body('dashscope', 8192) == {'thinking_budget': 4096}
+    for dialect in ('qwen', 'qwen_intl', 'bailian_token_plan', 'bailian_coding_plan'):
+        assert P.get_cache_kwargs(dialect, model='qwen3.8-flash')['enable_cache_control'] is True, dialect
+    for dialect, expected in (('dashscope', False), ('qwen', True)):
+        llm = create_chat_llm('qwen3.8-flash', url, 'k', provider_type='openai_compatible', api_protocol=dialect,
+                              explicit_cache=True, cache_conversation=True)
+        try:
+            assert llm.enable_cache_control is expected, dialect
+            assert _default_headers(llm)['x-dashscope-session-cache'] == 'enable'
+        finally:
+            llm.close()
 
 
 @pytest.mark.unit
