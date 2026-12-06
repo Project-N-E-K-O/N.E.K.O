@@ -1544,7 +1544,10 @@ async def test_rollback_restores_duplicate_normalized_install_record_for_same_pl
         (new_dir / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
         return {}
 
+    post_commit_keys: list[str] = []
+
     async def _fail_validate(_new_dir: Path) -> None:
+        post_commit_keys[:] = list(store.snapshot()["installs"].keys())
         raise RuntimeError("boom after commit flip")
 
     with pytest.raises(InstallTransactionError) as exc_info:
@@ -1554,12 +1557,33 @@ async def test_rollback_restores_duplicate_normalized_install_record_for_same_pl
             post_commit_validate=_fail_validate,
         )
 
+    assert nfc_key not in post_commit_keys
+    assert dup_key not in post_commit_keys
     assert exc_info.value.rollback_status == "completed"
     doc = store.snapshot()
     assert nfc_key in doc["installs"]
     assert dup_key in doc["installs"]
     assert doc["installs"][dup_key]["channel"] == "imported"
     assert nfc_dir.is_dir()
+
+    # Verify a distinct existing directory on NFC/NFD-distinct volumes is NOT popped on commit.
+    from plugin.server.application.plugins.code_catalog import same_physical_path as _same_phys
+
+    distinct_dir = catalog.user_exec_root / ".g" / "11111111" / "cafe\u0301"
+    distinct_dir.mkdir(parents=True, exist_ok=True)
+    if distinct_dir.exists() and not _same_phys(nfc_dir, distinct_dir):
+        await tx.install_or_replace(
+            InstallTransactionRequest(
+                plugin_id="demo",
+                channel="market",
+                migrate_profiles=False,
+            ),
+            prepare_payload=_prepare,
+        )
+        final_installs = store.snapshot()["installs"]
+        assert nfc_key not in final_installs
+        assert dup_key in final_installs
+        assert distinct_dir.is_dir()
 
 
 @pytest.mark.asyncio

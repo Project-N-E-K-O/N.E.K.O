@@ -74,6 +74,8 @@ from plugin.server.application.plugins.code_catalog import (
     PluginCodeCatalog,
     is_symlink_or_reparse_point,
     normalize_rel_key,
+    same_physical_path,
+    to_long_path,
 )
 from plugin.server.application.plugins.gc import (
     GarbageCollectReport,
@@ -741,6 +743,14 @@ class PluginInstallationTransaction:
                             and rel
                             and normalize_rel_key(rel) == norm_old_rel
                         ):
+                            cand_dir: Path | None = None
+                            with suppress(ValueError):
+                                cand_dir = catalog.resolve_rel_code_path(rel, root_id="user")
+                            if cand_dir is not None and os.path.lexists(to_long_path(cand_dir)):
+                                if old_plugin_dir is None or not same_physical_path(
+                                    old_plugin_dir, cand_dir
+                                ):
+                                    continue
                             popped = installs.pop(k, None)
                             if isinstance(popped, dict):
                                 displaced_installs.append((k, copy.deepcopy(popped)))
