@@ -296,3 +296,11 @@ plugin/plugins/data/user_profile_cache.json
 
 # Shared PNGTuber process locks are runtime cache files.
 .neko-pngtuber-locks/
+
+# Developer-mode launcher (scripts/dev_launcher) local config
+/dev_launcher.toml
+/dev_launcher.state.json
+/dev_launcher.state.json.tmp
+# Per-checkout records written when the config is reused through --repo.
+/dev_launcher.state.*.json
+/dev_launcher.state.*.json.tmp
