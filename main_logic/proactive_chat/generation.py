@@ -43,6 +43,7 @@ from config.prompts.prompts_directives import (
 )
 from config.prompts.prompts_proactive import (
     BEGIN_GENERATE,
+    PROACTIVE_PHASE2_BEGIN_REMINDER,
     build_unified_phase1_prompt,
     get_proactive_generate_prompt,
 )
@@ -877,7 +878,15 @@ async def _run_phase2_generation(
     use_vision = bool(screenshot_b64 and model_config.has_vision_model)
     disable_thinking = use_vision or not focus_thinking
     begin_text = _loc(BEGIN_GENERATE, proactive_lang)
-    base_human_text = f"{dynamic_context}\n\n{begin_text}" if dynamic_context else begin_text
+    # The reminder sits last in the user turn: models followed it there while
+    # ignoring the same rules in the middle of the system prompt.
+    reminder = _loc(PROACTIVE_PHASE2_BEGIN_REMINDER, proactive_lang).replace(
+        "{master}", master_name
+    )
+    begin_block = f"{reminder}\n\n{begin_text}"
+    base_human_text = (
+        f"{dynamic_context}\n\n{begin_block}" if dynamic_context else begin_block
+    )
     clean_for_owner = str(for_owner_block or "").strip()
     human_text = (
         f"{clean_for_owner}\n\n{base_human_text}" if clean_for_owner else base_human_text
