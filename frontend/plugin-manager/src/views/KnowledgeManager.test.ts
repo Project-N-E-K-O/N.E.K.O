@@ -322,6 +322,41 @@ describe('KnowledgeManager overview', () => {
     expect(container.textContent).toContain('First page')
   })
 
+  it.each(['refresh', 'next'] as const)('retries the first page after a failed catalog search (%s)', async (action) => {
+    const first = { pack_id: 'imp.test', title: 'First page', disabled: false, material_type: 'knowledge' }
+    const second = { ...first, title: 'Second page' }
+    const match = { ...first, title: 'Matching entry' }
+    api.entries.mockResolvedValueOnce({ ok: true, total: 101, offset: 0, has_more: true, items: [first] })
+      .mockResolvedValueOnce({ ok: true, total: 101, offset: 50, has_more: true, items: [second] })
+      .mockRejectedValueOnce(new KnowledgeApiError('knowledge_error'))
+      .mockResolvedValueOnce({ ok: true, total: 1, offset: 0, has_more: false, items: [match] })
+    const container = await mount()
+    await openTab('catalog')
+    const next = [...container.querySelectorAll<HTMLButtonElement>('.pager button')]
+      .find(button => button.textContent?.trim() === enUS.knowledge.next)!
+    next.click()
+    await flush()
+    expect(container.textContent).toContain('Second page')
+
+    const input = container.querySelector<HTMLInputElement>('.toolbar .el-input input')!
+    input.value = 'matching'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    const search = [...container.querySelectorAll<HTMLButtonElement>('button')]
+      .find(button => button.textContent?.trim() === enUS.common.search)!
+    search.click()
+    await flush()
+    const expectedRequest = { query: 'matching', pack_id: '', limit: 50, offset: 0 }
+    expect(api.entries).toHaveBeenLastCalledWith(expectedRequest)
+    expect(container.textContent).toContain('Second page')
+
+    const retry = action === 'refresh' ? container.querySelector<HTMLButtonElement>('.page-heading button')! : next
+    retry.click()
+    await flush()
+    expect(api.entries).toHaveBeenLastCalledWith(expectedRequest)
+    expect(container.textContent).toContain('Matching entry')
+  })
+
   it.each([
     { operation: 'new', outcome: 'active', staleFirst: false },
     { operation: 'append', outcome: 'active', staleFirst: false },

@@ -31,14 +31,17 @@ export function useKnowledgeCatalog({ reportLoadFailure, reportError, refreshAft
   const entriesGate = createLatestRequestGate()
   const entryGate = createLatestRequestGate()
   let pendingOffset: number | undefined
+  let firstPagePending = false
   let disposed = false
 
   function loadEntries(reset = false) {
-    // A refresh may supersede an in-flight search before its first page is visible.
-    return loadPage(reset ? 0 : pendingOffset ?? offset.value)
+    // Keep the reset target until its first page is loaded successfully.
+    if (reset) firstPagePending = true
+    return loadPage(pendingOffset ?? offset.value)
   }
 
-  async function loadPage(requestedOffset: number) {
+  async function loadPage(pageOffset: number) {
+    const requestedOffset = firstPagePending ? 0 : pageOffset
     const requestId = entriesGate.begin()
     pendingOffset = requestedOffset
     entriesLoading.value = true
@@ -50,6 +53,7 @@ export function useKnowledgeCatalog({ reportLoadFailure, reportError, refreshAft
         offset: requestedOffset,
       })
       if (disposed || !entriesGate.isLatest(requestId)) return
+      firstPagePending = false
       offset.value = requestedOffset
       entries.value = response.items ?? []
       hasMore.value = Boolean(response.has_more)
