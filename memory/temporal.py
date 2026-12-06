@@ -148,14 +148,54 @@ def normalize_event_when(raw: object) -> dict | None:
 
     Returns canonical ``{'start': spec|None, 'end': spec|None}`` where at
     least one of start/end is non-None. Returns None if both invalid.
+
+    Also reads the flattened shape models often write,
+    ``{"start": -1, "unit": "day", "end": null}``: a bare offset under the
+    key with its unit beside it means ``{"offset": -1, "unit": "day"}``.
+    Dropping it used to store the fact with no event time at all.
     """
     if not isinstance(raw, dict):
         return None
-    start = _validate_offset_spec(raw.get('start'))
-    end = _validate_offset_spec(raw.get('end'))
+    start = _event_bound(raw, 'start')
+    end = _event_bound(raw, 'end')
     if start is None and end is None:
         return None
     return {'start': start, 'end': end}
+
+
+def _event_bound(raw: dict, key: str) -> dict | None:
+    value = raw.get(key)
+    spec = _validate_offset_spec(value)
+    offset = _whole_number(value) if spec is None else None
+    if offset is not None:
+        spec = _validate_offset_spec({'offset': offset, 'unit': raw.get('unit')})
+    return spec
+
+
+def _whole_number(value: object) -> int | None:
+    """A flattened offset: a whole number, written as one or as text. A
+    fraction ("-0.5 day") is refused rather than cut down to a different day."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        # Exact decimal: float() would round "-0.99999999999999999" to -1.0.
+        from decimal import Decimal, DecimalException
+        try:
+            number = Decimal(value.strip())
+            # Bounded by exponent alone (no arithmetic, which can overflow the
+            # context) before int(): "1e1000000000" would build a billion-digit int.
+            if not number.is_finite() or number.adjusted() > 12:
+                return None
+            if number != number.to_integral_value():
+                return None
+            return int(number)
+        except DecimalException:
+            return None
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
 
 
 def _offset_to_iso(anchor_iso: str, spec: dict | None) -> str | None:

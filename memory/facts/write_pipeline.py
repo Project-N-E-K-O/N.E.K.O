@@ -37,6 +37,26 @@ from ._shared import (
     safe_importance,
 )
 
+# The key names of an event_when payload; any other key is model text and stays out of the log.
+_EVENT_WHEN_KEYS = frozenset({'start', 'end', 'offset', 'unit'})
+
+
+def _says_no_time(raw) -> bool:
+    """An event_when that means "no time" (null, empty, null bounds) rather than a broken one.
+
+    A unit beside null bounds (``{"start": null, "end": null, "unit": "day"}``)
+    still says nothing about when. A dict with any other key (``{"yesterday":
+    null}``) is a broken one and is reported.
+    """
+    if raw is None or raw == [] or raw == {}:
+        return True
+    if isinstance(raw, str):
+        return raw.strip().lower() in ('', 'null', 'none')
+    if isinstance(raw, dict):
+        return set(raw) <= {'start', 'end', 'unit'} and raw.get('start') is None and raw.get('end') is None
+    return False
+
+
 class WritePipelineMixin:
     # Source-tier whitelist. 'user_observation' = ground truth from path A user messages;
     # 'ai_disclosure' = path B AI disclosures/screen context (lower trust tier);
@@ -1048,6 +1068,17 @@ class WritePipelineMixin:
                 # guarantees event_start_at. end_at is optional (facts mostly describe immediate
                 # observations without explicit end).
                 event_when_raw = normalize_event_when(fact.get('event_when'))
+                if event_when_raw is None and not _says_no_time(fact.get('event_when')):
+                    # Unreadable even in the flattened shape: stored without an event time.
+                    # Only its shape is logged: the model can put conversation text in
+                    # the keys too, so only the schema's own key names are printed.
+                    raw_when = fact.get('event_when')
+                    known = sorted(k for k in raw_when if k in _EVENT_WHEN_KEYS) if isinstance(raw_when, dict) else []
+                    other = len(raw_when) - len(known) if isinstance(raw_when, dict) else 0
+                    _facts_facade.logger.warning(
+                        f"[FactStore] {lanlan_name}: event_when 无法解析，按没有事件时间写入"
+                        f"（{type(raw_when).__name__}，键 {known}，另有 {other} 个其他键）"
+                    )
                 # A candidate that waited for retired-assertion review keeps the time it was extracted.
                 from memory.retirement_review_queue import ANCHOR as _review_anchor
                 # Only an explicit relative time uses it; without one the start falls back to
