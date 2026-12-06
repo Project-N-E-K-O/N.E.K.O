@@ -306,6 +306,35 @@ def test_coding_plan_host_notice_names_the_coding_plan():
     assert cfg[NOTICES_FIELD] == [{'slot': 'conversation', 'provider': 'bailian_coding_plan'}]
 
 
+@pytest.mark.parametrize('url', [
+    'https://open.bigmodel.cn/api/coding/paas/v4',
+    'https://api.z.ai/api/coding/paas/v4',
+])
+@pytest.mark.parametrize('prefix,notice', [
+    ('memory', 'glm_coding_plan'),
+    ('agent', 'glm_coding_plan'),
+    # GLM Coding Plan has no conversation / game_main tier: no notice, and never
+    # the general GLM provider (its pay-as-you-go address).
+    ('conversation', None),
+    ('gameMain', None),
+])
+def test_glm_coding_plan_addresses_notice_the_plan_only_where_it_has_the_tier(url, prefix, notice):
+    cfg = _custom(prefix=prefix, url=url, model='glm-5')
+    migrate_custom_slot_protocols(cfg)
+    assert cfg[f'{prefix}ModelProvider'] == 'custom'
+    assert cfg[f'{prefix}ModelApiProtocol'] == ''
+    expected = [{'slot': prefix, 'provider': notice}] if notice else []
+    assert cfg.get(NOTICES_FIELD, []) == expected
+
+
+def test_plan_notice_skips_a_slot_the_plan_does_not_cover():
+    # No plan has a decision tier.
+    cfg = _custom(prefix='decision', url='https://coding.dashscope.aliyuncs.com/v1', model='qwen3.8-flash')
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['decisionModelApiProtocol'] == 'dashscope'
+    assert NOTICES_FIELD not in cfg
+
+
 def test_every_legacy_router_host_names_its_provider():
     from utils.config_manager.legacy_endpoint_dialect import (
         LEGACY_ROUTER_REASONING_BY_HOST,

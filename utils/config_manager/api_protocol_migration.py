@@ -249,6 +249,39 @@ def _dashscope_notice_provider(url: str, row_id: str) -> str:
     return row_provider if (row_provider in owners or not owners) else owners[0]
 
 
+def _plan_for_url(url: str) -> str:
+    """The subscription plan whose own address (a region URL) this is, or ''."""
+    from utils.api_config_loader import get_config
+    from utils.http.url import same_endpoint
+
+    plans = (get_config() or {}).get('subscription_plans') or {}
+    for plan, raw in plans.items() if isinstance(plans, dict) else ():
+        if plan.startswith('_') or not isinstance(raw, dict):
+            continue
+        regions = raw.get('regions') if isinstance(raw.get('regions'), dict) else {}
+        if any(isinstance(u, str) and same_endpoint(url, u) for u in regions.values()):
+            return plan
+    return ''
+
+
+def _notice_fits_slot(prefix: str, provider: str) -> bool:
+    """Whether the slot can pick ``provider``: a plan only covers its ``tiers``; a
+    provider only the slots in its ``supported_model_types``."""
+    from utils.api_config_loader import get_config
+    from utils.subscriptions.overlay import TIER_PREFIX
+
+    config = get_config() or {}
+    plans = config.get('subscription_plans') or {}
+    if isinstance(plans, dict) and isinstance(plans.get(provider), dict):
+        tiers = plans[provider].get('tiers')
+        if not isinstance(tiers, list):
+            return True
+        return any(TIER_PREFIX.get(tier) == prefix for tier in tiers)
+    raw = (config.get('assist_api_providers') or {}).get(provider)
+    supported = raw.get('supported_model_types') if isinstance(raw, dict) else None
+    return not isinstance(supported, list) or prefix in supported
+
+
 def _protocol_for(url: str) -> tuple[str, str]:
     """Layer 2: ``(protocol, provider to notice or '')`` from the old address rules."""
     from .legacy_endpoint_dialect import (
@@ -279,6 +312,12 @@ def _protocol_for(url: str) -> tuple[str, str]:
         if not host_matched:
             return API_PROTOCOL_DASHSCOPE, ''
         return API_PROTOCOL_DASHSCOPE, _dashscope_notice_provider(url, row.provider_id)
+    plan = _plan_for_url(url) if legacy_provider_hint(url) else ''
+    if plan:
+        # A plan's own address the old rules treated specially (GLM Coding Plan on
+        # the GLM hosts): the plan keeps that; the general provider would move the
+        # slot to its pay-as-you-go address.
+        return API_PROTOCOL_DEFAULT, plan
     from .legacy_endpoint_dialect import legacy_resolve_cache_provider
 
     row = legacy_resolve_cache_provider(url)
@@ -322,7 +361,9 @@ def migrate_custom_slot_protocols(core_cfg: dict) -> bool:
             core_cfg[field] = API_PROTOCOL_DEFAULT
         else:
             core_cfg[field] = protocol
-            if notice and not hidden:
+            if notice and not hidden and _notice_fits_slot(prefix, notice):
+                # A provider the slot cannot pick (e.g. a plan without this tier)
+                # gets no notice; suggesting another one would change the address.
                 notices.append({'slot': prefix, 'provider': notice})
     core_cfg[VERSION_FIELD] = MIGRATION_VERSION
     if notices:
