@@ -886,6 +886,7 @@
         "English",
         "translation:guide-043:en",
         "match:sentence-start",
+        "match:sentence-prefix:please",
         "match:choice:screen-view:how do I allow her to",
         "match:choice:screen-view:can I allow her to",
         "match:choice:screen-view:how do I let her",

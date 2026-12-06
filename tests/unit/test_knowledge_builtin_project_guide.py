@@ -102,6 +102,9 @@ def test_korean_proactive_chat_instructions_use_the_popup_label():
 
 
 @pytest.mark.parametrize(("language", "question", "expected"), [
+    ("en", "Please, how do I allow her to watch my desktop?", "Allowing automatic screen viewing"),
+    ("en", "Please how do I allow her to watch my desktop?", "Allowing automatic screen viewing"),
+    ("en", "Please, I'm not sure if I want her to see my screen.", None),
     ("en", "I don't think I want her to see my screen.", None),
     ("en", "I'm not sure if I want her to see my screen.", None),
     ("en", "I want her to see my screen.", "Allowing automatic screen viewing"),

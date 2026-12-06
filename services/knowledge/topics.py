@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 _WHOLE_NAME = "match:whole-name"
 _SENTENCE_START = "match:sentence-start"
+_SENTENCE_PREFIX = "match:sentence-prefix:"
 _LOCALE = r"[a-z]{2,3}(?:-[a-z0-9]{1,8})*"
 _TRANSLATION = re.compile(rf"translation:([a-z0-9][a-z0-9._-]*):({_LOCALE})", re.ASCII)
 _CHOICE = re.compile(r"match:choice:([a-z0-9][a-z0-9._-]*):(.+)", re.ASCII)
@@ -41,7 +42,7 @@ def content_tags(tags: Sequence[str]) -> Iterable[str]:
     for tag in tags:
         key = tag.lower()
         if (key in {_WHOLE_NAME, _SENTENCE_START} or _TRANSLATION.fullmatch(key)
-                or _CHOICE.fullmatch(key) or key.startswith((_ACTION, _UNLESS_FOLLOWED))):
+                or _CHOICE.fullmatch(key) or key.startswith((_ACTION, _UNLESS_FOLLOWED, _SENTENCE_PREFIX))):
             continue
         yield tag
 
@@ -87,6 +88,10 @@ def _choice_phrases(tags: tuple[str, ...]) -> re.Pattern | None:
     if suffixes:
         pair = f"(?:{pair})(?! ?(?:{suffixes}))"
     if any(tag.lower() == _SENTENCE_START for tag in tags):
+        prefixes = alternatives(key[len(_SENTENCE_PREFIX):].strip() for tag in tags
+                                if (key := strict_surface(tag)).startswith(_SENTENCE_PREFIX))
+        if prefixes:
+            pair = rf"(?:(?:{prefixes})(?:, ?| ))?(?:{pair})"
         pair = rf"(?:^|(?<=[.!?。！？]) ?)(?:{pair})"
     return re.compile(pair)
 
