@@ -21,12 +21,20 @@ from utils.llm_client import HumanMessage, convert_to_messages
 
 LANGS = ('zh', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt')
 NOW = datetime(2027, 3, 3, 0, 30)
+_WALL_CLOCK = {"now": NOW}
 
 
 class _FixedClock(datetime):
     @classmethod
     def now(cls, tz=None):
-        return NOW
+        return _WALL_CLOCK["now"]
+
+
+@pytest.fixture(autouse=True)
+def _reset_wall_clock():
+    _WALL_CLOCK["now"] = NOW
+    yield
+    _WALL_CLOCK["now"] = NOW
 
 
 def _store(tmp_path: Path) -> FactStore:
@@ -79,12 +87,41 @@ async def test_prompt_states_now_and_when_each_line_was_said(captured):
     await store._allm_extract_facts("小天", messages)
 
     prompt = prompts[0]
-    assert "现在是 2027-03-03 00:30（星期三）" in prompt
+    assert "现在是 2027-03-03 00:20（星期三）" in prompt, "现在取这段对话最后一句的时刻"
     assert "[SOURCE 1] human (小明) [03-02 23:50] | 刚跟阿宁吃完小炒黄牛肉" in prompt, "零点前说的那句要带上它的日期"
     assert "[SOURCE 2] human (小明) [03-03 00:20] | 明天还要早起开会" in prompt
     assert "[SOURCE 3] human (小明) [2026-12-31 23:00] | 跨年夜那天我在加班" in prompt, "不是今年的要写出年份"
     assert "{NOW}" not in prompt
     assert "猜测一个数字" not in prompt
+
+
+@pytest.mark.asyncio
+async def test_a_late_extraction_counts_from_the_conversation(captured):
+    """A window extracted the next morning (a retry, a replay after a restart)
+    keeps the conversation's present: the pinned section resolves the same
+    offsets against the conversation's latest message, not the extraction."""
+    store, prompts = captured
+    _WALL_CLOCK["now"] = datetime(2027, 3, 3, 9, 0)
+    messages = _stored_rows_as_messages([
+        (datetime(2027, 3, 2, 22, 0), "明天上午考科目二"),
+        (datetime(2027, 3, 2, 23, 50), "先睡了"),
+    ])
+
+    await store._allm_extract_facts("小天", messages)
+
+    assert "现在是 2027-03-02 23:50（星期二）" in prompts[0]
+    assert "[SOURCE 1] human (小明) [03-02 22:00] | 明天上午考科目二" in prompts[0]
+
+
+@pytest.mark.asyncio
+async def test_a_line_stamped_after_the_wall_clock_does_not_move_now_forward(captured):
+    store, prompts = captured
+
+    await store._allm_extract_facts("小天", _stored_rows_as_messages([
+        (datetime(2027, 3, 3, 2, 0), "这句的时间戳比现在还晚"),
+    ]))
+
+    assert "现在是 2027-03-03 00:30（星期三）" in prompts[0]
 
 
 @pytest.mark.asyncio

@@ -203,10 +203,13 @@ class ExtractionMixin:
         persistence honours. Without it every fact counts as the others'
         words.
 
-        The prompt states the current time ({NOW}) and each line carries when
-        it was said: event_when offsets are resolved against the time the
-        fact is written, and without both the model dated an untimed event
-        (a dinner it was told about) a day early."""
+        The prompt states the conversation's present ({NOW}) and each line
+        carries when it was said; without both the model dated an untimed
+        event (a dinner it was told about) a day early. {NOW} is the latest
+        line's time, the clock the pinned section resolves the same offsets
+        against (its ``noted_at``), so a window extracted late (a retry, a
+        replay after a restart) still dates a pinned end from the conversation.
+        With no timed line it is the wall clock."""
         _, _, _, _, name_mapping, _, _, _, _ = await self._config_manager.aget_character_data()
         name_mapping = dict(name_mapping or {})
         name_mapping['ai'] = lanlan_name
@@ -226,8 +229,10 @@ class ExtractionMixin:
             master_name = str(name_mapping.get('human') or '').strip() or get_neutral_human_label(prompt_lang)
         name_mapping['human'] = master_name
         from config.prompts.prompts_memory import render_prompt_now
-        from memory.long_term_sync import retirement_source_prompt
-        now = datetime.now()
+        from memory.long_term_sync import message_said_at, retirement_source_prompt
+        wall_clock = datetime.now()
+        said = [at for at in map(message_said_at, messages) if at is not None]
+        now = min(max(said), wall_clock) if said else wall_clock
         conversation_text, source_instruction = retirement_source_prompt(
             os.path.join(self._config_manager.memory_dir, lanlan_name) if getattr(self._config_manager, 'memory_dir', None) is not None else None,
             messages,

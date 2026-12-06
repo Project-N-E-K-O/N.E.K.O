@@ -952,6 +952,13 @@ def retirement_evidence(directory):
             for row in state.get('evidence', {}).get('retirements', [])]
 
 
+def message_said_at(message) -> datetime | None:
+    """When a chat message was said (naive local time), or None when unknown."""
+    _identity, at = trusted_message_source(message)
+    stamp = iso(at) if at is not None else None
+    return datetime.fromisoformat(stamp) if stamp is not None else None
+
+
 def retirement_source_prompt(
     directory,
     messages,
@@ -981,13 +988,8 @@ def retirement_source_prompt(
     from memory.temporal import prompt_clock
 
     def said_at(message):
-        if now is None:
-            return ''
-        _identity, at = trusted_message_source(message)
-        stamp = iso(at) if at is not None else None
-        if stamp is None:
-            return ''
-        return f"[{prompt_clock(datetime.fromisoformat(stamp), today=now.date())}]"
+        at = message_said_at(message) if now is not None else None
+        return f"[{prompt_clock(at, today=now.date())}]" if at is not None else ''
 
     def mark(message):
         # A line said while the screen was shared, or a reply relaying a system
