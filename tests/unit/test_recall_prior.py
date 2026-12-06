@@ -502,6 +502,7 @@ async def test_a_manual_resolution_records_whose_wording_it_replaced(tmp_path):
         {**env.pm._normalize_entry("用户住在东京"), "id": "p_same"},
         {**env.pm._normalize_entry("用户养了一只猫"), "id": "p_guest", "speaker_id": "guest"},
         {**env.pm._normalize_entry("用户在银行上班"), "id": "p_gap", "speaker_id": "guest"},
+        {**env.pm._normalize_entry("用户爱喝拿铁"), "id": "p_mixed", "speaker_provenance_mixed": True},
     ]}})
     now = datetime.now().isoformat()
     queue = [
@@ -514,12 +515,15 @@ async def test_a_manual_resolution_records_whose_wording_it_replaced(tmp_path):
         # A guest's wording replaced by one with no speaker recorded.
         {"correction_id": "c_gap", "entity": "master", "created_at": now,
          "old_text": "用户在银行上班", "new_text": "用户在医院上班"},
+        # A wording several speakers contributed to, replaced the same way.
+        {"correction_id": "c_mixed", "entity": "master", "created_at": now,
+         "old_text": "用户爱喝拿铁", "new_text": "用户爱喝美式"},
     ]
     path = env.pm._corrections_path(NAME)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(queue, fh, ensure_ascii=False)
-    for cid in ("c_same", "c_guest", "c_gap"):
+    for cid in ("c_same", "c_guest", "c_gap", "c_mixed"):
         await env.pm.aresolve_correction_manual(NAME, 0, "keep_new", correction_id=cid)
 
     facts = (await env.pm.aensure_persona(NAME))["master"]["facts"]
@@ -529,11 +533,14 @@ async def test_a_manual_resolution_records_whose_wording_it_replaced(tmp_path):
     assert same["version_history"][-1]["speaker_id"] is None
     assert guest["version_history"][-1]["speaker_id"] == "guest" and guest["speaker_id"] == "owner"
     assert gap["version_history"][-1]["speaker_id"] == "guest" and not gap.get("speaker_id")
+    mixed = by_text["用户爱喝美式"]
+    assert mixed["version_history"][-1].get("speaker_provenance_mixed") is True
+    assert not mixed.get("speaker_id") and not mixed.get("speaker_provenance_mixed")
 
-    hits = [{**entry, "_tier": "persona"} for entry in (same, guest, gap)]
+    hits = [{**entry, "_tier": "persona"} for entry in (same, guest, gap, mixed)]
     attach_priors(hits, [], max_lines=RECALL_PRIOR_MAX_LINES)
     assert [item["text"] for item in hits[0]["_prior"]] == ["用户住在东京"]
-    assert "_prior" not in hits[1] and "_prior" not in hits[2]
+    assert all("_prior" not in hit for hit in hits[1:])
 
 
 # ── the entry's own allowance ────────────────────────────────────────
