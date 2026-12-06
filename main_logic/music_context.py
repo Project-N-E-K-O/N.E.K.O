@@ -132,8 +132,17 @@ def record_music_playback(
 
 
 def _same_track_name(handed: str, reported: str) -> bool:
-    # The player reports at most 120 characters of the name it was handed.
-    return " ".join(handed.split())[:120].casefold() == " ".join(reported.split())[:120].casefold()
+    handed_text = " ".join(handed.split()).casefold()
+    reported_text = " ".join(reported.split()).casefold()
+    if not reported_text:
+        return False
+    if handed_text == reported_text:
+        return True
+    # The player cuts the raw name at 120 UTF-16 units (possibly inside a
+    # character) before the whitespace is collapsed, so a long name comes
+    # back as a prefix. Short names must match whole: "晴天" is not
+    # "晴天 (Live)".
+    return len(reported_text) >= 60 and handed_text.startswith(reported_text[:-1])
 
 
 def adopt_music_playback_connection(manager: Any, websocket: Any) -> None:

@@ -212,3 +212,39 @@ test('a second stop after the jukebox stopped its own player leaves the idle res
     assert.equal(State.playRequestId, 5);
     assert.equal(State.playCancelEpoch, 1);
 });
+
+test('a stop ends the native bridge facade dance, also one still loading, without loading the jukebox', () => {
+    for (const State of [{ pendingAnimationRequestId: 3 }, { isVMDPlaying: true, isPlaying: true }, {}]) {
+        const stops = [];
+        const { handle, forwarded } = jukeboxHarness({
+            __nekoJukeboxLoader: { hasControlOwner: () => false },
+            Jukebox: { __nativeBridgeFacade: true, State, stopVMD: (skip) => stops.push(skip) },
+        });
+        handle({ type: 'music_command', op: 'stop' });
+        assert.deepEqual(forwarded, []);
+        assert.deepEqual(stops, [false]);
+    }
+});
+
+test('the native bridge facade stopVMD voids a loading dance and leaves an idle restore alone', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'jukebox', 'jukebox-loader.js'), 'utf8');
+    const start = source.indexOf('      stopVMD: function(skipIdleRestore) {');
+    const end = source.indexOf('        var modelType = facade.getModelType();', start);
+    assert.ok(start > 0 && end > start);
+    const body = source.slice(start, end) + '        return "stopped_playing"; } })';
+    function run(State) {
+        let restores = 0;
+        const facade = { State, getModelType: () => 'mmd', restoreIdleAnimation: () => { restores += 1; } };
+        const methods = vm.runInContext(`({ ${body}`, vm.createContext({ facade, window: {} }));
+        methods.stopVMD(false);
+        return restores;
+    }
+    // A dance still loading: its request is voided and the idle pose comes back.
+    const loading = { playRequestId: 4, pendingAnimationRequestId: 4, isVMDPlaying: false };
+    assert.equal(run(loading), 1);
+    assert.equal(loading.playRequestId, 5);
+    // Nothing playing or loading (an idle restore may be under way): untouched.
+    const idle = { playRequestId: 4, pendingAnimationRequestId: null, isVMDPlaying: false };
+    assert.equal(run(idle), 0);
+    assert.equal(idle.playRequestId, 4);
+});

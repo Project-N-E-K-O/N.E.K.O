@@ -1203,6 +1203,8 @@
         try {
             var loader = window.__nekoJukeboxLoader;
             if (loader && typeof loader.hasControlOwner === 'function' && loader.hasControlOwner()) return true;
+            // The native bridge facade has no control path; see the stop branch.
+            if (window.Jukebox && window.Jukebox.__nativeBridgeFacade) return false;
             var state = window.Jukebox && window.Jukebox.State;
             // What plays, not what exists: State.player outlives a stop, and a
             // second stop through the jukebox's own path would cut short the
@@ -1244,6 +1246,11 @@
             // which forwards to the owner and dedupes across windows.
             if (isJukeboxPlaying()) {
                 handleJukeboxControlResponse({ type: 'jukebox_control', command: { action: 'stop' } });
+            } else if (window.Jukebox && window.Jukebox.__nativeBridgeFacade) {
+                // The native bridge facade only runs the dance. Its stopVMD
+                // also voids one still loading and is a no-op when nothing
+                // plays or loads, so an idle restore under way goes on.
+                if (typeof window.Jukebox.stopVMD === 'function') window.Jukebox.stopVMD(false);
             } else if (window.Jukebox && typeof window.Jukebox.voidPendingPlay === 'function') {
                 // A first jukebox play still resolving its link has no player
                 // yet: void it, without disturbing an idle restore under way.

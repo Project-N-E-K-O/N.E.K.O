@@ -922,6 +922,22 @@ def test_a_single_string_wrapped_in_a_list_is_read_as_that_string(monkeypatch):
     result = _call(mgr, {"component": "music", "action": "play", "song": ["晴天"], "artist": ["周杰伦"]})
     assert result.output["status"] == "handed_to_player"
     assert seen == {"song": "晴天", "artist": "周杰伦"}
+    # Cleaned like a bare string: trimmed, and an empty optional is absent.
+    seen.clear()
+    result = _call(mgr, {"component": "music", "action": "play", "song": [" 晴天 "], "artist": ["  "]})
+    assert result.output["status"] == "handed_to_player"
+    assert seen == {"song": "晴天", "artist": ""}
+
+
+def test_a_long_handed_name_matches_the_players_truncated_report():
+    import main_logic.music_context as music_context
+
+    long_name = "Song  " + "🎵" * 70 + " (Live)"
+    # music_ui slices the raw name to 120 UTF-16 units, the server then collapses spaces.
+    reported = long_name.encode("utf-16-le")[:240].decode("utf-16-le", errors="ignore")
+    assert music_context._same_track_name(long_name, reported)
+    assert not music_context._same_track_name("晴天 (Live)", "晴天")
+    assert not music_context._same_track_name("晴天", "")
 
 
 def test_an_ended_receipt_for_the_handed_track_makes_a_later_stop_report_nothing_playing():
