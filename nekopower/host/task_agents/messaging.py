@@ -1972,6 +1972,13 @@ class MessagingMixin:
             # may be asked. Returns why it was not asked, as whoever asked
             # is told; nothing where it was handed over.
             asks_per_hour = await self._governed_count_limit("session_asks_per_hour", settings.SESSION_ASKS_PER_HOUR)
+            # The ceiling of the copy is the one in force when it is asked, read here
+            # before the copy is made (which may take a minute).
+            copy_requests = (
+                None
+                if target.kind == "dialogue"
+                else await self._governed_count_limit("session_ask_max_requests", settings.SESSION_ASK_MAX_REQUESTS)
+            )
             if action is not None:
                 action.require()
             asked, refusal, wait = await self._ledger.ask_add(
@@ -2063,13 +2070,11 @@ class MessagingMixin:
                         except Exception:  # noqa: BLE001 - fall back to static default
                             pass
                     self._ask_dialogue_fork_max_requests[child.id] = dialogue_req_cap
-                else:
+                elif copy_requests is not None:
                     # Kept in the same table, which opening the copy reads before
-                    # ``SESSION_ASK_MAX_REQUESTS``: the ceiling in force when it was asked,
-                    # until the host restarts (the table is not kept on disk).
-                    self._ask_dialogue_fork_max_requests[child.id] = await self._governed_count_limit(
-                        "session_ask_max_requests", settings.SESSION_ASK_MAX_REQUESTS
-                    )
+                    # ``SESSION_ASK_MAX_REQUESTS``, until the host restarts (the table
+                    # is not kept on disk).
+                    self._ask_dialogue_fork_max_requests[child.id] = copy_requests
                 # As for a task agent it starts (``_cb_subagent_start``):
                 # one that was stopped meanwhile starts nothing.
                 current = await self._ledger.get(caller.id)

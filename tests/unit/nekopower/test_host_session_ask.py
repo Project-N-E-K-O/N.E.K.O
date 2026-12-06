@@ -527,13 +527,20 @@ async def test_a_raise_of_the_requests_of_a_copy_that_answers_holds_for_what_is_
 
     monkeypatch.setattr(host.task_agents, "_spec", noting)
     asker = await _fence_and_photos(host, scripts)
+    fork = host.task_agents.fork_session
 
+    async def copied_as_the_raise_runs_out(session_id: str, **kwargs: Any) -> Any:
+        copy = await fork(session_id, **kwargs)
+        _in_two_hours(host)
+        return copy
+
+    monkeypatch.setattr(host.task_agents, "fork_session", copied_as_the_raise_runs_out)
     await host.governance.apply_limit_bonus(
         limit_key="session_ask_max_requests", delta=1.0, duration_hours=1.0, reason="a long question"
     )
+    # Raised when it is asked: the copy keeps the raise, though it runs out while the copy is made.
     assert (await _ask(host, asker))["message"].startswith('Asked "photos"')
     # The raise has run out: the next copy makes no more requests than was set.
-    _in_two_hours(host)
     assert (await _ask(host, asker, "fence"))["message"].startswith('Asked "fence"')
 
     async def most_requests() -> dict[str, Any]:
@@ -581,6 +588,15 @@ async def test_a_raise_asked_for_under_a_channel_is_kept_under_global_where_the_
         limit_key="session_messages_per_hour", delta=4.0, scope_key="Lan:ext_qq_group:12345", duration_hours=1.0
     )
     assert await host.task_agents._governed_count_limit("session_messages_per_hour", 20) == 24
+    # Asked for at the desk without a typed turn: the card is for global, as it will be granted.
+    carded = await governance.execute_desktop_governance(
+        lanlan_name="Lan",
+        action_kind="limit_raise",
+        payload={"limit_key": "session_ask_max_requests", "delta": 2.0, "scope_key": "Lan:ext_qq_group:12345"},
+        target_scope="Lan:ext_qq_group:12345",
+    )
+    assert carded["requires_approval"] and carded["approval"]["target_scope"] == "global"
+    assert carded["approval"]["payload"]["scope_key"] == "global"
     # One kept under the channel before (it was never read) is not shown as if it counted.
     now = time.time()
     await host.ledger.run(

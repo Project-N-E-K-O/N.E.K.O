@@ -4603,7 +4603,9 @@ class GovernanceEngine:
                 raise ValueError("invalid_limit_delta")
             clean_scope = str(normalized_payload.get("scope_key") or target_scope or "global").strip() or "global"
             if spec.scope == "global":
+                # Recorded under ``global`` (``_limit_scope_for``): the card and the audit say so too.
                 clean_scope = "global"
+                target_scope = "global"
             _raw_tot, active_bonus, _eff = await self._effective_limit_parts(clean_key, clean_scope)
             if spec.max_bonus is not None and num_delta > 0.0 and (active_bonus + num_delta) > spec.max_bonus:
                 raise ValueError(f"limit_bonus_exceeds_max_bonus:{spec.max_bonus:g}")
