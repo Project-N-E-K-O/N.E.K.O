@@ -151,12 +151,31 @@ test('a stop voids a jukebox play still waiting for its shards without loading t
 });
 
 test('a stop voids a first jukebox play still resolving, without stopping an idle jukebox', () => {
+    let voided = 0;
     const cancels = [];
     const { handle, forwarded } = jukeboxHarness({
         __nekoJukeboxLoader: { hasControlOwner: () => false },
-        Jukebox: { State: { player: null }, cancelActivePlayback: (options) => cancels.push(options) },
+        Jukebox: {
+            State: { player: null },
+            voidPendingPlay: () => { voided += 1; },
+            // Would move playRequestId and abort an idle restore under way.
+            cancelActivePlayback: (options) => cancels.push(options),
+        },
     });
     handle({ type: 'music_command', op: 'stop' });
     assert.deepEqual(forwarded, []);
-    assert.deepEqual(JSON.parse(JSON.stringify(cancels)), [{ silenceAudio: false }]);
+    assert.equal(voided, 1);
+    assert.deepEqual(cancels, []);
+});
+
+test('voiding a pending jukebox play cancels its preflight but not an idle restore', () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'jukebox', 'jukebox', 'transport.js'), 'utf8');
+    const start = source.indexOf('  voidPendingPlay: function() {');
+    const end = source.indexOf('  isPlayCancelEpochCurrent: function(cancelEpoch) {', start);
+    assert.ok(start > 0 && end > start);
+    const Jukebox = { State: { playCancelEpoch: 3, playRequestId: 7 } };
+    const methods = vm.runInContext(`({ ${source.slice(start, end)} })`, vm.createContext({ Jukebox }));
+    methods.voidPendingPlay();
+    assert.equal(Jukebox.State.playCancelEpoch, 4);
+    assert.equal(Jukebox.State.playRequestId, 7);
 });

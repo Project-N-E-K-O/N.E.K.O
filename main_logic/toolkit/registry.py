@@ -222,6 +222,9 @@ def resolve_call(arguments: dict, manager: Any = None) -> tuple[Optional[Compone
     }
     if not all(_matches_type(schemas.get(name, {}), params[name]) for name in action.required):
         return component, None, {}
+    # A required string left blank (also after unwrapping ``[""]``) asks for nothing.
+    if any(isinstance(params[name], str) and not params[name].strip() for name in action.required):
+        return component, None, {}
     # An optional parameter of the wrong type is dropped, not fatal.
     params = {
         name: value

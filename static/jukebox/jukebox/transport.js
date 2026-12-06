@@ -1008,6 +1008,13 @@ Object.assign(window.Jukebox, {
     Jukebox.stopPlayback({ preserveNavigationAnchor: true });
   },
 
+  // Voids a play still on its way (fuzzy search, link preflight) and leaves
+  // playRequestId alone: an idle-animation restore in progress waits on that
+  // counter and would give up for good if it moved.
+  voidPendingPlay: function() {
+    Jukebox.State.playCancelEpoch += 1;
+  },
+
   isPlayCancelEpochCurrent: function(cancelEpoch) {
     return cancelEpoch === Jukebox.State.playCancelEpoch;
   },
