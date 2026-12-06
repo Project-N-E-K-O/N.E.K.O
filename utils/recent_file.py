@@ -30,6 +30,7 @@ Both helpers block on file IO. Call them from a worker thread
 
 from __future__ import annotations
 
+import getpass
 import hashlib
 import json
 import logging
@@ -57,6 +58,7 @@ __all__ = [
     "RecentFileDeletedError",
     "RecentGenerationConflictError",
     "RecentFileLockTimeout",
+    "RecentLockDirectoryError",
     "acquire_recent_file_locks",
     "activate_recent_paths",
     "capture_recent_generation",
@@ -107,8 +109,140 @@ class RecentFileLockTimeout(TimeoutError):
     """Raised when ``recent_file_access(timeout=...)`` could not take the lock in time."""
 
 
+class RecentLockDirectoryError(PermissionError):
+    """Raised when this account cannot create or use its recent lock directory.
+
+    A ``PermissionError`` so existing ``except OSError`` handling is unchanged;
+    the message names the directory, the account and the original error.
+    """
+
+
 # A lock wait longer than this logs a stall report (see utils/stall_report.py) and keeps waiting.
 _STALL_REPORT_AFTER_SECONDS = 10.0
+
+
+# ── per-account lock directory ────────────────────────────────────────────
+# Lock files live in one directory per account under the temp dir. The name has
+# to tell accounts apart even when they share a TEMP: sandbox accounts (Codex's
+# Windows sandbox, for one) inherit the user's TEMP and may write to it. Since
+# Python 3.11.10, os.makedirs(mode=0o700) on Windows gives the new directory a
+# DACL for its creator only, so a directory name shared by two accounts locks
+# out whichever comes second, and with it every read and write of recent.json.
+_LOCK_DIRECTORY_PREFIX = 'neko-recent-locks-'
+_SID_RE = re.compile(r'S-1-\d+(?:-\d+)+')
+_WINDOWS_ACCOUNT: str | None = None
+
+
+def _current_token_sid() -> str | None:
+    """String SID of the account this process runs as, or None when it cannot be read.
+
+    Read from the process token, not from the environment: an account that
+    inherits another user's environment still has its own token.
+    """
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        advapi32 = ctypes.WinDLL('advapi32', use_last_error=True)
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    except (ImportError, AttributeError, OSError):
+        return None  # Not Windows.
+    try:
+        # Own WinDLL instances: these prototypes never leak into ctypes.windll users.
+        kernel32.GetCurrentProcess.argtypes = []
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.LocalFree.argtypes = [ctypes.c_void_p]
+        kernel32.LocalFree.restype = ctypes.c_void_p
+        advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        advapi32.OpenProcessToken.restype = wintypes.BOOL
+        advapi32.GetTokenInformation.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+        ]
+        advapi32.GetTokenInformation.restype = wintypes.BOOL
+        advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        advapi32.ConvertSidToStringSidW.restype = wintypes.BOOL
+
+        token_query, token_user = 0x0008, 1
+        token = wintypes.HANDLE()
+        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), token_query, ctypes.byref(token)):
+            return None
+        try:
+            size = wintypes.DWORD()
+            advapi32.GetTokenInformation(token, token_user, None, 0, ctypes.byref(size))
+            if not size.value:
+                return None
+            buffer = ctypes.create_string_buffer(size.value)
+            if not advapi32.GetTokenInformation(token, token_user, buffer, size, ctypes.byref(size)):
+                return None
+            # TOKEN_USER starts with a SID_AND_ATTRIBUTES whose first member is the PSID.
+            sid = ctypes.c_void_p.from_buffer(buffer).value
+            text = ctypes.c_void_p()
+            if not advapi32.ConvertSidToStringSidW(sid, ctypes.byref(text)):
+                return None
+            try:
+                value = ctypes.wstring_at(text.value)
+            finally:
+                kernel32.LocalFree(text)
+        finally:
+            kernel32.CloseHandle(token)
+    except (OSError, ValueError, TypeError, AttributeError, ctypes.ArgumentError):
+        return None
+    return value if _SID_RE.fullmatch(value) else None
+
+
+def _windows_account() -> str:
+    """The account SID; failing that, ``name:`` and the account name, case-folded."""
+    sid = _current_token_sid()
+    if sid:
+        return sid
+    # Not reached on a working Windows. os.getlogin asks the token there too;
+    # getpass reads the environment, the last resort.
+    name = ''
+    for lookup in (os.getlogin, getpass.getuser):
+        try:
+            name = lookup()
+        except Exception:  # noqa: BLE001 - each lookup fails in its own way; try the next.
+            continue
+        if name:
+            break
+    # Windows account names are case-insensitive: one account, one directory.
+    return 'name:' + name.casefold()
+
+
+def _lock_account() -> str:
+    """The account the lock directory belongs to: the uid on POSIX, the SID on Windows."""
+    if hasattr(os, 'getuid'):
+        return str(os.getuid())
+    global _WINDOWS_ACCOUNT
+    account = _WINDOWS_ACCOUNT
+    if account is None:
+        # One lookup per process: a racing second lookup yields the same value.
+        account = _WINDOWS_ACCOUNT = _windows_account()
+    return account
+
+
+def _lock_account_tag() -> str:
+    """The account part of the lock directory name.
+
+    The uid on POSIX, as before. On Windows a hash of the SID: ASCII whatever the
+    account name, and short, since a SID would add up to some 50 characters to a
+    lock file path that has to stay under MAX_PATH.
+    """
+    if hasattr(os, 'getuid'):
+        return str(os.getuid())
+    return hashlib.sha256(_lock_account().encode('utf-8')).hexdigest()[:16]
+
+
+def _lock_directory_error(directory: str, error: OSError) -> RecentLockDirectoryError:
+    return RecentLockDirectoryError(
+        f'Permission denied on the recent lock directory {directory} '
+        f'(account {_lock_account()}). Every read and write of recent.json takes a lock file '
+        'there, so chat history stays unavailable until this account can create files in it: '
+        'check who owns the directory and its permissions, or point TEMP/TMP (TMPDIR on POSIX) '
+        f'at a directory this account can use. Original error: {error!r}'
+    )
 
 
 # ── per-path lock registry ────────────────────────────────────────────────
@@ -143,8 +277,8 @@ class _RecentFileLock:
         # Lock files must survive character moves/deletion without recreating
         # deleted directories or colliding when two character folders merge.
         key = hashlib.sha256(os.fsencode(os.path.realpath(path))).hexdigest()
-        user = str(os.getuid()) if hasattr(os, 'getuid') else 'user'
-        self._file_path = os.path.join(tempfile.gettempdir(), f'neko-recent-locks-{user}', key + '.lock')
+        directory = _LOCK_DIRECTORY_PREFIX + _lock_account_tag()
+        self._file_path = os.path.join(tempfile.gettempdir(), directory, key + '.lock')
         self._file = self._new_file_lock()
         _FORK_RESET_LOCKS.add(self)
         # (thread ident, thread name, monotonic acquire time) of the current owner, for stall reports.
@@ -167,12 +301,21 @@ class _RecentFileLock:
             # Lock files must outlive renames and deletes, and acquiring a stale
             # path must never recreate its character directory.
             directory = os.path.dirname(self._file.lock_file)
-            os.makedirs(directory, mode=0o700, exist_ok=True)
-            info = os.lstat(directory)
+            try:
+                os.makedirs(directory, mode=0o700, exist_ok=True)
+                info = os.lstat(directory)
+            except PermissionError as error:
+                raise _lock_directory_error(directory, error) from error
             if (not stat.S_ISDIR(info.st_mode) or (hasattr(os, 'getuid')
                     and (info.st_uid != os.getuid() or info.st_mode & 0o077))):
                 raise PermissionError(f'unsafe recent lock directory: {directory}')
-            if not self._wait('file', self._acquire_file, deadline, report=blocking):
+            try:
+                acquired = self._wait('file', self._acquire_file, deadline, report=blocking)
+            except PermissionError as error:
+                # filelock reports a directory this account may not create files in as
+                # a bare "[WinError 5] Access is denied" on the lock file.
+                raise _lock_directory_error(directory, error) from error
+            if not acquired:
                 self._holder = None
                 self._thread.release()
                 return False
