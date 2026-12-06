@@ -179,3 +179,17 @@ test('voiding a pending jukebox play cancels its preflight but not an idle resto
     assert.equal(Jukebox.State.playCancelEpoch, 4);
     assert.equal(Jukebox.State.playRequestId, 7);
 });
+
+test('a stop takes the jukebox stop path when its song plays on the shared player', () => {
+    for (const State of [{ player: null, isPlaying: true }, { player: null, isVMDPlaying: true }]) {
+        let voided = 0;
+        const { handle, forwarded } = jukeboxHarness({
+            __nekoJukeboxLoader: { hasControlOwner: () => false },
+            Jukebox: { State, voidPendingPlay: () => { voided += 1; } },
+        });
+        handle({ type: 'music_command', op: 'stop' });
+        assert.equal(forwarded.length, 1);
+        assert.equal(forwarded[0].command.action, 'stop');
+        assert.equal(voided, 0);
+    }
+});

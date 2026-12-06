@@ -1203,7 +1203,10 @@
         try {
             var loader = window.__nekoJukeboxLoader;
             if (loader && typeof loader.hasControlOwner === 'function' && loader.hasControlOwner()) return true;
-            return !!(window.Jukebox && window.Jukebox.State && window.Jukebox.State.player);
+            var state = window.Jukebox && window.Jukebox.State;
+            // isPlaying also covers a jukebox song on music_ui's shared
+            // player (no State.player) and one still loading its dance.
+            return !!(state && (state.player || state.isPlaying || state.isVMDPlaying));
         } catch (_) {
             return false;
         }
