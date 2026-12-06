@@ -1,10 +1,8 @@
 import asyncio
-import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
-import pytest
 from main_logic.asr_client.endpointing.detector_runtime import DetectorRuntime
 from main_logic.asr_client.endpointing.detector import CoreDetectorEventEnvelope
 from main_logic.asr_client.lifecycle import VoiceInputLifecycleController, VoiceRouteMode
@@ -13,7 +11,6 @@ from main_logic.voice_input.activation import ActivationState, VoiceActivationCo
 from main_logic.voice_identity_service.activation_runtime import VoiceSessionActivationRuntime
 from main_logic.voice_turn.contracts import SpeechActivityEvent, AsrSubmitResult, AsrSubmitStatus
 from tests.support.asr_fakes import _Runtime, _selection, CoordinatorState, _CoreActivationScorer
-from main_logic.voice_turn.contracts import VoiceTurnToken
 
 
 class _Vad:

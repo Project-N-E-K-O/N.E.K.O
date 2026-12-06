@@ -340,7 +340,6 @@ async def _run_case(
     accepted_keys: list[str] = []
     body_violations: list[str] = []
     error = ""
-    usage: list[dict[str, Any]] = []
     with text_trace_scope(
         "completion_fact_eval",
         case_id=case.case_id,

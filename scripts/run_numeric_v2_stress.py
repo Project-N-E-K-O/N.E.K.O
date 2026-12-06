@@ -1141,10 +1141,6 @@ async def _run_trace(
     )
     expected_character_id = str(current.session.catgirl_binding.get("character_id") or "")
     ensure_binding = _ensure_binding(expected_character_id, config_manager)
-    module_options = (
-        await numeric_v2_workflow.aload_theater_module_options()
-        if isinstance(runtime, NumericV2Runtime) else {}
-    )
     last_performance: Mapping[str, Any] = (
         current.session.performance_history[-1]
         if current.session.performance_history

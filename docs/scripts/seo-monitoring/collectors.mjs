@@ -781,7 +781,7 @@ export async function collectTechnicalSeo(site, {
     && indexNowKeyContent === indexNowKeyExpected
   )
   const canonicalUrl = canonical ? tagAttribute(canonical, 'href') : null
-  let canonicalMatchesOrigin = false
+  let canonicalMatchesOrigin
   try {
     const parsedCanonical = new URL(canonicalUrl)
     canonicalMatchesOrigin = (

@@ -102,11 +102,6 @@ def is_cjk_token(token: str) -> bool:
     return bool(_CJK_RUN_RE.match(token))
 
 
-def word_runs(value: str) -> set[str]:
-    """Distinct word runs of already-normalized text (see ``search_view``)."""
-    return set(_TOKEN_RE.findall(value))
-
-
 _TRAILING_PUNCT = frozenset("?!.。？！,，、;；:：…")
 # Straight quotes and backticks have no open/close category; they wrap names too.
 _EDGE_QUOTES = frozenset("\"'`")
@@ -381,7 +376,7 @@ def ordered_runs(value: object, *, unglued: bool = False, gap: str | None = None
 
 
 def unglued_word_runs(value: str) -> set[str]:
-    """Like ``word_runs``, without runs touching a symbol (the "c" of "c++")."""
+    """Distinct word runs of already-normalized text without runs touching a symbol (the "c" of "c++")."""
     return set(_unglued_runs(value))
 
 

@@ -282,7 +282,6 @@ print_certificate_fun_info() {
     echo ""
     
     echo "💡 小贴士:"
-    local current_year=$(date +%Y)
     local expire_year=$(date -d "$not_after" +%Y 2>/dev/null || date -j -f "%b %d %T %Y" "$not_after" +%Y 2>/dev/null)
     
     if [ -n "$expire_year" ] && [ "$expire_year" -gt 2100 ]; then

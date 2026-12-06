@@ -17,7 +17,7 @@ import json
 import os
 import time
 import wave
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from functools import partial
 from pathlib import Path

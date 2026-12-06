@@ -3,7 +3,6 @@
  */
 import { get } from './index'
 import type {
-  PluginMetrics,
   MetricsResponse,
   PluginMetricsResult,
   PluginMetricsHistoryResult,

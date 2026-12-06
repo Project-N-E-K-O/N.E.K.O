@@ -233,13 +233,6 @@ def _changed_py_entries(base: str) -> list[tuple[str, str | None]]:
     return entries
 
 
-def _changed_py_files(base: str) -> list[str]:
-    """Python files changed in HEAD relative to merge-base with `base`.
-    Posix-style repo-relative paths; deletions drop out naturally because
-    the path no longer exists on disk (filtered by the caller)."""
-    return [new for new, _ in _changed_py_entries(base)]
-
-
 _HUNK_HEADER_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
 

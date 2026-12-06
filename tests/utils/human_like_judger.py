@@ -1,7 +1,7 @@
 import json
 import logging
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from tests.unit.human_like_eval_config import (
     HUMAN_LIKE_AI_NESS_PENALTY_ANCHORS,
