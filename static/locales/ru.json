@@ -1599,6 +1599,7 @@
             "standardcompute": "Standard Compute (маршрутизатор моделей)",
             "cheaperinference": "Cheaper Inference (шлюз моделей)",
             "martllm": "MartLLM (шлюз моделей)",
+            "worldrouter": "WorldRouter (мультимодельный шлюз)",
             "vllm_omni": "vLLM-Omni (TTS)",
             "gptsovits": "GPT-SoVITS (свой сервер)"
         },
@@ -1688,6 +1689,7 @@
             "standardcompute": "Standard Compute",
             "cheaperinference": "Cheaper Inference",
             "martllm": "MartLLM",
+            "worldrouter": "WorldRouter",
             "vllm_omni": "vLLM-Omni (TTS)"
         },
         "freeVersionNoApiKey": "Бесплатная версия не требует API Key",

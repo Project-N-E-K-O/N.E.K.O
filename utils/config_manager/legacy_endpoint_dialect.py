@@ -45,6 +45,7 @@ from config.providers import (
     _ORCAROUTER_REASONING,
     _REQUESTY_REASONING,
     _TENCENT_TOKEN_PLAN_REASONING,
+    _WORLDROUTER_REASONING,
 )
 
 
@@ -121,6 +122,7 @@ LEGACY_ROUTER_REASONING_BY_HOST: dict[str, RouterReasoningConfig] = {
     "api.orcarouter.ai": _ORCAROUTER_REASONING,
     "api.atlascloud.ai": _ATLASCLOUD_REASONING,
     "api.martllm.com": _MARTLLM_REASONING,
+    "inference-api.worldrouter.ai": _WORLDROUTER_REASONING,
     "tokenhub.tencentmaas.com": _TENCENT_TOKEN_PLAN_REASONING,
     "ollama.com": _LOWERCASE_MINIMAX_REASONING,
     "opencode.ai": _LOWERCASE_MINIMAX_REASONING,

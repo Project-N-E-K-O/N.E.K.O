@@ -226,8 +226,8 @@ async def test_synthesis_marks_ai_facts_and_seeds_from_user_facts_only(tmp_path)
 async def test_synthesis_counts_only_the_facts_the_reflection_rests_on(tmp_path):
     """An unrelated user fact elsewhere in the batch is no backing: with
     ``based_on`` naming only the AI's statements, the line starts at 0 and
-    waits for the user. It lists only those facts; the whole batch is still
-    absorbed."""
+    waits for the user. It lists only those facts and absorbs only them; the
+    rest of the batch gets one more batch (``synthesis_carried``)."""
     from memory.evidence import awaits_user_signal
 
     facts = [_fact(f"ai{i}", f"小天说自己喜欢夜曲{i}", 10, "ai_disclosure") for i in range(5)]
@@ -239,8 +239,11 @@ async def test_synthesis_counts_only_the_facts_the_reflection_rests_on(tmp_path)
     assert reflection["reinforcement"] == 0.0
     assert awaits_user_signal(reflection) is True
     assert reflection["source_fact_ids"] == ["ai0", "ai1", "ai2"]
-    stored = _stored_facts(tmp_path)
-    assert all(f["absorbed"] for f in stored)
+    stored = {f["id"]: f for f in _stored_facts(tmp_path)}
+    assert all(stored[fid]["absorbed"] for fid in ("ai0", "ai1", "ai2"))
+    for fid in ("ai3", "ai4", "u1"):
+        assert stored[fid]["absorbed"] is False
+        assert stored[fid]["synthesis_carried"].startswith("ref_")
 
 
 @pytest.mark.asyncio

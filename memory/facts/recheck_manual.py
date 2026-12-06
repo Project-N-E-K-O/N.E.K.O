@@ -36,6 +36,11 @@ from ._shared import (
     safe_int_field,
 )
 
+# Set on a fact a reflection synthesis batch passed over once; see
+# ``RecheckManualMixin.mark_synthesis_leftover``.
+SYNTHESIS_CARRIED_KEY = 'synthesis_carried'
+
+
 class RecheckManualMixin:
     def get_unabsorbed_facts(
         self,
@@ -194,6 +199,44 @@ class RecheckManualMixin:
 
     async def amark_absorbed(self, name: str, fact_ids: list[str]) -> None:
         await _facts_facade.asyncio.to_thread(self.mark_absorbed, name, fact_ids)
+
+    def mark_synthesis_leftover(
+        self, name: str, fact_ids: list[str], batch_id: str,
+    ) -> None:
+        """Keep facts a synthesis batch passed over for one more batch.
+
+        A fact no new or restated line rested on stays unabsorbed once, with
+        ``SYNTHESIS_CARRIED_KEY`` set to ``batch_id``, so the next batch sees it
+        again; passed over by a different batch, it is absorbed like the rest.
+        The same batch marking it again (a concurrent run of that batch) is a
+        no-op. Carried facts do not count toward the batch threshold
+        (``memory.reflection.synthesis``), so the carry adds no synthesis call.
+        """
+        facts = self.load_facts(name)
+        id_set = set(fact_ids)
+        changed = False
+        for f in facts:
+            if not isinstance(f, dict):
+                continue
+            if f.get('id') not in id_set or f.get('absorbed'):
+                continue
+            carried = f.get(SYNTHESIS_CARRIED_KEY)
+            if carried == batch_id:
+                continue
+            if carried:
+                f['absorbed'] = True
+            else:
+                f[SYNTHESIS_CARRIED_KEY] = batch_id
+            changed = True
+        if changed:
+            self.save_facts(name)
+
+    async def amark_synthesis_leftover(
+        self, name: str, fact_ids: list[str], batch_id: str,
+    ) -> None:
+        await _facts_facade.asyncio.to_thread(
+            self.mark_synthesis_leftover, name, fact_ids, batch_id,
+        )
 
     def mark_signal_processed(self, name: str, fact_ids: list[str]) -> None:
         """Mark facts as having gone through Stage-2 signal detection.

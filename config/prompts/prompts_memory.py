@@ -4126,32 +4126,42 @@ REFLECTION_RELATED_CONTEXT_NOTE = {
 # vectors found candidates. The skip exit lives here, not in REFLECTION_PROMPT,
 # so the prompt without candidates stays exactly what it was. The other
 # fields are still requested on skip: an id outside the candidate set falls
-# back to an ordinary new reflection built from them.
+# back to an ordinary new reflection built from them. ``supersedes`` lets a new
+# memory retire the shown reflections it overturns; ids outside the candidate
+# set (or persona lines) retire nothing.
 REFLECTION_EXISTING_IMPRESSIONS_NOTE = {
     "zh": """上面是已经记下的印象，方括号里是 id。写之前先对照：
 - 如果这批事实没有超出其中某一条的新信息（只是同一个特点、偏好或相处方式又多了一个例子，或换个说法又出现了一次），请在这条记忆的 JSON 对象最前面加上 "skip": true 和 "covered_by": "<那一条的 id，照方括号里的原样抄写>"，其余字段照常填写。
-- 只有当这批事实带来了新的特点、偏好或相处方式，或者改变了已有的说法时，才不加这两个字段，照常写一条新记忆。""",
+- 只有当这批事实带来了新的特点、偏好或相处方式，或者改变了已有的说法时，才不加这两个字段，照常写一条新记忆。
+- 如果这批事实说明其中某一条已经不对了（对方改了主意、改了时间，或纠正了之前的说法），照常写一条新记忆，并在这条记忆的 JSON 对象里加上 "supersedes": ["<那一条的 id，照方括号里的原样抄写>"]。只列确实被推翻的条目；那条里仍然成立的部分，一起写进这条新记忆。""",
     "zh-TW": """上面是已經記下的印象，方括號裡是 id。寫之前先對照：
 - 如果這批事實沒有超出其中某一條的新資訊（只是同一個特點、偏好或相處方式又多了一個例子，或換個說法又出現了一次），請在這條記憶的 JSON 物件最前面加上 "skip": true 和 "covered_by": "<那一條的 id，照方括號裡的原樣抄寫>"，其餘欄位照常填寫。
-- 只有當這批事實帶來了新的特點、偏好或相處方式，或者改變了已有的說法時，才不加這兩個欄位，照常寫一條新記憶。""",
+- 只有當這批事實帶來了新的特點、偏好或相處方式，或者改變了已有的說法時，才不加這兩個欄位，照常寫一條新記憶。
+- 如果這批事實說明其中某一條已經不對了（對方改了主意、改了時間，或糾正了之前的說法），照常寫一條新記憶，並在這條記憶的 JSON 物件裡加上 "supersedes": ["<那一條的 id，照方括號裡的原樣抄寫>"]。只列確實被推翻的條目；那條裡仍然成立的部分，一起寫進這條新記憶。""",
     "en": """Above are impressions already on record; each id is in square brackets. Check them before writing:
 - If this batch of facts adds nothing beyond one of them (just one more instance of the same trait, preference or way of relating, or the same thing again in different words), put "skip": true and "covered_by": "<that entry's id, copied exactly from the brackets>" at the start of that memory's JSON object, and still fill in every other field as usual.
-- Only when the facts bring a new trait, preference or way of relating, or change what is already on record, leave these two fields out and write a new memory as usual.""",
+- Only when the facts bring a new trait, preference or way of relating, or change what is already on record, leave these two fields out and write a new memory as usual.
+- If the facts show that one of them is no longer right (a change of mind, a new time, or a correction of what was said before), write a new memory as usual and add "supersedes": ["<that entry's id, copied exactly from the brackets>"] to its JSON object. List only entries that are actually overturned; whatever in such an entry still holds goes into the new memory too.""",
     "ja": """上は既に記録済みの印象で、角括弧内が id です。書く前に照らし合わせてください：
 - この事実群がそのうちどれか 1 件を超える新しい情報を含まない場合（同じ特徴・好み・接し方の例がもう一つ増えただけ、または言い方を変えて再び現れただけの場合）、その記憶の JSON オブジェクトの先頭に "skip": true と "covered_by": "<その項目の id、角括弧内をそのまま書き写す>" を加え、その他のフィールドも通常どおり埋めてください。
-- 新しい特徴・好み・接し方が分かった場合、または既存の記述が変わる場合に限り、この 2 つのフィールドは加えず、通常どおり新しい記憶を書いてください。""",
+- 新しい特徴・好み・接し方が分かった場合、または既存の記述が変わる場合に限り、この 2 つのフィールドは加えず、通常どおり新しい記憶を書いてください。
+- この事実群から、そのうちどれかがもう正しくないと分かる場合（気が変わった、時間が変わった、前の言い方を訂正した など）は、通常どおり新しい記憶を書き、その JSON オブジェクトに "supersedes": ["<その項目の id、角括弧内をそのまま書き写す>"] を加えてください。実際に覆された項目だけを挙げ、その項目のうちまだ成り立つ部分は新しい記憶にも書き込んでください。""",
     "ko": """위는 이미 기록된 인상이며, 대괄호 안이 id입니다. 쓰기 전에 먼저 대조하세요:
 - 이번 사실들이 그중 어느 한 항목을 넘어서는 새로운 정보가 없다면 (같은 특징·취향·지내는 방식의 예가 하나 더 늘었을 뿐이거나 표현만 바뀌어 다시 나타난 것이라면), 그 기억의 JSON 객체 맨 앞에 "skip": true 와 "covered_by": "<그 항목의 id, 대괄호 안을 그대로 옮겨 쓰기>"를 넣고, 나머지 필드도 평소대로 채우세요.
-- 새로운 특징·취향·지내는 방식이 드러났거나 기존 서술이 바뀌는 경우에만 이 두 필드를 넣지 말고 평소대로 새 기억을 작성하세요.""",
+- 새로운 특징·취향·지내는 방식이 드러났거나 기존 서술이 바뀌는 경우에만 이 두 필드를 넣지 말고 평소대로 새 기억을 작성하세요.
+- 이번 사실들로 그중 어느 항목이 더 이상 맞지 않다는 것이 드러나면 (마음이 바뀌었거나, 시간이 바뀌었거나, 전에 한 말을 바로잡은 경우), 평소대로 새 기억을 쓰고 그 JSON 객체에 "supersedes": ["<그 항목의 id, 대괄호 안을 그대로 옮겨 쓰기>"]를 넣으세요. 실제로 뒤집힌 항목만 넣고, 그 항목에서 여전히 맞는 부분은 새 기억에 함께 쓰세요.""",
     "ru": """Выше — уже записанные впечатления, id указан в квадратных скобках. Сверьтесь с ними перед тем, как писать:
 - Если эта партия фактов не добавляет ничего сверх одного из них (лишь ещё один пример той же черты, предпочтения или манеры общения, либо то же самое другими словами), поставьте в начало JSON-объекта этого воспоминания "skip": true и "covered_by": "<id этой записи, скопированный из скобок без изменений>", а остальные поля всё равно заполните как обычно.
-- Только если факты показывают новую черту, предпочтение или манеру общения либо меняют уже записанное, не добавляйте эти два поля и напишите новое воспоминание как обычно.""",
+- Только если факты показывают новую черту, предпочтение или манеру общения либо меняют уже записанное, не добавляйте эти два поля и напишите новое воспоминание как обычно.
+- Если из фактов видно, что одна из записей больше не верна (передумали, перенесли время или поправили сказанное раньше), напишите новое воспоминание как обычно и добавьте в его JSON-объект "supersedes": ["<id этой записи, скопированный из скобок без изменений>"]. Указывайте только действительно опровергнутые записи; то, что в такой записи по-прежнему верно, тоже впишите в новое воспоминание.""",
     "es": """Arriba están las impresiones ya registradas; cada id va entre corchetes. Compáralas antes de escribir:
 - Si este lote de hechos no aporta nada más allá de una de ellas (solo un ejemplo más del mismo rasgo, preferencia o forma de tratarse, o lo mismo dicho con otras palabras), pon "skip": true y "covered_by": "<el id de esa entrada, copiado tal cual de los corchetes>" al principio del objeto JSON de ese recuerdo, y aun así rellena todos los demás campos como de costumbre.
-- Solo si los hechos muestran un rasgo, una preferencia o una forma de tratarse nuevos, o cambian lo que ya consta, no añadas estos dos campos y escribe un recuerdo nuevo como de costumbre.""",
+- Solo si los hechos muestran un rasgo, una preferencia o una forma de tratarse nuevos, o cambian lo que ya consta, no añadas estos dos campos y escribe un recuerdo nuevo como de costumbre.
+- Si los hechos muestran que una de ellas ya no es correcta (un cambio de idea, una nueva hora o una corrección de lo dicho antes), escribe un recuerdo nuevo como de costumbre y añade "supersedes": ["<el id de esa entrada, copiado tal cual de los corchetes>"] a su objeto JSON. Incluye solo las entradas que de verdad quedan desmentidas; lo que en ellas siga siendo cierto, escríbelo también en el recuerdo nuevo.""",
     "pt": """Acima estão as impressões já registradas; cada id fica entre colchetes. Compare antes de escrever:
 - Se este lote de fatos não acrescenta nada além de uma delas (apenas mais um exemplo do mesmo traço, preferência ou forma de se tratar, ou a mesma coisa com outras palavras), coloque "skip": true e "covered_by": "<o id dessa entrada, copiado exatamente dos colchetes>" no início do objeto JSON dessa memória e, mesmo assim, preencha todos os outros campos normalmente.
-- Somente se os fatos mostrarem um traço, uma preferência ou uma forma de se tratar novos, ou mudarem o que já está registrado, não adicione esses dois campos e escreva uma nova memória normalmente.""",
+- Somente se os fatos mostrarem um traço, uma preferência ou uma forma de se tratar novos, ou mudarem o que já está registrado, não adicione esses dois campos e escreva uma nova memória normalmente.
+- Se os fatos mostrarem que uma delas já não está certa (uma mudança de ideia, um novo horário ou uma correção do que foi dito antes), escreva uma nova memória normalmente e adicione "supersedes": ["<o id dessa entrada, copiado exatamente dos colchetes>"] ao objeto JSON dela. Inclua só as entradas realmente desmentidas; o que nelas ainda for verdade, escreva também na nova memória.""",
 }
 
 
@@ -6787,6 +6797,7 @@ MEMORY_REFINE_PROMPT = {
 
 约束：
 - fact 是原子素材，只能作为 merge / modify 的信息源（写入 absorbed_from_fact_ids），不能被 split / discard / modify
+- merge 的 source_ids 至少要有两条 reflection / persona，fact 的 id 不能放进 source_ids；群组里只有一条 reflection / persona 时，要把 fact 里的新信息写进去就用 modify，fact 没有它没写到的新信息就返回 []
 - merge / split 后产出新条目继承原 entity；reflection 还需提供 relation_type 和 temporal_scope，persona 不需要
 - modify / discard 必须给 reason（用于审计 history）
 - 同一 source_id 不能同时出现在多个 action 里
@@ -6822,6 +6833,7 @@ JSON 输出格式：
 
 約束：
 - fact 是原子素材，只能作為 merge / modify 的資訊來源（寫入 absorbed_from_fact_ids），不能被 split / discard / modify
+- merge 的 source_ids 至少要有兩條 reflection / persona，fact 的 id 不能放進 source_ids；群組裡只有一條 reflection / persona 時，要把 fact 裡的新資訊寫進去就用 modify，fact 沒有它沒寫到的新資訊就回傳 []
 - merge / split 後產出新條目繼承原 entity；reflection 還需提供 relation_type 和 temporal_scope，persona 不需要
 - modify / discard 必須給 reason（用於稽核 history）
 - 同一 source_id 不能同時出現在多個 action 裡
@@ -6858,6 +6870,7 @@ Available actions (four total):
 
 Constraints:
 - fact entries are atomic source material — they can only be referenced as info sources (absorbed_from_fact_ids) in merge / modify, and CANNOT be split / discarded / modified
+- a merge's source_ids must list at least two reflection / persona entries and never a fact id; with only one reflection / persona entry in the cluster, use modify to work in what a fact adds, or return [] if the facts add nothing it does not already say
 - produced entries from merge / split inherit the original entity; reflections also require relation_type and temporal_scope, persona entries do not
 - modify / discard MUST include a reason field (used for audit history)
 - the same source_id cannot appear in multiple actions
@@ -6894,6 +6907,7 @@ JSON output format:
 
 制約：
 - fact は原子的な素材であり、merge / modify の情報源（absorbed_from_fact_ids に記録）としてのみ使用可能。split / discard / modify はできない
+- merge の source_ids には reflection / persona を少なくとも 2 件入れ、fact の id は入れない。グループに reflection / persona が 1 件しかない場合、fact の新しい情報を書き加えるなら modify を使い、そのエントリーにまだ書かれていない情報が fact になければ [] を返す
 - merge / split で生成された新エントリは元の entity を継承。reflection は relation_type と temporal_scope も指定が必要、persona は不要
 - modify / discard は必ず reason フィールドを含む（履歴監査用）
 - 同じ source_id は複数のアクションに同時に出現してはならない
@@ -6930,6 +6944,7 @@ JSON 出力フォーマット：
 
 제약:
 - fact는 원자적 소재로, merge / modify의 정보 소스(absorbed_from_fact_ids에 기록)로만 사용 가능. split / discard / modify 불가
+- merge의 source_ids에는 reflection / persona를 최소 두 개 넣고 fact의 id는 넣지 않는다. 그룹에 reflection / persona가 하나뿐이면 fact의 새 정보를 반영할 때는 modify를 쓰고, 그 항목에 아직 없는 정보가 fact에 없으면 []를 반환
 - merge / split으로 생성된 새 항목은 원본 entity를 상속. reflection은 relation_type과 temporal_scope도 필요, persona는 불필요
 - modify / discard는 반드시 reason 필드를 포함 (감사 이력용)
 - 동일한 source_id는 여러 액션에 동시에 나타날 수 없음
@@ -6966,6 +6981,7 @@ JSON 출력 포맷:
 
 Ограничения:
 - записи fact являются атомарным исходным материалом — их можно использовать только как источники информации (absorbed_from_fact_ids) в merge / modify, и НЕЛЬЗЯ split / discard / modify
+- в source_ids у merge должно быть не меньше двух записей reflection / persona и никогда id записи fact; если в группе только одна запись reflection / persona, чтобы внести новое из fact, используйте modify, а если fact не добавляет ничего, чего в ней ещё нет, верните []
 - записи, созданные в результате merge / split, наследуют исходный entity; reflection также требуют relation_type и temporal_scope, persona — нет
 - modify / discard ДОЛЖНЫ содержать поле reason (используется для аудита истории)
 - один source_id не может появляться в нескольких действиях одновременно
@@ -7002,6 +7018,7 @@ Acciones disponibles (cuatro en total):
 
 Restricciones:
 - las entradas fact son material atómico — solo pueden referenciarse como fuentes de información (absorbed_from_fact_ids) en merge / modify, y NO pueden ser split / discarded / modified
+- los source_ids de un merge deben incluir al menos dos entradas reflection / persona y nunca el id de un fact; si en el grupo hay una sola entrada reflection / persona, usa modify para incorporar lo nuevo de un fact, o devuelve [] si los facts no añaden nada que ella no diga ya
 - las entradas producidas por merge / split heredan el entity original; las reflections además requieren relation_type y temporal_scope, las persona no
 - modify / discard DEBEN incluir un campo reason (usado para el historial de auditoría)
 - el mismo source_id no puede aparecer en múltiples acciones
@@ -7038,6 +7055,7 @@ Ações disponíveis (quatro no total):
 
 Restrições:
 - entradas fact são material atômico — só podem ser referenciadas como fontes de informação (absorbed_from_fact_ids) em merge / modify, e NÃO podem ser split / discarded / modified
+- os source_ids de um merge devem incluir pelo menos duas entradas reflection / persona e nunca o id de um fact; se o grupo tiver só uma entrada reflection / persona, use modify para incorporar o que um fact acrescenta, ou retorne [] se os facts não acrescentarem nada que ela ainda não diga
 - entradas produzidas por merge / split herdam o entity original; reflections também requerem relation_type e temporal_scope, persona não
 - modify / discard DEVEM incluir um campo reason (usado para histórico de auditoria)
 - o mesmo source_id não pode aparecer em múltiplas ações
