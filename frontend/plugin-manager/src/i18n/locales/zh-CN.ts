@@ -291,7 +291,7 @@ export default {
       package_capacity_exceeded: "知识包超过容量限制。",
       package_unsupported_format: "暂不支持此知识包格式。",
       package_embedding_identity_mismatch: "包内向量不符合要求的模型规格。",
-      package_unsupported_embedding_spec: "这个知识包的向量所用的模型规格当前版本不支持，请更新应用后再试。",
+      package_unsupported_embedding_spec: "这个知识包的向量所用的模型规格不受支持或无效；如果它来自更新版本的应用，请先更新应用。",
       market_auth_required: "请先登录市场账号。",
       market_not_connected: "请先连接市场再发布。",
       market_publication_not_confirmed: "发布前请确认公开范围。",

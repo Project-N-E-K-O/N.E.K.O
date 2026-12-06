@@ -291,7 +291,7 @@ export default {
       package_capacity_exceeded: "El paquete supera los límites de capacidad.",
       package_unsupported_format: "Este formato de paquete no es compatible.",
       package_embedding_identity_mismatch: "Los vectores no coinciden con la especificación del modelo requerido.",
-      package_unsupported_embedding_spec: "Los vectores de este paquete se crearon con una especificación de modelo que esta aplicación no admite. Actualiza la aplicación e inténtalo de nuevo.",
+      package_unsupported_embedding_spec: "Los vectores de este paquete usan una especificación de modelo no compatible o no válida. Si lo creó una versión más reciente de la aplicación, actualiza la aplicación primero.",
       market_auth_required: "Inicia sesión en el mercado primero.",
       market_not_connected: "Conecta con el mercado antes de publicar.",
       market_publication_not_confirmed: "Confirma el alcance público antes de publicar.",
