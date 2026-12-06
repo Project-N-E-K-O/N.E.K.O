@@ -2557,12 +2557,20 @@ async def test_decision_client_refreshes_openrouter_catalog_only_for_openrouter(
         q = {"t": BoolQuestion(instructions="ok?")}
         await DecisionClient().decide(
             state="s", questions=q,
-            config={"model": "baseten/joey-1", "base_url": "https://openrouter.ai/api/v1", "api_key": "k"},
+            config={"model": "baseten/joey-1", "base_url": "https://openrouter.ai/api/v1", "api_key": "k",
+                    "api_protocol": "openrouter"},
         )
         assert mock_refresh.call_count == 1
         await DecisionClient().decide(
             state="s", questions=q,
-            config={"model": "deepseek-flash", "base_url": "https://api.deepseek.com/v1", "api_key": "k"},
+            config={"model": "deepseek-flash", "base_url": "https://api.deepseek.com/v1", "api_key": "k",
+                    "api_protocol": "deepseek"},
+        )
+        assert mock_refresh.call_count == 1
+        # By the slot's provider, not its address: a custom slot on OpenRouter's URL is not OpenRouter.
+        await DecisionClient().decide(
+            state="s", questions=q,
+            config={"model": "baseten/joey-1", "base_url": "https://openrouter.ai/api/v1", "api_key": "k"},
         )
         assert mock_refresh.call_count == 1
 
