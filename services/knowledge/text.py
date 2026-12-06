@@ -183,6 +183,10 @@ def plain_between_cjk(stretch: str, *, after_cjk: bool, before_cjk: bool) -> boo
     and quotes facing the words are tried with them first, so that a pair
     around the stretch still goes as a pair. A symbol set aside this way
     may still touch a word; the caller takes unglued runs.
+
+    A lone period right before the first word stays with it on either side:
+    "<CJK>.net" is ".net", not a sentence end followed by "net" (CJK
+    sentences end in their own full stop, and an ellipsis is several).
     """
     letters = [index for index, ch in enumerate(stretch) if ch.isalnum()]
     if not letters:
@@ -190,6 +194,8 @@ def plain_between_cjk(stretch: str, *, after_cjk: bool, before_cjk: bool) -> boo
     first, last = letters[0], letters[-1] + 1
     starts = [0]
     if after_cjk:
+        if stretch[first - 1:first] == "." and stretch[first - 2:first - 1] != ".":
+            first -= 1
         start = first
         while start > 0 and _opens(stretch[start - 1]):
             start -= 1

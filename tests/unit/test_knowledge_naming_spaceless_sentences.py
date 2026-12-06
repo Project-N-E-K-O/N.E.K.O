@@ -134,6 +134,10 @@ def test_a_short_name_still_needs_the_whole_message():
         ("我今天玩了minecraft，好开心~", "Minecraft"),
         ("我今天玩了minecraft——超好玩~", "Minecraft"),
         ("~今天学了python", "Python"),
+        ("今天不错。python也学了~", "Python"),   # sentence punctuation is not part of the word
+        ("今天不错，python也学了~", "Python"),
+        ("我好了…python真好~", "Python"),       # an ellipsis is not the period of ".net"
+        ("我好了...python真好~", "Python"),
         ("minecraft真好玩~", "Minecraft"),
         ("他说“我好了python”真好~", "Python"),
         ("“python”是什么", "Python"),
@@ -183,6 +187,10 @@ def test_a_word_glued_to_a_symbol_is_left_out_inside_a_sentence_too(text, title)
         ("我在学c++17~", "17"),
         ("c++语言真难~", "C语言"),
         (".net真好用~", "NET"),
+        ("我用.net开发~", "NET"),             # the period belongs to the word after CJK text too
+        ("~今天学了.net", "NET"),
+        ("我用“.net”开发~", "NET"),
+        ("我用的是，.net~", "NET"),
         ("at&t的信号真差~", "AT"),
         ("at&t的信号真差~", "T"),
         ("信号最差的是at&t", "AT"),
