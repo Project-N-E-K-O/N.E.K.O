@@ -423,6 +423,8 @@ class QueryEngine:
                         if pack_id in type_set
                     },
                     self._runtime._thread,
+                    # A snapshot replaced during this lookup is read, never measured.
+                    schedule=self._runtime._vector_snapshot()[0] is snapshot,
                 )
                 if semantics is not None
                 else {}

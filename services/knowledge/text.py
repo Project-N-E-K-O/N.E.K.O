@@ -338,18 +338,21 @@ MAX_PASSAGE_TERMS = 512
 def passage_terms(value: object, *, cjk_chars: int, latin_chars: int) -> list[str]:
     """Distinct fragments long enough to tell one passage from another.
 
-    Every window of ``cjk_chars`` characters inside a CJK run, and every
+    Every window of ``cjk_chars`` letters inside a CJK run, and every
     other word with at least ``latin_chars`` letters, in the order they
     occur and normalized like ``search_tokens``, so each fragment can be
-    looked up in the FTS index as it stands. At most ``MAX_PASSAGE_TERMS``
-    are returned: the callers read chat messages, which are far shorter.
+    looked up in the FTS index as it stands. Marks inside a CJK run (the
+    katakana middle dot) split it: a window never spans one. At most
+    ``MAX_PASSAGE_TERMS`` are returned: the callers read chat messages,
+    which are far shorter.
     """
     text = unicodedata.normalize("NFKC", str(value or "")).casefold()
     terms: dict[str, None] = {}
     for run in _TOKEN_RE.findall(text):
         if _CJK_RUN_RE.match(run):
-            for start in range(len(run) - cjk_chars + 1):
-                terms[run[start:start + cjk_chars]] = None
+            for part in "".join(ch if ch.isalpha() else " " for ch in run).split():
+                for start in range(len(part) - cjk_chars + 1):
+                    terms[part[start:start + cjk_chars]] = None
         elif sum(1 for ch in run if ch.isalpha()) >= latin_chars:
             folded = _strip_marks(run)
             if folded:

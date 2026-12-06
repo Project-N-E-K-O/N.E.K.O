@@ -293,6 +293,8 @@ class Calibration:
         snapshot: VectorSnapshot | None,
         materials: Mapping[str, PackMaterial],
         run_in_thread: Callable[..., Awaitable[Any]],
+        *,
+        schedule: bool = True,
     ) -> dict[str, Background | None]:
         """The background of each pack's material in ``snapshot``.
 
@@ -301,6 +303,11 @@ class Calibration:
         background belongs to the model, its resources and exactly the rows
         it was measured on (``PackMaterial.key``), so reloading the snapshot
         costs nothing for a pack that did not change.
+
+        ``schedule=False`` only reads what is known: a caller holding a
+        snapshot that was replaced meanwhile must not have its rows measured
+        after the current ones, which would put them back as the pack's
+        latest background.
         """
         if snapshot is None or not materials:
             return {}
@@ -313,7 +320,7 @@ class Calibration:
             key = (snapshot.model_id, resources, pack_id, material.key)
             if key in self._backgrounds:
                 known[pack_id] = self._backgrounds[key]
-            elif key not in self._pending:
+            elif schedule and key not in self._pending:
                 self._pending[key] = (probes, snapshot.matrix, material.rows)
         if self._pending and (self._worker is None or self._worker.done()):
             self._worker = asyncio.create_task(self._compute_pending(run_in_thread))
@@ -328,8 +335,9 @@ class Calibration:
             try:
                 result = await run_in_thread(_measure_background, probes, matrix, rows)
             except Exception as exc:
+                # Not kept: the next lookup that needs it asks again.
                 logger.warning("[Knowledge] calibration failed: %s", type(exc).__name__)
-                result = None
+                continue
             finally:
                 self._pending.pop(key, None)
             model_id, _resources, pack_id, _material = key

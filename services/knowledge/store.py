@@ -247,6 +247,19 @@ def count_pack_chunks(
     return sum(len(chunks) for _entry, chunks in _plan_pack_chunks(pack, fit=fit, seed_vectors=seed_vectors))
 
 
+# Index matches of one CJK passage checked against the cards' text before the
+# passage is given up as not rare (see ``KnowledgeStore.rare_passage_counts``).
+MAX_PASSAGE_MATCHES = 64
+
+
+def _passage_view_of(entry: StoredEntry) -> str:
+    """An entry's indexed text, normalized like ``passage_terms``."""
+    parts = [entry.title, entry.summary, entry.content, *entry.tags]
+    for values in entry.terms.values():
+        parts.extend(values)
+    return passage_view(" ".join(parts))
+
+
 class KnowledgeStore:
     def __init__(self, database_path: Path) -> None:
         self.database_path = Path(database_path)
@@ -918,9 +931,13 @@ class KnowledgeStore:
         left out of the result but still count as holders: whether a term is
         rare must not depend on which cards a session already carries.
 
-        Each term is one phrase lookup in the full-text index. Adjacent
-        bigrams also match across a break ("AB, BC" for "ABC"), so the
-        entries found are checked against their text before they count.
+        Each term is one phrase lookup in the full-text index. A word is one
+        token, which the index matches whole. A CJK fragment is several
+        bigrams, which also match across a break ("AB, BC" for "ABC"), so an
+        entry found for one holds it only if its text does; the fragment is
+        rare when at most ``max_entries`` entries really hold it. One whose
+        first ``MAX_PASSAGE_MATCHES`` index matches do not settle that counts
+        as not rare.
         """
         groups = [list(group) for group in pack_groups if group]
         phrases = {
@@ -931,39 +948,42 @@ class KnowledgeStore:
         if not phrases or not groups or min_shared <= 0:
             return {}
         excluded = set(exclude_ids)
-        likely: dict[int, list[str]] = {}
+        views: dict[int, str] = {}
+        counts: dict[int, int] = {}
         with self._read() as conn:
+
+            def holding(entry_ids: list[int], term: str) -> list[int]:
+                unread = [entry_id for entry_id in entry_ids if entry_id not in views]
+                if unread:
+                    for entry_id, entry in self._fetch(conn, unread).items():
+                        views[entry_id] = _passage_view_of(entry)
+                return [entry_id for entry_id in entry_ids if term in views.get(entry_id, "")]
+
             for group in groups:
                 sql = (
                     "SELECT f.rowid FROM entries_fts f JOIN entries e ON e.id=f.rowid"
                     " WHERE entries_fts MATCH ? AND e.disabled=0"
                     f" AND e.pack_id IN ({','.join('?' for _ in group)}) LIMIT ?"
                 )
-                holders: dict[int, list[str]] = {}
+                held: Counter[int] = Counter()
                 for term, phrase in phrases.items():
-                    found = conn.execute(sql, (phrase, *group, max_entries + 1)).fetchall()
-                    if 0 < len(found) <= max_entries:
-                        for row in found:
-                            holders.setdefault(int(row[0]), []).append(term)
-                likely.update(
-                    (entry_id, held) for entry_id, held in holders.items()
-                    if len(held) >= min_shared and entry_id not in excluded
+                    if not is_cjk_token(term):
+                        holders = [int(row[0]) for row in conn.execute(sql, (phrase, *group, max_entries + 1))]
+                    else:
+                        cursor = conn.execute(sql, (phrase, *group, MAX_PASSAGE_MATCHES))
+                        holders, matched = [], 0
+                        while len(holders) <= max_entries and (rows := cursor.fetchmany(max_entries + 1)):
+                            matched += len(rows)
+                            holders.extend(holding([int(row[0]) for row in rows], term))
+                        cursor.close()
+                        if len(holders) <= max_entries and matched >= MAX_PASSAGE_MATCHES:
+                            continue  # not settled within the matches checked
+                    if 0 < len(holders) <= max_entries:
+                        held.update(holders)
+                counts.update(
+                    (entry_id, shared) for entry_id, shared in held.items()
+                    if shared >= min_shared and entry_id not in excluded
                 )
-            entries = self._fetch(conn, list(likely)) if likely else {}
-        counts: dict[int, int] = {}
-        for entry_id, held in likely.items():
-            entry = entries.get(entry_id)
-            if entry is None:
-                continue
-            parts = [entry.title, entry.summary, entry.content, *entry.tags]
-            for values in entry.terms.values():
-                parts.extend(values)
-            view = passage_view(" ".join(parts))
-            # A word is one token, which the index matched whole; only a CJK
-            # fragment (several tokens) can have matched across a break.
-            shared = sum(1 for term in held if not is_cjk_token(term) or term in view)
-            if shared >= min_shared:
-                counts[entry_id] = shared
         return counts
 
     def entries_with_tag(self, tag: str, pack_ids: Sequence[str]) -> list[tuple[int, str, str]]:

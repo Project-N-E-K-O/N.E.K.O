@@ -35,6 +35,7 @@ from services.knowledge.passive import (
 )
 from services.knowledge.querying import QueryEngine
 from services.knowledge.retrieval import PackMaterial, SemanticMatch, pack_semantic_matches
+from services.knowledge import store as store_module
 from services.knowledge.store import KnowledgeStore, StoredEntry, VectorSnapshot
 from services.knowledge.text import passage_terms
 from tests.knowledge_fixtures import _import, _pack, _started, fast_indexer  # noqa: F401
@@ -411,6 +412,48 @@ def test_bigrams_adjacent_across_a_break_are_not_a_passage(tmp_path):
     }
 
 
+def test_matches_across_breaks_elsewhere_do_not_hide_the_real_holder(tmp_path):
+    # Two cards hold the bigrams of both fragments apart; only one holds the text.
+    pack = _pack("memes", entries=[
+        _entry("甲", "星河，河图，图谱。"),
+        _entry("乙", "星河，河图，图谱。"),
+        _entry("丙", "这张星河图谱很美。"),
+    ])
+    store = _store(tmp_path, pack)
+    terms = passage_terms("星河图谱", cjk_chars=3, latin_chars=4)
+    assert terms == ["星河图", "河图谱"]
+    assert store.rare_passage_counts(terms, pack_groups=[["memes"]], max_entries=2, min_shared=2) == {
+        _ids(store, "memes")["丙"]: 2,
+    }
+
+
+def test_a_passage_not_settled_within_the_matches_checked_is_not_rare(tmp_path, monkeypatch):
+    monkeypatch.setattr(store_module, "MAX_PASSAGE_MATCHES", 3)
+    pack = _pack("memes", entries=[
+        _entry("甲", "星河，河图。"),
+        _entry("乙", "星河，河图。"),
+        _entry("丙", "星河图一。"),
+        _entry("丁", "星河图二。"),
+        _entry("戊", "星河图三。"),
+    ])
+    store = _store(tmp_path, pack)
+    # The first three matches hold one real holder; the other two lie past them.
+    assert store.rare_passage_counts(["星河图"], pack_groups=[["memes"]], max_entries=2, min_shared=1) == {}
+    monkeypatch.setattr(store_module, "MAX_PASSAGE_MATCHES", 64)
+    assert store.rare_passage_counts(["星河图"], pack_groups=[["memes"]], max_entries=2, min_shared=1) == {}
+    few = _store(tmp_path / "few", _pack("memes", entries=[*pack["entries"][:3]]))
+    assert few.rare_passage_counts(["星河图"], pack_groups=[["memes"]], max_entries=2, min_shared=1) == {
+        _ids(few, "memes")["丙"]: 1,
+    }
+
+
+def test_marks_inside_a_cjk_run_split_its_passages():
+    assert passage_terms("猫・犬。鳥・魚", cjk_chars=3, latin_chars=4) == []
+    assert passage_terms("東京都・大阪府", cjk_chars=3, latin_chars=4) == ["東京都", "大阪府"]
+    # The long-vowel mark is part of a word.
+    assert passage_terms("コーヒー", cjk_chars=3, latin_chars=4) == ["コーヒ", "ーヒー"]
+
+
 def test_words_of_four_letters_are_passages(tmp_path):
     pack = _pack("docs", entries=[
         _entry("Migrations", "Use the rollback strategy when a migration fails."),
@@ -699,4 +742,52 @@ async def test_a_failed_measurement_does_not_stop_the_next_pack():
     calibration.backgrounds(snapshot, materials, flaky)
     await _settled(calibration)
     known = calibration.backgrounds(snapshot, materials, flaky)
-    assert known["a"] is None and known["b"].high == pytest.approx(1.0)
+    assert "a" not in known and known["b"].high == pytest.approx(1.0)
+    # The failure was not kept: asked again, the pack is measured again.
+    await _settled(calibration)
+    assert calibration.backgrounds(snapshot, materials, flaky)["a"].high == pytest.approx(1.0)
+
+
+async def test_a_replaced_snapshot_is_read_but_never_measured():
+    probes = np.tile(np.eye(1, 4, dtype=np.float32), (40, 1))
+    old = SimpleNamespace(model_id="m", specification=None, matrix=np.eye(2, 4, dtype=np.float32))
+    calibration = _calibration(probes)
+    stale = {"a": PackMaterial(rows=np.array([1]), key="rows-old")}
+    assert calibration.backgrounds(old, stale, _inline, schedule=False) == {}
+    assert not calibration._pending and not calibration._tasks
+    current = {"a": PackMaterial(rows=np.array([0]), key="rows-new")}
+    calibration.backgrounds(old, current, _inline)
+    await _settled(calibration)
+    # Known ones are still served to it.
+    assert calibration.backgrounds(old, current, _inline, schedule=False)["a"].high == pytest.approx(1.0)
+
+
+async def test_a_lookup_whose_snapshot_was_replaced_measures_nothing(tmp_path, fast_indexer):  # noqa: F811
+    service = await _ready(tmp_path, MarkerEmbedder(_MEME_MARKERS), [_meme_pack()])
+    try:
+        text = "对面太强了，我们毫无还手之力"
+        for _ in range(100):  # the probes first; they are embedded off the lookup
+            await service.turn_context(text=text)
+            if service._calibration.probes("marker-40") is not None:
+                break
+            await asyncio.sleep(0.01)
+        await _settled(service._calibration)
+        service._calibration._backgrounds.clear()
+        snapshot, key = service._vector_snapshot()
+        calls = []
+
+        def replaced():
+            calls.append(1)
+            return (snapshot if len(calls) == 1 else SimpleNamespace(), key)
+
+        service._vector_snapshot = replaced
+        result = await service.turn_context(text=text)
+        # The lookup itself went on with the snapshot it took first.
+        assert result["retrieval_mode"] == "hybrid" and result["result"] == "miss"
+        assert len(calls) >= 2
+        assert not service._calibration._pending and not service._calibration._tasks
+        del service._vector_snapshot
+        await service.turn_context(text=text)
+        assert service._calibration._pending or service._calibration._tasks or service._calibration._backgrounds
+    finally:
+        await service.stop()
