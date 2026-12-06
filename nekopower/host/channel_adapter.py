@@ -4210,6 +4210,8 @@ class ExternalChannelAdapter:
                 res.decision,
                 res.reason,
             )
+        if verdict == "closed" and res.decision == "budget_exceeded":
+            await self._request_host_budget_raise(plan, res, proposed_usage)
         if verdict == "allowed" and res.notify:
             await governance.notify_allow_and_notify(
                 res,
@@ -4220,6 +4222,41 @@ class ExternalChannelAdapter:
                 ts=tx_now,
             )
         return verdict, res
+
+    async def _request_host_budget_raise(
+        self, plan: _TurnPlan, res: Any, blocked_usage: dict[str, float]
+    ) -> None:
+        """Best effort, after the transition committed: ask the owner to raise the blocking budget.
+
+        Nothing here is remembered for a later retry: when the card cannot be opened (rate
+        limit, cap reached, governance unavailable, or the process ends first) the next
+        message the budget stops asks again.
+        """
+        try:
+            card = await self._governance.request_host_budget_raise(
+                budget_rule_id=str(getattr(res, "budget_rule_id", "") or ""),
+                budget_scope_key=str(getattr(res, "budget_scope_key", "") or ""),
+                channel_slug=plan.channel_slug,
+                lanlan_name=plan.lanlan_name,
+                blocked_usage=blocked_usage,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the message is already closed; the card is optional
+            logger.info(
+                "[Messenger] host limit raise for %s not requested (%s: %s)",
+                plan.channel_slug,
+                type(exc).__name__,
+                exc,
+            )
+            return
+        if card is not None:
+            logger.info(
+                "[Messenger] asked the owner to raise budget %s for %s (%s)",
+                getattr(res, "budget_rule_id", ""),
+                plan.channel_slug,
+                card.get("id"),
+            )
 
     async def _park_under_approval(self, plan: _TurnPlan, *, action_kind: str, policy_id: str) -> None:
         """T3: open (or join) the channel's pending card for this stage and park the batch under it."""
@@ -5877,6 +5914,11 @@ class ExternalChannelAdapter:
             if action_kind in MESSAGE_APPROVAL_ACTIONS:
                 if status == "approved":
                     self._kick_channel(channel_slug)
+                return
+            payload_obj = approval.get("payload") if isinstance(approval.get("payload"), dict) else {}
+            if payload_obj.get("requested_by") == "host":
+                # A raise the host asked for itself: no model turn waits on it. An approval wakes
+                # the held-back messages through ``on_budget_changed``.
                 return
             now = self._clock()
             fallback_lanlan = str(approval.get("lanlan_name") or "")

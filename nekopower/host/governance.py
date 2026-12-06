@@ -330,6 +330,18 @@ def _approval_dedup_signature(kind: str, payload: dict[str, Any]) -> str:
         if norm_origins:
             sig_obj["origin_actor_keys"] = norm_origins
         return json.dumps(sig_obj, sort_keys=True, ensure_ascii=False)
+    if kind == "limit_raise" and clean.get("requested_by") == "host":
+        # A raise the host asks for on behalf of held-back messages: one pending card per budget rule.
+        return json.dumps(
+            {
+                "limit_key": str(clean.get("limit_key") or "").strip(),
+                "scope_key": _canonical_limit_scope(str(clean.get("scope_key") or "global")),
+                "budget_rule_id": str(clean.get("budget_rule_id") or ""),
+                "requested_by": "host",
+            },
+            sort_keys=True,
+            ensure_ascii=False,
+        )
     if kind == "limit_raise":
         sig_obj = {
             "limit_key": str(clean.get("limit_key") or "").strip(),
@@ -577,6 +589,14 @@ def _period_window_end(period: str, now: float) -> float:
     """Return the exclusive epoch end of the current daily or weekly UTC window."""
     length = 7 * 86400.0 if period == "weekly" else 86400.0
     return _period_window_start(period, now) + length
+
+
+# The temporary-raise limit that adds to a budget rule of each dimension (``_check_budgets_conn``).
+_BUDGET_DIMENSION_LIMIT_KEYS: dict[str, str] = {
+    "tokens": "channel_daily_tokens",
+    "count": "channel_daily_count",
+    "duration": "channel_daily_duration_seconds",
+}
 
 
 def _canonical_account(platform: str, sender_id: str) -> str:
@@ -2543,11 +2563,7 @@ class GovernanceEngine:
         proposed_usage: dict[str, float],
         now: float,
     ) -> EvaluationResult | None:
-        dim_to_limit_key = {
-            "tokens": "channel_daily_tokens",
-            "count": "channel_daily_count",
-            "duration": "channel_daily_duration_seconds",
-        }
+        dim_to_limit_key = _BUDGET_DIMENSION_LIMIT_KEYS
         norm_usage = _normalize_proposed_usage(proposed_usage)
         actor_set = {
             _canonical_actor_key(a)
@@ -3272,8 +3288,12 @@ class GovernanceEngine:
         evidence_ref: str = "",
         evidence_excerpt: str = "",
         origin_actor_keys: Sequence[str] | None = None,
+        payload_extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Request a temporary numeric limit raise as a single-use ``Q<id>`` approval card."""
+        """Request a temporary numeric limit raise as a single-use ``Q<id>`` approval card.
+
+        ``payload_extra`` adds keys to the card payload (the host marks its own requests with it).
+        """
         clean_key = str(limit_key or "").strip()
         if clean_key in NON_RAISABLE_LIMITS:
             await self.record_audit(
@@ -3318,6 +3338,8 @@ class GovernanceEngine:
         }
         if clean_origins:
             req_payload["origin_actor_keys"] = clean_origins
+        for extra_key, extra_val in (payload_extra or {}).items():
+            req_payload.setdefault(str(extra_key), extra_val)
         return await self.create_approval(
             kind="limit_raise",
             lanlan_name=lanlan_name,
@@ -3330,6 +3352,103 @@ class GovernanceEngine:
             evidence_ref=evidence_ref,
             evidence_excerpt=evidence_excerpt,
             dedup_pending=True,
+        )
+
+    async def request_host_budget_raise(
+        self,
+        *,
+        budget_rule_id: str,
+        budget_scope_key: str,
+        channel_slug: str,
+        lanlan_name: str = "",
+        blocked_usage: dict[str, float] | None = None,
+    ) -> dict[str, Any] | None:
+        """Ask the owner for a temporary raise of the budget rule that held a channel's messages back.
+
+        Called by the channel adapter after a message was stopped by ``budget_rule_id`` before
+        the model ran. Asks for the larger of ``MESSENGER_HOST_LIMIT_RAISE_FRACTION`` of the
+        rule's limit and twice the blocked batch's estimated usage (within ``max_bonus``), valid
+        until the rule's current window ends. Returns the new card, or ``None`` when nothing is
+        asked: the rule or its dimension is unknown, a host raise for this rule is already
+        pending, the owner denied one in this window, or no headroom is left. Raises
+        ``ValueError`` like ``request_limit_raise`` (rate limit, cap).
+        """
+        clean_rule = str(budget_rule_id or "").strip()
+        clean_slug = str(channel_slug or "").strip()
+        if not clean_rule or not clean_slug:
+            return None
+        now = self._clock()
+
+        def load(conn: sqlite3.Connection) -> tuple[dict[str, Any] | None, bool, int]:
+            rule = conn.execute(
+                "SELECT id, dimension, period, limit_value FROM budget_rules WHERE id = ? AND enabled = 1",
+                (clean_rule,),
+            ).fetchone()
+            if rule is None:
+                return None, False, 0
+            win_start = _period_window_start(str(rule["period"]), now)
+            skip = False
+            cards = conn.execute(
+                "SELECT status, created_at, expires_at, payload_json FROM approval_requests "
+                "WHERE kind = 'limit_raise' AND (status = 'pending' OR (status = 'denied' AND created_at >= ?))",
+                (win_start,),
+            ).fetchall()
+            for card in cards:
+                try:
+                    payload = json.loads(card["payload_json"] or "{}")
+                except Exception:  # noqa: BLE001
+                    continue
+                if not isinstance(payload, dict) or payload.get("requested_by") != "host":
+                    continue
+                if str(payload.get("budget_rule_id") or "") != clean_rule:
+                    continue
+                if str(card["status"]) == "denied" or float(card["expires_at"]) > now:
+                    skip = True
+                    break
+            waiting = conn.execute(
+                "SELECT COUNT(*) AS n FROM channel_messages WHERE channel_slug = ? AND status = 'pending' "
+                "AND (turn_approved_by != '' OR prefilter_approved_by != '')",
+                (clean_slug,),
+            ).fetchone()
+            return dict(rule), skip, int(waiting["n"]) if waiting is not None else 0
+
+        rule, skip, waiting = await self._ledger.run(load)
+        if rule is None or skip:
+            return None
+        dimension = str(rule["dimension"])
+        limit_key = _BUDGET_DIMENSION_LIMIT_KEYS.get(dimension, "")
+        spec = LIMIT_REGISTRY.get(limit_key)
+        if spec is None:
+            return None
+        scope = _canonical_limit_scope(budget_scope_key or "global")
+        _raw_total, active_bonus, _current = await self._effective_limit_parts(limit_key, scope)
+        limit_value = float(rule["limit_value"])
+        blocked = float((blocked_usage or {}).get(dimension, 0.0) or 0.0)
+        delta = max(limit_value * float(settings.MESSENGER_HOST_LIMIT_RAISE_FRACTION), 2.0 * blocked)
+        if spec.max_bonus is not None:
+            delta = min(delta, float(spec.max_bonus) - active_bonus)
+        if not math.isfinite(delta) or delta <= 0.0:
+            return None
+        period = str(rule["period"])
+        # Valid until the rule's window ends: a daily raise lasts to the next UTC midnight (the
+        # default of a raise without a duration); a weekly one for the hours left in the week.
+        duration_hours: float | None = None
+        if period == "weekly":
+            duration_hours = max(1.0 / 60.0, (_period_window_end(period, now) - now) / 3600.0)
+        reason = (
+            f"Budget {clean_rule} ({dimension} per {period}, limit {limit_value:g}) is used up for {clean_slug}; "
+            f"{waiting} approved message(s) are waiting for it."
+        )
+        return await self.request_limit_raise(
+            limit_key=limit_key,
+            delta=delta,
+            scope_key=scope,
+            duration_hours=duration_hours,
+            reason=reason,
+            lanlan_name=lanlan_name,
+            requester_channel_slug=clean_slug,
+            requester_session_id="",
+            payload_extra={"requested_by": "host", "budget_rule_id": clean_rule},
         )
 
     async def get_approval(self, approval_id: str) -> dict[str, Any] | None:

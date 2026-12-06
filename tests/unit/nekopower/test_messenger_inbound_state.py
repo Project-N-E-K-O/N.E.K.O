@@ -481,3 +481,159 @@ async def test_retention_ends_old_pending_rows_but_dispatches_a_just_approved_on
         assert "too old" not in turns.prompts[0]
     finally:
         await host.shutdown()
+
+
+async def _host_raise_cards(host: NekoPowerHost) -> list[dict[str, Any]]:
+    cards = await host.governance.list_approvals(limit=None)
+    return [c for c in cards if c["kind"] == "limit_raise" and (c.get("payload") or {}).get("requested_by") == "host"]
+
+
+async def _use_up_tokens(host: NekoPowerHost, now: float, amount: float) -> None:
+    def work(conn: sqlite3.Connection) -> None:
+        conn.execute(
+            "INSERT INTO budget_usage_ledger (rule_id, scope_key, platform, chat_type, actor_key, dimension, amount, "
+            "recorded_at, reference_id) VALUES ('', ?, 'qq', 'dm', 'qq:10001', 'tokens', ?, ?, 'earlier')",
+            (_DM_SLUG, amount, now),
+        )
+
+    await host.ledger.run(work)
+
+
+@pytest.mark.asyncio
+async def test_budget_block_asks_the_owner_for_one_raise_per_rule_and_not_again_after_a_denial(tmp_path: Path) -> None:
+    """3.4: a message stopped by a budget before the model ran opens one host raise card for that rule."""
+    now = [_START]
+    turns = _Turns()
+    host = await _open_host(tmp_path / "host", now, turns)
+    try:
+        rule = await host.governance.upsert_budget_rule(
+            scope_kind="channel", scope_value=_DM_SLUG, dimension="tokens", period="daily", limit_value=10_000.0,
+            created_by="desktop_ui",
+        )
+        await _use_up_tokens(host, now[0], 10_000.0)
+        await _send(host, "m_block_1", "over budget, not approved")
+        await host.channel_adapter.drain_pending_dispatches()
+        first = await state_by_external(host.ledger, "m_block_1")
+        assert first["status"] == "done" and first["outcome"] == "budget_exceeded"
+        cards = await _host_raise_cards(host)
+        assert len(cards) == 1
+        card = cards[0]
+        assert card["status"] == "pending" and card["requester_channel_slug"] == _DM_SLUG
+        assert card["requester_session_id"] == ""
+        assert card["payload"]["budget_rule_id"] == rule["id"]
+        assert card["payload"]["limit_key"] == "channel_daily_tokens"
+        assert card["payload"]["scope_key"] == _DM_SLUG
+        # Half the rule's limit beats twice this small batch; valid until the daily window ends.
+        assert card["payload"]["delta"] == 5_000.0
+        assert card["payload"]["duration_hours"] is None
+        assert rule["id"] in card["reason"] and _DM_SLUG in card["reason"]
+        assert turns.prompts == []
+
+        # The same rule stops another message while the card is pending (its limit changed meanwhile,
+        # so the raise would be a different amount): still no second card.
+        await host.governance.upsert_budget_rule(
+            rule_id=rule["id"], scope_kind="channel", scope_value=_DM_SLUG, dimension="tokens", period="daily",
+            limit_value=12_000.0, created_by="desktop_ui",
+        )
+        await _use_up_tokens(host, now[0], 2_000.0)
+        await _send(host, "m_block_2", "still over budget")
+        await host.channel_adapter.drain_pending_dispatches()
+        assert (await state_by_external(host.ledger, "m_block_2"))["outcome"] == "budget_exceeded"
+        assert len(await _host_raise_cards(host)) == 1
+
+        # Denied: not asked again in this window.
+        await host.governance.resolve_approval_desktop(card["id"], "deny")
+        await host.channel_adapter.drain_pending_dispatches()
+        await _send(host, "m_block_3", "over budget after the denial")
+        await host.channel_adapter.drain_pending_dispatches()
+        assert (await state_by_external(host.ledger, "m_block_3"))["outcome"] == "budget_exceeded"
+        assert [c["status"] for c in await _host_raise_cards(host)] == ["denied"]
+        # The denial of a host card starts no model turn.
+        system_rows = await host.ledger.run(
+            lambda conn: conn.execute("SELECT COUNT(*) FROM channel_messages WHERE direction = 'system'").fetchone()[0]
+        )
+        assert system_rows == 0
+        assert turns.prompts == []
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_budget_block_of_an_approved_message_asks_for_a_raise_and_retries_once_it_is_approved(
+    tmp_path: Path,
+) -> None:
+    """3.4: approved but over budget also asks; approving the raise retries the waiting message at once."""
+    now = [_START]
+    turns = _Turns()
+    host = await _open_host(tmp_path / "host", now, turns)
+    try:
+        await host.governance.upsert_policy(
+            scope_kind="channel", scope_value=_DM_SLUG, action_pattern="dialogue_turn", mode="require_approval",
+            created_by="desktop_ui",
+        )
+        await _send(host, "m_wait_raise", "approved, then the budget runs out")
+        await host.channel_adapter.drain_pending_dispatches()
+        turn_card = (await state_by_external(host.ledger, "m_wait_raise"))["approval_id"]
+        rule = await host.governance.upsert_budget_rule(
+            scope_kind="channel", scope_value=_DM_SLUG, dimension="tokens", period="daily", limit_value=10_000.0,
+            created_by="desktop_ui",
+        )
+        await _use_up_tokens(host, now[0], 10_000.0)
+        await host.governance.resolve_approval_desktop(turn_card, "once")
+        await host.channel_adapter.drain_pending_dispatches()
+        waiting = await state_by_external(host.ledger, "m_wait_raise")
+        assert waiting["status"] == "pending" and waiting["next_attempt_at"] == 1_800_057_600.0
+        cards = await _host_raise_cards(host)
+        assert len(cards) == 1 and cards[0]["payload"]["budget_rule_id"] == rule["id"]
+        assert "1 approved message(s) are waiting" in cards[0]["reason"]
+        assert turns.prompts == []
+
+        await host.governance.resolve_approval_desktop(cards[0]["id"], "once")
+        await host.channel_adapter.drain_pending_dispatches()
+        assert len(turns.prompts) == 1 and "approved, then the budget runs out" in turns.prompts[0]
+        done = await state_by_external(host.ledger, "m_wait_raise")
+        assert done["status"] == "done" and done["outcome"] == "replied"
+        # The raise woke the message through the budget hook; no governance wake turn was added.
+        system_rows = await host.ledger.run(
+            lambda conn: conn.execute("SELECT COUNT(*) FROM channel_messages WHERE direction = 'system'").fetchone()[0]
+        )
+        assert system_rows == 0
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_raise_card_that_cannot_be_opened_does_not_affect_the_message(tmp_path: Path) -> None:
+    """3.4: when the card cannot be opened (hourly card cap here) the message still ends normally."""
+    now = [_START]
+    turns = _Turns()
+    host = await _open_host(tmp_path / "host", now, turns)
+    try:
+        await host.governance.upsert_budget_rule(
+            scope_kind="channel", scope_value=_DM_SLUG, dimension="tokens", period="daily", limit_value=10_000.0,
+            created_by="desktop_ui",
+        )
+        await _use_up_tokens(host, now[0], 10_000.0)
+        for i in range(6):
+            await host.governance.create_approval(
+                kind="action",
+                requester_channel_slug=_DM_SLUG,
+                action_kind="some_tool",
+                target_scope=_DM_SLUG,
+                payload={"tool": "some_tool", "args_hash": f"h{i}"},
+            )
+        await _send(host, "m_cap", "over budget while the card cap is used up")
+        await host.channel_adapter.drain_pending_dispatches()
+        capped = await state_by_external(host.ledger, "m_cap")
+        assert capped["status"] == "done" and capped["outcome"] == "budget_exceeded"
+        assert await _host_raise_cards(host) == []
+
+        # The runner is unaffected: a later message in budget runs normally.
+        await host.governance.apply_limit_bonus(
+            limit_key="channel_daily_tokens", delta=100_000.0, scope_key=_DM_SLUG, reason="desktop raise"
+        )
+        await _send(host, "m_after_cap", "within budget again")
+        await host.channel_adapter.drain_pending_dispatches()
+        assert (await state_by_external(host.ledger, "m_after_cap"))["outcome"] == "replied"
+    finally:
+        await host.shutdown()
