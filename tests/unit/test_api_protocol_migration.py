@@ -1,0 +1,419 @@
+"""One-time provider / protocol choice for old hand-entered ("custom") text slots.
+
+Requests now follow the provider a slot chose instead of guessing it from the
+URL. ``migrate_custom_slot_protocols`` gives every old custom slot (no
+``{prefix}ModelApiProtocol`` field yet) what its address implied: the named
+provider when the URL is that provider's own and the slot keeps its key and
+model there (layer 1), else a protocol from the old address rules, with a
+one-time notice when only the named provider can restore the old behaviour
+(layer 2). All data is synthetic; no network calls are made.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import importlib.util
+import sys
+from pathlib import Path
+
+import pytest
+
+from utils.config_manager.api_protocol_migration import (
+    NOTICES_FIELD,
+    migrate_custom_slot_protocols,
+    normalize_migration_notices,
+)
+
+pytestmark = pytest.mark.unit
+
+REPO = Path(__file__).resolve().parents[2]
+DEEPSEEK = 'https://api.deepseek.com/v1'
+
+
+def _custom(prefix='conversation', url=DEEPSEEK, model='deepseek-v4-flash', key='sk-slot', **extra):
+    cfg = {
+        f'{prefix}ModelProvider': 'custom', f'{prefix}ModelUrl': url,
+        f'{prefix}ModelId': model, f'{prefix}ModelApiKey': key,
+    }
+    cfg.update(extra)
+    return cfg
+
+
+# ---------------------------------------------------------------------------
+# Layer 1: the URL is a built-in provider's own, the slot keeps key and model
+# ---------------------------------------------------------------------------
+
+def test_layer1_switches_to_the_named_provider_and_keeps_url_key_model():
+    cfg = _custom(assistApiKeyDeepseek='sk-slot')
+    assert migrate_custom_slot_protocols(cfg) is True
+    assert cfg['conversationModelProvider'] == 'deepseek'
+    assert cfg['conversationModelApiProtocol'] == ''
+    assert (cfg['conversationModelUrl'], cfg['conversationModelId'], cfg['conversationModelApiKey']) == (
+        DEEPSEEK, 'deepseek-v4-flash', 'sk-slot')
+    assert NOTICES_FIELD not in cfg
+
+
+@pytest.mark.parametrize('book', [None, '', 'sk-other-key'])
+def test_layer1_never_switches_when_the_key_book_would_replace_the_slot_key(book):
+    """A named slot takes its key from the key book (and the settings page writes the book
+    value into the slot), so a slot whose own key is not the book's stays custom."""
+    cfg = _custom(**({'assistApiKeyDeepseek': book} if book is not None else {}))
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['conversationModelProvider'] == 'custom'
+    assert cfg['conversationModelApiProtocol'] == ''
+    assert cfg[NOTICES_FIELD] == [{'slot': 'conversation', 'provider': 'deepseek'}]
+
+
+def test_layer1_needs_a_slot_key():
+    cfg = _custom(key='', assistApiKeyDeepseek='')
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['conversationModelProvider'] == 'custom'
+
+
+def test_layer1_keeps_the_region_the_slot_is_on():
+    us = 'https://dashscope-us.aliyuncs.com/compatible-mode/v1'
+    # Without a pin the named provider would move the slot to its primary (intl) region.
+    cfg = _custom(url=us, model='qwen3.8-flash', assistApiKeyQwenIntl='sk-slot')
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['conversationModelProvider'] == 'custom'
+    assert cfg['conversationModelApiProtocol'] == 'dashscope'
+    # Pinned on that region: the named provider keeps it.
+    cfg = _custom(url=us, model='qwen3.8-flash', assistApiKeyQwenIntl='sk-slot',
+                  resolvedProviderUrls={'assist:qwen_intl': us})
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['conversationModelProvider'] == 'qwen_intl'
+
+
+def test_layer1_fixed_model_provider_only_with_its_own_model():
+    kimi = 'https://api.kimi.com/coding'
+    cfg = _custom(url=kimi, model='kimi-for-coding', assistApiKeyKimiCode='sk-slot')
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['conversationModelProvider'] == 'kimi_code'
+    cfg = _custom(url=kimi, model='some-other-model', assistApiKeyKimiCode='sk-slot')
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['conversationModelProvider'] == 'custom'
+    # The Messages API is kept; the coding User-Agent needs the named provider.
+    assert cfg['conversationModelApiProtocol'] == 'anthropic'
+    assert cfg[NOTICES_FIELD] == [{'slot': 'conversation', 'provider': 'kimi_code'}]
+
+
+def test_layer1_ignores_subscription_only_and_free_providers():
+    cfg = _custom(url='https://www.lanlan.tech/text/v1', model='free-model', key='free-access')
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['conversationModelProvider'] == 'custom'
+
+
+# ---------------------------------------------------------------------------
+# Layer 2: the old address rules pick a protocol (and a notice)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('url,protocol,notice', [
+    ('https://api.anthropic.com/v1', 'anthropic', None),
+    ('https://api.kimi.com/coding', 'anthropic', 'kimi_code'),
+    ('https://api.kimi.ai/coding/', 'anthropic', 'kimi_code'),
+    ('https://generativelanguage.googleapis.com/v1beta/openai/', 'gemini', None),
+    ('https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/l/endpoints/openapi', 'gemini', None),
+    ('https://dashscope.aliyuncs.com/compatible-mode/v1', 'dashscope', None),
+    ('https://dashscope-intl.aliyuncs.com/compatible-mode/v1', 'dashscope', None),
+    ('https://coding.dashscope.aliyuncs.com/v1', 'dashscope', None),
+    ('https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', 'dashscope', None),
+    ('https://ws123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'dashscope', None),
+    ('https://relay.example.test/dashscope.aliyuncs.com/compatible-mode/v1', 'dashscope', None),
+    ('https://api.deepseek.com/v1', '', 'deepseek'),
+    ('https://relay.example.test/api.deepseek.com/v1', '', 'deepseek'),
+    ('https://open.bigmodel.cn/api/paas/v4', '', 'glm'),
+    ('https://api.z.ai/api/paas/v4', '', 'glm'),
+    ('https://api.siliconflow.cn/v1', '', 'silicon'),
+    ('https://api.siliconflow.com/v1', '', 'silicon'),
+    ('https://api.moonshot.cn/v1', '', 'kimi'),
+    ('https://opencode.ai/inference/go/openai/v1', '', 'opencode_go'),
+    ('https://opencode.ai/zen/v1', '', 'opencode_go'),
+    ('https://router.requesty.ai/v1', '', 'requesty'),
+    ('https://router.eu.requesty.ai/v1', '', 'requesty'),
+    ('https://api.opper.ai/v3/compat', '', 'opper'),
+    ('https://api.orcarouter.ai/v1', '', 'orcarouter'),
+    ('https://api.atlascloud.ai/v1', '', 'atlascloud'),
+    ('https://api.martllm.com/v1', '', 'martllm'),
+    ('https://tokenhub.tencentmaas.com/plan/v3', '', 'tencent_token_plan'),
+    ('https://ollama.com/v1', '', 'ollama_cloud'),
+    ('https://openrouter.ai/api/v1', '', 'openrouter'),
+    ('https://api.openai.com/v1', '', 'openai'),
+    ('https://ark.cn-beijing.volces.com/api/v3', '', 'doubao'),
+    ('https://ark.cn-beijing.volces.com/api/v1/systemone', '', 'doubao'),
+    ('https://api.stepfun.com/v1', '', 'step'),
+    ('https://relay.example.test/api.anthropic.com/v1', '', 'claude'),
+    # Rows that behaved like no row at all, and unknown addresses: silently "".
+    ('https://api.stepfun.com/step_plan/v1', '', None),
+    ('https://ark.cn-beijing.volces.com/api/coding/v3', '', None),
+    ('https://api.x.ai/v1', '', None),
+    ('http://127.0.0.1:8080/v1', '', None),
+    ('https://llm.example.test/v1', '', None),
+])
+def test_layer2_maps_every_recognised_legacy_address(url, protocol, notice):
+    cfg = _custom(url=url, model='m')
+    assert migrate_custom_slot_protocols(cfg) is True
+    assert cfg['conversationModelProvider'] == 'custom'
+    assert cfg['conversationModelApiProtocol'] == protocol
+    assert cfg.get(NOTICES_FIELD, []) == ([{'slot': 'conversation', 'provider': notice}] if notice else [])
+
+
+def test_custom_slot_without_an_address_gets_the_default_silently():
+    cfg = {'decisionModelProvider': 'custom', 'decisionModelUrl': '', 'decisionModelId': ''}
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['decisionModelApiProtocol'] == '' and NOTICES_FIELD not in cfg
+
+
+# ---------------------------------------------------------------------------
+# Scope, idempotence, notices
+# ---------------------------------------------------------------------------
+
+def test_only_custom_text_slots_with_the_field_missing():
+    cfg = {
+        **_custom('memory', url='https://api.anthropic.com/v1', memoryModelApiProtocol=''),  # user's "" kept
+        **_custom('agent', url='https://api.anthropic.com/v1', agentModelApiProtocol='chat_template'),
+        'recognitionModelProvider': 'deepseek', 'recognitionModelUrl': DEEPSEEK,
+        'visionModelProvider': 'custom', 'visionModelUrl': 'https://api.anthropic.com/v1',
+        'ttsModelProvider': 'custom', 'ttsModelUrl': 'https://dashscope.aliyuncs.com/api/v1',
+    }
+    before = copy.deepcopy(cfg)
+    assert migrate_custom_slot_protocols(cfg) is False
+    assert cfg == before
+
+
+def test_every_text_slot_prefix_is_migrated():
+    from config.providers import API_PROTOCOL_SLOT_PREFIXES
+
+    cfg = {}
+    for prefix in API_PROTOCOL_SLOT_PREFIXES:
+        cfg.update(_custom(prefix, url='https://api.anthropic.com/v1', model='claude-sonnet-5-5'))
+    migrate_custom_slot_protocols(cfg)
+    assert {cfg[f'{p}ModelApiProtocol'] for p in API_PROTOCOL_SLOT_PREFIXES} == {'anthropic'}
+
+
+def test_idempotent_and_notice_recorded_once():
+    cfg = {**_custom(), **_custom('memory', url='https://api.moonshot.cn/v1', model='kimi-k3')}
+    assert migrate_custom_slot_protocols(cfg) is True
+    first = copy.deepcopy(cfg)
+    assert migrate_custom_slot_protocols(cfg) is False
+    assert cfg == first
+    assert cfg[NOTICES_FIELD] == [
+        {'slot': 'conversation', 'provider': 'deepseek'}, {'slot': 'memory', 'provider': 'kimi'},
+    ]
+
+
+def test_existing_notices_are_kept_and_not_duplicated():
+    cfg = {**_custom(), NOTICES_FIELD: [{'slot': 'conversation', 'provider': 'deepseek'}, 'junk']}
+    migrate_custom_slot_protocols(cfg)
+    assert cfg[NOTICES_FIELD] == [{'slot': 'conversation', 'provider': 'deepseek'}]
+
+
+def test_notice_normalization():
+    assert normalize_migration_notices(None) == []
+    assert normalize_migration_notices([
+        {'slot': 'conversation', 'provider': 'deepseek'}, {'slot': 'conversation', 'provider': 'deepseek'},
+        {'slot': 'tts', 'provider': 'x'}, {'slot': 'memory'}, 7,
+    ]) == [{'slot': 'conversation', 'provider': 'deepseek'}]
+
+
+def test_non_dict_input_is_left_alone():
+    assert migrate_custom_slot_protocols(None) is False
+    assert migrate_custom_slot_protocols([]) is False
+
+
+# ---------------------------------------------------------------------------
+# Readers, startup persistence, the settings page round trip
+# ---------------------------------------------------------------------------
+
+@pytest.fixture()
+def config_manager(clean_user_data_dir):
+    from utils.config_manager import get_config_manager, read_cache
+
+    cm = get_config_manager('N.E.K.O')
+    cm.config_dir.mkdir(parents=True, exist_ok=True)
+    path = cm.config_dir / 'core_config.json'
+    saved = path.read_bytes() if path.exists() else None
+    try:
+        yield cm
+    finally:
+        if saved is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(saved)
+        cm._core_config_cache = None
+        read_cache.invalidate()
+
+
+def _write(cm, data):
+    cm.save_json_config('core_config.json', data)
+    cm._core_config_cache = None
+
+
+_BASE = {'coreApi': 'qwen', 'assistApi': 'qwen', 'coreApiKey': 'sk-core', 'assistApiKeyQwen': 'sk-core',
+         'enableCustomApi': True}
+
+
+def test_readers_see_the_migration_before_it_is_persisted(config_manager):
+    _write(config_manager, {**_BASE, **_custom(assistApiKeyDeepseek='sk-slot'),
+                            **_custom('memory', url='https://api.anthropic.com/v1', model='claude-sonnet-5-5')})
+    conv = config_manager.get_model_api_config('conversation')
+    assert conv['api_protocol'] == 'deepseek' and conv['api_key'] == 'sk-slot'
+    memory = config_manager.get_model_api_config('memory')
+    assert (memory['provider_type'], memory['api_protocol']) == ('anthropic', 'anthropic')
+    # Nothing written yet.
+    assert 'conversationModelApiProtocol' not in config_manager.load_json_config('core_config.json', {})
+
+
+def test_startup_persists_once(config_manager):
+    _write(config_manager, {**_BASE, **_custom(url='https://api.moonshot.cn/v1', model='kimi-k3')})
+    assert config_manager.migrate_renamed_tiers() is True
+    saved = config_manager.load_json_config('core_config.json', {})
+    assert saved['conversationModelApiProtocol'] == ''
+    assert saved[NOTICES_FIELD] == [{'slot': 'conversation', 'provider': 'kimi'}]
+    assert config_manager.migrate_renamed_tiers() is False
+    assert config_manager.load_json_config('core_config.json', {}) == saved
+
+
+def test_a_failed_persist_is_harmless(config_manager, monkeypatch):
+    from utils.config_manager import core_config as cc
+
+    _write(config_manager, {**_BASE, **_custom(url='https://api.anthropic.com/v1', model='claude-sonnet-5-5')})
+
+    def _fail(*_a, **_k):
+        raise OSError('locked')
+
+    monkeypatch.setattr(cc, 'update_json_config', _fail)
+    monkeypatch.setattr(cc, '_OPENCLAW_MIGRATION_RETRY_DELAY_S', 0)
+    assert config_manager.migrate_renamed_tiers() is False
+    assert config_manager.get_model_api_config('conversation')['api_protocol'] == 'anthropic'
+
+
+@pytest.fixture()
+def core_config_router(monkeypatch):
+    from main_routers.config_router import core_config
+
+    async def _noop(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(core_config, 'get_session_manager', lambda: {})
+    monkeypatch.setattr(core_config, 'get_initialize_character_data', lambda: _noop)
+    monkeypatch.setattr(core_config, 'ensure_default_yui_voice_for_free_api', _noop)
+    monkeypatch.setattr(core_config, '_auto_resolve_provider_urls_for_save', _noop)
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, *args, **kwargs):
+            return None
+
+    import httpx
+
+    monkeypatch.setattr(httpx, 'AsyncClient', _FakeAsyncClient)
+    return core_config
+
+
+class _FakeRequest:
+    def __init__(self, payload):
+        from types import SimpleNamespace
+
+        from starlette.datastructures import Headers
+
+        from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
+
+        self._payload = payload
+        self.method = 'POST'
+        self.base_url = 'http://testserver/'
+        self.url = SimpleNamespace(path='/api/config/core_api')
+        self.headers = Headers({'content-type': 'application/json', 'origin': 'http://testserver',
+                                'x-csrf-token': AUTOSTART_CSRF_TOKEN})
+
+    async def json(self):
+        return self._payload
+
+
+def test_settings_page_shows_the_notice_once_and_save_clears_it(config_manager, core_config_router):
+    _write(config_manager, {**_BASE, **_custom(url='https://api.moonshot.cn/v1', model='kimi-k3')})
+    shown = asyncio.run(core_config_router.get_core_config_api())
+    assert shown['apiProtocolMigrationNotices'] == [{'slot': 'conversation', 'provider': 'kimi'}]
+    assert shown['conversationModelApiProtocol'] == ''
+    payload = {k: v for k, v in shown.items() if k not in ('success', 'error')}
+    payload['apiProtocolMigrationNotices'] = []
+    assert asyncio.run(core_config_router.update_core_config(_FakeRequest(payload)))['success'] is True
+    saved = config_manager.load_json_config('core_config.json', {})
+    assert NOTICES_FIELD not in saved
+    assert saved['conversationModelApiProtocol'] == '' and saved['conversationModelApiKey'] == 'sk-slot'
+    # A user's "" is never migrated again, and no notice comes back.
+    assert asyncio.run(core_config_router.get_core_config_api())['apiProtocolMigrationNotices'] == []
+
+
+def test_save_accepts_the_new_protocol_values(config_manager, core_config_router):
+    _write(config_manager, {**_BASE, **_custom(url='https://gateway.example.test/v1', model='m')})
+    shown = asyncio.run(core_config_router.get_core_config_api())
+    payload = {k: v for k, v in shown.items() if k not in ('success', 'error')}
+    for value in ('anthropic', 'gemini', 'dashscope', 'chat_template', 'bogus'):
+        payload['conversationModelApiProtocol'] = value
+        assert asyncio.run(core_config_router.update_core_config(_FakeRequest(payload)))['success'] is True
+        saved = config_manager.load_json_config('core_config.json', {})
+        assert saved['conversationModelApiProtocol'] == ('' if value == 'bogus' else value)
+
+
+# ---------------------------------------------------------------------------
+# After migration the requests are what the address used to give them
+# ---------------------------------------------------------------------------
+
+def _dialect_tests():
+    spec = importlib.util.spec_from_file_location(
+        '_dialect_reference', REPO / 'tests/unit/test_api_dialect_by_provider.py')
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault('_dialect_reference', module)
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.mark.parametrize('provider', ['deepseek', 'glm', 'silicon', 'kimi', 'qwen', 'opper', 'atlascloud',
+                                      'orcarouter', 'requesty', 'martllm', 'openai', 'doubao', 'step'])
+def test_layer1_requests_equal_the_old_address_requests(config_manager, provider):
+    from utils.api_config_loader import get_assist_api_profiles, get_config
+
+    ref = _dialect_tests()
+    url = get_assist_api_profiles()[provider]['OPENROUTER_URL']
+    field = get_config()['api_key_registry'][provider]['config_field']
+    _write(config_manager, {**_BASE, **_custom(url=url, model='m', key='sk-slot'), field: 'sk-slot'})
+    cfg = config_manager.get_model_api_config('conversation')
+    assert (cfg['api_protocol'], cfg['base_url'], cfg['api_key']) == (provider, url, 'sk-slot')
+    assert not ref._mismatches(cfg['api_protocol'], url)
+
+
+@pytest.mark.parametrize('url,body_cache', [
+    ('https://api.anthropic.com/v1', True),
+    ('https://generativelanguage.googleapis.com/v1beta/openai/', True),
+    ('https://dashscope.aliyuncs.com/compatible-mode/v1', False),
+    ('https://dashscope-intl.aliyuncs.com/compatible-mode/v1', False),
+])
+def test_layer2_requests_equal_the_old_address_requests(config_manager, url, body_cache):
+    """No key in the key book: the slot stays custom with the protocol its address implied.
+    Everything the official address got is kept, except DashScope body-level cache_control."""
+    from utils.genai_route import is_native_genai_route
+    from utils.llm_client import ChatAnthropic, create_chat_llm
+    from utils.config_manager import legacy_endpoint_dialect as legacy
+
+    ref = _dialect_tests()
+    _write(config_manager, {**_BASE, 'assistApiKeyQwen': '', **_custom(url=url, model='qwen3.8-flash')})
+    cfg = config_manager.get_model_api_config('conversation')
+    assert not ref._mismatches(cfg['api_protocol'], url, body_cache=body_cache)
+    assert is_native_genai_route('m', url, dialect=cfg['api_protocol']) is legacy.legacy_is_native_genai_url(url)
+    llm = create_chat_llm(cfg['model'], cfg['base_url'], cfg['api_key'], provider_type=cfg['provider_type'],
+                          api_protocol=cfg['api_protocol'])
+    try:
+        assert isinstance(llm, ChatAnthropic) is legacy.legacy_is_anthropic_endpoint(url)
+        if isinstance(llm, ChatAnthropic):
+            assert llm.base_url == legacy.legacy_normalize_anthropic_sdk_base_url(url)
+    finally:
+        llm.close()

@@ -831,7 +831,9 @@ def test_production_request_paths_do_not_import_the_legacy_module():
         rel = path.relative_to(REPO).as_posix()
         if rel.startswith(('.venv/', 'tests/', 'plugin/tests/', 'docs/', 'scripts/')) or '/tests/' in rel:
             continue
-        if rel == 'utils/config_manager/legacy_endpoint_dialect.py':
+        if rel in ('utils/config_manager/legacy_endpoint_dialect.py',
+                   # The one-time config migration is what the old rules are kept for.
+                   'utils/config_manager/api_protocol_migration.py'):
             continue
         text = path.read_text(encoding='utf-8', errors='ignore')
         if re.search(r'^\s*(from\s+\S*legacy_endpoint_dialect\s+import|import\s+\S*legacy_endpoint_dialect'
