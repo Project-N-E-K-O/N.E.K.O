@@ -237,6 +237,71 @@ async def test_resting_commission_keeps_usage_refusal_in_same_process(hosts, tmp
     assert host.task_agents._winding_up == {}
 
 
+async def test_budget_callback_persists_wind_up_left_on_refusal_and_each_step(hosts, tmp_path, monkeypatch):
+    """Real _cb_budget refusal and each _wind_up_step decrement persist wind_up_left while still working."""
+    monkeypatch.setattr(settings, "TASK_AGENT_USAGE_LIMIT_TOKENS", 1_000)
+    monkeypatch.setattr(settings, "TASK_AGENT_USAGE_WIND_UP_REQUESTS", 3)
+
+    entered = [asyncio.Event(), asyncio.Event(), asyncio.Event()]
+    gates = [_gate(), _gate(), _gate()]
+
+    def _pause(idx: int) -> Any:
+        async def _wait() -> None:
+            entered[idx].set()
+            await gates[idx][1]()
+
+        return _wait
+
+    llm = ScriptedLLM(
+        [
+            [call("glob", {"pattern": "*.a"}, "call-1"), _used(900, 200), finish("tool_calls")],
+            [_pause(0), call("glob", {"pattern": "*.b"}, "call-2"), _used(100, 10), finish("tool_calls")],
+            [_pause(1), call("glob", {"pattern": "*.c"}, "call-3"), _used(100, 10), finish("tool_calls")],
+            [_pause(2), call("glob", {"pattern": "*.d"}, "call-4"), _used(100, 10), finish("tool_calls")],
+            [call("glob", {"pattern": "*.e"}, "call-5"), _used(100, 10), finish("tool_calls")],
+        ]
+    )
+    host = _host(hosts, tmp_path, llm)
+    cid = (await _dispatch(host, "tidy the folder")).commission_id
+
+    question = await _asked(host, cid)
+    assert question["category"] == "usage_limit"
+    assert await host.answer(cid, "no", choice="deny")
+
+    # Request 2 is the 1st of 3 wind-up requests: DB wind_up_left must be persisted as 2 while working.
+    await wait_until(lambda: entered[0].is_set(), what="first wind-up request entering")
+    row_step1 = await host.ledger.get(cid)
+    assert row_step1 is not None and row_step1.status == "working"
+    assert row_step1.usage_refused == 1 and row_step1.wind_up_left == 2
+    assert host.task_agents._winding_up[cid] == 2
+    gates[0][0].set()
+
+    # Request 3 is the 2nd of 3 wind-up requests: _wind_up_step must persist wind_up_left == 1.
+    await wait_until(lambda: entered[1].is_set(), what="second wind-up request entering")
+    row_step2 = await host.ledger.get(cid)
+    assert row_step2 is not None and row_step2.status == "working"
+    assert row_step2.usage_refused == 1 and row_step2.wind_up_left == 1
+    assert host.task_agents._winding_up[cid] == 1
+    gates[1][0].set()
+
+    # Request 4 is the 3rd of 3 wind-up requests: _wind_up_step must persist wind_up_left == 0.
+    await wait_until(lambda: entered[2].is_set(), what="third wind-up request entering")
+    row_step3 = await host.ledger.get(cid)
+    assert row_step3 is not None and row_step3.status == "working"
+    assert row_step3.usage_refused == 1 and row_step3.wind_up_left == 0
+    assert host.task_agents._winding_up[cid] == 0
+    gates[2][0].set()
+
+    # Before request 5, _wind_up_step sees 0 left and ends the commission as blocked.
+    blocked = await wait_status(host, cid, "blocked")
+    await let_go(host)
+    assert len(llm.requests) == 4
+    assert blocked.status_reason == _USAGE_REASON
+    assert blocked.usage_refused == 0 and blocked.wind_up_left is None
+    assert host.task_agents._refused_more == set()
+    assert host.task_agents._winding_up == {}
+
+
 async def test_resting_commission_keeps_wind_up_left_across_host_restart(hosts, tmp_path, monkeypatch):
     """Persisted usage_refused and wind_up_left survive rest + host restart with exact remaining steps."""
     monkeypatch.setattr(settings, "TASK_AGENT_USAGE_LIMIT_TOKENS", 1_000)

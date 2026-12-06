@@ -1310,10 +1310,16 @@ class BillingUsageMixin:
 
     def _usage_settled(self, commission: Commission) -> None:
         """Forget what was noted of the usage of a commission that is over: whether more was refused for it."""
-        self._winding_up.pop(commission.id, None)
-        if commission.parent_id is None:
-            self._refused_more.discard(commission.id)
-            self._usage_asks.pop(commission.id, None)
+        winding_up = getattr(self, "_winding_up", None)
+        if winding_up is not None:
+            winding_up.pop(commission.id, None)
+        if getattr(commission, "parent_id", None) is None:
+            refused = getattr(self, "_refused_more", None)
+            if refused is not None:
+                refused.discard(commission.id)
+            asks = getattr(self, "_usage_asks", None)
+            if asks is not None:
+                asks.pop(commission.id, None)
 
     async def _persist_usage_refusal(self, commission_id: str, *, wind_up_left: int | None = None) -> None:
         """Best-effort ledger write of usage refusal and optional remaining wind-up count."""
@@ -1585,19 +1591,23 @@ class BillingUsageMixin:
                 return None
         if session.wind_up_left is None:
             persisted_left = self._winding_up.get(commission_id)
-            if persisted_left is None and not session.wind_up_hydrated:
+            if persisted_left is None and not getattr(session, "wind_up_hydrated", False):
                 current_commission = await self._ledger.get(commission_id)
                 if self._sessions.get(commission_id) is not session or session.closing:
                     return None
                 session.wind_up_hydrated = True
+                commission_wind_up = getattr(current_commission, "wind_up_left", None)
                 if (
                     current_commission is not None
-                    and current_commission.status == "working"
-                    and current_commission.wind_up_left is not None
+                    and getattr(current_commission, "status", None) == "working"
+                    and commission_wind_up is not None
                 ):
-                    persisted_left = current_commission.wind_up_left
+                    persisted_left = commission_wind_up
                     self._winding_up[commission_id] = persisted_left
-                    if current_commission.parent_id is None and current_commission.usage_refused:
+                    if (
+                        getattr(current_commission, "parent_id", None) is None
+                        and getattr(current_commission, "usage_refused", 0)
+                    ):
                         self._refused_more.add(commission_id)
             if persisted_left is not None:
                 # More of a round in which it was told to hand over, in a
