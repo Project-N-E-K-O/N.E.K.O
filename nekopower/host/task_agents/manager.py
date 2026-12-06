@@ -675,19 +675,21 @@ class TaskAgentManager(
 
         return TASK_AGENT_MAX_CONCURRENT
 
-    async def _read_limit(self) -> bool:
-        """Read the places anew, temporary ``limit_bonuses`` counted in; return whether there are more.
+    async def _read_limit(self, *, give_out: bool = True) -> None:
+        """Read the places anew, temporary ``limit_bonuses`` counted in.
 
-        Read where commissions are given places (``submit``, ``_start_next``),
-        before anything is looked at there: ``limit`` stays what was read last
-        for the looks that cannot wait. A bonus that runs out is seen at the
-        next of these; what is at work then goes on, and nothing more starts
-        until fewer are. Without governance, or when it cannot be read, the
-        default holds.
+        Read wherever a commission is given a place (``submit``,
+        ``_start_next``, ``_take_up_again``, ``_carry_on_in_copy``,
+        ``_beside``), before the looks there that nothing awaited may come
+        between: ``limit`` stays what was read last for the looks that cannot
+        wait. A bonus that runs out is seen at the next of these; what is at
+        work then goes on, and nothing more starts until fewer are. Without
+        governance, or when it cannot be read, the default holds. With
+        ``give_out``, places more than before go to those queued as well.
         """
         if self._max_concurrent is not None:
             # Set by whoever made the manager: no raise counts.
-            return False
+            return
         before = self.limit
         governance = self._governance
         most: int | None = None
@@ -697,7 +699,8 @@ class TaskAgentManager(
             except Exception:  # noqa: BLE001 - fall back to the default
                 logger.debug("reading the places of task agents failed; using the default", exc_info=True)
         self._governed_most = most
-        return self.limit > before
+        if give_out and self.limit > before and self._queue and not self._closed:
+            self._spawn(self._start_next())
 
     @property
     def running(self) -> list[str]:
@@ -1627,10 +1630,8 @@ class TaskAgentManager(
                     except Exception:  # noqa: BLE001 - finalizer never masks launch outcome
                         logger.warning("launch result callback failed for %s", commission.id, exc_info=True)
                 return False
-        # Before the looks below, which nothing awaited may come between. More
-        # places than before go to those queued as well.
-        if await self._read_limit() and self._queue and not self._closed:
-            self._spawn(self._start_next())
+        # Before the looks below, which nothing awaited may come between.
+        await self._read_limit()
         if self._closed:
             self._candidates.pop(commission.id, None)
             self._excerpts.pop(commission.id, None)
@@ -3948,7 +3949,7 @@ class TaskAgentManager(
         # Those found, on a second look, to have to wait for another that changes files in their project.
         waits: set[str] = set()
         # How many places there are now, temporary raises counted in.
-        await self._read_limit()
+        await self._read_limit(give_out=False)
         # A session a commission waits for while the user is asked about it may have come free:
         # what is asked is taken back, and nothing starts in that session until that is seen
         # to. Before places are looked at: taken back though none is free for it to start at.
@@ -6811,6 +6812,8 @@ class TaskAgentManager(
         # process has not had the commission in hand before.
         if not await self._know_session(commission_id) or self._closed:
             return False
+        # Before the looks below, which nothing awaited may come between.
+        await self._read_limit()
         if still_wanted is not None and not still_wanted():
             # Stopped while the ledger was read.
             return False

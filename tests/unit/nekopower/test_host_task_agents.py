@@ -396,6 +396,33 @@ async def test_a_raise_of_the_places_lets_more_work_at_once_until_it_runs_out(ho
     await wait_status(host, late[5].id, "done")
 
 
+async def test_one_taken_up_again_after_a_raise_ran_out_waits_for_a_place(hosts, tmp_path):
+    import time
+
+    release, wait = _gate()
+    host = _host(hosts, tmp_path, lambda spec: ScriptedLLM([[wait, say("done"), finish()]]))
+    agents = host.task_agents
+    for year in range(2010, 2020):
+        await agents.submit(await _filed(host, f"sort the photos of {year}"))
+    assert len(agents.running) == 10
+    await host.governance.apply_limit_bonus(
+        limit_key="task_agent_max_concurrent", delta=5.0, duration_hours=1.0, reason="a busy afternoon"
+    )
+    await agents._read_limit()
+    assert agents.limit == 15
+    # The raise runs out with nothing handed over since: the places last read are fifteen still.
+    later = time.time() + 2 * 3600.0
+    host.governance._clock = lambda: later
+    blocked = await _filed(host, "back up the notes")
+    await host.ledger.transition(blocked.id, "working", reason="test")
+    await host.ledger.transition(blocked.id, "blocked", reason="test")
+
+    assert await agents.tell(blocked.id, "try again") is True
+    assert agents.queued == [blocked.id] and len(agents.running) == 10
+    release.set()
+    await wait_status(host, blocked.id, "done", timeout=10)
+
+
 async def test_the_places_stay_the_default_when_governance_cannot_be_read(hosts, tmp_path, monkeypatch):
     host = _host(hosts, tmp_path, ScriptedLLM())
     agents = host.task_agents
