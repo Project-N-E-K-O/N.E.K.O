@@ -211,18 +211,23 @@ def test_windows_lock_directory_inherits_the_temp_acl(tmp_path, monkeypatch):
     A process run as administrator makes the Administrators group the owner of what it
     creates, and a normal launch of the same account holds that group deny-only.
     """
+    import win32security  # pywin32, a Windows dependency of the project.
+
+    se_dacl_protected, inherited_ace = 0x1000, 0x10
     monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
     lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
     with lock:
         directory = os.path.dirname(lock._file.lock_file)
-    script = ("$a = Get-Acl -LiteralPath $env:NEKO_LOCK_DIR; "
-              "'{0} {1}' -f $a.AreAccessRulesProtected, @($a.Access | Where-Object { -not $_.IsInherited }).Count")
-    result = subprocess.run(
-        ['powershell', '-NoProfile', '-NonInteractive', '-Command', script],
-        capture_output=True, text=True, check=True, env=dict(os.environ, NEKO_LOCK_DIR=directory),
+    # GetNamedSecurityInfo, not GetFileSecurity: the latter drops the INHERITED_ACE flag.
+    descriptor = win32security.GetNamedSecurityInfo(
+        directory, win32security.SE_FILE_OBJECT, win32security.DACL_SECURITY_INFORMATION,
     )
+    control, _ = descriptor.GetSecurityDescriptorControl()
+    dacl = descriptor.GetSecurityDescriptorDacl()
+    ace_flags = [dacl.GetAce(index)[0][1] for index in range(dacl.GetAceCount())]
     # Every rule inherited from TEMP, none of the protected SYSTEM/Administrators/OWNER RIGHTS set.
-    assert result.stdout.split() == ['False', '0'], result.stdout
+    assert not control & se_dacl_protected
+    assert ace_flags and all(flags & inherited_ace for flags in ace_flags), ace_flags
 
 
 @pytest.mark.skipif(sys.platform != 'win32', reason='Windows junctions')
