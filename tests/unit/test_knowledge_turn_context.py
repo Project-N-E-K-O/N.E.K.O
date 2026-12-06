@@ -334,27 +334,36 @@ async def test_many_close_knowledge_cards_do_not_crowd_out_the_corpus_leader(tmp
         await service.stop()
 
 
-async def test_a_background_is_never_served_for_a_later_snapshot():
-    from types import SimpleNamespace
-
+async def test_a_background_is_never_served_for_other_rows_of_the_pack():
     from services.knowledge.passive import Calibration
+    from services.knowledge.retrieval import pack_semantic_matches
+    from services.knowledge.store import VectorSnapshot
 
     calibration = Calibration()
-    calibration._probes.vectors["m"] = np.eye(1, 4, dtype=np.float32)
-    snapshot = SimpleNamespace(
-        model_id="m", pack_ids=("p",), chunk_pack_index=np.zeros(2, dtype=np.int32),
-        matrix=np.eye(2, 4, dtype=np.float32), entry_ids=np.arange(2),
-    )
+    calibration._probes.vectors["m"] = np.tile(np.eye(1, 4, dtype=np.float32), (40, 1))
 
-    async def run_in_thread(fn):
-        return fn()
+    def loaded(entry_ids):
+        return VectorSnapshot(
+            model_id="m", entry_ids=np.asarray(entry_ids, dtype=np.int64), pack_ids=("p",),
+            chunk_pack_index=np.zeros(2, dtype=np.int32), matrix=np.eye(2, 4, dtype=np.float32),
+            chunk_indexes=np.zeros(2, dtype=np.int32),
+        )
 
-    assert calibration.background(snapshot, (1, "m"), ["p"], "knowledge", run_in_thread) is None
+    async def run_in_thread(fn, *args):
+        return fn(*args)
+
+    def materials(snapshot):
+        query = np.array([1, 0, 0, 0], dtype=np.float32)
+        return pack_semantic_matches(snapshot, query, pack_ids=["p"], leaders=1).materials
+
+    first = loaded([1, 2])
+    assert calibration.backgrounds(first, materials(first), run_in_thread) == {}
     await asyncio.gather(*calibration._tasks)
-    assert ((1, "m"), "m", "knowledge", ("p",), hash(frozenset())) in calibration._backgrounds
-    # The next snapshot (same shape, maybe even the same object id) is a new
-    # generation: no stale answer, a fresh computation instead.
-    assert calibration.background(snapshot, (2, "m"), ["p"], "knowledge", run_in_thread) is None
+    assert "p" in calibration.backgrounds(first, materials(first), run_in_thread)
+    # The pack was replaced: same shape (maybe even the same object id), but
+    # other entries. No stale answer, a fresh computation instead.
+    replaced = loaded([3, 4])
+    assert calibration.backgrounds(replaced, materials(replaced), run_in_thread) == {}
 
 
 def test_a_token_dense_title_and_summary_stay_within_the_card_budget():
@@ -425,29 +434,35 @@ async def test_failed_probe_embedding_backs_off_before_retrying():
 
 
 async def test_a_disabled_card_stays_out_of_the_calibration_background():
-    from types import SimpleNamespace
-
     from services.knowledge.passive import Calibration
+    from services.knowledge.retrieval import pack_semantic_matches
+    from services.knowledge.store import VectorSnapshot
 
     calibration = Calibration()
     calibration._probes.vectors["m"] = np.tile(np.eye(1, 4, dtype=np.float32), (40, 1))
-    snapshot = SimpleNamespace(
-        model_id="m", pack_ids=("p",), chunk_pack_index=np.zeros(2, dtype=np.int32),
+    snapshot = VectorSnapshot(
+        model_id="m", entry_ids=np.array([1, 2], dtype=np.int64), pack_ids=("p",),
+        chunk_pack_index=np.zeros(2, dtype=np.int32),
         # Entry 1 matches every probe exactly; entry 2 matches none.
         matrix=np.array([[1, 0, 0, 0], [0, 1, 0, 0]], dtype=np.float32),
-        entry_ids=np.array([1, 2]),
+        chunk_indexes=np.zeros(2, dtype=np.int32),
     )
 
-    async def run_in_thread(fn):
-        return fn()
+    async def run_in_thread(fn, *args):
+        return fn(*args)
 
-    for excluded in (frozenset(), frozenset({1})):
-        calibration.background(snapshot, (1, "m"), ["p"], "knowledge", run_in_thread, excluded_entry_ids=excluded)
+    query = np.array([1, 0, 0, 0], dtype=np.float32)
+    highs = []
+    # Disabling a card changes neither the snapshot nor its generation: the
+    # rows a background was measured on are part of what names it.
+    for disabled in (frozenset(), frozenset({1})):
+        materials = pack_semantic_matches(
+            snapshot, query, pack_ids=["p"], disabled_entry_ids=disabled, leaders=1,
+        ).materials
+        assert calibration.backgrounds(snapshot, materials, run_in_thread) == {}
         await asyncio.gather(*calibration._tasks)
-    with_card = calibration._backgrounds[((1, "m"), "m", "knowledge", ("p",), hash(frozenset()))]
-    without = calibration._backgrounds[((1, "m"), "m", "knowledge", ("p",), hash(frozenset({1})))]
-    assert with_card.high == pytest.approx(1.0)
-    assert without.high == pytest.approx(0.0)
+        highs.append(calibration.backgrounds(snapshot, materials, run_in_thread)["p"].high)
+    assert highs == [pytest.approx(1.0), pytest.approx(0.0)]
 
 
 

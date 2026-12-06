@@ -332,6 +332,38 @@ def search_tokens(value: object, *, unigrams: bool = False) -> list[str]:
     return tokens
 
 
+MAX_PASSAGE_TERMS = 512
+
+
+def passage_terms(value: object, *, cjk_chars: int, latin_chars: int) -> list[str]:
+    """Distinct fragments long enough to tell one passage from another.
+
+    Every window of ``cjk_chars`` characters inside a CJK run, and every
+    other word with at least ``latin_chars`` letters, in the order they
+    occur and normalized like ``search_tokens``, so each fragment can be
+    looked up in the FTS index as it stands. At most ``MAX_PASSAGE_TERMS``
+    are returned: the callers read chat messages, which are far shorter.
+    """
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    terms: dict[str, None] = {}
+    for run in _TOKEN_RE.findall(text):
+        if _CJK_RUN_RE.match(run):
+            for start in range(len(run) - cjk_chars + 1):
+                terms[run[start:start + cjk_chars]] = None
+        elif sum(1 for ch in run if ch.isalpha()) >= latin_chars:
+            folded = _strip_marks(run)
+            if folded:
+                terms[folded] = None
+        if len(terms) >= MAX_PASSAGE_TERMS:
+            break
+    return list(terms)[:MAX_PASSAGE_TERMS]
+
+
+def passage_view(value: object) -> str:
+    """Text normalized the way ``passage_terms`` normalizes CJK fragments."""
+    return unicodedata.normalize("NFKC", str(value or "")).casefold()
+
+
 def query_tokens(value: object, *, unigrams: bool = False, unglued: bool = False) -> list[str]:
     """Distinct query tokens, at most ``MAX_QUERY_TOKENS`` of them.
 

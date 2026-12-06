@@ -51,7 +51,7 @@ class _KnowledgeVectorsMixin:
             return None
 
     def _vector_snapshot(self) -> tuple[VectorSnapshot | None, tuple[int, str] | None]:
-        """Capture a matrix and its calibration key without yielding between them."""
+        """Capture a matrix and the generation it was loaded for, without yielding between them."""
         return self._vectors, self._vectors_built_for
 
     def _vector_refresh_key(self) -> tuple[int, str] | None:

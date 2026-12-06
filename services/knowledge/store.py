@@ -27,6 +27,7 @@ import hashlib
 import re
 import logging
 import sqlite3
+import threading
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -37,7 +38,15 @@ import numpy as np
 
 from .chunking import MAX_EMBED_CHARS, MAX_HEADER_CHARS, KnowledgeChunk, derive_chunks
 from .models import KnowledgeEntry, KnowledgePack
-from .text import fts_match_expression, loose_surface, search_tokens, strict_surface, title_key
+from .text import (
+    fts_match_expression,
+    is_cjk_token,
+    loose_surface,
+    passage_view,
+    search_tokens,
+    strict_surface,
+    title_key,
+)
 
 # Tags compare like titles: width- and case-insensitive.
 tag_key = title_key
@@ -245,6 +254,8 @@ class KnowledgeStore:
         # longest-name cache (``_name_lengths``) is valid for one generation.
         self._names_generation = 0
         self._name_lengths_cache: tuple[int, tuple[int, int]] | None = None
+        # The connection the reads of one thread share inside ``reading()``.
+        self._shared = threading.local()
 
     # ── connections ─────────────────────────────────────────────────
 
@@ -261,10 +272,32 @@ class KnowledgeStore:
 
     @contextmanager
     def _read(self) -> Iterator[sqlite3.Connection]:
+        shared = getattr(self._shared, "conn", None)
+        if shared is not None:
+            yield shared
+            return
         conn = self._connect()
         try:
             yield conn
         finally:
+            conn.close()
+
+    @contextmanager
+    def reading(self) -> Iterator[None]:
+        """Let this thread's reads inside the block share one connection.
+
+        Each read still sees the database as it is at its own statement;
+        the block only saves opening a connection per read.
+        """
+        if getattr(self._shared, "conn", None) is not None:
+            yield
+            return
+        conn = self._connect()
+        self._shared.conn = conn
+        try:
+            yield
+        finally:
+            self._shared.conn = None
             conn.close()
 
     @contextmanager
@@ -826,6 +859,112 @@ class KnowledgeStore:
                 exclude_ids=exclude_ids,
             )
         return exact, ranked
+
+    def lexical_candidates_by_pack(
+        self,
+        query: str,
+        *,
+        pack_ids: Sequence[str],
+        limit: int,
+        exclude_ids: Collection[int] = (),
+    ) -> tuple[list[int], list[int], dict[str, list[int]]]:
+        """``lexical_candidates``, plus every pack's own BM25 order.
+
+        Returns (exact surface hits, BM25-ranked hits over all of ``pack_ids``,
+        ``{pack_id: its own BM25-ranked hits}``), each list best first and at
+        most ``limit`` long. One scan of the index serves all three: the
+        overall list is cut from the per-pack ones, since anything among the
+        best ``limit`` overall is among the best ``limit`` of its pack.
+        """
+        with self._read() as conn:
+            exact = self._exact_ids(
+                conn, query, pack_ids=pack_ids, include_disabled=False, limit=limit,
+                exclude_ids=exclude_ids,
+            )
+            expression = fts_match_expression(query)
+            if not expression or not pack_ids:
+                return exact, [], {}
+            clause, args = self._pack_clause(pack_ids, False, exclude_ids)
+            rows = conn.execute(
+                "SELECT id, pack_id, score FROM ("
+                " SELECT id, pack_id, score,"
+                "  ROW_NUMBER() OVER (PARTITION BY pack_id ORDER BY score, id) AS position FROM ("
+                "  SELECT f.rowid AS id, e.pack_id AS pack_id, bm25(entries_fts) AS score"
+                "  FROM entries_fts f JOIN entries e ON e.id=f.rowid"
+                f"  WHERE entries_fts MATCH ?{clause}))"
+                " WHERE position <= ? ORDER BY score, id",
+                (expression, *args, limit),
+            ).fetchall()
+        by_pack: dict[str, list[int]] = {}
+        for entry_id, pack_id, _score in rows:
+            by_pack.setdefault(str(pack_id), []).append(int(entry_id))
+        return exact, [int(row[0]) for row in rows[:limit]], by_pack
+
+    def rare_passage_counts(
+        self,
+        terms: Sequence[str],
+        *,
+        pack_groups: Sequence[Sequence[str]],
+        max_entries: int,
+        min_shared: int,
+        exclude_ids: Collection[int] = (),
+    ) -> dict[int, int]:
+        """Entries holding at least ``min_shared`` rare ones of ``terms``.
+
+        ``terms`` come from ``passage_terms``. A term is rare within one of
+        ``pack_groups`` (the packs of one material type) when at most
+        ``max_entries`` enabled entries of that group hold it; the result
+        maps each entry to how many rare terms it holds. ``exclude_ids`` are
+        left out of the result but still count as holders: whether a term is
+        rare must not depend on which cards a session already carries.
+
+        Each term is one phrase lookup in the full-text index. Adjacent
+        bigrams also match across a break ("AB, BC" for "ABC"), so the
+        entries found are checked against their text before they count.
+        """
+        groups = [list(group) for group in pack_groups if group]
+        phrases = {
+            term: f'"{" ".join(tokens)}"'
+            for term in dict.fromkeys(terms)
+            if '"' not in term and (tokens := search_tokens(term))
+        }
+        if not phrases or not groups or min_shared <= 0:
+            return {}
+        excluded = set(exclude_ids)
+        likely: dict[int, list[str]] = {}
+        with self._read() as conn:
+            for group in groups:
+                sql = (
+                    "SELECT f.rowid FROM entries_fts f JOIN entries e ON e.id=f.rowid"
+                    " WHERE entries_fts MATCH ? AND e.disabled=0"
+                    f" AND e.pack_id IN ({','.join('?' for _ in group)}) LIMIT ?"
+                )
+                holders: dict[int, list[str]] = {}
+                for term, phrase in phrases.items():
+                    found = conn.execute(sql, (phrase, *group, max_entries + 1)).fetchall()
+                    if 0 < len(found) <= max_entries:
+                        for row in found:
+                            holders.setdefault(int(row[0]), []).append(term)
+                likely.update(
+                    (entry_id, held) for entry_id, held in holders.items()
+                    if len(held) >= min_shared and entry_id not in excluded
+                )
+            entries = self._fetch(conn, list(likely)) if likely else {}
+        counts: dict[int, int] = {}
+        for entry_id, held in likely.items():
+            entry = entries.get(entry_id)
+            if entry is None:
+                continue
+            parts = [entry.title, entry.summary, entry.content, *entry.tags]
+            for values in entry.terms.values():
+                parts.extend(values)
+            view = passage_view(" ".join(parts))
+            # A word is one token, which the index matched whole; only a CJK
+            # fragment (several tokens) can have matched across a break.
+            shared = sum(1 for term in held if not is_cjk_token(term) or term in view)
+            if shared >= min_shared:
+                counts[entry_id] = shared
+        return counts
 
     def entries_with_tag(self, tag: str, pack_ids: Sequence[str]) -> list[tuple[int, str, str]]:
         """Enabled entries carrying ``tag``: (id, pack_id, title)."""
