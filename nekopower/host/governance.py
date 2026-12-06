@@ -618,6 +618,10 @@ class EvidenceResult:
     text: str = ""
 
 
+class _HostRaisePendingError(RuntimeError):
+    """Another host raise card for the same budget rule is already pending (rolls the new card back)."""
+
+
 class ApprovalValidationConflictError(RuntimeError):
     """Raised when a pending approval fails live CAS pre-validation (e.g. exhausted headroom or expired policy)."""
 
@@ -728,6 +732,10 @@ class GovernanceEngine:
             self._on_requester_wake = on_requester_wake
         if on_budget_changed is not None:
             self._on_budget_changed = on_budget_changed
+
+    async def _notify_budget_changed_tracked(self) -> None:
+        """Run ``_notify_budget_changed`` as a tracked task, so a cancelled caller does not skip it."""
+        await asyncio.shield(self._track_bg_task(self._notify_budget_changed()))
 
     async def _notify_budget_changed(self) -> None:
         """Tell the channel side that held-back messages were made due (``wake_budget_waiters_conn``)."""
@@ -1553,7 +1561,7 @@ class GovernanceEngine:
             }
 
         row = await self._ledger.run(work)
-        await self._notify_budget_changed()
+        await self._notify_budget_changed_tracked()
         return row
 
     async def delete_budget_rule(
@@ -1603,7 +1611,7 @@ class GovernanceEngine:
 
         removed_rule = await self._ledger.run(work)
         if removed_rule:
-            await self._notify_budget_changed()
+            await self._notify_budget_changed_tracked()
         return removed_rule
 
     @staticmethod
@@ -2056,7 +2064,7 @@ class GovernanceEngine:
             }
 
         bonus = await self._ledger.run(work)
-        await self._notify_budget_changed()
+        await self._notify_budget_changed_tracked()
         return bonus
 
     async def get_limit_snapshot(self, scope_key: str = "global") -> dict[str, Any]:
@@ -3289,10 +3297,12 @@ class GovernanceEngine:
         evidence_excerpt: str = "",
         origin_actor_keys: Sequence[str] | None = None,
         payload_extra: dict[str, Any] | None = None,
+        in_transaction: Callable[[sqlite3.Connection, dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
         """Request a temporary numeric limit raise as a single-use ``Q<id>`` approval card.
 
-        ``payload_extra`` adds keys to the card payload (the host marks its own requests with it).
+        ``payload_extra`` adds keys to the card payload (the host marks its own requests with it);
+        ``in_transaction`` is passed on to ``create_approval``.
         """
         clean_key = str(limit_key or "").strip()
         if clean_key in NON_RAISABLE_LIMITS:
@@ -3352,6 +3362,7 @@ class GovernanceEngine:
             evidence_ref=evidence_ref,
             evidence_excerpt=evidence_excerpt,
             dedup_pending=True,
+            in_transaction=in_transaction,
         )
 
     async def request_host_budget_raise(
@@ -3390,7 +3401,8 @@ class GovernanceEngine:
             skip = False
             cards = conn.execute(
                 "SELECT status, created_at, expires_at, payload_json FROM approval_requests "
-                "WHERE kind = 'limit_raise' AND (status = 'pending' OR (status = 'denied' AND created_at >= ?))",
+                "WHERE kind = 'limit_raise' AND (status = 'pending' "
+                "OR (status = 'denied' AND COALESCE(decided_at, created_at) >= ?))",
                 (win_start,),
             ).fetchall()
             for card in cards:
@@ -3430,26 +3442,52 @@ class GovernanceEngine:
         if not math.isfinite(delta) or delta <= 0.0:
             return None
         period = str(rule["period"])
-        # Valid until the rule's window ends: a daily raise lasts to the next UTC midnight (the
-        # default of a raise without a duration); a weekly one for the hours left in the week.
+        # Valid until the rule's window ends (``expires_at``, applied by the approval CAS); the
+        # duration is what the card shows: none for a daily rule ("until UTC 00:00").
+        window_end = _period_window_end(period, now)
         duration_hours: float | None = None
         if period == "weekly":
-            duration_hours = max(1.0 / 60.0, (_period_window_end(period, now) - now) / 3600.0)
+            duration_hours = max(1.0 / 60.0, (window_end - now) / 3600.0)
+
+        def one_pending_per_rule(conn: sqlite3.Connection, card: dict[str, Any]) -> None:
+            # Checked in the card's own transaction: another channel blocked by the same rule
+            # may have opened its host card meanwhile.
+            others = conn.execute(
+                "SELECT payload_json FROM approval_requests WHERE kind = 'limit_raise' AND status = 'pending' "
+                "AND expires_at > ? AND id != ?",
+                (now, str(card.get("id") or "")),
+            ).fetchall()
+            for other in others:
+                try:
+                    other_payload = json.loads(other["payload_json"] or "{}")
+                except Exception:  # noqa: BLE001
+                    continue
+                if (
+                    isinstance(other_payload, dict)
+                    and other_payload.get("requested_by") == "host"
+                    and str(other_payload.get("budget_rule_id") or "") == clean_rule
+                ):
+                    raise _HostRaisePendingError(clean_rule)
+
         reason = (
             f"Budget {clean_rule} ({dimension} per {period}, limit {limit_value:g}) is used up for {clean_slug}; "
             f"{waiting} approved message(s) are waiting for it."
         )
-        return await self.request_limit_raise(
-            limit_key=limit_key,
-            delta=delta,
-            scope_key=scope,
-            duration_hours=duration_hours,
-            reason=reason,
-            lanlan_name=lanlan_name,
-            requester_channel_slug=clean_slug,
-            requester_session_id="",
-            payload_extra={"requested_by": "host", "budget_rule_id": clean_rule},
-        )
+        try:
+            return await self.request_limit_raise(
+                limit_key=limit_key,
+                delta=delta,
+                scope_key=scope,
+                duration_hours=duration_hours,
+                reason=reason,
+                lanlan_name=lanlan_name,
+                requester_channel_slug=clean_slug,
+                requester_session_id="",
+                payload_extra={"requested_by": "host", "budget_rule_id": clean_rule, "expires_at": window_end},
+                in_transaction=one_pending_per_rule,
+            )
+        except _HostRaisePendingError:
+            return None
 
     async def get_approval(self, approval_id: str) -> dict[str, Any] | None:
         """Fetch one ``Q<id>`` approval record by ID with computed ``desktop_only`` flag."""
@@ -3906,6 +3944,12 @@ class GovernanceEngine:
                         return None, f"limit_bonus_exceeds_max_bonus:{spec.max_bonus:g}", False
                     dur = pre_payload.get("duration_hours")
                     exp = _end_of_day_utc(now) if dur is None else now + (float(dur) * 3600.0)
+                    window_end = pre_payload.get("expires_at")
+                    if pre_payload.get("requested_by") == "host" and isinstance(window_end, (int, float)):
+                        # A host raise lasts until the window of the rule that asked for it ends.
+                        if float(window_end) <= now:
+                            return None, "limit_raise_window_passed", False
+                        exp = float(window_end)
                     validated_limit_raise = (lk, scope_key, delta, exp)
                 elif pre_kind == "policy_upsert":
                     try:

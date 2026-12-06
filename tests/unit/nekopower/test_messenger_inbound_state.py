@@ -18,6 +18,8 @@ import pytest
 from config.prompts.prompts_messenger import CHANNEL_TURN_INTERRUPTED_NOTICE
 from nekopower.host.channel import DialogueTurnResult
 from nekopower.host.channel_adapter import _channel_storage_key
+from nekopower.host.governance import GovernanceEngine
+from nekopower.host.inbound_state import INBOUND_STATE_COLUMNS
 from nekopower.host.ledger import Ledger
 from nekopower.host.memory_bridge import MemoryBridge
 from nekopower.host.paths import HostPaths
@@ -345,14 +347,18 @@ async def test_ledger_v20_derives_inbound_state_from_the_legacy_columns(tmp_path
     expired_card = await store_message(ledger, external_message_id="l_old_card", text="old card", **common)
     await ledger.close()
 
-    # Make it look like a v19 ledger: state columns at their defaults, legacy columns and payloads filled.
+    # Turn it into a real v19 ledger: none of the new indexes or columns, legacy columns and payloads filled.
     conn = sqlite3.connect(str(paths.ledger_db()))
     try:
         conn.execute(
-            "UPDATE channel_messages SET status = 'done', next_attempt_at = 0, attempts = 0, "
-            "dispatch_pending = CASE WHEN id = ? THEN 0 ELSE 1 END",
+            "UPDATE channel_messages SET dispatch_pending = CASE WHEN id = ? THEN 0 ELSE 1 END",
             (finished,),
         )
+        for index_name in ("channel_messages_dispatch", "channel_messages_by_approval", "budget_usage_by_lease"):
+            conn.execute(f"DROP INDEX {index_name}")
+        for column_name, _kind in INBOUND_STATE_COLUMNS:
+            conn.execute(f"ALTER TABLE channel_messages DROP COLUMN {column_name}")
+        conn.execute("ALTER TABLE budget_usage_ledger DROP COLUMN lease_token")
         conn.execute(
             "INSERT INTO approval_requests (id, kind, lanlan_name, requester_channel_slug, requester_session_id, "
             "action_kind, target_scope, ultra_high_risk_category, payload_json, reason, evidence_ref, "
@@ -391,9 +397,23 @@ async def test_ledger_v20_derives_inbound_state_from_the_legacy_columns(tmp_path
         s_granted = await message_state(reopened, granted)
         assert s_granted["status"] == "pending" and s_granted["turn_approved_by"] == "Qgrant001"
         assert (await message_state(reopened, finished))["status"] == "done"
-        # A card that already expired parks nothing: the message is re-evaluated like a new one.
+        # Under a card past its expiry the message waits for the expiry sweep, which ends it (T4b).
         s_old = await message_state(reopened, expired_card)
-        assert s_old["status"] == "pending" and s_old["approval_id"] == ""
+        assert s_old["status"] == "awaiting_approval" and s_old["approval_id"] == "Qgone0001"
+        await GovernanceEngine(reopened, clock=lambda: _START).expire_stale_approvals()
+        s_old = await message_state(reopened, expired_card)
+        assert s_old["status"] == "done" and s_old["outcome"] == "approval_expired"
+
+        def schema(conn: sqlite3.Connection) -> tuple[set[str], set[str], set[str]]:
+            msg_cols = {r["name"] for r in conn.execute("PRAGMA table_info(channel_messages)")}
+            usage_cols = {r["name"] for r in conn.execute("PRAGMA table_info(budget_usage_ledger)")}
+            indexes = {r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+            return msg_cols, usage_cols, indexes
+
+        msg_cols, usage_cols, indexes = await reopened.run(schema)
+        assert {name for name, _kind in INBOUND_STATE_COLUMNS} <= msg_cols
+        assert "lease_token" in usage_cols
+        assert {"channel_messages_dispatch", "channel_messages_by_approval", "budget_usage_by_lease"} <= indexes
     finally:
         await reopened.close()
 
@@ -635,5 +655,147 @@ async def test_a_raise_card_that_cannot_be_opened_does_not_affect_the_message(tm
         await _send(host, "m_after_cap", "within budget again")
         await host.channel_adapter.drain_pending_dispatches()
         assert (await state_by_external(host.ledger, "m_after_cap"))["outcome"] == "replied"
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_each_interrupted_claim_resumes_as_itself_and_replies_to_its_inbound_message(tmp_path: Path) -> None:
+    """Two interrupted claims of one channel resume apart: the one in the record gets the note,
+    the other (only quoted by a tool result) gets its batch; the reply never targets a notice."""
+    root = tmp_path / "host"
+    now = [_START]
+    turns = _Turns(record="full")
+    host = await _open_host(root, now, turns)
+    try:
+        common = {
+            "channel_slug": _DM_SLUG, "plugin_id": "qq-bridge", "platform": "qq", "chat_type": "dm",
+            "external_chat_id": "10001", "sender_id": "10001", "lanlan_name": "Xiao8", "created_at": now[0],
+            "interruptions": 1,
+        }
+        a_id = await store_message(host.ledger, external_message_id="m_a", text="first claim text", lease_token="tok_a", **common)
+        b_id = await store_message(host.ledger, external_message_id="m_b", text="second claim text", lease_token="tok_b", **common)
+        notice_id = await store_message(
+            host.ledger, external_message_id="approval_resolved:Qnote0001", direction="system",
+            text="Approval Qnote0001 (note) resolved: approved.", lease_token="tok_a",
+            **{k: v for k, v in common.items() if k != "sender_id"}, sender_id="10001",
+        )
+        _binding, session, _created = await host.ledger.bind_channel_session("Xiao8", "ext_qq_dm", "10001")
+        session_dir = root / "dialogue_sessions" / session.id
+        session_dir.mkdir(parents=True, exist_ok=True)
+        await host.ledger.update_session(session.id, session_dir=str(session_dir))
+        lines = [
+            {"type": "message", "message": {"role": "user", "content": f"[M{a_id}] 10001: first claim text"}},
+            {"type": "message", "message": {"role": "toolResult", "toolName": "search_channel_messages",
+                                            "content": f"[M{b_id}] 10001: second claim text"}},
+        ]
+        (session_dir / "transcript.jsonl").write_text(
+            "".join(json.dumps(line) + chr(10) for line in lines), encoding="utf-8"
+        )
+
+        await host.channel_adapter.recover_pending_inbound()
+        await host.channel_adapter.drain_pending_dispatches()
+        assert turns.prompts[0] == CHANNEL_TURN_INTERRUPTED_NOTICE
+        assert len(turns.prompts) == 2
+        assert "second claim text" in turns.prompts[1] and CHANNEL_TURN_INTERRUPTED_NOTICE not in turns.prompts[1]
+        assert "first claim text" not in turns.prompts[1]
+        for msg_id in (a_id, b_id, notice_id):
+            assert (await message_state(host.ledger, msg_id))["outcome"] == "replied"
+        keys = sorted(r["semantic_key"] for r in await _outbox_rows(host))
+        assert keys == sorted([f"reply:{_DM_SLUG}:M{a_id}", f"reply:{_DM_SLUG}:M{b_id}"])
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_prefilter_pass_that_cannot_be_written_is_retried_with_its_usage_charged(tmp_path: Path) -> None:
+    """The prefilter ran: when its settlement keeps failing the batch is retried, its usage is not dropped."""
+    now = [_START]
+    turns = _Turns()
+    host = await _open_host(tmp_path / "host", now, turns)
+    try:
+        await host.channel_adapter.set_channel_policy(
+            platform="qq", external_chat_id="g1", chat_type="group", authorized=True, lanlan_name="Xiao8",
+            respond_mode="prefilter",
+        )
+        pf_calls: list[int] = []
+
+        async def _yes(_lanlan: str, batch: Any, *, usage_sink: dict[str, Any] | None = None) -> bool:
+            pf_calls.append(len(batch))
+            if usage_sink is not None:
+                usage_sink.update({"invoked": True, "tokens_used": 7, "duration_seconds": 0.2})
+            return True
+
+        host.channel_adapter._prefilter_fn = _yes
+        adapter = host.channel_adapter
+        real_settle = adapter._settle_claim_budget_conn
+        failures = {"n": 0}
+
+        def _settle_fails(conn: Any, plan: Any, claim: Any, **kwargs: Any) -> None:
+            if kwargs.get("charge") is not None and kwargs["charge"].reference_id == "group_prefilter" and failures["n"] < 3:
+                failures["n"] += 1
+                raise sqlite3.OperationalError("database is locked")
+            real_settle(conn, plan, claim, **kwargs)
+
+        adapter._settle_claim_budget_conn = _settle_fails  # type: ignore[method-assign]
+        res = await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "g1", "sender_id": "u1",
+             "external_message_id": "m_pf_lock", "text": "is anyone there"},
+        )
+        assert res["accepted"] is True
+        await adapter.drain_pending_dispatches()
+        state = await state_by_external(host.ledger, "m_pf_lock")
+        assert pf_calls == [1] and turns.prompts == []
+        assert state["status"] == "pending" and state["prefilter_passed"] == 0
+        charged = await host.ledger.run(
+            lambda conn: [dict(r) for r in conn.execute(
+                "SELECT amount, lease_token FROM budget_usage_ledger WHERE reference_id = 'group_prefilter' "
+                "AND dimension = 'tokens'"
+            ).fetchall()]
+        )
+        assert charged == [{"amount": 7.0, "lease_token": ""}]
+        assert await lease_reservation_rows(host.ledger) == []
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_host_raise_lasts_until_its_window_ends_and_cannot_be_approved_after_it(tmp_path: Path) -> None:
+    """3.4: the raise expires with the blocking rule's window; a card approved after that is refused."""
+    now = [_START]
+    turns = _Turns()
+    host = await _open_host(tmp_path / "host", now, turns)
+    try:
+        await host.governance.upsert_budget_rule(
+            scope_kind="channel", scope_value=_DM_SLUG, dimension="tokens", period="daily", limit_value=10_000.0,
+            created_by="desktop_ui",
+        )
+        await _use_up_tokens(host, now[0], 10_000.0)
+        await _send(host, "m_window_1", "blocked before midnight")
+        await host.channel_adapter.drain_pending_dispatches()
+        card = (await _host_raise_cards(host))[0]
+        assert card["payload"]["expires_at"] == 1_800_057_600.0
+        now[0] = _START + 3600.0
+        await host.governance.resolve_approval_desktop(card["id"], "once")
+        bonus = await host.ledger.run(
+            lambda conn: conn.execute("SELECT expires_at FROM limit_bonuses WHERE approval_id = ?", (card["id"],)).fetchone()
+        )
+        assert float(bonus["expires_at"]) == 1_800_057_600.0
+
+        # A second card from the same window, decided only after the window ended, is refused.
+        await _use_up_tokens(host, now[0], 100_000.0)
+        await _send(host, "m_window_2", "blocked again before midnight")
+        await host.channel_adapter.drain_pending_dispatches()
+        second = [c for c in await _host_raise_cards(host) if c["status"] == "pending"]
+        assert len(second) == 1
+        now[0] = 1_800_057_600.0 + 60.0
+        refused = await host.governance.resolve_approval_desktop(second[0]["id"], "once")
+        assert refused is None or refused.get("ok") is False or refused.get("status") != "approved"
+        assert await host.ledger.run(
+            lambda conn: conn.execute(
+                "SELECT COUNT(*) FROM limit_bonuses WHERE approval_id = ?", (second[0]["id"],)
+            ).fetchone()[0]
+        ) == 0
     finally:
         await host.shutdown()

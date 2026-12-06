@@ -1057,10 +1057,26 @@ class ExternalChannelAdapter:
         return len(slugs)
 
     async def kick_pending_channels(self) -> int:
-        """Wake every channel that has ``pending`` rows (after a budget change or a binding came back)."""
-        if self._closed:
-            return 0
-        slugs = await self._ledger.run(lambda conn: channels_with_pending_conn(conn))
+        """Wake every channel that has ``pending`` rows (after a budget change or a binding came back).
+
+        A transient ledger error is retried a few times; when it persists the rows stay due
+        and the next start (or any later kick) picks them up.
+        """
+        slugs: list[str] = []
+        for attempt in range(_FINISH_ATTEMPTS):
+            if self._closed:
+                return 0
+            try:
+                slugs = await self._ledger.run(lambda conn: channels_with_pending_conn(conn))
+                break
+            except sqlite3.OperationalError as exc:
+                if attempt + 1 >= _FINISH_ATTEMPTS:
+                    logger.warning(
+                        "[Messenger] could not look up channels with pending rows (exc_type=%s)",
+                        type(exc).__name__,
+                    )
+                    return 0
+                await asyncio.sleep(min(2.0, max(_MIN_RETRY_DELAY_SECONDS, self._retry_base_delay) * (2 ** attempt)))
         for slug in slugs:
             self._kick_channel(slug)
         return len(slugs)
@@ -1080,9 +1096,10 @@ class ExternalChannelAdapter:
 
         A claim cut off in ``admission`` goes back to ``pending``; one cut off in
         ``executing`` also counts an interruption, so the next turn continues it instead
-        of starting over. Its reservation stays as the record at its estimated amount: a
-        model call under it had begun (the prefilter in ``admission``, the turn in
-        ``executing``). Returns how many claims were taken back.
+        of starting over, and keeps the claim's ``lease_token``: the rows of one interrupted
+        claim are resumed together and apart from any other. Its reservation stays as the
+        record at its estimated amount: a model call under it had begun (the prefilter in
+        ``admission``, the turn in ``executing``). Returns how many claims were taken back.
         """
         if include_expired:
             where = "status = 'running' AND (lease_host != ? OR next_attempt_at <= ?)"
@@ -1105,10 +1122,11 @@ class ExternalChannelAdapter:
             if token:
                 keep_lease_reservations_conn(conn, lease_token=token)
                 conn.execute(
-                    "UPDATE channel_messages SET status = 'pending', lease_token = '', lease_host = '', stage = '', "
+                    "UPDATE channel_messages SET status = 'pending', lease_host = '', stage = '', "
+                    "lease_token = CASE WHEN ? THEN lease_token ELSE '' END, "
                     "next_attempt_at = ?, interruptions = interruptions + ? "
                     "WHERE lease_token = ? AND status = 'running'",
-                    (now, 1 if executing else 0, token),
+                    (1 if executing else 0, now, 1 if executing else 0, token),
                 )
             else:
                 conn.execute(
@@ -1126,7 +1144,7 @@ class ExternalChannelAdapter:
         """
         cutoff = now - float(settings.MESSENGER_OUTBOX_TTL_SECONDS)
         sql = (
-            "UPDATE channel_messages SET status = 'done', next_attempt_at = 0, "
+            "UPDATE channel_messages SET status = 'done', next_attempt_at = 0, lease_token = '', "
             "outcome = CASE WHEN interruptions > 0 THEN ? ELSE ? END "
             "WHERE status = 'pending' AND direction IN ('in', 'system') AND created_at < ? "
             "AND NOT (attempts = 0 AND (turn_approved_by != '' OR prefilter_approved_by != ''))"
@@ -1212,8 +1230,18 @@ class ExternalChannelAdapter:
 
         res = await self._ledger.run(work)
         if enabled and not self._closed:
-            # Approval wakes stored while this binding was disabled are claimable again.
-            await self.kick_pending_channels()
+            # Approval wakes stored while this binding was disabled are claimable again. The
+            # binding is committed already: a failure to wake the channels never fails this call.
+            try:
+                await self.kick_pending_channels()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - the rows stay due; startup recovery wakes them
+                logger.warning(
+                    "[Messenger] waking channels after enabling %s failed (exc_type=%s)",
+                    clean_plugin,
+                    type(exc).__name__,
+                )
         return res
 
     async def unbind_plugin_platform(self, plugin_id: str) -> bool:
@@ -2307,7 +2335,7 @@ class ExternalChannelAdapter:
                 "SELECT m.id, m.channel_slug, m.plugin_id, m.platform, m.external_chat_id, "
                 "m.external_message_id, m.direction, m.sender_id, m.sender_name, m.text, m.trust_tier, "
                 "m.is_owner, m.mentioned, m.chat_type, m.lanlan_name, m.prefilter_passed, m.attempts, "
-                "m.interruptions, m.turn_approved_by, m.prefilter_approved_by "
+                "m.interruptions, m.turn_approved_by, m.prefilter_approved_by, m.lease_token "
                 "FROM channel_messages m "
                 f"WHERE m.channel_slug = ? AND m.status = 'pending' AND m.next_attempt_at <= ? AND {_CLAIMABLE_SQL} "
                 "ORDER BY m.id ASC LIMIT ?",
@@ -2319,6 +2347,10 @@ class ExternalChannelAdapter:
                 return _ClaimStep(debounce=True)
             items = self._items_from_rows_conn(conn, rows)
             interrupted = [it for it in items if int(it.get("interruptions") or 0) > 0]
+            if interrupted:
+                # One interrupted claim at a time, with exactly the rows it held (its token).
+                prior = interrupted[0]["prior_lease"]
+                interrupted = [it for it in interrupted if it["prior_lease"] == prior]
             batch = interrupted if interrupted else self._select_batch_conn(conn, channel_slug, items)
             ids = [int(it["id"]) for it in batch]
             placeholders = ",".join("?" for _ in ids)
@@ -2444,6 +2476,7 @@ class ExternalChannelAdapter:
                     "prefilter_approved_by": str(r["prefilter_approved_by"] or ""),
                     "attempts": int(r["attempts"] or 0),
                     "interruptions": int(r["interruptions"] or 0),
+                    "prior_lease": str(r["lease_token"] or ""),
                 }
             )
         return items
@@ -3868,8 +3901,10 @@ class ExternalChannelAdapter:
                 (outcome, *ids, claim.lease_token),
             )
         else:
+            # A resumed (interrupted) claim keeps its token while it waits, so it is resumed as itself.
             conn.execute(
-                f"UPDATE channel_messages SET status = 'pending', outcome = '', lease_token = '', lease_host = '', "
+                f"UPDATE channel_messages SET status = 'pending', outcome = '', lease_host = '', "
+                f"lease_token = CASE WHEN interruptions > 0 THEN lease_token ELSE '' END, "
                 f"stage = '', next_attempt_at = ? "
                 f"WHERE id IN ({placeholders}) AND status = 'running' AND lease_token = ?",
                 (retry_at, *ids, claim.lease_token),
@@ -3882,7 +3917,8 @@ class ExternalChannelAdapter:
             )
         else:
             conn.execute(
-                "UPDATE channel_messages SET status = 'pending', lease_token = '', lease_host = '', "
+                "UPDATE channel_messages SET status = 'pending', lease_host = '', "
+                "lease_token = CASE WHEN interruptions > 0 THEN lease_token ELSE '' END, "
                 "stage = '', next_attempt_at = ? WHERE lease_token = ? AND status = 'running'",
                 (now, claim.lease_token),
             )
@@ -3918,16 +3954,20 @@ class ExternalChannelAdapter:
                 notices_done=notices_done,
             )
 
+        await self._run_transition(work)
+
+    async def _run_transition(self, work: Callable[[sqlite3.Connection], Any]) -> Any:
+        """Run one transition transaction, retrying the same transaction on a transient write failure."""
         for attempt in range(_FINISH_ATTEMPTS):
             try:
-                await self._ledger.run(work)
-                return
+                return await self._ledger.run(work)
             except sqlite3.OperationalError:
                 if attempt + 1 >= _FINISH_ATTEMPTS:
                     raise
             delay = min(2.0, self._retry_base_delay * (2 ** attempt))
             if delay > 0:
                 await asyncio.sleep(delay)
+        return None
 
     async def _end_claim(self, claim: _Claim, outcome: str, *, plan: _TurnPlan | None = None) -> None:
         """T2: the batch is not handled (nothing was run under the claim)."""
@@ -4026,7 +4066,9 @@ class ExternalChannelAdapter:
     async def _admit_claim(self, claim: _Claim) -> _TurnPlan | None:
         """Live authorization, character, respond mode and budget actors of the batch (T2 / T7a on refusal)."""
         batch = claim.items
-        last = batch[-1]
+        inbound = [it for it in batch if not it.get("is_system_wake")]
+        # The reply answers the last inbound message (a piggybacked notice in a resumed batch never is the target).
+        last = inbound[-1] if inbound else batch[-1]
         channel_slug = claim.channel_slug
         platform = str(last["platform"])
         chat_type = str(last["chat_type"])
@@ -4423,7 +4465,12 @@ class ExternalChannelAdapter:
                         tuple(pass_ids),
                     )
 
-            await self._ledger.run(mark_passed)
+            try:
+                await self._run_transition(mark_passed)
+            except sqlite3.OperationalError:
+                # The prefilter ran: its usage is charged with the retry (T7a), never dropped.
+                await self._retry_claim(claim, "prefilter_settle_failed", plan=plan, charge=charge)
+                return False
             for it in non_wake:
                 it["prefilter_passed"] = True
             return True
@@ -4717,19 +4764,24 @@ class ExternalChannelAdapter:
             return False
         regular = [it for it in claim.items if not it.get("is_system_wake")]
         first = regular[0] if regular else claim.items[0]
-        marker = f"[{first['event_id']}]" if regular else f"[Governance update] {first['text']}"
+        if regular:
+            marker = f"[{first['event_id']}] {first.get('sender_name') or first['sender_id']}:"
+        else:
+            marker = f"[Governance update] {first['text']}"
         try:
-            _hits, total = await asyncio.to_thread(
+            hits, _total = await asyncio.to_thread(
                 records.search_record,
                 Path(session_dir) / TRANSCRIPT_NAME,
                 marker,
-                hits=1,
+                hits=50,
                 excerpt_tokens=16,
                 max_bytes=int(settings.SESSION_RECORD_MAX_BYTES),
             )
         except (records.RecordError, OSError):
             return False
-        return total > 0
+        # Only a prompt given to the session counts: a tool result (e.g. a channel search) may
+        # quote the same message without the turn having been taken.
+        return any(hit.label == "said to it" for hit in hits)
 
     def _uncovered_wake_ids_conn(
         self,

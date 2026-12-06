@@ -3468,6 +3468,11 @@ async def test_round10_pre_exec_retention_runtime_replay_and_source_accepted(
         assert direct_state["status"] == "pending" and direct_state["attempts"] == 1
         assert direct_state["next_attempt_at"] > clock.now
         assert len(channels.calls) == calls_before_direct
+        # Once the trust store is back the DM retry goes through, before step 3 counts its own retries.
+        clock.now = direct_state["next_attempt_at"] + 0.01
+        await dispatch_now(adapter)
+        assert (await message_state(host.ledger, direct_id))["outcome"] == "replied"
+        assert len(channels.calls) == calls_before_direct + 1
 
         # 3. Codex P2 + Runtime replay timer: agent_api_not_ready keeps the message pending and self-heals at runtime without restart!
         orig_run = channels.run_dialogue_turn
