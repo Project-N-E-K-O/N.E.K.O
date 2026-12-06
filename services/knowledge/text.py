@@ -260,9 +260,10 @@ _TILDES = frozenset(("~", chr(0x301C)))
 # variation selectors and the zero-width joiner.
 _EMOJI_BLOCKS = ((0x2600, 0x27BF), (0x2B00, 0x2BFF), (0x1F000, 0x1FAFF))
 _EMOJI_JOINERS = frozenset(map(chr, (0x200D, 0xFE0E, 0xFE0F)))
-# The musical accidentals sit among the pictographs but belong to names
-# ("C" with a sharp sign is not "C").
-_NAME_PICTOGRAPHS = frozenset(map(chr, range(0x266D, 0x2670)))
+# Signs that sit among the pictographs but belong to names, as their plain
+# forms do: the musical accidentals ("C" with a sharp sign is not "C") and
+# the heavy arithmetic signs ("c" with two heavy plus signs is "c++").
+_NAME_PICTOGRAPHS = frozenset(map(chr, (0x266D, 0x266E, 0x266F, 0x2716, 0x2795, 0x2796, 0x2797)))
 
 
 def _is_decoration(ch: str) -> bool:

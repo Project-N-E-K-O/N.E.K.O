@@ -30,6 +30,7 @@ SPARKLES = chr(0x2728)
 STAR = chr(0x2B50)
 NOTE = chr(0x266A)
 SHARP, FLAT, NATURAL = chr(0x266F), chr(0x266D), chr(0x266E)
+HEAVY_PLUS, HEAVY_MINUS, HEAVY_DIVIDE, HEAVY_TIMES = chr(0x2795), chr(0x2796), chr(0x2797), chr(0x2716)
 
 
 def _stored(title, *, alias=(), recognition=()):
@@ -180,6 +181,12 @@ def test_symbol_names_are_not_the_plain_names_when_decorated(text, title):
         ("I play b" + FLAT, "B"),
         ("I play b" + NATURAL, "B"),
         ("我会弹c" + SHARP, "C"),
+        # So do the heavy arithmetic signs: "c++" written with emoji.
+        ("I love c" + HEAVY_PLUS + HEAVY_PLUS, "C"),
+        ("我在学c" + HEAVY_PLUS + HEAVY_PLUS, "C"),
+        ("a" + HEAVY_MINUS, "A"),
+        ("a" + HEAVY_DIVIDE, "A"),
+        ("a" + HEAVY_TIMES, "A"),
         # Other symbols after a word still glue to it.
         ("I love python+", "Python"),
         ("I love python#", "Python"),
@@ -206,6 +213,8 @@ def test_other_symbols_after_a_word_still_glue_to_it(text, title):
         # Between two words a tilde is a range or a joint, not a decoration.
         ("python~java", "Python"),
         ("python~java", "Java"),
+        ("python~java", "PythonJava"),              # nor do the two join
+        ("大概3~5个", "35"),
         ("python" + JOY + "java", "Python"),
         ("100~200元", "100"),
         ("100~200元", "200"),
@@ -314,6 +323,8 @@ def test_shapes_without_a_trailing_decoration_behave_as_before(text, title, expe
         ("~python", "~python"),
         ("~", "~"),
         ("~!", "~!"),
+        ("!~", "!~"),
+        ('"~"', '"~"'),
         ("python~java", "python~java"),
         ("3~5", "3~5"),
         ("~python~", "~python"),
@@ -322,6 +333,10 @@ def test_shapes_without_a_trailing_decoration_behave_as_before(text, title, expe
         ("c" + SHARP, "c" + SHARP),
         ("b" + FLAT, "b" + FLAT),
         ("b" + NATURAL, "b" + NATURAL),
+        ("c" + HEAVY_PLUS + HEAVY_PLUS, "c" + HEAVY_PLUS + HEAVY_PLUS),
+        ("a" + HEAVY_MINUS, "a" + HEAVY_MINUS),
+        ("a" + HEAVY_DIVIDE, "a" + HEAVY_DIVIDE),
+        ("a" + HEAVY_TIMES, "a" + HEAVY_TIMES),
         ("python+", "python+"),
         ("python#", "python#"),
         ("python^_^", "python^_^"),
