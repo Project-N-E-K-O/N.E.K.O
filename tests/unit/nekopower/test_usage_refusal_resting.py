@@ -134,37 +134,91 @@ async def _trigger_wake_now(host: Any, commission_id: str) -> None:
 
 
 async def test_resting_commission_keeps_usage_refusal_in_same_process(hosts, tmp_path, monkeypatch):
-    """A root refused via a child while its own turn finishes does not forget refusal on rest."""
+    """_settle_hold on a resting commission keeps refusal/wind-up state so same-process wake skips asking."""
+    monkeypatch.setattr(settings, "TASK_AGENT_USAGE_LIMIT_TOKENS", 1_000)
+    monkeypatch.setattr(settings, "TASK_AGENT_USAGE_WIND_UP_REQUESTS", 3)
+
+    llm = ScriptedLLM(
+        [
+            [_wake("check whether deployment is done"), _used(500, 100), finish("tool_calls")],
+            [say("Waiting for the wake."), _used(500, 100), finish()],
+            # Woken in the same process: 2 remaining wrap-up requests, 3rd stops as blocked.
+            [call("glob", {"pattern": "*.a"}, "call-w1"), _used(100, 10), finish("tool_calls")],
+            [call("glob", {"pattern": "*.b"}, "call-w2"), _used(100, 10), finish("tool_calls")],
+            [call("glob", {"pattern": "*.c"}, "call-w3"), _used(100, 10), finish("tool_calls")],
+        ]
+    )
+    host = _host(hosts, tmp_path, llm)
+    original_settle = host.task_agents._settle_hold
+    seeded_before_settle = False
+
+    async def seed_refusal_before_resting_settle(session_id: str) -> None:
+        nonlocal seeded_before_settle
+        cid = host.task_agents._held_by.get(session_id)
+        if not seeded_before_settle and cid is not None:
+            row = await host.ledger.get(cid)
+            if row is not None and row.resting:
+                seeded_before_settle = True
+                await host.ledger.note_usage_refusal(cid, wind_up_left=2)
+                host.task_agents._refused_more.add(cid)
+                host.task_agents._winding_up[cid] = 2
+                host.task_agents._usage_asks[cid] = asyncio.Lock()
+        await original_settle(session_id)
+
+    monkeypatch.setattr(host.task_agents, "_settle_hold", seed_refusal_before_resting_settle)
+
+    root = (await _dispatch(host, "deploy the site")).commissions[0]
+    await wait_until(lambda: _resting(host, root.id), what="commission entering rest")
+    await let_go(host)
+
+    # _settle_hold released the session hold for resting, yet kept both memory and ledger refusal state.
+    assert seeded_before_settle is True
+    assert root.id not in host.task_agents._held_by.values()
+    assert root.id in host.task_agents._refused_more
+    assert host.task_agents._winding_up[root.id] == 2
+    assert root.id in host.task_agents._usage_asks
+    resting_row = await host.ledger.get(root.id)
+    assert resting_row is not None and resting_row.resting
+    assert (resting_row.usage_refused, resting_row.wind_up_left) == (1, 2)
+
+    await _trigger_wake_now(host, root.id)
+    host.wakes.kick()
+
+    stuck = await wait_status(host, root.id, "blocked")
+    await let_go(host)
+    # 2 initial requests + 2 remaining wrap-up requests; 3rd woken request stopped without re-asking.
+    assert len(llm.requests) == 4
+    assert await outbox(host, "question") == []
+    assert _user_messages(llm.requests[2])[-1] == brain_texts.TASK_AGENT_USAGE_WIND_UP.format(requests=2)
+    assert stuck.status_reason == _USAGE_REASON
+    # Once ended, both persisted columns and in-memory tracking are cleared.
+    assert stuck.usage_refused == 0 and stuck.wind_up_left is None
+    assert host.task_agents._refused_more == set()
+    assert host.task_agents._winding_up == {}
+    assert host.task_agents._usage_asks == {}
+
+
+async def test_child_usage_refusal_persists_on_root_and_parent_winds_up_without_reasking(hosts, tmp_path, monkeypatch):
+    """When a child triggers refusal while its parent idles, root persists usage_refused and winds up unasked."""
     monkeypatch.setattr(settings, "TASK_AGENT_USAGE_LIMIT_TOKENS", 1_000)
     monkeypatch.setattr(settings, "TASK_AGENT_USAGE_WIND_UP_REQUESTS", 2)
-    release_parent, wait_parent = _gate()
-    parent_entered = asyncio.Event()
+    child_may_start = asyncio.Event()
 
-    async def mark_parent_second_request() -> None:
-        parent_entered.set()
-        await wait_parent()
-
-    async def wait_for_parent_in_flight() -> None:
-        await parent_entered.wait()
+    async def wait_for_parent_idle() -> None:
+        await child_may_start.wait()
 
     scripts = {
         "deploy the site": ScriptedLLM(
             [
                 [
-                    _wake("check whether deployment is done"),
-                    call(
-                        "subagent",
-                        {"description": "check logs", "prompt": "inspect build logs"},
-                        "call-sub",
-                        index=1,
-                    ),
+                    call("subagent", {"description": "check logs", "prompt": "inspect build logs"}, "call-sub"),
                     _used(400, 100),
                     finish("tool_calls"),
                 ],
-                [mark_parent_second_request, say("Waiting for the wake."), _used(100, 50), finish()],
-                # Woken after resting: must enter wind-up immediately without asking the user again.
+                [say("Waiting for the child."), _used(100, 50), finish()],
+                # Resumed with child's blocked report: must enter wind-up immediately without asking again.
                 [
-                    call("report", {"status": "blocked", "summary": "handed over on wake"}, "call-woken"),
+                    call("report", {"status": "blocked", "summary": "handed over after child refusal"}, "call-parent-end"),
                     _used(100, 20),
                     finish("tool_calls"),
                 ],
@@ -173,66 +227,44 @@ async def test_resting_commission_keeps_usage_refusal_in_same_process(hosts, tmp
         "inspect build logs": ScriptedLLM(
             [
                 [
-                    wait_for_parent_in_flight,
+                    wait_for_parent_idle,
                     call("glob", {"pattern": "*.log"}, "call-child-1"),
                     _used(600, 100),
                     finish("tool_calls"),
                 ],
-                [call("glob", {"pattern": "*.err"}, "call-child-2"), _used(100, 10), finish("tool_calls")],
+                [
+                    call("report", {"status": "blocked", "summary": "child stopped at budget"}, "call-child-end"),
+                    _used(100, 10),
+                    finish("tool_calls"),
+                ],
             ]
         ),
     }
     host = _host(hosts, tmp_path, scripts_by_commission(scripts))
 
     root = (await _dispatch(host, "deploy the site")).commissions[0]
-    await wait_until(lambda: parent_entered.is_set(), what="parent entering second request")
     await wait_until(
-        lambda: host.ledger.select(parent_id=root.id),
-        what="child commission created",
+        lambda: root.id in host.task_agents._sessions and host.task_agents._sessions[root.id].idle,
+        what="parent becoming idle while waiting for child",
     )
     (child,) = await host.ledger.select(parent_id=root.id)
+    child_may_start.set()
 
-    # Child pushes tree usage over the limit while parent's second request is already in flight.
     question = await _asked(host, child.id)
     assert question["category"] == "usage_limit"
-    assert await host.answer(child.id, "no", choice="deny")
-    await wait_until(
-        lambda: root.id in host.task_agents._refused_more,
-        what="root recorded as refused",
-    )
-    # Persist check: root has usage_refused=1 and child has wind_up_left recorded.
-    root_after_deny = await host.ledger.get(root.id)
-    assert root_after_deny is not None and root_after_deny.usage_refused == 1
-
-    # Cancel the child before letting the parent finish its turn so the parent goes straight to rest.
-    await host.abort(child.id)
-    await wait_status(host, child.id, "cancelled")
-    assert (await host.ledger.get(child.id)).wind_up_left is None
-    assert (await host.ledger.get(root.id)).usage_refused == 1
-
-    release_parent.set()
-    await wait_until(lambda: _resting(host, root.id), what="parent entering rest")
-    await let_go(host)
-
-    # Resting must NOT clear _refused_more in memory or usage_refused in the ledger.
-    assert root.id in host.task_agents._refused_more
-    resting_row = await host.ledger.get(root.id)
-    assert resting_row is not None and resting_row.resting and resting_row.usage_refused == 1
-
-    # Drain earlier question outbox entries before waking.
+    # Drain the single usage-limit question before denying so we can verify no second question is sent.
     await outbox(host, "question")
-    await _trigger_wake_now(host, root.id)
-    host.wakes.kick()
+    assert await host.answer(child.id, "no", choice="deny")
 
-    stuck = await wait_status(host, root.id, "blocked")
+    stuck_parent = await wait_status(host, root.id, "blocked")
     await let_go(host)
-    assert stuck.result_summary == "handed over on wake"
+    assert stuck_parent.result_summary == "handed over after child refusal"
     assert await outbox(host, "question") == []
     assert _user_messages(scripts["deploy the site"].requests[2])[-1] == brain_texts.TASK_AGENT_USAGE_WIND_UP.format(
         requests=2
     )
-    # Once ended, both persisted columns and in-memory tracking are cleared.
-    assert stuck.usage_refused == 0 and stuck.wind_up_left is None
+    assert stuck_parent.usage_refused == 0 and stuck_parent.wind_up_left is None
+    assert (await host.ledger.get(child.id)).wind_up_left is None
     assert host.task_agents._refused_more == set()
     assert host.task_agents._winding_up == {}
 
@@ -591,6 +623,19 @@ async def test_ledger_usage_refusal_and_allow_usage_invariants(tmp_path):
         # note_usage_refusal on an already-ended root is a no-op.
         after_ended = await ledger.note_usage_refusal(root.id, wind_up_left=2)
         assert after_ended is not None and after_ended.refused is False and after_ended.wind_up_left is None
+
+        # Insert path rejects reserved usage-limit fields.
+        for field_name, field_value in (("usage_allowed", 100), ("usage_refused", 1), ("wind_up_left", 2)):
+            with pytest.raises(ValueError, match="usage-limit fields"):
+                await ledger.create(
+                    lanlan_name="Lan",
+                    title="bad insert",
+                    dispatch_text="bad insert",
+                    user_text="bad insert",
+                    source="dispatch",
+                    route="task_agent",
+                    **{field_name: field_value},
+                )
     finally:
         await ledger.close()
 

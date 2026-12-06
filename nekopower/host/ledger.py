@@ -2731,6 +2731,9 @@ class Ledger:
     # -- commissions ------------------------------------------------------
 
     def _insert(self, conn: sqlite3.Connection, values: dict[str, Any], *, source_message_ref: str | None = None) -> Commission:
+        reserved = {"usage_allowed", "usage_refused", "wind_up_left"} & set(values)
+        if reserved:
+            raise ValueError(f"commission usage-limit fields cannot be set on insert: {sorted(reserved)}")
         now = self._clock()
         row: dict[str, Any] = {name: None for name in _COMMISSION_COLUMNS}
         row.update(
