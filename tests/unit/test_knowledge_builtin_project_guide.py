@@ -12,7 +12,7 @@ from fastapi import FastAPI
 
 from app.memory_server import knowledge_routes as routes
 from services.knowledge import service as knowledge_service
-from services.knowledge.registry import load_registry, save_registry
+from services.knowledge.registry import load_registry
 from services.knowledge.text import title_key
 from services.knowledge.topics import translation
 from tests.knowledge_fixtures import _import, _pack, _started
@@ -33,6 +33,14 @@ def test_each_guide_edition_declares_the_same_distinct_topics():
         assert len(topics) == len(entries) == 108
         topic_sets.append(topics)
     assert all(topics == topic_sets[0] for topics in topic_sets)
+
+
+@pytest.mark.parametrize("language", ["zh-cn", "en", "ja", "ko", "ru"])
+def test_visit_invitation_card_explains_the_code_alphabet(language):
+    path = GUIDES / f"neko.project-guide.{language}.json"
+    entries = json.loads(path.read_text(encoding="utf-8"))["entries"]
+    card = next(entry for entry in entries if translation(entry["tags"]) == ("guide-103", language))
+    assert all(part in card["summary"] for part in ("10", "A–Z", "2–7"))
 
 
 async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_path, monkeypatch):
@@ -82,6 +90,24 @@ async def test_project_guide_is_ready_for_chat_and_respects_user_choices(tmp_pat
         await routes.stop_knowledge_runtime()
 
 
+@pytest.mark.parametrize(("language", "question", "expected"), [
+    ("ja", "画面の自動認識について、画面を見るのを止めたいわけではないです。", None),
+    ("ja", "自分で画面を見るのを許可したいわけではない", None),
+    ("ja", "画面の自動認識について、画面を見るのを止めたい", "プライバシーモードの働き"),
+    ("ko", "자동 화면 인식에 대해, 화면을 보는 걸 막고 싶지 않아요.", None),
+    ("ko", "자동 화면 인식에 대해, 화면을 보는 걸 막고 싶어요.", "프라이버시 모드의 효과"),
+])
+async def test_screen_view_direction_in_chat(tmp_path, language, question, expected):
+    service = knowledge_service.KnowledgeService(tmp_path, project_guide=GUIDES / f"{PACK_ID}.json")
+    try:
+        await service.start()
+        result = await service.turn_context(text=question, language=language)
+        ids = result["knowledge"]["card_ids"]
+        assert ids == ([f"{PACK_ID}/{title_key(expected)}"] if expected else [])
+    finally:
+        await service.stop()
+
+
 async def test_existing_pack_with_same_id_keeps_its_content_and_policy(tmp_path, monkeypatch):
     service = await _started(tmp_path)
     try:
@@ -100,7 +126,27 @@ async def test_existing_pack_with_same_id_keeps_its_content_and_policy(tmp_path,
         await routes.stop_knowledge_runtime()
 
 
-async def test_chinese_only_upgrade_keeps_preferences_and_card_opt_outs(tmp_path, monkeypatch):
+async def test_user_replacement_after_default_install_survives_restart(tmp_path):
+    path = GUIDES / f"{PACK_ID}.json"
+    service = knowledge_service.KnowledgeService(tmp_path, project_guide=path)
+    try:
+        await service.start()
+        installed_digest = load_registry(tmp_path).project_guide_sha256
+        await _import(service, _pack(PACK_ID))
+        replacement = load_registry(tmp_path).packs[PACK_ID]
+        assert replacement.pack_sha256 != installed_digest
+    finally:
+        await service.stop()
+    service = knowledge_service.KnowledgeService(tmp_path, project_guide=path)
+    try:
+        await service.start()
+        assert load_registry(tmp_path).packs[PACK_ID] == replacement
+    finally:
+        await service.stop()
+
+
+@pytest.mark.parametrize("initialized", [None, True])
+async def test_chinese_only_upgrade_keeps_preferences_and_card_opt_outs(tmp_path, monkeypatch, initialized):
     legacy = json.loads((GUIDES / f"{PACK_ID}.json").read_text(encoding="utf-8"))
     service = await _started(tmp_path)
     try:
@@ -113,7 +159,12 @@ async def test_chinese_only_upgrade_keeps_preferences_and_card_opt_outs(tmp_path
     prior = replace(registry.packs[PACK_ID], origin="builtin", enabled=False, auto_context=False)
     # Simulate the shipped digest with today's Chinese fixture.
     monkeypatch.setattr(knowledge_service, "_CHINESE_PROJECT_GUIDE_SHA256", prior.pack_sha256)
-    save_registry(tmp_path, replace(registry.with_pack(prior), project_guide_initialized=True))
+    payload = registry.with_pack(prior).to_json()
+    if initialized is None:
+        del payload["project_guide_initialized"]
+    else:
+        payload["project_guide_initialized"] = initialized
+    (tmp_path / "registry.json").write_text(json.dumps(payload), encoding="utf-8")
 
     guides = tmp_path / "reordered-editions"
     shutil.copytree(GUIDES, guides)
@@ -154,7 +205,6 @@ async def test_multilingual_upgrade_preserves_individual_opt_outs(tmp_path, monk
         await service.set_pack_auto_context(PACK_ID, False)
     finally:
         await service.stop()
-    monkeypatch.setattr(knowledge_service, "_FIRST_MULTILINGUAL_GUIDE_SHA256", previous.pack_sha256)
     service = knowledge_service.KnowledgeService(root, project_guide=GUIDES / path.name)
     try:
         await service.start()
@@ -162,8 +212,17 @@ async def test_multilingual_upgrade_preserves_individual_opt_outs(tmp_path, monk
         assert current.pack_sha256 != previous.pack_sha256
         assert current.installed_at == previous.installed_at and not current.auto_context
         assert current.disabled_titles == ("开启主动搭话",)
+        assert (root / "history" / PACK_ID / previous.file_name).is_file()
+        assert not (root / "packs" / previous.file_name).exists()
         result = await service.query(query="How do I turn on proactive chat?", language="en")
         assert result["card_ids"][0] == f"{PACK_ID}/enabling proactive chat"
+    finally:
+        await service.stop()
+    service = knowledge_service.KnowledgeService(root, project_guide=GUIDES / path.name)
+    try:
+        monkeypatch.setattr(service._store, "replace_pack", lambda *a, **kw: pytest.fail("unchanged guide reindexed"))
+        await service.start()
+        assert load_registry(root).packs[PACK_ID] == current
     finally:
         await service.stop()
 
@@ -184,7 +243,10 @@ async def test_first_turn_can_wait_for_startup_within_its_budget(tmp_path, monke
     routes.spawn_knowledge_runtime(tmp_path)
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http:
-            short = await http.post(url, json={"text": "主动搭话怎么开", "budget_ms": 50})
+            # A blocked startup yields well before the caller's full deadline.
+            short = await asyncio.wait_for(
+                http.post(url, json={"text": "主动搭话怎么开", "budget_ms": 800}), timeout=0.7,
+            )
             assert short.status_code == 503
             allow_start.set()
             response = await http.post(url, json={"text": "主动搭话怎么开", "budget_ms": 2000})

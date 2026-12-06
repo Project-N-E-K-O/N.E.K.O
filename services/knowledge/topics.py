@@ -32,13 +32,14 @@ _LOCALE = r"[a-z]{2,3}(?:-[a-z0-9]{1,8})*"
 _TRANSLATION = re.compile(rf"translation:([a-z0-9][a-z0-9._-]*):({_LOCALE})", re.ASCII)
 _CHOICE = re.compile(r"match:choice:([a-z0-9][a-z0-9._-]*):(.+)", re.ASCII)
 _ACTION = "match:action:"
+_UNLESS_FOLLOWED = "match:unless-followed-by:"
 
 
 def content_tags(tags: Sequence[str]) -> Iterable[str]:
     """Retrieval metadata does not contribute keywords to the card."""
     for tag in tags:
         key = tag.lower()
-        if key == _WHOLE_NAME or _TRANSLATION.fullmatch(key) or _CHOICE.fullmatch(key) or key.startswith(_ACTION):
+        if key == _WHOLE_NAME or _TRANSLATION.fullmatch(key) or _CHOICE.fullmatch(key) or key.startswith((_ACTION, _UNLESS_FOLLOWED)):
             continue
         yield tag
 
@@ -78,30 +79,42 @@ def _choice_phrases(tags: tuple[str, ...]) -> re.Pattern | None:
     action = alternatives(actions)
     if not cue or not action:
         return None
-    return re.compile(f"(?:{cue}) ?(?:{action})|(?:{action}) ?(?:{cue})")
+    pair = f"(?:{cue}) ?(?:{action})|(?:{action}) ?(?:{cue})"
+    suffixes = alternatives(key[len(_UNLESS_FOLLOWED):].strip() for tag in tags
+                            if (key := strict_surface(tag)).startswith(_UNLESS_FOLLOWED))
+    if suffixes:
+        pair = f"(?:{pair})(?! ?(?:{suffixes}))"
+    return re.compile(pair)
 
 
 def resolve_choices(
     text: str, members: Mapping[int, tuple[str, ...]], exact: set[int],
 ) -> tuple[set[int], set[int]]:
     """Resolve one pack's choice group, including unavailable alternatives as guards."""
-    spans = []
+    winners = members.keys() & exact
+    if winners:
+        return winners, members.keys() - winners
+    spans: dict[tuple[int, int], set[int]] = {}
     for i, tags in members.items():
         pattern = _choice_phrases(tags)
         if pattern:
-            spans.extend((*match.span(), i) for match in pattern.finditer(text))
-    # A longer negative can contain the corresponding positive. Independent
-    # requests for two actions may legitimately return both.
-    # Compare each distinct span once even when many cards share a phrase.
-    covered = set()
-    furthest_end = -1
-    for start, end in sorted({(a, b) for a, b, _ in spans}, key=lambda pair: (pair[0], -pair[1])):
-        if end <= furthest_end:
-            covered.add((start, end))
-        furthest_end = max(furthest_end, end)
-    winners = members.keys() & exact or {i for a, b, i in spans if (a, b) not in covered}
-    # Opposed procedures share almost all their subject words. The author
-    # opts these cards out of guesses when the requested direction is unknown.
+            for match in pattern.finditer(text):
+                spans.setdefault(match.span(), set()).add(i)
+
+    # Ignore a shorter cue contained in a longer one. Crossing phrases
+    # support only cards they agree on; independent requests can select both.
+    active: set[int] = set()
+    right = -1
+    for (start, end), owners in sorted(spans.items(), key=lambda item: (item[0][0], -item[0][1])):
+        if end <= right:
+            continue
+        if start >= right:
+            winners.update(active)
+            active = owners
+        else:
+            active = active.intersection(owners)
+        right = end
+    winners.update(active)
     return winners, members.keys() - winners
 
 

@@ -121,19 +121,24 @@ def recognition_candidate(
     lexical = topics.representatives(i for i in lexical_ids if i in usable)
     if winner not in {topics.key(i) for i in lexical[:PASSIVE_LEXICAL_TOP]}:
         return None
-    editions = (i for i, match in matches.items() if topics.key(i) == winner and match.score >= floor)
-    i = topics.representatives(editions, language)[0]
-    phrases = entries[i].terms.get("recognition")
-    if not phrases or whole_names_only(entries[i].tags):
-        return None
     wanted = set(query_tokens(text))
 
     def overlap(phrase: str) -> float:
         tokens = set(query_tokens(phrase))
         return len(wanted & tokens) / max(1, len(wanted | tokens))
 
-    phrase = max(phrases, key=overlap)
-    return (matches[i], phrase) if overlap(phrase) else None
+    questions = {}
+    for i, match in matches.items():
+        if topics.key(i) != winner or match.score < floor or whole_names_only(entries[i].tags):
+            continue
+        phrases = entries[i].terms.get("recognition", ())
+        score, phrase = max(((overlap(p), p) for p in phrases), key=lambda pair: pair[0], default=(0, ""))
+        if score:
+            questions[i] = phrase
+    if not questions:
+        return None
+    i = topics.representatives(questions, language)[0]
+    return matches[i], questions[i]
 
 
 def recognition_bar(material_type: str, probes: np.ndarray, question: np.ndarray) -> float | None:

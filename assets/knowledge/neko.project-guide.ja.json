@@ -848,6 +848,10 @@
         "match:whole-name",
         "match:choice:screen-view:禁止したい",
         "match:choice:screen-view:止めたい",
+        "match:unless-followed-by:わけではない",
+        "match:unless-followed-by:わけじゃない",
+        "match:unless-followed-by:わけではありません",
+        "match:unless-followed-by:わけじゃありません",
         "match:choice:screen-view:防ぎたい",
         "match:choice:screen-view:やめてほしい",
         "match:choice:screen-view:許可したいわけではない",
@@ -2046,7 +2050,7 @@
           "訪問コード"
         ],
         "recognition": [
-          "友達の10桁のコードはどこに入れる？",
+          "友達の10文字のコードはどこに入れる？",
           "友達から訪問コードが届いたらどうする？"
         ]
       },
@@ -2056,7 +2060,7 @@
         "日本語",
         "translation:guide-103:ja"
       ],
-      "summary": "訪問の参加画面で相手の10桁のコードを入力し「次へ」で行き先を確認して「おでかけする」を押します。",
+      "summary": "訪問の参加画面で相手の10文字のコード（英大文字 A–Z と数字 2–7）を入力し「次へ」で行き先を確認して「おでかけする」を押します。",
       "content": "迎える側は受け入れか辞退を選べます。期限切れ、受け入れ待ち、別の訪問中なら訪問バーの状態を確認します。"
     },
     {

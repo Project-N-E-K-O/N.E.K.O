@@ -299,6 +299,28 @@ async def test_meaning_alone_needs_the_calibration_then_brings_the_clear_leader(
         await service.stop()
 
 
+async def test_translations_share_one_semantic_result_in_chat_and_tool(tmp_path, fast_indexer):
+    zh = _entry("芙宁娜", "芙宁娜是枫丹的水神。")
+    ja = _entry("フリーナ", "フォンテーヌの水神です。")
+    zh["tags"] = ["translation:archon:zh-cn"]
+    ja["tags"] = ["translation:archon:ja"]
+    pack = _pack("lore", entries=[zh, ja, _entry("猫", "猫咪是常见的宠物。")])
+    service = await _ready(tmp_path, TopicEmbedder(), packs=[pack])
+    try:
+        text = "我想多了解一点神明"
+        await _calibrated(service, text)
+        for locale, expected in (("zh-CN", "lore/芙宁娜"), ("ja", "lore/フリーナ")):
+            passive = await service.turn_context(text=text, language=locale)
+            assert passive["knowledge"]["card_ids"] == [expected]
+            tool = await service.query(query=text, language=locale)
+            assert tool["card_ids"][0] == expected
+            assert len({"lore/芙宁娜", "lore/フリーナ"}.intersection(tool["card_ids"])) == 1
+        carried = await service.turn_context(text=text, language="ja", exclude_card_ids=["lore/芙宁娜"])
+        assert carried["result"] == "miss"
+    finally:
+        await service.stop()
+
+
 async def test_meaning_alone_without_a_clear_leader_brings_nothing(tmp_path, fast_indexer):  # noqa: F811
     pack = _pack("lore", entries=[
         _entry("芙宁娜", "芙宁娜是枫丹的水神。"),

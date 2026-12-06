@@ -365,12 +365,12 @@ async def knowledge_turn_context(request: Request):
     if not isinstance(budget_ms, int) or isinstance(budget_ms, bool):
         budget_ms = 1_000
     # A first turn can arrive while the bundled pack is being indexed. Share
-    # the caller's deadline and leave startup running if the caller goes away.
+    # the deadline, reserving at least half for retrieval, and leave startup running.
     startup = _start_task
     if startup is not None and not startup.done():
         clock = asyncio.get_running_loop().time
         deadline = clock() + min(max(budget_ms, 50), MAX_QUERY_BUDGET_MS) / 1000
-        await asyncio.wait({startup}, timeout=max(0, deadline - clock()))
+        await asyncio.wait({startup}, timeout=max(0, deadline - clock()) / 2)
         budget_ms = int((deadline - clock()) * 1000)
         if not startup.done() or budget_ms < 50:
             return _failure("knowledge_starting", 503)

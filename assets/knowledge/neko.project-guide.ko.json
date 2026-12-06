@@ -854,7 +854,10 @@
         "translation:guide-042:ko",
         "match:whole-name",
         "match:choice:screen-view:막으려면",
-        "match:choice:screen-view:막고 싶",
+        "match:choice:screen-view:막고 싶어요",
+        "match:choice:screen-view:막고 싶어",
+        "match:choice:screen-view:막고 싶습니다",
+        "match:choice:screen-view:막고 싶다",
         "match:choice:screen-view:막을 수",
         "match:choice:screen-view:차단하려면",
         "match:choice:screen-view:보게 하고 싶지 않",
@@ -2055,7 +2058,7 @@
           "방문 초대 코드"
         ],
         "recognition": [
-          "친구의 열 자리 코드는 어디에 넣어요?",
+          "친구의 열 글자 코드는 어디에 넣어요?",
           "친구가 방문 코드를 줬는데 어떻게 해요?"
         ]
       },
@@ -2065,7 +2068,7 @@
         "한국어",
         "translation:guide-103:ko"
       ],
-      "summary": "방문 참가 화면에서 10자리 코드를 입력해 ‘다음’을 누르고 상대를 확인한 뒤 ‘보내기’를 선택하세요.",
+      "summary": "방문 참가 화면에서 영문 대문자 A–Z와 숫자 2–7로 이루어진 10자 코드를 입력해 ‘다음’을 누르고 상대를 확인한 뒤 ‘보내기’를 선택하세요.",
       "content": "받는 쪽은 수락하거나 거절할 수 있어요. 코드가 만료됐거나 상대가 아직 수락하지 않았거나 다른 방문 중이면 상태 표시줄을 보세요."
     },
     {

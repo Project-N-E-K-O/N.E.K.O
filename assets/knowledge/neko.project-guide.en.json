@@ -2058,7 +2058,7 @@
           "visit invitation code"
         ],
         "recognition": [
-          "Where do I enter a friend's ten-digit visit code?",
+          "Where do I enter a friend's ten-character visit code?",
           "My friend sent me a visit code. What do I do with it?"
         ]
       },
@@ -2068,7 +2068,7 @@
         "English",
         "translation:guide-103:en"
       ],
-      "summary": "In the visit join flow, enter their 10-digit code, choose Next, verify the destination and choose Go.",
+      "summary": "In the visit join flow, enter their 10-character code (uppercase A–Z and digits 2–7), choose Next, verify the destination and choose Go.",
       "content": "The host can accept or decline. Check the visit status bar if the code expired, the host has not accepted, or another visit is active."
     },
     {

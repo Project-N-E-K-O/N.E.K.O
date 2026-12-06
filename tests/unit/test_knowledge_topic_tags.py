@@ -2,7 +2,7 @@
 
 import pytest
 
-from services.knowledge.passive import PASSIVE_SEMANTIC_CANDIDATES, select_hits
+from services.knowledge.passive import PASSIVE_SEMANTIC_CANDIDATES, recognition_candidate, select_hits
 from services.knowledge.retrieval import SemanticMatch
 from services.knowledge.store import NAMED_CANDIDATES, StoredEntry
 from services.knowledge.topics import TopicGroups, choice_group, resolve_choices
@@ -170,3 +170,34 @@ def test_choice_rules_handle_conflicting_requests_and_incomplete_metadata():
     assert resolve_choices("do not enable auto renewal", members, set()) == ({8}, {7})
     assert resolve_choices("enable auto renewal here. do not enable auto renewal there.", members, set()) == ({7, 8}, set())
     assert resolve_choices("do not enable auto renewal", members, {7}) == ({7}, {8})
+
+    members[7] += ("match:unless-followed-by:later",)
+    assert resolve_choices("enable auto renewal later", members, set()) == (set(), {7, 8})
+    assert resolve_choices("enable auto renewal today", members, set()) == ({7}, {8})
+
+
+@pytest.mark.parametrize("language", ["en", "fr"])
+def test_recognition_prefers_language_only_among_editions_with_question_overlap(language):
+    entries = {
+        i: StoredEntry(i, "library", title, {"recognition": [phrase]}, [f"translation:hours:{locale}"], "", "", False)
+        for i, (title, locale, phrase) in enumerate([
+            ("Hours", "en", "When does the library open?"),
+            ("Horaires", "fr", "Quand ouvre la bibliothèque ?"),
+        ])
+    }
+    semantic = [SemanticMatch(1, 0.85, 0), SemanticMatch(0, 0.84, 0)]
+    candidate = recognition_candidate(
+        "library hours", entries, set(entries), semantic, [1], TopicGroups(entries), language, 0.5, 0.02,
+    )
+    assert candidate == (semantic[1], "When does the library open?")
+
+
+def test_crossing_opposed_phrases_abstain_but_separate_requests_survive():
+    members = {
+        1: ("match:choice:delivery:enable", "match:action:digital notifications"),
+        2: ("match:choice:delivery:notifications off", "match:action:digital"),
+    }
+    assert resolve_choices("enable digital notifications off", members, set()) == (set(), {1, 2})
+    assert resolve_choices("enable digital notifications here, digital notifications off there", members, set()) == (
+        {1, 2}, set(),
+    )

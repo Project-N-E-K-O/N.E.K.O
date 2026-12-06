@@ -135,11 +135,14 @@ MAX_PENDING_IMPORTS = 3
 # Packs are listed whole on the management page; keep that list small.
 MAX_PACKS = 200
 STATUS_SOURCES = 12
-# Canonical SHA-256 of the original, unmodified 108-card built-in edition.
+# Pre-release editions installed before the registry tracked the guide's revision.
 _CHINESE_PROJECT_GUIDE_SHA256 = "8873ef662f7b84dad379dbe5492982c99c128d97f3bd7a8c23c4832491c6ddf9"
-_FIRST_MULTILINGUAL_GUIDE_SHA256 = "449ff6710574239bb0934cfe0cddf4884d2790ee2e0367b304cd1dd21d341a82"
-_UNTAGGED_GUIDE_SHA256 = "25d2932d893d1f3180e02b34a2d434849bb24aca13de272ef0157f4a1add0ef7"
-_INITIAL_TOPIC_GUIDE_SHA256 = "4c4cce82cca1aad37975f245b2fce404dc6c43c13a99315d9dd40838f3196b71"
+_LEGACY_MULTILINGUAL_GUIDES = frozenset({
+    "449ff6710574239bb0934cfe0cddf4884d2790ee2e0367b304cd1dd21d341a82",
+    "25d2932d893d1f3180e02b34a2d434849bb24aca13de272ef0157f4a1add0ef7",
+    "4c4cce82cca1aad37975f245b2fce404dc6c43c13a99315d9dd40838f3196b71",
+    "582a7afb5e1e3fa88ffd770a113a4a38828e94f1363bcadb4031bff9953a21c7",
+})
 
 
 class Embedder(Protocol):
@@ -443,22 +446,22 @@ class KnowledgeService(
 
     def _install_project_guide_blocking(self, path: Path) -> None:
         previous = self._registry.packs.get(path.stem)
-        if self._registry.project_guide_initialized:
-            # A removed guide or a user replacement stays as the user left it.
-            if (
-                previous is None or previous.origin != "builtin"
-                or previous.subscription is not None or previous.archive_sha256
-                or previous.pack_sha256 not in {
-                    _CHINESE_PROJECT_GUIDE_SHA256, _FIRST_MULTILINGUAL_GUIDE_SHA256, _UNTAGGED_GUIDE_SHA256,
-                    _INITIAL_TOPIC_GUIDE_SHA256,
-                }
-            ):
+        last_installed = self._registry.project_guide_sha256
+        if previous is None:
+            if self._registry.project_guide_initialized:
                 return
-        elif previous is not None:
-            registry = replace(self._registry, project_guide_initialized=True)
-            save_registry(self.root, registry)
-            self._publish_registry(registry)
-            return
+        else:
+            if last_installed:
+                owned = previous.pack_sha256 == last_installed
+            else:
+                owned = (previous.pack_sha256 == _CHINESE_PROJECT_GUIDE_SHA256
+                         or previous.pack_sha256 in _LEGACY_MULTILINGUAL_GUIDES)
+            if not owned or previous.origin != "builtin" or previous.subscription or previous.archive_sha256:
+                if not self._registry.project_guide_initialized:
+                    registry = replace(self._registry, project_guide_initialized=True)
+                    save_registry(self.root, registry)
+                    self._publish_registry(registry)
+                return
 
         pack = decode_pack_bytes(_read_bounded(path))
         if pack.pack_id != path.stem:
@@ -484,6 +487,12 @@ class KnowledgeService(
         pack = replace(pack, entries=tuple(entries), source=source)
         raw = canonical_pack_bytes(pack)
         digest = pack_sha256(raw)
+        if previous and digest == previous.pack_sha256:
+            if last_installed != digest or not self._registry.project_guide_initialized:
+                registry = replace(self._registry, project_guide_initialized=True, project_guide_sha256=digest)
+                save_registry(self.root, registry)
+                self._publish_registry(registry)
+            return
         fit = self._chunk_fit()
         chunks = _count_admitted_chunks(pack, fit=fit)
         self._check_commit_capacity(pack, chunks, len(raw), self._active_job_files())
@@ -499,8 +508,13 @@ class KnowledgeService(
                 previous, pack_sha256=digest, source=source, entries=len(entries), chunks=chunks,
                 disabled_titles=tuple(sorted(disabled)), updated_at=now,
             )
-        registry = replace(self._registry.with_pack(record), project_guide_initialized=True)
+        registry = replace(self._registry.with_pack(record), project_guide_initialized=True, project_guide_sha256=digest)
         raw_path = self.root / PACKS_DIR / record.file_name
+        if previous:
+            previous_path = self.root / PACKS_DIR / previous.file_name
+            if previous_path.exists():
+                _retain_revision(self.root / "history" / pack.pack_id / previous.file_name,
+                                 _read_bounded(previous_path), previous.pack_sha256)
         atomic_write_bytes(raw_path, raw)
         try:
             actual = self._store.replace_pack(pack, pack_sha256=record.pack_sha256, disabled_keys=disabled, fit=fit)
@@ -509,9 +523,13 @@ class KnowledgeService(
             save_registry(self.root, registry)
         except Exception:
             self._restore_index_blocking(pack.pack_id, previous)
-            raw_path.unlink(missing_ok=True)
+            if previous is None or previous.file_name != record.file_name:
+                raw_path.unlink(missing_ok=True)
             raise
         self._publish_registry(registry)
+        if previous and previous.file_name != record.file_name:
+            with contextlib.suppress(OSError):
+                previous_path.unlink(missing_ok=True)
         self._broken_packs = tuple(key for key in self._broken_packs if key != pack.pack_id)
 
     def _load_jobs_blocking(self) -> None:

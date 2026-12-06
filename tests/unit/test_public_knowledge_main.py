@@ -106,6 +106,21 @@ def test_first_chat_can_request_context_before_the_availability_refresh():
     assert public_knowledge.should_request_turn_context()
 
 
+def test_unknown_startup_expires_even_with_repeated_unready_replies(monkeypatch):
+    from types import SimpleNamespace
+
+    now = 1000.0
+    monkeypatch.setattr(public_knowledge, "time", SimpleNamespace(monotonic=lambda: now))
+    public_knowledge.reset_for_tests()
+    assert public_knowledge.should_request_turn_context()
+    for _ in range(3):
+        now += public_knowledge.AVAILABILITY_RETRY_SECONDS
+        public_knowledge.note_availability({"ready": False, "tool_available": False})
+        assert not public_knowledge.should_request_turn_context()
+    public_knowledge.note_availability({"ready": True, "tool_available": True})
+    assert public_knowledge.should_request_turn_context()
+
+
 def test_unchanged_availability_does_not_resync():
     manager = _manager()
     manager._register_builtin_tools()

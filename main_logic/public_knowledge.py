@@ -22,9 +22,10 @@ needs:
 * the ``query_public_knowledge`` tool: an HTTP call with a timeout, written
   like ``recall_memory`` -> ``/query_memory/{name}``. Any failure reads as "no
   result", so a broken knowledge base never stalls a reply;
-* a cached "is there anything to query" flag. The tool is registered only
-  while it is true, so users without packs do not pay for its schema on every
-  turn. The flag is refreshed in the background when stale, and pushed
+* a cached "is there anything to query" flag. The default project guide makes
+  the tool available in a new library. Disabling knowledge or removing or
+  disabling the last enabled pack drops its schema from sessions.
+  The flag is refreshed in the background when stale, and pushed
   whenever Main's management proxy sees a fresh value; on a change, every
   session manager re-registers its builtin tools and syncs them.
 """
@@ -64,6 +65,7 @@ AVAILABILITY_EXPIRY_SECONDS = 180.0
 
 _tool_available = False
 _confirmed_at = 0.0
+_startup_probe_until = time.monotonic() + AVAILABILITY_RETRY_SECONDS
 _next_check_at = 0.0
 _refresh_task: asyncio.Task[None] | None = None
 _refresh_timer: asyncio.TimerHandle | None = None
@@ -78,7 +80,7 @@ def tool_available() -> bool:
 
 def should_request_turn_context() -> bool:
     """Let a first text turn ask Memory while its startup status is still unknown."""
-    return tool_available() or _confirmed_at == 0.0
+    return tool_available() or (_confirmed_at == 0.0 and time.monotonic() < _startup_probe_until)
 
 
 def add_availability_listener(owner: Any) -> None:
@@ -92,7 +94,8 @@ def note_availability(payload: object) -> None:
     if not isinstance(payload, dict) or not isinstance(payload.get("tool_available"), bool):
         return
     # A startup reply cannot tell us which packs will be available once ready.
-    _confirmed_at = 0.0 if payload.get("ready") is False else time.monotonic()
+    if payload.get("ready") is not False:
+        _confirmed_at = time.monotonic()
     _set_tool_available(payload["tool_available"])
 
 
@@ -181,9 +184,11 @@ def _arm_refresh_timer(memory_server_port: int, delay: float) -> None:
 
 def reset_for_tests() -> None:
     global _tool_available, _next_check_at, _refresh_task, _refresh_timer, _confirmed_at, _timer_due
+    global _startup_probe_until
     _tool_available = False
     _timer_due = 0.0
     _confirmed_at = 0.0
+    _startup_probe_until = time.monotonic() + AVAILABILITY_RETRY_SECONDS
     _next_check_at = 0.0
     _refresh_task = None
     if _refresh_timer is not None:
