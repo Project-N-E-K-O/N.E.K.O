@@ -903,7 +903,9 @@ def test_an_optional_parameter_of_the_wrong_type_is_dropped(monkeypatch):
 
 
 def test_routine_receipts_go_to_the_model_without_the_builtin_toolkit(monkeypatch):
-    from main_logic.music_context import receipt_is_routine
+    import main_logic.music_context as music_context
+
+    receipt_is_routine = music_context.receipt_is_routine
 
     mgr = _manager()
     mgr._register_toolkit_tool()

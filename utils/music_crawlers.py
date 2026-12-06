@@ -2879,6 +2879,10 @@ async def fetch_music_content(
     
     if (
         not randomize_recommendations
+        # A strict-title request is already ordered exact title first by
+        # _filter_requested_music_results; this unnormalized score would put
+        # a "(Live)" version ahead of the exact one.
+        and not (strict_title and requested_song)
         and best_match['status'] == 'exact'
         and best_match['resource']
     ):
