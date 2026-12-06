@@ -10,7 +10,18 @@ from __future__ import annotations
 
 import pytest
 
+from config import PERSONA_RENDER_ENCODING
+from utils import tokenize as _tok
 from utils.tokenize import count_tokens, truncate_to_tokens, truncate_to_tokens_at_boundary
+
+# Exact cut positions below are worked out for the tiktoken encoding. Without
+# it (a packaged build missing the encoding file) the heuristic counter puts
+# the cap elsewhere and a plain cut at the cap is the documented outcome; that
+# path has its own test.
+_needs_tiktoken = pytest.mark.skipif(
+    _tok._get_encoder(PERSONA_RENDER_ENCODING) is None,
+    reason="tiktoken encoding unavailable; heuristic path covered separately",
+)
 
 
 def _body(cut: str) -> str:
@@ -24,6 +35,7 @@ def test_text_that_fits_is_unchanged():
     assert truncate_to_tokens_at_boundary(text, 0) == ""
 
 
+@_needs_tiktoken
 def test_cut_prefers_the_last_sentence_end_and_needs_no_mark():
     text = (
         "已续租原住房一年，与室友约定轮流倒垃圾。不再有搬家计划，"
@@ -34,6 +46,7 @@ def test_cut_prefers_the_last_sentence_end_and_needs_no_mark():
     assert cut == "已续租原住房一年，与室友约定轮流倒垃圾。"
 
 
+@_needs_tiktoken
 def test_without_a_sentence_end_the_cut_drops_back_to_a_clause_and_is_marked():
     # Recorded entry that was stored as "...曾在对局中以21比17的".
     text = "有固定的羽毛球运动习惯，常规球搭子为老周，每周四晚间会和老周打球，曾在对局中以21比17的比分战胜对方"
@@ -54,6 +67,7 @@ def test_a_boundary_in_the_first_half_is_ignored():
     assert _body(cut) == truncate_to_tokens(text, 30 - count_tokens("…")).rstrip()
 
 
+@_needs_tiktoken
 def test_spaced_script_never_splits_a_word():
     text = (
         "Prefers quiet evenings after work and usually plays badminton with an old "
@@ -66,6 +80,7 @@ def test_spaced_script_never_splits_a_word():
     assert text.startswith(body) and text[len(body)] == " "
 
 
+@_needs_tiktoken
 @pytest.mark.parametrize("cap", range(6, 18))
 def test_a_contraction_is_never_split_at_its_apostrophe(cap):
     text = "My work schedule doesn't allow late calls because I start very early on weekdays"
@@ -87,6 +102,7 @@ def test_a_contraction_is_kept_whole_without_tiktoken(monkeypatch):
     assert tok.count_tokens(cut) <= 25
 
 
+@_needs_tiktoken
 @pytest.mark.parametrize("text", [
     "Shipped version 3.5 with fixes for the sync bug and a new export dialog that users had requested for months",
     "We will meet at 9 a.m. today to plan the trip with friends and decide who books the train tickets",
@@ -99,6 +115,7 @@ def test_ascii_periods_inside_a_sentence_are_not_sentence_ends(text):
     assert not _body(cut).endswith(("3.", "a.m."))
 
 
+@_needs_tiktoken
 def test_an_ascii_sentence_end_before_a_capital_counts():
     text = "Plays badminton every Thursday with an old colleague. Lately the shoulder hurts after long matches"
     cut = truncate_to_tokens_at_boundary(text, 16)
