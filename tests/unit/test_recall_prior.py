@@ -392,7 +392,9 @@ def test_the_renderer_caps_the_lines_whatever_it_is_handed():
     "correction", "manual_correction_keep_new", "manual_correction_merge",
 ])
 async def test_a_persona_entry_shows_the_wording_a_correction_replaced(tmp_path, reason):
-    left_out = [_persona([_snapshot("用户住在东京", "2026-02-01T10:00:00", reason)])]
+    # A manual resolution states whose wording it replaced, nobody included.
+    said_by = {} if reason == "correction" else {"speaker_id": None}
+    left_out = [_persona([_snapshot("用户住在东京", "2026-02-01T10:00:00", reason, **said_by)])]
     res = await _hybrid(tmp_path, "大阪", left_out=left_out)
     assert res["results"][0]["prior"] == [
         {"text": "用户住在东京", "replaced_at": "2026-02-01T10:00:00"},
@@ -440,9 +442,16 @@ async def test_a_persona_rewording_for_any_other_reason_is_not_history(tmp_path,
                 speaker_provenance_mixed=True)], []),
     # No usable day.
     ([_snapshot("用户住在东京", "", "correction")], []),
+    # A manual resolution that does not say whose wording it replaced (written
+    # before snapshots recorded it) may hold anybody's.
+    ([_snapshot("用户住在东京", "2026-02-01T10:00:00", "manual_correction_keep_new")], []),
+    ([_snapshot("用户住在东京", "2026-02-01T10:00:00", "manual_correction_merge")], []),
+    ([_snapshot("用户住在东京", "2026-02-01T10:00:00", "manual_correction_keep_new",
+                speaker_id="guest")], []),
 ], ids=[
     "three_corrections", "reworded_since", "hand_edited_since", "hand_edit_before",
     "same_wording", "other_speaker", "mixed_speakers", "no_replaced_day",
+    "manual_keep_new_unstated", "manual_merge_unstated", "manual_other_speaker",
 ])
 async def test_which_persona_history_rows_count(tmp_path, history, expected):
     res = await _hybrid(tmp_path, "大阪", left_out=[_persona(history)])
@@ -456,6 +465,75 @@ async def test_a_persona_wording_by_the_same_speaker_counts(tmp_path):
     )]
     res = await _hybrid(tmp_path, "大阪", left_out=left_out)
     assert [item["text"] for item in res["results"][0]["prior"]] == ["用户住在东京"]
+
+
+@pytest.mark.parametrize("snapshot_speaker,entry_extra", [
+    # The entry now belongs to a known speaker; the snapshot names nobody.
+    ({}, {"speaker_id": "owner"}),
+    ({"speaker_id": None}, {"speaker_id": "owner"}),
+    # The entry's current wording comes from several speakers.
+    ({"speaker_id": "owner"}, {"speaker_id": "owner", "speaker_provenance_mixed": True}),
+    ({}, {"speaker_provenance_mixed": True}),
+], ids=["unnamed_vs_known", "nobody_vs_known", "entry_mixed", "entry_mixed_unnamed"])
+async def test_a_persona_wording_of_unclear_speaker_is_not_history(tmp_path, snapshot_speaker, entry_extra):
+    for reason in ("correction", "manual_correction_keep_new"):
+        left_out = [_persona(
+            [_snapshot("用户住在东京", "2026-02-01T10:00:00", reason, **snapshot_speaker)],
+            **entry_extra,
+        )]
+        res = await _hybrid(tmp_path, "大阪", left_out=left_out)
+        assert res["results"][0]["id"] == "p1"
+        assert "prior" not in res["results"][0], reason
+
+
+async def test_a_manual_resolution_records_whose_wording_it_replaced(tmp_path):
+    """``aresolve_correction_manual`` hands the entry to the new speaker; the
+    snapshot it leaves must still say who said the old wording, so recall
+    shows the same speaker's earlier wording and nobody else's."""
+    import json
+    import os
+    from datetime import datetime
+
+    from memory.recall_prior import attach_priors
+    from tests.unit.test_memory_p0_suppression_guards import NAME, _install
+
+    env = _install(str(tmp_path))
+    await env.pm.asave_persona(NAME, {"master": {"facts": [
+        {**env.pm._normalize_entry("用户住在东京"), "id": "p_same"},
+        {**env.pm._normalize_entry("用户养了一只猫"), "id": "p_guest", "speaker_id": "guest"},
+        {**env.pm._normalize_entry("用户在银行上班"), "id": "p_gap", "speaker_id": "guest"},
+    ]}})
+    now = datetime.now().isoformat()
+    queue = [
+        # Nobody known before or after: the single-user case.
+        {"correction_id": "c_same", "entity": "master", "created_at": now,
+         "old_text": "用户住在东京", "new_text": "用户住在大阪"},
+        # A guest's wording replaced by the owner's.
+        {"correction_id": "c_guest", "entity": "master", "created_at": now,
+         "old_text": "用户养了一只猫", "new_text": "用户养了一只狗", "new_speaker_id": "owner"},
+        # A guest's wording replaced by one with no speaker recorded.
+        {"correction_id": "c_gap", "entity": "master", "created_at": now,
+         "old_text": "用户在银行上班", "new_text": "用户在医院上班"},
+    ]
+    path = env.pm._corrections_path(NAME)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(queue, fh, ensure_ascii=False)
+    for cid in ("c_same", "c_guest", "c_gap"):
+        await env.pm.aresolve_correction_manual(NAME, 0, "keep_new", correction_id=cid)
+
+    facts = (await env.pm.aensure_persona(NAME))["master"]["facts"]
+    by_text = {entry["text"]: entry for entry in facts if isinstance(entry, dict)}
+    same, guest, gap = by_text["用户住在大阪"], by_text["用户养了一只狗"], by_text["用户在医院上班"]
+    assert "speaker_id" in same["version_history"][-1]
+    assert same["version_history"][-1]["speaker_id"] is None
+    assert guest["version_history"][-1]["speaker_id"] == "guest" and guest["speaker_id"] == "owner"
+    assert gap["version_history"][-1]["speaker_id"] == "guest" and not gap.get("speaker_id")
+
+    hits = [{**entry, "_tier": "persona"} for entry in (same, guest, gap)]
+    attach_priors(hits, [], max_lines=RECALL_PRIOR_MAX_LINES)
+    assert [item["text"] for item in hits[0]["_prior"]] == ["用户住在东京"]
+    assert "_prior" not in hits[1] and "_prior" not in hits[2]
 
 
 # ── the entry's own allowance ────────────────────────────────────────

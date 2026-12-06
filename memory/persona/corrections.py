@@ -2968,6 +2968,25 @@ class CorrectionsMixin:
 
                 new_speaker_source = _build_new_speaker_source()
 
+                def _replaced_speaker(old_entry: object) -> dict:
+                    """Whose wording a history snapshot holds, stated even when
+                    nobody is known (``speaker_id: None``).
+
+                    The entry's own provenance is about to become the new
+                    speaker's. Whoever reads the history later (recall shows a
+                    corrected wording under the entry that replaced it,
+                    ``memory.recall_prior``) has to tell the same speaker's
+                    earlier wording from something another speaker said, and
+                    a snapshot that says nothing cannot be told either way.
+                    """
+                    if not isinstance(old_entry, dict):
+                        return {"speaker_id": None}
+                    if old_entry.get("speaker_provenance_mixed") is True:
+                        return {"speaker_provenance_mixed": True}
+                    raw_sid = old_entry.get("speaker_id")
+                    sid = str(raw_sid).strip() if raw_sid is not None else ""
+                    return {"speaker_id": sid or None}
+
                 def _apply_provenance_on_replace(target_entry: dict, mode: str) -> None:
                     if mode == "keep_new":
                         for key in _SPEAKER_PROVENANCE_KEYS:
@@ -3077,6 +3096,7 @@ class CorrectionsMixin:
                                     "text": old_text,
                                     "replaced_at": now_iso,
                                     "reason": f"manual_correction_{action}",
+                                    **_replaced_speaker(existing),
                                 })
                                 existing["text"] = replacement_text
                                 existing["version_history"] = prior[-PERSONA_VERSION_HISTORY_MAX:]
@@ -3093,6 +3113,7 @@ class CorrectionsMixin:
                                     "text": old_text,
                                     "replaced_at": now_iso,
                                     "reason": f"manual_correction_{action}",
+                                    **_replaced_speaker(existing),
                                 }]
                                 section_facts[idx] = entry_obj
                             replaced = True

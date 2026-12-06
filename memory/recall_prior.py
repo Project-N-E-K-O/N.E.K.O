@@ -50,10 +50,14 @@ What is never offered as a prior:
   prior through too; a row with a partial subject descriptor belongs nowhere;
 * a persona wording replaced for a reason other than a correction (refine or
   introspection rewording, merges, the user's own edits in the memory
-  browser), one a different speaker said, or anything older than a manual
-  edit: once the user rewrote the entry by hand its earlier history is theirs
-  to bring up. The stored ``reason`` only selects; it is an internal code or
-  a model's free text and is never shown.
+  browser), or anything older than a manual edit: once the user rewrote the
+  entry by hand its earlier history is theirs to bring up. The stored
+  ``reason`` only selects; it is an internal code or a model's free text and
+  is never shown;
+* a persona wording that is not known to be the same speaker's as the entry
+  it hangs under (``_same_speaker``): one another speaker said, one of mixed
+  provenance, and one whose snapshot does not say who said it while the
+  write path that made it does not vouch for that either.
 """
 
 from __future__ import annotations
@@ -71,6 +75,13 @@ PERSONA_REPLACED_REASONS = frozenset({
 })
 # The user rewrote or restored the entry by hand in the memory browser.
 PERSONA_MANUAL_REASONS = frozenset({'manual_edit', 'manual_merge', 'manual_restore'})
+# Snapshots of these reasons name their speaker only when there is one
+# (``_history_snapshot`` in ``memory.persona.corrections``), so a missing
+# ``speaker_id`` means "no speaker known". Every other accepted reason must
+# carry the key, ``None`` included: ``aresolve_correction_manual`` used to
+# write no speaker at all while handing the entry to the new speaker, and such
+# a snapshot may hold anybody's wording.
+PERSONA_SPEAKER_IMPLIED_REASONS = frozenset({'correction'})
 
 PRIOR_KEY = '_prior'
 
@@ -140,12 +151,26 @@ def _reflection_priors(hit: dict, by_id: dict, max_lines: int) -> list[dict]:
     return _newest(found, max_lines)
 
 
+def _same_speaker(row: dict, hit: dict, reason) -> bool:
+    """Whether a history snapshot is known to be the entry's own speaker's.
+
+    "Nobody known" on both sides counts (the single-user case): no speaker
+    was ever recorded, so there is no second speaker to confuse. A snapshot
+    that does not state its speaker counts as "nobody" only for the reasons
+    whose writer omits the key exactly then.
+    """
+    if row.get('speaker_provenance_mixed') or hit.get('speaker_provenance_mixed'):
+        return False
+    if 'speaker_id' not in row and reason not in PERSONA_SPEAKER_IMPLIED_REASONS:
+        return False
+    return (row.get('speaker_id') or None) == (hit.get('speaker_id') or None)
+
+
 def _persona_priors(hit: dict, max_lines: int) -> list[dict]:
     history = hit.get('version_history')
     if not isinstance(history, list):
         return []
     current = _wording(hit.get('text'))
-    speaker = hit.get('speaker_id')
     found: list[tuple[datetime, str, str]] = []
     # Newest first, so the walk can stop at the user's own edit.
     for row in reversed(history):
@@ -157,9 +182,7 @@ def _persona_priors(hit: dict, max_lines: int) -> list[dict]:
         if reason not in PERSONA_REPLACED_REASONS:
             continue
         # A wording someone else said is not this entry's earlier version.
-        if row.get('speaker_provenance_mixed') or (
-            row.get('speaker_id') and row.get('speaker_id') != speaker
-        ):
+        if not _same_speaker(row, hit, reason):
             continue
         text = _wording(row.get('text'))
         stamp = row.get('replaced_at')
