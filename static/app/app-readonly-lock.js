@@ -65,14 +65,15 @@
         // The terminal-control module shows a card with a "get control" button.
         var control = window.nekoTerminalControl;
         if (control && typeof control.showLockedPrompt === 'function') {
-            try { control.showLockedPrompt(); return; } catch (_) { /* fall back to the toast */ }
+            // false: no card in this window (the desktop pet window).
+            try { if (control.showLockedPrompt() !== false) return; } catch (_) { /* fall back to the toast */ }
         }
         var now = Date.now();
         if (now - lastToastAt < TOAST_INTERVAL_MS) return;
         lastToastAt = now;
         var text = (typeof window.t === 'function')
-            ? window.t('terminalControl.lockedHint', { defaultValue: '点「获取焦点」后可操作' })
-            : '点「获取焦点」后可操作';
+            ? window.t('terminalControl.lockedHint', { defaultValue: '可通过语音按钮或聊天栏获取焦点' })
+            : '可通过语音按钮或聊天栏获取焦点';
         if (typeof window.showStatusToast === 'function') {
             try { window.showStatusToast(text, 2500); } catch (_) { /* noop */ }
         }

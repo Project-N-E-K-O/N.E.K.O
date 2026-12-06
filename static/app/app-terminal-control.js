@@ -367,8 +367,11 @@
 
     // Shown by the page lock when a blocked action is tried: the input-area
     // buttons look unchanged, so the hint itself carries the way out.
+    // Returns false when no card can be shown here (the desktop pet window):
+    // the page lock then shows its toast instead.
     function showLockedPrompt() {
         if (role !== 'readonly') return;
+        if (!cardShownHere()) return false;
         if (queueState === 'queued' || queueState === 'confirming') {
             showQueueCard(queueState);
             return;

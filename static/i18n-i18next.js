@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // Refresh caches after merging the terminal-control locale keys with main's API protocol and WorldRouter changes.
-    const LOCALE_VERSION = '2026-12-06-terminal-control-api-protocol-merge';
+    // Refresh caches after the terminal-control locked hint text changed.
+    const LOCALE_VERSION = '2026-12-07-terminal-control-locked-hint';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;

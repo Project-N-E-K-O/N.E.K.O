@@ -8404,7 +8404,7 @@
     "stateUnavailable": "El estado de instalación del modelo no está disponible. Inténtalo más tarde."
   },
     "terminalControl": {
-        "lockedHint": "Pulsa «Tomar el control» para interactuar",
+        "lockedHint": "Usa el botón de voz o la barra de chat para tomar el control",
         "requestControl": "Tomar el control",
         "queued": "En cola: tendrás el control cuando el otro terminal termine este turno",
         "confirming": "Esperando la confirmación del otro terminal (tiene cambios sin guardar que debe resolver primero)",

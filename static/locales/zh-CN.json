@@ -8404,7 +8404,7 @@
     "stateUnavailable": "模型安装状态暂不可用，请稍后重试。"
   },
     "terminalControl": {
-        "lockedHint": "点「获取焦点」后可操作",
+        "lockedHint": "可通过语音按钮或聊天栏获取焦点",
         "requestControl": "获取焦点",
         "queued": "排队中，对方说完这一轮就交给你",
         "confirming": "等待对方确认（对方有未保存的修改，需要对方处理后才能交接）",

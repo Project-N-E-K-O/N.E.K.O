@@ -8404,7 +8404,7 @@
     "stateUnavailable": "Model installation state is unavailable. Please try again later."
   },
     "terminalControl": {
-        "lockedHint": "Click \"Take control\" to interact",
+        "lockedHint": "Use the voice button or the chat bar to take control",
         "requestControl": "Take control",
         "queued": "Queued: you get control when the other terminal finishes this turn",
         "confirming": "Waiting for the other terminal to confirm (it has unsaved changes that must be handled there first)",

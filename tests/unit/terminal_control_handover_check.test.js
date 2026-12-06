@@ -89,6 +89,7 @@ function loadModule(childWindows, extra = {}) {
     ...(extra.globals || {}),
   };
   vm.createContext(context);
+  (extra.preload || []).forEach(([source, filename]) => vm.runInContext(source, context, { filename }));
   vm.runInContext(SOURCE, context, { filename: 'app-terminal-control.js' });
   const stop = () => intervals.forEach((id) => clearInterval(id));
   return { control: window.nekoTerminalControl, sent, stop };
@@ -522,6 +523,46 @@ test('the locked card is an island of the desktop chat window and not shown in i
     assert.equal(card.getAttribute('data-compact-geometry-owner'), 'surface', label);
     assert.equal(card.getAttribute('data-compact-geometry-item'), 'terminalControlCard', label);
     assert.ok(refreshes.includes('neko:compact-interaction-geometry-refresh'), label);
+    stop();
+  }
+});
+
+test('a blocked click in the desktop pet window shows the lock toast instead of the card', () => {
+  // The pet window shows no card, so the page lock falls back to its toast.
+  const LOCK_SOURCE = fs.readFileSync(path.join(ROOT, 'static', 'app', 'app-readonly-lock.js'), 'utf8');
+  for (const [multiWindow, petWindow] of [[true, true], [false, false]]) {
+    const { byId, doc } = cardDocument();
+    doc.documentElement = { classList: { add() {}, remove() {} } };
+    const listeners = [];
+    const toasts = [];
+    const { control, stop } = loadModule([], {
+      preload: [[LOCK_SOURCE, 'app-readonly-lock.js']],
+      window: {
+        __NEKO_MULTI_WINDOW__: multiWindow,
+        addEventListener: (type, fn) => listeners.push([type, fn]),
+        dispatchEvent() {},
+        showStatusToast: (text) => toasts.push(text),
+      },
+      globals: {
+        document: doc,
+        navigator: {},
+        CustomEvent: class { constructor(type) { this.type = type; } },
+      },
+    });
+    control.receive({ event: 'role', role: 'readonly' });
+    toasts.length = 0; // the toast for losing control itself
+    const model = { nodeType: 1, closest: () => null };
+    const click = { type: 'click', cancelable: true, target: model, preventDefault() {}, stopImmediatePropagation() {} };
+    listeners.filter(([type]) => type === 'click').forEach(([, fn]) => fn(click));
+    const card = byId.get('neko-terminal-queue-card');
+    const label = `multiWindow=${multiWindow}`;
+    if (petWindow) {
+      assert.equal(card, undefined, label);
+      assert.deepEqual(toasts, ['可通过语音按钮或聊天栏获取焦点'], label);
+    } else {
+      assert.equal(card.hidden, false, label);
+      assert.deepEqual(toasts, [], label);
+    }
     stop();
   }
 });
