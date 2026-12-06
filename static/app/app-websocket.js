@@ -1230,6 +1230,9 @@
             if (player && typeof window.destroyMusicPlayer === 'function') {
                 window.destroyMusicPlayer(true, true, true);
             }
+            // A jukebox play still waiting for its shards to load is voided
+            // like a queued one, without loading anything for it.
+            _jukeboxSupersedeGeneration += 1;
             // The jukebox runs a player of its own (Jukebox.State.player), or
             // lives in its own window: stop it through its control path,
             // which forwards to the owner and dedupes across windows.

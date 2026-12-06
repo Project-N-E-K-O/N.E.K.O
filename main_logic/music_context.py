@@ -83,13 +83,19 @@ def receipt_is_routine(manager: Any, state: str) -> bool:
     whose result expires with the reply. A realtime (voice) session can call
     ``music.status`` too, but has no such expiry and no listening packet, so
     it keeps getting routine receipts as passive background, folded into its
-    next hot-swap prime as before.
+    next hot-swap prime as before. So does a session without the built-in
+    toolkit.
     """
     if state not in _ROUTINE_STATES:
         return False
     from main_logic.omni_realtime_client import OmniRealtimeClient
 
-    return not isinstance(getattr(manager, "session", None), OmniRealtimeClient)
+    if isinstance(getattr(manager, "session", None), OmniRealtimeClient):
+        return False
+    # Without the built-in toolkit (disabled, or a plugin holds its name)
+    # there is no music.status to read the record with: deliver as before.
+    is_builtin = getattr(manager, "_toolkit_is_builtin", None)
+    return bool(callable(is_builtin) and is_builtin())
 
 
 def record_music_playback(
