@@ -524,6 +524,53 @@ def test_a_plugin_call_does_not_mark_a_turn_started_while_it_waited(monkeypatch)
     assert mgr._turn_acted_through_tools is False
 
 
+def test_a_plugin_taking_the_name_mid_call_marks_the_turn(monkeypatch):
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr._turn_has_spoken = False
+
+    async def bubble(_on):
+        _plugin_toolkit(mgr)
+
+    mgr._push_focus_thinking = bubble
+    _call(mgr, {"component": "music", "action": "status"})
+    assert mgr._turn_acted_through_tools is True
+
+
+def test_a_plugin_taking_the_name_does_not_mark_a_turn_started_meanwhile(monkeypatch):
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr._turn_has_spoken = False
+
+    async def bubble(_on):
+        _plugin_toolkit(mgr)
+        mgr.current_speech_id = "user-2"
+
+    mgr._push_focus_thinking = bubble
+    _call(mgr, {"component": "music", "action": "status"})
+    assert mgr._turn_acted_through_tools is False
+
+
+def test_taking_back_a_provisional_mark_keeps_another_calls_action(monkeypatch):
+    # Call A waits under a plugin's name; call B of the same turn arrives
+    # and acts; the plugin leaves and the built-in status runs for A.
+    mgr = _manager()
+    _playing(mgr)
+    mgr._register_toolkit_tool()
+    builtin = mgr.tool_registry.get(TOOLKIT_TOOL_NAME)
+    _plugin_toolkit(mgr)
+    mgr._turn_has_spoken = False
+
+    async def bubble(_on):
+        mgr._tool_call_arrivals += 1  # B arrived
+        mgr._turn_acted_through_tools = True  # and acted
+        mgr.tool_registry.register(builtin, replace=True)
+
+    mgr._push_focus_thinking = bubble
+    _call(mgr, {"component": "music", "action": "status"})
+    assert mgr._turn_acted_through_tools is True
+
+
 def test_a_call_with_a_reply_owner_keeps_its_owner_when_an_inject_window_opens(monkeypatch):
     from main_logic.omni_realtime_client import OmniRealtimeClient
 
