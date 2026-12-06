@@ -240,12 +240,13 @@ def _compute_exec_root_scope(config_root: Path) -> str:
     return hashlib.sha256(comparable.encode('utf-8')).hexdigest()[:16]
 
 
-def _resolve_music_synth_locations(root):
+def _resolve_music_synth_locations(root, *, honor_env_overrides=None):
     """Return ``(exec_root, host_state_path)`` for ``root``.
 
     Honours ``NEKO_PLUGIN_HOST_STATE_PATH`` / ``NEKO_PLUGIN_INSTALL_LOCK_PATH`` /
-    ``PLUGIN_CONFIG_ROOT`` only when ``root`` matches the active runtime data root
-    so standalone ``find_music_synth`` calls on arbitrary directories remain isolated.
+    ``PLUGIN_CONFIG_ROOT`` when ``honor_env_overrides`` is ``True`` or when
+    ``honor_env_overrides`` is ``None`` and ``root`` matches the active runtime
+    data root so standalone ``find_music_synth`` calls stay isolated.
     """
     default_exec_root = root / '.neko-plugin-installations' / 'plugins'
     default_host_state = root / 'plugin_host_state.json'
@@ -254,10 +255,13 @@ def _resolve_music_synth_locations(root):
     exec_root_override = os.environ.get('PLUGIN_CONFIG_ROOT', '').strip()
     if not (host_state_override or install_lock_override or exec_root_override):
         return default_exec_root, default_host_state
+    if honor_env_overrides is False:
+        return default_exec_root, default_host_state
     try:
-        active_root = _resolve_active_runtime_data_root()
-        if _comparable_path_identity(root) != _comparable_path_identity(active_root):
-            return default_exec_root, default_host_state
+        if honor_env_overrides is None:
+            active_root = _resolve_active_runtime_data_root()
+            if _comparable_path_identity(root) != _comparable_path_identity(active_root):
+                return default_exec_root, default_host_state
 
         exec_root = (
             Path(exec_root_override).expanduser().resolve(strict=False)
@@ -280,9 +284,11 @@ def _resolve_music_synth_locations(root):
         return default_exec_root, default_host_state
 
 
-def _music_synth_candidates(root):
+def _music_synth_candidates(root, *, honor_env_overrides=None):
     """Ordered candidate directories for ``music_synth`` under ``root``."""
-    exec_root, host_state_path = _resolve_music_synth_locations(root)
+    exec_root, host_state_path = _resolve_music_synth_locations(
+        root, honor_env_overrides=honor_env_overrides
+    )
     pending_gc_keys = set()
     matched_installs = []
 
@@ -340,7 +346,7 @@ def _music_synth_candidates(root):
     return candidates
 
 
-def find_music_synth(user_root):
+def find_music_synth(user_root, *, honor_env_overrides=None):
     """ACE-Step environment of the music_synth plugin, or {} when it is missing.
 
     Resolves the active installation from ``plugin_host_state.json`` (e.g.
@@ -354,7 +360,7 @@ def find_music_synth(user_root):
     root = Path(user_root)
     plugin = None
     worker = None
-    for candidate in _music_synth_candidates(root):
+    for candidate in _music_synth_candidates(root, honor_env_overrides=honor_env_overrides):
         workers_dir = candidate / 'workers'
         w = workers_dir / 'ace_worker.py'
         if _is_symlink_or_reparse_point(workers_dir) or _is_symlink_or_reparse_point(w):
@@ -437,7 +443,7 @@ class StageMediaService(SourcesMixin, SceneMediaMixin, SceneCGMixin, ExprBinding
             user_root = str(getattr(self.config_manager(), 'app_docs_dir', '') or '')
         except Exception:  # noqa: BLE001
             return {}
-        return find_music_synth(user_root)
+        return find_music_synth(user_root, honor_env_overrides=True)
 
     # ------------------------------------------------------------ chat model
     def chat_model_config(self):

@@ -455,3 +455,57 @@ def test_find_music_synth_honors_env_overrides_only_for_active_runtime_root(tmp_
     other_result = stage_service.find_music_synth(str(other_root))
     assert other_result['plugin_dir'] == str(other_flat)
     assert other_result['python'] == str(py_other)
+
+
+def test_ace_settings_honors_env_overrides_without_selected_root_env(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from plugin.server.infrastructure.host_state_store import compute_exec_root_scope
+
+    docs_root = tmp_path / 'Documents' / 'N.E.K.O'
+    docs_root.mkdir(parents=True)
+    custom_exec = tmp_path / 'custom_exec_root'
+    compute_override, py_override = _setup_compute_env(tmp_path / 'override_env')
+    gen_rel = '.g/0123abcd/music_synth'
+    override_plugin = custom_exec / '.g' / '0123abcd' / 'music_synth'
+    _setup_plugin_dir(override_plugin, compute_override)
+    state_doc = {
+        'schema_version': 1,
+        'state_rev': 1,
+        'exec_root_scope': compute_exec_root_scope(custom_exec),
+        'permission_switch': {'checks_disabled': False, 'updated_at': None},
+        'installs': {
+            f'user:{gen_rel}': {
+                'plugin_id': 'music_synth',
+                'root_id': 'user',
+                'rel_code_path': gen_rel,
+                'updated_at': '2026-01-02T00:00:00Z',
+            }
+        },
+        'plugins': {},
+        'vendor_refs': {},
+        'pending_gc': [],
+        'legacy_layout_migrated_ids': [],
+    }
+    scoped_state = docs_root / f'plugin_host_state.{compute_exec_root_scope(custom_exec)}.json'
+    scoped_state.write_text(json.dumps(state_doc), encoding='utf-8')
+
+    other_root = tmp_path / 'other_data'
+    compute_other, py_other = _setup_compute_env(tmp_path / 'other_env')
+    other_flat = other_root / '.neko-plugin-installations' / 'plugins' / 'music_synth'
+    _setup_plugin_dir(other_flat, compute_other)
+
+    monkeypatch.delenv('NEKO_STORAGE_SELECTED_ROOT', raising=False)
+    monkeypatch.delenv('NEKO_STORAGE_ANCHOR_ROOT', raising=False)
+    monkeypatch.delenv('NEKO_PLUGIN_HOST_STATE_PATH', raising=False)
+    monkeypatch.delenv('NEKO_PLUGIN_INSTALL_LOCK_PATH', raising=False)
+    monkeypatch.setenv('PLUGIN_CONFIG_ROOT', str(custom_exec))
+
+    cfg = SimpleNamespace(app_docs_dir=docs_root)
+    svc = stage_service.StageMediaService(lambda: cfg)
+    ace_result = svc.ace_settings()
+    assert ace_result['plugin_dir'] == str(override_plugin.resolve())
+    assert ace_result['python'] == str(py_override)
+
+    other_result = stage_service.find_music_synth(str(other_root))
+    assert other_result['plugin_dir'] == str(other_flat)
+    assert other_result['python'] == str(py_other)

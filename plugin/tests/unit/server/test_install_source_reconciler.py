@@ -641,3 +641,86 @@ def test_deferred_load_import_recovery_and_exact_identity_samefile_guard(
     assert make_install_key("user", "caf\u00e9") in doc["installs"]
     assert make_install_key("user", "cafe\u0301") in doc["installs"]
     assert doc["installs"][make_install_key("user", "caf\u00e9")]["vendor_key"] == "vk-cafe"
+
+
+def test_reconcile_prefers_active_exact_key_over_missing_unicode_aliased_active_record(
+    tmp_path,
+) -> None:
+    from plugin.server.application.install_source.manager import InstallSourceManager
+    from plugin.server.application.install_source.scanner import PluginDirectoryScanner
+    from plugin.server.infrastructure.host_state_store import (
+        HostStateStore,
+        make_install_key,
+    )
+
+    user_root = tmp_path / "user_plugins"
+    builtin_root = tmp_path / "builtin_plugins"
+    user_root.mkdir()
+    builtin_root.mkdir()
+
+    # Only the NFD directory exists on disk.
+    nfd_dir = user_root / "cafe\u0301"
+    nfd_dir.mkdir()
+    (nfd_dir / "plugin.toml").write_text(
+        '[plugin]\nid = "cafe_nfd"\nname = "Cafe"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    nfc_key = make_install_key("user", "caf\u00e9")
+    nfd_key = make_install_key("user", "cafe\u0301")
+
+    def _seed(draft):
+        draft.setdefault("installs", {})[nfc_key] = {
+            "plugin_id": "cafe_nfc",
+            "root_id": "user",
+            "rel_code_path": "caf\u00e9",
+            "channel": "manual",
+            "reason": "user_requested",
+            "source_detail": None,
+            "vendor_key": "vk-nfc",
+            "installed_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-01T00:00:00.000000Z",
+            "last_seen_at": "2026-01-01T00:00:00.000000Z",
+            "removed": False,
+        }
+        draft["installs"][nfd_key] = {
+            "plugin_id": "cafe_nfd",
+            "root_id": "user",
+            "rel_code_path": "cafe\u0301",
+            "channel": "market",
+            "reason": "user_requested",
+            "source_detail": {
+                "plugin_market_id": "mkt-cafe",
+                "version": "1.2.0",
+                "channel": "stable",
+                "package_url": "https://example.invalid/cafe.zip",
+                "package_sha256": "aa" * 32,
+                "payload_hash": None,
+                "published_at": "2026-01-01T00:00:00.000000Z",
+                "previous_version": None,
+            },
+            "vendor_key": "vk-nfd",
+            "installed_at": "2026-01-01T00:00:00.000000Z",
+            "updated_at": "2026-01-02T00:00:00.000000Z",
+            "last_seen_at": "2026-01-02T00:00:00.000000Z",
+            "removed": False,
+        }
+
+    store.mutate(_seed)
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=user_root,
+        scanner=PluginDirectoryScanner(builtin_root, user_root, host_state_store=store),
+        host_state_store=store,
+    )
+    manager.load()
+    manager.reconcile()
+
+    doc = store.snapshot()
+    assert doc["installs"][nfc_key]["removed"] is True
+    assert doc["installs"][nfd_key]["removed"] is False
+    assert doc["installs"][nfd_key]["channel"] == "market"
+    assert doc["installs"][nfd_key]["vendor_key"] == "vk-nfd"
+    assert doc["installs"][nfd_key]["source_detail"]["plugin_market_id"] == "mkt-cafe"

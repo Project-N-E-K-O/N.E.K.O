@@ -800,30 +800,52 @@ class InstallSourceManager:
             installs = {}
             draft["installs"] = installs
 
-        disc_by_norm: dict[tuple[str, str], DiscoveredPlugin] = {
-            (d.root_id, HostStateStore.normalize_rel_key(d.directory_name)): d
-            for d in discovered
+        disc_by_exact: dict[tuple[str, str], DiscoveredPlugin] = {
+            (d.root_id, d.directory_name): d for d in discovered
         }
+        disc_by_norm: dict[tuple[str, str], list[DiscoveredPlugin]] = {}
+        for d in discovered:
+            disc_by_norm.setdefault(
+                (d.root_id, HostStateStore.normalize_rel_key(d.directory_name)), []
+            ).append(d)
 
         changed = False
         removed_profile_keys: list[tuple[str, str]] = []
         # 1. Inspect existing rows for resurrection, active refresh, or soft-delete.
-        # Process active rows before soft-deleted rows so a stale removed row
-        # cannot steal a case/Unicode-aliased discovery from an active row.
+        # Process active rows with exact disk matches before aliased active rows or
+        # soft-deleted rows so stale rows cannot steal metadata from exact matches.
         ordered_items = sorted(
             (
                 (key, raw_inst)
                 for key, raw_inst in list(installs.items())
                 if isinstance(raw_inst, dict)
             ),
-            key=lambda item: 1 if bool(item[1].get("removed", False)) else 0,
+            key=lambda item: (
+                1 if bool(item[1].get("removed", False)) else 0,
+                0
+                if (
+                    str(item[1].get("root_id") or ""),
+                    str(item[1].get("rel_code_path") or ""),
+                )
+                in disc_by_exact
+                else 1,
+                item[0],
+            ),
         )
         for key, raw_inst in ordered_items:
             root_id = str(raw_inst.get("root_id") or "")
             rel_code_path = str(raw_inst.get("rel_code_path") or "")
-            disc = disc_by_norm.pop(
-                (root_id, HostStateStore.normalize_rel_key(rel_code_path)), None
-            )
+            norm_key = (root_id, HostStateStore.normalize_rel_key(rel_code_path))
+            disc = disc_by_exact.pop((root_id, rel_code_path), None)
+            if disc is not None:
+                bucket = disc_by_norm.get(norm_key)
+                if bucket and disc in bucket:
+                    bucket.remove(disc)
+            else:
+                bucket = disc_by_norm.get(norm_key)
+                if bucket:
+                    disc = bucket.pop(0)
+                    disc_by_exact.pop((disc.root_id, disc.directory_name), None)
             if disc is not None:
                 new_pid = disc.plugin_id or str(raw_inst.get("plugin_id") or disc.directory_name)
                 if bool(raw_inst.get("removed", False)):
@@ -859,7 +881,7 @@ class InstallSourceManager:
                     )
 
         # 2. Seed newly discovered directories not yet tracked in installs.
-        for disc in disc_by_norm.values():
+        for disc in disc_by_exact.values():
             key = make_install_key(disc.root_id, disc.directory_name)
             channel: Channel = "builtin" if disc.root_id == "builtin" else "manual"
             installs[key] = {
