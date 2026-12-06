@@ -1472,3 +1472,147 @@ async def test_rollback_marks_incomplete_and_skips_old_restart_when_profiles_unl
     assert profiles_path.is_file()
     assert store.get_install_record("demo")["rel_code_path"] == old_rel
     assert old_dir.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_rollback_restores_duplicate_normalized_install_record_for_same_plugin(
+    tmp_path: Path,
+) -> None:
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    nfc_rel = ".g/11111111/caf\u00e9"
+    nfd_rel = ".g/11111111/cafe\u0301"
+    nfc_dir = catalog.user_exec_root / ".g" / "11111111" / "caf\u00e9"
+    nfc_dir.mkdir(parents=True, exist_ok=True)
+    (nfc_dir / "plugin.toml").write_text(
+        '[plugin]\nid = "demo"\nname = "Demo"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+    nfc_key = make_install_key("user", nfc_rel)
+    dup_key = make_install_key("user", nfd_rel)
+    assert dup_key != nfc_key
+
+    def _seed_dups(draft: dict) -> None:
+        draft["installs"][nfc_key] = {
+            "root_id": "user",
+            "rel_code_path": nfc_rel,
+            "plugin_id": "demo",
+            "channel": "market",
+            "reason": "user_requested",
+            "source_detail": {
+                "plugin_market_id": "mkt-demo",
+                "version": "1.0.0",
+                "channel": "stable",
+                "package_url": "https://example.invalid/demo.zip",
+                "package_sha256": "11" * 32,
+                "payload_hash": None,
+                "published_at": "2026-01-01T00:00:00Z",
+            },
+            "vendor_key": None,
+            "installed_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "last_seen_at": "2026-01-01T00:00:00Z",
+            "removed": False,
+        }
+        draft["installs"][dup_key] = {
+            "root_id": "user",
+            "rel_code_path": nfd_rel,
+            "plugin_id": "demo",
+            "channel": "imported",
+            "reason": "user_requested",
+            "source_detail": {
+                "package_sha256": "ee" * 32,
+                "imported_at": "2026-01-01T00:00:00Z",
+            },
+            "vendor_key": None,
+            "installed_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+            "last_seen_at": "2026-01-01T00:00:00Z",
+            "removed": False,
+        }
+
+    store.mutate(_seed_dups)
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        refresh_registry=None,
+        migrate_profiles_fn=lambda _pid, _mp: False,
+        check_root_separation=False,
+    )
+
+    async def _prepare(new_dir: Path) -> dict[str, object]:
+        (new_dir / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+        return {}
+
+    async def _fail_validate(_new_dir: Path) -> None:
+        raise RuntimeError("boom after commit flip")
+
+    with pytest.raises(InstallTransactionError) as exc_info:
+        await tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market"),
+            prepare_payload=_prepare,
+            post_commit_validate=_fail_validate,
+        )
+
+    assert exc_info.value.rollback_status == "completed"
+    doc = store.snapshot()
+    assert nfc_key in doc["installs"]
+    assert dup_key in doc["installs"]
+    assert doc["installs"][dup_key]["channel"] == "imported"
+    assert nfc_dir.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_rollback_preserves_profiles_toml_when_precheck_exists_raises_oserror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    old_rel, old_dir = _seed_active_generation(catalog, store)
+    profiles_path = tmp_path / "state" / "plugins" / "demo" / "config" / "profiles.toml"
+    profiles_path.parent.mkdir(parents=True, exist_ok=True)
+    original_content = '[config_profiles]\nactive = "keep-me"\n'
+    profiles_path.write_text(original_content, encoding="utf-8")
+
+    new_migrate_calls = 0
+
+    def _migrate(_pid: str, manifest_path: Path) -> bool:
+        nonlocal new_migrate_calls
+        if manifest_path.parent != old_dir:
+            new_migrate_calls += 1
+        return False
+
+    orig_exists = Path.exists
+    raise_once = {"flag": True}
+
+    def _flaky_exists(self: Path) -> bool:
+        if self == profiles_path and raise_once["flag"]:
+            raise_once["flag"] = False
+            raise PermissionError("transient stat failure")
+        return orig_exists(self)
+
+    monkeypatch.setattr(Path, "exists", _flaky_exists)
+
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        refresh_registry=None,
+        migrate_profiles_fn=_migrate,
+        check_root_separation=False,
+    )
+
+    async def _prepare(new_dir: Path) -> dict[str, object]:
+        (new_dir / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+        return {}
+
+    with pytest.raises(InstallTransactionError) as exc_info:
+        await tx.install_or_replace(
+            InstallTransactionRequest(plugin_id="demo", channel="market", migrate_profiles=True),
+            prepare_payload=_prepare,
+        )
+
+    assert exc_info.value.stage == "migrate_profiles"
+    assert exc_info.value.rollback_status == "completed"
+    assert new_migrate_calls == 0
+    assert profiles_path.is_file()
+    assert profiles_path.read_text(encoding="utf-8") == original_content
+    assert store.get_install_record("demo")["rel_code_path"] == old_rel

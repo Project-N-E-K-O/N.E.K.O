@@ -630,7 +630,7 @@ class PluginInstallationTransaction:
         commit_perms_changed = False
         new_host_started = False
         profiles_path: Path | None = None
-        profiles_existed_before = False
+        profiles_existed_before: bool | None = None
         migrate_profiles_future: asyncio.Future[Any] | None = None
         old_dir_pre_gc_files: tuple[Path, ...] = ()
         gc_future: asyncio.Future[Any] | None = None
@@ -741,7 +741,9 @@ class PluginInstallationTransaction:
                             and rel
                             and normalize_rel_key(rel) == norm_old_rel
                         ):
-                            installs.pop(k, None)
+                            popped = installs.pop(k, None)
+                            if isinstance(popped, dict):
+                                displaced_installs.append((k, copy.deepcopy(popped)))
                 if displaced_rel is not None:
                     norm_displaced_rel = normalize_rel_key(displaced_rel)
                     if norm_displaced_rel != normalize_rel_key(new_rel_code_path):
@@ -852,7 +854,7 @@ class PluginInstallationTransaction:
             # ---- PostStart succeeded: migrate new profiles, revoke recovery, run GC ----
             if request.migrate_profiles:
                 stage = "migrate_profiles"
-                with suppress(ValueError, OSError):
+                with suppress(ValueError):
                     profiles_path = (
                         resolve_plugin_layout(
                             plugin_id,
@@ -861,6 +863,7 @@ class PluginInstallationTransaction:
                         ).config_path.parent
                         / "profiles.toml"
                     )
+                if profiles_path is not None:
                     profiles_existed_before = profiles_path.exists()
                 migrate_profiles_future = asyncio.ensure_future(
                     asyncio.to_thread(
@@ -1037,7 +1040,7 @@ class PluginInstallationTransaction:
                         rollback_flip_succeeded
                         and migrate_profiles_future is not None
                         and profiles_path is not None
-                        and not profiles_existed_before
+                        and profiles_existed_before is False
                     ):
                         try:
                             profiles_path.unlink(missing_ok=True)

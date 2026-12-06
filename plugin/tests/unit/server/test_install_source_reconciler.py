@@ -1501,11 +1501,14 @@ def test_reconcile_normalizes_backslash_rel_code_path_separators(
     assert doc["installs"][canonical_key]["vendor_key"] == "vk-demo"
 
     # Also verify old_abs = base_root.joinpath(*rel_code_path.split("/")) works for alias fallback
-    # when rel_code_path stored in HostStateStore contains backslashes.
-    alias_rel = ".g\\87654321\\AliasPlugin"
-    alias_dir = user_root / ".g" / "87654321" / "AliasPlugin"
+    # when rel_code_path stored in HostStateStore contains backslashes (NFC vs NFD works across POSIX & Windows).
+    import unicodedata
+
+    alias_rel = ".g\\87654321\\AliasCaf\u00e9"
+    alias_disc_rel = ".g/87654321/AliasCafe\u0301"
+    alias_dir = user_root / ".g" / "87654321" / "AliasCaf\u00e9"
     alias_dir.mkdir(parents=True)
-    alias_disc_dir = user_root / ".g" / "87654321" / "aliasplugin"
+    alias_disc_dir = user_root / ".g" / "87654321" / "AliasCafe\u0301"
     alias_disc_dir.mkdir(parents=True, exist_ok=True)
     store.mutate(
         lambda d: d["installs"].__setitem__(
@@ -1528,7 +1531,10 @@ def test_reconcile_normalizes_backslash_rel_code_path_separators(
     monkeypatch.setattr(
         mgr_mod,
         "_same_physical_path",
-        lambda a, b: a.name.lower() == b.name.lower() and a.parent == b.parent,
+        lambda a, b: (
+            unicodedata.normalize("NFC", a.name) == unicodedata.normalize("NFC", b.name)
+            and a.parent == b.parent
+        ),
     )
     monkeypatch.setattr(
         manager.scanner,
@@ -1542,7 +1548,7 @@ def test_reconcile_normalizes_backslash_rel_code_path_separators(
             ),
             DiscoveredPlugin(
                 root_id="user",
-                directory_name=".g/87654321/aliasplugin",
+                directory_name=alias_disc_rel,
                 directory_path=alias_disc_dir,
                 plugin_id="alias_p",
             ),
@@ -1550,6 +1556,6 @@ def test_reconcile_normalizes_backslash_rel_code_path_separators(
     )
     manager.reconcile()
     doc2 = store.snapshot()
-    alias_canonical_key = make_install_key("user", ".g/87654321/aliasplugin")
+    alias_canonical_key = make_install_key("user", alias_disc_rel)
     assert doc2["installs"][alias_canonical_key]["channel"] == "imported"
     assert doc2["installs"][alias_canonical_key]["vendor_key"] == "vk-alias"
