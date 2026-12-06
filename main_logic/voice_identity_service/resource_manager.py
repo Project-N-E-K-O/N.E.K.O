@@ -49,7 +49,6 @@ MAX_TRIAL_PCM_BYTES = 48_000 * 3 * 2
 # A microphone check only needs a short human utterance (10 × 32 ms).
 # Formal enrollment keeps the validator's 47-window default.
 TRIAL_MINIMUM_SPEECH_WINDOWS = 10
-RESOURCE_STATES = frozenset({"unchecked", "ready", "missing", "unavailable"})
 RESOURCE_PROGRESS_PHASES = frozenset({"checking", "downloading", "verifying", "loading", "refreshing", "complete"})
 RESOURCE_PROGRESS_NAMES = frozenset({"campp", "silero", "noise_reduction", "wake_model", "wake_runtime"})
 

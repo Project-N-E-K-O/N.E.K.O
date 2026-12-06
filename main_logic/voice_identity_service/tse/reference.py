@@ -2,31 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import threading
 
 import numpy as np
 
 from main_logic.voice_identity.contracts import SpeakerModelIdentity
-
-
-@dataclass(frozen=True, slots=True)
-class SpeakerExtractionReferenceContract:
-    resource_revision: str
-    preprocessing_revision: str
-    reference_method: str
-    sample_rate_hz: int
-    noise_reduction_enabled: bool
-
-    def __post_init__(self) -> None:
-        if any(type(v) is not str or not v.strip() for v in (
-            self.resource_revision, self.preprocessing_revision, self.reference_method,
-        )):
-            raise ValueError("extraction reference revisions must be non-empty")
-        if type(self.sample_rate_hz) is not int or self.sample_rate_hz <= 0:
-            raise ValueError("invalid extraction sample rate")
-        if type(self.noise_reduction_enabled) is not bool:
-            raise TypeError("extraction noise reduction must be bool")
 
 
 class SpeakerExtractionReference:

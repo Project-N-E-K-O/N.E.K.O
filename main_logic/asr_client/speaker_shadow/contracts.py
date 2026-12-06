@@ -21,7 +21,6 @@ MAX_SPEAKER_BACKEND_PCM_BYTES = SPEAKER_SHADOW_SAMPLE_RATE_HZ * 8 * 2
 # Lifecycle pre-roll may arrive as one payload, so its per-submit ceiling must
 # match the candidate ceiling. The runtime still truncates to the configured
 # candidate duration before retaining PCM.
-MAX_SPEAKER_SHADOW_FRAME_AUDIO_MS = MAX_SPEAKER_SHADOW_CANDIDATE_AUDIO_MS
 MAX_SPEAKER_SHADOW_FRAME_PCM_BYTES = MAX_SPEAKER_SHADOW_CANDIDATE_PCM_BYTES
 MAX_SPEAKER_SHADOW_THRESHOLDS = 16
 MAX_SPEAKER_SHADOW_CHECKPOINTS = 16

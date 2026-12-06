@@ -35,7 +35,6 @@ from .audio_contract import desktop_audio_contract_snapshot
 from .profile_store import VoiceIdentityProfileStore
 
 
-RELEASE_SMOKE_ENV = "NEKO_VOICE_IDENTITY_RELEASE_SMOKE"
 RELEASE_SMOKE_SUCCESS_MARKER = "NEKO_VOICE_IDENTITY_RELEASE_SMOKE_OK"
 _OFFLINE_ENVIRONMENT = {
     "HF_HUB_OFFLINE": "1",
@@ -236,7 +235,6 @@ def main() -> int:
 
 
 __all__ = [
-    "RELEASE_SMOKE_ENV",
     "RELEASE_SMOKE_SUCCESS_MARKER",
     "main",
     "run_release_smoke",

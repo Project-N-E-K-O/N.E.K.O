@@ -353,8 +353,6 @@ def get_tts_worker(
             legacy_metadata = _get_voice_meta(voice_id)
             if not legacy_metadata or legacy_metadata.get('origin') == 'import':
                 return unavailable_imported_voice_worker, '', None
-    tts_provider = str(core_cfg.get('TTS_PROVIDER') or core_cfg.get('ttsProvider') or '').strip().lower()
-    assist_api_type = str(core_cfg.get('assistApi') or '').strip().lower()
 
     # Selection and worker resolution for specific TTS providers (explicit-endpoint vllm_omni / local GPT-SoVITS, etc.)
     # are centralized in utils.tts.provider_registry, matching in priority order:
