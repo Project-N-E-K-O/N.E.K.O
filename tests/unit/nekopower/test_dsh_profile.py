@@ -397,6 +397,16 @@ def test_the_settings_fit_together() -> None:
 
     # A closing session still holds its model name while the next one starts.
     assert settings.DSH_SESSION_SLOTS > settings.TASK_AGENT_MAX_CONCURRENT
+
+
+def test_a_raise_of_the_places_of_task_agents_still_leaves_a_dsh_slot_free() -> None:
+    from config import nekopower_settings as settings
+    from nekopower.host.governance_schema import LIMIT_REGISTRY
+
+    # As for the default: a closing session still holds its slot while the next one starts.
+    spec = LIMIT_REGISTRY["task_agent_max_concurrent"]
+    assert spec.max_bonus is not None
+    assert spec.default + spec.max_bonus < settings.DSH_SESSION_SLOTS
     # dsh ends a call of a handed service's tool after 60 seconds.
     assert settings.DSH_HOST_TOOL_SECONDS < 60
     assert set(settings.DSH_WHEELS) == {"win-x64", "macos-arm64", "macos-x64", "linux-x64", "linux-arm64"}

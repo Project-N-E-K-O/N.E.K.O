@@ -383,6 +383,9 @@ class TaskAgentManager(
         # ``dialogue`` note delivery, and dynamic ``dialogue_ask_max_requests`` / ``side_answer_max_per_hour``.
         self._memory_bridge: Any = None
         self._governance: Any = None
+        # The places with temporary ``limit_bonuses`` counted in, as last read
+        # (``_read_limit``); None until read, or when governance cannot be read.
+        self._governed_most: int | None = None
         self._deliver_dialogue_note: Any = None
         self._ask_dialogue_fork_max_requests: dict[str, int] = {}
         # What she and the user said just before a commission was handed
@@ -666,9 +669,35 @@ class TaskAgentManager(
     def limit(self) -> int:
         if self._max_concurrent is not None:
             return self._max_concurrent
+        if self._governed_most is not None:
+            return self._governed_most
         from config.nekopower_settings import TASK_AGENT_MAX_CONCURRENT
 
         return TASK_AGENT_MAX_CONCURRENT
+
+    async def _read_limit(self) -> bool:
+        """Read the places anew, temporary ``limit_bonuses`` counted in; return whether there are more.
+
+        Read where commissions are given places (``submit``, ``_start_next``),
+        before anything is looked at there: ``limit`` stays what was read last
+        for the looks that cannot wait. A bonus that runs out is seen at the
+        next of these; what is at work then goes on, and nothing more starts
+        until fewer are. Without governance, or when it cannot be read, the
+        default holds.
+        """
+        if self._max_concurrent is not None:
+            # Set by whoever made the manager: no raise counts.
+            return False
+        before = self.limit
+        governance = self._governance
+        most: int | None = None
+        if governance is not None and callable(getattr(governance, "effective_limit", None)):
+            try:
+                most = max(1, int(await governance.effective_limit("task_agent_max_concurrent", scope_key="global")))
+            except Exception:  # noqa: BLE001 - fall back to the default
+                logger.debug("reading the places of task agents failed; using the default", exc_info=True)
+        self._governed_most = most
+        return self.limit > before
 
     @property
     def running(self) -> list[str]:
@@ -1598,6 +1627,10 @@ class TaskAgentManager(
                     except Exception:  # noqa: BLE001 - finalizer never masks launch outcome
                         logger.warning("launch result callback failed for %s", commission.id, exc_info=True)
                 return False
+        # Before the looks below, which nothing awaited may come between. More
+        # places than before go to those queued as well.
+        if await self._read_limit() and self._queue and not self._closed:
+            self._spawn(self._start_next())
         if self._closed:
             self._candidates.pop(commission.id, None)
             self._excerpts.pop(commission.id, None)
@@ -3914,6 +3947,8 @@ class TaskAgentManager(
         """Give free places to queued commissions, in the order they were queued."""
         # Those found, on a second look, to have to wait for another that changes files in their project.
         waits: set[str] = set()
+        # How many places there are now, temporary raises counted in.
+        await self._read_limit()
         # A session a commission waits for while the user is asked about it may have come free:
         # what is asked is taken back, and nothing starts in that session until that is seen
         # to. Before places are looked at: taken back though none is free for it to start at.

@@ -352,6 +352,67 @@ async def test_default_limit_is_ten(hosts, tmp_path):
     assert _host(hosts, tmp_path, ScriptedLLM()).task_agents.limit == 10
 
 
+async def test_a_raise_of_the_places_lets_more_work_at_once_until_it_runs_out(hosts, tmp_path):
+    import time
+
+    first_ten, the_rest = _gate()
+    more, more_wait = _gate()
+    picked: list[str] = []
+
+    def pick(spec: Any) -> ScriptedLLM:
+        picked.append(spec.session_id)
+        return ScriptedLLM([[the_rest if len(picked) <= 10 else more_wait, say("done"), finish()]])
+
+    host = _host(hosts, tmp_path, pick)
+    agents = host.task_agents
+    early = [await _filed(host, f"sort the photos of {year}") for year in range(2010, 2020)]
+    for commission in early:
+        await agents.submit(commission)
+    assert len(agents.running) == 10
+    late = [await _filed(host, f"back up the notes of {month}") for month in range(1, 7)]
+    await agents.submit(late[0])
+    assert agents.queued == [late[0].id]
+
+    await host.governance.apply_limit_bonus(
+        limit_key="task_agent_max_concurrent", delta=5.0, duration_hours=1.0, reason="a busy afternoon"
+    )
+    # The next one handed over finds five more places, and the one that waited takes one of them.
+    for commission in late[1:]:
+        await agents.submit(commission)
+    await wait_until(lambda: len(agents.running) == 15, what="fifteen at work")
+    assert late[0].id in agents.running
+    assert agents.queued == [late[5].id]
+
+    # The raise runs out: those at work go on, and nothing more starts until fewer than ten are.
+    later = time.time() + 2 * 3600.0
+    host.governance._clock = lambda: later
+    more.set()
+    for commission in late[:5]:
+        await wait_status(host, commission.id, "done")
+    await agents.settle()
+    assert len(agents.running) == 10 and agents.queued == [late[5].id]
+    assert agents.limit == 10
+    first_ten.set()
+    await wait_status(host, late[5].id, "done")
+
+
+async def test_the_places_stay_the_default_when_governance_cannot_be_read(hosts, tmp_path, monkeypatch):
+    host = _host(hosts, tmp_path, ScriptedLLM())
+    agents = host.task_agents
+    await host.governance.apply_limit_bonus(
+        limit_key="task_agent_max_concurrent", delta=5.0, duration_hours=1.0, reason="a busy afternoon"
+    )
+    await agents._read_limit()
+    assert agents.limit == 15
+
+    async def broken(*_args: Any, **_kwargs: Any) -> float:
+        raise RuntimeError("the ledger is locked")
+
+    monkeypatch.setattr(host.governance, "effective_limit", broken)
+    await agents._read_limit()
+    assert agents.limit == 10
+
+
 async def test_commissions_beyond_the_limit_wait_in_the_queue(hosts, tmp_path):
     release, wait = _gate()
     scripts = {

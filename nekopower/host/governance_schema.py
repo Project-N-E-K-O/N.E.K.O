@@ -96,6 +96,8 @@ def build_limit_registry() -> dict[str, LimitSpec]:
     dimension, no cap is enforced and ``default`` serves only as a reference baseline).
     PR 4/4 consolidation / cross-session / side-answer limit keys are registered in PR 4/4
     alongside their runtime enforcement sites.
+    ``task_agent_max_concurrent`` is the number of task agents at work at the same time,
+    read where ``TaskAgentManager`` gives places (``_read_limit``).
     """
     specs = (
         LimitSpec(
@@ -177,6 +179,17 @@ def build_limit_registry() -> dict[str, LimitSpec]:
             scope="channel",
             min_value=1.0,
             max_bonus=6.0,
+            enforced_by="always",
+        ),
+        LimitSpec(
+            key="task_agent_max_concurrent",
+            default=float(settings.TASK_AGENT_MAX_CONCURRENT),
+            unit="count",
+            scope="global",
+            min_value=1.0,
+            # Below ``DSH_SESSION_SLOTS`` (16) with the bonus at its most: a session that is
+            # closing still holds its slot while the next one starts.
+            max_bonus=5.0,
             enforced_by="always",
         ),
     )
