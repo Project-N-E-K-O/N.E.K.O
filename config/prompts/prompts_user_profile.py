@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import date
 from typing import TypeVar
 
 from config.prompts._locale import normalize_prompt_locale
@@ -67,6 +68,8 @@ USER_PROFILE_INCREMENTAL_PROMPT: dict[str, str] = {
    - active_concerns：近期持续关注的事或阶段目标，必须给 ttl_days（7~30 的整数）
 6. 单次最多输出 12 条操作，优先提取最稳固、跨角色最有价值的特征。
 7. 若证据不足或没有值得更新的内容，直接返回空数组 []。
+8. 每条 text 和 why 写成一句完整的短句（约 30 字以内），只留最关键的内容；一件事说不完就拆成两条，或只留最重要的部分。
+9. 证据里「明天」「本周五」这类相对说法，是相对那条证据记下的日期（recorded，没有就看 event）说的；不同日子说的「周五」「下周」往往不是同一天，不要只因为说法相同就 refine 进同一条。不要自己推算日期或补写星期几，只写证据里写明的日期。
 
 仅输出 JSON 数组（不要 markdown 代码块）：
 [{"section": "interests", "op": "add", "topic": "独立游戏", "polarity": "positive", "heat": 0.8, "why": "多次聊起制作和体验", "evidence_ids": ["ev_1"]}, {"section": "active_concerns", "op": "add", "text": "准备下个月的答辩", "ttl_days": 21, "evidence_ids": ["ev_2"]}, {"section": "communication_style", "op": "refine", "target_id": "sty_1", "text": "聊技术问题时更偏好直接给结论", "evidence_ids": ["ev_3"]}]""",
@@ -95,6 +98,8 @@ USER_PROFILE_INCREMENTAL_PROMPT: dict[str, str] = {
    - active_concerns：近期持續關注的事或階段目標，必須給 ttl_days（7~30 的整數）
 6. 單次最多輸出 12 條操作，優先提取最穩固、跨角色最有價值的特徵。
 7. 若證據不足或沒有值得更新的內容，直接回傳空陣列 []。
+8. 每條 text 和 why 寫成一句完整的短句（約 30 字以內），只留最關鍵的內容；一件事說不完就拆成兩條，或只留最重要的部分。
+9. 證據裡「明天」「本週五」這類相對說法，是相對那條證據記下的日期（recorded，沒有就看 event）說的；不同日子說的「週五」「下週」往往不是同一天，不要只因為說法相同就 refine 進同一條。不要自己推算日期或補寫星期幾，只寫證據裡寫明的日期。
 
 僅輸出 JSON 陣列（不要 markdown 程式碼區塊）：
 [{"section": "interests", "op": "add", "topic": "獨立遊戲", "polarity": "positive", "heat": 0.8, "why": "多次聊起製作和體驗", "evidence_ids": ["ev_1"]}, {"section": "active_concerns", "op": "add", "text": "準備下個月的口試", "ttl_days": 21, "evidence_ids": ["ev_2"]}, {"section": "communication_style", "op": "refine", "target_id": "sty_1", "text": "聊技術問題時更偏好直接給結論", "evidence_ids": ["ev_3"]}]""",
@@ -123,6 +128,8 @@ Rules (follow strictly):
    - active_concerns: near-term ongoing matters or goals; must include ttl_days (integer 7..30)
 6. Output at most 12 operations per pass, prioritizing the most durable cross-character traits.
 7. If evidence is insufficient or nothing needs updating, return an empty JSON array [].
+8. Write each text and why as one short, complete sentence (about 20 words) with only the key point; if there is more, split it into two entries or keep the most important part.
+9. Relative phrases in the evidence ("tomorrow", "this Friday") are relative to the date that line was recorded (recorded, or event when there is none). "Friday" or "next week" said on different days are usually different days: do not refine them into one entry just because the words match. Do not work out dates or add weekdays yourself; only write dates the evidence states.
 
 Output only a JSON array (no markdown fences):
 [{"section": "interests", "op": "add", "topic": "indie games", "polarity": "positive", "heat": 0.8, "why": "repeatedly discussed playing and building them", "evidence_ids": ["ev_1"]}, {"section": "active_concerns", "op": "add", "text": "preparing for next month's thesis defense", "ttl_days": 21, "evidence_ids": ["ev_2"]}, {"section": "communication_style", "op": "refine", "target_id": "sty_1", "text": "prefers direct answers during technical discussions", "evidence_ids": ["ev_3"]}]""",
@@ -147,6 +154,8 @@ Output only a JSON array (no markdown fences):
 5. 許可する section：identity、interests（polarity: positive/negative/neutral、heat: 0.1〜1.0、短い why）、communication_style、active_concerns（ttl_days: 7〜30 の整数必須）。
 6. 1 回の出力は最大 12 件までとし、最も持続的でクロスキャラクター価値の高い特徴を優先すること。
 7. 更新不要または根拠不足の場合は空配列 [] のみを返すこと。
+8. 各 text と why は要点だけの短い一文（30 字程度まで）で書くこと。収まらない場合は 2 件に分けるか、最も重要な部分だけを残すこと。
+9. 根拠中の「明日」「今週の金曜」などの相対表現は、その根拠が記録された日付（recorded、なければ event）を基準にした言い方である。別の日に言われた「金曜」「来週」は同じ日とは限らないので、言葉が同じというだけで同じ項目に refine しないこと。日付を自分で推算したり曜日を書き足したりせず、根拠に明記された日付だけを書くこと。
 
 JSON 配列のみを出力（マークダウンのコードブロック不要）：
 [{"section": "interests", "op": "add", "topic": "インディーゲーム", "polarity": "positive", "heat": 0.8, "why": "制作やプレイについて何度も話している", "evidence_ids": ["ev_1"]}]""",
@@ -171,6 +180,8 @@ JSON 配列のみを出力（マークダウンのコードブロック不要）
 5. 허용 section: identity, interests(polarity: positive/negative/neutral, heat: 0.1~1.0, 간단한 why), communication_style, active_concerns(ttl_days: 7~30 정수 필수).
 6. 한 번에 최대 12개 작업까지만 출력하며, 가장 안정적이고 캐릭터 간 가치가 큰 특성을 우선 반영하세요.
 7. 근거가 부족하거나 바꿀 내용이 없으면 빈 배열 []만 출력하세요.
+8. 각 text와 why는 핵심만 담은 짧고 완결된 한 문장(30자 안팎)으로 쓰세요. 다 담기지 않으면 두 항목으로 나누거나 가장 중요한 부분만 남기세요.
+9. 근거 속 "내일", "이번 주 금요일" 같은 상대적 표현은 그 근거가 기록된 날짜(recorded, 없으면 event)를 기준으로 한 말입니다. 서로 다른 날에 말한 "금요일", "다음 주"는 같은 날이 아닌 경우가 많으니, 표현이 같다는 이유만으로 같은 항목에 refine하지 마세요. 날짜를 직접 계산하거나 요일을 덧붙이지 말고, 근거에 적힌 날짜만 쓰세요.
 
 JSON 배열만 출력(마크다운 코드 블록 제외):
 [{"section": "interests", "op": "add", "topic": "인디 게임", "polarity": "positive", "heat": 0.8, "why": "제작과 플레이를 여러 번 이야기함", "evidence_ids": ["ev_1"]}]""",
@@ -195,6 +206,8 @@ JSON 배열만 출력(마크다운 코드 블록 제외):
 5. Разрешённые section: identity, interests (polarity: positive/negative/neutral, heat: 0.1..1.0, краткое why), communication_style, active_concerns (обязательно целое ttl_days от 7 до 30).
 6. Выводите не более 12 операций за один проход, отдавая приоритет наиболее устойчивым и важным чертам.
 7. Если оснований недостаточно или обновлять нечего, верните пустой массив [].
+8. Пишите каждое text и why одним коротким законченным предложением (примерно до 20 слов) только с главным; если не помещается, разбейте на две записи или оставьте самое важное.
+9. Относительные выражения в данных («завтра», «в эту пятницу») отсчитываются от даты записи этой строки (recorded, а если её нет — event). «Пятница» или «следующая неделя», сказанные в разные дни, обычно означают разные дни: не объединяйте их через refine в одну запись только из-за совпадения слов. Не вычисляйте даты и не добавляйте дни недели сами; пишите только даты, указанные в данных.
 
 Выведите только JSON-массив (без markdown-блоков):
 [{"section": "interests", "op": "add", "topic": "инди-игры", "polarity": "positive", "heat": 0.8, "why": "часто обсуждает разработку и прохождение", "evidence_ids": ["ev_1"]}]""",
@@ -219,6 +232,8 @@ Reglas (estrictas):
 5. Secciones permitidas: identity, interests (polarity: positive/negative/neutral, heat: 0.1..1.0, breve why), communication_style, active_concerns (ttl_days entero entre 7 y 30 obligatorio).
 6. Emite como máximo 12 operaciones por pasada, priorizando los rasgos más estables y útiles entre personajes.
 7. Si no hay suficiente evidencia o nada cambia, devuelve [].
+8. Escribe cada text y why como una sola frase breve y completa (unas 20 palabras) con lo esencial; si no cabe, divídelo en dos entradas o conserva solo lo más importante.
+9. Las expresiones relativas de la evidencia («mañana», «este viernes») se refieren a la fecha en que se registró esa línea (recorded, o event si no la hay). Un «viernes» o «la próxima semana» dichos en días distintos suelen ser días distintos: no los fusiones con refine en una misma entrada solo porque las palabras coinciden. No calcules fechas ni añadas días de la semana por tu cuenta; escribe solo fechas que la evidencia indique.
 
 Devuelve solo un array JSON (sin bloques markdown):
 [{"section": "interests", "op": "add", "topic": "juegos indie", "polarity": "positive", "heat": 0.8, "why": "habla a menudo de jugarlos y diseñarlos", "evidence_ids": ["ev_1"]}]""",
@@ -243,6 +258,8 @@ Regras (estritas):
 5. Seções permitidas: identity, interests (polarity: positive/negative/neutral, heat: 0.1..1.0, breve why), communication_style, active_concerns (ttl_days inteiro de 7 a 30 obrigatório).
 6. Retorne no máximo 12 operações por execução, priorizando os traços mais estáveis e valiosos entre personagens.
 7. Se não houver evidências suficientes ou nada precisar mudar, retorne [].
+8. Escreva cada text e why como uma única frase curta e completa (cerca de 20 palavras) com o essencial; se não couber, divida em duas entradas ou mantenha só o mais importante.
+9. Expressões relativas nas evidências («amanhã», «esta sexta») referem-se à data em que aquela linha foi registrada (recorded, ou event se não houver). «Sexta» ou «semana que vem» ditas em dias diferentes costumam ser dias diferentes: não as junte com refine numa mesma entrada só porque as palavras coincidem. Não calcule datas nem acrescente dias da semana por conta própria; escreva apenas datas que as evidências informem.
 
 Retorne apenas um array JSON (sem blocos markdown):
 [{"section": "interests", "op": "add", "topic": "jogos indie", "polarity": "positive", "heat": 0.8, "why": "fala com frequência sobre jogar e criar", "evidence_ids": ["ev_1"]}]""",
@@ -271,6 +288,8 @@ USER_PROFILE_WEEKLY_CALIBRATION_PROMPT: dict[str, str] = {
 3. 检查短期关切 active_concerns 是否已结束、过时或无近期迹象 → 用 expire 清理。
 4. 凡使用 refine 修改条目内容，必须引用至少一个来自上方私聊证据的有效 evidence_ids；weaken 与 expire 可不提供 evidence_ids。
 5. 严禁心理诊断标签，绝不凭空编造新特征；若一切准确精炼，返回空数组 []。
+6. refine 写出的 text 和 why 是一句完整的短句（约 30 字以内），只留最关键的内容。
+7. 证据里「明天」「本周五」这类相对说法，是相对那条证据记下的日期（recorded，没有就看 event）说的；不同日子说的「周五」「下周」往往不是同一天，不要只因为说法相同就当成同一件事合并或 refine。不要自己推算日期或补写星期几，只写证据里写明的日期。
 
 仅输出 JSON 数组（允许 op 为 refine / weaken / expire，均需提供有效 target_id，refine 须带 evidence_ids）：
 [{"section": "communication_style", "op": "refine", "target_id": "sty_1", "text": "更精炼准确的描述", "evidence_ids": ["ev_1"]}, {"section": "active_concerns", "op": "expire", "target_id": "con_1"}]""",
@@ -293,6 +312,8 @@ USER_PROFILE_WEEKLY_CALIBRATION_PROMPT: dict[str, str] = {
 3. 檢查短期關切 active_concerns 是否已結束、過時或無近期跡象 → 用 expire 清理。
 4. 凡使用 refine 修改條目內容，必須引用至少一個來自上方私聊證據的有效 evidence_ids；weaken 與 expire 可不提供 evidence_ids。
 5. 嚴禁心理診斷標籤，絕不憑空編造新特徵；若一切準確精煉，回傳空陣列 []。
+6. refine 寫出的 text 和 why 是一句完整的短句（約 30 字以內），只留最關鍵的內容。
+7. 證據裡「明天」「本週五」這類相對說法，是相對那條證據記下的日期（recorded，沒有就看 event）說的；不同日子說的「週五」「下週」往往不是同一天，不要只因為說法相同就當成同一件事合併或 refine。不要自己推算日期或補寫星期幾，只寫證據裡寫明的日期。
 
 僅輸出 JSON 陣列（允許 op 為 refine / weaken / expire，均需提供有效 target_id，refine 須帶 evidence_ids）：
 [{"section": "communication_style", "op": "refine", "target_id": "sty_1", "text": "更精煉準確的描述", "evidence_ids": ["ev_1"]}, {"section": "active_concerns", "op": "expire", "target_id": "con_1"}]""",
@@ -315,6 +336,8 @@ Calibration goals:
 3. Expire active_concerns that appear finished or outdated.
 4. Every refine operation MUST cite at least one valid evidence_ids entry from the private-chat evidence block above; weaken and expire do not require evidence_ids.
 5. Never use clinical/diagnostic labels and never invent new unsupported claims. If the profile is already accurate and concise, return [].
+6. Each text and why a refine writes is one short, complete sentence (about 20 words) with only the key point.
+7. Relative phrases in the evidence ("tomorrow", "this Friday") are relative to the date that line was recorded (recorded, or event when there is none). "Friday" or "next week" said on different days are usually different days: do not merge or refine them as one matter just because the words match. Do not work out dates or add weekdays yourself; only write dates the evidence states.
 
 Output only a JSON array (allowed ops: refine / weaken / expire, each requiring a valid target_id, and refine requiring evidence_ids):
 [{"section": "communication_style", "op": "refine", "target_id": "sty_1", "text": "more precise phrasing", "evidence_ids": ["ev_1"]}, {"section": "active_concerns", "op": "expire", "target_id": "con_1"}]""",
@@ -337,6 +360,8 @@ Output only a JSON array (allowed ops: refine / weaken / expire, each requiring 
 3. 終了または古くなった active_concerns を expire する。
 4. refine で内容を書き換える場合は上の根拠ブロックにある有効な evidence_ids を 1 つ以上引用すること（weaken/expire は省略可）。
 5. 臨床・診断ラベルや根拠のない創作は禁止。問題なければ空配列 [] を返す。
+6. refine で書く text と why は要点だけの短い一文（30 字程度まで）にすること。
+7. 根拠中の「明日」「今週の金曜」などの相対表現は、その根拠が記録された日付（recorded、なければ event）を基準にした言い方である。別の日に言われた「金曜」「来週」は同じ日とは限らないので、言葉が同じというだけで同じ事柄として統合・refine しないこと。日付を自分で推算したり曜日を書き足したりせず、根拠に明記された日付だけを書くこと。
 
 JSON 配列のみを出力（許可 op：refine / weaken / expire、すべて有効な target_id 必須、refine は evidence_ids 必須）：
 [{"section": "communication_style", "op": "refine", "target_id": "sty_1", "text": "より的確な表現", "evidence_ids": ["ev_1"]}, {"section": "active_concerns", "op": "expire", "target_id": "con_1"}]""",
@@ -359,6 +384,8 @@ JSON 配列のみを出力（許可 op：refine / weaken / expire、すべて有
 3. 끝났거나 오래된 active_concerns를 expire하세요.
 4. refine으로 내용을 수정할 때는 위 근거 목록의 유효한 evidence_ids를 최소 1개 인용해야 합니다(weaken/expire는 생략 가능).
 5. 임상·진단 라벨과 근거 없는 추측은 금지합니다. 문제가 없으면 빈 배열 []을 반환하세요.
+6. refine으로 쓰는 text와 why는 핵심만 담은 짧고 완결된 한 문장(30자 안팎)으로 쓰세요.
+7. 근거 속 "내일", "이번 주 금요일" 같은 상대적 표현은 그 근거가 기록된 날짜(recorded, 없으면 event)를 기준으로 한 말입니다. 서로 다른 날에 말한 "금요일", "다음 주"는 같은 날이 아닌 경우가 많으니, 표현이 같다는 이유만으로 같은 일로 합치거나 refine하지 마세요. 날짜를 직접 계산하거나 요일을 덧붙이지 말고, 근거에 적힌 날짜만 쓰세요.
 
 JSON 배열만 출력(허용 op: refine / weaken / expire, 모두 유효한 target_id 필수, refine은 evidence_ids 필수):
 [{"section": "communication_style", "op": "refine", "target_id": "sty_1", "text": "더 정확한 표현", "evidence_ids": ["ev_1"]}, {"section": "active_concerns", "op": "expire", "target_id": "con_1"}]""",
@@ -381,6 +408,8 @@ JSON 배열만 출력(허용 op: refine / weaken / expire, 모두 유효한 targ
 3. Отправьте в expire завершённые или устаревшие active_concerns.
 4. Каждая операция refine обязана указывать хотя бы один валидный evidence_ids из блока данных выше (для weaken и expire это необязательно).
 5. Без клинических ярлыков и выдуманных фактов. Если всё точно и лаконично, верните [].
+6. Каждое text и why, которое пишет refine, — одно короткое законченное предложение (примерно до 20 слов) только с главным.
+7. Относительные выражения в данных («завтра», «в эту пятницу») отсчитываются от даты записи этой строки (recorded, а если её нет — event). «Пятница» или «следующая неделя», сказанные в разные дни, обычно означают разные дни: не объединяйте и не уточняйте их через refine как одно дело только из-за совпадения слов. Не вычисляйте даты и не добавляйте дни недели сами; пишите только даты, указанные в данных.
 
 Выведите только JSON-массив (допустимые op: refine / weaken / expire, для каждого нужен target_id, а для refine также evidence_ids):
 [{"section": "communication_style", "op": "refine", "target_id": "sty_1", "text": "более точная формулировка", "evidence_ids": ["ev_1"]}, {"section": "active_concerns", "op": "expire", "target_id": "con_1"}]""",
@@ -403,6 +432,8 @@ Objetivos:
 3. Expira los active_concerns terminados o desactualizados.
 4. Cada refine DEBE citar al menos un evidence_ids válido del bloque de evidencia superior; weaken y expire no requieren evidence_ids.
 5. Sin etiquetas clínicas ni rasgos inventados. Si todo es preciso y conciso, devuelve [].
+6. Cada text y why que escriba un refine es una sola frase breve y completa (unas 20 palabras) con lo esencial.
+7. Las expresiones relativas de la evidencia («mañana», «este viernes») se refieren a la fecha en que se registró esa línea (recorded, o event si no la hay). Un «viernes» o «la próxima semana» dichos en días distintos suelen ser días distintos: no los fusiones ni los refines como un mismo asunto solo porque las palabras coinciden. No calcules fechas ni añadas días de la semana por tu cuenta; escribe solo fechas que la evidencia indique.
 
 Devuelve solo un array JSON (ops permitidas: refine / weaken / expire, siempre con target_id válido y evidence_ids en refine):
 [{"section": "communication_style", "op": "refine", "target_id": "sty_1", "text": "descripción más precisa", "evidence_ids": ["ev_1"]}, {"section": "active_concerns", "op": "expire", "target_id": "con_1"}]""",
@@ -425,6 +456,8 @@ Objetivos:
 3. Expire active_concerns já concluídos ou antigos.
 4. Todo refine DEVE citar ao menos um evidence_ids válido do bloco de evidências acima; weaken e expire não exigem evidence_ids.
 5. Sem rótulos clínicos e sem inventar traços. Se tudo estiver preciso e enxuto, retorne [].
+6. Cada text e why que um refine escrever é uma única frase curta e completa (cerca de 20 palavras) com o essencial.
+7. Expressões relativas nas evidências («amanhã», «esta sexta») referem-se à data em que aquela linha foi registrada (recorded, ou event se não houver). «Sexta» ou «semana que vem» ditas em dias diferentes costumam ser dias diferentes: não as junte nem as refine como um mesmo assunto só porque as palavras coincidem. Não calcule datas nem acrescente dias da semana por conta própria; escreva apenas datas que as evidências informem.
 
 Retorne apenas um array JSON (ops permitidas: refine / weaken / expire, sempre com target_id válido e evidence_ids em refine):
 [{"section": "communication_style", "op": "refine", "target_id": "sty_1", "text": "descrição mais precisa", "evidence_ids": ["ev_1"]}, {"section": "active_concerns", "op": "expire", "target_id": "con_1"}]""",
@@ -601,6 +634,43 @@ USER_PROFILE_RHYTHM_PERIOD_LABELS: dict[str, dict[str, str]] = {
         "evening": "noite (18:00-24:00)",
     },
 }
+
+
+# ``{TODAY}`` in the synthesis prompts: the date and its weekday, so the model
+# can tell which day "this Friday" in an evidence line meant (Monday first,
+# matching ``date.weekday()``).
+USER_PROFILE_TODAY_FORMAT: dict[str, str] = {
+    "zh": "{date}（{weekday}）",
+    "zh-TW": "{date}（{weekday}）",
+    "en": "{date} ({weekday})",
+    "ja": "{date}（{weekday}）",
+    "ko": "{date} ({weekday})",
+    "ru": "{date} ({weekday})",
+    "es": "{date} ({weekday})",
+    "pt": "{date} ({weekday})",
+}
+
+USER_PROFILE_WEEKDAY_NAMES: dict[str, tuple[str, ...]] = {
+    "zh": ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"),
+    "zh-TW": ("星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"),
+    "en": ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"),
+    "ja": ("月曜日", "火曜日", "水曜日", "木曜日", "金曜日", "土曜日", "日曜日"),
+    "ko": ("월요일", "화요일", "수요일", "목요일", "금요일", "토요일", "일요일"),
+    "ru": ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"),
+    "es": ("lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"),
+    "pt": (
+        "segunda-feira", "terça-feira", "quarta-feira", "quinta-feira",
+        "sexta-feira", "sábado", "domingo",
+    ),
+}
+
+
+def format_user_profile_today(day: date, lang: str | None = "zh") -> str:
+    """Render ``{TODAY}`` for the synthesis prompts: ISO date plus weekday."""
+    return _loc(USER_PROFILE_TODAY_FORMAT, lang).format(
+        date=day.isoformat(),
+        weekday=_loc(USER_PROFILE_WEEKDAY_NAMES, lang)[day.weekday()],
+    )
 
 
 def get_user_profile_incremental_prompt(lang: str | None = "zh") -> str:

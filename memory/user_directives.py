@@ -23,8 +23,8 @@ The current-round LLM sees the user's original words; no intervention needed
 here. But on the next session restart (archive-triggered / cold start /
 reconnect), that message has long been wiped by ``compress_history`` and the
 model steps on the landmine again. So confirmed terms are persisted, and
-``_build_initial_prompt`` splices a block into the system prompt tail at
-startup.
+``_build_initial_prompt_parts`` splices a block into the session's system
+prompt at startup (after the long-term memory, before the inner thoughts).
 
 Where entries come from
 --------

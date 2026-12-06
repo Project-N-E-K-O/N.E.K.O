@@ -1599,6 +1599,7 @@
             "standardcompute": "Standard Compute (roteador de modelos)",
             "cheaperinference": "Cheaper Inference (gateway de modelos)",
             "martllm": "MartLLM (gateway de modelos)",
+            "worldrouter": "WorldRouter (gateway multimodelo)",
             "vllm_omni": "vLLM-Omni (TTS)",
             "gptsovits": "GPT-SoVITS (auto-hospedado)"
         },
@@ -1678,6 +1679,7 @@
             "standardcompute": "Standard Compute",
             "cheaperinference": "Cheaper Inference",
             "martllm": "MartLLM",
+            "worldrouter": "WorldRouter",
             "vllm_omni": "vLLM-Omni (TTS)"
         },
         "freeVersionNoApiKey": "A versão gratuita não requer chave API",
@@ -4824,7 +4826,7 @@
         "wardrobeMarkImageFailed": "Não foi possível carregar a imagem. Verifique a referência ou selecione a peça novamente.",
         "wardrobeInvalidMarks": "As caixas de recorte são inválidas. Verifique o tamanho e a quantidade.",
         "wardrobeClose": "Fechar",
-        "templateLibraryEmpty": "Este é o único modelo por enquanto - os novos aparecerão aqui lado a lado.",
+        "templateLibraryEmpty": "Ainda não há modelos - os que importar aparecerão aqui.",
         "templateInUse": "Em uso",
         "removeTemplate": "Remover",
         "templateSwitched": "Modelo alterado",

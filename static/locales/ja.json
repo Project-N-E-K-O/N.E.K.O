@@ -1599,6 +1599,7 @@
             "standardcompute": "Standard Compute（モデルルーター）",
             "cheaperinference": "Cheaper Inference（モデルゲートウェイ）",
             "martllm": "MartLLM（モデルゲートウェイ）",
+            "worldrouter": "WorldRouter（マルチモデルゲートウェイ）",
             "vllm_omni": "vLLM-Omni（TTS）",
             "gptsovits": "GPT-SoVITS（セルフホスト）"
         },
@@ -1678,6 +1679,7 @@
             "standardcompute": "Standard Compute",
             "cheaperinference": "Cheaper Inference",
             "martllm": "MartLLM",
+            "worldrouter": "WorldRouter",
             "vllm_omni": "vLLM-Omni（TTS）"
         },
         "freeVersionNoApiKey": "無料版はAPIキー不要です",
@@ -4824,10 +4826,10 @@
         "wardrobeMarkImageFailed": "画像を読み込めませんでした。参照画像を確認するか、パーツを選び直してください。",
         "wardrobeInvalidMarks": "切り抜き枠を使用できません。枠のサイズと数を確認してください。",
         "wardrobeClose": "閉じる",
-        "templateLibraryEmpty": "現在このテンプレートのみです。取り込むとここに並んで表示されます。",
+        "templateLibraryEmpty": "テンプレートはまだありません。取り込むとここに表示されます。",
         "templateInUse": "使用中",
         "removeTemplate": "削除",
-        "templateSwitched": "模板を切り替えました",
+        "templateSwitched": "テンプレートを切り替えました",
         "templateImportHint": "Spineのスケルトン、アトラス、参照するすべてのPNGテクスチャを含むZIPを選択してください。",
         "previewTitle": "プレビュー",
         "undo": "元に戻す",

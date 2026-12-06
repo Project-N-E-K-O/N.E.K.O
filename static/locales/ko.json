@@ -1599,6 +1599,7 @@
             "standardcompute": "Standard Compute(모델 라우터)",
             "cheaperinference": "Cheaper Inference(모델 게이트웨이)",
             "martllm": "MartLLM(모델 게이트웨이)",
+            "worldrouter": "WorldRouter(멀티 모델 게이트웨이)",
             "vllm_omni": "vLLM-Omni (TTS)",
             "gptsovits": "GPT-SoVITS (자체 호스팅)"
         },
@@ -1678,6 +1679,7 @@
             "standardcompute": "Standard Compute",
             "cheaperinference": "Cheaper Inference",
             "martllm": "MartLLM",
+            "worldrouter": "WorldRouter",
             "vllm_omni": "vLLM-Omni(TTS)"
         },
         "freeVersionNoApiKey": "무료 버전에는 API 키가 필요하지 않습니다.",
@@ -4824,7 +4826,7 @@
         "wardrobeMarkImageFailed": "이미지를 불러올 수 없습니다. 참조 이미지를 확인하거나 부품을 다시 선택하세요.",
         "wardrobeInvalidMarks": "자르기 상자가 올바르지 않습니다. 크기와 개수를 확인하세요.",
         "wardrobeClose": "닫기",
-        "templateLibraryEmpty": "현재 이 템플릿 하나뿐입니다. 가져오면 여기에 나란히 표시됩니다.",
+        "templateLibraryEmpty": "아직 템플릿이 없습니다. 가져오면 여기에 표시됩니다.",
         "templateInUse": "사용 중",
         "removeTemplate": "제거",
         "templateSwitched": "템플릿을 전환했습니다",

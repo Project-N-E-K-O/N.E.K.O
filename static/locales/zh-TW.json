@@ -1599,6 +1599,7 @@
             "standardcompute": "Standard Compute（模型路由，國內版不支援）",
             "cheaperinference": "Cheaper Inference（模型閘道，國內無法使用）",
             "martllm": "MartLLM（模型閘道，國內無法使用）",
+            "worldrouter": "WorldRouter（多模型閘道，國內版不支援）",
             "vllm_omni": "vLLM-Omni（TTS）",
             "gptsovits": "GPT-SoVITS（自部署）"
         },
@@ -1678,6 +1679,7 @@
             "standardcompute": "Standard Compute",
             "cheaperinference": "Cheaper Inference",
             "martllm": "MartLLM",
+            "worldrouter": "WorldRouter",
             "vllm_omni": "vLLM-Omni（TTS）"
         },
         "freeVersionNoApiKey": "免費版無需API Key",
@@ -4824,7 +4826,7 @@
         "wardrobeMarkImageFailed": "無法載入圖片，請檢查參考圖或重新選擇部件。",
         "wardrobeInvalidMarks": "裁切框無效，請檢查範圍和數量。",
         "wardrobeClose": "關閉",
-        "templateLibraryEmpty": "目前只有這一個模板，再匯入的會並排顯示在這裡。",
+        "templateLibraryEmpty": "還沒有模板，匯入後會顯示在這裡。",
         "templateInUse": "使用中",
         "removeTemplate": "移除",
         "templateSwitched": "已切換模板",
