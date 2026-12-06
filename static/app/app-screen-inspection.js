@@ -124,6 +124,12 @@ export async function handleScreenInspection(request, state, socket) {
                 sources = await bounded(() => provider.getSources({types: scope.restricted ? ['window'] : ['window', 'screen'],
                     thumbnailSize: {width: 0, height: 0}}));
                 check();
+                // The pre-check enumerated once already; a reused window ID in
+                // this list must pass the same title rule before it is captured.
+                if (remembered && remembered.required && typeof remembered.allowsSources === 'function'
+                    && !remembered.allowsSources(sources)) {
+                    throw new Error('scope_changed');
+                }
             }
             if (!Array.isArray(sources)) sources = [];
             if (scope.restricted) sources = sources.filter(s => s.id === scope.id);

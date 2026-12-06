@@ -42,6 +42,8 @@ Live testing below covers macOS/Electron offline text chat. Web stream and capab
 
 ## Reproducible manual checks
 
+Prerequisite: the desktop shell build under test must carry the screen-inspection bridge (the companion patch, `docs/design/patches/screen-inspection-owner.patch`, or a shell release that includes it). Before the checks, confirm the bridge answers: an overview request returns a window list. Without it, window reads cannot be accepted with these steps; historical live records and bridge unit tests do not replace this run.
+
 Open the two text files from `tests/fixtures/screen_inspection` in separate native editor windows. Their different values detect accidental reuse of another window or an old answer. Ask without providing expected values or crop coordinates.
 
 | Question variant | Expected evidence/result |

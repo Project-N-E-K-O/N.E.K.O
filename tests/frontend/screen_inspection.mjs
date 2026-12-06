@@ -84,6 +84,18 @@ function fixture() {
     assert.equal(f.sent[0].error,'scope_changed'); assert.equal(f.sent[0].data_url,undefined);
 }
 {
+    // The pre-check saw window:2 as "Chrome"; by the second enumeration the ID names another window.
+    for (const allows of [false, true]) {
+        const f=fixture(); f.state.selectedScreenSourceId='window:2'; const seen=[];
+        window.prepareRememberedWindowCapture=async()=>({required:true,allowed:true,isCurrent:()=>true,
+            allowsSources:sources=>{seen.push(sources.map(s=>s.id)); return allows;}});
+        await run({operation:'overview',request_id:'1'},f.state,f.socket);
+        assert.equal(seen.length,1); assert.ok(seen[0].includes('window:2'));
+        if (allows) { assert.equal(f.sent[0].success,true); assert.deepEqual(f.captures,['window:2']); }
+        else { assert.equal(f.sent[0].error,'scope_changed'); assert.equal(f.captures.length,0); }
+    }
+}
+{
     const f=fixture(); window.electronDesktopCapturer.sourceEnumerationMayPrompt=true;
     window.electronDesktopCapturer.getSources=async()=>assert.fail('must not open a portal');
     await run({operation:'window',scope:'desktop',window_id:'window:3',request_id:'1'},f.state,f.socket);

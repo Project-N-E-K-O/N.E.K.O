@@ -631,6 +631,23 @@
     }
     mod.reconcileRememberedWindowSource = reconcileRememberedWindowSource;
 
+    function rememberedSelectionAllowed(sources, sourceId, rememberedTitle) {
+        var selected = sources.find(function (source) {
+            return source.id === sourceId && source.id.startsWith('window:');
+        });
+        var matches = rememberedTitle ? sources.filter(function (source) {
+            return source.id.startsWith('window:')
+                && normalizeScreenSourceTitle(source.name) === rememberedTitle;
+        }) : [];
+        var selectedIsTitleMatch = !!selected && matches.some(function (source) {
+            return source.id === selected.id;
+        });
+        return !!selected && (rememberedTitle
+            ? (matches.length === 1 && matches[0].id === selected.id)
+                || (selectedIsTitleMatch && isCurrentScreenSourceSelectionExplicit(selected))
+            : isCurrentScreenSourceSelectionExplicit(selected));
+    }
+
     async function prepareRememberedWindowCapture(options) {
         var rememberedTitle = normalizeScreenSourceTitle(readRememberedWindowTitle());
         var titleMatchEnabled = isScreenSourceTitleMatchEnabled();
@@ -696,21 +713,17 @@
             }
 
             if (options && options.readOnly) {
-                var selected = sources.find(function (source) {
-                    return source.id === resolutionSourceId && source.id.startsWith('window:');
-                });
-                var matches = rememberedTitle ? sources.filter(function (source) {
-                    return source.id.startsWith('window:')
-                        && normalizeScreenSourceTitle(source.name) === rememberedTitle;
-                }) : [];
-                var selectedIsTitleMatch = !!selected && matches.some(function (source) {
-                    return source.id === selected.id;
-                });
-                var allowed = !!selected && (rememberedTitle
-                    ? (matches.length === 1 && matches[0].id === selected.id)
-                        || (selectedIsTitleMatch && isCurrentScreenSourceSelectionExplicit(selected))
-                    : isCurrentScreenSourceSelectionExplicit(selected));
-                return buildCaptureResult(allowed, allowed ? 'matched' : 'scope-changed');
+                var allowed = rememberedSelectionAllowed(sources, resolutionSourceId, rememberedTitle);
+                var readOnlyResult = buildCaptureResult(allowed, allowed ? 'matched' : 'scope-changed');
+                // Callers that enumerate again (screen inspection) re-apply the
+                // same identity rule to that later list: a window ID can be reused.
+                readOnlyResult.allowsSources = function (laterSources) {
+                    return rememberedSelectionAllowed(
+                        Array.isArray(laterSources) ? laterSources : [],
+                        resolutionSourceId, rememberedTitle
+                    );
+                };
+                return readOnlyResult;
             }
 
             var selectedBeforeReconcile = S.selectedScreenSourceId;
