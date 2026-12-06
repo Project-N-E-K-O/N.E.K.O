@@ -34,6 +34,7 @@ import numpy as np
 
 from .store import StoredEntry, VectorSnapshot
 from .text import (
+    drop_trailing_decoration,
     is_cjk_token,
     loose_surface,
     query_tokens,
@@ -244,6 +245,10 @@ def _plain_query_runs(query: str) -> list[str]:
     ("at&t", "c++tutorial") is left out whole. A left-out word breaks the
     sequence, so a phrase cannot span it.
 
+    Tildes and emoji after a word are not such symbols: they decorate the
+    end of a word or sentence and make no other name, so "python~" is
+    judged as "python" (``drop_trailing_decoration``).
+
     CJK text has no spaces, so there a whole sentence is one such word, and
     a tilde, an emoji or a quote at its end would leave all of it out. A
     word with CJK text is cut at its CJK runs instead (``_spaceless_runs``).
@@ -269,17 +274,27 @@ def _spaceless_runs(word: str) -> list[str]:
     glued to a symbol there leaves a gap in its place, as a left-out word
     does between spaces. A word without CJK text is one such stretch, left
     out whole as before.
+
+    Either way the tildes and emoji that trail a word are dropped first, and
+    what is left is judged by the same rules: "666~" is "666", "c++~" is
+    still "c++".
     """
-    pieces = split_cjk(search_view(word))
+    view = search_view(word)
+    pieces = split_cjk(view)
     if not any(is_cjk for _piece, is_cjk in pieces):
-        return [_GAP]
+        # The word has no loose form as it is; with nothing to drop it still
+        # has none and is left out whole.
+        plain = drop_trailing_decoration(view)
+        return ordered_runs(plain, unglued=True) if loose_surface(plain) else [_GAP]
     runs: list[str] = []
     for index, (piece, is_cjk) in enumerate(pieces):
         if is_cjk:
             runs.append(piece)
-        elif not any(ch.isalnum() for ch in piece):
+            continue
+        if not any(ch.isalnum() for ch in piece):
             continue  # punctuation or symbols alone, as between two words
-        elif plain_between_cjk(piece, after_cjk=index > 0, before_cjk=index + 1 < len(pieces)):
+        piece = drop_trailing_decoration(piece)
+        if plain_between_cjk(piece, after_cjk=index > 0, before_cjk=index + 1 < len(pieces)):
             runs.extend(ordered_runs(piece, unglued=True, gap=_GAP))
         else:
             runs.append(_GAP)

@@ -171,11 +171,12 @@ def test_a_name_of_a_word_and_a_cjk_run_is_named_across_the_cut():
     "text, title",
     [
         # A word glued to a symbol is still not the plain name, exactly as
-        # between spaces ("I love python~" below).
-        ("我最近在学python~", "Python"),
+        # between spaces ("I love python^_^" below). Tildes and emoji after
+        # a word are the exception: test_knowledge_naming_trailing_decoration.
+        ("我最近在学python^_^", "Python"),
         ("今天好开心😊minecraft真好玩", "Minecraft"),
-        ("他真的是yyds~", "yyds"),
-        ("这波操作666😂", "666"),
+        ("他真的是yyds+1", "yyds"),
+        ("这波操作666%", "666"),
         # A lone period before a word is taken as the word's own (".net"), so
         # a sentence cut with a half-width period loses the word after it.
         ("今天不错.python也学了~", "Python"),
@@ -245,8 +246,9 @@ def test_symbol_names_are_still_named_as_written(text, title):
         ("What is “Python”?", "Python", True),
         ("is `Python` slow?", "Python", True),
         ("I love python today", "Python", True),
-        ("I love python~", "Python", False),
-        ("python😊 is fun", "Python", False),
+        ("I love python^_^", "Python", False),
+        ("python+ is fun", "Python", False),
+        ("😊python is fun", "Python", False),
         ("I love python 😊", "Python", True),
         ("learning .net today", "NET", False),
         (".net core", "Core", True),
