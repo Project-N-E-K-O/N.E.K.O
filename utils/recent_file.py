@@ -30,6 +30,7 @@ Both helpers block on file IO. Call them from a worker thread
 
 from __future__ import annotations
 
+import errno
 import getpass
 import hashlib
 import json
@@ -110,10 +111,11 @@ class RecentFileLockTimeout(TimeoutError):
 
 
 class RecentLockDirectoryError(PermissionError):
-    """Raised when this account cannot create or use its recent lock directory.
+    """Raised when this account cannot create or use its recent lock directory, or finds it unsafe.
 
-    A ``PermissionError`` so existing ``except OSError`` handling is unchanged;
-    the message names the directory, the account and the original error.
+    A ``PermissionError`` carrying the original ``errno``, so existing
+    ``except OSError`` handling is unchanged. The message names the directory,
+    the account and the original error, which is also the ``__cause__``.
     """
 
 
@@ -209,6 +211,14 @@ def _windows_account() -> str:
             continue
         if name:
             break
+    # Once per process (the result is cached). A process here locks in another
+    # directory than one of the same account that read its SID.
+    logger.warning(
+        'recent lock: cannot read the SID of this process; naming the lock directory after the '
+        'account name %r instead%s. A process of this account that can read its SID locks in '
+        'another directory and does not exclude this one.',
+        name, '' if name else ' (none found: shared by every account in the same state)',
+    )
     # Windows account names are case-insensitive: one account, one directory.
     return 'name:' + name.casefold()
 
@@ -236,13 +246,15 @@ def _lock_account_tag() -> str:
     return hashlib.sha256(_lock_account().encode('utf-8')).hexdigest()[:16]
 
 
-def _lock_directory_error(directory: str, error: OSError) -> RecentLockDirectoryError:
+def _lock_directory_error(directory: str, error: OSError, *, lock_file: bool) -> RecentLockDirectoryError:
+    where = 'a lock file in the recent lock directory' if lock_file else 'the recent lock directory'
     return RecentLockDirectoryError(
-        f'Permission denied on the recent lock directory {directory} '
-        f'(account {_lock_account()}). Every read and write of recent.json takes a lock file '
-        'there, so chat history stays unavailable until this account can create files in it: '
-        'check who owns the directory and its permissions, or point TEMP/TMP (TMPDIR on POSIX) '
-        f'at a directory this account can use. Original error: {type(error).__name__}: {error}'
+        error.errno if error.errno is not None else errno.EACCES,
+        f'Permission denied on {where} {directory} (account {_lock_account()}). '
+        'Every read and write of recent.json takes a lock file there, so chat history stays '
+        'unavailable until this account can create and open files in it: check who owns the '
+        'directory and its files and their permissions, or point TEMP/TMP (TMPDIR on POSIX) at a '
+        f'directory this account can use. Original error: {type(error).__name__}: {error}',
     )
 
 
@@ -306,16 +318,16 @@ class _RecentFileLock:
                 os.makedirs(directory, mode=0o700, exist_ok=True)
                 info = os.lstat(directory)
             except PermissionError as error:
-                raise _lock_directory_error(directory, error) from error
+                raise _lock_directory_error(directory, error, lock_file=False) from error
             if (not stat.S_ISDIR(info.st_mode) or (hasattr(os, 'getuid')
                     and (info.st_uid != os.getuid() or info.st_mode & 0o077))):
-                raise PermissionError(f'unsafe recent lock directory: {directory}')
+                raise RecentLockDirectoryError(errno.EACCES, f'unsafe recent lock directory: {directory}')
             try:
                 acquired = self._wait('file', self._acquire_file, deadline, report=blocking)
             except PermissionError as error:
                 # filelock reports a directory this account may not create files in as
                 # a bare "[WinError 5] Access is denied" on the lock file.
-                raise _lock_directory_error(directory, error) from error
+                raise _lock_directory_error(directory, error, lock_file=True) from error
             if not acquired:
                 self._holder = None
                 self._thread.release()

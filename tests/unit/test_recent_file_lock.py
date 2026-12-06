@@ -119,7 +119,7 @@ def test_recent_lock_rejects_untrusted_directory_without_holding_thread_lock(tmp
                     return SimpleNamespace(st_mode=info.st_mode, st_uid=os.getuid() + 1)
                 return info
             monkeypatch.setattr(recent_file.os, 'lstat', foreign_owner)
-    with pytest.raises(PermissionError, match='unsafe recent lock directory'):
+    with pytest.raises(recent_file.RecentLockDirectoryError, match='unsafe recent lock directory'):
         with lock:
             pytest.fail('unsafe directory was used')
     assert not lock.locked()
@@ -189,6 +189,22 @@ def test_windows_lock_directory_without_a_sid_is_ascii_and_per_name(tmp_path, mo
     assert names['Alice'] == names['ALICE']
 
 
+@pytest.mark.parametrize('name, shared', [('Alice', False), ('', True)])
+def test_windows_lock_directory_without_a_sid_is_logged(monkeypatch, caplog, name, shared):
+    """Such a process does not exclude one of its account that read the SID: the log has to say so."""
+    import logging
+    monkeypatch.setattr(recent_file, '_current_token_sid', lambda: None)
+    monkeypatch.setattr(recent_file.os, 'getlogin', lambda: name, raising=False)
+    monkeypatch.setattr(recent_file.getpass, 'getuser', lambda: name)
+    with caplog.at_level(logging.WARNING, logger=recent_file.__name__):
+        assert recent_file._windows_account() == 'name:' + name.casefold()
+    warnings = [r.getMessage() for r in caplog.records
+                if r.name == recent_file.__name__ and r.levelno == logging.WARNING]
+    assert len(warnings) == 1, warnings
+    assert 'cannot read the SID' in warnings[0] and repr(name) in warnings[0]
+    assert ('shared by every account' in warnings[0]) is shared
+
+
 @pytest.mark.parametrize('stage', ['directory', 'lock file'])
 def test_recent_lock_names_an_inaccessible_directory(tmp_path, monkeypatch, stage):
     monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
@@ -208,10 +224,12 @@ def test_recent_lock_names_an_inaccessible_directory(tmp_path, monkeypatch, stag
             with lock:
                 pytest.fail('lock taken without a usable directory')
     message = str(caught.value)
-    assert f'Permission denied on the recent lock directory {directory} ' in message
+    where = 'a lock file in the recent lock directory' if stage == 'lock file' else 'the recent lock directory'
+    assert f'Permission denied on {where} {directory} ' in message
     assert f'(account {recent_file._lock_account()})' in message
     assert 'Access is denied' in message
     assert isinstance(caught.value, PermissionError)
+    assert caught.value.errno == errno.EACCES
     assert caught.value.__cause__ is denied
     assert not lock.locked() and lock._holder is None
     with lock:  # Nothing was left half-held.
