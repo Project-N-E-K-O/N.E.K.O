@@ -132,6 +132,8 @@ def test_recent_lock_supports_platform_without_getuid(tmp_path, monkeypatch):
     monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
     monkeypatch.delattr(recent_file.os, 'getuid', raising=False)
     monkeypatch.setattr(recent_file, '_WINDOWS_ACCOUNT', None)
+    if sys.platform != 'win32':  # No token to read the SID from here.
+        monkeypatch.setattr(recent_file, '_current_token_sid', lambda: 'S-1-5-21-1000-2000-3000-1001')
     lock = recent_file.recent_file_lock(tmp_path / 'Role/recent.json')
     name = Path(lock._file.lock_file).parent.name
     assert re.fullmatch(r'neko-recent-locks-[0-9a-f]{16}', name), name
@@ -177,32 +179,29 @@ def test_windows_lock_directory_follows_the_token_not_the_environment(monkeypatc
     assert recent_file._lock_account_tag() == hashlib.sha256(expected.encode()).hexdigest()[:16]
 
 
-def test_windows_lock_directory_without_a_sid_is_ascii_and_per_name(tmp_path, monkeypatch):
+def test_windows_lock_refuses_without_a_sid(tmp_path, monkeypatch):
+    """No fallback lock: a process without its SID would lock apart from the rest of its account."""
     monkeypatch.setattr(recent_file.tempfile, 'gettempdir', lambda: str(tmp_path))
-    names = {}
-    for name in ('猫娘', '小八', 'Alice', 'ALICE'):
-        monkeypatch.setattr(recent_file.os, 'getlogin', lambda name=name: name, raising=False)
-        names[name] = _windows_lock_directory_name(tmp_path, monkeypatch, None)
-    assert all(re.fullmatch(r'neko-recent-locks-[0-9a-f]{16}', name) for name in names.values()), names
-    assert len({names['猫娘'], names['小八'], names['Alice']}) == 3
-    # Windows account names are case-insensitive: one account, one directory.
-    assert names['Alice'] == names['ALICE']
-
-
-@pytest.mark.parametrize('name, shared', [('Alice', False), ('', True)])
-def test_windows_lock_directory_without_a_sid_is_logged(monkeypatch, caplog, name, shared):
-    """Such a process does not exclude one of its account that read the SID: the log has to say so."""
-    import logging
+    monkeypatch.delattr(recent_file.os, 'getuid', raising=False)
+    monkeypatch.setattr(recent_file, '_WINDOWS_ACCOUNT', None)
     monkeypatch.setattr(recent_file, '_current_token_sid', lambda: None)
-    monkeypatch.setattr(recent_file.os, 'getlogin', lambda: name, raising=False)
-    monkeypatch.setattr(recent_file.getpass, 'getuser', lambda: name)
-    with caplog.at_level(logging.WARNING, logger=recent_file.__name__):
-        assert recent_file._windows_account() == 'name:' + name.casefold()
-    warnings = [r.getMessage() for r in caplog.records
-                if r.name == recent_file.__name__ and r.levelno == logging.WARNING]
-    assert len(warnings) == 1, warnings
-    assert 'cannot read the SID' in warnings[0] and repr(name) in warnings[0]
-    assert ('shared by every account' in warnings[0]) is shared
+    path = tmp_path / 'Role/recent.json'
+    with pytest.raises(recent_file.RecentLockDirectoryError, match='Cannot read the account SID') as caught:
+        with recent_file.recent_file_access(path):
+            pytest.fail('entered the critical section without the account lock')
+    assert isinstance(caught.value, PermissionError)
+    # No lock directory of any other name, and no half-registered lock.
+    assert list(tmp_path.iterdir()) == []
+    assert recent_file._LOCKS == {}
+    # A failed lookup is not cached: the next call reads the SID again.
+    assert recent_file._WINDOWS_ACCOUNT is None
+    sid = 'S-1-5-21-1000-2000-3000-1001'
+    monkeypatch.setattr(recent_file, '_current_token_sid', lambda: sid)
+    with recent_file.recent_file_access(path):
+        pass
+    assert [entry.name for entry in tmp_path.iterdir()] == [
+        'neko-recent-locks-' + hashlib.sha256(sid.encode()).hexdigest()[:16]
+    ]
 
 
 @pytest.mark.parametrize('stage', ['directory', 'lock file'])

@@ -31,7 +31,6 @@ Both helpers block on file IO. Call them from a worker thread
 from __future__ import annotations
 
 import errno
-import getpass
 import hashlib
 import json
 import logging
@@ -197,30 +196,23 @@ def _current_token_sid() -> str | None:
 
 
 def _windows_account() -> str:
-    """The account SID; failing that, ``name:`` and the account name, case-folded."""
+    """The account SID of this process; raises ``RecentLockDirectoryError`` when it cannot be read.
+
+    No fallback name: a process locking in a directory named any other way would
+    not exclude the processes of its account that did read the SID. The lookup
+    needs only ctypes, advapi32 and kernel32, which filelock itself locks with on
+    Windows, so a lookup failing for good leaves no usable lock anyway, and one
+    failing once fails that call only: the caller caches successes alone.
+    """
     sid = _current_token_sid()
-    if sid:
-        return sid
-    # Not reached on a working Windows. os.getlogin asks the token there too;
-    # getpass reads the environment, the last resort.
-    name = ''
-    for lookup in (os.getlogin, getpass.getuser):
-        try:
-            name = lookup()
-        except Exception:  # noqa: BLE001 - each lookup fails in its own way; try the next.
-            continue
-        if name:
-            break
-    # Once per process (the result is cached). A process here locks in another
-    # directory than one of the same account that read its SID.
-    logger.warning(
-        'recent lock: cannot read the SID of this process; naming the lock directory after the '
-        'account name %r instead%s. A process of this account that can read its SID locks in '
-        'another directory and does not exclude this one.',
-        name, '' if name else ' (none found: shared by every account in the same state)',
-    )
-    # Windows account names are case-insensitive: one account, one directory.
-    return 'name:' + name.casefold()
+    if sid is None:
+        raise RecentLockDirectoryError(
+            errno.EACCES,
+            'Cannot read the account SID of this process. The recent lock directory is named '
+            'after it, and a lock taken anywhere else would not exclude the other processes of '
+            'this account, so recent.json cannot be read or written until the SID can be read.',
+        )
+    return sid
 
 
 def _lock_account() -> str:
