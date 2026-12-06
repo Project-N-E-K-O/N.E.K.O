@@ -221,8 +221,17 @@ def purge_expired_screenshots(
     return removed
 
 
-def is_local_save_enabled() -> bool:
-    """Whether captures should be written to the local Pictures folder."""
+def is_local_save_enabled(*, strict: bool = False) -> bool:
+    """Whether captures should be written to the local Pictures folder.
+
+    When ``strict=True``, unreadable or malformed config files raise instead of
+    silently substituting ``DEFAULT_SAVE_ENABLED`` (a missing file still defaults).
+    """
+    if strict:
+        from utils.config_manager import get_config_manager, load_json_config_snapshot
+
+        payload = load_json_config_snapshot(get_config_manager(), SETTINGS_FILENAME)
+        return bool(payload.get("enabled", DEFAULT_SAVE_ENABLED))
     try:
         from utils.config_manager import load_json_config
 

@@ -1313,6 +1313,9 @@ async def release_storage_startup_barrier(
     # Detached; its first run waits ten minutes and works on its own thread.
     from main_logic.watch_together.maintenance import schedule as schedule_watch_together_maintenance
     schedule_watch_together_maintenance()
+    # Detached one-shot reconciliation of self-settings ledger crash leftovers.
+    from main_logic.self_settings.reconcile import schedule_self_settings_reconciliation
+    schedule_self_settings_reconciliation(_config_manager)
     return {
         "ok": True,
         "initialized": bool(initialized),
@@ -1441,6 +1444,8 @@ async def on_startup():
         schedule_proactive_feedback_start()
         from main_logic.watch_together.maintenance import schedule as schedule_watch_together_maintenance
         schedule_watch_together_maintenance()
+        from main_logic.self_settings.reconcile import schedule_self_settings_reconciliation
+        schedule_self_settings_reconciliation(_config_manager)
 
 
 @app.on_event("shutdown")
@@ -1794,6 +1799,20 @@ async def on_shutdown():
             )
         except Exception as e:
             logger.debug(f"self_settings_turn_check_tasks 清理失败: {e}", exc_info=True)
+
+        # Stop detached self-settings startup reconciliation before closing HTTP pools.
+        try:
+            from main_logic.self_settings.reconcile import aclose_self_settings_reconciliation
+
+            shutdown_cancellation = await _run_shutdown_step(
+                aclose_self_settings_reconciliation,
+                what="self_settings_reconciliation cleanup",
+                deadline_monotonic=time.monotonic() + 2.0,
+                pending_cancellation=shutdown_cancellation,
+                cancellation_budget=cancellation_budget,
+            )
+        except Exception as e:
+            logger.debug(f"self_settings_reconciliation cleanup failed: {e}", exc_info=True)
 
         # Close shared internal httpx pools after dependent release/upload.
         try:

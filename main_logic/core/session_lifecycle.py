@@ -114,6 +114,30 @@ class SessionOwnershipMixin:
             for completion in tuple(self._idle_memory_barriers):
                 await asyncio.shield(completion)
 
+    async def run_while_session_idle(self, callback):
+        """Run ``callback`` under a session-handoff barrier only while idle.
+
+        Returns ``(False, None)`` without invoking ``callback`` if a session is
+        already active or starting. While ``callback`` executes, any incoming
+        ``start_session()`` awaits ``_wait_session_handoff()`` before loading
+        conversation history.
+        """
+        self._init_session_lifecycle_state()
+        async with self.lock:
+            if self.is_active or self.is_starting:
+                return False, None
+            completion = asyncio.get_running_loop().create_future()
+            self._idle_memory_barriers.add(completion)
+        try:
+            result = callback()
+            if inspect.isawaitable(result):
+                result = await result
+            return True, result
+        finally:
+            self._idle_memory_barriers.discard(completion)
+            if not completion.done():
+                completion.set_result(None)
+
     def _claim_start_operation(self, websocket, request_id, input_mode, deadline, *, advance_generation=True):
         self._init_session_lifecycle_state()
         generation = self._session_generation + 1
