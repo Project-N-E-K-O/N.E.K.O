@@ -373,8 +373,9 @@ class TreeWork:
         self._turn_serial = 0
         # By directory: when it was looked at, and whether a worktree can be made for it.
         self._tree_probes: dict[str, tuple[float, bool]] = {}
-        # One landing at a time in a project's directory.
+        # One landing at a time in a project's directory, with waiter reference counts.
         self._landing_locks: dict[str, asyncio.Lock] = {}
+        self._landing_lock_refs: dict[str, int] = {}
         # By project: the landing under way in its directory (``_Quiet``).
         self._quiet: dict[str, _Quiet] = {}
         # By commission: how it said it is done, while what it changed is landed, and the task that lands it.
@@ -468,6 +469,18 @@ class TreeWork:
                 logger.warning("whether a worktree can be made for a project's directory could not be told", exc_info=True)
                 usable = False
             self._tree_probes[key] = (now, usable)
+            # Evict expired entries and cap total size so long-lived hosts stay bounded.
+            expired = [
+                probe_key
+                for probe_key, (probe_ts, _) in self._tree_probes.items()
+                if now - probe_ts >= settings.TREE_PROBE_SECONDS
+            ]
+            for probe_key in expired:
+                self._tree_probes.pop(probe_key, None)
+            if len(self._tree_probes) > 256:
+                oldest = sorted(self._tree_probes.items(), key=lambda item: item[1][0])[: len(self._tree_probes) - 256]
+                for probe_key, _ in oldest:
+                    self._tree_probes.pop(probe_key, None)
         else:
             usable = kept[1]
         if not usable:
@@ -1876,38 +1889,51 @@ class TreeWork:
 
         touches_working_files = landing is None or isinstance(landing, WorkingFiles)
         key = os.path.normcase(os.path.normpath(row.project_dir))
-        lock = self._landing_locks.setdefault(key, asyncio.Lock())
-        async with lock:
-            quiet_cm = self._quiet_in(row.project) if touches_working_files else contextlib.nullcontext()
-            async with quiet_cm:
-                if unless is not None and unless():
-                    return None
-                if touches_working_files:
-                    pending_detail = await self._pending_delivery_detail(row, handle)
+        lock = self._landing_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._landing_locks[key] = lock
+        self._landing_lock_refs[key] = self._landing_lock_refs.get(key, 0) + 1
+        try:
+            async with lock:
+                quiet_cm = self._quiet_in(row.project) if touches_working_files else contextlib.nullcontext()
+                async with quiet_cm:
                     if unless is not None and unless():
                         return None
-                    if pending_detail is not None:
-                        return MergeResult("failed", detail=pending_detail)
-                try:
-                    result = await (
-                        self.worktrees.merge_back(handle, landing)
-                        if landing is not None
-                        else self.worktrees.merge_back(handle)
-                    )
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:  # noqa: BLE001 - told as a landing that failed
-                    notes = "; ".join(getattr(exc, "__notes__", ()) or ())
-                    logger.warning("merging worktree %s back failed: %s", row.id, exc)
-                    result = MergeResult("failed", detail=f"{exc}{'; ' + notes if notes else ''}")
-                if result.status == "landed" and touches_working_files:
+                    if touches_working_files:
+                        pending_detail = await self._pending_delivery_detail(row, handle)
+                        if unless is not None and unless():
+                            return None
+                        if pending_detail is not None:
+                            return MergeResult("failed", detail=pending_detail)
                     try:
-                        await self._tell_beside(row, result)
+                        result = await (
+                            self.worktrees.merge_back(handle, landing)
+                            if landing is not None
+                            else self.worktrees.merge_back(handle)
+                        )
                     except asyncio.CancelledError:
                         raise
-                    except Exception:  # noqa: BLE001 - the files are merged, whoever was to hear of it
-                        logger.warning("telling who works beside worktree %s of its landing failed", row.id, exc_info=True)
-                return result
+                    except Exception as exc:  # noqa: BLE001 - told as a landing that failed
+                        notes = "; ".join(getattr(exc, "__notes__", ()) or ())
+                        logger.warning("merging worktree %s back failed: %s", row.id, exc)
+                        result = MergeResult("failed", detail=f"{exc}{'; ' + notes if notes else ''}")
+                    if result.status == "landed" and touches_working_files:
+                        try:
+                            await self._tell_beside(row, result)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:  # noqa: BLE001 - the files are merged, whoever was to hear of it
+                            logger.warning("telling who works beside worktree %s of its landing failed", row.id, exc_info=True)
+                    return result
+        finally:
+            left = self._landing_lock_refs.get(key, 0) - 1
+            if left <= 0:
+                self._landing_lock_refs.pop(key, None)
+                if self._landing_locks.get(key) is lock and not lock.locked():
+                    del self._landing_locks[key]
+            else:
+                self._landing_lock_refs[key] = left
 
     async def _tell_beside(self, row: Tree, result: Any) -> None:
         """Tell the member at work in a project's directory what was just merged into it; for its information only."""

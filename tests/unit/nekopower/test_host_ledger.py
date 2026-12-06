@@ -473,7 +473,9 @@ async def test_there_is_no_other_way_to_write_a_status():
     assert "resting_since" not in module._UPDATABLE
     assert not {"status", "host_instance"} & set(module._USAGE_COLUMNS)
     # What was used, what may be, and per-round refusal / wind-up state are written by their own methods only.
-    assert not ({"usage_allowed", "usage_refused", "wind_up_left", *module._USAGE_COLUMNS} & module._UPDATABLE)
+    assert not (
+        {"usage_allowed", "usage_refused", "wind_up_left", "ask_max_requests", *module._USAGE_COLUMNS} & module._UPDATABLE
+    )
 
 
 # ---------------------------------------------------------------------------

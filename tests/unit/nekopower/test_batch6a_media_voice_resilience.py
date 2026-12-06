@@ -1101,6 +1101,9 @@ def test_voice_dispatched_survives_discard_until_terminal_commission_end():
     mgr._tainted_commissions = set()
     mgr._ask_dialogue_fork_max_requests = {}
     mgr._held_by = {}
+    mgr._queue = []
+    mgr._taking_up = set()
+    mgr._requeueing = set()
     mgr._winding_up = {}
     mgr._refused_more = set()
     mgr._usage_asks = {}
