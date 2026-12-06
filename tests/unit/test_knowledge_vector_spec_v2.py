@@ -16,8 +16,9 @@ from services.knowledge.archive import export_archive
 from services.knowledge.chunking import derive_chunks
 from services.knowledge.models import KnowledgePackError, parse_pack
 from services.knowledge.service import KnowledgeService
+from services.knowledge.store import KnowledgeStore
 from tests.knowledge_archive_fixtures import _PackageEmbedder, make_archive, specification, v1_specification
-from tests.knowledge_fixtures import _finished, _manual_index
+from tests.knowledge_fixtures import _finished, _manual_index, _pack
 from utils import knowledge_package as package
 
 pytestmark = pytest.mark.unit
@@ -37,6 +38,10 @@ def test_both_specifications_pass_the_package_check():
         ({**specification(), "model_id": v1_specification()["model_id"]}, "package_embedding_identity_mismatch"),
         ({**specification(), "processing_version": "neko-onnx-last-token-truncate-l2-v3"},
          "package_unsupported_embedding_spec"),
+        # Any JSON value may stand there in an uploaded manifest.
+        ({**specification(), "processing_version": []}, "package_unsupported_embedding_spec"),
+        ({**specification(), "processing_version": {}}, "package_unsupported_embedding_spec"),
+        ({**specification(), "processing_version": None}, "package_unsupported_embedding_spec"),
     ],
 )
 def test_an_id_must_match_its_processing_version(spec, reason):
@@ -101,6 +106,22 @@ async def test_a_v2_package_installs_with_its_own_vectors(tmp_path):
         assert embedder.documents == []
     finally:
         await service.stop()
+
+
+@pytest.mark.parametrize("spec, ready", [(v1_specification(), 0), (specification(), 1)])
+def test_complete_vectors_are_offered_for_export_only_in_the_current_specification(tmp_path, spec, ready):
+    store = KnowledgeStore(tmp_path / "knowledge.db")
+    store.initialize()
+    store.replace_pack(parse_pack(_pack()), pack_sha256="0" * 64)
+    pending = store.pending_chunks(model_id=spec["model_id"], pack_ids=["demo-memes"], limit=100)
+    vector = struct.pack("<64f", 1.0, *([0.0] * 63))
+    stored, failed = store.store_vectors(
+        model_id=spec["model_id"], rows=[(chunk_id, text_hash, vector) for chunk_id, text_hash, _ in pending],
+        specification=spec,
+    )
+    assert stored == len(pending) > 0 and failed == 0
+    # Readiness does not depend on the loaded encoder: no model id is passed.
+    assert store.chunk_stats(None, include_export_readiness=True)["demo-memes"]["export_ready"] == ready
 
 
 def test_only_the_current_specification_is_exported(tmp_path):

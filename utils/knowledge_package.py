@@ -435,6 +435,7 @@ def validate_specification(value: Any, limits: PackageLimits = DEFAULT_LIMITS) -
             or dim > limits.max_dimension or spec["profile"] != "local-text-retrieval-v1"
             or not isinstance(spec["quantization"], str) or spec["quantization"] not in {"int8", "fp32"}
             or type(spec["max_length"]) is not int or spec["max_length"] != 1024
+            or not isinstance(spec["processing_version"], str)
             or spec["processing_version"] not in _MODEL_ID_SUFFIXES):
         raise PackageError("package_unsupported_embedding_spec")
     expected_id = (f"{spec['profile']}-{dim}d-{spec['quantization']}-mlen{spec['max_length']}"
