@@ -266,6 +266,16 @@ const { placement: askPlacement, measure: measureAsks, style: askStyle } = useAs
   noRoom: showQuestion,
 })
 const fallbackAsks = computed(() => asking.value.filter(member => askPlacement.value.fallbacks.includes(member.id) && askPlacement.value.card?.id !== member.id))
+watch(fallbackAsks, async members => {
+  const focused = document.activeElement
+  if (!(focused instanceof HTMLButtonElement) || !land.value?.contains(focused)) return
+  const id = focused.dataset.askFallback
+  if (!id || members.some(member => member.id === id)) return
+  await nextTick()
+  // Only replace the entrance that held focus; a newly focused control takes precedence.
+  if (document.activeElement !== focused && document.activeElement !== document.body) return
+  if (askPlacement.value.labels[id] && askPlacement.value.card?.id !== id) focusQuestionEntrance(id)
+})
 watch(() => askPlacement.value.card, card => {
   if (card) emit('askSpace', card.id, Math.max(18, Math.ceil(8 - card.spot.top)), Math.max(18, Math.ceil(card.spot.bottom - size.value.height + 8)))
 })
@@ -284,12 +294,19 @@ async function focusCard(id: string) {
   const card = [...land.value?.querySelectorAll<HTMLElement>('[data-ask-of]') ?? []].find(el => el.dataset.askOf === id)
   card?.querySelector<HTMLButtonElement>('[data-testid="bubble-close"]')?.focus({ preventScroll: true })
 }
+function focusQuestionEntrance(id: string) {
+  const label = askPlacement.value.labels[id] && askPlacement.value.card?.id !== id
+    ? [...land.value?.querySelectorAll<HTMLButtonElement>('[data-ask-label]') ?? []].find(el => el.dataset.askLabel === id)
+    : undefined
+  const fallback = [...land.value?.querySelectorAll<HTMLButtonElement>('[data-ask-fallback]') ?? []].find(el => el.dataset.askFallback === id)
+  ;(label ?? fallback)?.focus({ preventScroll: true })
+}
 async function closeCard(id: string) {
   opened.value = ''
   await nextTick()
   measureAsks()
   await nextTick()
-  ;[...land.value?.querySelectorAll<HTMLButtonElement>('[data-ask-label]') ?? []].find(el => el.dataset.askLabel === id)?.focus({ preventScroll: true })
+  if (!opened.value) focusQuestionEntrance(id)
 }
 function escapeCard(event: KeyboardEvent) {
   if (event.key !== 'Escape' || !asking.value.some(member => member.id === opened.value)) return

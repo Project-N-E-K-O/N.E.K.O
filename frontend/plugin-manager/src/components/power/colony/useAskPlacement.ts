@@ -162,7 +162,7 @@ export function useAskPlacement(options: {
           '[data-cat], [data-ask-label], [data-ask-fallback], .land-name'
         ) ?? []) {
           if (
-            other.closest('[data-territory]') !== host &&
+            (other.closest('[data-territory]') !== host || other.hasAttribute('data-ask-fallback')) &&
             other.offsetWidth &&
             getComputedStyle(other).visibility !== 'hidden'
           )

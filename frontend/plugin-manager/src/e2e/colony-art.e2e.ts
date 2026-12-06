@@ -421,3 +421,138 @@ test('an open reply survives later obstruction without replacing it with a dialo
   await expect(input).toHaveValue('Keep this unfinished reply')
   await expect(page.getByRole('dialog')).toHaveCount(0)
 })
+
+async function setupFocusLayout(page: Page, crowded: boolean) {
+  await setup(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.route('**/console/board*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        revision: 'focus',
+        projects: [project('Focus', [
+          card('top', 'worker', 'working'),
+          { ...askCard('middle'), avatar: 'worker', preset: 'worker', leader: false },
+          card('bottom', 'general', 'working'),
+        ])],
+        loose: [],
+      },
+    })
+  )
+  await page.route('**/console/colony/layout*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        positions: {
+          top: { x: crowded ? 50 : 20, y: 30 },
+          middle: { x: 50, y: 50 },
+          bottom: { x: crowded ? 50 : 80, y: 70 },
+        },
+      },
+    })
+  )
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+}
+
+async function setFocusLayout(page: Page, crowded: boolean) {
+  // Use the existing nudge handler so Vue owns the new positions without moving keyboard focus.
+  await page.evaluate((crowded) => {
+    for (const [id, key] of [
+      ['top', crowded ? 'ArrowRight' : 'ArrowLeft'],
+      ['bottom', crowded ? 'ArrowLeft' : 'ArrowRight'],
+    ]) {
+      const cat = document.querySelector<HTMLElement>(`[data-cat="${id}"]`)!
+      for (let step = 0; step < 10; step++) {
+        cat.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+      }
+    }
+  }, crowded)
+}
+
+for (const focused of [true, false]) {
+  test(`restoring a normal question label ${focused ? 'transfers its fallback focus' : 'does not steal unrelated focus'}`, async ({ page }) => {
+    await setupFocusLayout(page, true)
+    const entrance = page.locator('[data-ask-fallback="middle"]')
+    const label = page.locator('[data-ask-label="middle"]')
+    const target = focused ? entrance : page.getByTestId('colony-tidy')
+    await expect(entrance).toBeVisible()
+    await target.focus()
+    await setFocusLayout(page, false)
+    await expect(entrance).toHaveCount(0)
+    await expect(label).toBeVisible()
+    await expect(focused ? label : target).toBeFocused()
+    if (focused) {
+      await page.keyboard.press('Enter')
+      await expect(page.locator('[data-ask-bubble]')).toBeVisible()
+      await expect(page.getByTestId('bubble-close')).toBeFocused()
+    }
+  })
+}
+
+for (const close of ['button', 'Escape']) {
+  test(`closing with ${close} restores focus to a fallback when the label becomes obstructed`, async ({ page }) => {
+    await setupFocusLayout(page, false)
+    const label = page.locator('[data-ask-label="middle"]')
+    await expect(label).toBeVisible()
+    await label.click()
+    await expect(page.getByTestId('bubble-close')).toBeFocused()
+    await setFocusLayout(page, true)
+    await expect(label).toHaveCSS('visibility', 'hidden')
+    await expect(page.locator('[data-ask-bubble]')).toBeVisible()
+    if (close === 'button') await page.getByTestId('bubble-close').click()
+    else await page.keyboard.press('Escape')
+    const entrance = page.locator('[data-ask-fallback="middle"]')
+    await expect(entrance).toBeVisible()
+    await expect(entrance).toBeFocused()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('dialog')).toBeVisible()
+    await expect(page.locator('[data-ask-bubble]')).toHaveCount(0)
+  })
+}
+
+test('an overflowing card avoids its own territory fallback entrance and keeps that question actionable', async ({ page }) => {
+  await setup(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const waiter = (id: string) => ({ ...askCard(id), avatar: 'worker', preset: 'worker', leader: false })
+  await page.route('**/console/board*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        revision: 'overflow',
+        projects: [project('Overflow', [waiter('one'), waiter('two'), card('three', 'worker', 'working')])],
+        loose: [],
+      },
+    })
+  )
+  await page.route('**/console/colony/layout*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        positions: { one: { x: 20, y: 65 }, two: { x: 45, y: 20 }, three: { x: 30, y: 35 } },
+      },
+    })
+  )
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  const entrance = page.locator('[data-ask-fallback="two"]')
+  await expect(entrance).toBeVisible()
+  await page.locator('[data-ask-label="one"]').click()
+  await expect.poll(async () =>
+    (await page.locator('[data-ask-bubble]').count()) + (await page.getByRole('dialog').count())
+  ).toBe(1)
+  const covered = await entrance.evaluate((el) => {
+    const box = el.getBoundingClientRect()
+    return [...el.closest('[data-territory]')!.querySelectorAll('[data-ask-bubble]')].some((bubble) => {
+      const other = bubble.getBoundingClientRect()
+      return box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top
+    })
+  })
+  expect(covered).toBe(false)
+  if (await page.getByRole('dialog').isVisible()) {
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  }
+  await entrance.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByRole('dialog').getByText('two', { exact: true })).toBeVisible()
+})
