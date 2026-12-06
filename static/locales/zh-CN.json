@@ -4828,7 +4828,7 @@
         "wardrobeMarkImageFailed": "未能加载图片，请检查参考图或重新选择部件。",
         "wardrobeInvalidMarks": "裁切框无效，请检查范围和数量。",
         "wardrobeClose": "关闭",
-        "templateLibraryEmpty": "目前只有这一个模板，再导入的会并排显示在这里。",
+        "templateLibraryEmpty": "还没有模板，导入后会显示在这里。",
         "templateInUse": "使用中",
         "removeTemplate": "移除",
         "templateSwitched": "已切换模板",
