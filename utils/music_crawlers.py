@@ -3076,9 +3076,10 @@ def _select_requested_song(
         )
         fuzzy_title = len(target_name) >= 4 and title_ratio >= 0.88
         if strict_title:
+            # Admitted by the shared rule alone; the score keeps the real
+            # title comparison, so the exact title ranks first.
             if not requested_title_matches(song_name, str(item.get('name') or '')):
                 continue
-            exact = True
         elif not (exact or boundary_prefix or single_typo or fuzzy_title):
             continue
 
@@ -3156,6 +3157,19 @@ def _filter_requested_music_results(
     requested_artist: str,
     strict_title: bool = False,
 ) -> List[Dict[str, Any]]:
+    if requested_song and strict_title:
+        # Every candidate that is the requested song stays, the exact title
+        # first: the audio check after this picks the first playable one, so
+        # a dead link of one version does not hide another of the same song.
+        admitted = [
+            item for item in search_results
+            if _select_requested_song(requested_song, requested_artist, [item], strict_title=True)
+        ]
+        wanted = _normalize_song_match_text(requested_song)
+        return sorted(
+            admitted,
+            key=lambda item: _normalize_song_match_text(str(item.get("name") or "")) != wanted,
+        )
     if requested_song:
         match = _select_requested_song(
             requested_song,
