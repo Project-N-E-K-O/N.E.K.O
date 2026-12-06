@@ -52,9 +52,19 @@ def _system() -> str:
     )
 
 
-async def _client(model: str, base_url: str | None, *, explicit_cache: bool, provider_type: str | None = None) -> Any:
+# The request dialect a slot on each endpoint resolves to (the chosen provider).
+_DIALECTS = {_DASHSCOPE: "qwen", "https://api.deepseek.com/v1": "deepseek", "https://api.anthropic.com": "claude"}
+
+
+async def _client(
+    model: str, base_url: str | None, *, explicit_cache: bool, provider_type: str | None = None,
+    api_protocol: str | None = None,
+) -> Any:
     provider = LLMClientProvider(
-        ModelConfig(model=model, base_url=base_url, api_key="k", provider_type=provider_type),
+        ModelConfig(
+            model=model, base_url=base_url, api_key="k", provider_type=provider_type,
+            api_protocol=api_protocol if api_protocol is not None else _DIALECTS.get(base_url or ""),
+        ),
         explicit_cache=explicit_cache,
     )
     return await provider._create_client()
@@ -99,6 +109,7 @@ async def test_explicit_cache_uses_rolling_tail_on_body_flag_providers_only() ->
 
 async def test_anthropic_endpoint_keeps_its_default_breakpoints() -> None:
     # Passing explicit_cache=True alone would narrow Anthropic to breakpoint 1 only.
+    # A gateway by provider type; the official endpoint by the chosen provider (claude).
     for kwargs in ({"provider_type": "anthropic"}, {}):
         base_url = "https://gateway.example.com" if kwargs else "https://api.anthropic.com"
         client = await _client("claude-sonnet-test", base_url, explicit_cache=True, **kwargs)
@@ -390,18 +401,18 @@ async def test_model_cache_supported_reads_the_capability_store() -> None:
         def __init__(self, answer: Any) -> None:
             self.answer = answer
 
-        async def cache_ttl_info(self, base_url: Any, model: Any) -> dict[str, Any]:
-            calls.append((base_url, model))
+        async def cache_ttl_info(self, base_url: Any, model: Any, *, dialect: Any = None) -> dict[str, Any]:
+            calls.append((base_url, model, dialect))
             if isinstance(self.answer, Exception):
                 raise self.answer
             return {"cache_supported": self.answer}
 
-    model = ModelConfig(model="qwen3.8-flash", base_url=_DASHSCOPE, api_key="k")
+    model = ModelConfig(model="qwen3.8-flash", base_url=_DASHSCOPE, api_key="k", api_protocol="qwen")
     manager = object.__new__(TaskAgentManager)
     for answer, expected in ((True, True), (False, False), (None, False), (RuntimeError("broken"), False)):
         manager._model_capabilities = _Store(answer)
         assert await manager.model_cache_supported(model) is expected
-    assert calls[0] == (_DASHSCOPE, "qwen3.8-flash")
+    assert calls[0] == (_DASHSCOPE, "qwen3.8-flash", "qwen")
     manager._model_capabilities = None
     assert await manager.model_cache_supported(model) is False
     manager._model_capabilities = _Store(True)
