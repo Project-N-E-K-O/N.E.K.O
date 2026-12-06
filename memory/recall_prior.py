@@ -97,15 +97,20 @@ def _wording(value) -> str:
     return " ".join(value.split()) if isinstance(value, str) else ""
 
 
-def _subject_key(entry: dict):
-    """``(key, scope)`` of a scoped row, ``()`` for a private one, None for a
-    row whose subject fields are partial or malformed (it belongs nowhere)."""
-    from memory.scopes import is_legacy_private_entry, subject_from_entry
+def _subject_key(entry: dict) -> tuple[str, str] | None:
+    """``(key, scope)`` of a scoped row, ``('', 'legacy_private')`` for a
+    private one (no subject has an empty key or that scope), None for a row
+    whose subject fields are partial or malformed (it belongs nowhere)."""
+    from memory.scopes import (
+        LEGACY_PRIVATE_SCOPE,
+        is_legacy_private_entry,
+        subject_from_entry,
+    )
 
     subject = subject_from_entry(entry)
     if subject is not None:
         return (subject.key, subject.scope)
-    return () if is_legacy_private_entry(entry) else None
+    return ('', LEGACY_PRIVATE_SCOPE) if is_legacy_private_entry(entry) else None
 
 
 def _newest(found: list[tuple[datetime, str, str]], max_lines: int) -> list[dict]:

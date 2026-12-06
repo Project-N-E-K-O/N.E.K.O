@@ -34,7 +34,6 @@ from config.prompts.prompts_memory import (
 )
 from config.turn_context_settings import TURN_CONTEXT_PRIOR_MAX_LINES
 from main_logic.core.tool_calling import ToolCallingMixin
-from memory.hybrid_recall import _invalidate_pool_cache
 from memory.recall_render import _time_suffix, render_recall_block
 from memory.scopes import MemorySubject
 from utils.tokenize import count_tokens
@@ -55,11 +54,11 @@ GROUP_B = MemorySubject.group_chat("qq", "2002")
 
 @pytest.fixture(autouse=True)
 def _fresh_caches():
-    _invalidate_pool_cache()
+    hr._invalidate_pool_cache()
     mtc._probes.vectors.clear()
     mtc._backgrounds.clear()
     yield
-    _invalidate_pool_cache()
+    hr._invalidate_pool_cache()
     mtc._probes.vectors.clear()
     mtc._backgrounds.clear()
 
