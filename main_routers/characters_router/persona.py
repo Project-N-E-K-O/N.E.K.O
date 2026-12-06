@@ -115,6 +115,55 @@ def _has_generated_persona_selection_prompt(prompt_text: object) -> bool:
     return isinstance(prompt_text, str) and "<NEKO_PERSONA_SELECTION>" in prompt_text
 
 
+def _has_stale_generated_persona_prompt(character_payload: dict) -> bool:
+    if not isinstance(character_payload, dict):
+        return False
+    return _has_generated_persona_selection_prompt(get_reserved(
+        character_payload,
+        "system_prompt",
+        default=None,
+        legacy_keys=("system_prompt",),
+    ))
+
+
+# Persona fields whose change can alter what the model sees. ``selected_at``
+# and ``source`` are bookkeeping, except that a ``chat_sync`` source switches
+# prompt resolution to the stored guidance (checked separately).
+_PERSONA_SELECTION_BOOKKEEPING_KEYS = ("selected_at", "source")
+
+
+def _is_same_persona_reselection(
+    existing_override: object,
+    new_override: dict,
+    source: str,
+    character_payload: dict,
+) -> bool:
+    """Return True when a PUT only re-confirms the already active preset.
+
+    Onboarding always takes the full path (it is the first-run flow and owns
+    the onboarding state). Any content difference (e.g. profile text built for
+    another language), a synced override, or a stale generated prompt that the
+    full path would strip all count as a real change.
+    """
+    if source == "onboarding":
+        return False
+    if not isinstance(existing_override, dict) or not isinstance(new_override, dict):
+        return False
+    if str(existing_override.get("source") or "").strip() == "chat_sync":
+        return False
+    if _has_stale_generated_persona_prompt(character_payload):
+        return False
+
+    def _content(override: dict) -> dict:
+        return {
+            key: value
+            for key, value in override.items()
+            if key not in _PERSONA_SELECTION_BOOKKEEPING_KEYS
+        }
+
+    return _content(existing_override) == _content(new_override)
+
+
 def _clear_stale_generated_persona_prompt(character_payload: dict) -> None:
     if not isinstance(character_payload, dict):
         return
@@ -322,6 +371,30 @@ async def _update_character_persona_selection_serialized(name: str, request: Req
         return JSONResponse({'success': False, 'error': '无效的人格预设'}, status_code=400)
 
     previous_characters = copy.deepcopy(characters)
+    existing_override = get_reserved(character_payload, "persona_override", default=None)
+    if _is_same_persona_reselection(existing_override, override_payload, source, character_payload):
+        # Re-confirming the preset that is already active changes nothing the
+        # model sees, so keep recent history and the live session; only record
+        # the new selection time. ``source`` intentionally keeps how the preset
+        # was first chosen.
+        refreshed_override = copy.deepcopy(existing_override)
+        refreshed_override["selected_at"] = selected_at
+        set_reserved(character_payload, "persona_override", refreshed_override)
+        try:
+            await config_manager.asave_characters(characters)
+            if source == "manual_reselect":
+                await asyncio.to_thread(
+                    clear_manual_personality_reselect,
+                    config_manager=config_manager,
+                )
+        except Exception:
+            await _rollback_character_persona_selection_change(config_manager, previous_characters)
+            raise
+        return {
+            "success": True,
+            "selection": _build_persona_selection_payload(character_payload),
+        }
+
     set_reserved(character_payload, "persona_override", override_payload)
     _clear_stale_generated_persona_prompt(character_payload)
     try:
@@ -363,6 +436,16 @@ async def _clear_character_persona_selection_serialized(name: str):
     character_payload = (characters.get('猫娘') or {}).get(name)
     if not isinstance(character_payload, dict):
         return JSONResponse({'success': False, 'error': '角色不存在'}, status_code=404)
+
+    if (
+        get_reserved(character_payload, "persona_override", default=None) is None
+        and not _has_stale_generated_persona_prompt(character_payload)
+    ):
+        # Nothing to clear: the character already follows its card defaults.
+        return {
+            "success": True,
+            "selection": _build_persona_selection_payload(character_payload),
+        }
 
     previous_characters = copy.deepcopy(characters)
     delete_reserved(character_payload, "persona_override")
