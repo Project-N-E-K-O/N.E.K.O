@@ -31,6 +31,16 @@ STAR = chr(0x2B50)
 NOTE = chr(0x266A)
 SHARP, FLAT, NATURAL = chr(0x266F), chr(0x266D), chr(0x266E)
 HEAVY_PLUS, HEAVY_MINUS, HEAVY_DIVIDE, HEAVY_TIMES = chr(0x2795), chr(0x2796), chr(0x2797), chr(0x2716)
+VS16 = chr(0xFE0F)                            # draws the symbol before it as an emoji
+# Emoji outside the emoji blocks: drawn as text unless VS16 follows ...
+STOPWATCH = chr(0x23F1) + VS16
+PLAY = chr(0x25B6) + VS16
+LEFT_RIGHT = chr(0x2194) + VS16
+# ... or drawn as emoji by default.
+HOURGLASS = chr(0x231B)
+ALARM = chr(0x23F0)
+# A black flag and the tag characters that make it England's.
+ENGLAND = chr(0x1F3F4) + "".join(map(chr, (0xE0067, 0xE0062, 0xE0065, 0xE006E, 0xE0067, 0xE007F)))
 
 
 def _stored(title, *, alias=(), recognition=()):
@@ -66,6 +76,10 @@ def _passive(text, title):
         ("yyds" + SPARKLES, "yyds"),
         ("yyds" + STAR, "yyds"),
         ("yyds" + NOTE, "yyds"),
+        ("I love python" + STOPWATCH, "Python"),
+        ("yyds" + PLAY, "yyds"),
+        ("yyds" + HOURGLASS, "yyds"),
+        ("yyds" + ENGLAND, "yyds"),
         ("python" + SMILE + " is fun", "Python"),
         ("python~ is fun", "Python"),
         ("trip to new york~", "New York"),
@@ -92,6 +106,9 @@ def test_a_word_followed_by_a_tilde_or_an_emoji_is_named(text, title):
         ("我玩了minecraft" + SMILE + "，真好玩", "Minecraft"),
         ("这波操作666~~~哈哈哈", "666"),
         ("我在学c++和python~", "Python"),
+        ("我最近在学python" + STOPWATCH, "Python"),
+        ("这波操作666" + ALARM, "666"),
+        ("他真的是yyds" + ENGLAND, "yyds"),
     ],
 )
 def test_such_a_word_is_named_inside_a_sentence_without_spaces(text, title):
@@ -123,6 +140,8 @@ def test_the_query_rule_names_such_a_word_too():
     # No minimum length there, so a two-letter name counts as well.
     assert names_in_query("ai~", _stored("AI")) is True
     assert names_in_query("tell me about python~", _stored("Python")) is True
+    assert names_in_query("tell me about python" + STOPWATCH, _stored("Python")) is True
+    assert names_in_query("tell me about python" + ENGLAND, _stored("Python")) is True
 
 
 def test_a_dropped_decoration_separates_words_as_punctuation_does():
@@ -187,6 +206,16 @@ def test_symbol_names_are_not_the_plain_names_when_decorated(text, title):
         ("a" + HEAVY_MINUS, "A"),
         ("a" + HEAVY_DIVIDE, "A"),
         ("a" + HEAVY_TIMES, "A"),
+        # Drawn as emoji, they still do.
+        ("I play c" + SHARP + VS16, "C"),
+        ("a" + HEAVY_TIMES + VS16, "A"),
+        ("I love c" + HEAVY_PLUS + VS16 + HEAVY_PLUS + VS16, "C"),
+        # An ASCII symbol is never drawn as an emoji, whatever follows it.
+        ("I love c+" + VS16 + "+" + VS16, "C"),
+        ("我在学c+" + VS16 + "+" + VS16, "C"),
+        # Nor is a symbol outside the emoji blocks without VS16.
+        ("I love python" + chr(0x23F1), "Python"),
+        ("这波操作666" + chr(0x25B6), "666"),
         # Other symbols after a word still glue to it.
         ("I love python+", "Python"),
         ("I love python#", "Python"),
@@ -216,6 +245,13 @@ def test_other_symbols_after_a_word_still_glue_to_it(text, title):
         ("python~java", "PythonJava"),              # nor do the two join
         ("大概3~5个", "35"),
         ("python" + JOY + "java", "Python"),
+        # A flag is one decoration with its tag characters, so this one is
+        # between the words too.
+        ("python" + ENGLAND + "java", "Python"),
+        ("python" + ENGLAND + "java", "Java"),
+        ("python" + ENGLAND + "java", "Python Java"),
+        ("我学了python" + ENGLAND + "java", "Java"),
+        ("python" + STOPWATCH + "java", "Java"),
         ("100~200元", "100"),
         ("100~200元", "200"),
         ("大概3~5个", "3"),
@@ -314,6 +350,14 @@ def test_shapes_without_a_trailing_decoration_behave_as_before(text, title, expe
         ("python" + THUMBS_UP, "python"),
         ("python" + FAMILY, "python"),
         ("python" + NOTE + SPARKLES + STAR, "python"),
+        ("python" + STOPWATCH, "python"),
+        ("python" + PLAY, "python"),
+        ("x" + LEFT_RIGHT, "x"),
+        ("python" + chr(0xAE) + VS16, "python"),          # registered sign drawn as an emoji
+        ("python" + HOURGLASS, "python"),
+        ("python" + ALARM + JOY, "python"),
+        ("python" + ENGLAND, "python"),
+        ("python" + VS16, "python"),
         ("python!~", "python!"),
         ("python~!", "python!"),
         ("(python~)", "(python)"),
@@ -329,7 +373,16 @@ def test_shapes_without_a_trailing_decoration_behave_as_before(text, title, expe
         ("3~5", "3~5"),
         ("~python~", "~python"),
         (JOY + "python" + JOY, JOY + "python"),
-        # Not decorations at all.
+        ("python" + ENGLAND + "java", "python" + ENGLAND + "java"),
+        (ENGLAND + "python", ENGLAND + "python"),
+        ("python" + STOPWATCH + "java", "python" + STOPWATCH + "java"),
+        # Not decorations at all, drawn as emoji or not.
+        ("python" + chr(0x23F1), "python" + chr(0x23F1)),  # stopwatch drawn as text
+        ("x" + chr(0x2194), "x" + chr(0x2194)),
+        ("c+" + VS16 + "+" + VS16, "c++"),
+        ("c" + SHARP + VS16, "c" + SHARP),
+        ("c" + HEAVY_TIMES + VS16, "c" + HEAVY_TIMES),
+        ("python" + chr(0x2014) + VS16, "python" + chr(0x2014)),  # em dash is no symbol
         ("c" + SHARP, "c" + SHARP),
         ("b" + FLAT, "b" + FLAT),
         ("b" + NATURAL, "b" + NATURAL),

@@ -256,26 +256,38 @@ def _is_name_symbol(ch: str) -> bool:
 # input methods type.
 _TILDES = frozenset(("~", chr(0x301C)))
 # The blocks emoji are drawn from (only their symbols count, not the brackets
-# and digits among the dingbats), and what holds one emoji together: the
-# variation selectors and the zero-width joiner.
+# and digits among the dingbats), the few emoji outside them that show as
+# emoji by default (watch, hourglasses, alarm clock, media buttons, small
+# squares), and what holds one emoji together: the variation selectors, the
+# zero-width joiner and the tag characters that spell a subdivision flag.
 _EMOJI_BLOCKS = ((0x2600, 0x27BF), (0x2B00, 0x2BFF), (0x1F000, 0x1FAFF))
+_EMOJI_ELSEWHERE = frozenset(
+    map(chr, (0x231A, 0x231B, 0x23E9, 0x23EA, 0x23EB, 0x23EC, 0x23F0, 0x23F3, 0x25FD, 0x25FE))
+)
 _EMOJI_JOINERS = frozenset(map(chr, (0x200D, 0xFE0E, 0xFE0F)))
+_EMOJI_TAGS = (0xE0020, 0xE007F)
+# Asks for the symbol before it to be drawn as an emoji (a stopwatch, an arrow).
+_EMOJI_PRESENTATION = chr(0xFE0F)
 # Signs that sit among the pictographs but belong to names, as their plain
 # forms do: the musical accidentals ("C" with a sharp sign is not "C") and
 # the heavy arithmetic signs ("c" with two heavy plus signs is "c++").
 _NAME_PICTOGRAPHS = frozenset(map(chr, (0x266D, 0x266E, 0x266F, 0x2716, 0x2795, 0x2796, 0x2797)))
 
 
-def _is_decoration(ch: str) -> bool:
-    if ch in _TILDES or ch in _EMOJI_JOINERS:
-        return True
-    if ch in _NAME_PICTOGRAPHS:
-        return False
+def _decoration_at(value: str, index: int) -> bool:
+    ch = value[index]
     code = ord(ch)
-    return any(low <= code <= high for low, high in _EMOJI_BLOCKS) and unicodedata.category(ch) in (
-        "So",
-        "Sk",
-    )
+    if ch in _TILDES or ch in _EMOJI_JOINERS or ch in _EMOJI_ELSEWHERE:
+        return True
+    if _EMOJI_TAGS[0] <= code <= _EMOJI_TAGS[1]:
+        return True
+    category = unicodedata.category(ch)
+    if ch in _NAME_PICTOGRAPHS or code < 0x80 or not category.startswith("S"):
+        return False
+    if category in ("So", "Sk") and any(low <= code <= high for low, high in _EMOJI_BLOCKS):
+        return True
+    # Any other symbol is one only when drawn as an emoji.
+    return value[index + 1:index + 2] == _EMOJI_PRESENTATION
 
 
 def drop_trailing_decoration(value: str) -> str:
@@ -283,9 +295,13 @@ def drop_trailing_decoration(value: str) -> str:
 
     A run of them goes when a letter or digit comes before it and none
     follows it directly: "python~", "python!~" and "(python<emoji>)" lose
-    theirs. Everything else stays and is judged as before: a run in front
-    of a word ("~python"), one between two words ("3~5", "a~b"), and every
-    other symbol, so "c++~" is "c++" and still not "c".
+    theirs. A run is read whole: the tag characters that spell a flag go
+    with it, so a flag between two words still sits between them. A symbol
+    outside the emoji blocks counts when U+FE0F after it draws it as an
+    emoji (a stopwatch, an arrow), never an ASCII one. Everything else
+    stays and is judged as before: a run in front of a word ("~python"),
+    one between two words ("3~5", "a~b"), and every other symbol, so
+    "c++~" is "c++" and still not "c".
 
     ``value`` is one stretch without CJK text, normalized like
     ``search_view``.
@@ -295,13 +311,13 @@ def drop_trailing_decoration(value: str) -> str:
     index = 0
     while index < len(value):
         ch = value[index]
-        if not _is_decoration(ch):
+        if not _decoration_at(value, index):
             after_word = after_word or ch.isalnum()
             kept.append(ch)
             index += 1
             continue
         end = index + 1
-        while end < len(value) and _is_decoration(value[end]):
+        while end < len(value) and _decoration_at(value, end):
             end += 1
         if not after_word or (end < len(value) and value[end].isalnum()):
             kept.append(value[index:end])
