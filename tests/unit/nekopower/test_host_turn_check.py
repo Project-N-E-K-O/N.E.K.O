@@ -1648,6 +1648,21 @@ async def test_gate_matrix_allows_settings_candidate_without_external_capability
     assert await host.ledger.select(lanlan_name="Lan") == []
 
 
+async def test_a_builtin_verdict_is_never_dispatched_nor_handed_to_settings(server, hosts, tmp_path):
+    # Something she can do herself through her toolkit (play a named song): even with an
+    # external capability and a high external intent, nothing is filed for an agent.
+    _weather(server)
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "scope": "builtin", "task": "放一首晴天"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(host, "放一首晴天", "好呀，我这就给你放", external_intent=0.9, event_id="ev-b1")
+
+    assert (result.verdict, result.scope, result.skipped, result.action) == ("promised", "builtin", "builtin", "")
+    assert await outbox(host, "self_settings_turn_check") == []
+    assert await outbox(host, "correction") == []
+    assert await host.ledger.select(lanlan_name="Lan") == []
+
+
 async def test_gate_matrix_case4_low_external_intent_enters_judge_turn_on_settings_cue(server, hosts, tmp_path):
     # Case 4: external cap present, external_intent below threshold, settings cue hits -> enters judge_turn,
     # and disables external fallback because external_gate_passed is False.

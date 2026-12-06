@@ -1,0 +1,94 @@
+'use strict';
+// The toolkit tool's music_command handling in static/app/app-websocket.js:
+// a play goes through music_play_url's cross-window arbitration with its own
+// source, and a stop stops the owner, voids a play still waiting for that
+// arbitration, and voids a play already inside the player's start pipeline.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const WS_SOURCE = fs.readFileSync(path.join(__dirname, '..', '..', 'static', 'app', 'app-websocket.js'), 'utf8');
+
+function slice(startMarker, endMarker) {
+    const start = WS_SOURCE.indexOf(startMarker);
+    const end = WS_SOURCE.indexOf(endMarker, start);
+    assert.ok(start > 0 && end > start, 'markers found: ' + startMarker);
+    return WS_SOURCE.slice(start, end);
+}
+
+function commandHarness({ player = null } = {}) {
+    const calls = { plays: [], cancelQueued: 0, cancelPending: 0, destroyed: [] };
+    const win = {
+        getMusicPlayerInstance: () => player,
+        destroyMusicPlayer: (...args) => calls.destroyed.push(args),
+        cancelQueuedMusicDispatch: () => { calls.cancelQueued += 1; },
+        cancelPendingMusicMediaReady: () => { calls.cancelPending += 1; },
+    };
+    const source = slice('    var _musicCommandStopGeneration = 0;', '    // 多窗口分发形态下同一条 WS 消息会被');
+    const ctx = vm.createContext({
+        window: win,
+        console,
+        handleMusicPlayUrlResponse: (response, options) => calls.plays.push({ response, options }),
+    });
+    const handle = vm.runInContext(`(function(){ ${source}\n return handleMusicCommandResponse; })()`, ctx);
+    return { handle, calls, win };
+}
+
+test('a play goes through the play-url arbitration as a toolkit play', () => {
+    const { handle, calls } = commandHarness();
+    handle({ type: 'music_command', op: 'play', url: '/api/music/play/netease/1', name: 'n', artist: 'a', request_id: 'r1' });
+    assert.equal(calls.plays.length, 1);
+    assert.equal(calls.plays[0].options.source, 'toolkit');
+    assert.equal(calls.plays[0].options.isCurrent(), true);
+    handle({ type: 'music_command', op: 'play', name: 'no url' });
+    assert.equal(calls.plays.length, 1);
+});
+
+test('a stop voids a play still waiting, cancels the start pipeline and stops the owner', () => {
+    const { handle, calls } = commandHarness({ player: {} });
+    handle({ type: 'music_command', op: 'play', url: '/u', request_id: 'r1' });
+    const waiting = calls.plays[0].options;
+    handle({ type: 'music_command', op: 'stop', request_id: 'r2' });
+    assert.equal(waiting.isCurrent(), false);
+    assert.equal(calls.cancelQueued, 1);
+    assert.equal(calls.cancelPending, 1);
+    assert.deepEqual(calls.destroyed, [[true, true, true]]);
+    // A later play is current again.
+    handle({ type: 'music_command', op: 'play', url: '/u', request_id: 'r3' });
+    assert.equal(calls.plays[1].options.isCurrent(), true);
+});
+
+test('a stop in a window without the player still voids a pipeline in flight but destroys nothing', () => {
+    const { handle, calls } = commandHarness({ player: null });
+    handle({ type: 'music_command', op: 'stop' });
+    assert.equal(calls.cancelPending, 1);
+    assert.deepEqual(calls.destroyed, []);
+});
+
+test('a play voided before dispatch is never handed to the player', async () => {
+    const source = slice('    async function dispatchMusicPlayUrlResponse(response, reason, playOptions) {', '    function handleMusicPlayUrlResponse(');
+    const dispatched = [];
+    const ctx = vm.createContext({
+        window: { dispatchMusicPlay: async (track, options) => { dispatched.push({ track, options }); return true; } },
+        console,
+        getMusicPlayUrlClaimKey: () => 'k',
+        claimMusicPlayUrl: () => 't',
+    });
+    const dispatch = vm.runInContext(`(function(){ ${source}\n return dispatchMusicPlayUrlResponse; })()`, ctx);
+    assert.equal(await dispatch({ url: '/u', name: 'n', artist: 'a' }, 'websocket', { source: 'toolkit', isCurrent: () => false }), false);
+    assert.equal(dispatched.length, 0);
+    assert.equal(await dispatch({ url: '/u', name: 'n', artist: 'a' }, 'websocket', { source: 'toolkit', isCurrent: () => true }), true);
+    assert.equal(dispatched[0].options.source, 'toolkit');
+    // Plugin plays keep their own source.
+    await dispatch({ url: '/p', name: 'n', artist: 'a' }, 'websocket');
+    assert.equal(dispatched[1].options.source, 'music_play_url');
+});
+
+test('a toolkit play carries its request id in the cross-window claim key', () => {
+    const source = slice('    function getMusicPlayUrlClaimKey(response) {', '    function hasMusicPlayUrlClaim(key) {');
+    const key = vm.runInContext(`(function(){ ${source}\n return getMusicPlayUrlClaimKey; })()`, vm.createContext({}));
+    assert.notEqual(key({ url: '/u', name: 'n', artist: 'a', request_id: 'r1' }), key({ url: '/u', name: 'n', artist: 'a', request_id: 'r2' }));
+    assert.equal(key({ url: '/u', name: 'n', artist: 'a' }), JSON.stringify(['/u', 'n', 'a']));
+});

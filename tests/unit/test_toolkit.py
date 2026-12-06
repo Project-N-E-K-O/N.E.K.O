@@ -434,11 +434,3 @@ def test_every_judge_prompt_names_the_builtin_scope(lang):
     last = TURN_CHECK_PROMPT[lang].splitlines()[-1]
     assert '"external|settings|builtin|both"' in last
     assert last.count("builtin") >= 2
-
-
-def test_a_builtin_verdict_is_never_dispatched():
-    source = (REPO_ROOT / "nekopower" / "host" / "task_brain.py").read_text(encoding="utf-8")
-    start = source.index('if effective_scope == "builtin":')
-    branch = source[start:source.index('elif effective_scope == "external":', start)]
-    assert 'result.skipped = "builtin"' in branch
-    assert "_run_external_turn_check_action" not in branch and "self_settings_turn_check" not in branch

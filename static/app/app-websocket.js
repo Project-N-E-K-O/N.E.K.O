@@ -1210,6 +1210,9 @@
         if (response.op === 'stop') {
             _musicCommandStopGeneration++;
             if (typeof window.cancelQueuedMusicDispatch === 'function') window.cancelQueuedMusicDispatch();
+            // A play already inside the player's start pipeline (URL check,
+            // library load, init) has no player instance yet: void its token.
+            if (typeof window.cancelPendingMusicMediaReady === 'function') window.cancelPendingMusicMediaReady();
             var player = typeof window.getMusicPlayerInstance === 'function' ? window.getMusicPlayerInstance() : null;
             if (player && typeof window.destroyMusicPlayer === 'function') {
                 window.destroyMusicPlayer(true, true, true);

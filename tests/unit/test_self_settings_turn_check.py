@@ -1457,6 +1457,26 @@ async def test_r2_1_promised_word_document_stays_external_and_never_mutates_sett
 
 
 @pytest.mark.asyncio
+async def test_a_builtin_verdict_is_left_alone_with_nekopower_off(env) -> None:
+    llm = FakeDecisionLLM(turn=[{"verdict": "promised", "scope": "builtin", "task": "放一首晴天"}])
+    out = await ss_turn_check.run_local_self_settings_turn_check(
+        lanlan_name="Lan",
+        user_text="放一首晴天，顺便把字幕打开",
+        reply_text="好呀，我这就放",
+        lang="zh",
+        conversation_id="conv-live-1",
+        llm=llm,
+        session_manager_getter=lambda name: env.managers.get(name),
+        ledger=env.ledger,
+        config_manager=env.cm,
+    )
+    assert out.reason == "builtin_ignored_off"
+    assert out.action == ""
+    assert env.mgr.proactive_callbacks == []
+    assert env.mgr.passive_callbacks == []
+
+
+@pytest.mark.asyncio
 async def test_r2_3_claimed_done_120s_window_rollback_drift_and_target_value_checks(env, monkeypatch) -> None:
     now = time.time()
 
