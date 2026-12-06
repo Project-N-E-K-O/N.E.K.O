@@ -36,7 +36,8 @@ uv run python -m scripts.dev_launcher --config dev_launcher.toml
 如果更新差异读取失败，先重试。若旧基准确实无法取回（例如在原路径重新浅克隆），
 运行 `uv run python -m scripts.dev_launcher --config dev_launcher.toml --recover-update`：
 本次跳过拉取，先保存依赖同步和前端构建待办，再清除旧基准并重新准备当前检出。
-中断或失败后，用普通启动重试待办；如不想拉取可带 `--no-update`。
+如果恢复在清除旧基准前中断，而旧基准仍无法解析，请再次运行 `--recover-update`；
+`--no-update` 只跳过拉取，不能修复缺失的基准。旧基准已清除或仍可解析时，普通启动即可重试待办。
 需要只重新准备环境时可加 `--no-launch`；加 `--dry-run` 只预览，不修改状态。
 
 退出码：`0` 就绪或未启动；`1` 后端启动失败；`2` 配置 / 仓库问题；`130` 被 Ctrl+C 中断。

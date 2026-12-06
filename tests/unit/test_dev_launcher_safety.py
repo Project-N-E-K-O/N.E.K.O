@@ -301,11 +301,14 @@ def test_status_does_not_refresh_index_when_a_file_mtime_changes(work):
 @pytest.mark.parametrize("mirror", [False, True])
 def test_official_fast_forward_uses_full_ref_and_falls_back_after_mirror_diverges(work, monkeypatch, mirror):
     mirror_url = "https://example.invalid/mirror.git"
+    common = gitops.current_head(work)
+    _git(work, "commit", "--allow-empty", "-m", "local")
     before = gitops.current_head(work)
     _git(work, "branch", "origin/main", before)
     official = _git(work, "commit-tree", "HEAD^{tree}", "-p", before, "-m", "official")
-    divergent = _git(work, "commit-tree", "HEAD^{tree}", "-m", "mirror")
+    divergent = _git(work, "commit-tree", "HEAD^{tree}", "-p", common, "-m", "mirror")
     fetches = []
+    mirror_merges = []
     real_git = gitops.run_git
 
     def run(repo, args, **kwargs):
@@ -314,7 +317,10 @@ def test_official_fast_forward_uses_full_ref_and_falls_back_after_mirror_diverge
             fetches.append(source)
             commit = divergent if source == mirror_url else official
             return real_git(repo, ["update-ref", refspec.split(":", 1)[1], commit], timeout=10)
-        return real_git(repo, args, **kwargs)
+        result = real_git(repo, args, **kwargs)
+        if args[0] == "merge" and args[-1].startswith("refs/dev-launcher/mirror-"):
+            mirror_merges.append(not result.ok and gitops._diverged(result))
+        return result
 
     monkeypatch.setattr(gitops, "run_git", run)
     monkeypatch.setattr(gitops, "official_origin_problem", lambda repo: None)
@@ -322,6 +328,7 @@ def test_official_fast_forward_uses_full_ref_and_falls_back_after_mirror_diverge
     result = gitops.update_checkout(_config(work, update=update), LogBus(), dry_run=False)
 
     assert fetches == ([mirror_url, "origin"] if mirror else ["origin"])
+    assert mirror_merges == ([True] if mirror else [])
     assert result.updated and not result.diverged
     assert gitops.current_head(work) == official
     assert _git(work, "rev-parse", "refs/heads/origin/main") == before
