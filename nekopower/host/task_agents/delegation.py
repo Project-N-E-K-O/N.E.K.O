@@ -432,13 +432,15 @@ class DelegationMixin:
         try:
             await self.settle_model(target)
         except BaseException:
-            await _cleanup_unbriefed_shell()
+            if not await _cleanup_unbriefed_shell():
+                await _note_member_opened()
             raise
         send = self._session_action("message_session", self._cb_session_send)
         try:
             await send(caller.id, {"to": target.id, "message": brief, "notify_when_done": True})
         except asyncio.CancelledError:
-            await _cleanup_unbriefed_shell()
+            if not await _cleanup_unbriefed_shell():
+                await _note_member_opened()
             raise
         except Exception as exc:  # noqa: BLE001 - remove unbriefed empty shell so it never holds a slot
             # As a call that failed: nothing was set going that the caller could wait for, and a

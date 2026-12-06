@@ -219,6 +219,7 @@ async def test_staff_open_briefing_failure_and_cancellation_cleanup_shell_immedi
         await host.task_agents._staff_open(live_comm, worker_session, open_args, False)
     after_ids = {item.id for item in await host.ledger.members("Lan", "Shop site")}
     assert after_ids == before_ids
+    assert [e for e in await host.ledger.events(live_comm.id) if e.type == "member_opened"] == []
 
     # Fallback: if an in-flight handover selected the new shell (on_its_way_to is True),
     # cleanup preserves the shell, records member_opened, and reports STAFF_OPENED_NOT_BRIEFED.
@@ -229,16 +230,54 @@ async def test_staff_open_briefing_failure_and_cancellation_cleanup_shell_immedi
         raise RuntimeError("briefing rejected")
 
     monkeypatch.setattr(host.task_agents, "settle_model", noop_settle)
+    monkeypatch.setattr(host.task_agents, "_session_action", lambda _tool, cb: cb)
     monkeypatch.setattr(host.task_agents, "_cb_session_send", fail_send)
     monkeypatch.setattr(host.task_agents, "on_its_way_to", lambda _sid: True)
     before_fallback = {item.id for item in await host.ledger.members("Lan", "Shop site")}
-    with pytest.raises(RuntimeError, match="It is a member of your project now and has no work"):
+    with pytest.raises(RuntimeError, match="briefing rejected.*It is a member of your project now and has no work"):
         await host.task_agents._staff_open(live_comm, worker_session, open_args, False)
     after_fallback = {item.id for item in await host.ledger.members("Lan", "Shop site")}
     assert len(after_fallback - before_fallback) == 1
     kept_id = next(iter(after_fallback - before_fallback))
     fallback_events = [e.payload for e in await host.ledger.events(live_comm.id) if e.type == "member_opened"]
     assert len(fallback_events) == 1 and fallback_events[0]["session"] == kept_id
+
+    # settle_model failure when the shell cannot be discarded also records member_opened and re-raises.
+    async def fail_settle(_target: Any) -> None:
+        raise RuntimeError("model unavailable")
+
+    monkeypatch.setattr(host.task_agents, "settle_model", fail_settle)
+    before_settle_kept = {item.id for item in await host.ledger.members("Lan", "Shop site")}
+    with pytest.raises(RuntimeError, match="model unavailable"):
+        await host.task_agents._staff_open(live_comm, worker_session, open_args, False)
+    after_settle_kept = {item.id for item in await host.ledger.members("Lan", "Shop site")}
+    settle_kept_id = next(iter(after_settle_kept - before_settle_kept))
+    events_after_settle = [e.payload for e in await host.ledger.events(live_comm.id) if e.type == "member_opened"]
+    assert [e["session"] for e in events_after_settle] == [kept_id, settle_kept_id]
+
+    # send cancellation after a message row was committed preserves the shell, records member_opened, and re-raises.
+    async def send_then_cancel(_sid: str, payload: dict[str, Any], _action: Any = None) -> dict[str, Any]:
+        target_id = payload["to"]
+        await host.ledger.run(
+            lambda c: c.execute(
+                "INSERT INTO messages (from_session, to_session, kind, body, body_hash, status, created_at) "
+                "VALUES (?, ?, 'note', 'brief', 'hb', 'pending', 1.0)",
+                (worker_session.id, target_id),
+            )
+            and None
+        )
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(host.task_agents, "settle_model", noop_settle)
+    monkeypatch.setattr(host.task_agents, "on_its_way_to", lambda _sid: False)
+    monkeypatch.setattr(host.task_agents, "_cb_session_send", send_then_cancel)
+    before_cancel_kept = {item.id for item in await host.ledger.members("Lan", "Shop site")}
+    with pytest.raises(asyncio.CancelledError):
+        await host.task_agents._staff_open(live_comm, worker_session, open_args, False)
+    after_cancel_kept = {item.id for item in await host.ledger.members("Lan", "Shop site")}
+    cancel_kept_id = next(iter(after_cancel_kept - before_cancel_kept))
+    events_after_cancel = [e.payload for e in await host.ledger.events(live_comm.id) if e.type == "member_opened"]
+    assert [e["session"] for e in events_after_cancel] == [kept_id, settle_kept_id, cancel_kept_id]
     host.task_agents._sessions.pop(live_comm.id, None)
 
 
