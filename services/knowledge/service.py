@@ -493,10 +493,16 @@ class KnowledgeService(
 
     async def _persist_job(self, job: ImportJob) -> None:
         """Serialize writes so a late queued snapshot cannot replace terminal facts."""
-        async with self._job_persist_lock:
-            if job.export_deleted:
-                return
-            await self._thread(atomic_write_json, self.root / "jobs" / (job.job_id + ".json"), self._job_record(job))
+        async def persist() -> None:
+            async with self._job_persist_lock:
+                if job.export_deleted:
+                    return
+                await self._thread(atomic_write_json, self.root / "jobs" / (job.job_id + ".json"), self._job_record(job))
+
+        # An in-flight disk write still runs after caller cancellation. Keep
+        # the lock with the write so discard cannot remove the record early.
+        task = self._own_background_task(asyncio.create_task(persist()))
+        await asyncio.shield(task)
 
     def _reconcile_blocking(self, registry: Registry) -> tuple[list[str], Registry]:
         """Match the registry; return packs whose complete index cannot be rebuilt."""
