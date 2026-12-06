@@ -537,3 +537,50 @@ async def classify_music_mood(request: Request):
     if not track.netease_id and not track.name.strip():
         return JSONResponse(content={"error": "invalid_track"}, status_code=422)
     return await music_mood_classifier.classify(track)
+
+
+_GROOVE_PUSH_HZ = 20.0
+
+
+@router.get("/api/music/groove/stream")
+async def music_groove_stream(request: Request, include_self: bool = Query(False)):
+    """Server-sent beat features of the music app currently playing.
+
+    Feeds the avatar's music sway (static/avatar/avatar-music-groove.js). The
+    meter only runs while at least one page is connected; see
+    utils.music_groove_meter for what is measured and what is ignored.
+    ``include_self`` lets the page count the built-in player while it says
+    that player is audible.
+    """
+    import json
+
+    from main_routers.local_access import is_direct_loopback_request, is_same_origin_browser_request
+    from utils.music_groove_meter import MusicGrooveMonitor, get_music_groove_monitor
+
+    # Which app is playing is local state: only this app's own pages may read it.
+    if not is_direct_loopback_request(request) or not is_same_origin_browser_request(request):
+        return JSONResponse(content={"error": "forbidden"}, status_code=403)
+    headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+    if not MusicGrooveMonitor.supported():
+        async def unsupported():
+            yield "event: groove\ndata: " + json.dumps({"mode": "unsupported"}) + "\n\n"
+        return StreamingResponse(unsupported(), media_type="text/event-stream", headers=headers)
+
+    monitor = get_music_groove_monitor()
+
+    async def events():
+        monitor.subscribe(include_self)
+        last_seq, last_mode = -1, None
+        try:
+            yield "retry: 3000\n\n"
+            while not await request.is_disconnected():
+                seq, snap = monitor.snapshot()
+                # Idle snapshots repeat; send them only when the mode changes.
+                if seq != last_seq and (snap.get("mode") == "music" or snap.get("mode") != last_mode):
+                    last_seq, last_mode = seq, snap.get("mode")
+                    yield "event: groove\ndata: " + json.dumps(snap, separators=(",", ":")) + "\n\n"
+                await asyncio.sleep(1.0 / _GROOVE_PUSH_HZ)
+        finally:
+            monitor.unsubscribe(include_self)
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers=headers)
