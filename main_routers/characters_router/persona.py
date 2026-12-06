@@ -347,6 +347,35 @@ def _read_theater_retraction_fingerprints_unlocked(recent_path: str) -> dict | N
     return {"entries": entries_map, "forgotten": forgotten_map}
 
 
+def _matches_theater_retraction(meta: dict, retractions) -> bool:
+    """Return True if a theater message matches any retraction tombstone."""
+    story_id = str(meta.get("story_id") or "")
+    session_id = str(meta.get("session_id") or "")
+    rev = meta.get("archive_through_revision")
+    req_id = str(meta.get("archive_request_id") or "")
+    attempt = meta.get("archive_attempt")
+    for r_req_id, (through_attempt, r_story, r_session, r_rev, _retracted_at) in retractions:
+        matches_request = bool(req_id) and req_id == r_req_id and (
+            through_attempt is None
+            or not isinstance(attempt, int)
+            or isinstance(attempt, bool)
+            or attempt <= through_attempt
+        )
+        matches_episode = (
+            bool(r_story)
+            and bool(r_session)
+            and r_rev is not None
+            and story_id == r_story
+            and session_id == r_session
+            and isinstance(rev, int)
+            and not isinstance(rev, bool)
+            and rev == r_rev
+        )
+        if matches_request or matches_episode:
+            return True
+    return False
+
+
 def _filter_retracted_theater_messages(
     messages: list,
     before: dict | None,
@@ -368,9 +397,10 @@ def _filter_retracted_theater_messages(
         if before_forgotten.get(story_id) != fp
     }
     before_entries = before["entries"]
+    all_current_retractions = list(now["entries"].items())
     new_retractions = [
         (req_id, fp)
-        for req_id, fp in now["entries"].items()
+        for req_id, fp in all_current_retractions
         if before_entries.get(req_id) != fp
     ]
     if not newly_forgotten_stories and not new_retractions:
@@ -387,30 +417,7 @@ def _filter_retracted_theater_messages(
             continue
         session_id = str(meta.get("session_id") or "")
         rev = meta.get("archive_through_revision")
-        req_id = str(meta.get("archive_request_id") or "")
-        attempt = meta.get("archive_attempt")
-        retracted = False
-        for r_req_id, (through_attempt, r_story, r_session, r_rev, _retracted_at) in new_retractions:
-            matches_request = bool(req_id) and req_id == r_req_id and (
-                through_attempt is None
-                or not isinstance(attempt, int)
-                or isinstance(attempt, bool)
-                or attempt <= through_attempt
-            )
-            matches_episode = (
-                bool(r_story)
-                and bool(r_session)
-                and r_rev is not None
-                and story_id == r_story
-                and session_id == r_session
-                and isinstance(rev, int)
-                and not isinstance(rev, bool)
-                and rev == r_rev
-            )
-            if matches_request or matches_episode:
-                retracted = True
-                break
-        if not retracted:
+        if not _matches_theater_retraction(meta, new_retractions):
             filtered.append(entry)
             continue
         backup = meta.get(_THEATER_PREVIOUS_EPISODE)
@@ -429,6 +436,7 @@ def _filter_retracted_theater_messages(
                 and isinstance(rev, int)
                 and not isinstance(rev, bool)
                 and backup_rev < rev
+                and not _matches_theater_retraction(backup_meta, all_current_retractions)
             ):
                 if isinstance(entry, dict):
                     filtered.append(backup)

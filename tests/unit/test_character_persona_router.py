@@ -2443,6 +2443,99 @@ async def test_recent_restore_respects_theater_forget_retraction_and_concurrent_
 
             assert json.loads(recent_path.read_text(encoding="utf-8")) == [ordinary, retracted_prev, replayed_story]
 
+            # A retracted episode's _theater_previous_episode backup must NOT be restored when
+            # that backup itself already has a retraction tombstone (before snapshot or during rollback).
+            declined_backup = {
+                "type": "ai",
+                "data": {
+                    "content": "story 4 rev 1 already declined",
+                    "metadata": {
+                        "source": "theater_numeric_v2",
+                        "story_id": "story-4",
+                        "session_id": "s4",
+                        "archive_through_revision": 1,
+                        "archive_request_id": "req-s4-r1",
+                        "archive_attempt": 1,
+                    },
+                },
+            }
+            declined_ep = {
+                "type": "ai",
+                "data": {
+                    "content": "story 4 rev 2",
+                    "metadata": {
+                        "source": "theater_numeric_v2",
+                        "story_id": "story-4",
+                        "session_id": "s4",
+                        "archive_through_revision": 2,
+                        "archive_request_id": "req-s4-r2",
+                        "archive_attempt": 1,
+                        "_theater_previous_episode": declined_backup,
+                    },
+                },
+            }
+            atomic_write_json(
+                retractions_path,
+                {
+                    "schema": "neko.theater.retractions.v1",
+                    "entries": [
+                        {
+                            "archive_request_id": "req-s4-r1",
+                            "through_attempt": 1,
+                            "story_id": "story-4",
+                            "session_id": "s4",
+                            "archive_through_revision": 1,
+                            "retracted_at": 150.0,
+                        }
+                    ],
+                    "forgotten_stories": [],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            atomic_write_json(recent_path, [ordinary, declined_ep], ensure_ascii=False, indent=2)
+            backup_fail = {"done": False}
+
+            async def _init_retract_rev2(char_name, is_new=False):
+                if not backup_fail["done"]:
+                    backup_fail["done"] = True
+                    atomic_write_json(
+                        retractions_path,
+                        {
+                            "schema": "neko.theater.retractions.v1",
+                            "entries": [
+                                {
+                                    "archive_request_id": "req-s4-r1",
+                                    "through_attempt": 1,
+                                    "story_id": "story-4",
+                                    "session_id": "s4",
+                                    "archive_through_revision": 1,
+                                    "retracted_at": 150.0,
+                                },
+                                {
+                                    "archive_request_id": "req-s4-r2",
+                                    "through_attempt": 1,
+                                    "story_id": "story-4",
+                                    "session_id": "s4",
+                                    "archive_through_revision": 2,
+                                    "retracted_at": 210.0,
+                                },
+                            ],
+                            "forgotten_stories": [],
+                        },
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                    raise RuntimeError("refresh failed after rev2 retract")
+
+            init_one_catgirl.side_effect = _init_retract_rev2
+            with pytest.raises(RuntimeError, match="refresh failed after rev2 retract"):
+                await router_module.update_character_persona_selection(
+                    name,
+                    _DummyRequest({"preset_id": "empathetic_older_sister", "source": "settings", "i18n_language": "zh-CN"}),
+                )
+            assert json.loads(recent_path.read_text(encoding="utf-8")) == [ordinary]
+
             # If a concurrent writer (e.g. memory browser) writes [] after our clear, rollback must
             # see the bumped content version and avoid resurrecting deleted messages.
             _seed_recent(recent_path)
