@@ -30,18 +30,17 @@ never holds (``config.turn_context_settings``):
 A resident block becomes resident only once the provider answered the turn
 that carried it; until then it belongs to that turn alone.
 
-A reply may also offer **context tools** (``ContextTool``): read-only tools the
-session's ``context_tools_provider`` hands out at the start of each reply, next
-to the registered tools. They are fixed for the whole reply, answered in
-process, and their results are replaced with an expiry receipt when the reply
-ends, so the evidence never becomes later turns' context.
+A tool result may be evidence for one reply only (``ToolResult.
+expires_with_reply``, e.g. the toolkit's ``music.status``). The reply records
+such results and replaces them with an expiry receipt when it ends, so the
+evidence never becomes later turns' context.
 """
 
 from __future__ import annotations
 
 import contextvars
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable, Optional, Sequence
+from typing import Any, Iterable, Optional, Sequence
 
 from config.turn_context_settings import (
     TURN_CONTEXT_MAX_EXCLUDE_MEMORY_IDS,
@@ -58,24 +57,14 @@ from ._shared import SystemMessage, logger
 TURN_CONTEXT_MARK = "turn_context"
 
 
-# What a context tool's result reads once its reply has ended.
+# What a reply-scoped tool result reads once its reply has ended.
 CONTEXT_TOOL_EXPIRED = '{"status": "context_expired"}'
-
-
-@dataclass(frozen=True)
-class ContextTool:
-    """A read-only tool offered for one reply: its ``ToolDefinition`` and a
-    synchronous ``read()`` returning the tool's JSON-able output."""
-
-    definition: Any
-    read: Callable[[], Any]
 
 
 @dataclass(eq=False)
 class _ContextToolTurn:
     client: Any
     generation: int
-    tools: tuple
     results: list = field(default_factory=list)
     closed: bool = False
 
@@ -137,23 +126,16 @@ class _RecalledMemoryEntry:
 
 
 class _TurnContextMixin:
-    # ---- context tools (one reply each) ----
+    # ---- reply-scoped tool results (one reply each) ----
     def _open_context_tool_turn(self, generation: int) -> _ContextToolTurn:
-        """Take this reply's context tools from the provider; called once the
+        """Open this reply's record of reply-scoped results; called once the
         reply's generation began, in the task that runs the reply."""
-        provider = getattr(self, "context_tools_provider", None)
-        tools: tuple = ()
-        if callable(provider):
-            try:
-                tools = tuple(provider() or ())
-            except Exception as e:
-                logger.warning("context tools provider failed (ignored): %s", e)
-        turn = _ContextToolTurn(self, generation, tools)
+        turn = _ContextToolTurn(self, generation)
         _context_tool_turn.set(turn)
         return turn
 
     def _close_context_tool_turn(self, turn: Optional[_ContextToolTurn]) -> None:
-        """Expire every result the reply's context tools produced."""
+        """Expire every reply-scoped result the reply produced."""
         if turn is None or turn.closed:
             return
         turn.closed = True
@@ -163,21 +145,6 @@ class _TurnContextMixin:
         if _context_tool_turn.get() is turn:
             _context_tool_turn.set(None)
 
-    def _context_tools(self) -> tuple:
-        """The running reply's context tools; () outside a live reply."""
-        turn = _context_tool_turn.get()
-        if (
-            turn is None
-            or turn.closed
-            or turn.client is not self
-            or turn.generation != getattr(self, "_active_response_generation", None)
-        ):
-            return ()
-        registered = {
-            getattr(tool, "name", None) for tool in self._registered_request_tools()
-        }
-        return tuple(tool for tool in turn.tools if tool.definition.name not in registered)
-
     def _registered_request_tools(self) -> list:
         """Registered tools a request may carry: only with a handler bound."""
         if getattr(self, "on_tool_call", None) is None:
@@ -186,21 +153,21 @@ class _TurnContextMixin:
 
     def _request_tool_definitions(self) -> list:
         """Every tool definition the current request carries."""
-        return [
-            *self._registered_request_tools(),
-            *(tool.definition for tool in self._context_tools()),
-        ]
-
-    def _context_tool_named(self, name) -> Optional[ContextTool]:
-        return next((tool for tool in self._context_tools() if tool.definition.name == name), None)
+        return list(self._registered_request_tools())
 
     def _record_context_tool_result(self, tool_result_message: dict) -> None:
+        """Record a reply-scoped result so the reply's end expires it."""
         turn = _context_tool_turn.get()
-        if turn is not None and turn.client is self and not turn.closed:
+        if (
+            turn is not None
+            and turn.client is self
+            and not turn.closed
+            and turn.generation == getattr(self, "_active_response_generation", None)
+        ):
             turn.results.append(tool_result_message)
-        else:
-            # No reply owns it: never leave the evidence behind.
-            tool_result_message["content"] = CONTEXT_TOOL_EXPIRED
+            return
+        # No live reply owns it: never leave the evidence behind.
+        tool_result_message["content"] = CONTEXT_TOOL_EXPIRED
 
     def _resident_entries(self) -> list:
         entries = getattr(self, "_resident_turn_context", None)

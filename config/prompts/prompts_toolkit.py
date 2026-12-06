@@ -1,0 +1,195 @@
+# -*- coding: utf-8 -*-
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The unified ``toolkit`` tool: description sections and result notes.
+
+The description is assembled by ``main_logic.toolkit.registry`` from the
+shared preamble plus one section per registered component, so a component
+that is not registered contributes nothing. Every table carries all eight
+prompt locales. The identifiers (``component``, ``action``, the component and
+action names, the ``status`` codes) stay as they are in every language.
+"""
+
+from config.prompts._locale import normalize_prompt_locale
+
+TOOLKIT_TOOL_NAME = "toolkit"
+
+# Said once, before the component sections.
+TOOLKIT_PREAMBLE = {
+    "zh": "你自己就能办的事，component 和 action 一次填全。只在用户这一轮要你做时调用。",
+    "zh-TW": "你自己就能辦的事，component 和 action 一次填全。只在使用者這一輪要你做時呼叫。",
+    "en": "Things you can do yourself; give component and action in one call. Call it only when the user asks for it in this turn.",
+    "ja": "あなた自身でできること。component と action を一度に指定する。ユーザーがこのターンで頼んだときだけ呼ぶ。",
+    "ko": "네가 직접 할 수 있는 일. component와 action을 한 번에 채운다. 사용자가 이번 턴에 요청할 때만 호출한다.",
+    "ru": "То, что ты можешь сделать сама; укажи component и action в одном вызове. Вызывай, только если пользователь просит об этом в этой реплике.",
+    "es": "Cosas que puedes hacer tú misma; indica component y action en una sola llamada. Llámala solo cuando el usuario lo pida en este turno.",
+    "pt": "Coisas que você mesma pode fazer; informe component e action numa só chamada. Chame apenas quando o usuário pedir neste turno.",
+}
+
+# One section per component, keyed by component name.
+TOOLKIT_COMPONENT_SECTIONS = {
+    "music": {
+        "zh": (
+            "music：play 点名放一首（填 song，知道歌手就填 artist；歌名歌手对得上才放，"
+            "返回已交给播放器不等于已在放）；stop 停歌；status 只读当前播放和你的听歌表情，"
+            "只在用户这句话谈到音乐时用，聊别的时回复里也别提歌。"
+        ),
+        "zh-TW": (
+            "music：play 點名播一首（填 song，知道歌手就填 artist；歌名歌手對得上才播，"
+            "回傳已交給播放器不等於已在播）；stop 停歌；status 唯讀目前播放和你的聽歌表情，"
+            "只在使用者這句話談到音樂時用，聊別的時回覆裡也別提歌。"
+        ),
+        "en": (
+            "music: play plays one named song (give song, and artist if known; it plays only when they match, "
+            "and \"handed to the player\" does not mean it is playing yet); stop stops the music; status reads "
+            "what is playing and your listening expression, only when the user's message is about music; "
+            "otherwise do not mention songs."
+        ),
+        "ja": (
+            "music：play は指名した一曲を流す（song を必ず、分かれば artist も。曲名と歌手が一致したときだけ流し、"
+            "プレイヤーに渡したは再生中という意味ではない）；stop は止める；status は再生中の曲とあなたの聴いている表情を"
+            "読むだけで、ユーザーの発言が音楽の話のときだけ使い、別の話題では曲に触れない。"
+        ),
+        "ko": (
+            "music: play는 지정한 한 곡을 튼다(song 필수, 알면 artist도; 곡명과 가수가 맞을 때만 틀며 "
+            "플레이어에 넘김은 재생 중이라는 뜻이 아님); stop은 멈춤; status는 지금 곡과 너의 감상 표정을 읽기만 하고, "
+            "사용자 말이 음악 얘기일 때만 쓰며 다른 주제면 곡을 언급하지 않는다."
+        ),
+        "ru": (
+            "music: play включает одну названную песню (song обязательно, artist если знаешь; играет только при "
+            "совпадении, «передано плееру» не значит, что уже играет); stop останавливает; status только читает, "
+            "что играет, и твоё выражение при прослушивании, — только если пользователь говорит о музыке; иначе "
+            "не упоминай песни."
+        ),
+        "es": (
+            "music: play pone una canción concreta (da song, y artist si lo sabes; solo suena si coinciden, y "
+            "«entregada al reproductor» no significa que ya suene); stop la para; status solo lee lo que suena y "
+            "tu expresión al escuchar, únicamente si el usuario habla de música; si no, no menciones canciones."
+        ),
+        "pt": (
+            "music: play toca uma música específica (informe song, e artist se souber; só toca se coincidirem, e "
+            "\"entregue ao player\" não quer dizer que já está tocando); stop para; status só lê o que está "
+            "tocando e sua expressão ao ouvir, apenas quando o usuário fala de música; senão, não mencione músicas."
+        ),
+    },
+}
+
+# Descriptions of the parameters a registered action takes, keyed by
+# parameter name. ``component`` and ``action`` carry only their enums.
+TOOLKIT_PARAM_DESCRIPTIONS = {
+    "song": {
+        "zh": "歌名（play）", "zh-TW": "歌名（play）", "en": "Song title (play)", "ja": "曲名（play）",
+        "ko": "곡명(play)", "ru": "Название песни (play)", "es": "Título (play)", "pt": "Título (play)",
+    },
+    "artist": {
+        "zh": "歌手（play，可选）", "zh-TW": "歌手（play，可選）", "en": "Artist (play, optional)",
+        "ja": "歌手（play、任意）", "ko": "가수(play, 선택)", "ru": "Исполнитель (play, необязательно)",
+        "es": "Artista (play, opcional)", "pt": "Artista (play, opcional)",
+    },
+}
+
+# Model-facing notes beside each result ``status``. ``{name}`` / ``{artist}``
+# are the track the player was handed; ``{actions}`` lists valid actions.
+TOOLKIT_RESULT_NOTES = {
+    "handed_to_player": {
+        "zh": "已把《{name}》（{artist}）交给播放器。开没开播以播放器回执为准，别说已经在放。",
+        "zh-TW": "已把《{name}》（{artist}）交給播放器。有沒有開播以播放器回報為準，別說已經在播。",
+        "en": "Handed \"{name}\" by {artist} to the player. Whether it starts is up to the player's report; do not say it is playing.",
+        "ja": "「{name}」（{artist}）をプレイヤーに渡した。再生が始まったかはプレイヤーの報告次第なので、もう流れているとは言わない。",
+        "ko": "「{name}」({artist})을 플레이어에 넘겼다. 재생 시작 여부는 플레이어 보고에 따르니, 이미 나온다고 말하지 마라.",
+        "ru": "«{name}» ({artist}) передана плееру. Начнётся ли она, покажет отчёт плеера; не говори, что уже играет.",
+        "es": "«{name}» de {artist} entregada al reproductor. Si empieza o no lo dirá el reproductor; no digas que ya suena.",
+        "pt": "\"{name}\" de {artist} entregue ao player. Se começa ou não, o player é quem informa; não diga que já está tocando.",
+    },
+    "stopped": {
+        "zh": "已让播放器停下。", "zh-TW": "已讓播放器停下。", "en": "Told the player to stop.",
+        "ja": "プレイヤーに停止を伝えた。", "ko": "플레이어에 정지를 전달했다.", "ru": "Плееру передана команда остановиться.",
+        "es": "Se pidió al reproductor que pare.", "pt": "O player recebeu o pedido de parar.",
+    },
+    "nothing_playing": {
+        "zh": "现在没有在放歌。", "zh-TW": "現在沒有在播歌。", "en": "Nothing is playing now.",
+        "ja": "今は何も流れていない。", "ko": "지금 재생 중인 곡이 없다.", "ru": "Сейчас ничего не играет.",
+        "es": "Ahora no suena nada.", "pt": "Nada está tocando agora.",
+    },
+    "not_found": {
+        "zh": "没找到歌名和歌手都对得上的歌，没有播放。",
+        "zh-TW": "沒找到歌名和歌手都對得上的歌，沒有播放。",
+        "en": "No song matching that title and artist was found; nothing was played.",
+        "ja": "曲名と歌手が一致する曲が見つからず、再生していない。",
+        "ko": "곡명과 가수가 맞는 곡을 찾지 못해 재생하지 않았다.",
+        "ru": "Песня с таким названием и исполнителем не найдена; ничего не включено.",
+        "es": "No se encontró una canción con ese título y artista; no se reprodujo nada.",
+        "pt": "Nenhuma música com esse título e artista foi encontrada; nada foi tocado.",
+    },
+    "unavailable": {
+        "zh": "音乐服务暂时用不了，没有播放。", "zh-TW": "音樂服務暫時無法使用，沒有播放。",
+        "en": "The music service is unavailable right now; nothing was played.",
+        "ja": "音楽サービスが今使えず、再生していない。", "ko": "음악 서비스를 지금 쓸 수 없어 재생하지 않았다.",
+        "ru": "Музыкальный сервис сейчас недоступен; ничего не включено.",
+        "es": "El servicio de música no está disponible ahora; no se reprodujo nada.",
+        "pt": "O serviço de música está indisponível agora; nada foi tocado.",
+    },
+    "no_player": {
+        "zh": "播放器没有连上，什么也没做。", "zh-TW": "播放器沒有連上，什麼也沒做。",
+        "en": "The player is not connected; nothing was done.",
+        "ja": "プレイヤーにつながっておらず、何もしていない。", "ko": "플레이어가 연결되어 있지 않아 아무것도 하지 않았다.",
+        "ru": "Плеер не подключён; ничего не сделано.", "es": "El reproductor no está conectado; no se hizo nada.",
+        "pt": "O player não está conectado; nada foi feito.",
+    },
+    "not_user_turn": {
+        "zh": "只有用户在这一轮要你做时才能用，这次没有执行。",
+        "zh-TW": "只有使用者在這一輪要你做時才能用，這次沒有執行。",
+        "en": "Only usable when the user asks in this turn; nothing was done.",
+        "ja": "ユーザーがこのターンで頼んだときだけ使える。今回は実行していない。",
+        "ko": "사용자가 이번 턴에 요청할 때만 쓸 수 있다. 이번에는 실행하지 않았다.",
+        "ru": "Можно только по просьбе пользователя в этой реплике; ничего не сделано.",
+        "es": "Solo se puede usar cuando el usuario lo pide en este turno; no se hizo nada.",
+        "pt": "Só pode ser usada quando o usuário pede neste turno; nada foi feito.",
+    },
+    "stale": {
+        "zh": "用户已经说了新的话，这次没有执行。", "zh-TW": "使用者已經說了新的話，這次沒有執行。",
+        "en": "The user has already said something new; nothing was done.",
+        "ja": "ユーザーがもう新しく話したので、今回は実行していない。", "ko": "사용자가 이미 새로 말해서 이번에는 실행하지 않았다.",
+        "ru": "Пользователь уже сказал что-то новое; ничего не сделано.",
+        "es": "El usuario ya dijo algo nuevo; no se hizo nada.", "pt": "O usuário já disse algo novo; nada foi feito.",
+    },
+    "invalid_request": {
+        "zh": "参数不对，没有执行。可用的组合：{actions}。",
+        "zh-TW": "參數不對，沒有執行。可用的組合：{actions}。",
+        "en": "Invalid arguments; nothing was done. Valid combinations: {actions}.",
+        "ja": "引数が正しくなく、実行していない。使える組み合わせ：{actions}。",
+        "ko": "인자가 올바르지 않아 실행하지 않았다. 가능한 조합: {actions}.",
+        "ru": "Неверные аргументы; ничего не сделано. Допустимо: {actions}.",
+        "es": "Argumentos no válidos; no se hizo nada. Combinaciones válidas: {actions}.",
+        "pt": "Argumentos inválidos; nada foi feito. Combinações válidas: {actions}.",
+    },
+}
+
+
+def toolkit_prompt_locale(language) -> str:
+    """The dict key of ``language`` in the tables above."""
+    return normalize_prompt_locale(language, simplified="zh")
+
+
+def toolkit_result_note(status: str, language, **values) -> str:
+    """The localized note for ``status``; "" for an unknown status."""
+    table = TOOLKIT_RESULT_NOTES.get(status)
+    if not table:
+        return ""
+    template = table[toolkit_prompt_locale(language)]
+    try:
+        return template.format(**values)
+    except (KeyError, IndexError):
+        return template

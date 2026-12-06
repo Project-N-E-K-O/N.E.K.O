@@ -29,7 +29,6 @@ from websockets import exceptions as web_exceptions
 from fastapi import WebSocket, WebSocketDisconnect
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
-from main_logic.music_context import music_context_tools
 from main_logic.session_state import session_reply_in_progress
 from main_logic.provider_failure_signals import (
     CODES_REQUIRING_MSG_DETAIL,
@@ -1795,9 +1794,6 @@ class LifecycleMixin:
             enable_long_response_summary=external_tts_enabled,
         )
         session.on_proactive_done = self.handle_proactive_complete
-        # The listening tools ride a reply only while this character has an
-        # ongoing or recent playback (main_logic.music_context).
-        session.context_tools_provider = lambda: music_context_tools(self)
         # A reply whose completion is skipped is closed by whoever took it
         # over: a displacing user reply reports it here; the owed wrap-up is
         # paid once the session goes idle (the interrupted reply's own

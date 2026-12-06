@@ -25,18 +25,19 @@ background, as before.
 
 While that record is live (:func:`music_context_state`: playing or buffering,
 or paused / ended / failed within ``MUSIC_CONTEXT_RECENT_SECONDS``, and the
-player's connection still open), the offline client offers two read-only tools
-on each reply (:func:`music_context_tools`):
+player's connection still open), the toolkit's ``music.status`` action
+(``main_logic.toolkit.music``) reads it:
 
-* ``read_music_state``: the player-confirmed track, state and song mood;
-* ``read_listening_context``: the same plus the avatar's listening expression
-  the page observed right before this text message (bound per reply by
-  :func:`bind_listening_packet`), revalidated when the tool runs.
+* :func:`listening_observation`: the player-confirmed track, state and song
+  mood plus the avatar's listening expression the page observed right before
+  this text message (bound per reply by :func:`bind_listening_packet`),
+  revalidated when the action runs;
+* :func:`music_state_text`: the track, state and mood alone, when that
+  evidence does not hold.
 
-Without a live record neither the tools nor their usage rules (carried in the
-tool descriptions) reach the request. Tool results expire when the reply ends.
-The song mood comes from the classifier's cache only; nothing here waits for a
-classification.
+Without a live record the action reads as unavailable. Its results expire when
+the reply ends. The song mood comes from the classifier's cache only; nothing
+here waits for a classification.
 """
 
 from __future__ import annotations
@@ -177,7 +178,7 @@ def _state_lines(state: dict, text: dict, now: float) -> list[str]:
 
 
 def music_state_text(manager: Any, *, now: Optional[float] = None) -> str:
-    """The ``read_music_state`` result, or "" when there is no live record."""
+    """The track, state and song mood, or "" when there is no live record."""
     from config.prompts.prompts_music_context import get_music_context_text
     from utils.tokenize import truncate_to_tokens
 
@@ -192,7 +193,7 @@ def music_state_text(manager: Any, *, now: Optional[float] = None) -> str:
 
 
 def listening_observation(manager: Any, packet: Any, *, now: Optional[float] = None) -> str:
-    """The ``read_listening_context`` result, or "" when the evidence does not hold.
+    """The listening observation, or "" when the evidence does not hold.
 
     The packet must belong to this character and to the track the player is
     playing right now, and be captured after that state was confirmed and
@@ -274,40 +275,6 @@ def reset_listening_packet(token: contextvars.Token) -> None:
     _listening_packet.reset(token)
 
 
-def music_context_tools(manager: Any) -> tuple:
-    """The two read-only tools while the record is live, else ()."""
-    if music_context_state(manager) is None:
-        return ()
-    from config.prompts.prompts_music_context import (
-        LISTENING_CONTEXT_TOOL_DESCRIPTION,
-        LISTENING_CONTEXT_TOOL_NAME,
-        MUSIC_STATE_TOOL_DESCRIPTION,
-        MUSIC_STATE_TOOL_NAME,
-        music_prompt_locale,
-    )
-    from main_logic.omni_offline_client import ContextTool
-    from main_logic.tool_calling import ToolDefinition
-
-    lang = music_prompt_locale(_language(manager))
-
-    def read_state() -> dict:
-        text = music_state_text(manager)
-        return {"observation": text} if text else {"status": "unavailable"}
-
-    def read_listening() -> dict:
-        text = listening_observation(manager, _listening_packet.get())
-        return {"observation": text} if text else {"status": "unavailable"}
-
-    no_arguments = {"type": "object", "properties": {}}
-    return (
-        ContextTool(ToolDefinition(
-            name=MUSIC_STATE_TOOL_NAME,
-            description=MUSIC_STATE_TOOL_DESCRIPTION[lang],
-            parameters=no_arguments,
-        ), read_state),
-        ContextTool(ToolDefinition(
-            name=LISTENING_CONTEXT_TOOL_NAME,
-            description=LISTENING_CONTEXT_TOOL_DESCRIPTION[lang],
-            parameters=dict(no_arguments),
-        ), read_listening),
-    )
+def current_listening_packet() -> Optional[dict]:
+    """The listening packet bound to the running reply, or None."""
+    return _listening_packet.get()

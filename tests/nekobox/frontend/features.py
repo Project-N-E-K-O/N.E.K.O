@@ -28,8 +28,9 @@ What a new user meets and may use, in the order of the plan (``simuser-upgrade-p
   reported as shown when they appear, and pressing reports ``accepted`` or
   ``skipped`` (``/api/proactive/recommendations/<id>/events``). Not pressing
   reports nothing. A song card left alone is accepted by the page after ten
-  seconds. A ``[play_music: {...}]`` in a reply makes the page search for
-  the song (``/api/music/search``, metadata only).
+  seconds. A ``[play_music: {...}]`` left in a reply is only taken out of
+  the text: songs are asked for through the toolkit tool, whose
+  ``music_command`` the page plays (nothing plays here).
 
 **Nothing is ever played or opened.** No audio URL is fetched, no playback
 state is reported, no link is opened; she is told the computer is muted and
@@ -113,7 +114,6 @@ MODE_SWITCHES = (
     ("music", "proactiveMusicEnabled"),
     ("meme", "proactiveMemeEnabled"),
 )
-_MUSIC_COMMAND = re.compile(r"\[play_music:\s*(\{[\s\S]*?\})\]")
 _MUSIC_COMMAND_ANY = re.compile(r"\[play_music:[^\]]*(\]|$)")
 
 NEKO_LINE = "neko"
@@ -341,52 +341,6 @@ def normalize_interpretation(data: Any) -> dict[str, str]:
 def strip_music_commands(text: str) -> str:
     """A reply as the page shows it: ``[play_music: ...]`` taken out."""
     return _MUSIC_COMMAND_ANY.sub("", text or "").strip()
-
-
-def music_commands(text: str) -> list[dict[str, str]]:
-    """The songs a reply asks the page to play: ``{"name", "artist"}``, in order; broken ones are skipped."""
-    found = []
-    for match in _MUSIC_COMMAND.finditer(text or ""):
-        try:
-            data = json.loads(match.group(1))
-        except ValueError:
-            continue
-        if isinstance(data, dict) and str(data.get("name") or "").strip():
-            found.append({"name": str(data["name"]).strip(), "artist": str(data.get("artist") or "").strip()})
-    return found
-
-
-def _similarity(a: str, b: str) -> int:
-    a, b = (a or "").lower().strip(), (b or "").lower().strip()
-    if not a or not b:
-        return 0
-    if a == b:
-        return 100
-    previous = list(range(len(b) + 1))
-    for i, char_a in enumerate(a, 1):
-        current = [i]
-        for j, char_b in enumerate(b, 1):
-            current.append(min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (char_a != char_b)))
-        previous = current
-    return max(0, round((1 - previous[-1] / max(len(a), len(b))) * 100))
-
-
-def best_track(tracks: list[dict[str, Any]], name: str, artist: str) -> dict[str, Any] | None:
-    """The page's pick among search results (``findBestMatch`` in ``static/app/app-chat.js``)."""
-    best, best_score = None, -1.0
-    for track in tracks:
-        if not isinstance(track, dict):
-            continue
-        track_name, track_artist = str(track.get("name") or ""), str(track.get("artist") or "")
-        score = _similarity(track_name, name) * 0.6 + (_similarity(track_artist, artist) if artist else 50) * 0.4
-        if artist and track_artist and (artist.lower() in track_artist.lower() or track_artist.lower() in artist.lower()):
-            score += 20
-        if name and track_name and (name.lower() in track_name.lower() or track_name.lower() in name.lower()):
-            score += 15
-        score = min(score, 100)
-        if score > best_score:
-            best, best_score = track, score
-    return best
 
 
 def icebreaker_locale(language: str) -> str:
@@ -1406,38 +1360,6 @@ class Features:
                 shown.append(Shown(UI, f"{stamp}，但这首推荐已经失效了，卡片收起了。", due, "music"))
         return shown
 
-    # ---------------------------------------------------------- music in replies
-
-    async def on_reply(self, text: str, now: float) -> tuple[str, list[Shown]]:
-        """A reply as the page shows it, and what the page does about the songs it names (search, never play)."""
-        shown: list[Shown] = []
-        for command in music_commands(text):
-            query = f"{command['name']} {command['artist']}".strip()
-            status, body = await self.page.call("GET", "/api/music/search", params={"query": query})
-            if status is None or not isinstance(body, dict):
-                # A search that throws (no answer, or none the page can read) is caught for this song alone: nothing
-                # is said, and the page goes on to the next one.
-                self._note("music_command", now, query=query, status=status, failed=True, played=False)
-                continue
-            if body.get("success") is not True:
-                message = str(body.get("message") or body.get("error") or "音乐搜索失败")
-                self._note("music_command", now, query=query, status=status, failed=True, played=False)
-                shown.append(Shown(UI, f"[{_clock(now)}] 提示：{message}", now, "music"))
-                continue
-            tracks = body.get("data") if isinstance(body.get("data"), list) else []
-            chosen = best_track(tracks, command["name"], command["artist"]) if tracks else None
-            self._note("music_command", now, query=query, status=status, found=len(tracks),
-                       chosen=None if chosen is None else {"name": chosen.get("name"), "artist": chosen.get("artist")},
-                       played=False)
-            if chosen is None:
-                shown.append(Shown(UI, f"[{_clock(now)}] 提示：找不到歌曲: {command['name']}", now, "music"))
-                continue
-            # The page plays it (``dispatchMusicPlay``): nothing plays here, but the player counts as busy.
-            self._song_taken_until = max(self._song_taken_until, now + MUSIC_ASSUMED_PLAY_SECONDS)
-            song = f"《{chosen.get('name') or command['name']}》" + (f"— {chosen.get('artist')}" if chosen.get("artist") else "")
-            shown.append(Shown(UI, f"[{_clock(now)}] 它给你选了一首{song}要放（这台电脑一直静音，歌其实没有放出来）。", now, "music"))
-        return strip_music_commands(text), shown
-
     # ------------------------------------------------------------ frames, press
 
     async def take_frames(self, now: float) -> list[Shown]:
@@ -1517,8 +1439,6 @@ __all__ = [
     "Pressables",
     "Shown",
     "UI",
-    "best_track",
-    "music_commands",
     "normalize_interpretation",
     "render",
     "strip_music_commands",

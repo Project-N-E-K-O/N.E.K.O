@@ -68,6 +68,7 @@ from config.prompts.prompts_nekopower_enable import (
     ENABLE_UNAVAILABLE,
     ENABLE_WAITING,
 )
+from config.prompts.prompts_toolkit import TOOLKIT_TOOL_NAME
 from config.prompts.prompts_memory import (
     RECALL_MEMORY_TOOL_DESCRIPTION,
     RECALL_MEMORY_TOOL_QUERY_DESCRIPTION,
@@ -98,9 +99,11 @@ class ToolCallingMixin:
 
         ``self_settings`` serves both read-only queries (``list`` / ``get``) and
         state-changing actions (``set`` / ``undo`` / confirmation card emission).
+        ``toolkit`` likewise: whether a call acted depends on its action
+        (``ActionSpec.acts``) and on reaching a definitive outcome.
         Deferring the mark keeps pure lookups separate from actual mutations.
         """
-        if tool_name != self._self_settings_tool_name():
+        if tool_name not in (self._self_settings_tool_name(), TOOLKIT_TOOL_NAME):
             return False
         held = self.tool_registry.get(tool_name)
         return held is None or (held.metadata or {}).get("source") == "builtin"
@@ -254,7 +257,7 @@ class ToolCallingMixin:
                 call.host_reply = reply_tail_registry.tool_context(
                     self, call.reply_owner, call.call_id, str(tool.metadata.get("source", "")),
                 )
-        if call.name in (DISPATCH_TOOL_NAME, self._self_settings_tool_name()):
+        if call.name in (DISPATCH_TOOL_NAME, self._self_settings_tool_name(), TOOLKIT_TOOL_NAME):
             # The reply that emitted the call may finish after a new user input.
             # A provider without reply ownership has no attributable input here.
             owner_token = _reply_observation_owner.set(call.reply_owner)
@@ -275,6 +278,8 @@ class ToolCallingMixin:
                 result.recalled_memory_ids = tuple(recalled_ids)
         else:
             result = await self.tool_registry.execute(call)
+        if call.name == TOOLKIT_TOOL_NAME and self._toolkit_result_expires(call):
+            result.expires_with_reply = True
         if result.images:
             await self._route_tool_images(
                 result, invoking_session=invoking_session,
@@ -383,6 +388,7 @@ class ToolCallingMixin:
         self.tool_registry.register(recall_tool, replace=True)
         self._register_public_knowledge_tool()
         self._register_self_settings_tool()
+        self._register_toolkit_tool()
         self._register_task_tools()
 
     # ------------------------------------------------------------------
@@ -500,6 +506,132 @@ class ToolCallingMixin:
         if definitive and not _is_turn_stale():
             self._turn_acted_through_tools = True
         return text
+
+    # ------------------------------------------------------------------
+    # Built-in tool: toolkit (main_logic/toolkit/)
+    # ------------------------------------------------------------------
+    # One resident tool for what she can do herself (music for now). Offered
+    # whether or not NekoPower is on; only a turn the user started may use
+    # it, and proactive generation carries no tools at all.
+
+    def _register_toolkit_tool(self) -> bool:
+        """Register the built-in ``toolkit`` tool in the current session language.
+
+        Returns whether the registry changed.
+        """
+        if os.environ.get("NEKO_DISABLE_BUILTIN_TOOLS", "").strip().lower() in ("1", "true", "yes"):
+            return False
+        from main_logic.toolkit import registry as toolkit_registry
+
+        current = self.tool_registry.get(TOOLKIT_TOOL_NAME)
+        if current is not None and (current.metadata or {}).get("source") != "builtin":
+            return False
+        bound = ToolDefinition(
+            name=TOOLKIT_TOOL_NAME,
+            description=toolkit_registry.build_description(self.user_language, self),
+            parameters=toolkit_registry.build_parameters(self.user_language, self),
+            handler=self._handle_toolkit_call,
+            metadata={"source": "builtin"},
+        )
+        if (
+            current is not None
+            and current.description == bound.description
+            and current.parameters == bound.parameters
+        ):
+            return False
+        self.tool_registry.register(bound, replace=True)
+        return True
+
+    def _toolkit_call_turn_id(self) -> str:
+        """The host turn a running toolkit call belongs to ("" when unknown)."""
+        owner = _reply_observation_owner.get()
+        owner_speech_id = str(getattr(owner, "speech_id", "") or "") if owner is not None else ""
+        if owner_speech_id:
+            return owner_speech_id
+        return _tool_call_fallback_turn_id.get() or ""
+
+    def _toolkit_call_is_user_turn(self, origin_turn_id: str) -> bool:
+        """Whether a call of turn ``origin_turn_id`` comes from a turn the user started.
+
+        Turns she starts herself rotate to an id recorded in
+        ``_assistant_turn_speech_id``. A realtime proactive nudge speaks
+        without rotating, so a realtime call is refused while one awaits its
+        outcome.
+        """
+        if not origin_turn_id:
+            return False
+        if origin_turn_id == str(getattr(self, "_assistant_turn_speech_id", "") or ""):
+            return False
+        session = getattr(self, "session", None)
+        if isinstance(session, OmniRealtimeClient) and getattr(
+            session, "_proactive_inject_awaiting_outcome", False
+        ):
+            return False
+        return True
+
+    def _toolkit_result_expires(self, call) -> bool:
+        from main_logic.toolkit import registry as toolkit_registry
+
+        _component, action, _params = toolkit_registry.resolve_call(
+            toolkit_registry.clean_arguments(call.arguments), self,
+        )
+        return bool(action is not None and action.expires_with_reply)
+
+    async def _handle_toolkit_call(self, arguments: dict) -> object:
+        """Run one ``toolkit`` call and mark the turn acted on a definitive action.
+
+        A call counts only for the turn the user started: its turn (the reply
+        owner's speech id, or the id current when a realtime call arrived)
+        must be the user's latest turn and still current. A call from an
+        older turn, a proactive or avatar turn, or one overtaken while it ran
+        does nothing. Lookups and non-definitive outcomes never mark the turn,
+        so the post-turn check still audits what she said.
+        """
+        from config.prompts.prompts_toolkit import toolkit_result_note
+        from main_logic.toolkit import registry as toolkit_registry
+
+        language = self.user_language
+        args = toolkit_registry.clean_arguments(arguments)
+        component, action, params = toolkit_registry.resolve_call(args, self)
+        if action is None:
+            return {
+                "status": "invalid_request",
+                "note": toolkit_result_note(
+                    "invalid_request", language,
+                    actions=toolkit_registry.valid_combinations(self),
+                ),
+            }
+        origin_turn_id = self._toolkit_call_turn_id()
+
+        def _is_stale() -> bool:
+            return str(getattr(self, "current_speech_id", "") or "") != origin_turn_id
+
+        if not self._toolkit_call_is_user_turn(origin_turn_id) or _is_stale():
+            logger.info(
+                "[%s] toolkit %s.%s refused: not the user's current turn",
+                self.lanlan_name, component.name, action.name,
+            )
+            return {"status": "not_user_turn", "note": toolkit_result_note("not_user_turn", language)}
+        try:
+            outcome = await action.handler(self, params, _is_stale)
+        except Exception as e:
+            logger.warning(
+                "[%s] toolkit %s.%s failed: %s", self.lanlan_name, component.name, action.name, type(e).__name__,
+            )
+            outcome = toolkit_registry.ActionOutcome("unavailable")
+        if action.acts and outcome.definitive and not _is_stale():
+            self._turn_acted_through_tools = True
+        logger.info(
+            "[%s] toolkit %s.%s -> %s",
+            self.lanlan_name, component.name, action.name, outcome.status,
+        )
+        if outcome.output is not None:
+            return outcome.output
+        output = {"status": outcome.status}
+        note = toolkit_result_note(outcome.status, language, **outcome.values)
+        if note:
+            output["note"] = note
+        return output
 
     # ------------------------------------------------------------------
     # Built-in tools: dispatch_task / query_tasks
@@ -958,6 +1090,7 @@ class ToolCallingMixin:
             for name in (
                 public_knowledge.TOOL_NAME,
                 self._self_settings_tool_name(),
+                TOOLKIT_TOOL_NAME,
                 DISPATCH_TOOL_NAME,
                 QUERY_TOOL_NAME,
                 ENABLE_NEKOPOWER_TOOL_NAME,
@@ -968,7 +1101,7 @@ class ToolCallingMixin:
         """Take a builtin's name back from another source's tool just removed.
 
         Only for builtins that yield to same-name tools of other sources
-        (``query_public_knowledge``, ``self_settings``, the two task tools and ``enable_nekopower``): when such a tool
+        (``query_public_knowledge``, ``self_settings``, ``toolkit``, the two task tools and ``enable_nekopower``): when such a tool
         goes away neither the availability flag nor a switch changes, so
         nothing else would restore the builtin. Removing the builtin itself
         (e.g. clearing the "builtin" source) is respected: nothing is put back.
@@ -989,6 +1122,8 @@ class ToolCallingMixin:
             self._register_public_knowledge_tool()
         if vacated(self._self_settings_tool_name()):
             self._register_self_settings_tool()
+        if vacated(TOOLKIT_TOOL_NAME):
+            self._register_toolkit_tool()
         if vacated(DISPATCH_TOOL_NAME) or vacated(QUERY_TOOL_NAME) or vacated(ENABLE_NEKOPOWER_TOOL_NAME):
             # Registers what the switches call for and leaves the rest alone
             # (enable_nekopower is registered on the same path).

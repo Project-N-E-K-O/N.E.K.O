@@ -1646,6 +1646,8 @@ class ProactiveMixin:
                 )
                 return False
             self.current_speech_id = str(uuid4())
+            # A turn she starts herself: the toolkit refuses calls from it.
+            self._assistant_turn_speech_id = self.current_speech_id
             self._tts_done_queued_for_turn = False
             self._tts_done_pending_until_ready = False
             claim_sid = self.current_speech_id
@@ -3119,6 +3121,8 @@ class ProactiveMixin:
                     self.pending_agent_callbacks.extend(active_callbacks)
                     return False
                 self.current_speech_id = str(uuid4())
+                # A turn she starts herself: the toolkit refuses calls from it.
+                self._assistant_turn_speech_id = self.current_speech_id
                 self._tts_done_queued_for_turn = False
                 self._tts_done_pending_until_ready = False
                 proactive_sid = self.current_speech_id

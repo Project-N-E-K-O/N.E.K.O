@@ -1,5 +1,5 @@
-"""Listening context: when the music tools ride a reply, what they return, and
-that their results neither outlive the reply nor collide with tool images."""
+"""Listening context: what the toolkit's ``music.status`` returns, and that its
+results neither outlive the reply nor collide with tool images."""
 
 from __future__ import annotations
 
@@ -9,19 +9,15 @@ import time
 import pytest
 
 from config.music_settings import MUSIC_CONTEXT_RECENT_SECONDS
-from config.prompts.prompts_music_context import (
-    LISTENING_CONTEXT_TOOL_DESCRIPTION,
-    MUSIC_CONTEXT_TEXT,
-    MUSIC_STATE_TOOL_DESCRIPTION,
-)
+from config.prompts.prompts_music_context import MUSIC_CONTEXT_TEXT
 from main_logic import music_context
+from main_logic.toolkit import music as toolkit_music
 from main_logic.music_playback import handle_music_playback_state
 from main_logic.omni_offline_client._tools import _ToolingMixin
 from main_logic.omni_offline_client._turn_context import CONTEXT_TOOL_EXPIRED
 from main_logic.tool_calling import ToolCall, ToolImage, ToolResult
 from utils import music_mood
 
-MUSIC_TOOLS = {"read_music_state", "read_listening_context"}
 LOCALES = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
 
 
@@ -44,6 +40,11 @@ def _receipt(state="playing", *, playback_id="pb-1", started_at=1000.0, netease_
         "playback_started_at": started_at,
         "track": {"name": "晴天", "artist": "周杰伦", "netease_id": netease_id, **track},
     }
+
+
+def _status(manager):
+    """The toolkit's music.status result for ``manager``."""
+    return asyncio.run(toolkit_music.status(manager, {}, lambda: False)).output
 
 
 @pytest.fixture(autouse=True)
@@ -94,51 +95,46 @@ def test_closing_the_player_connection_forgets_the_record():
     assert music_context.music_context_state(manager) is not None
     music_context.clear_music_playback_connection(manager, socket)
     assert music_context.music_context_state(manager) is None
-    assert music_context.music_context_tools(manager) == ()
+    assert _status(manager) == {"status": "unavailable"}
 
 
-# ---------------------------------------------------------------- the gate
+# ---------------------------------------------------------------- the record's window
 
 
-def test_no_playback_offers_no_tools():
-    assert music_context.music_context_tools(_Manager()) == ()
+def test_no_playback_reads_as_unavailable():
+    assert _status(_Manager()) == {"status": "unavailable"}
 
 
 @pytest.mark.parametrize("state", ["playing", "buffering"])
-def test_live_playback_offers_both_tools_however_old(state):
+def test_live_playback_is_read_however_old(state):
     manager = _Manager()
     handle_music_playback_state(manager, _receipt("playing"))
     manager._music_confirmed_state.update(state=state, confirmed_at=time.time() - 7200)
-    names = {tool.definition.name for tool in music_context.music_context_tools(manager)}
-    assert names == MUSIC_TOOLS
+    assert "晴天" in _status(manager)["observation"]
 
 
 @pytest.mark.parametrize("state", ["paused", "ended", "error"])
-def test_stopped_playback_offers_tools_only_for_the_recent_window(state):
+def test_stopped_playback_is_read_only_for_the_recent_window(state):
     manager = _Manager()
     handle_music_playback_state(manager, _receipt(state))
     now = manager._music_confirmed_state["confirmed_at"]
     assert music_context.music_context_state(manager, now=now + MUSIC_CONTEXT_RECENT_SECONDS - 1)
     assert music_context.music_context_state(manager, now=now + MUSIC_CONTEXT_RECENT_SECONDS + 1) is None
     manager._music_confirmed_state["confirmed_at"] = time.time() - MUSIC_CONTEXT_RECENT_SECONDS - 5
-    assert music_context.music_context_tools(manager) == ()
+    assert _status(manager) == {"status": "unavailable"}
 
 
 # ---------------------------------------------------------------- prompts
 
 
-def test_every_locale_has_the_tool_rules_and_result_text():
+def test_every_locale_has_the_result_text():
     reference = MUSIC_CONTEXT_TEXT["zh"]
     for locale in LOCALES:
-        assert MUSIC_STATE_TOOL_DESCRIPTION[locale].strip()
-        assert LISTENING_CONTEXT_TOOL_DESCRIPTION[locale].strip()
         text = MUSIC_CONTEXT_TEXT[locale]
         assert text.keys() == reference.keys()
         for key, value in reference.items():
             if isinstance(value, dict):
                 assert text[key].keys() == value.keys(), (locale, key)
-    for table in (MUSIC_STATE_TOOL_DESCRIPTION, LISTENING_CONTEXT_TOOL_DESCRIPTION):
-        assert len(set(table.values())) == len(LOCALES)
 
 
 @pytest.mark.parametrize("language, marker", [
@@ -148,7 +144,7 @@ def test_every_locale_has_the_tool_rules_and_result_text():
 def test_the_state_tool_answers_in_the_user_language(language, marker):
     manager = _Manager(language)
     handle_music_playback_state(manager, _receipt())
-    output = music_context.music_context_tools(manager)[0].read()
+    output = _status(manager)
     assert marker in output["observation"]
     assert "晴天" in output["observation"]
 
@@ -156,14 +152,13 @@ def test_the_state_tool_answers_in_the_user_language(language, marker):
 def test_the_state_tool_reports_a_cached_confident_mood_only():
     manager = _Manager()
     handle_music_playback_state(manager, _receipt())
-    state_tool = music_context.music_context_tools(manager)[0]
-    assert "还没有可靠结论" in state_tool.read()["observation"]
+    assert "还没有可靠结论" in _status(manager)["observation"]
     track_id = music_mood.mood_track_id(186016, "晴天", "周杰伦")
     result = music_mood.normalize(track_id, {"category": "sad", "valence": -0.6, "arousal": 0.3, "confidence": 0.9}, "lyrics_text_model")
     music_mood.classifier.cache[track_id] = (time.monotonic() + 60, "x", result)
-    assert "有点伤感" in state_tool.read()["observation"]
+    assert "有点伤感" in _status(manager)["observation"]
     music_mood.classifier.cache[track_id] = (time.monotonic() + 60, "x", {**result, "confidence": 0.5})
-    assert "还没有可靠结论" in state_tool.read()["observation"]
+    assert "还没有可靠结论" in _status(manager)["observation"]
 
 
 # ---------------------------------------------------------------- listening packet
@@ -233,11 +228,12 @@ def test_only_an_ordinary_typed_message_binds_its_packet(message, bound):
     message = {**message, "listening_context": _packet(manager)}
     token = music_context.bind_listening_packet(message)
     try:
-        output = music_context.music_context_tools(manager)[1].read()
+        output = _status(manager)
     finally:
         music_context.reset_listening_packet(token)
-    assert ("observation" in output) is bound
-    assert music_context.music_context_tools(manager)[1].read() == {"status": "unavailable"}
+    # Without a bound packet status falls back to the player state alone.
+    assert ("露出难过的表情" in output["observation"]) is bound
+    assert "露出难过的表情" not in _status(manager)["observation"]
 
 
 # ---------------------------------------------------------------- the offline client
@@ -245,52 +241,28 @@ def test_only_an_ordinary_typed_message_binds_its_packet(message, bound):
 
 class _Client(_ToolingMixin):
     def __init__(self, manager, results=None, *, handler=True):
+        self._manager = manager
         self._results = results or {}
         self._user_language_provider = lambda: "en"
         self.on_tool_call = self._handle if handler else None
         self._tool_definitions = []
         self._active_response_generation = 1
-        self.context_tools_provider = lambda: music_context.music_context_tools(manager)
 
     async def _handle(self, call: ToolCall) -> ToolResult:
+        if call.name == "toolkit":
+            outcome = await toolkit_music.status(self._manager, {}, lambda: False)
+            return ToolResult(call_id=call.call_id, name=call.name, output=outcome.output, expires_with_reply=True)
         return self._results.get(call.name) or ToolResult(call_id=call.call_id, name=call.name, output={"ok": True})
 
 
 class _Call:
     def __init__(self, name, id):
-        self.name, self.id, self.arguments, self.extra_content = name, id, "{}", None
-
-
-def _payload_names(client):
-    return {tool["function"]["name"] for tool in client._openai_tools_payload() or ()}
-
-
-def test_a_request_without_playback_carries_no_music_tool():
-    client = _Client(_Manager(), handler=False)
-    turn = client._open_context_tool_turn(1)
-    try:
-        assert client.has_tools() is False
-        assert client._openai_tools_payload() is None
-    finally:
-        client._close_context_tool_turn(turn)
-
-
-def test_a_request_with_playback_carries_both_tools_for_that_reply_only():
-    manager = _Manager()
-    handle_music_playback_state(manager, _receipt())
-    client = _Client(manager, handler=False)
-    assert client._openai_tools_payload() is None  # outside a reply
-    turn = client._open_context_tool_turn(1)
-    assert _payload_names(client) == MUSIC_TOOLS
-    client._active_response_generation = 2  # displaced by a newer reply
-    assert client._openai_tools_payload() is None
-    client._active_response_generation = 1
-    client._close_context_tool_turn(turn)
-    assert client._openai_tools_payload() is None
+        self.name, self.id, self.extra_content = name, id, None
+        self.arguments = '{"component": "music", "action": "status"}' if name == "toolkit" else "{}"
 
 
 @pytest.mark.asyncio
-async def test_context_results_stay_out_of_image_slots_and_expire_as_tool_messages():
+async def test_reply_scoped_results_stay_out_of_image_slots_and_expire_as_tool_messages():
     manager = _Manager()
     handle_music_playback_state(manager, _receipt())
     shot = ToolResult(call_id="c2", name="take_screenshot", output={"ok": True},
@@ -300,7 +272,7 @@ async def test_context_results_stay_out_of_image_slots_and_expire_as_tool_messag
     slots: list = []
     turn = client._open_context_tool_turn(1)
     await client._execute_and_append_openai_tool_calls(
-        messages, [_Call("read_music_state", "c1"), _Call("take_screenshot", "c2")], tool_image_slots=slots,
+        messages, [_Call("toolkit", "c1"), _Call("take_screenshot", "c2")], tool_image_slots=slots,
     )
     # A second image round scans the slots of the first one.
     shot.call_id = "c3"
@@ -310,88 +282,60 @@ async def test_context_results_stay_out_of_image_slots_and_expire_as_tool_messag
     assert len(slots) == 2 and all(isinstance(slot[2]["content"], list) for slot in slots)
     context_reply = next(m for m in messages if m.get("tool_call_id") == "c1")
     assert "晴天" in context_reply["content"]
+    shot_reply = next(m for m in messages if m.get("tool_call_id") == "c2")
 
     client._release_tool_image_slots(slots)
     client._close_context_tool_turn(turn)
     assert context_reply["role"] == "tool"
     assert context_reply["content"] == CONTEXT_TOOL_EXPIRED
+    # An ordinary result is not touched.
+    assert shot_reply["content"] != CONTEXT_TOOL_EXPIRED
     assert [m for m in messages if m.get("role") == "user" and "context_expired" in str(m.get("content"))] == []
 
 
-@pytest.mark.asyncio
-async def test_a_result_no_reply_owns_is_expired_at_once():
+@pytest.mark.parametrize("generation", [None, 2])
+def test_a_result_no_live_reply_owns_is_expired_at_once(generation):
     manager = _Manager()
     handle_music_playback_state(manager, _receipt())
     client = _Client(manager)
     turn = client._open_context_tool_turn(1)
-    tool = client._context_tool_named("read_music_state")
-    client._close_context_tool_turn(turn)
-    message = {"role": "tool", "tool_call_id": "x", "content": str(tool.read())}
+    if generation is None:
+        client._close_context_tool_turn(turn)
+    else:
+        client._active_response_generation = generation  # displaced by a newer reply
+    message = {"role": "tool", "tool_call_id": "x", "content": str(_status(manager))}
     client._record_context_tool_result(message)
     assert message["content"] == CONTEXT_TOOL_EXPIRED
 
 
-def test_a_registered_tool_of_the_same_name_wins():
+def test_only_registered_tools_ride_a_request():
     from main_logic.tool_calling import ToolDefinition
 
     manager = _Manager()
     handle_music_playback_state(manager, _receipt())
-    client = _Client(manager)
-    client._tool_definitions = [ToolDefinition(name="read_music_state", description="plugin", parameters={})]
+    client = _Client(manager, handler=False)
     turn = client._open_context_tool_turn(1)
     try:
-        definitions = client._request_tool_definitions()
-        assert [d.name for d in definitions].count("read_music_state") == 1
-        assert client._context_tool_named("read_music_state") is None
+        assert client.has_tools() is False
+        assert client._openai_tools_payload() is None
+        client._tool_definitions = [ToolDefinition(name="toolkit", description="d", parameters={})]
+        client.on_tool_call = client._handle
+        assert [d.name for d in client._request_tool_definitions()] == ["toolkit"]
     finally:
         client._close_context_tool_turn(turn)
-
-
-def test_a_failing_provider_offers_nothing():
-    client = _Client(_Manager(), handler=False)
-
-    def broken():
-        raise RuntimeError("boom")
-
-    client.context_tools_provider = broken
-    turn = client._open_context_tool_turn(1)
-    assert client._context_tools() == ()
-    client._close_context_tool_turn(turn)
-
-
-def test_context_tool_scope_does_not_leak_across_tasks():
-    manager = _Manager()
-    handle_music_playback_state(manager, _receipt())
-    client = _Client(manager, handler=False)
-
-    async def reply():
-        client._open_context_tool_turn(1)
-        await asyncio.sleep(0)
-        return _payload_names(client)
-
-    async def other():
-        await asyncio.sleep(0)
-        return client._openai_tools_payload()
-
-    async def both():
-        return await asyncio.gather(reply(), other())
-
-    names, other_payload = asyncio.run(both())
-    assert names == MUSIC_TOOLS
-    assert other_payload is None
 
 
 # ---------------------------------------------------------------- core wiring
 
 
-def test_the_session_gets_the_music_provider_and_the_reply_binds_its_packet():
+def test_the_reply_binds_its_packet():
     import inspect
 
     from main_logic.core import lifecycle as core_lifecycle
     from main_logic.core import streaming as core_streaming
 
     lifecycle_source = inspect.getsource(core_lifecycle)
-    assert "session.context_tools_provider = lambda: music_context_tools(self)" in lifecycle_source
+    assert "context_tools_provider" not in lifecycle_source
     source = inspect.getsource(core_streaming)
     bind = source.index("listening_token = bind_listening_packet(message)")
     send = source.index("await self.session.stream_text(data, **stream_text_kwargs)", bind)
@@ -416,10 +360,10 @@ def test_the_report_on_a_new_connection_restores_the_record_after_a_drop():
     manager, old_socket, new_socket = _Manager(), object(), object()
     handle_music_playback_state(manager, _receipt(), websocket=old_socket)
     music_context.clear_music_playback_connection(manager, old_socket)
-    assert music_context.music_context_tools(manager) == ()
+    assert _status(manager) == {"status": "unavailable"}
     # The player re-reports exactly the same receipt on the new connection.
     assert handle_music_playback_state(manager, _receipt(), websocket=new_socket) is True
-    assert {tool.definition.name for tool in music_context.music_context_tools(manager)} == MUSIC_TOOLS
+    assert "晴天" in _status(manager)["observation"]
     assert manager._music_playback_websocket is new_socket
 
 

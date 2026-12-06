@@ -176,7 +176,8 @@ class TurnCheck:
     verdict: str
     # Why a turn was not checked: "disabled", "empty", "no_capability" or
     # "gate". Or why nothing followed its verdict: "stopped", when everything
-    # was stopped while the turn was being judged.
+    # was stopped while the turn was being judged; "builtin", when it was
+    # something she can do herself (never dispatched to an agent).
     skipped: str = ""
     # What followed: "" (nothing), "corrected" (she was told and puts it right),
     # "asked" (she said something is done right after being told what is:
@@ -2622,7 +2623,11 @@ class TaskBrain:
             else ("settings_cue" if (settings_candidate and not external_gate_passed) else "external")
         )
 
-        if effective_scope == "external":
+        if effective_scope == "builtin":
+            # Something she can do herself through her toolkit: never filed
+            # for an agent. What follows such a turn is main_server's to do.
+            result.skipped = "builtin"
+        elif effective_scope == "external":
             if not has_external_cap:
                 result.skipped = "no_capability"
             elif not external_gate_passed:

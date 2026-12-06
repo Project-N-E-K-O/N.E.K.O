@@ -1,0 +1,444 @@
+# -*- coding: utf-8 -*-
+"""The unified ``toolkit`` tool: schema, the per-action acted mark, the
+user-turn gate, the music component and the judge's ``builtin`` scope."""
+
+from __future__ import annotations
+
+import asyncio
+import copy
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from config.prompts.prompts_toolkit import (
+    TOOLKIT_COMPONENT_SECTIONS,
+    TOOLKIT_PARAM_DESCRIPTIONS,
+    TOOLKIT_PREAMBLE,
+    TOOLKIT_RESULT_NOTES,
+    TOOLKIT_TOOL_NAME,
+    toolkit_result_note,
+)
+from main_logic.core.tool_calling import ToolCallingMixin
+from main_logic.music_playback import handle_music_playback_state
+from main_logic.tool_calling import ToolCall, ToolRegistry
+from main_logic.toolkit import music as toolkit_music
+from main_logic.toolkit import registry
+
+pytestmark = pytest.mark.unit
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+LOCALES = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
+# o200k tokens of the whole tool definition, JSON envelope included; measured
+# 218-267 when music was the only component. Keeps ~20 tokens of headroom.
+_TOOLKIT_MAX_TOKENS = {"zh": 255, "zh-TW": 265, "en": 240, "ja": 290, "ko": 275, "ru": 265, "es": 250, "pt": 245}
+
+
+class _FakeWebSocket:
+    def __init__(self, *, fail: bool = False) -> None:
+        self.sent: list[dict[str, Any]] = []
+        self.fail = fail
+
+    async def send_json(self, payload: dict[str, Any]) -> None:
+        if self.fail:
+            raise RuntimeError("closed")
+        self.sent.append(copy.deepcopy(payload))
+
+
+def _manager(lang: str = "zh") -> ToolCallingMixin:
+    mgr = object.__new__(ToolCallingMixin)
+    mgr.lanlan_name = "Lan"
+    mgr.user_language = lang
+    mgr.tool_registry = ToolRegistry()
+    mgr._turn_acted_through_tools = False
+    mgr._turn_has_spoken = True
+    mgr.current_speech_id = "user-1"
+    mgr._assistant_turn_speech_id = None
+    mgr._toolkit_music_handed_at = None
+    mgr.session = None
+    mgr.websocket = _FakeWebSocket()
+    mgr._fire_task = lambda coro: coro.close() if hasattr(coro, "close") else None
+    mgr.callbacks = []
+    mgr.enqueue_agent_callback = mgr.callbacks.append
+    return mgr
+
+
+def _call(mgr, arguments: dict, *, owner=None):
+    return asyncio.run(mgr._on_tool_call(ToolCall(name=TOOLKIT_TOOL_NAME, arguments=arguments, call_id="c1", reply_owner=owner)))
+
+
+def _resolved(monkeypatch, status: str = "ok", track: dict | None = None):
+    async def resolve(song, artist):
+        return status, track if track is not None else {
+            "name": "晴天", "artist": "周杰伦", "url": "/api/music/play/netease/186016", "cover": "c.jpg",
+        }
+
+    monkeypatch.setattr(toolkit_music, "_resolve_track", resolve)
+
+
+def _playing(mgr, ws=None):
+    handle_music_playback_state(mgr, {
+        "state": "playing", "playback_id": "pb-1", "playback_window_id": "w-1",
+        "playback_started_at": 1000.0, "track": {"name": "晴天", "artist": "周杰伦"},
+    }, websocket=ws)
+
+
+# ---------------------------------------------------------------- schema and prompts
+
+
+def test_only_registered_components_and_actions_reach_the_schema():
+    params = registry.build_parameters("en")
+    assert params["required"] == ["component", "action"]
+    assert params["properties"]["component"]["enum"] == ["music"]
+    assert params["properties"]["action"]["enum"] == ["play", "stop", "status"]
+    assert set(params["properties"]) == {"component", "action", "song", "artist"}
+    # Flat schema: nothing a provider without oneOf/anyOf support would reject.
+    dumped = json.dumps(params)
+    assert "oneOf" not in dumped and "anyOf" not in dumped and "allOf" not in dumped
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_every_locale_has_the_description_and_notes(lang):
+    description = registry.build_description(lang)
+    assert description.startswith(TOOLKIT_PREAMBLE[lang])
+    assert TOOLKIT_COMPONENT_SECTIONS["music"][lang] in description
+    for word in ("screen", "search", "meme", "game", "queue", "browse"):
+        assert word not in description
+    for param in TOOLKIT_PARAM_DESCRIPTIONS.values():
+        assert param[lang].strip()
+    for status, table in TOOLKIT_RESULT_NOTES.items():
+        assert table[lang].strip(), (status, lang)
+        assert toolkit_result_note(status, lang, name="N", artist="A", actions="x.y")
+
+
+def test_note_placeholders_match_across_locales():
+    import string
+
+    for status, table in TOOLKIT_RESULT_NOTES.items():
+        fields = {lang: {f for _, f, _, _ in string.Formatter().parse(text) if f} for lang, text in table.items()}
+        assert len({frozenset(v) for v in fields.values()}) == 1, status
+    for table in (TOOLKIT_PREAMBLE, TOOLKIT_COMPONENT_SECTIONS["music"]):
+        assert set(table) == set(LOCALES)
+        assert len(set(table.values())) == len(LOCALES)
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_the_resident_definition_stays_small(lang):
+    from utils.tokenize import count_tokens
+
+    tool = {"type": "function", "function": {
+        "name": TOOLKIT_TOOL_NAME,
+        "description": registry.build_description(lang),
+        "parameters": registry.build_parameters(lang),
+    }}
+    assert count_tokens(json.dumps(tool, ensure_ascii=False)) <= _TOOLKIT_MAX_TOKENS[lang]
+
+
+def test_resolve_call_validates_against_the_table():
+    component, action, params = registry.resolve_call(registry.clean_arguments(
+        {"component": "music", "action": "play", "song": " 晴天 ", "artist": "", "snapshot_id": None, "region": []},
+    ))
+    assert component.name == "music" and action.name == "play" and params == {"song": "晴天"}
+    assert registry.resolve_call({"component": "music", "action": "play"})[1] is None
+    assert registry.resolve_call({"component": "music", "action": "play", "song": 3})[1] is None
+    assert registry.resolve_call({"component": "music", "action": "queue"})[1] is None
+    assert registry.resolve_call({"component": "screen", "action": "overview"})[0] is None
+    # Parameters an action does not take are dropped, not rejected.
+    assert registry.resolve_call({"component": "music", "action": "stop", "song": "x"})[2] == {}
+
+
+def test_acted_classification_comes_from_the_action_table():
+    assert registry.action_acts("music", "play") is True
+    assert registry.action_acts("music", "stop") is True
+    assert registry.action_acts("music", "status") is False
+    assert registry.action_acts("music", "nope") is False
+    assert registry.action_acts("screen", "overview") is False
+
+
+def test_a_component_can_be_added_without_touching_the_registry(monkeypatch):
+    async def overview(manager, params, is_stale):
+        return registry.ActionOutcome("observation", output={"ok": True})
+
+    screen = registry.ComponentSpec(
+        name="screen",
+        params=(
+            registry.ParamSpec("snapshot_id", {"type": "string"}),
+            registry.ParamSpec("region", {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}),
+        ),
+        actions=(
+            registry.ActionSpec("overview", overview, acts=False),
+            registry.ActionSpec("region", overview, acts=False, required=("snapshot_id", "region")),
+        ),
+        available=lambda manager: not getattr(manager, "voice", False),
+    )
+    monkeypatch.setattr(registry, "_component_specs", lambda: (toolkit_music.COMPONENT, screen))
+    params = registry.build_parameters("en")
+    assert params["properties"]["component"]["enum"] == ["music", "screen"]
+    assert "region" in params["properties"]["action"]["enum"]
+    assert params["properties"]["region"]["type"] == "array"
+    _c, action, got = registry.resolve_call({"component": "screen", "action": "region", "snapshot_id": "s", "region": [0, 0, 1, 1]})
+    assert action.name == "region" and got["region"] == [0, 0, 1, 1]
+    assert registry.resolve_call({"component": "screen", "action": "region", "snapshot_id": "s", "region": "x"})[1] is None
+    voice = type("M", (), {"voice": True})()
+    assert [c.name for c in registry.components(voice)] == ["music"]
+
+
+# ---------------------------------------------------------------- registration
+
+
+def test_the_builtin_registration_offers_the_toolkit(monkeypatch):
+    monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
+    mgr = _manager("en")
+    assert mgr._register_toolkit_tool() is True
+    tool = mgr.tool_registry.get(TOOLKIT_TOOL_NAME)
+    assert tool.metadata == {"source": "builtin"}
+    assert tool.parameters["properties"]["component"]["enum"] == ["music"]
+    assert mgr._register_toolkit_tool() is False  # unchanged
+    mgr.user_language = "ja"
+    assert mgr._register_toolkit_tool() is True
+    monkeypatch.setenv("NEKO_DISABLE_BUILTIN_TOOLS", "1")
+    assert _manager()._register_toolkit_tool() is False
+
+
+def test_a_same_name_tool_of_another_source_is_left_alone(monkeypatch):
+    from main_logic.tool_calling import ToolDefinition
+
+    monkeypatch.delenv("NEKO_DISABLE_BUILTIN_TOOLS", raising=False)
+    mgr = _manager()
+    mgr.tool_registry.register(ToolDefinition(name=TOOLKIT_TOOL_NAME, description="p", parameters={}, metadata={"source": "plugin"}))
+    assert mgr._register_toolkit_tool() is False
+    assert mgr.tool_registry.get(TOOLKIT_TOOL_NAME).description == "p"
+
+
+# ---------------------------------------------------------------- the dispatcher
+
+
+def test_play_hands_the_track_over_and_marks_the_turn(monkeypatch):
+    _resolved(monkeypatch)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    result = _call(mgr, {"component": "music", "action": "play", "song": "晴天", "artist": "周杰伦"})
+    assert result.output["status"] == "handed_to_player"
+    assert "晴天" in result.output["note"] and "播放器" in result.output["note"]
+    assert mgr._turn_acted_through_tools is True
+    sent = mgr.websocket.sent[0]
+    assert sent["type"] == "music_command" and sent["op"] == "play"
+    assert sent["url"] == "/api/music/play/netease/186016" and sent["request_id"]
+    assert result.expires_with_reply is False
+
+
+@pytest.mark.parametrize("status, expected, acted", [
+    ("not_found", "not_found", True),
+    ("unavailable", "unavailable", False),
+])
+def test_play_outcomes_mark_only_definitive_answers(monkeypatch, status, expected, acted):
+    _resolved(monkeypatch, status=status)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    result = _call(mgr, {"component": "music", "action": "play", "song": "不存在"})
+    assert result.output["status"] == expected
+    assert mgr._turn_acted_through_tools is acted
+    assert mgr.websocket.sent == []
+
+
+def test_play_without_a_player_connection_does_nothing(monkeypatch):
+    _resolved(monkeypatch)
+    mgr = _manager()
+    mgr.websocket = None
+    mgr._register_toolkit_tool()
+    assert _call(mgr, {"component": "music", "action": "play", "song": "晴天"}).output["status"] == "no_player"
+    assert mgr._turn_acted_through_tools is False
+    mgr.websocket = _FakeWebSocket(fail=True)
+    assert _call(mgr, {"component": "music", "action": "play", "song": "晴天"}).output["status"] == "no_player"
+    assert mgr._turn_acted_through_tools is False
+
+
+def test_a_call_overtaken_by_new_input_sends_nothing(monkeypatch):
+    mgr = _manager()
+
+    async def resolve(song, artist):
+        mgr.current_speech_id = "user-2"  # the user spoke while the song was being looked up
+        return "ok", {"name": "晴天", "artist": "周杰伦", "url": "/u"}
+
+    monkeypatch.setattr(toolkit_music, "_resolve_track", resolve)
+    mgr._register_toolkit_tool()
+    result = _call(mgr, {"component": "music", "action": "play", "song": "晴天"})
+    assert result.output["status"] == "stale"
+    assert mgr.websocket.sent == [] and mgr._turn_acted_through_tools is False
+
+
+def test_status_is_a_lookup_and_expires_with_the_reply():
+    mgr = _manager()
+    _playing(mgr)
+    mgr._register_toolkit_tool()
+    result = _call(mgr, {"component": "music", "action": "status"})
+    assert "晴天" in result.output["observation"]
+    assert result.expires_with_reply is True
+    assert mgr._turn_acted_through_tools is False
+    idle = _manager()
+    idle._register_toolkit_tool()
+    assert _call(idle, {"component": "music", "action": "status"}).output == {"status": "unavailable"}
+
+
+def test_stop_tells_the_reporting_player_and_the_session(monkeypatch):
+    mgr = _manager()
+    player_ws = _FakeWebSocket()
+    _playing(mgr, ws=player_ws)
+    mgr._register_toolkit_tool()
+    result = _call(mgr, {"component": "music", "action": "stop"})
+    assert result.output["status"] == "stopped"
+    assert mgr._turn_acted_through_tools is True
+    assert player_ws.sent[0]["op"] == "stop" and player_ws.sent[0]["playback_id"] == "pb-1"
+    assert mgr.websocket.sent[0]["op"] == "stop"
+    # One connection is told once.
+    same = _manager()
+    _playing(same, ws=same.websocket)
+    same._register_toolkit_tool()
+    _call(same, {"component": "music", "action": "stop"})
+    assert len(same.websocket.sent) == 1
+
+
+def test_stop_with_nothing_playing_still_reaches_a_player_that_has_not_reported(monkeypatch):
+    _resolved(monkeypatch)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
+    assert mgr.websocket.sent[-1]["op"] == "stop"
+    _call(mgr, {"component": "music", "action": "play", "song": "晴天"})
+    # Handed over moments ago, no receipt yet: the stop is a real one.
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "stopped"
+
+
+def test_invalid_combinations_list_what_is_valid():
+    mgr = _manager("en")
+    mgr._register_toolkit_tool()
+    result = _call(mgr, {"component": "music", "action": "next"})
+    assert result.output["status"] == "invalid_request"
+    assert "music.play, music.stop, music.status" in result.output["note"]
+    assert mgr._turn_acted_through_tools is False
+
+
+# ---------------------------------------------------------------- the user-turn gate
+
+
+class _Owner:
+    def __init__(self, speech_id):
+        self.speech_id = speech_id
+
+
+def test_a_turn_she_started_herself_is_refused(monkeypatch):
+    _resolved(monkeypatch)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr.current_speech_id = mgr._assistant_turn_speech_id = "proactive-1"
+    result = _call(mgr, {"component": "music", "action": "play", "song": "晴天"})
+    assert result.output["status"] == "not_user_turn"
+    assert mgr.websocket.sent == [] and mgr._turn_acted_through_tools is False
+
+
+def test_a_call_from_an_older_reply_is_refused(monkeypatch):
+    _resolved(monkeypatch)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    result = _call(mgr, {"component": "music", "action": "stop"}, owner=_Owner("user-0"))
+    assert result.output["status"] == "not_user_turn"
+    assert mgr.websocket.sent == []
+    ok = _call(mgr, {"component": "music", "action": "stop"}, owner=_Owner("user-1"))
+    assert ok.output["status"] == "nothing_playing"
+
+
+def test_a_realtime_proactive_inject_is_refused(monkeypatch):
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+
+    _resolved(monkeypatch)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr.session = OmniRealtimeClient.__new__(OmniRealtimeClient)
+    mgr.session._proactive_inject_awaiting_outcome = True
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+    mgr.session._proactive_inject_awaiting_outcome = False
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
+
+
+def test_every_turn_she_starts_records_its_speech_id():
+    sources = {
+        "proactive.py": ("async def prepare_proactive_delivery(", "async def _deliver_agent_callbacks_text("),
+        "greeting.py": (
+            "async def handle_avatar_interaction(", "async def trigger_greeting(",
+            "async def trigger_cat_greeting(", "async def trigger_new_character_greeting(",
+        ),
+    }
+    for module, functions in sources.items():
+        source = (REPO_ROOT / "main_logic" / "core" / module).read_text(encoding="utf-8")
+        for function in functions:
+            start = source.index(function)
+            rotation = source.index("self.current_speech_id = str(uuid4())", start)
+            window = source[rotation:rotation + 300]
+            assert "self._assistant_turn_speech_id = self.current_speech_id" in window, (module, function)
+
+
+def test_the_assistant_turn_follows_a_rotation_that_starts_no_turn():
+    from main_logic.core.turn import TurnMixin
+
+    mgr = object.__new__(TurnMixin)
+    mgr._open_reply_turn = None
+    mgr._assistant_turn_speech_id = "p-1"
+    mgr.current_speech_id = "p-2"
+    TurnMixin._carry_reply_turn(mgr, "p-1")
+    assert mgr._assistant_turn_speech_id == "p-2"
+    mgr.current_speech_id = "p-3"
+    TurnMixin._carry_reply_turn(mgr, "u-9")
+    assert mgr._assistant_turn_speech_id == "p-2"
+
+
+# ---------------------------------------------------------------- the old paths are gone
+
+
+def test_the_page_no_longer_plays_songs_named_in_text():
+    chat = (REPO_ROOT / "static" / "app" / "app-chat.js").read_text(encoding="utf-8")
+    ws = (REPO_ROOT / "static" / "app" / "app-websocket.js").read_text(encoding="utf-8")
+    assert "processMusicCommands" not in chat and "processMusicCommands" not in ws
+    assert "response.action === 'music'" not in ws
+    assert "response.type === 'music_command'" in ws
+    # Stray tags are still taken out of what is shown.
+    assert "replace(/\\[play_music:[^\\]]*(\\]|$)/g, '')" in ws
+
+
+def test_the_listening_tools_are_gone():
+    import main_logic.music_context as music_context
+    import config.prompts.prompts_music_context as prompts
+
+    assert not hasattr(music_context, "music_context_tools")
+    assert not hasattr(prompts, "MUSIC_STATE_TOOL_NAME")
+    assert not hasattr(prompts, "LISTENING_CONTEXT_TOOL_NAME")
+
+
+# ---------------------------------------------------------------- the judge's builtin scope
+
+
+def test_the_judge_parses_builtin_and_rejects_template_echoes():
+    from utils.turn_check import normalize_turn_check_scope, parse_turn_check_scope
+
+    assert parse_turn_check_scope("builtin") == "builtin"
+    assert parse_turn_check_scope("Builtin (music)") == "builtin"
+    assert parse_turn_check_scope("external|settings|builtin|both") == ""
+    assert normalize_turn_check_scope("builtin", "promised") == "builtin"
+    assert normalize_turn_check_scope("builtin", "none") == ""
+
+
+@pytest.mark.parametrize("lang", LOCALES)
+def test_every_judge_prompt_names_the_builtin_scope(lang):
+    from config.prompts.prompts_nekopower_brain import TURN_CHECK_PROMPT
+
+    last = TURN_CHECK_PROMPT[lang].splitlines()[-1]
+    assert '"external|settings|builtin|both"' in last
+    assert last.count("builtin") >= 2
+
+
+def test_a_builtin_verdict_is_never_dispatched():
+    source = (REPO_ROOT / "nekopower" / "host" / "task_brain.py").read_text(encoding="utf-8")
+    start = source.index('if effective_scope == "builtin":')
+    branch = source[start:source.index('elif effective_scope == "external":', start)]
+    assert 'result.skipped = "builtin"' in branch
+    assert "_run_external_turn_check_action" not in branch and "self_settings_turn_check" not in branch

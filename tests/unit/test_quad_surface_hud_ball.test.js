@@ -1321,7 +1321,7 @@ test('app-websocket.js forwards task_outcome_stage/commit, gemini_response routi
     assert.equal((WS_SOURCE.match(/window\._geminiTurnSpokenSplit = false;/g) || []).length >= 2, true);
 });
 
-test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles on spoken-split turns while preserving fullText for music/emotion', async () => {
+test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles on spoken-split turns while preserving fullText for emotion', async () => {
     const startIdx = WS_SOURCE.indexOf('    function finalizeAssistantTurn(assistantTurnId, options) {');
     const endIdx = WS_SOURCE.indexOf('    function ensureAssistantTurnStarted(', startIdx);
     assert.ok(startIdx > 0 && endIdx > startIdx, 'finalizeAssistantTurn block found');
@@ -1334,7 +1334,6 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
     const win = {
         location: { hostname: '127.0.0.1' },
         t: (k) => k,
-        processMusicCommands: (text) => musicCalls.push(text),
         analyzeEmotion: async (text) => { emotions.push(text); return null; },
         translateAndShowSubtitle: async (text) => { subtitles.push(text); },
         finalizeSubtitleAsStructured: () => { structuredFinalizes.push(true); },
@@ -1364,7 +1363,8 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
     for (const fn of timers.splice(0)) await fn();
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(subtitles, ['汇报写好了，重点已经发给你啦。']);
-    assert.deepEqual(musicCalls, ['完整长汇报内容非常详细[play_music:bgm]还有代码与表格。']);
+    // The page no longer acts on [play_music:] tags; it only strips them.
+    assert.deepEqual(musicCalls, []);
     assert.deepEqual(emotions, ['完整长汇报内容非常详细还有代码与表格。']);
 
     // Case B: spoken-split turn with empty spoken buffer -> skip translateAndShowSubtitle (do not clobber with fullText)

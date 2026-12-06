@@ -1629,6 +1629,9 @@ class TurnMixin:
         reply_turn = getattr(self, "_open_reply_turn", None)
         if reply_turn is not None and reply_turn.speech_id == previous_speech_id:
             reply_turn.speech_id = self.current_speech_id
+        # A turn she started herself stays hers under the new id.
+        if previous_speech_id and getattr(self, "_assistant_turn_speech_id", None) == previous_speech_id:
+            self._assistant_turn_speech_id = self.current_speech_id
 
     def _reply_turn_is_current(self, reply_turn: _ReplyTurn) -> bool:
         """Does this reply still own the host's turn?
