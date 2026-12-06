@@ -68,7 +68,8 @@ ALLOWED: dict[tuple[str, str], str] = {
        "no Kimi Code protocol and the named provider lacks some regions / models; Kimi Code requires its "
        "coding User-Agent"
        for lit in ("api.kimi.ai", "api.kimi.com")},
-    **{("utils/api_config_loader.py", lit): "same-provider region: CosyVoice international clone model (TTS, A17)"
+    **{("utils/api_config_loader.py", lit): "same-provider region: CosyVoice international clone model, read "
+       "from the caller's CosyVoice provider string (not a provider guess)"
        for lit in ("dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com")},
     ("utils/chatgpt_auth/store.py", "auth.openai.com"): "key-leak guard: OAuth revocation endpoint must be OpenAI's",
     ("utils/config_manager/core_config.py", "lanlan.app"): _FREE_PRODUCER,
@@ -77,7 +78,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     **{("utils/free_route.py", lit): "reads which free route the region rewrite produced; whether a slot is the "
        "free service comes from its explicit type, passed in by the caller"
        for lit in ("lanlan.tech", "lanlan.app")},
-    **{("utils/config_manager/voice_storage.py", lit): "key-leak guard / region: CosyVoice keys by region (TTS, A17)"
+    **{("utils/config_manager/voice_storage.py", lit): "key-leak guard / region: a mainland CosyVoice key is not "
+       "borrowed from an international DashScope TTS slot"
        for lit in ("dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com")},
     **{("utils/dashscope_region.py", lit): "same-provider region selection (DashScope regions)"
        for lit in ("dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com")},
@@ -96,9 +98,15 @@ ALLOWED: dict[tuple[str, str], str] = {
         "GLM realtime gateway model remap (A19, realtime per decision 5)",
     ("utils/decision_client/workspace.py", ".maas.aliyuncs.com"):
         "consistency check: Bailian workspace host format and region (same provider)",
-    **{("utils/openai_tts.py", lit): "TTS (A17)" for lit in ("api.siliconflow.cn", "api.siliconflow.com")},
-    **{("utils/qwen_token_plan_tts.py", lit): "TTS (A17)"
-       for lit in (".aliyuncs.com", "token-plan.cn-beijing.maas.aliyuncs.com")},
+    # A17: only the custom OpenAI-compatible TTS slot reaches this, and that slot has no
+    # provider or protocol choice to decide from; kept until the maintainers pick an option.
+    **{("utils/openai_tts.py", lit): "custom OpenAI-compatible TTS: SiliconFlow PCM sample_rate / stream "
+       "fields by exact host; the custom TTS slot has no explicit provider (A17, open decision)"
+       for lit in ("api.siliconflow.cn", "api.siliconflow.com")},
+    ("utils/qwen_token_plan_tts.py", "token-plan.cn-beijing.maas.aliyuncs.com"):
+        "key-leak guard: Bailian Token Plan TTS keys only go to the Token Plan hosts",
+    ("utils/qwen_token_plan_tts.py", ".aliyuncs.com"):
+        "same provider: only Bailian's own http OSS result links are upgraded to https and fetched",
 }
 
 
