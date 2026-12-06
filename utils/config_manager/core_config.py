@@ -2544,8 +2544,11 @@ class CoreConfigMixin:
             Anything else sends nothing provider-specific ('').
             """
             from config.providers import (
+                API_PROTOCOL_ANTHROPIC,
                 API_PROTOCOL_DEFAULT,
                 API_PROTOCOL_RUNTIME_SLOT_PREFIXES,
+                KIMI_CODE_DIALECT,
+                is_kimi_code_coding_url,
                 normalize_api_protocol,
             )
 
@@ -2597,7 +2600,12 @@ class CoreConfigMixin:
                     return _from_fallback()
                 if prefix not in API_PROTOCOL_RUNTIME_SLOT_PREFIXES or not same_endpoint(source_url, effective_url):
                     return API_PROTOCOL_DEFAULT
-                return normalize_api_protocol(core_config.get(f'{prefix}ModelApiProtocol'))
+                protocol = normalize_api_protocol(core_config.get(f'{prefix}ModelApiProtocol'))
+                if protocol == API_PROTOCOL_ANTHROPIC and is_kimi_code_coding_url(source_url):
+                    # No Kimi Code protocol to pick, and the named provider does not
+                    # offer every region / model: the coding endpoint is Kimi Code.
+                    return KIMI_CODE_DIALECT
+                return protocol
             if provider == 'follow_conversation':
                 if target_model_type == 'conversation':
                     return _assist()

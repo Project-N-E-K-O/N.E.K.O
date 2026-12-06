@@ -768,6 +768,29 @@ def is_kimi_code_dialect(dialect: Any) -> bool:
     return normalize_api_dialect(dialect) == KIMI_CODE_DIALECT
 
 
+def is_kimi_code_coding_url(base_url: Any) -> bool:
+    """Kimi Code's coding endpoint (api.kimi.com / api.kimi.ai, path ``/coding``).
+
+    The one address check left for request shaping: a hand-entered slot (the
+    custom ``anthropic`` protocol, a manual plugin ``anthropic_messages``
+    slot) has no Kimi Code protocol to pick, and Kimi Code answers only the
+    coding client's User-Agent. The named Kimi Code provider and plan do not
+    need it (their dialect says so); its regions and models are not all
+    offered there, so these slots cannot always switch to it.
+    """
+    from urllib.parse import urlparse
+
+    raw = str(base_url or "").strip()
+    if not raw:
+        return False
+    try:
+        parsed = urlparse(raw if "://" in raw else f"//{raw}")
+        host = (parsed.hostname or "").lower()
+    except ValueError:
+        return False
+    return host in ("api.kimi.com", "api.kimi.ai") and parsed.path.rstrip("/") == "/coding"
+
+
 def is_anthropic_messages_dialect(dialect: Any) -> bool:
     """Requests that use the Anthropic Messages API wire format."""
     return normalize_api_dialect(dialect) in ANTHROPIC_MESSAGES_DIALECTS

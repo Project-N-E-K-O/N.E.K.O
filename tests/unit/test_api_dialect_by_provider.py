@@ -624,8 +624,9 @@ def test_nekopower_cache_ttl_prior_follows_the_dialect():
     from nekopower.host.model_capabilities import ModelCapabilityStore
 
     assert ModelCapabilityStore._is_native_anthropic('claude')
-    assert ModelCapabilityStore._is_native_anthropic('anthropic')
-    for dialect in ('', 'kimi_code', 'deepseek', None):
+    # The custom anthropic protocol usually points at a gateway: no Anthropic TTL prior
+    # (the same line as the cache probe in ChatAnthropic).
+    for dialect in ('', 'anthropic', 'kimi_code', 'deepseek', None):
         assert not ModelCapabilityStore._is_native_anthropic(dialect)
 
 

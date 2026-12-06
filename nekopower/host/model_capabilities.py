@@ -590,10 +590,14 @@ class ModelCapabilityStore:
 
     @staticmethod
     def _is_native_anthropic(dialect: Any) -> bool:
-        """Anthropic's own dialect (the named Claude provider or the custom ``anthropic`` protocol)."""
-        from config.providers import is_anthropic_official_dialect
+        """The named Claude provider: Anthropic's own cache TTLs are known only there.
 
-        return is_anthropic_official_dialect(dialect)
+        Not the custom ``anthropic`` protocol, which usually points at a
+        gateway with its own cache behaviour (the cache probe in ChatAnthropic
+        draws the same line)."""
+        from config.providers import normalize_api_dialect
+
+        return normalize_api_dialect(dialect) == "claude"
 
     @staticmethod
     def _fresh_ttl_bounds(entry: dict[str, Any] | None, *, now: float | None = None) -> tuple[float | None, float | None]:

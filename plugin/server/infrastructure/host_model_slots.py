@@ -38,22 +38,6 @@ def host_protocol(config: dict[str, Any]) -> str:
     return "openai_chat"
 
 
-def _is_kimi_code_url(base_url: str) -> bool:
-    """Kimi Code's coding endpoint (api.kimi.com / api.kimi.ai, path /coding).
-
-    Address check kept only for manual slots: their protocol list has no
-    Kimi Code entry, and Kimi Code answers only the coding client's
-    User-Agent. Host-follow slots use the followed tier's dialect.
-    """
-    from urllib.parse import urlparse
-
-    raw = str(base_url or "").strip()
-    if not raw:
-        return False
-    parsed = urlparse(raw if "://" in raw else f"//{raw}")
-    return (parsed.hostname or "").lower() in ("api.kimi.com", "api.kimi.ai") and parsed.path.rstrip("/") == "/coding"
-
-
 def _is_official_anthropic_url(base_url: str) -> bool:
     """Anthropic's own host; kept for manual ``anthropic_messages`` slots as for Kimi Code above."""
     from urllib.parse import urlparse
@@ -78,8 +62,11 @@ def manual_slot_dialect(protocol: str, base_url: str) -> str:
     if protocol in (API_PROTOCOL_CHAT_TEMPLATE, API_PROTOCOL_DASHSCOPE):
         return protocol
     if protocol == "anthropic_messages":
-        if _is_kimi_code_url(base_url):
-            return "kimi_code"
+        from config.providers import KIMI_CODE_DIALECT, is_kimi_code_coding_url
+
+        # Manual slots have no Kimi Code protocol (config.providers.is_kimi_code_coding_url).
+        if is_kimi_code_coding_url(base_url):
+            return KIMI_CODE_DIALECT
         if _is_official_anthropic_url(base_url):
             return API_PROTOCOL_ANTHROPIC
     return ""

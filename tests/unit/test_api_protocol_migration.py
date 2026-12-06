@@ -145,9 +145,10 @@ def test_layer1_fixed_model_provider_only_with_its_own_model():
     cfg = _custom(url=kimi, model='some-other-model', assistApiKeyKimiCode='sk-slot')
     migrate_custom_slot_protocols(cfg)
     assert cfg['conversationModelProvider'] == 'custom'
-    # The Messages API is kept; the coding User-Agent needs the named provider.
+    # The Messages API is kept, and the runtime keeps Kimi Code's dialect on its
+    # coding endpoint (the named provider does not offer every model): no notice.
     assert cfg['conversationModelApiProtocol'] == 'anthropic'
-    assert cfg[NOTICES_FIELD] == [{'slot': 'conversation', 'provider': 'kimi_code'}]
+    assert NOTICES_FIELD not in cfg
 
 
 def test_layer1_ignores_subscription_only_and_free_providers():
@@ -162,8 +163,8 @@ def test_layer1_ignores_subscription_only_and_free_providers():
 
 @pytest.mark.parametrize('url,protocol,notice', [
     ('https://api.anthropic.com/v1', 'anthropic', None),
-    ('https://api.kimi.com/coding', 'anthropic', 'kimi_code'),
-    ('https://api.kimi.ai/coding/', 'anthropic', 'kimi_code'),
+    ('https://api.kimi.com/coding', 'anthropic', ''),
+    ('https://api.kimi.ai/coding/', 'anthropic', ''),
     ('https://generativelanguage.googleapis.com/v1beta/openai/', 'gemini', None),
     ('https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/l/endpoints/openapi', 'gemini', None),
     # On a DashScope host explicit caching needs the named provider: notice.
@@ -177,9 +178,10 @@ def test_layer1_ignores_subscription_only_and_free_providers():
     ('https://api.deepseek.com/v1', '', 'deepseek'),
     ('https://relay.example.test/api.deepseek.com/v1', '', 'deepseek'),
     ('https://open.bigmodel.cn/api/paas/v4', '', 'glm'),
-    ('https://api.z.ai/api/paas/v4', '', 'glm'),
+    # International rows: the provider in the dropdown has only the domestic address.
+    ('https://api.z.ai/api/paas/v4', '', ''),
     ('https://api.siliconflow.cn/v1', '', 'silicon'),
-    ('https://api.siliconflow.com/v1', '', 'silicon'),
+    ('https://api.siliconflow.com/v1', '', ''),
     ('https://api.moonshot.cn/v1', '', 'kimi'),
     ('https://opencode.ai/inference/go/openai/v1', '', 'opencode_go'),
     ('https://opencode.ai/zen/v1', '', 'opencode_go'),
@@ -555,6 +557,39 @@ def test_layer2_requests_equal_the_old_address_requests(config_manager, url, bod
             assert llm.base_url == legacy.legacy_normalize_anthropic_sdk_base_url(url)
     finally:
         llm.close()
+
+
+@pytest.mark.parametrize('url,model', [
+    ('https://api.kimi.ai/coding', 'kimi-for-coding'),   # international: the named provider has only .com
+    ('https://api.kimi.com/coding/', 'k3.1-pro'),        # a model the fixed-model provider does not offer
+])
+def test_kimi_code_slot_that_cannot_switch_keeps_kimi_code_requests(config_manager, url, model):
+    """Layer 1 cannot move these to the named Kimi Code provider; the custom anthropic
+    slot still sends what the address gave it before (coding User-Agent included)."""
+    from utils.llm_client import ChatAnthropic, create_chat_llm
+    from utils.config_manager import legacy_endpoint_dialect as legacy
+
+    ref = _dialect_tests()
+    _write(config_manager, {**_BASE, **_custom(url=url, model=model)})
+    cfg = config_manager.get_model_api_config('conversation')
+    assert config_manager.get_core_config().get('conversationModelApiProtocol', 'anthropic') == 'anthropic'
+    assert (cfg['api_protocol'], cfg['provider_type']) == ('kimi_code', 'anthropic')
+    assert not ref._mismatches(cfg['api_protocol'], url)
+    llm = create_chat_llm(cfg['model'], cfg['base_url'], cfg['api_key'], provider_type=cfg['provider_type'],
+                          api_protocol=cfg['api_protocol'])
+    try:
+        assert isinstance(llm, ChatAnthropic)
+        assert llm.base_url == legacy.legacy_normalize_anthropic_sdk_base_url(url)
+        headers = {str(k).lower(): v for k, v in dict(llm._client.default_headers).items()}
+        assert headers.get('user-agent') == 'claude-code/0.1.0'
+    finally:
+        llm.close()
+
+
+@pytest.mark.parametrize('url', ['https://gateway.example.test/v1', 'https://api.kimi.com/other'])
+def test_custom_anthropic_elsewhere_is_not_kimi_code(config_manager, url):
+    _write(config_manager, {**_BASE, **_custom(url=url, model='m', conversationModelApiProtocol='anthropic')})
+    assert config_manager.get_model_api_config('conversation')['api_protocol'] == 'anthropic'
 
 
 def test_filled_key_book_entry_is_read_and_persisted(config_manager):

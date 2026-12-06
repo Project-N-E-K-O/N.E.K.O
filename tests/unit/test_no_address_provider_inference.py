@@ -67,9 +67,13 @@ ALLOWED: dict[tuple[str, str], str] = {
        for lit in ("token-plan-ams.xiaomimimo.com", "token-plan-cn.xiaomimimo.com", "token-plan-sgp.xiaomimimo.com")},
     **{("main_routers/game_router/_shared.py", lit): "display / log label only, no request shaping"
        for lit in ("aliyuncs.com", "bigmodel.cn", "googleapis.com", "lanlan.app")},
-    **{("plugin/server/infrastructure/host_model_slots.py", lit):
-       "manual plugin slots have no provider choice and no migration; Kimi Code requires its coding User-Agent"
-       for lit in ("api.anthropic.com", "api.kimi.ai", "api.kimi.com")},
+    ("plugin/server/infrastructure/host_model_slots.py", "api.anthropic.com"):
+        "manual plugin slots have no provider choice and no migration (Anthropic's own host)",
+    **{("config/providers.py", lit):
+       "is_kimi_code_coding_url: hand-entered slots (custom anthropic, manual plugin anthropic_messages) have "
+       "no Kimi Code protocol and the named provider lacks some regions / models; Kimi Code requires its "
+       "coding User-Agent"
+       for lit in ("api.kimi.ai", "api.kimi.com")},
     **{("utils/api_config_loader.py", lit): "same-provider region: CosyVoice international clone model (TTS, A17)"
        for lit in ("dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com")},
     ("utils/chatgpt_auth/store.py", "auth.openai.com"): "key-leak guard: OAuth revocation endpoint must be OpenAI's",

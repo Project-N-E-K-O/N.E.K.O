@@ -40,8 +40,8 @@ Layer 2: the old address rules (``legacy_endpoint_dialect``) pick a protocol:
 Anthropic's own host -> ``anthropic``; Google's Gemini hosts -> ``gemini``;
 any DashScope / Bailian address (workspace hosts and relays included) ->
 ``dashscope``, plus a notice on a DashScope host (explicit caching needs the
-named provider); Kimi Code's address -> ``anthropic`` plus a notice (its
-User-Agent needs the named provider). Any other address the old rules gave
+named provider); Kimi Code's address -> ``anthropic`` (the runtime keeps Kimi
+Code's dialect on that address, see ``config.providers.is_kimi_code_coding_url``). Any other address the old rules gave
 special behaviour (DeepSeek, GLM, SiliconFlow, Kimi, OpenCode, the routers,
 ...) gets ``""`` and a notice naming the provider to pick; an unrecognised
 address gets ``""`` silently, which is what it got before.
@@ -222,6 +222,11 @@ _DASHSCOPE_ROW_PROVIDER = {
 }
 
 
+# International rows whose provider in the slot dropdown has only the domestic
+# address (GLM: api.z.ai, SiliconFlow: api.siliconflow.com).
+_ROWS_WITHOUT_A_PROVIDER_REGION = frozenset({'glm_intl', 'silicon_intl'})
+
+
 def _dashscope_notice_provider(url: str, row_id: str) -> str:
     """The provider to pick for a DashScope host: the one whose own URL is on that host, else the row's."""
     from urllib.parse import urlsplit
@@ -259,8 +264,9 @@ def _protocol_for(url: str) -> tuple[str, str]:
     if legacy_is_official_anthropic_host(url):
         return API_PROTOCOL_ANTHROPIC, ''
     if legacy_is_kimi_code_url(url):
-        # The Messages API is kept; Kimi Code's coding User-Agent needs the named provider.
-        return API_PROTOCOL_ANTHROPIC, 'kimi_code'
+        # A custom anthropic slot on Kimi Code's coding endpoint keeps Kimi Code's
+        # dialect at runtime (config.providers.is_kimi_code_coding_url): nothing lost.
+        return API_PROTOCOL_ANTHROPIC, ''
     if legacy_is_native_genai_url(url):
         return API_PROTOCOL_GEMINI, ''
     if legacy_dashscope_row(url):
@@ -272,6 +278,13 @@ def _protocol_for(url: str) -> tuple[str, str]:
         if not host_matched:
             return API_PROTOCOL_DASHSCOPE, ''
         return API_PROTOCOL_DASHSCOPE, _dashscope_notice_provider(url, row.provider_id)
+    from .legacy_endpoint_dialect import legacy_resolve_cache_provider
+
+    row = legacy_resolve_cache_provider(url)
+    if row is not None and row.provider_id in _ROWS_WITHOUT_A_PROVIDER_REGION:
+        # The named provider only offers the other region: switching to it would
+        # change the address and the key would not work there. No notice.
+        return API_PROTOCOL_DEFAULT, ''
     return API_PROTOCOL_DEFAULT, legacy_provider_hint(url)
 
 
