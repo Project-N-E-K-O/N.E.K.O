@@ -123,6 +123,17 @@ def record_music_playback(
         "confirmed_at": time.time(),
     }
     manager._music_playback_websocket = websocket
+    if state in ("ended", "error"):
+        handed = getattr(manager, "_toolkit_music_handed_name", None)
+        # The track the toolkit handed over has finished, failed or been
+        # closed: a later music.stop has nothing of it left to end.
+        if isinstance(handed, str) and _same_track_name(handed, name):
+            manager._toolkit_music_handed_name = None
+
+
+def _same_track_name(handed: str, reported: str) -> bool:
+    # The player reports at most 120 characters of the name it was handed.
+    return " ".join(handed.split())[:120].casefold() == " ".join(reported.split())[:120].casefold()
 
 
 def adopt_music_playback_connection(manager: Any, websocket: Any) -> None:

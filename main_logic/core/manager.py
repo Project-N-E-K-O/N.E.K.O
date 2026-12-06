@@ -338,8 +338,9 @@ class LLMSessionManager(
         self._tool_continued_from = {}
         # Bumped by every toolkit music stop: a play still resolving drops.
         self._toolkit_music_stop_generation = 0
-        # When the toolkit last handed a track to the player (monotonic).
-        self._toolkit_music_handed_at = None
+        # The track the toolkit last handed to the player, until a stop or
+        # the player's ended / error receipt for it.
+        self._toolkit_music_handed_name = None
         # The user's own words of the current turn (text input or transcript).
         self._latest_user_utterance = ''
         

@@ -55,7 +55,7 @@ def _manager(lang: str = "zh") -> ToolCallingMixin:
     mgr._turn_has_spoken = True
     mgr.current_speech_id = "user-1"
     mgr._assistant_turn_speech_id = None
-    mgr._toolkit_music_handed_at = None
+    mgr._toolkit_music_handed_name = None
     mgr.session = None
     mgr.websocket = _FakeWebSocket()
     mgr._fire_task = lambda coro: coro.close() if hasattr(coro, "close") else None
@@ -888,7 +888,7 @@ def test_a_carried_reply_keeps_a_play_still_looking_up_its_song(monkeypatch):
 def test_a_stop_after_a_handed_play_without_receipt_reports_stopped(monkeypatch):
     mgr = _manager()
     mgr._register_toolkit_tool()
-    mgr._toolkit_music_handed_at = 1.0  # long ago, no receipt ever came
+    mgr._toolkit_music_handed_name = "晴天"  # long ago, no receipt ever came
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "stopped"
 
 
@@ -896,10 +896,44 @@ def test_an_optional_parameter_of_the_wrong_type_is_dropped(monkeypatch):
     _resolved(monkeypatch)
     mgr = _manager()
     mgr._register_toolkit_tool()
-    result = _call(mgr, {"component": "music", "action": "play", "song": "晴天", "artist": ["周杰伦"]})
+    result = _call(mgr, {"component": "music", "action": "play", "song": "晴天", "artist": 7})
     assert result.output["status"] == "handed_to_player"
     # A required one of the wrong type still makes the call invalid.
-    assert _call(mgr, {"component": "music", "action": "play", "song": ["晴天"]}).output["status"] == "invalid_request"
+    assert _call(mgr, {"component": "music", "action": "play", "song": ["晴天", "七里香"]}).output["status"] == "invalid_request"
+
+
+def test_a_single_string_wrapped_in_a_list_is_read_as_that_string(monkeypatch):
+    seen = {}
+
+    async def resolve(song, artist):
+        seen.update(song=song, artist=artist)
+        return "ok", {"name": song, "artist": artist, "url": "/u"}
+
+    monkeypatch.setattr(toolkit_music, "_resolve_track", resolve)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    result = _call(mgr, {"component": "music", "action": "play", "song": ["晴天"], "artist": ["周杰伦"]})
+    assert result.output["status"] == "handed_to_player"
+    assert seen == {"song": "晴天", "artist": "周杰伦"}
+
+
+def test_an_ended_receipt_for_the_handed_track_makes_a_later_stop_report_nothing_playing():
+    import main_logic.music_context as music_context
+
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr._toolkit_music_handed_name = "晴天"
+    # A receipt for another track (the one it replaced) leaves the handed play.
+    music_context.record_music_playback(
+        mgr, state="ended", name="七里香", artist="", netease_id=None, owner_key=("w", "p0"),
+    )
+    assert mgr._toolkit_music_handed_name == "晴天"
+    music_context.record_music_playback(
+        mgr, state="ended", name="晴天", artist="周杰伦", netease_id=None, owner_key=("w", "p1"),
+    )
+    assert mgr._toolkit_music_handed_name is None
+    mgr._music_confirmed_state = None
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
 
 
 def test_routine_receipts_go_to_the_model_without_the_builtin_toolkit(monkeypatch):

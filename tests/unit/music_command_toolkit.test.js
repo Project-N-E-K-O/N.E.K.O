@@ -149,3 +149,14 @@ test('a stop voids a jukebox play still waiting for its shards without loading t
     assert.equal(api.generation(), 1);
     assert.equal(forwarded.length, 0);
 });
+
+test('a stop voids a first jukebox play still resolving, without stopping an idle jukebox', () => {
+    const cancels = [];
+    const { handle, forwarded } = jukeboxHarness({
+        __nekoJukeboxLoader: { hasControlOwner: () => false },
+        Jukebox: { State: { player: null }, cancelActivePlayback: (options) => cancels.push(options) },
+    });
+    handle({ type: 'music_command', op: 'stop' });
+    assert.deepEqual(forwarded, []);
+    assert.deepEqual(JSON.parse(JSON.stringify(cancels)), [{ silenceAudio: false }]);
+});

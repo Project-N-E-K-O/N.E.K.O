@@ -2313,6 +2313,18 @@ def test_strict_title_keeps_every_version_of_the_song_exact_first():
 
 
 @pytest.mark.unit
+def test_strict_title_ranks_the_closer_artist_first_among_same_titles():
+    from utils.music_crawlers import _filter_requested_music_results
+
+    rows = [
+        {'name': '晴天', 'artist': '周杰伦翻唱社', 'url': 'https://example.test/cover'},
+        {'name': '晴天', 'artist': '周杰伦', 'url': 'https://example.test/original'},
+    ]
+    picked = _filter_requested_music_results(rows, requested_song='晴天', requested_artist='周杰伦', strict_title=True)
+    assert [r['url'] for r in picked] == ['https://example.test/original', 'https://example.test/cover']
+
+
+@pytest.mark.unit
 @pytest.mark.asyncio
 async def test_a_dead_link_of_one_version_does_not_hide_another():
     rows = [
