@@ -146,8 +146,9 @@ async def test_user_replacement_after_default_install_survives_restart(tmp_path)
 
 
 @pytest.mark.parametrize("initialized", [None, True])
-async def test_chinese_only_upgrade_keeps_preferences_and_card_opt_outs(tmp_path, monkeypatch, initialized):
-    legacy = json.loads((GUIDES / f"{PACK_ID}.json").read_text(encoding="utf-8"))
+async def test_chinese_only_upgrade_keeps_preferences_and_card_opt_outs(tmp_path, initialized):
+    fixture = Path(__file__).resolve().parents[1] / "fixtures" / "project_guide_zh_cn_prerelease.json"
+    legacy = json.loads(fixture.read_text(encoding="utf-8"))
     service = await _started(tmp_path)
     try:
         await _import(service, legacy)
@@ -157,9 +158,10 @@ async def test_chinese_only_upgrade_keeps_preferences_and_card_opt_outs(tmp_path
         await service.stop()
     registry = load_registry(tmp_path)
     prior = replace(registry.packs[PACK_ID], origin="builtin", enabled=False, auto_context=False)
-    # Simulate the shipped digest with today's Chinese fixture.
-    monkeypatch.setattr(knowledge_service, "_CHINESE_PROJECT_GUIDE_SHA256", prior.pack_sha256)
+    assert prior.entries == 108
+    assert prior.pack_sha256 == knowledge_service._CHINESE_PROJECT_GUIDE_SHA256
     payload = registry.with_pack(prior).to_json()
+    del payload["project_guide_sha256"]
     if initialized is None:
         del payload["project_guide_initialized"]
     else:
