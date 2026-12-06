@@ -1594,6 +1594,20 @@ async def test_sync_connector_builtin_gate_needs_a_turn_without_a_toolkit_call(m
         await asyncio.sleep(0.02)
         assert not off_cancelled[1].is_set()
         assert len(off_calls) == 2
+        allow_finish.set()
+        await asyncio.sleep(0.02)
+        allow_finish.clear()
+
+        # An earlier builtin-only check is superseded by the next one.
+        for item in (_said("放一首晴天"), _replied("我放不了歌"), turn_end(5)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        await asyncio.wait_for(off_started[2].wait(), timeout=2.0)
+        for item in (_said("那放首稻香"), _replied("好的"), turn_end(6)):
+            queue.put_nowait(item)
+        await _drained(queue)
+        await asyncio.wait_for(off_cancelled[2].wait(), timeout=2.0)
+        assert [c["builtin_turn_serial"] for c in off_calls][-2:] == [5, 6]
     finally:
         allow_finish.set()
         task.cancel()

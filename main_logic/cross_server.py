@@ -1186,6 +1186,8 @@ async def run_sync_connector(
         return cid.strip() if isinstance(cid, str) and cid.strip() else None
 
     local_turn_check_task: asyncio.Task[Any] | None = None
+    # Whether the in-flight local check was let in by the settings gate.
+    local_turn_check_is_settings = False
     draining_local_turn_check_tasks: set[asyncio.Task[Any]] = set()
 
     def _cancel_local_turn_check() -> None:
@@ -1204,7 +1206,7 @@ async def run_sync_connector(
         user_turn_serial: int | None = None,
         toolkit_called: bool = False,
     ) -> bool:
-        nonlocal local_turn_check_task
+        nonlocal local_turn_check_task, local_turn_check_is_settings
         turn = _turn_to_check(messages)
         if turn is None:
             return False
@@ -1225,9 +1227,16 @@ async def run_sync_connector(
         settings_candidate = looks_like_settings_request(user_text, reply_text)
         if builtin_serial is None and not settings_candidate:
             return False
-        if not settings_candidate and local_turn_check_task is not None and not local_turn_check_task.done():
+        if (
+            not settings_candidate
+            and local_turn_check_is_settings
+            and local_turn_check_task is not None
+            and not local_turn_check_task.done()
+        ):
             # A turn that only looks like something she can do herself does not
-            # cut short an earlier settings check; its own check is skipped.
+            # cut short an earlier settings check; its own check is skipped. An
+            # earlier builtin-only check is superseded as usual (its follow-up
+            # would be stale anyway once the user spoke again).
             return False
         # Only cancel an older in-flight local check when a new settings-like turn supersedes it
         # so polite chitchat turns ("thanks") never interrupt an in-flight settings check.
@@ -1258,6 +1267,7 @@ async def run_sync_connector(
 
         task = asyncio.create_task(_runner(), name=f"LocalSelfSettingsTurnCheck-{lanlan_name}")
         local_turn_check_task = task
+        local_turn_check_is_settings = settings_candidate
 
         def _clear_slot(done_task: asyncio.Task[Any]) -> None:
             nonlocal local_turn_check_task
