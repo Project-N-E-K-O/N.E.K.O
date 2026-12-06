@@ -2283,3 +2283,81 @@ def test_repo_scoped_state_file_does_not_dirty_the_checkout(tmp_path: Path) -> N
     LaunchState(deps_pending=True).save(repo_scoped_path(state_path(config), tmp_path / "x"))
 
     assert gitops.workspace_is_dirty(work) is False
+
+
+# --------------------------------------------------------------------------- #
+# dev mode installs owed node dependencies before its static build (round-9)
+# --------------------------------------------------------------------------- #
+
+
+def _dev_build_with_reused_backend(
+    tmp_path: Path, monkeypatch, *, install_ok: bool
+) -> tuple[list[tuple], Path]:
+    """dev mode, reused backend, a pull touching the plugin-manager lockfile and the chat."""
+    work, state_file = _build_mode_repo(tmp_path)
+    calls: list[tuple] = []
+
+    def fake_install(directory, bus, *, timeout, reinstall=False):
+        calls.append(("install", directory.name, reinstall))
+        return install_ok
+
+    def fake_build(config, bus, *, dry_run):
+        calls.append(("build",))
+        return True
+
+    monkeypatch.setattr(
+        gitops,
+        "changed_paths",
+        lambda repo, before, after: [
+            "frontend/plugin-manager/package-lock.json",
+            "frontend/react-neko-chat/src/window.tsx",
+        ],
+    )
+    monkeypatch.setattr(frontend_mod, "ensure_node_dependencies", fake_install)
+    monkeypatch.setattr(frontend_mod, "build_frontend", fake_build)
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(
+        frontend_mod,
+        "start_dev_servers",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("reused backend: no dev server")),
+    )
+    monkeypatch.setattr(
+        backend_mod.Backend,
+        "try_attach",
+        lambda self: backend_mod.HealthSnapshot(True, "inst", {"MAIN_SERVER_PORT": "main"}, ()),
+    )
+    config = _config(
+        work,
+        frontend=FrontendConfig(mode="dev", dev_servers=("plugin-manager",)),
+        launch=LaunchConfig(enabled=True, command=("noop",)),
+        state_path=state_file,
+    )
+
+    result = Pipeline(config, LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert result.report.attached is True
+    return calls, state_file
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_dev_mode_installs_owed_dependencies_before_the_static_build(
+    tmp_path: Path, monkeypatch
+) -> None:
+    calls, state_file = _dev_build_with_reused_backend(tmp_path, monkeypatch, install_ok=True)
+
+    assert calls == [("install", "plugin-manager", True), ("build",)]
+    saved = LaunchState.load(state_file)
+    assert saved.node_deps_pending == {}
+    assert saved.frontend_pending is False
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_dev_mode_skips_the_static_build_when_the_install_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    calls, state_file = _dev_build_with_reused_backend(tmp_path, monkeypatch, install_ok=False)
+
+    assert calls == [("install", "plugin-manager", True)]
+    saved = LaunchState.load(state_file)
+    assert saved.node_deps_pending == {"frontend/plugin-manager": True}
+    assert saved.frontend_pending is True

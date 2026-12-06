@@ -121,6 +121,56 @@ class Pipeline:
             self._state.node_deps_pending[project] = True
         self._save_state()
 
+    def _pending_node_projects(self, plan: WorkPlan, *, dry_run: bool) -> list[str]:
+        """Projects owed an npm install: this diff plus earlier flags, minus departed ones.
+
+        A flagged project whose ``package.json`` is gone can never be installed; it is
+        dropped from the record instead of blocking every later build.
+        """
+        repo = self.config.repo.path
+        pending: list[str] = []
+        departed: list[str] = []
+        for name in dict.fromkeys(
+            [*plan.node_projects, *(p for p, v in self._state.node_deps_pending.items() if v)]
+        ):
+            if (frontend_mod.project_directory(repo, name) / "package.json").is_file():
+                pending.append(name)
+            else:
+                departed.append(name)
+        if departed and not dry_run:
+            for name in departed:
+                self._state.node_deps_pending.pop(name, None)
+            self._save_state()
+        return pending
+
+    def _install_before_build(self, projects: Sequence[str], *, dry_run: bool) -> bool:
+        """Reinstall the owed node dependencies; False means the build must be skipped.
+
+        The build scripts only run ``npm ci`` when vite is missing entirely, so a
+        checkout that already built once would compile new sources against stale
+        ``node_modules``.
+        """
+        if dry_run:
+            return True
+        if not self._state.frontend_pending:
+            # Persist the build obligation before clearing any node_deps_pending flag,
+            # so an interruption after npm ci still retries the build.
+            self._state.frontend_pending = True
+            self._save_state()
+        deps_ok = True
+        for relative in projects:
+            installed = frontend_mod.ensure_node_dependencies(
+                frontend_mod.project_directory(self.config.repo.path, relative),
+                self.bus,
+                timeout=self.config.frontend.build_timeout_seconds,
+                reinstall=True,
+            )
+            self._record_deps_result(relative, installed)
+            deps_ok = deps_ok and installed
+        if not deps_ok:
+            self.bus.write("前端依赖安装失败，跳过本次构建（下次启动会重试）")
+        return deps_ok
+
     def _plan_work(self, paths: Sequence[str]) -> WorkPlan:
         """Decide what the update owes, from the diff alone.
 
@@ -259,7 +309,13 @@ class Pipeline:
                 or self._state.frontend_pending
             ):
                 self.state("构建前端", "dev 模式需要一份静态产物，先构建一次")
-                built = frontend_mod.build_frontend(config, self.bus, dry_run=dry_run)
+                # The build script skips npm ci once vite exists, and the dev-server
+                # step that would reinstall never runs when the backend is reused or
+                # launch is disabled: install what is owed before building.
+                deps_ok = self._install_before_build(
+                    self._pending_node_projects(plan, dry_run=dry_run), dry_run=dry_run
+                )
+                built = deps_ok and frontend_mod.build_frontend(config, self.bus, dry_run=dry_run)
                 if not dry_run:
                     self._state.frontend_pending = not built
                     self._save_state()
@@ -267,22 +323,7 @@ class Pipeline:
                 if report.frontend_degraded:
                     self.bus.write("前端产物缺失，页面可能不可用（下次启动会重试构建）")
         else:
-            # The build script only installs node dependencies when vite is missing
-            # entirely, so a checkout that already built once would compile the new
-            # sources against the old node_modules.
-            pending_projects: list[str] = []
-            departed: list[str] = []
-            for name in dict.fromkeys(
-                [*plan.node_projects, *(p for p, v in self._state.node_deps_pending.items() if v)]
-            ):
-                if (frontend_mod.project_directory(repo, name) / "package.json").is_file():
-                    pending_projects.append(name)
-                else:
-                    departed.append(name)
-            if departed and not dry_run:
-                for name in departed:
-                    self._state.node_deps_pending.pop(name, None)
-                self._save_state()
+            pending_projects = self._pending_node_projects(plan, dry_run=dry_run)
             frontend_needed = (
                 plan.frontend
                 or frontend_mod.frontend_outputs_missing(repo)
@@ -294,25 +335,7 @@ class Pipeline:
                     self.bus.write("上次前端构建未完成，本次重试")
                 report.frontend_action = "build"
                 self.state("构建前端", "前端源码有变化")
-                if not dry_run and not self._state.frontend_pending:
-                    # Persist the build obligation before clearing any node_deps_pending
-                    # flag, so an interruption after npm ci still retries the build.
-                    self._state.frontend_pending = True
-                    self._save_state()
-                deps_ok = True
-                if not dry_run:
-                    for relative in pending_projects:
-                        directory = frontend_mod.project_directory(repo, relative)
-                        installed = frontend_mod.ensure_node_dependencies(
-                            directory,
-                            self.bus,
-                            timeout=config.frontend.build_timeout_seconds,
-                            reinstall=True,
-                        )
-                        self._record_deps_result(relative, installed)
-                        deps_ok = deps_ok and installed
-                if not deps_ok:
-                    self.bus.write("前端依赖安装失败，跳过本次构建（下次启动会重试）")
+                deps_ok = self._install_before_build(pending_projects, dry_run=dry_run)
                 built = deps_ok and frontend_mod.build_frontend(config, self.bus, dry_run=dry_run)
                 if not dry_run:
                     self._state.frontend_pending = not built
