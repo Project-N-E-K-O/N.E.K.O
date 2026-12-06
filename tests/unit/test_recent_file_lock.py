@@ -235,7 +235,11 @@ def test_recent_lock_names_a_directory_this_account_cannot_create_files_in(tmp_p
                 pytest.fail('lock taken in a directory that refuses new files')
     finally:
         subprocess.run([icacls, directory, '/remove:d', f'*{sid}'], capture_output=True, check=True)
-    assert f'recent lock directory {directory} ' in str(caught.value)
+    message = str(caught.value)
+    assert f'recent lock directory {directory} ' in message
+    # The original error keeps the lock file it was refused on.
+    assert 'Original error: PermissionError: [WinError 5] ' in message
+    assert os.path.basename(lock._file.lock_file) in message
     assert getattr(caught.value.__cause__, 'winerror', None) == 5
     assert not lock.locked()
     with lock:

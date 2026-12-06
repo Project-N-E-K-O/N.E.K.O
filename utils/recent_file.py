@@ -241,7 +241,7 @@ def _lock_directory_error(directory: str, error: OSError) -> RecentLockDirectory
         f'(account {_lock_account()}). Every read and write of recent.json takes a lock file '
         'there, so chat history stays unavailable until this account can create files in it: '
         'check who owns the directory and its permissions, or point TEMP/TMP (TMPDIR on POSIX) '
-        f'at a directory this account can use. Original error: {error!r}'
+        f'at a directory this account can use. Original error: {type(error).__name__}: {error}'
     )
 
 
