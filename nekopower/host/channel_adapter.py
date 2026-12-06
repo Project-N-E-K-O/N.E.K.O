@@ -156,14 +156,18 @@ _CLAIMABLE_SQL = (
     ")"
 )
 
-# The rows a channel runner can claim now, with the columns a claim needs (channel, now).
-_CLAIM_SELECT_SQL = (
+# The columns a claim needs of each row.
+_CLAIM_COLUMNS_SQL = (
     "SELECT m.id, m.channel_slug, m.plugin_id, m.platform, m.external_chat_id, "
     "m.external_message_id, m.direction, m.sender_id, m.sender_name, m.text, m.trust_tier, "
     "m.is_owner, m.mentioned, m.chat_type, m.lanlan_name, m.prefilter_passed, m.attempts, "
     "m.interruptions, m.turn_approved_by, m.prefilter_approved_by, m.lease_token "
     "FROM channel_messages m "
-    f"WHERE m.channel_slug = ? AND m.status = 'pending' AND m.next_attempt_at <= ? AND {_CLAIMABLE_SQL}"
+)
+# The rows a channel runner can claim now (channel, now).
+_CLAIM_SELECT_SQL = (
+    _CLAIM_COLUMNS_SQL
+    + f"WHERE m.channel_slug = ? AND m.status = 'pending' AND m.next_attempt_at <= ? AND {_CLAIMABLE_SQL}"
 )
 
 
@@ -1153,11 +1157,13 @@ class ExternalChannelAdapter:
         """T9: end ``pending`` rows older than the retention window.
 
         A message whose approval just arrived (``attempts`` reset to 0 by T4a) is dispatched
-        once before the window applies to it.
+        once before the window applies to it. An interrupted row keeps its claim's token: the
+        rest of that claim still recognises the prompt it was part of (``_record_holds_batch``).
         """
         cutoff = now - float(settings.MESSENGER_OUTBOX_TTL_SECONDS)
         sql = (
-            "UPDATE channel_messages SET status = 'done', next_attempt_at = 0, lease_token = '', "
+            "UPDATE channel_messages SET status = 'done', next_attempt_at = 0, "
+            "lease_token = CASE WHEN interruptions > 0 THEN lease_token ELSE '' END, "
             "outcome = CASE WHEN interruptions > 0 THEN ? ELSE ? END "
             "WHERE status = 'pending' AND direction IN ('in', 'system') AND created_at < ? "
             "AND NOT (attempts = 0 AND (turn_approved_by != '' OR prefilter_approved_by != ''))"
@@ -2379,12 +2385,15 @@ class ExternalChannelAdapter:
             interrupted = [it for it in items if int(it.get("interruptions") or 0) > 0]
             if interrupted:
                 # One interrupted claim at a time, with exactly the rows it held (its token), also
-                # those past the scan window. A row without a token is a claim of its own.
+                # those past the scan window, and whether or not each could be claimed on its own
+                # now (a notice that rode along while its binding is off): the claim is admitted,
+                # or ended, as a whole. A row without a token is a claim of its own.
                 prior = str(interrupted[0]["prior_lease"] or "")
                 if prior:
                     held = conn.execute(
-                        f"{_CLAIM_SELECT_SQL} AND m.lease_token = ? AND m.interruptions > 0 ORDER BY m.id ASC",
-                        (channel_slug, now, prior),
+                        f"{_CLAIM_COLUMNS_SQL} WHERE m.channel_slug = ? AND m.status = 'pending' "
+                        "AND m.lease_token = ? AND m.interruptions > 0 ORDER BY m.id ASC",
+                        (channel_slug, prior),
                     ).fetchall()
                     interrupted = self._items_from_rows_conn(conn, held)
                 else:
@@ -4564,11 +4573,16 @@ class ExternalChannelAdapter:
         from utils.tokenize import count_tokens, truncate_to_tokens
 
         claim = plan.claim
+        # Messages first, then wakes: only a resumed claim mixes them (a notice that rode along),
+        # and its first message then sits right under the intro line as in any other rendering.
+        ordered = [it for it in claim.items if not it.get("is_system_wake")] + [
+            it for it in claim.items if it.get("is_system_wake")
+        ]
         msg_lines = [
             f"[Governance update] {item['text']}"
             if item.get("is_system_wake")
             else f"[{item['event_id']}] {item.get('sender_name') or item['sender_id']}: {item['text']}"
-            for item in claim.items
+            for item in ordered
         ]
         incoming_raw = (
             CHANNEL_INCOMING_INTRO_TEMPLATE.format(chat_type=plan.chat_type, platform=plan.platform)
@@ -4812,8 +4826,34 @@ class ExternalChannelAdapter:
         session_dir = str(getattr(session, "session_dir", "") or "") if session is not None else ""
         if not session_dir:
             return False
-        regular = [it for it in claim.items if not it.get("is_system_wake")]
-        first = regular[0] if regular else claim.items[0]
+        # The interrupted claim's rows: those claimed again now, and any the retention sweep ended
+        # meanwhile (they keep the claim's token), so its first line is the one it was given with.
+        prior = str(claim.items[0].get("prior_lease") or "")
+        members: list[dict[str, Any]] = list(claim.items)
+        if prior:
+            ended = await self._ledger.run(
+                lambda conn: conn.execute(
+                    "SELECT id, direction, sender_id, sender_name, text FROM channel_messages "
+                    "WHERE channel_slug = ? AND lease_token = ? AND status = 'done'",
+                    (claim.channel_slug, prior),
+                ).fetchall()
+            )
+            members.extend(
+                {
+                    "id": int(r["id"]),
+                    "event_id": f"M{int(r['id'])}",
+                    "is_system_wake": str(r["direction"]) == "system",
+                    "sender_id": str(r["sender_id"]),
+                    "sender_name": str(r["sender_name"]),
+                    "text": str(r["text"]),
+                    "chat_type": claim.items[0]["chat_type"],
+                    "platform": claim.items[0]["platform"],
+                }
+                for r in ended
+            )
+        members.sort(key=lambda it: int(it["id"]))
+        regular = [it for it in members if not it.get("is_system_wake")]
+        first = regular[0] if regular else members[0]
         if regular:
             rendered = f"[{first['event_id']}] {first.get('sender_name') or first['sender_id']}: {first['text'] or ''}"
         else:

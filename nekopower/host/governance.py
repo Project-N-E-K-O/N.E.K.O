@@ -3112,11 +3112,14 @@ class GovernanceEngine:
         dedup_pending: bool = False,
         enforce_rate_limit: bool = True,
         in_transaction: Callable[[sqlite3.Connection, dict[str, Any]], None] | None = None,
+        expires_at_cap: float | None = None,
     ) -> dict[str, Any]:
         """Register a single-use ``Q<id>`` approval request and push to desktop + bound owner DMs.
 
         ``in_transaction`` runs inside the same transaction once the card exists (new or the
         deduplicated pending one), with the card; an exception from it rolls the card back.
+        ``expires_at_cap`` ends a new card no later than that moment, below the shortest
+        lifetime if need be (a card that only means something until then).
         """
         clean_kind = str(kind or "action").strip().lower()
         if clean_kind not in APPROVAL_KINDS:
@@ -3160,6 +3163,8 @@ class GovernanceEngine:
         def work(conn: sqlite3.Connection) -> tuple[dict[str, Any] | None, bool, str]:
             now = self._clock()
             expires_at = now + ttl
+            if expires_at_cap is not None:
+                expires_at = min(expires_at, float(expires_at_cap))
             clean_target_scope = str(target_scope or "global")
             if dedup_pending and clean_requester:
                 existing_rows = conn.execute(
@@ -3319,12 +3324,12 @@ class GovernanceEngine:
         origin_actor_keys: Sequence[str] | None = None,
         payload_extra: dict[str, Any] | None = None,
         in_transaction: Callable[[sqlite3.Connection, dict[str, Any]], None] | None = None,
-        ttl_seconds: float | None = None,
+        expires_at_cap: float | None = None,
     ) -> dict[str, Any]:
         """Request a temporary numeric limit raise as a single-use ``Q<id>`` approval card.
 
         ``payload_extra`` adds keys to the card payload (the host marks its own requests with it);
-        ``in_transaction`` and ``ttl_seconds`` are passed on to ``create_approval``.
+        ``in_transaction`` and ``expires_at_cap`` are passed on to ``create_approval``.
         """
         clean_key = str(limit_key or "").strip()
         if clean_key in NON_RAISABLE_LIMITS:
@@ -3385,7 +3390,7 @@ class GovernanceEngine:
             evidence_excerpt=evidence_excerpt,
             dedup_pending=True,
             in_transaction=in_transaction,
-            ttl_seconds=ttl_seconds,
+            expires_at_cap=expires_at_cap,
         )
 
     async def request_host_budget_raise(
@@ -3515,9 +3520,9 @@ class GovernanceEngine:
                 requester_session_id="",
                 payload_extra={"requested_by": "host", "budget_rule_id": clean_rule, "expires_at": window_end},
                 in_transaction=one_card_per_rule_window,
-                # The card itself ends with the window: after it nothing can be approved, and a
-                # card left pending would hold back the next window's request.
-                ttl_seconds=min(float(settings.MESSENGER_APPROVAL_TTL_SECONDS), window_end - now),
+                # The card itself ends with the window, exactly: after it nothing can be approved
+                # or denied, so neither a late decision nor a card left pending reaches the next window.
+                expires_at_cap=window_end,
             )
         except _HostRaisePendingError:
             return None

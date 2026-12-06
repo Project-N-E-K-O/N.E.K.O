@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from config import nekopower_settings as settings
 from config.prompts.prompts_messenger import CHANNEL_INCOMING_INTRO_TEMPLATE, CHANNEL_TURN_INTERRUPTED_NOTICE
 from nekopower.host.channel import DialogueTurnResult
 from nekopower.host.channel_adapter import _channel_storage_key
@@ -807,7 +808,8 @@ async def test_a_host_raise_lasts_until_its_window_ends_and_cannot_be_approved_a
         now[0] = 1_800_057_600.0 + 60.0
         refused = await host.governance.resolve_approval_desktop(second[0]["id"], "once")
         assert refused is None
-        assert [c["status"] for c in await _host_raise_cards(host) if c["id"] == second[0]["id"]] != ["approved"]
+        matched = [c for c in await _host_raise_cards(host) if c["id"] == second[0]["id"]]
+        assert len(matched) == 1 and matched[0]["status"] != "approved"
         assert await host.ledger.run(
             lambda conn: conn.execute(
                 "SELECT COUNT(*) FROM limit_bonuses WHERE approval_id = ?", (second[0]["id"],)
@@ -1244,10 +1246,14 @@ async def test_a_host_raise_card_ends_with_its_budget_window(tmp_path: Path) -> 
                "lanlan_name": "Xiao8", "blocked_usage": {"tokens": 150.0}}
         first = await host.governance.request_host_budget_raise(**ask)
         assert first is not None
-        # The card's own expiry is cut to the window (the shortest card lifetime is one minute).
-        assert float(first["expires_at"]) <= window_end + 60.0
+        # The card ends exactly with the window, even below the shortest lifetime of other cards.
+        assert float(first["expires_at"]) == window_end
         now[0] = window_end + 10.0
+        assert [c["id"] for c in await host.governance.list_approvals(status="pending")] == []
+        # Neither an approval nor a denial lands after the window: a late denial would hold back
+        # the next window's request.
         assert await host.governance.resolve_approval_desktop(first["id"], "once") is None
+        assert await host.governance.resolve_approval_desktop(first["id"], "deny") is None
         second = await host.governance.request_host_budget_raise(**ask)
         assert second is not None and second["id"] != first["id"]
     finally:
@@ -1308,4 +1314,93 @@ async def test_enabling_a_binding_wakes_held_wakes_when_the_caller_is_cancelled_
         assert (await message_state(host.ledger, wake_id))["outcome"] == "replied"
     finally:
         gate.set()
+        await host.shutdown()
+
+
+
+@pytest.mark.asyncio
+async def test_an_interrupted_claim_is_resumed_whole_even_when_its_notice_could_not_be_claimed_alone(
+    tmp_path: Path,
+) -> None:
+    """A notice that rode along stays with its claim when its binding is off: it ends with the claim,
+    and is never given to the model on its own later."""
+    root = tmp_path / "host"
+    now = [_START]
+    turns = _Turns(record="full")
+    host = await _open_host(root, now, turns)
+    try:
+        notice_text = "Approval Qwhole001 (note) resolved: approved."
+        a = await store_message(host.ledger, external_message_id="m_whole_a", text="a with a notice",
+                                lease_token="tok_whole", interruptions=1, created_at=now[0], **_DM_COMMON)
+        n = await store_message(host.ledger, external_message_id="approval_resolved:Qwhole001", direction="system",
+                                text=notice_text, lease_token="tok_whole", interruptions=1, created_at=now[0],
+                                **_DM_COMMON)
+        await _seed_record(root, host, [
+            f"[Governance updates]{chr(10)}{notice_text}{chr(10)}{chr(10)}{_DM_INTRO}{chr(10)}[M{a}] 10001: a with a notice"
+        ])
+        await host.channel_adapter.bind_plugin_platform("qq-bridge", "qq", enabled=False)
+        await host.channel_adapter.kick_pending_channels()
+        await host.channel_adapter.drain_pending_dispatches()
+        for msg_id in (a, n):
+            assert (await message_state(host.ledger, msg_id))["status"] == "done"
+        await host.channel_adapter.bind_plugin_platform("qq-bridge", "qq", enabled=True)
+        await host.channel_adapter.drain_pending_dispatches()
+        assert not any(notice_text in prompt for prompt in turns.prompts)
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_claim_with_an_earlier_notice_is_recognised_after_a_second_interruption(
+    tmp_path: Path,
+) -> None:
+    """Given again after a first restart (with a notice older than its message), cut off again: the
+    second restart finds that prompt and only continues."""
+    root = tmp_path / "host"
+    now = [_START]
+    turns1 = _Turns(block=True, record="full")
+    host1 = await _open_host(root, now, turns1)
+    notice_text = "Approval Qmixed001 (note) resolved: approved."
+    await store_message(host1.ledger, external_message_id="approval_resolved:Qmixed001", direction="system",
+                        text=notice_text, lease_token="tok_mixed", interruptions=1, created_at=now[0], **_DM_COMMON)
+    a = await store_message(host1.ledger, external_message_id="m_mixed_a", text="the message itself",
+                            lease_token="tok_mixed", interruptions=1, created_at=now[0], **_DM_COMMON)
+    # The first resume: nothing recorded, so the batch (message and notice) is given and recorded.
+    await host1.channel_adapter.kick_pending_channels()
+    await _wait_for(turns1.started)
+    assert len(turns1.prompts) == 1 and "the message itself" in turns1.prompts[0]
+    assert notice_text in turns1.prompts[0]
+
+    turns2 = _Turns(record="full")
+    host2 = await _restart(host1, root, now, turns2)
+    try:
+        assert turns2.prompts == [CHANNEL_TURN_INTERRUPTED_NOTICE]
+        assert (await message_state(host2.ledger, a))["outcome"] == "replied"
+    finally:
+        await host2.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_claim_whose_first_message_expired_is_still_recognised(tmp_path: Path) -> None:
+    """The retention ends the claim's first message before the restart: the rest still finds the prompt
+    they were given with, continues, and the expired message is not given again."""
+    root = tmp_path / "host"
+    now = [_START]
+    turns = _Turns(record="full")
+    host = await _open_host(root, now, turns)
+    try:
+        old = now[0] - float(settings.MESSENGER_OUTBOX_TTL_SECONDS) - 60.0
+        a = await store_message(host.ledger, external_message_id="m_old_a", text="old first", lease_token="tok_old",
+                                interruptions=1, created_at=old, **_DM_COMMON)
+        b = await store_message(host.ledger, external_message_id="m_new_b", text="newer second",
+                                lease_token="tok_old", interruptions=1, created_at=now[0], **_DM_COMMON)
+        await _seed_record(root, host, [
+            chr(10).join([_DM_INTRO, f"[M{a}] 10001: old first", f"[M{b}] 10001: newer second"])
+        ])
+        await host.channel_adapter.kick_pending_channels()
+        await host.channel_adapter.drain_pending_dispatches()
+        assert turns.prompts == [CHANNEL_TURN_INTERRUPTED_NOTICE]
+        assert (await message_state(host.ledger, a))["outcome"] == "interrupted"
+        assert (await message_state(host.ledger, b))["outcome"] == "replied"
+    finally:
         await host.shutdown()
