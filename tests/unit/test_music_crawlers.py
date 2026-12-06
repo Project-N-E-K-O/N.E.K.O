@@ -2342,3 +2342,30 @@ async def test_a_dead_link_of_one_version_does_not_hide_another():
         )
     assert response['success'] is True
     assert [r['name'] for r in response['data']] == ['One (Live)']
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_strict_title_request_keeps_the_exact_title_first_after_the_final_reorder():
+    rows = [
+        {'name': 'D.I.S.C.O. (Live)', 'artist': 'Ottawan', 'url': 'https://example.test/live'},
+        {'name': 'DISCO', 'artist': 'Ottawan', 'url': 'https://example.test/exact'},
+    ]
+
+    def crawler(result):
+        mock = MagicMock()
+        mock._cookie_invalid = False
+        mock.search = AsyncMock(return_value=result)
+        return mock
+
+    crawlers = {name: crawler([]) for name in ('netease', 'qqmusic', 'soundcloud', 'fma', 'bandcamp')}
+    crawlers['itunes'] = crawler(rows)
+    with (
+        patch('utils.music_crawlers.get_music_crawlers', return_value=crawlers),
+        patch('utils.music_crawlers.is_china_region', return_value=False),
+    ):
+        response = await fetch_music_content(
+            'D.I.S.C.O.', limit=2, requested_song='D.I.S.C.O.',
+            bypass_recommendation_dedupe=True, strict_title=True,
+        )
+    assert [r['name'] for r in response['data']] == ['DISCO', 'D.I.S.C.O. (Live)']
