@@ -461,6 +461,7 @@ class NekoPowerHost:
         self.governance.set_hooks(
             on_owner_notify=self.channel_adapter.deliver_governance_notice,
             on_requester_wake=self.channel_adapter.wake_after_approval,
+            on_budget_changed=self.channel_adapter.kick_pending_channels,
         )
         self.task_agents.set_cross_session_hooks(
             memory_bridge=self.memory_bridge,
