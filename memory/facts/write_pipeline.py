@@ -41,6 +41,17 @@ from ._shared import (
 _EVENT_WHEN_KEYS = frozenset({'start', 'end', 'offset', 'unit'})
 
 
+def _says_no_time(raw) -> bool:
+    """An event_when that means "no time" (null, empty, all-null bounds) rather than a broken one."""
+    if raw is None or raw == [] or raw == {}:
+        return True
+    if isinstance(raw, str):
+        return raw.strip().lower() in ('', 'null', 'none')
+    if isinstance(raw, dict):
+        return all(value is None for value in raw.values())
+    return False
+
+
 class WritePipelineMixin:
     # Source-tier whitelist. 'user_observation' = ground truth from path A user messages;
     # 'ai_disclosure' = path B AI disclosures/screen context (lower trust tier);
@@ -1052,7 +1063,7 @@ class WritePipelineMixin:
                 # guarantees event_start_at. end_at is optional (facts mostly describe immediate
                 # observations without explicit end).
                 event_when_raw = normalize_event_when(fact.get('event_when'))
-                if event_when_raw is None and fact.get('event_when') not in (None, {}, '', 'null'):
+                if event_when_raw is None and not _says_no_time(fact.get('event_when')):
                     # Unreadable even in the flattened shape: stored without an event time.
                     # Only its shape is logged: the model can put conversation text in
                     # the keys too, so only the schema's own key names are printed.

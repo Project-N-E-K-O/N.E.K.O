@@ -166,9 +166,27 @@ def normalize_event_when(raw: object) -> dict | None:
 def _event_bound(raw: dict, key: str) -> dict | None:
     value = raw.get(key)
     spec = _validate_offset_spec(value)
-    if spec is None and isinstance(value, (int, float, str)) and not isinstance(value, bool):
-        spec = _validate_offset_spec({'offset': value, 'unit': raw.get('unit')})
+    offset = _whole_number(value) if spec is None else None
+    if offset is not None:
+        spec = _validate_offset_spec({'offset': offset, 'unit': raw.get('unit')})
     return spec
+
+
+def _whole_number(value: object) -> int | None:
+    """A flattened offset: a whole number, written as one or as text. A
+    fraction ("-0.5 day") is refused rather than cut down to a different day."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    if isinstance(value, str):
+        try:
+            value = float(value.strip())
+        except ValueError:
+            return None
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return None
 
 
 def _offset_to_iso(anchor_iso: str, spec: dict | None) -> str | None:

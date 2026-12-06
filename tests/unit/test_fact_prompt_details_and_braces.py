@@ -51,6 +51,30 @@ def test_rerank_prompt_reaches_the_model_with_single_braces(lang):
     assert '[{"id": "persona.master.xxx"}' in prompt, lang
 
 
+@pytest.mark.asyncio
+async def test_legacy_dedup_keeps_a_fact_that_quotes_a_placeholder(monkeypatch):
+    """The one-time legacy dedup renders in one pass too: a fact quoting
+    "{COUNT}" reaches the model as written."""
+    from app.memory_server import legacy_dedup as route
+
+    prompts: list[str] = []
+
+    async def _capture(prompt, name, **_kwargs):
+        prompts.append(prompt)
+        return [{"index": 0, "action": "keep_both"}]
+
+    monkeypatch.setattr(route.runtime, "fact_store", MagicMock(_allm_call_with_retries=_capture), raising=False)
+    monkeypatch.setattr("utils.language_utils.get_global_language_full", lambda: "zh-CN")
+    rows = {"a": {"text": "小满说模板里的 {COUNT} 要换成数字"}, "b": {"text": "小满在写模板"}}
+    batch = [{"candidate": "a", "existing": "b", "evidence": "0.9"}]
+
+    result = await route._arbitrate(NAME, batch, rows)
+
+    assert result == {"a|b": "keep_both"}
+    assert "模板里的 {COUNT} 要换成数字" in prompts[0]
+    assert "{{" not in prompts[0] and "{PAIRS}" not in prompts[0]
+
+
 # ── flattened event_when ──
 
 
@@ -64,6 +88,8 @@ def test_rerank_prompt_reaches_the_model_with_single_braces(lang):
     ({"start": "-2", "unit": "week"}, {"start": {"offset": -2, "unit": "week"}, "end": None}),
     ({"start": {"offset": -1, "unit": "day"}, "end": None},
      {"start": {"offset": -1, "unit": "day"}, "end": None}),
+    ({"start": -1.0, "unit": "day"}, {"start": {"offset": -1, "unit": "day"}, "end": None}),
+    ({"start": "-1.0", "unit": "day"}, {"start": {"offset": -1, "unit": "day"}, "end": None}),
 ])
 def test_flattened_event_when_keeps_its_meaning(raw, expected):
     from memory.temporal import normalize_event_when
@@ -77,6 +103,8 @@ def test_flattened_event_when_keeps_its_meaning(raw, expected):
     {"start": True, "unit": "day"},
     {"start": 3, "unit": "fortnight"},
     {"start": -2026, "unit": "year"},
+    {"start": -0.5, "unit": "day"},  # a fraction is not cut down to a different day
+    {"start": "-1.5", "unit": "week"},
     None,
 ])
 def test_unreadable_event_when_is_still_dropped(raw):
@@ -131,6 +159,20 @@ async def test_an_unreadable_event_when_is_logged_without_the_fact_text(tmp_path
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("no_time", [{"start": None, "end": None}, [], "none", "null", ""])
+async def test_an_event_when_that_means_no_time_is_not_logged(tmp_path, caplog, no_time):
+    store = _store(tmp_path)
+
+    with caplog.at_level(logging.WARNING):
+        created = await store._apersist_new_facts(NAME, [
+            {"text": "小满喜欢喝冰美式", "importance": 6, "entity": "master", "event_when": no_time},
+        ], semantic_dedup=False)
+
+    assert created[0]["event_when_raw"] is None
+    assert not [r for r in caplog.records if "event_when 无法解析" in r.getMessage()]
+
+
+@pytest.mark.asyncio
 async def test_model_text_in_event_when_keys_stays_out_of_the_log(tmp_path, caplog):
     """A model can write conversation text as a key; only the schema's own key names are logged."""
     store = _store(tmp_path)
@@ -161,6 +203,10 @@ _THAT_DAY = {
     'es': '"ese día", "esa noche", "al día siguiente", "la noche anterior"',
     'pt': '"naquele dia", "naquela noite", "no dia seguinte", "na noite anterior"',
 }
+_NEXT_WEEKDAY = {
+    'zh': '下周三', 'zh-TW': '下週三', 'en': 'next Wednesday', 'ja': '来週の水曜', 'ko': '다음 주 수요일',
+    'ru': 'в следующую среду', 'es': 'el próximo miércoles', 'pt': 'na próxima quarta',
+}
 _NEXT_TIME = {
     'zh': '"下次""以后""改天"这类没定日子的将来', 'zh-TW': '「下次」「以後」「改天」這類沒定日子的將來',
     'en': 'a future with no set day', 'ja': '日の決まっていない先の話', 'ko': '날짜가 정해지지 않은 미래',
@@ -177,6 +223,8 @@ def test_extraction_prompts_do_not_fill_in_details_or_keep_relative_words(table,
 
     assert head.count(_NO_FILL[lang]) == 1, (table, lang)
     assert _THAT_DAY[lang] in head, (table, lang)
+    rule = next(line for line in head.splitlines() if _THAT_DAY[lang] in line)
+    assert _NEXT_WEEKDAY[lang] not in rule, "去掉「下周三」会丢掉星期几，不列为要去掉的词"
     assert text.count(OPEN) == 1 and text.count(CLOSE) == 1
 
 

@@ -139,7 +139,11 @@ async def _arbitrate(name, batch, rows):
                       f" | existing: {json.dumps(rows[pair['existing']]['text'], ensure_ascii=False)} | {pair['evidence']}"
                       for index, pair in enumerate(batch))
     language = _detect_fact_dedup_prompt_language(lines, ui_language=get_global_language_full())
-    prompt = get_fact_dedup_prompt(language).replace('{PAIRS}', lines).replace('{COUNT}', str(len(batch)))
+    from utils.prompt_fence import fence_safe, render_prompt_template
+    # One pass, as memory/fact_dedup.py renders it: a fact quoting "{COUNT}" stays as written.
+    prompt = render_prompt_template(
+        get_fact_dedup_prompt(language), {'PAIRS': fence_safe(lines), 'COUNT': str(len(batch))},
+    )
     from utils.tokenize import acount_tokens
     if await acount_tokens(prompt) > PROMPT_TOKEN_BUDGET:
         if len(batch) == 1:
