@@ -78,3 +78,57 @@ async def test_messages_probes_and_tool_queries_take_the_query_form(tmp_path, fa
         assert not set(embedder.cards) & set(embedder.queries)
     finally:
         await service.stop()
+
+
+class HalfForm(FakeEmbedder):
+    """Offers one query entry only; records what the card entries embedded."""
+
+    def __init__(self, entry):
+        super().__init__()
+        self.generic: list[str] = []
+        self.query: list[str] = []
+        setattr(self, entry, self._query_entry(entry))
+
+    def _query_entry(self, entry):
+        async def one(text):
+            self.query.append(text)
+            return self.vector(text)
+
+        async def many(texts):
+            self.query.extend(texts)
+            return [self.vector(text) for text in texts]
+
+        return one if entry == "embed_query" else many
+
+    async def embed(self, text):
+        self.generic.append(text)
+        return self.vector(text)
+
+    async def embed_batch(self, texts):
+        self.generic.extend(texts)
+        return [self.vector(text) for text in texts]
+
+
+@pytest.mark.parametrize("entry", ["embed_query", "embed_queries"])
+async def test_one_query_entry_alone_leaves_message_and_probes_in_the_card_form(tmp_path, fast_indexer, entry):  # noqa: F811
+    embedder = HalfForm(entry)
+    service = await _started(tmp_path, embedder)
+    try:
+        await _import(service, _pack())
+        await service.set_pack_auto_context("demo-memes", True)
+        for _ in range(300):
+            listed = await service.list_packs()
+            if service._vectors is not None and all(p["vector_state"] == "complete" for p in listed):
+                break
+            await asyncio.sleep(0.02)
+        text = "今天好热啊，空调都不管用"
+        for _ in range(100):
+            await service.turn_context(text=text)
+            if service._calibration.probes(embedder.model_id()) is not None:
+                break
+            await asyncio.sleep(0.01)
+        assert service._calibration.probes(embedder.model_id()) is not None
+        assert embedder.query == []
+        assert text in embedder.generic and set(PROBES) <= set(embedder.generic)
+    finally:
+        await service.stop()

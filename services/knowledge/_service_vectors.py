@@ -33,6 +33,20 @@ from typing import TypeVar
 
 _T = TypeVar("_T")
 
+
+def _query_form(embedder: Any) -> tuple[Callable[[str], Any], Callable[[list[str]], Any]]:
+    """The entries a message and the probes are embedded with, always as a pair.
+
+    The query form (``embed_query`` / ``embed_queries``) only when the
+    embedder offers both; otherwise both take the card form (``embed`` /
+    ``embed_batch``), so a message is never scored against bars measured
+    in the other form.
+    """
+    one, many = getattr(embedder, "embed_query", None), getattr(embedder, "embed_queries", None)
+    if callable(one) and callable(many):
+        return one, many
+    return embedder.embed, embedder.embed_batch
+
 class _KnowledgeVectorsMixin:
     def _embedding_state(self) -> str:
         if self.embedder is None:
@@ -311,15 +325,14 @@ class _KnowledgeVectorsMixin:
         """
         if len(self._query_embeddings) >= limit:
             return None
+        if probe_model_id is not None and self.embedder is None:
+            return None
+        embed_one, embed_many = _query_form(self.embedder)
         if probe_model_id is not None:
-            if self.embedder is None:
-                return None
-            # The probes take the message's form (``embed_query``): the bars
-            # measured with them only hold for vectors of that form.
-            self._calibration.ensure_probes(
-                probe_model_id, getattr(self.embedder, "embed_queries", self.embedder.embed_batch),
-            )
-        task = asyncio.create_task(getattr(self.embedder, "embed_query", self.embedder.embed)(text))
+            # The probes take the message's form: the bars measured with them
+            # only hold for vectors of that form.
+            self._calibration.ensure_probes(probe_model_id, embed_many)
+        task = asyncio.create_task(embed_one(text))
         task.add_done_callback(_consume)
         self._query_embeddings.add(task)
         task.add_done_callback(self._query_embeddings.discard)
