@@ -40,7 +40,6 @@ import io
 import json
 import logging
 import os
-import time
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request, Depends
@@ -48,7 +47,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel
 
-from models import TelemetrySubmission, SubmitResponse, model_to_dict, model_to_json, model_from_json
+from models import TelemetrySubmission, SubmitResponse, model_to_dict, model_from_json
 from security import verify_signature, verify_timestamp, RateLimiter, DEFAULT_HMAC_SECRET
 from storage import TelemetryStorage, normalize_steam_id, normalize_device_hw
 

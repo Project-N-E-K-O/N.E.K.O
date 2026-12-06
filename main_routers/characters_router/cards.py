@@ -1077,7 +1077,6 @@ async def import_character_card(
             if not is_neko_file:
                 model_dir = extract_path / 'model'
                 if model_dir.exists() and model_dir.is_dir():
-                    model_type = metadata.get('model_type', 'live2d')
                     pngtuber_rel_map = await asyncio.to_thread(
                         _copy_imported_pngtuber_assets,
                         model_dir,

@@ -2023,7 +2023,7 @@ async def upload_file_to_model(model_name: str, file: UploadFile = File(...), fi
             return JSONResponse(status_code=400, content={"success": False, "error": "文件内容不是有效的 JSON 格式"})
 
         # Find model directory.
-        model_dir, _url_prefix = _resolve_safe_model_directory(model_name)
+        model_dir, _ = _resolve_safe_model_directory(model_name)
         if not model_dir or not os.path.exists(model_dir):
             return JSONResponse(status_code=404, content={"success": False, "error": "模型目录不存在"})
 
@@ -2132,7 +2132,7 @@ def delete_model(model_name: str):
         from services.model_workshop import runtime as model_workshop
         config_mgr = get_config_manager()
         # Find model directory.
-        model_dir, _url_prefix = _resolve_safe_model_directory(model_name)
+        model_dir, _ = _resolve_safe_model_directory(model_name)
         
         # If find_model_directory fails, search user-import directory directly as deletion fallback.
         if not model_dir or not os.path.exists(model_dir):
@@ -2148,7 +2148,6 @@ def delete_model(model_name: str):
                         and os.path.normcase(fallback_real) != os.path.normcase(live2d_real)
                     ):
                         model_dir = str(fallback_dir)
-                        _url_prefix = '/user_live2d'
                         logger.info(f"通过降级路径找到用户模型: {model_dir}")
             except Exception as e:
                 logger.warning(f"降级查找用户模型时出错: {e}")

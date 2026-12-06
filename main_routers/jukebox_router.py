@@ -41,11 +41,11 @@ import tempfile
 from contextlib import ExitStack, contextmanager
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import List, Optional
 from dataclasses import dataclass, asdict
 
 from fastapi import APIRouter, File, Form, UploadFile, HTTPException, Response
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
@@ -408,15 +408,6 @@ class JukeboxConfig:
     
     def _load_config(self) -> dict:
         """Load the config file, merging user config with the bundled config."""
-        # Default configuration.
-        default_config = {
-            "version": "1.0",
-            "songs": {},
-            "actions": {},
-            "bindings": {},
-            "md5Index": {"songs": {}, "actions": {}}
-        }
-
         # Load user configuration.
         user_config = {}
         if self.config_file.exists():

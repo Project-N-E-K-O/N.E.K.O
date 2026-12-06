@@ -132,7 +132,6 @@ MUSIC_PROXY_CACHE = TTLCache(
 
 STREAMING_SIZE_THRESHOLD = 10 * 1024 * 1024  # Stream files above 10MB
 MAX_MUSIC_SIZE = 50 * 1024 * 1024
-PLAYABLE_BINARY_CONTENT_TYPES = {'application/octet-stream', 'binary/octet-stream'}
 
 
 class _MusicStreamLimitExceeded(RuntimeError):
