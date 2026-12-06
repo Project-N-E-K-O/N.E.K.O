@@ -6,7 +6,6 @@ import asyncio
 import inspect
 import logging
 from collections import OrderedDict, deque
-from typing import Any
 
 from plugin.sdk.shared.contracts.conversations import (
     ConversationChange,

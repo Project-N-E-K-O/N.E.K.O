@@ -9,9 +9,8 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Protocol, cast
 
-from plugin.sdk.shared.core._facade import AsyncResultFacadeTemplate
 from plugin.sdk.shared.core.types import JsonValue, LoggerLike
 from plugin.sdk.shared.logging import get_plugin_logger
 from plugin.sdk.shared.models import Err, Ok, Result

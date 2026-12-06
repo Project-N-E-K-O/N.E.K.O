@@ -1,7 +1,5 @@
 from ctypes import *
-from enum import Enum
 
-import steamworks.util 		as util
 from steamworks.enums 		import *
 from steamworks.structs 	import *
 from steamworks.exceptions 	import *

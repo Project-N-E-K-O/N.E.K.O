@@ -10,24 +10,16 @@ Capabilities:
 from __future__ import annotations
 
 import asyncio
-import base64
-from collections.abc import Awaitable, Callable
 import dataclasses
-import errno
-import hashlib
-import hmac
-import ipaddress
 import json
 import re
 import secrets
 import threading
 import time
-import tomllib
-from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any, Iterable, Literal, TYPE_CHECKING, get_args
-from urllib.parse import quote, urlparse, urlencode
-from uuid import NAMESPACE_URL, UUID, uuid5
+from typing import Annotated, Any, Literal, TYPE_CHECKING
+from urllib.parse import quote, urlencode
+from uuid import UUID
 
 if TYPE_CHECKING:
     import httpx
@@ -44,7 +36,7 @@ from plugin.server.application.plugins.capability_analysis_service import (
 )
 from plugin.server.application.plugin_cli import get_plugin_cli_service
 from plugin.logging_config import get_logger
-from plugin.core.plugin_layout import PluginLayout, resolve_plugin_layout
+from plugin.core.plugin_layout import resolve_plugin_layout
 from plugin.core.package_limits import MAX_PLUGIN_PACKAGE_BYTES
 from plugin.utils.http_imports import ensure_httpx, load_httpx
 from plugin.server.infrastructure.package_download import (
@@ -78,7 +70,6 @@ from plugin.server.application.install_source import (
 )
 from plugin.server.application.install_source.scanner import PluginDirectoryScanner
 from plugin.server.application.plugin_cli.paths import PluginCliPathPolicy
-from plugin.server.application.plugins.operation_lock import serialized_plugin_operation
 from plugin.server.application.plugins.permission_service import (
     bind_entry_permission_source,
 )
@@ -89,7 +80,6 @@ from plugin.server.application.plugins.installation_transactions import (
     manual_takeover_snapshot_sha256,
     replace_plugin,
 )
-from plugin.server.application.plugins.source_switch import SourceSwitchError
 from plugin.server.domain.errors import ServerDomainError
 from plugin.settings import (
     MARKET_API_URL,

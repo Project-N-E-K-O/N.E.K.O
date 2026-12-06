@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import atexit
 import asyncio
-import os
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, AsyncIterator, Coroutine, Protocol, TYPE_CHECKING, runtime_checkable
