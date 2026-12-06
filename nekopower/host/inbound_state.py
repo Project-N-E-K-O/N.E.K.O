@@ -112,8 +112,9 @@ def backfill_inbound_state_conn(conn: sqlite3.Connection, *, now: float) -> None
 
     Rows still marked ``dispatch_pending=1`` become ``pending``; the rest keep ``done``.
     Messages listed in a still-pending ``dialogue_turn`` / ``group_prefilter`` card's
-    ``waiting_msg_ids`` are parked under that card (one already past its expiry ends them
-    when the expiry sweep closes it, ``approval_expired``), and messages covered by an
+    ``waiting_msg_ids`` are parked under that card, a card still in force first (one already
+    past its expiry ends them when the expiry sweep closes it, ``approval_expired``, so it only
+    takes the messages no card in force lists), and messages covered by an
     approved grant that was not consumed yet carry the approval on their row.
     """
     conn.execute(
@@ -124,7 +125,8 @@ def backfill_inbound_state_conn(conn: sqlite3.Connection, *, now: float) -> None
     card_rows = conn.execute(
         "SELECT id, action_kind, payload_json FROM approval_requests "
         "WHERE status = 'pending' AND action_kind IN ('dialogue_turn', 'group_prefilter') "
-        "ORDER BY created_at ASC"
+        "ORDER BY (expires_at > ?) DESC, created_at ASC",
+        (now,),
     ).fetchall()
     for card in card_rows:
         try:

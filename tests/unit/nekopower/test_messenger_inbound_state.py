@@ -11,15 +11,16 @@ import asyncio
 import contextlib
 import json
 import sqlite3
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from config.prompts.prompts_messenger import CHANNEL_TURN_INTERRUPTED_NOTICE
+from config.prompts.prompts_messenger import CHANNEL_INCOMING_INTRO_TEMPLATE, CHANNEL_TURN_INTERRUPTED_NOTICE
 from nekopower.host.channel import DialogueTurnResult
 from nekopower.host.channel_adapter import _channel_storage_key
-from nekopower.host.governance import GovernanceEngine
+from nekopower.host.governance import GovernanceEngine, _period_window_end
 from nekopower.host.inbound_state import INBOUND_STATE_COLUMNS
 from nekopower.host.ledger import Ledger
 from nekopower.host.memory_bridge import MemoryBridge
@@ -34,6 +35,8 @@ from tests.unit.nekopower.messenger_dispatch_helpers import (
 
 _START = 1_800_000_000.0  # Fri 2027-01-15 08:00:00 UTC
 _DM_SLUG = _channel_storage_key("Xiao8", "ext_qq_dm", "10001")
+# The line the prompt builder puts above a batch's messages in this test's DM.
+_DM_INTRO = CHANNEL_INCOMING_INTRO_TEMPLATE.format(chat_type="dm", platform="qq")
 
 
 class _Bridge(MemoryBridge):
@@ -346,6 +349,7 @@ async def test_ledger_v20_derives_inbound_state_from_the_legacy_columns(tmp_path
     granted = await store_message(ledger, external_message_id="l_granted", text="approved", **common)
     finished = await store_message(ledger, external_message_id="l_done", text="finished", **common)
     expired_card = await store_message(ledger, external_message_id="l_old_card", text="old card", **common)
+    both_cards = await store_message(ledger, external_message_id="l_both", text="on two cards", **common)
     await ledger.close()
 
     # Turn it into a real v19 ledger: none of the new indexes or columns, legacy columns and payloads filled.
@@ -365,7 +369,7 @@ async def test_ledger_v20_derives_inbound_state_from_the_legacy_columns(tmp_path
             "action_kind, target_scope, ultra_high_risk_category, payload_json, reason, evidence_ref, "
             "evidence_excerpt, status, created_at, expires_at) "
             "VALUES (?, 'action', 'Xiao8', 'slug_legacy', '', ?, 'slug_legacy', '', ?, '', '', '', 'pending', ?, ?)",
-            ("Qlive0001", "dialogue_turn", json.dumps({"tool": "dialogue_turn", "waiting_msg_ids": [parked]}),
+            ("Qlive0001", "dialogue_turn", json.dumps({"tool": "dialogue_turn", "waiting_msg_ids": [parked, both_cards]}),
              _START - 30, _START + 3600),
         )
         conn.execute(
@@ -373,7 +377,8 @@ async def test_ledger_v20_derives_inbound_state_from_the_legacy_columns(tmp_path
             "action_kind, target_scope, ultra_high_risk_category, payload_json, reason, evidence_ref, "
             "evidence_excerpt, status, created_at, expires_at) "
             "VALUES (?, 'action', 'Xiao8', 'slug_legacy', '', ?, 'slug_legacy', '', ?, '', '', '', 'pending', ?, ?)",
-            ("Qgone0001", "group_prefilter", json.dumps({"tool": "group_prefilter", "waiting_msg_ids": [expired_card]}),
+            ("Qgone0001", "group_prefilter",
+             json.dumps({"tool": "group_prefilter", "waiting_msg_ids": [expired_card, both_cards]}),
              _START - 90_000, _START - 3600),
         )
         conn.execute(
@@ -401,6 +406,8 @@ async def test_ledger_v20_derives_inbound_state_from_the_legacy_columns(tmp_path
         # Under a card past its expiry the message waits for the expiry sweep, which ends it (T4b).
         s_old = await message_state(reopened, expired_card)
         assert s_old["status"] == "awaiting_approval" and s_old["approval_id"] == "Qgone0001"
+        # Listed on an older expired card and on one still in force: it waits on the one in force.
+        assert (await message_state(reopened, both_cards))["approval_id"] == "Qlive0001"
         await GovernanceEngine(reopened, clock=lambda: _START).expire_stale_approvals()
         s_old = await message_state(reopened, expired_card)
         assert s_old["status"] == "done" and s_old["outcome"] == "approval_expired"
@@ -686,10 +693,14 @@ async def test_each_interrupted_claim_resumes_as_itself_and_replies_to_its_inbou
         session_dir.mkdir(parents=True, exist_ok=True)
         await host.ledger.update_session(session.id, session_dir=str(session_dir))
         lines = [
-            # An older prompt that mentions B in the middle of a line does not count as B's turn.
+            # Older prompts that mention B do not count as B's turn: in the middle of a line, or
+            # as a whole line of the same shape inside an older message's text.
             {"type": "message", "message": {"role": "user",
                                             "content": f"[M1] 10001: earlier, quoting [M{b_id}] 10001: something"}},
-            {"type": "message", "message": {"role": "user", "content": f"[M{a_id}] 10001: first claim text"}},
+            {"type": "message", "message": {"role": "user", "content": chr(10).join(
+                [_DM_INTRO, "[M2] 10001: earlier", f"[M{b_id}] 10001: second claim text"])}},
+            {"type": "message", "message": {"role": "user",
+                                            "content": f"{_DM_INTRO}{chr(10)}[M{a_id}] 10001: first claim text"}},
             {"type": "message", "message": {"role": "toolResult", "toolName": "search_channel_messages",
                                             "content": f"[M{b_id}] 10001: second claim text"}},
         ]
@@ -795,7 +806,8 @@ async def test_a_host_raise_lasts_until_its_window_ends_and_cannot_be_approved_a
         assert len(second) == 1
         now[0] = 1_800_057_600.0 + 60.0
         refused = await host.governance.resolve_approval_desktop(second[0]["id"], "once")
-        assert refused is None or refused.get("ok") is False or refused.get("status") != "approved"
+        assert refused is None
+        assert [c["status"] for c in await _host_raise_cards(host) if c["id"] == second[0]["id"]] != ["approved"]
         assert await host.ledger.run(
             lambda conn: conn.execute(
                 "SELECT COUNT(*) FROM limit_bonuses WHERE approval_id = ?", (second[0]["id"],)
@@ -829,7 +841,8 @@ async def test_two_interrupted_claims_parked_under_one_card_resume_apart_once_ap
         session_dir.mkdir(parents=True, exist_ok=True)
         await host.ledger.update_session(session.id, session_dir=str(session_dir))
         (session_dir / "transcript.jsonl").write_text(
-            json.dumps({"type": "message", "message": {"role": "user", "content": f"[M{a_id}] 10001: parked first"}})
+            json.dumps({"type": "message", "message": {"role": "user",
+                                                        "content": f"{_DM_INTRO}{chr(10)}[M{a_id}] 10001: parked first"}})
             + chr(10),
             encoding="utf-8",
         )
@@ -1045,4 +1058,254 @@ async def test_a_host_raise_card_with_no_approved_message_waiting_says_the_raise
         assert "0 approved message" not in reason
         assert "applies to the messages that come after" in reason
     finally:
+        await host.shutdown()
+
+
+
+async def _seed_record(root: Path, host: NekoPowerHost, prompts: list[str]) -> None:
+    """Bind the DM's session and write ``prompts`` into its record as given user prompts."""
+    _binding, session, _created = await host.ledger.bind_channel_session("Xiao8", "ext_qq_dm", "10001")
+    session_dir = root / "dialogue_sessions" / session.id
+    session_dir.mkdir(parents=True, exist_ok=True)
+    await host.ledger.update_session(session.id, session_dir=str(session_dir))
+    (session_dir / "transcript.jsonl").write_text(
+        "".join(
+            json.dumps({"type": "message", "message": {"role": "user", "content": p}}) + chr(10) for p in prompts
+        ),
+        encoding="utf-8",
+    )
+
+
+_DM_COMMON: dict[str, Any] = {
+    "channel_slug": _DM_SLUG, "plugin_id": "qq-bridge", "platform": "qq", "chat_type": "dm",
+    "external_chat_id": "10001", "sender_id": "10001", "lanlan_name": "Xiao8",
+}
+
+
+@pytest.mark.asyncio
+async def test_a_resumed_claim_cut_off_again_in_admission_still_resumes_as_itself(tmp_path: Path) -> None:
+    """Interrupted once, cut off again before the model ran: its rows still go back together, under one note."""
+    root = tmp_path / "host"
+    now = [_START]
+    turns = _Turns(record="full")
+    host = await _open_host(root, now, turns)
+    try:
+        running = {"status": "running", "stage": "admission", "lease_host": "an-earlier-host", "interruptions": 1,
+                   "next_attempt_at": now[0] + 600, "created_at": now[0]}
+        a1 = await store_message(host.ledger, external_message_id="m_a1", text="first of a", lease_token="tok_a2",
+                                 **_DM_COMMON, **running)
+        a2 = await store_message(host.ledger, external_message_id="m_a2", text="second of a", lease_token="tok_a2",
+                                 **_DM_COMMON, **running)
+        b = await store_message(host.ledger, external_message_id="m_b", text="only of b", lease_token="tok_b2",
+                                **_DM_COMMON, **running)
+        await _seed_record(root, host, [chr(10).join([_DM_INTRO, f"[M{a1}] 10001: first of a",
+                                                      f"[M{a2}] 10001: second of a"])])
+        await host.channel_adapter.recover_pending_inbound()
+        await host.channel_adapter.drain_pending_dispatches()
+        assert turns.prompts[0] == CHANNEL_TURN_INTERRUPTED_NOTICE
+        assert len(turns.prompts) == 2
+        assert "only of b" in turns.prompts[1] and "of a" not in turns.prompts[1]
+        for msg_id in (a1, a2, b):
+            assert (await message_state(host.ledger, msg_id))["outcome"] == "replied"
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_interrupted_rows_without_a_token_resume_one_by_one(tmp_path: Path) -> None:
+    """An empty token is no claim identity: two such rows are never resumed as one batch."""
+    root = tmp_path / "host"
+    now = [_START]
+    turns = _Turns(record="full")
+    host = await _open_host(root, now, turns)
+    try:
+        x = await store_message(host.ledger, external_message_id="m_x", text="x text", lease_token="",
+                                interruptions=1, created_at=now[0], **_DM_COMMON)
+        y = await store_message(host.ledger, external_message_id="m_y", text="y text", lease_token="",
+                                interruptions=1, created_at=now[0], **_DM_COMMON)
+        await _seed_record(root, host, [f"{_DM_INTRO}{chr(10)}[M{x}] 10001: x text"])
+        await host.channel_adapter.kick_pending_channels()
+        await host.channel_adapter.drain_pending_dispatches()
+        assert turns.prompts[0] == CHANNEL_TURN_INTERRUPTED_NOTICE
+        assert len(turns.prompts) == 2 and "y text" in turns.prompts[1]
+        for msg_id in (x, y):
+            assert (await message_state(host.ledger, msg_id))["outcome"] == "replied"
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_an_interrupted_claim_resumes_with_rows_past_the_scan_window(tmp_path: Path) -> None:
+    """A notice that rode along with A and sits behind many pending messages resumes with A, not alone."""
+    root = tmp_path / "host"
+    now = [_START]
+    turns = _Turns(record="full")
+    host = await _open_host(root, now, turns)
+    try:
+        a = await store_message(host.ledger, external_message_id="m_scan_a", text="a before the crowd",
+                                lease_token="tok_scan", interruptions=1, created_at=now[0], **_DM_COMMON)
+        for i in range(199):
+            await store_message(host.ledger, external_message_id=f"m_crowd_{i}", text=f"crowd {i}",
+                                created_at=now[0], **_DM_COMMON)
+        notice_text = "Approval Qscan0001 (note) resolved: approved."
+        n = await store_message(host.ledger, external_message_id="approval_resolved:Qscan0001", direction="system",
+                                text=notice_text, lease_token="tok_scan", interruptions=1, created_at=now[0],
+                                **_DM_COMMON)
+        await _seed_record(root, host, [
+            f"[Governance updates]{chr(10)}{notice_text}{chr(10)}{chr(10)}{_DM_INTRO}{chr(10)}[M{a}] 10001: a before the crowd"
+        ])
+        await host.channel_adapter.kick_pending_channels()
+        await host.channel_adapter.drain_pending_dispatches()
+        assert turns.prompts[0] == CHANNEL_TURN_INTERRUPTED_NOTICE
+        assert not any(notice_text in prompt for prompt in turns.prompts)
+        for msg_id in (a, n):
+            assert (await message_state(host.ledger, msg_id))["outcome"] == "replied"
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_turn_takes_along_only_due_never_interrupted_notices(tmp_path: Path) -> None:
+    """A notice of an interrupted batch and one waiting for its retry are not taken into another turn."""
+    now = [_START]
+    turns = _Turns()
+    host = await _open_host(tmp_path / "host", now, turns)
+    try:
+        # The interrupted notice is due but cannot be claimed on its own (its plugin has no binding
+        # now); the other waits for its retry. The inbound message is claimed first.
+        interrupted = await store_message(
+            host.ledger, external_message_id="approval_resolved:Qint0001", direction="system",
+            text="interrupted notice text", lease_token="tok_int", interruptions=1, created_at=now[0],
+            **{**_DM_COMMON, "plugin_id": "retired-bridge"},
+        )
+        waiting = await store_message(
+            host.ledger, external_message_id="approval_resolved:Qwait0001", direction="system",
+            text="retry later notice text", next_attempt_at=now[0] + 600, created_at=now[0], **_DM_COMMON,
+        )
+        await store_message(host.ledger, external_message_id="m_plain", text="plain message", created_at=now[0],
+                            **_DM_COMMON)
+        await host.channel_adapter.kick_pending_channels()
+        await host.channel_adapter.drain_pending_dispatches()
+        assert len(turns.prompts) == 1 and "plain message" in turns.prompts[0]
+        assert "interrupted notice text" not in turns.prompts[0]
+        assert "retry later notice text" not in turns.prompts[0]
+        for msg_id in (interrupted, waiting):
+            assert (await message_state(host.ledger, msg_id))["status"] == "pending"
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_no_host_raise_card_is_opened_after_the_owner_denied_one_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request that looked before another card was opened and denied re-checks inside its own transaction."""
+    now = [_START]
+    host = await _open_host(tmp_path / "host", now, _Turns())
+    try:
+        rule = await host.governance.upsert_budget_rule(
+            scope_kind="channel", scope_value=_DM_SLUG, dimension="tokens", period="daily", limit_value=100.0,
+            created_by="desktop_ui",
+        )
+        ask = {"budget_rule_id": str(rule["id"]), "budget_scope_key": _DM_SLUG, "channel_slug": _DM_SLUG,
+               "lanlan_name": "Xiao8", "blocked_usage": {"tokens": 150.0}}
+        real_run = host.ledger.run
+        raced = {"done": False}
+
+        async def _run(work: Any, *args: Any, **kwargs: Any) -> Any:
+            res = await real_run(work, *args, **kwargs)
+            if getattr(work, "__name__", "") == "load" and not raced["done"]:
+                raced["done"] = True
+                other = await host.governance.request_host_budget_raise(**ask)
+                assert other is not None
+                await host.governance.resolve_approval_desktop(other["id"], "deny")
+            return res
+
+        monkeypatch.setattr(host.ledger, "run", _run)
+        assert await host.governance.request_host_budget_raise(**ask) is None
+        assert [c["status"] for c in await _host_raise_cards(host)] == ["denied"]
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_host_raise_card_ends_with_its_budget_window(tmp_path: Path) -> None:
+    """Opened just before the window ends: it expires with it, cannot be approved after it, and the next
+    window may ask again."""
+    window_end = _period_window_end("daily", _START)
+    now = [window_end - 30.0]
+    host = await _open_host(tmp_path / "host", now, _Turns())
+    try:
+        rule = await host.governance.upsert_budget_rule(
+            scope_kind="channel", scope_value=_DM_SLUG, dimension="tokens", period="daily", limit_value=100.0,
+            created_by="desktop_ui",
+        )
+        ask = {"budget_rule_id": str(rule["id"]), "budget_scope_key": _DM_SLUG, "channel_slug": _DM_SLUG,
+               "lanlan_name": "Xiao8", "blocked_usage": {"tokens": 150.0}}
+        first = await host.governance.request_host_budget_raise(**ask)
+        assert first is not None
+        # The card's own expiry is cut to the window (the shortest card lifetime is one minute).
+        assert float(first["expires_at"]) <= window_end + 60.0
+        now[0] = window_end + 10.0
+        assert await host.governance.resolve_approval_desktop(first["id"], "once") is None
+        second = await host.governance.request_host_budget_raise(**ask)
+        assert second is not None and second["id"] != first["id"]
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_enabling_a_binding_wakes_held_wakes_when_the_caller_is_cancelled_during_its_transaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The binding commits after its caller was cancelled: the wake still follows the commit."""
+    now = [_START]
+    turns = _Turns()
+    host = await _open_host(tmp_path / "host", now, turns)
+    gate = threading.Event()
+    try:
+        await _send(host, "m_route2", "hello")
+        await host.channel_adapter.drain_pending_dispatches()
+        await host.channel_adapter.bind_plugin_platform("qq-bridge", "qq", enabled=False)
+        wake_id = await store_message(
+            host.ledger, external_message_id="approval_resolved:Qbind0002", direction="system",
+            sender_name="governance", text="Approval Qbind0002 (note) resolved: approved.", created_at=now[0],
+            mentioned=True, **_DM_COMMON,
+        )
+        entered = threading.Event()
+        real_run = host.ledger.run
+
+        async def _run(work: Any, *args: Any, **kwargs: Any) -> Any:
+            if "bind_plugin_platform" in getattr(work, "__qualname__", ""):
+                inner = work
+
+                def _paused(conn: Any) -> Any:
+                    entered.set()
+                    gate.wait(5)
+                    return inner(conn)
+
+                return await real_run(_paused, *args, **kwargs)
+            return await real_run(work, *args, **kwargs)
+
+        monkeypatch.setattr(host.ledger, "run", _run)
+        call = asyncio.create_task(host.channel_adapter.bind_plugin_platform("qq-bridge", "qq", enabled=True))
+        for _ in range(400):
+            if entered.is_set():
+                break
+            await asyncio.sleep(0.005)
+        assert entered.is_set()
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        gate.set()
+        await host.channel_adapter.drain_pending_dispatches()
+        enabled = await real_run(
+            lambda conn: conn.execute(
+                "SELECT enabled FROM plugin_platform_bindings WHERE plugin_id = 'qq-bridge'"
+            ).fetchone()[0]
+        )
+        assert enabled == 1
+        assert (await message_state(host.ledger, wake_id))["outcome"] == "replied"
+    finally:
+        gate.set()
         await host.shutdown()

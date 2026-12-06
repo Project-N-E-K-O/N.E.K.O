@@ -44,7 +44,7 @@ import secrets
 import sqlite3
 import time
 from collections import defaultdict, deque
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -154,6 +154,16 @@ _CLAIMABLE_SQL = (
     "    )"
     "  )"
     ")"
+)
+
+# The rows a channel runner can claim now, with the columns a claim needs (channel, now).
+_CLAIM_SELECT_SQL = (
+    "SELECT m.id, m.channel_slug, m.plugin_id, m.platform, m.external_chat_id, "
+    "m.external_message_id, m.direction, m.sender_id, m.sender_name, m.text, m.trust_tier, "
+    "m.is_owner, m.mentioned, m.chat_type, m.lanlan_name, m.prefilter_passed, m.attempts, "
+    "m.interruptions, m.turn_approved_by, m.prefilter_approved_by, m.lease_token "
+    "FROM channel_messages m "
+    f"WHERE m.channel_slug = ? AND m.status = 'pending' AND m.next_attempt_at <= ? AND {_CLAIMABLE_SQL}"
 )
 
 
@@ -1122,9 +1132,11 @@ class ExternalChannelAdapter:
         for token, executing in executing_by_lease.items():
             if token:
                 keep_lease_reservations_conn(conn, lease_token=token)
+                # A row interrupted before keeps its token even when cut off in ``admission``
+                # this time: its claim still resumes as itself (``interruptions`` is the old value).
                 conn.execute(
                     "UPDATE channel_messages SET status = 'pending', lease_host = '', stage = '', "
-                    "lease_token = CASE WHEN ? THEN lease_token ELSE '' END, "
+                    "lease_token = CASE WHEN ? OR interruptions > 0 THEN lease_token ELSE '' END, "
                     "next_attempt_at = ?, interruptions = interruptions + ? "
                     "WHERE lease_token = ? AND status = 'running'",
                     (1 if executing else 0, now, 1 if executing else 0, token),
@@ -1229,13 +1241,16 @@ class ExternalChannelAdapter:
                 "updated_at": now,
             }
 
-        res = await self._ledger.run(work)
-        if enabled and not self._closed:
-            # Approval wakes stored while this binding was disabled are claimable again. The
-            # binding is committed already: waking the channels runs on its own, so neither a
-            # failure nor the caller being cancelled affects this call or stops the wake.
-            self._spawn_background(self.kick_pending_channels(), label=f"wake after enabling {clean_plugin}")
-        return res
+        async def _commit_then_wake() -> dict[str, Any]:
+            res = await self._ledger.run(work)
+            if enabled and not self._closed:
+                # Approval wakes stored while this binding was disabled are claimable again.
+                # Waking the channels runs on its own: its failure never fails this call.
+                self._spawn_background(self.kick_pending_channels(), label=f"wake after enabling {clean_plugin}")
+            return res
+
+        # One tracked task: a caller cancelled while the binding commits does not skip the wake.
+        return await self._run_tracked(_commit_then_wake())
 
     async def unbind_plugin_platform(self, plugin_id: str) -> bool:
         clean_plugin = str(plugin_id or "").strip()
@@ -2204,6 +2219,15 @@ class ExternalChannelAdapter:
         self._dispatch_tasks.add(task)
         task.add_done_callback(self._dispatch_tasks.discard)
 
+    async def _run_tracked(self, coro: Coroutine[Any, Any, Any]) -> Any:
+        """Await ``coro`` as a task the adapter tracks: cancelling the caller does not stop it."""
+        task = asyncio.get_running_loop().create_task(coro)
+        self._dispatch_tasks.add(task)
+        task.add_done_callback(self._dispatch_tasks.discard)
+        # A caller cancelled meanwhile never reads the outcome; reading it here keeps it quiet.
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        return await asyncio.shield(task)
+
     def _kick_channel(self, channel_slug: str) -> None:
         """Tell the channel's runner that rows may be due, starting a runner if none is running."""
         if self._closed or not channel_slug:
@@ -2344,13 +2368,7 @@ class ExternalChannelAdapter:
             self._reclaim_conn(conn, now=now, channel_slug=channel_slug)
             self._expire_overdue_conn(conn, now=now, channel_slug=channel_slug)
             rows = conn.execute(
-                "SELECT m.id, m.channel_slug, m.plugin_id, m.platform, m.external_chat_id, "
-                "m.external_message_id, m.direction, m.sender_id, m.sender_name, m.text, m.trust_tier, "
-                "m.is_owner, m.mentioned, m.chat_type, m.lanlan_name, m.prefilter_passed, m.attempts, "
-                "m.interruptions, m.turn_approved_by, m.prefilter_approved_by, m.lease_token "
-                "FROM channel_messages m "
-                f"WHERE m.channel_slug = ? AND m.status = 'pending' AND m.next_attempt_at <= ? AND {_CLAIMABLE_SQL} "
-                "ORDER BY m.id ASC LIMIT ?",
+                f"{_CLAIM_SELECT_SQL} ORDER BY m.id ASC LIMIT ?",
                 (channel_slug, now, _CLAIM_SCAN_LIMIT),
             ).fetchall()
             if not rows:
@@ -2360,9 +2378,17 @@ class ExternalChannelAdapter:
             items = self._items_from_rows_conn(conn, rows)
             interrupted = [it for it in items if int(it.get("interruptions") or 0) > 0]
             if interrupted:
-                # One interrupted claim at a time, with exactly the rows it held (its token).
-                prior = interrupted[0]["prior_lease"]
-                interrupted = [it for it in interrupted if it["prior_lease"] == prior]
+                # One interrupted claim at a time, with exactly the rows it held (its token), also
+                # those past the scan window. A row without a token is a claim of its own.
+                prior = str(interrupted[0]["prior_lease"] or "")
+                if prior:
+                    held = conn.execute(
+                        f"{_CLAIM_SELECT_SQL} AND m.lease_token = ? AND m.interruptions > 0 ORDER BY m.id ASC",
+                        (channel_slug, now, prior),
+                    ).fetchall()
+                    interrupted = self._items_from_rows_conn(conn, held)
+                else:
+                    interrupted = interrupted[:1]
             batch = interrupted if interrupted else self._select_batch_conn(conn, channel_slug, items)
             ids = [int(it["id"]) for it in batch]
             placeholders = ",".join("?" for _ in ids)
@@ -4693,11 +4719,14 @@ class ExternalChannelAdapter:
                 # Pending system notices of this channel are claimed into this turn under the
                 # batch's lease: they end with it (T6) or go back to pending if it fails.
                 self._require_lease_conn(conn, claim)
+                # A notice of an interrupted batch resumes with its own batch, and one waiting
+                # for a retry keeps waiting: only due, never-interrupted notices ride along.
                 rows = conn.execute(
                     "SELECT id, text, external_message_id FROM channel_messages "
                     "WHERE channel_slug = ? AND direction = 'system' AND status = 'pending' "
+                    "AND interruptions = 0 AND next_attempt_at <= ? "
                     "ORDER BY id ASC LIMIT 20",
-                    (channel_slug,),
+                    (channel_slug, self._clock()),
                 ).fetchall()
                 candidates = list(rows)
                 if chat_type == "group" and candidates:
@@ -4786,18 +4815,26 @@ class ExternalChannelAdapter:
         regular = [it for it in claim.items if not it.get("is_system_wake")]
         first = regular[0] if regular else claim.items[0]
         if regular:
-            line_start = f"[{first['event_id']}] {first.get('sender_name') or first['sender_id']}: "
+            rendered = f"[{first['event_id']}] {first.get('sender_name') or first['sender_id']}: {first['text'] or ''}"
         else:
-            line_start = f"[Governance update] {str(first['text']).splitlines()[0] if first['text'] else ''}"
+            rendered = f"[Governance update] {first['text'] or ''}"
+        # The batch's own first line as the prompt rendered it (``_prepare_turn``), right under
+        # the incoming section's intro line: a regular batch holds no wakes, so its first
+        # regular message is the line the builder put there.
+        first_line = (rendered.splitlines() or [""])[0]
+        intro_line = CHANNEL_INCOMING_INTRO_TEMPLATE.format(chat_type=first["chat_type"], platform=first["platform"])
         path = Path(session_dir) / TRANSCRIPT_NAME
         max_bytes = int(settings.SESSION_RECORD_MAX_BYTES)
 
         def scan() -> bool:
-            # Only a prompt given to the session counts, and only a line that begins the way the
-            # batch's own line does: a tool result (a channel search) or an older message that
-            # merely mentions the same id does not.
+            # Only a prompt given to the session counts, and in it only the intro line followed
+            # by a whole line equal to the batch's first line: a tool result (a channel search),
+            # an older message that mentions the same id or carries a line of the same shape in
+            # its text does not. A first line cut by the prompt's token budget does not match
+            # either: the batch is then given again, the side that loses nothing.
             for text in records.prompts_given(path, max_bytes=max_bytes):
-                if any(line.startswith(line_start) for line in text.splitlines()):
+                lines = text.splitlines()
+                if any(lines[i] == first_line and lines[i - 1] == intro_line for i in range(1, len(lines))):
                     return True
             return False
 

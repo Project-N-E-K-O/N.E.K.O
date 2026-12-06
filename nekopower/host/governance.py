@@ -331,13 +331,16 @@ def _approval_dedup_signature(kind: str, payload: dict[str, Any]) -> str:
             sig_obj["origin_actor_keys"] = norm_origins
         return json.dumps(sig_obj, sort_keys=True, ensure_ascii=False)
     if kind == "limit_raise" and clean.get("requested_by") == "host":
-        # A raise the host asks for on behalf of held-back messages: one pending card per budget rule.
+        # A raise the host asks for on behalf of held-back messages: one pending card per budget
+        # rule and window (``expires_at`` is the window's end), so a card of a window that has
+        # passed never stands in for the next window's request.
         return json.dumps(
             {
                 "limit_key": str(clean.get("limit_key") or "").strip(),
                 "scope_key": _canonical_limit_scope(str(clean.get("scope_key") or "global")),
                 "budget_rule_id": str(clean.get("budget_rule_id") or ""),
                 "requested_by": "host",
+                "window_end": clean.get("expires_at"),
             },
             sort_keys=True,
             ensure_ascii=False,
@@ -583,6 +586,14 @@ def _period_window_start(period: str, now: float) -> float:
         start = dt.replace(hour=0, minute=0, second=0, microsecond=0)
         return start.timestamp() - (dt.weekday() * 86400.0)
     return dt.replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+def _host_card_open(card: Any, payload: dict[str, Any], now: float) -> bool:
+    """Whether a pending host limit-raise card can still be approved: neither it nor its window has ended."""
+    window_end = payload.get("expires_at")
+    if isinstance(window_end, (int, float)) and float(window_end) <= now:
+        return False
+    return float(card["expires_at"]) > now
 
 
 def _period_window_end(period: str, now: float) -> float:
@@ -3308,11 +3319,12 @@ class GovernanceEngine:
         origin_actor_keys: Sequence[str] | None = None,
         payload_extra: dict[str, Any] | None = None,
         in_transaction: Callable[[sqlite3.Connection, dict[str, Any]], None] | None = None,
+        ttl_seconds: float | None = None,
     ) -> dict[str, Any]:
         """Request a temporary numeric limit raise as a single-use ``Q<id>`` approval card.
 
         ``payload_extra`` adds keys to the card payload (the host marks its own requests with it);
-        ``in_transaction`` is passed on to ``create_approval``.
+        ``in_transaction`` and ``ttl_seconds`` are passed on to ``create_approval``.
         """
         clean_key = str(limit_key or "").strip()
         if clean_key in NON_RAISABLE_LIMITS:
@@ -3373,6 +3385,7 @@ class GovernanceEngine:
             evidence_excerpt=evidence_excerpt,
             dedup_pending=True,
             in_transaction=in_transaction,
+            ttl_seconds=ttl_seconds,
         )
 
     async def request_host_budget_raise(
@@ -3424,7 +3437,7 @@ class GovernanceEngine:
                     continue
                 if str(payload.get("budget_rule_id") or "") != clean_rule:
                     continue
-                if str(card["status"]) == "denied" or float(card["expires_at"]) > now:
+                if str(card["status"]) == "denied" or _host_card_open(card, payload, now):
                     skip = True
                     break
             waiting = conn.execute(
@@ -3459,13 +3472,15 @@ class GovernanceEngine:
         if period == "weekly":
             duration_hours = max(1.0 / 60.0, (window_end - now) / 3600.0)
 
-        def one_pending_per_rule(conn: sqlite3.Connection, card: dict[str, Any]) -> None:
-            # Checked in the card's own transaction: another channel blocked by the same rule
-            # may have opened its host card meanwhile.
+        win_start = _period_window_start(period, now)
+
+        def one_card_per_rule_window(conn: sqlite3.Connection, card: dict[str, Any]) -> None:
+            # Checked again in the card's own transaction: another channel blocked by the same
+            # rule may have opened its host card meanwhile, and the owner may have denied it.
             others = conn.execute(
-                "SELECT payload_json FROM approval_requests WHERE kind = 'limit_raise' AND status = 'pending' "
-                "AND expires_at > ? AND id != ?",
-                (now, str(card.get("id") or "")),
+                "SELECT status, expires_at, payload_json FROM approval_requests WHERE kind = 'limit_raise' "
+                "AND id != ? AND (status = 'pending' OR (status = 'denied' AND COALESCE(decided_at, created_at) >= ?))",
+                (str(card.get("id") or ""), win_start),
             ).fetchall()
             for other in others:
                 try:
@@ -3476,6 +3491,7 @@ class GovernanceEngine:
                     isinstance(other_payload, dict)
                     and other_payload.get("requested_by") == "host"
                     and str(other_payload.get("budget_rule_id") or "") == clean_rule
+                    and (str(other["status"]) == "denied" or _host_card_open(other, other_payload, now))
                 ):
                     raise _HostRaisePendingError(clean_rule)
 
@@ -3498,7 +3514,10 @@ class GovernanceEngine:
                 requester_channel_slug=clean_slug,
                 requester_session_id="",
                 payload_extra={"requested_by": "host", "budget_rule_id": clean_rule, "expires_at": window_end},
-                in_transaction=one_pending_per_rule,
+                in_transaction=one_card_per_rule_window,
+                # The card itself ends with the window: after it nothing can be approved, and a
+                # card left pending would hold back the next window's request.
+                ttl_seconds=min(float(settings.MESSENGER_APPROVAL_TTL_SECONDS), window_end - now),
             )
         except _HostRaisePendingError:
             return None
