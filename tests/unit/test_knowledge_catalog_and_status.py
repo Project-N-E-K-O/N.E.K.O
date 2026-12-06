@@ -18,6 +18,7 @@ import services.knowledge.service as service_module
 from tests.knowledge_fixtures import (
     FakeEmbedder,
     _entries,
+    _finished,
     _import,
     _pack,
     _raw,
@@ -91,6 +92,40 @@ async def test_unreadable_retained_source_leaves_other_packs_and_overview_availa
             "demo-memes", "retained-healthy", "retained-broken",
         }
     finally:
+        await service.stop()
+
+
+async def test_list_packs_does_not_duplicate_a_pack_removed_during_the_read(tmp_path, monkeypatch):
+    service = await _started(tmp_path)
+    reading_retained, resume = asyncio.Event(), asyncio.Event()
+    listing = None
+    try:
+        preview = (await service.preview_source("notes.txt", b"Lighthouse reference."))["preview"]
+        result = await service.commit_source(preview["preview_id"], preview["sha256"])
+        pack_id = result["pack_id"]
+        assert (await _finished(service, result))["state"] == "active"
+        thread = service._thread
+
+        async def pause_retained_sources(function, *args, **kwargs):
+            if function == service._sources.retained_packs:
+                reading_retained.set()
+                await resume.wait()
+            return await thread(function, *args, **kwargs)
+
+        monkeypatch.setattr(service, "_thread", pause_retained_sources)
+        listing = asyncio.create_task(service.list_packs())
+        await asyncio.wait_for(reading_retained.wait(), 5)
+        await service.remove_source(pack_id, preview["doc_id"])
+        resume.set()
+
+        (previous,) = await asyncio.wait_for(listing, 5)
+        assert previous["pack_id"] == pack_id and previous["retained"] is False
+        (current,) = await service.list_packs()
+        assert current["pack_id"] == pack_id and current["retained"] is True
+    finally:
+        resume.set()
+        if listing is not None:
+            await asyncio.gather(listing, return_exceptions=True)
         await service.stop()
 
 
