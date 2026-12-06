@@ -1306,9 +1306,25 @@ def _identify_provider_label(url: str, is_free: bool, dialect: str = "") -> str:
     """
     if is_free:
         return "免费版"
-    redacted = _redact_url_for_log(url)
+    redacted = _endpoint_for_log_label(url)
     name = str(dialect or "").strip()
     return f"{name}({redacted})" if name else f"自定义({redacted})"
+
+
+def _endpoint_for_log_label(url: str) -> str:
+    """Scheme, host, port and path of an endpoint: no userinfo, query or fragment.
+
+    A query may carry a credential under any name (``api-key``, a signed
+    token), so a label keeps none of it rather than redacting known names."""
+    try:
+        parsed = urllib.parse.urlsplit(str(url or "").strip())
+        host = parsed.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        port = f":{parsed.port}" if parsed.port else ""
+        return urllib.parse.urlunsplit((parsed.scheme, host + port, parsed.path, "", ""))
+    except ValueError:
+        return "<invalid url>"
 
 
 def _redact_url_for_log(url: str) -> str:

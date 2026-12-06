@@ -198,3 +198,67 @@ def test_the_settings_page_receives_the_explicit_provider(config_manager, monkey
     shown = asyncio.run(router.get_core_config_api())
     assert shown["ttsModelProvider"] == "gptsovits"
     assert shown["ttsModelUrl"] == "http://127.0.0.1:9881"
+
+
+@pytest.fixture()
+def core_config_router(monkeypatch):
+    import httpx
+
+    from main_routers.config_router import core_config
+
+    async def _noop(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(core_config, "get_session_manager", lambda: {})
+    monkeypatch.setattr(core_config, "get_initialize_character_data", lambda: _noop)
+    monkeypatch.setattr(core_config, "ensure_default_yui_voice_for_free_api", _noop)
+    monkeypatch.setattr(core_config, "_auto_resolve_provider_urls_for_save", _noop)
+
+    class _FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, *args, **kwargs):
+            return None
+
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeAsyncClient)
+    return core_config
+
+
+class _FakeRequest:
+    def __init__(self, payload):
+        from types import SimpleNamespace
+
+        from starlette.datastructures import Headers
+
+        from main_routers.system_router._shared import AUTOSTART_CSRF_TOKEN
+
+        self._payload = payload
+        self.method = "POST"
+        self.base_url = "http://testserver/"
+        self.url = SimpleNamespace(path="/api/config/core_api")
+        self.headers = Headers({"content-type": "application/json", "origin": "http://testserver",
+                                "x-csrf-token": AUTOSTART_CSRF_TOKEN})
+
+    async def json(self):
+        return self._payload
+
+
+@pytest.mark.parametrize("switch,enabled", [(False, False), (True, True)])
+def test_a_save_that_sets_the_old_switch_wins_over_the_migration(config_manager, core_config_router, switch, enabled):
+    # The file was never migrated; the request names no provider but sets the old
+    # switch. An explicit off must turn GPT-SoVITS off, as it did before the migration.
+    _write(config_manager, dict(_LEGACY_GSV))
+    payload = {**_LEGACY_GSV, "gptsovitsEnabled": switch}
+    assert asyncio.run(core_config_router.update_core_config(_FakeRequest(payload)))["success"] is True
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved[VERSION_FIELD] == MIGRATION_VERSION
+    assert (saved.get(PROVIDER_FIELD) == "gptsovits") is enabled
+    config_manager._core_config_cache = None
+    assert config_manager.get_core_config()["GPTSOVITS_ENABLED"] is enabled

@@ -45,3 +45,19 @@ def test_connectivity_label_uses_the_flag_and_dialect():
 def test_connectivity_label_redacts_the_url():
     label = _identify_provider_label("https://relay.example/v1?key=secret-value", False, "anthropic")
     assert "secret-value" not in label and label.startswith("anthropic(")
+
+
+@pytest.mark.parametrize("url", [
+    "https://api.openai.com/v1?api-key=secret-value",
+    "https://relay.example/v1?x-goog-api-key=secret-value#frag",
+    "https://user:secret-value@relay.example:8443/v1",
+])
+def test_connectivity_label_keeps_no_query_userinfo_or_fragment(url):
+    # A credential may sit under any query name: the label keeps none of the query.
+    label = _identify_provider_label(url, False, "openai")
+    assert "secret-value" not in label and label.startswith("openai(https://")
+    assert "?" not in label and "#" not in label and "@" not in label
+
+
+def test_connectivity_label_survives_a_malformed_url():
+    assert _identify_provider_label("http://[::1:8080/v1?key=secret-value", False) == "自定义(<invalid url>)"

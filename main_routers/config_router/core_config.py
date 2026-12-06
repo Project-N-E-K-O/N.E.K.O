@@ -45,6 +45,9 @@ from config.api_profiles import ASSIST_WORKSPACE_HOST_FIELDS, TTS_KEY_BOOK_FIELD
 from config.providers import API_PROTOCOL_SLOT_PREFIXES, normalize_api_protocol
 
 
+# Absent-field marker (a stored value may be None).
+_MISSING = object()
+
 CORE_CONFIG_SECRET_SENTINEL = "__NEKO_SECRET_MASKED__"
 
 CORE_CONFIG_MODEL_TYPES = (
@@ -542,8 +545,18 @@ async def update_core_config(request: Request):
         # a partial update must see a file restored with the old ones the same way.
         migrate_renamed_tier_fields(existing_core_cfg)
         migrate_custom_slot_protocols(existing_core_cfg)
-        migrate_legacy_gptsovits_provider(existing_core_cfg)
+        _tts_provider_before_migration = existing_core_cfg.get('ttsModelProvider', _MISSING)
+        _gptsovits_migrated = migrate_legacy_gptsovits_provider(existing_core_cfg) and (
+            existing_core_cfg.get('ttsModelProvider', _MISSING) != _tts_provider_before_migration
+        )
         core_cfg = deepcopy(existing_core_cfg)
+        if _gptsovits_migrated and data.get('gptsovitsEnabled') is False and 'ttsModelProvider' not in data:
+            # This very request turns the old switch off: it wins over the provider the
+            # one-time migration just derived from the same old config.
+            if _tts_provider_before_migration is _MISSING:
+                core_cfg.pop('ttsModelProvider', None)
+            else:
+                core_cfg['ttsModelProvider'] = _tts_provider_before_migration
 
         def _incoming_provider(field, error_message):
             if field not in data:
