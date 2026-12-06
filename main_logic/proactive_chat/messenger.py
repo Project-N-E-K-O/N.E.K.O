@@ -379,13 +379,14 @@ def build_messenger_prompt_text(
             source_instruction=source_instruction,
             output_format_section=output_format_section,
         )
-        full_render = turn_context.render(
+        head, material_rules, rounds = turn_context.render_parts(
             proactive_lang=proactive_lang,
             master_name=master_name,
         )
-        rules_end = getattr(full_render, "static_prefix_len", None) or 0
-        fixed_rules = full_render[:rules_end].strip()
-        rendered = full_render[rules_end:].strip()
+        # All the rules, through the output format, whichever part of them
+        # depends on this round's material.
+        fixed_rules = (head + material_rules).strip() if rounds else ""
+        rendered = rounds.strip() if rounds else (head + material_rules).strip()
     else:
         rendered = (fallback_system_prompt or "").strip()
 

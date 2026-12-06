@@ -7,7 +7,8 @@ prompt cache can reuse it; the offset where it ends travels with the system
 message. These tests pin:
 
 - the slot order of all eight templates, and the delimiter pair left untouched;
-- the offset sitting exactly at the end of the output format section;
+- the offset sitting right before the rules that depend on the round's material,
+  so the text in front of it is the same for every mix of material;
 - wording that says where another block is ("the activity state below") matching
   where that block really is;
 - what goes on the wire: one plain system string for providers without
@@ -41,8 +42,9 @@ from utils.tokenize import count_tokens
 LANGS = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
 MASTER = _CHARACTER_DATA[0]
 
-# Slots in the order the model must read them. Everything up to and including
-# {output_format_section} is the fixed head.
+# Slots in the order the model must read them. The rules run up to and
+# including {output_format_section}; the cache breakpoint sits before
+# {source_instruction}.
 FIXED_SLOTS = ["{character_prompt}", "{source_instruction}", "{output_format_section}"]
 ROUND_SLOTS = [
     "{inner_thoughts}",
@@ -139,16 +141,59 @@ def test_template_slots_read_persona_rules_then_round_blocks(lang):
 
 
 @pytest.mark.parametrize("lang", LANGS)
-def test_static_prefix_ends_right_after_the_output_format_section(lang):
+def test_static_prefix_ends_right_before_the_material_dependent_rules(lang):
     text = _context().render(proactive_lang=lang, master_name=MASTER)
     split = text.static_prefix_len
     assert isinstance(split, int) and 0 < split < len(text)
-    fixed, rounds = text[:split], text[split:]
-    assert fixed.endswith("FORMAT-TEXT"), (lang, fixed[-80:])
-    for marker in ("PERSONA-TEXT", "- SOURCE-RULE", DECISION_OPEN.format(master_name=MASTER)):
+    fixed, rest = text[:split], text[split:]
+    # persona and the decision rules are in front of the breakpoint ...
+    for marker in ("PERSONA-TEXT", DECISION_OPEN.format(master_name=MASTER)):
         assert marker in fixed, (lang, marker)
+    # ... the rules written for this round's material come right after it ...
+    assert rest.startswith("\n- SOURCE-RULE"), (lang, rest[:60])
+    for marker in ("- SOURCE-RULE", DECISION_CLOSE.format(master_name=MASTER), "FORMAT-TEXT"):
+        assert marker not in fixed, (lang, marker)
+    # ... and the breakpoint is still ahead of every round block
     for marker in ("INNER-TEXT", "MEMORY-TEXT", "RECENT-TEXT", "SCREEN-TEXT", "EXTERNAL-TEXT", "STATE-TEXT"):
-        assert marker in rounds and marker not in fixed, (lang, marker)
+        assert marker not in fixed, (lang, marker)
+        assert rest.index("FORMAT-TEXT") < rest.index(marker), (lang, marker)
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_render_parts_are_head_material_rules_and_round_blocks(lang):
+    context = _context()
+    head, material_rules, rounds = context.render_parts(proactive_lang=lang, master_name=MASTER)
+    text = context.render(proactive_lang=lang, master_name=MASTER)
+    assert head + material_rules + rounds == text
+    assert len(head) == text.static_prefix_len
+    assert material_rules.startswith("\n- SOURCE-RULE") and material_rules.endswith("FORMAT-TEXT"), lang
+    assert rounds.lstrip("\n").split("\n", 1)[1].startswith("INNER-TEXT"), lang
+
+
+_MATERIAL_MIXES = [
+    dict(has_screen=s, has_web=w, has_music=m, has_meme=e)
+    for s in (False, True) for w in (False, True) for m in (False, True) for e in (False, True)
+]
+
+
+@pytest.mark.parametrize("lang", LANGS)
+def test_text_before_the_breakpoint_is_the_same_for_every_mix_of_material(lang):
+    # Real source instructions and output formats, and the music / meme rule
+    # lines the template adds when those sections are present.
+    heads = set()
+    for mix in _MATERIAL_MIXES:
+        source_instruction, format_section = P.get_proactive_format_sections(lang=lang, **mix)
+        text = _context(
+            source_instruction=source_instruction,
+            output_format_section=format_section,
+            screen_section="SCREEN-TEXT" if mix["has_screen"] else "",
+            external_section="EXTERNAL-TEXT" if mix["has_web"] else "",
+            music_section="MUSIC-TEXT" if mix["has_music"] else "",
+            meme_section="MEME-TEXT" if mix["has_meme"] else "",
+        ).render(proactive_lang=lang, master_name=MASTER)
+        heads.add(text[: text.static_prefix_len])
+        assert format_section in text[text.static_prefix_len:], (lang, mix)
+    assert len(heads) == 1, (lang, len(heads))
 
 
 def test_music_playing_hint_stays_out_of_the_fixed_head():
@@ -264,13 +309,17 @@ async def test_phase2_request_marks_the_rules_end_and_asks_for_one_breakpoint(
     system, _human = harness.seen_legacy_messages[0]
     text = str(system.content)
     split = system.metadata[CACHE_STATIC_PREFIX_LEN_KEY]
-    # the offset is the end of the output format section the service rendered
-    _src, format_section = P.get_proactive_format_sections(
+    # the offset sits right before the source instructions the service rendered
+    # for this round's material; the output format follows it, still ahead of
+    # the round blocks
+    source_instruction, format_section = P.get_proactive_format_sections(
         has_screen=False, has_web=True, has_music=False, has_meme=False, lang="zh"
     )
-    assert text[:split].endswith(format_section), text[split - 80: split]
-    assert DECISION_CLOSE.format(master_name=MASTER) in text[:split]
+    assert source_instruction and text[split:].startswith(source_instruction), text[split: split + 80]
+    assert DECISION_OPEN.format(master_name=MASTER) in text[:split]
+    assert format_section not in text[:split]
     assert "======以下为活动状态======" not in text[:split]
+    assert text.index(format_section) < text.index("======以下为活动状态======")
     create = generation.create_chat_llm_async
     assert create.await_count == 1
     assert create.await_args.kwargs["explicit_cache"] is True
@@ -356,7 +405,8 @@ def test_messenger_prompt_keeps_the_rules_whole_when_it_has_to_cut(lang, monkeyp
     rules_only = Phase2PromptContext(
         **{**{f: getattr(context, f) for f in context.__dataclass_fields__}, "character_prompt": ""}
     ).render(proactive_lang=lang, master_name=MASTER)
-    rules = rules_only[: rules_only.static_prefix_len].strip()
+    # all the rules, through the end of the output format (past the cache breakpoint)
+    rules = rules_only[: rules_only.index(format_section) + len(format_section)].strip()
     assert cap * 3 // 10 < count_tokens(rules) < cap, "the case must have rules longer than a 30% head"
     assert prompt.startswith(rules)
     assert format_section.strip() in prompt and DECISION_CLOSE.format(master_name=MASTER) in prompt

@@ -260,7 +260,10 @@ def _chat_image_refusal_hook(model_config: ProactiveModelConfig) -> Callable[[],
     return mark
 
 
-# The Phase 2 templates end their fixed rules with this slot.
+# The Phase 2 templates read: persona and decision rules that never change
+# with the round, then (from this slot on) the rules written for the round's
+# mix of material, ending with the output format slot, then the round blocks.
+_PHASE2_MATERIAL_RULES_SLOT = "{source_instruction}"
 _PHASE2_RULES_END_SLOT = "{output_format_section}"
 
 
@@ -281,13 +284,14 @@ class Phase2PromptContext:
     source_instruction: str
     output_format_section: str
 
-    def render(self, *, proactive_lang: str, master_name: str) -> str:
-        """Render persona, fixed rules, then the blocks that change every round.
+    def render_parts(self, *, proactive_lang: str, master_name: str) -> tuple[str, str, str]:
+        """Render the prompt as three consecutive pieces.
 
-        The returned text knows where the fixed rules end (``static_prefix_len``):
-        everything up to the end of the output format section changes only
-        when the round's mix of material (screen, web, music, meme) does;
-        everything after it changes every round.
+        The first is the persona and the decision rules, identical in every
+        round whatever material it has. The second is the rest of the rules,
+        written for the round's mix of material (screen, web, music, meme):
+        the source instructions and the output format. The third is the
+        blocks that change every round. Joined in order they are the prompt.
         """
         template = get_proactive_generate_prompt(
             proactive_lang,
@@ -312,16 +316,34 @@ class Phase2PromptContext:
         }
         rules_tpl, slot, rounds_tpl = template.partition(_PHASE2_RULES_END_SLOT)
         if not slot:
-            return template.format(**values)
-        fixed = (rules_tpl + slot).format(**values)
-        return StaticPrefixText(fixed + rounds_tpl.format(**values), len(fixed))
+            return "", template.format(**values), ""
+        head_tpl, material_slot, material_tpl = (rules_tpl + slot).partition(
+            _PHASE2_MATERIAL_RULES_SLOT
+        )
+        return (
+            head_tpl.format(**values),
+            (material_slot + material_tpl).format(**values),
+            rounds_tpl.format(**values),
+        )
+
+    def render(self, *, proactive_lang: str, master_name: str) -> str:
+        """Render persona, rules, then the blocks that change every round.
+
+        The returned text knows where its unchanging head ends
+        (``static_prefix_len``): right before the rules that depend on the
+        round's mix of material, so the head is the same text in every round.
+        """
+        head, material_rules, rounds = self.render_parts(
+            proactive_lang=proactive_lang, master_name=master_name
+        )
+        return StaticPrefixText(head + material_rules + rounds, len(head))
 
 
 def _phase2_system_message(system_prompt: str) -> SystemMessage:
-    """Build the Phase 2 system message, marking where its fixed rules end.
+    """Build the Phase 2 system message, marking where its unchanging head ends.
 
     Providers that take a cache breakpoint in the request body split the
-    message there; for every other provider the offset is dropped before
+    message at the end of its unchanging head; for every other provider the offset is dropped before
     sending and the text goes out as one plain string.
     """
     split_pos = getattr(system_prompt, "static_prefix_len", None)
