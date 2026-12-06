@@ -449,13 +449,13 @@ async def list_models(req: ModelListRequest) -> dict:
     if result.get("success"):
         logger.info(
             "[ModelList] %s 拉取到 %d 个模型",
-            _identify_provider_label(result["resolved_url"], False),
+            _identify_provider_label(result["resolved_url"], False, target.get("dialect", "")),
             len(result["models"]),
         )
         return result
     logger.info(
         "[ModelList] %s 拉取失败: %s",
-        _identify_provider_label(target["urls"][0], False),
+        _identify_provider_label(target["urls"][0], False, target.get("dialect", "")),
         result.get("error_code", "unknown"),
     )
     return result

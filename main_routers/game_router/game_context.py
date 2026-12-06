@@ -481,6 +481,7 @@ async def _run_game_context_organizer_ai(state: dict, snapshot: list[dict]) -> d
         char_info.get("base_url", ""),
         char_info.get("model", ""),
         char_info.get("api_type", ""),
+        char_info.get("api_protocol", ""),
     )
     return parsed
 

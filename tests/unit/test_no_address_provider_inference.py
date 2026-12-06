@@ -59,15 +59,8 @@ ALLOWED: dict[tuple[str, str], str] = {
     ("main_logic/omni_realtime_client/_shared.py", "lanlan.app"): _FREE_REALTIME,
     ("main_logic/omni_realtime_client/_shared.py", "lanlan.tech"): _FREE_REALTIME,
     ("main_logic/omni_realtime_client/_transport.py", "lanlan.app"): _FREE_REALTIME,
-    **{("main_routers/config_router/connectivity.py", lit): "display label of a probed URL (_identify_provider_label)"
-       for lit in ("api.kimi.com", "api.moonshot.cn", "api.openai.com", "api.siliconflow.cn", "api.stepfun.com",
-                   "api.xiaomimimo.com", "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com",
-                   "dashscope-us.aliyuncs.com", "generativelanguage.googleapis.com", "lanlan.tech",
-                   "open.bigmodel.cn", "token-plan.cn-beijing.maas.aliyuncs.com")},
     **{("main_routers/config_router/connectivity.py", lit): "same-provider region: MiMo Token Plan URL override check"
        for lit in ("token-plan-ams.xiaomimimo.com", "token-plan-cn.xiaomimimo.com", "token-plan-sgp.xiaomimimo.com")},
-    **{("main_routers/game_router/_shared.py", lit): "display / log label only, no request shaping"
-       for lit in ("aliyuncs.com", "bigmodel.cn", "googleapis.com", "lanlan.app")},
     ("plugin/server/infrastructure/host_model_slots.py", "api.anthropic.com"):
         "manual plugin slots have no provider choice and no migration (Anthropic's own host)",
     **{("config/providers.py", lit):

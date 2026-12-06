@@ -1256,7 +1256,7 @@ async def test_connectivity(req: ConnectivityTestRequest) -> dict:
         provider_type = _normalize_provider_type({"provider_type": req.provider_type}, probe_dialect)
         model = (req.model or ("" if provider_type == "chatgpt" else "gpt-3.5-turbo")).strip()
         is_free = bool(req.is_free)
-        _source_label = _identify_provider_label(url_stripped, is_free)
+        _source_label = _identify_provider_label(url_stripped, is_free, probe_dialect)
 
     if provider_type == "chatgpt" and not model:
         return {"success": False, "error": "Choose a ChatGPT model before testing connectivity.", "error_code": "missing_params"}
@@ -1297,37 +1297,18 @@ async def test_connectivity(req: ConnectivityTestRequest) -> dict:
     return result
 
 
-def _identify_provider_label(url: str, is_free: bool) -> str:
-    """Identify which provider a URL belongs to and return a human-readable label.
-    Known providers show their name; custom ones show the full URL.
+def _identify_provider_label(url: str, is_free: bool, dialect: str = "") -> str:
+    """Log label of a probed endpoint, from the explicit fields only.
+
+    The free service by its flag, otherwise the request dialect (a chosen
+    provider's key or a custom slot's protocol) with the redacted URL, otherwise
+    "custom". The address never names the provider.
     """
-    _KNOWN_PROVIDERS = {
-        "lanlan.tech": "免费版",
-        "dashscope.aliyuncs.com": "阿里百炼",
-        "dashscope-intl.aliyuncs.com": "阿里国际版",
-        "dashscope-us.aliyuncs.com": "阿里国际版（美国）",
-        "api.openai.com": "OpenAI",
-        "open.bigmodel.cn": "智谱",
-        "api.stepfun.com": "阶跃星辰",
-        "api.siliconflow.cn": "硅基流动",
-        "generativelanguage.googleapis.com": "Gemini",
-        "api.moonshot.cn": "Kimi",
-        "api.kimi.com": "Kimi Code",
-        "api.xiaomimimo.com": "MiMo",
-        "token-plan-cn.xiaomimimo.com": "MiMo Token Plan",
-        "token-plan-sgp.xiaomimimo.com": "MiMo Token Plan",
-        "token-plan-ams.xiaomimimo.com": "MiMo Token Plan",
-        "token-plan.cn-beijing.maas.aliyuncs.com": "阿里百炼 Token Plan",
-        "token-plan.maas.qianwenaiapi.com": "阿里百炼 Token Plan",
-    }
-    url_lower = url.lower()
-    for domain, name in _KNOWN_PROVIDERS.items():
-        if domain in url_lower:
-            if is_free:
-                return f"{name}(免费)"
-            return name
-    # Custom URL: display after redaction (remove sensitive query parameters).
-    return f"自定义({_redact_url_for_log(url)})"
+    if is_free:
+        return "免费版"
+    redacted = _redact_url_for_log(url)
+    name = str(dialect or "").strip()
+    return f"{name}({redacted})" if name else f"自定义({redacted})"
 
 
 def _redact_url_for_log(url: str) -> str:
