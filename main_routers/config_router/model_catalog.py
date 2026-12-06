@@ -179,12 +179,14 @@ def _resolve_custom_target(req: ModelListRequest, core_cfg: dict) -> dict[str, A
     submitted_key = req.api_key if isinstance(req.api_key, str) else ""
     if is_core_config_secret_placeholder(submitted_key):
         from utils.config_manager.api_protocol_migration import migrate_custom_slot_protocols
+        from utils.config_manager.gptsovits_migration import migrate_legacy_gptsovits_provider
         from utils.config_manager.tier_renames import canonical_model_type, migrate_renamed_tier_fields
         model_type = canonical_model_type((req.model_type or "").strip())
         # A file still under the old tier names (emotion / summary) holds the key there.
         saved = dict(core_cfg)
         migrate_renamed_tier_fields(saved)
         migrate_custom_slot_protocols(saved)
+        migrate_legacy_gptsovits_provider(saved)
         stored_url = ""
         stored_key = ""
         if model_type in CORE_CONFIG_MODEL_TYPES:

@@ -34,6 +34,7 @@ from utils.config_manager import ensure_default_yui_voice_for_free_api
 from utils.config_manager.core_config import custom_asr_slot_key
 from utils.config_manager.tier_renames import migrate_renamed_tier_fields
 from utils.config_manager.api_protocol_migration import migrate_custom_slot_protocols, normalize_migration_notices
+from utils.config_manager.gptsovits_migration import migrate_legacy_gptsovits_provider
 from utils.decision_client.workspace import (
     InvalidWorkspaceHostError,
     normalize_workspace_host,
@@ -236,6 +237,7 @@ async def get_core_config_api():
             # Old tier names (emotion / summary) are shown under the new ones.
             migrate_renamed_tier_fields(core_cfg)
             migrate_custom_slot_protocols(core_cfg)
+            migrate_legacy_gptsovits_provider(core_cfg)
             api_key = core_cfg.get('coreApiKey', '')
             runtime_core_config = await config_manager.aget_core_config()
         except FileNotFoundError:
@@ -540,6 +542,7 @@ async def update_core_config(request: Request):
         # a partial update must see a file restored with the old ones the same way.
         migrate_renamed_tier_fields(existing_core_cfg)
         migrate_custom_slot_protocols(existing_core_cfg)
+        migrate_legacy_gptsovits_provider(existing_core_cfg)
         core_cfg = deepcopy(existing_core_cfg)
 
         def _incoming_provider(field, error_message):
@@ -1082,6 +1085,7 @@ async def update_core_config(request: Request):
             # Drop the old tier field names, whatever is saved under the new ones below.
             migrate_renamed_tier_fields(fresh_cfg)
             migrate_custom_slot_protocols(fresh_cfg)
+            migrate_legacy_gptsovits_provider(fresh_cfg)
             for key in removed_fields:
                 fresh_cfg.pop(key, None)
             fresh_cfg.update(deepcopy(changed_fields))
