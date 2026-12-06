@@ -250,7 +250,10 @@ class ToolCallingMixin:
             # belongs to whoever made this call.
             arrival_owner = self._toolkit_turn_owner(fallback_turn_id)
             self._remember_bounded("_tool_call_turn_ids", fallback_turn_id, arrival_owner)
-        if not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
+        # self_settings and toolkit: whether the call is the built-in one (which
+        # marks the turn itself) is read right before it runs, below.
+        decided_at_run = call.name in (self._self_settings_tool_name(), TOOLKIT_TOOL_NAME)
+        if not decided_at_run and not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
             self._turn_acted_through_tools = True
         light_bubble = getattr(self, "_push_focus_thinking", None)
         if light_bubble is not None and not getattr(self, "_turn_has_spoken", False):
@@ -280,6 +283,9 @@ class ToolCallingMixin:
             # the definition up before its own first await: the one read here
             # is the one that runs.
             builtin_toolkit = call.name == TOOLKIT_TOOL_NAME and self._toolkit_is_builtin()
+            if decided_at_run and not self._defers_acted_mark(call.name):
+                # Another source holds the name: its call is an action.
+                self._turn_acted_through_tools = True
             # The handler keeps the ownership decided on arrival: an inject's
             # call that waited out its outcome window above is still hers.
             owner_at_arrival_token = _toolkit_call_arrival_owner.set(arrival_owner)
@@ -614,7 +620,9 @@ class ToolCallingMixin:
 
         The user's turns may; a turn she started may only while a builtin
         post-turn follow-up grants it (main_logic.toolkit.turn_check).
-        ``owner`` is the ownership decided when the call arrived, if any.
+        ``owner`` is the ownership decided when the call arrived ("user" /
+        "her"); when given it stands, as an inject window opened or closed
+        while the call waited does not change whose call it is.
         """
         if not origin_turn_id:
             return False

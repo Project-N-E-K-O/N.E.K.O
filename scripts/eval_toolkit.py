@@ -380,7 +380,9 @@ class Paced:
 
     async def astream(self, messages: list, **kwargs: Any) -> AsyncIterator[Any]:
         async def collect():
-            return [chunk async for chunk in self._inner.astream(messages, **kwargs)]
+            # Pass-through wrapper: the caller (pick_action) builds the request from
+            # fixed synthetic fixtures; budgets belong to the wrapped model's caller.
+            return [chunk async for chunk in self._inner.astream(messages, **kwargs)]  # noqa: LLM_INPUT_BUDGET
 
         for chunk in await self._with_retry(collect):
             yield chunk
