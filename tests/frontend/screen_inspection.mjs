@@ -356,7 +356,8 @@ console.log('Frontend permission regression scenarios passed');
     finally { delete window.appCaptureMask; delete window.detectScreenshotCaptureType; window.getAvatarScreenPosition=position; }
     assert.equal(f.sent[0].data_url,'data:image/png;base64,tab#masked');
     assert.equal(contexts[0].captureType,'viewport');
-    assert.deepEqual(avatarTypes,['viewport']);
+    // Any page may be the shared tab: no avatar position from this page.
+    assert.deepEqual(avatarTypes,[]); assert.equal(f.sent[0].avatar_position,null);
 }
 {
     const f=fixture();

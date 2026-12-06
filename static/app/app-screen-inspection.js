@@ -262,9 +262,11 @@ export async function handleScreenInspection(request, state, socket) {
             if (typeof dataUrl !== 'string' || dataUrl.length > MAX_DATA_URL_LENGTH) {
                 throw new Error('invalid_image');
             }
-            const avatar = (captureType === 'screen' || captureType === 'viewport')
-                && typeof window.getAvatarScreenPosition === 'function'
-                ? window.getAvatarScreenPosition(captureType) : null;
+            // Only a whole-screen frame places the avatar. A 'viewport' type
+            // is for the mask; the shared tab may be any page, where this
+            // page's avatar position would point at the wrong pixels.
+            const avatar = captureType === 'screen' && typeof window.getAvatarScreenPosition === 'function'
+                ? window.getAvatarScreenPosition('screen') : null;
             Object.assign(reply, {success: true, data_url: dataUrl, scope: scope.key,
                 source_id: sourceId || null, title, windows, avatar_position: avatar});
         }
