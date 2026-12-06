@@ -1,49 +1,11 @@
-import ast
-import asyncio
-import hashlib
-import inspect
-import json
-import logging
-import textwrap
-import threading
-import time
-from dataclasses import replace
-from types import SimpleNamespace
-from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
-import pytest
-from main_logic.asr_client import VoiceIdentityActivationResult
-from main_logic.core import LLMSessionManager
-from main_logic.core.asr_runtime import (
-    AsrRuntimeMixin,
-    _HotSwapAudioFrame,
-    _ONSET_TRUST_WINDOW_S,
-)
-from main_logic.core.multimodal_turn import (
-    _MAX_LIVE_TURN_RECORDS,
-    _MAX_PRERECORD_VISUAL_VALIDATIONS,
-)
-from main_logic.asr_client.runtime import (
-    AsrRuntimeCallbacks,
-    AsrStartResult,
-    AsrStartStatus,
-    IndependentAsrRuntime,
-)
-from main_logic.asr_client.endpointing.detector_runtime import DetectorFeedResult, DetectorRuntime
-from main_logic.voice_input import VoiceInputDispatchResult
-from main_logic.voice_input.activation import ActivationState
-from main_logic.voice_input.consumers import CoreChatTurnContext
+from unittest.mock import AsyncMock, MagicMock
+from main_logic.core.asr_runtime import AsrRuntimeMixin
+from main_logic.asr_client.endpointing.detector_runtime import DetectorFeedResult
 from main_logic.asr_client.lifecycle import (
-    AudioDisposition,
-    VoiceLifecycleConfig,
-    VoiceLifecycleEvent,
-    VoiceLifecycleState,
-    VoiceTurnToken,
+    VoiceInputLifecycleController,
     VoiceRouteMode,
 )
-from main_logic.asr_client.lifecycle import VoiceInputLifecycleController
 from main_logic.asr_client.provider_policy import resolve_provider_policy
-from main_logic.voice_turn.activity_evidence import RnnoiseEvidence
-from main_logic.voice_turn.audio_input import ProcessedVoiceFrame
 from main_logic.voice_identity_service.activation_runtime import (
     VoiceSessionActivationRuntime,
 )
@@ -51,34 +13,15 @@ from main_logic.voice_identity_service.activation_scoring import (
     ActivationScoreResult,
     ActivationScoreStatus,
 )
-from main_logic.voice_turn.contracts import (
-    AsrFailureEvent,
-    AsrLifecycleNotification,
-    AsrStatusEvent,
-    AsrSubmitResult,
-    AsrSubmitStatus,
-    SpeechActivityEvent,
-    VoiceIngressToken,
-    VoicePartialEvent,
-    VoiceTranscriptEvent,
-)
-from main_logic.voice_turn.contracts import EvaluationStatus, TurnDecision
+from main_logic.voice_turn.contracts import SpeechActivityEvent
 from main_logic.asr_client.endpointing.coordinator import CoordinatorState
 from main_logic.asr_client.endpointing.detector import (
-    BoundDetectorTurn,
-    CoreDetectorEventEnvelope,
     DetectorCandidateKey,
     DetectorIngressIdentity,
-    ProviderCandidateFence,
-    DetectorRuntimeEvent,
-    DetectorTurnEvent,
     DetectorSubmitResult,
     DetectorSubmitStatus,
+    ProviderCandidateFence,
 )
-import main_logic.core.asr_runtime as core_asr_runtime_module
-import main_logic.core as core_module
-import main_logic.voice_turn.audio_input as audio_input_module
-from utils import preferences
 
 
 class _TestSmartTurnLease:

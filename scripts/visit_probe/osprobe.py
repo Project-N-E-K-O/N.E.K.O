@@ -29,8 +29,6 @@ except Exception:
 
 GWL_EXSTYLE = -20
 WS_EX_TRANSPARENT = 0x20
-WS_EX_LAYERED = 0x80000
-WS_EX_TOPMOST = 0x8
 
 
 def monitors():

@@ -441,7 +441,6 @@ async def _run_case(
     }
     started_at = time.monotonic()
     error = ""
-    usage: list[dict[str, Any]] = []
     raw = effective = NumericV2TransitionOfferReview(False, False, (), (), "")
     with text_trace_scope(
         "ordinary_review_eval",

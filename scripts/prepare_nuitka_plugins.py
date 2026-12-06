@@ -140,12 +140,6 @@ def _git_tracked_paths(plugins_root: Path) -> tuple[set[str], dict[str, set[str]
     return names, rel_by_plugin
 
 
-def _git_tracked_top_level_names(plugins_root: Path) -> set[str] | None:
-    """Names Git tracks directly under ``plugins_root``."""
-    tracked = _git_tracked_paths(plugins_root)
-    return tracked[0] if tracked is not None else None
-
-
 def _is_sensitive_non_git_file(relative_path: Path) -> bool:
     """Return True if a file matches runtime/secret patterns for non-git fallback."""
     name_lower = relative_path.name.lower()

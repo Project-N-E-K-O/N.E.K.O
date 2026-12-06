@@ -1316,7 +1316,7 @@ class SceneCGMixin(object):
 
     def _cg_image(self, job, body, kind, data):
         st = self._media_state()
-        prompt, mk = IQ.build_cg_prompt(body, kind, job.get('scene') or '')
+        prompt, _ = IQ.build_cg_prompt(body, kind, job.get('scene') or '')
         check = str(data.get('check') or '')[:120]
         self._job_put(job, body=body, prompt=prompt, check=check)
         self._media_note(job, 'illustration check: %s' % check)

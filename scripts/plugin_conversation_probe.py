@@ -31,7 +31,6 @@ Endpoint resolution: ``--rpc`` > ``NEKO_MESSAGE_PLANE_ZMQ_RPC_ENDPOINT`` >
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 import time
@@ -304,7 +303,7 @@ def _self_test() -> int:
             "store": _DEFAULT_STORE, "topic": "all", "limit": 10,
             "since_ts": now - 1.0,
         }, "st-boundary")
-        boundary_items = (boundary_resp := (boundary.get("result") or {})).get("items") or []
+        boundary_items = (boundary.get("result") or {}).get("items") or []
         ok_order = len(lines) == 3 and "cat" in lines[0]
         # since_ts is inclusive: both records sharing a timestamp must remain available so the cursor cannot skip them.
         ok_boundary = len(boundary_items) == 2
