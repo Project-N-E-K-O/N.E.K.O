@@ -186,6 +186,27 @@ async def test_differing_live_locale_without_durable_change_keeps_recent_history
     assert manager.settled == []
 
 
+async def test_live_realignment_without_durable_change_still_checks_freshness(monkeypatch):
+    """A newer locale persisted mid-request must surface as a conflict.
+
+    The same-value path skips isolation, but it realigned the live locale, so
+    the response must still be verified against the durable value: a session
+    start can persist another language while this request is in flight.
+    """
+    manager = _IdleManager()
+    manager.user_language = "en"
+    manager._user_language_explicit = True
+    calls = _install_language_preference_stubs(
+        monkeypatch, manager=manager, changed=False, durable_after="en",
+    )
+
+    with pytest.raises(preference_router.LanguagePreferenceConflictError):
+        await preference_router.apply_character_language_preference("Mimi", "ja")
+
+    assert not any(call[0] == "clear_recent" for call in calls)
+    assert manager.settled == []
+
+
 async def test_session_reconciliation_runs_without_the_config_transaction(monkeypatch):
     """The connector round-trip must not run under the characters.json lock.
 

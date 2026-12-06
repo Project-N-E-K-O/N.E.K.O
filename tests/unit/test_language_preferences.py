@@ -1077,10 +1077,13 @@ async def test_unchanged_language_reconciliation_aligns_live_locale_without_clea
         "recent_history_cleared": False,
         "session_reset": False,
     }
+    # The realigned live locale is still verified against the durable value.
     assert calls == [
         ("load", "Mimi"),
         ("persist", "PUT", "Mimi", "ja"),
         ("set_live_language", "ja"),
+        ("persist", "GET", "Mimi", None),
+        ("load", "Mimi"),
     ]
     assert manager.user_language == "ja"
     assert manager._user_language_explicit is True
@@ -1124,6 +1127,8 @@ async def test_unchanged_language_reconciliation_aligns_live_locale_without_clea
         ("load", "Mimi"),
         ("persist", "PUT", "Mimi", "ja"),
         ("set_live_language", "ja"),
+        ("persist", "GET", "Mimi", None),
+        ("load", "Mimi"),
     ]
     assert manager.user_language == "ja"
 

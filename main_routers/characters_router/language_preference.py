@@ -290,6 +290,12 @@ async def _reconcile_after_language_change(
     # as ``partial_success``.  Exact repeats and provenance-only promotion stay
     # side-effect free as before.
     if not result["changed"]:
+        if live_locale_changed:
+            # The live locale was just realigned, so the response still has to
+            # prove this language is the durable one: a session start can
+            # persist a newer locale while this request is in flight, and that
+            # must surface as a conflict rather than a stale success.
+            await _finalize_freshness(name, normalized, result)
         return result
 
     # This is intentionally a partial reset: recent conversation text can steer
