@@ -539,7 +539,7 @@ class _KnowledgeVectorsMixin:
                 }
             )
         for retained in await self._thread(self._sources.retained_packs):
-            if retained["pack_id"] in self._registry.packs:
+            if retained["pack_id"] in registry.packs:
                 continue
             packs.append({"pack_id": retained["pack_id"], "source": {"name": retained["name"], "homepage": "", "license": ""},
                           "declared_material_type": "knowledge", "material_type_override": None, "effective_material_type": "knowledge",
