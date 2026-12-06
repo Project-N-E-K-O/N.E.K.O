@@ -528,6 +528,79 @@ async function waitForQuestionPlacement(page: Page, id: string) {
     .toBe(true)
 }
 
+test('first card placement ignores its own temporary fallback and restores that entrance on close', async ({
+  page,
+}) => {
+  await setup(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.route('**/console/board*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        revision: 'own-fallback',
+        projects: [
+          project('Own fallback', [
+            { ...askCard('one'), avatar: 'worker', preset: 'worker', leader: false },
+            card('blocker', 'worker', 'working'),
+            card('third', 'worker', 'working'),
+          ]),
+        ],
+        loose: [],
+      },
+    })
+  )
+  await page.route('**/console/colony/layout*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        positions: { one: { x: 50, y: 85 }, blocker: { x: 80, y: 65 }, third: { x: 20, y: 30 } },
+      },
+    })
+  )
+  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+  const label = page.locator('[data-ask-label="one"]')
+  const entrance = page.locator('[data-ask-fallback="one"]')
+  await label.click()
+  await expect(label).toHaveAttribute('aria-expanded', 'true')
+  await page.getByTestId('bubble-close').click()
+  await expect(label).toBeVisible()
+  const monitor = await page.evaluateHandle(() => {
+    let sawTemporaryEntrance = false
+    const observer = new MutationObserver(() => {
+      if (document.querySelector('[data-ask-fallback="one"]')) sawTemporaryEntrance = true
+    })
+    observer.observe(document.querySelector('[data-testid="colony-field"]')!, {
+      childList: true,
+      subtree: true,
+    })
+    return {
+      stop() {
+        observer.disconnect()
+        return sawTemporaryEntrance
+      },
+    }
+  })
+  await page.evaluate(() => {
+    const blocker = document.querySelector<HTMLElement>('[data-cat="blocker"]')!
+    for (let step = 0; step < 10; step++)
+      blocker.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+    document.querySelector<HTMLButtonElement>('[data-ask-label="one"]')!.click()
+  })
+  await expect(label).toHaveAttribute('aria-expanded', 'true')
+  await expect(page.locator('[data-ask-of="one"] [data-ask-bubble]')).toBeVisible()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+  await expect(page.getByTestId('bubble-close')).toBeFocused()
+  expect(await monitor.evaluate((state) => state.stop())).toBe(true)
+  await monitor.dispose()
+  await expect(entrance).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(entrance).toBeVisible()
+  await expect(entrance).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await expect(page.getByRole('dialog').getByText('one', { exact: true })).toBeVisible()
+})
+
 for (const sameRound of [false, true]) {
   test(`an overflowing card avoids ${sameRound ? 'a same-round new' : 'its existing'} territory fallback entrance and keeps that question actionable`, async ({
     page,

@@ -192,6 +192,7 @@ export function useAskPlacement(options: {
           if (
             (other.closest('[data-territory]') !== host ||
               other.hasAttribute('data-ask-fallback')) &&
+            other.dataset.askFallback !== id &&
             other.offsetWidth &&
             getComputedStyle(other).visibility !== 'hidden'
           )
