@@ -195,8 +195,10 @@ def plain_between_cjk(stretch: str, *, after_cjk: bool, before_cjk: bool) -> boo
 
     At an end of the sentence the word rule holds, except that whatever
     follows the words' own closing punctuation or bracket is no longer
-    theirs: the tilde of "<CJK>(python)~" or "python!~" is set aside, the
-    one of "python~" is not. Likewise before an opening bracket or quote.
+    theirs: the caret of "<CJK>(python)^_^" or "python!^_^" is set aside,
+    the one of "python^_^" is not. Likewise before an opening bracket or
+    quote. (Tildes and emoji after a word never reach this rule: the caller
+    has dropped them, see ``drop_trailing_decoration``.)
     """
     letters = [index for index, ch in enumerate(stretch) if ch.isalnum()]
     if not letters:
@@ -246,6 +248,64 @@ def _is_name_symbol(ch: str) -> bool:
         # The backtick is a symbol to Unicode, but people quote names with it.
         return False
     return ch in _NAME_SYMBOLS or unicodedata.category(ch).startswith("S")
+
+
+# Tildes and emoji decorate the end of a word or a sentence. Unlike "+", "#",
+# "&" or "." they are no part of a name: "python~" is still "python". NFKC has
+# folded the full-width tilde into "~"; the wave dash is the one Japanese
+# input methods type.
+_TILDES = frozenset(("~", chr(0x301C)))
+# The blocks emoji are drawn from (only their symbols count, not the brackets
+# and digits among the dingbats), and what holds one emoji together: the
+# variation selectors and the zero-width joiner.
+_EMOJI_BLOCKS = ((0x2600, 0x27BF), (0x2B00, 0x2BFF), (0x1F000, 0x1FAFF))
+_EMOJI_JOINERS = frozenset(map(chr, (0x200D, 0xFE0E, 0xFE0F)))
+# The musical accidentals sit among the pictographs but belong to names
+# ("C" with a sharp sign is not "C").
+_NAME_PICTOGRAPHS = frozenset(map(chr, range(0x266D, 0x2670)))
+
+
+def _is_decoration(ch: str) -> bool:
+    if ch in _TILDES or ch in _EMOJI_JOINERS:
+        return True
+    if ch in _NAME_PICTOGRAPHS:
+        return False
+    code = ord(ch)
+    return any(low <= code <= high for low, high in _EMOJI_BLOCKS) and unicodedata.category(ch) in (
+        "So",
+        "Sk",
+    )
+
+
+def drop_trailing_decoration(value: str) -> str:
+    """``value`` without the tildes and emoji that trail a word in it.
+
+    A run of them goes when a letter or digit comes before it and none
+    follows it directly: "python~", "python!~" and "(python<emoji>)" lose
+    theirs. Everything else stays and is judged as before: a run in front
+    of a word ("~python"), one between two words ("3~5", "a~b"), and every
+    other symbol, so "c++~" is "c++" and still not "c".
+
+    ``value`` is one stretch without CJK text, normalized like
+    ``search_view``.
+    """
+    kept: list[str] = []
+    after_word = False
+    index = 0
+    while index < len(value):
+        ch = value[index]
+        if not _is_decoration(ch):
+            after_word = after_word or ch.isalnum()
+            kept.append(ch)
+            index += 1
+            continue
+        end = index + 1
+        while end < len(value) and _is_decoration(value[end]):
+            end += 1
+        if not after_word or (end < len(value) and value[end].isalnum()):
+            kept.append(value[index:end])
+        index = end
+    return "".join(kept)
 
 
 def _unglued_runs(text: str, gap: str | None = None) -> list[str]:
