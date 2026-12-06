@@ -257,19 +257,24 @@ class ToolCallingMixin:
             arrival_owner = self._toolkit_turn_owner(arrival_turn)
         # Marked before any await, so the turn end of this reply carries it
         # and a turn started meanwhile does not. For self_settings / toolkit
-        # held by another source the mark is provisional: if the built-in one
-        # runs after all (the other source left while we waited), it marks
-        # the turn itself and the provisional mark is taken back below.
-        # Every call that arrives is counted, so a provisional mark is taken
-        # back only while no other call could have contributed to the turn.
-        self._tool_call_arrivals = getattr(self, "_tool_call_arrivals", 0) + 1
-        arrival_seq = self._tool_call_arrivals
+        # held by another source the mark is this call's own provisional
+        # entry (``_turn_provisional_acts``, read with the turn's flag by
+        # ``_close_turn_tool_state``): if the built-in one runs after all
+        # (the other source left while we waited), only this entry is taken
+        # back, and the built-in one marks the turn itself on a definitive
+        # acting outcome; other calls' marks are untouched.
         self_marking_names = (self._self_settings_tool_name(), TOOLKIT_TOOL_NAME)
-        provisional_mark = False
+        provisional_entry = None
         if not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
             if call.name in self_marking_names:
-                provisional_mark = not getattr(self, "_turn_acted_through_tools", False)
-            self._turn_acted_through_tools = True
+                provisional_entry = object()
+                provisional = getattr(self, "_turn_provisional_acts", None)
+                if not isinstance(provisional, set):
+                    provisional = set()
+                    self._turn_provisional_acts = provisional
+                provisional.add(provisional_entry)
+            else:
+                self._turn_acted_through_tools = True
         light_bubble = getattr(self, "_push_focus_thinking", None)
         if light_bubble is not None and not getattr(self, "_turn_has_spoken", False):
             # She called a tool before saying anything this turn: the chat
@@ -299,16 +304,16 @@ class ToolCallingMixin:
             # is the one that runs.
             builtin_toolkit = call.name == TOOLKIT_TOOL_NAME and self._toolkit_is_builtin()
             same_turn = str(getattr(self, "current_speech_id", "") or "") == fallback_turn_id
-            if call.name in self_marking_names and same_turn:
+            if call.name in self_marking_names:
                 runs_builtin = self._defers_acted_mark(call.name)
-                if provisional_mark and runs_builtin and self._tool_call_arrivals == arrival_seq:
-                    # The built-in one runs after all, and no other call came
-                    # since: take back this call's own mark; the built-in one
-                    # marks the turn itself on a definitive acting outcome.
-                    self._turn_acted_through_tools = False
-                elif not runs_builtin:
-                    # Another source took the name while we waited: its call
-                    # is an action.
+                provisional = getattr(self, "_turn_provisional_acts", None)
+                if provisional_entry is not None and isinstance(provisional, set):
+                    # Taken back either way: a built-in call marks the turn
+                    # itself, another source's call becomes a mark below.
+                    provisional.discard(provisional_entry)
+                if not runs_builtin and same_turn:
+                    # Another source holds the name now (or still): its call
+                    # is an action of this turn, never of one started since.
                     self._turn_acted_through_tools = True
             # The handler keeps the ownership decided on arrival: an inject's
             # call that waited out its outcome window above is still hers.

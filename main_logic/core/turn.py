@@ -1372,8 +1372,12 @@ class TurnMixin:
         speak afterwards. getattr defaults guard managers built without
         ``__init__`` (bare test managers).
         """
-        acted = bool(getattr(self, "_turn_acted_through_tools", False))
+        acted = bool(getattr(self, "_turn_acted_through_tools", False)) or bool(
+            getattr(self, "_turn_provisional_acts", None)
+        )
         self._turn_acted_through_tools = False
+        # Provisional marks of calls still waiting (ToolCallingMixin._on_tool_call).
+        self._turn_provisional_acts = set()
         # What the turn's toolkit calls did stays readable for its post-turn check.
         serial = getattr(self, "_user_turn_serial", 0)
         outcomes = tuple(getattr(self, "_turn_toolkit_outcomes", None) or ())
