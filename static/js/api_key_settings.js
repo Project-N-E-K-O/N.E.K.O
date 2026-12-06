@@ -1818,7 +1818,16 @@ function apiProtocolNoticeProviderName(provider) {
     const translationKey = `api.assistProviderNames.${provider}`;
     const translated = window.t ? window.t(translationKey) : translationKey;
     if (translated && translated !== translationKey) return translated;
+    const planKey = `api.subscriptions.plans.${provider}`;
+    const plan = window.t ? window.t(planKey) : planKey;
+    if (plan && plan !== planKey) return plan;
     return (getProviderInfo(provider) || {}).name || provider;
+}
+
+// Subscription plans are set up in their own panel, not in a slot's provider list.
+function apiProtocolNoticeIsPlan(provider) {
+    return !_assistApiProviders[provider] && !!window.t
+        && window.t(`api.subscriptions.plans.${provider}`) !== `api.subscriptions.plans.${provider}`;
 }
 
 function renderApiProtocolMigrationNotices() {
@@ -1854,8 +1863,10 @@ function renderApiProtocolMigrationNotices() {
             row.appendChild(box);
         }
         const name = apiProtocolNoticeProviderName(notice.provider);
+        const noticeKey = apiProtocolNoticeIsPlan(notice.provider)
+            ? 'api.apiProtocolMigrationNoticePlan' : 'api.apiProtocolMigrationNotice';
         box.querySelector('.api-protocol-migration-notice-text').textContent = window.t
-            ? window.t('api.apiProtocolMigrationNotice', { provider: name })
+            ? window.t(noticeKey, { provider: name })
             : `This slot used to be treated as ${name} because of its address. To keep ${name}'s settings, pick "${name}" in the provider list. `;
     });
 }

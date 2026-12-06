@@ -66,6 +66,7 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-12-06-api-protocol-dialects",
         "2026-12-05-api-protocol-chat-template",
         "2026-12-05-api-external-link-error",
         "2026-12-05-bailian-workspace-guide",
@@ -807,7 +808,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "fa7ac9261d41071ef65dcd84dfbd9244a8b6037445080fd683020408846288a2"
+LOCALE_KEY_SIGNATURE = "95cfeeb51b82185bf848485c79488f4285966297632d1ebd738410bf47583b86"
 
 
 _BUMP_INSTRUCTIONS = (

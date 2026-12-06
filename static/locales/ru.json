@@ -1656,6 +1656,7 @@
         "apiProtocolGemini": "Google Gemini (нативный)",
         "apiProtocolDashscope": "Alibaba Cloud Bailian (DashScope)",
         "apiProtocolMigrationNotice": "Раньше этот слот по адресу считался {{provider}}. Чтобы сохранить особые настройки {{provider}}, выберите «{{provider}}» в списке провайдеров.",
+        "apiProtocolMigrationNoticePlan": "Раньше этот слот по адресу считался {{provider}}. Чтобы сохранить особые настройки {{provider}}, подключите {{provider}} в разделе «Подписки и тарифы».",
         "apiProtocolMigrationDismiss": "Понятно",
         "apiProtocolHint": "Если вы используете официальный адрес провайдера, выберите этого провайдера в списке; «Пользовательский API» нужен только для ретрансляторов, собственных серверов и локальных движков вывода",
         "keyAutoFilledFromModel": "Key следует выбранной конфигурации модели",

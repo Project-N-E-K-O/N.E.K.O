@@ -31,11 +31,24 @@ REPO = Path(__file__).resolve().parents[2]
 DEEPSEEK = 'https://api.deepseek.com/v1'
 
 
-def _custom(prefix='conversation', url=DEEPSEEK, model='deepseek-v4-flash', key='sk-slot', **extra):
-    cfg = {
+def _book_fields() -> list[str]:
+    from utils.api_config_loader import get_config
+
+    return sorted({str(e.get('config_field')) for e in get_config()['api_key_registry'].values()
+                   if isinstance(e, dict) and e.get('config_field')})
+
+
+# Every key book entry holds another key: a slot on a built-in URL cannot keep its
+# own key as that provider, so it goes to layer 2. Tests override single entries.
+OTHER_BOOK = {field: 'sk-book-key' for field in _book_fields()}
+
+
+def _custom(prefix='conversation', url=DEEPSEEK, model='deepseek-v4-flash', key='sk-slot', book=True, **extra):
+    cfg = dict(OTHER_BOOK) if book else {}
+    cfg.update({
         f'{prefix}ModelProvider': 'custom', f'{prefix}ModelUrl': url,
         f'{prefix}ModelId': model, f'{prefix}ModelApiKey': key,
-    }
+    })
     cfg.update(extra)
     return cfg
 
@@ -54,21 +67,56 @@ def test_layer1_switches_to_the_named_provider_and_keeps_url_key_model():
     assert NOTICES_FIELD not in cfg
 
 
-@pytest.mark.parametrize('book', [None, '', 'sk-other-key'])
-def test_layer1_never_switches_when_the_key_book_would_replace_the_slot_key(book):
+def test_layer1_never_switches_when_the_key_book_holds_another_key():
     """A named slot takes its key from the key book (and the settings page writes the book
     value into the slot), so a slot whose own key is not the book's stays custom."""
-    cfg = _custom(**({'assistApiKeyDeepseek': book} if book is not None else {}))
+    cfg = _custom(assistApiKeyDeepseek='sk-other-key')
     migrate_custom_slot_protocols(cfg)
     assert cfg['conversationModelProvider'] == 'custom'
     assert cfg['conversationModelApiProtocol'] == ''
+    assert cfg['assistApiKeyDeepseek'] == 'sk-other-key'
     assert cfg[NOTICES_FIELD] == [{'slot': 'conversation', 'provider': 'deepseek'}]
 
 
-def test_layer1_needs_a_slot_key():
-    cfg = _custom(key='', assistApiKeyDeepseek='')
+@pytest.mark.parametrize('book', [None, '', '   '])
+def test_layer1_fills_an_empty_key_book_entry_and_switches(book):
+    cfg = _custom(book=False, **({'assistApiKeyDeepseek': book} if book is not None else {}))
+    assert migrate_custom_slot_protocols(cfg) is True
+    assert cfg['conversationModelProvider'] == 'deepseek'
+    assert cfg['assistApiKeyDeepseek'] == 'sk-slot'
+    assert (cfg['conversationModelUrl'], cfg['conversationModelApiKey']) == (DEEPSEEK, 'sk-slot')
+    assert NOTICES_FIELD not in cfg
+    # Idempotent: nothing more to do, and the filled entry stays.
+    snapshot = copy.deepcopy(cfg)
+    assert migrate_custom_slot_protocols(cfg) is False and cfg == snapshot
+
+
+def test_layer1_second_slot_with_another_key_stays_custom():
+    """The first slot fills the book; a later slot with a different key keeps its own."""
+    cfg = {**_custom(book=False), **_custom('memory', book=False, key='sk-memory')}
     migrate_custom_slot_protocols(cfg)
-    assert cfg['conversationModelProvider'] == 'custom'
+    assert cfg['conversationModelProvider'] == 'deepseek' and cfg['assistApiKeyDeepseek'] == 'sk-slot'
+    assert cfg['memoryModelProvider'] == 'custom'
+    assert cfg[NOTICES_FIELD] == [{'slot': 'memory', 'provider': 'deepseek'}]
+
+
+def test_layer1_respects_the_core_key_the_runtime_derives_for_the_book():
+    """An empty book entry of the core / assist provider reads coreApiKey at runtime:
+    the slot switches only when that is its key, and nothing is written."""
+    qwen = 'https://dashscope.aliyuncs.com/compatible-mode/v1'
+    base = {'coreApi': 'qwen', 'assistApi': 'qwen'}
+    cfg = {**base, 'coreApiKey': 'sk-core', **_custom(url=qwen, model='qwen3.8-flash', book=False)}
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['conversationModelProvider'] == 'custom' and 'assistApiKeyQwen' not in cfg
+    cfg = {**base, 'coreApiKey': 'sk-slot', **_custom(url=qwen, model='qwen3.8-flash', book=False)}
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['conversationModelProvider'] == 'qwen' and 'assistApiKeyQwen' not in cfg
+
+
+def test_layer1_needs_a_slot_key():
+    cfg = _custom(key='', book=False)
+    migrate_custom_slot_protocols(cfg)
+    assert cfg['conversationModelProvider'] == 'custom' and 'assistApiKeyDeepseek' not in cfg
 
 
 def test_layer1_keeps_the_region_the_slot_is_on():
@@ -78,6 +126,8 @@ def test_layer1_keeps_the_region_the_slot_is_on():
     migrate_custom_slot_protocols(cfg)
     assert cfg['conversationModelProvider'] == 'custom'
     assert cfg['conversationModelApiProtocol'] == 'dashscope'
+    # Explicit caching on that DashScope host needs the named provider.
+    assert cfg[NOTICES_FIELD] == [{'slot': 'conversation', 'provider': 'qwen_intl'}]
     # Pinned on that region: the named provider keeps it.
     cfg = _custom(url=us, model='qwen3.8-flash', assistApiKeyQwenIntl='sk-slot',
                   resolvedProviderUrls={'assist:qwen_intl': us})
@@ -114,11 +164,13 @@ def test_layer1_ignores_subscription_only_and_free_providers():
     ('https://api.kimi.ai/coding/', 'anthropic', 'kimi_code'),
     ('https://generativelanguage.googleapis.com/v1beta/openai/', 'gemini', None),
     ('https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/l/endpoints/openapi', 'gemini', None),
-    ('https://dashscope.aliyuncs.com/compatible-mode/v1', 'dashscope', None),
-    ('https://dashscope-intl.aliyuncs.com/compatible-mode/v1', 'dashscope', None),
-    ('https://coding.dashscope.aliyuncs.com/v1', 'dashscope', None),
-    ('https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', 'dashscope', None),
-    ('https://ws123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'dashscope', None),
+    # On a DashScope host explicit caching needs the named provider: notice.
+    ('https://dashscope.aliyuncs.com/compatible-mode/v1', 'dashscope', 'qwen'),
+    ('https://dashscope-intl.aliyuncs.com/compatible-mode/v1', 'dashscope', 'qwen_intl'),
+    ('https://coding.dashscope.aliyuncs.com/v1', 'dashscope', 'qwen'),
+    ('https://token-plan.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1', 'dashscope', 'bailian_token_plan'),
+    ('https://ws123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', 'dashscope', 'qwen'),
+    # A relay never had explicit caching: nothing lost, no notice.
     ('https://relay.example.test/dashscope.aliyuncs.com/compatible-mode/v1', 'dashscope', None),
     ('https://api.deepseek.com/v1', '', 'deepseek'),
     ('https://relay.example.test/api.deepseek.com/v1', '', 'deepseek'),
@@ -255,7 +307,7 @@ _BASE = {'coreApi': 'qwen', 'assistApi': 'qwen', 'coreApiKey': 'sk-core', 'assis
 
 def test_readers_see_the_migration_before_it_is_persisted(config_manager):
     _write(config_manager, {**_BASE, **_custom(assistApiKeyDeepseek='sk-slot'),
-                            **_custom('memory', url='https://api.anthropic.com/v1', model='claude-sonnet-5-5')})
+                            **_custom('memory', url='https://api.anthropic.com/v1', model='claude-sonnet-5-5', book=False)})
     conv = config_manager.get_model_api_config('conversation')
     assert conv['api_protocol'] == 'deepseek' and conv['api_key'] == 'sk-slot'
     memory = config_manager.get_model_api_config('memory')
@@ -417,3 +469,13 @@ def test_layer2_requests_equal_the_old_address_requests(config_manager, url, bod
             assert llm.base_url == legacy.legacy_normalize_anthropic_sdk_base_url(url)
     finally:
         llm.close()
+
+
+def test_filled_key_book_entry_is_read_and_persisted(config_manager):
+    _write(config_manager, {**_BASE, **_custom(book=False)})
+    cfg = config_manager.get_model_api_config('conversation')
+    assert (cfg['api_protocol'], cfg['api_key'], cfg['base_url']) == ('deepseek', 'sk-slot', DEEPSEEK)
+    assert config_manager.migrate_renamed_tiers() is True
+    saved = config_manager.load_json_config('core_config.json', {})
+    assert saved['assistApiKeyDeepseek'] == 'sk-slot' and saved['conversationModelProvider'] == 'deepseek'
+    assert config_manager.migrate_renamed_tiers() is False

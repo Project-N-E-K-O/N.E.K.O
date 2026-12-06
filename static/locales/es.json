@@ -1656,6 +1656,7 @@
         "apiProtocolGemini": "Google Gemini (nativo)",
         "apiProtocolDashscope": "Alibaba Cloud Bailian (DashScope)",
         "apiProtocolMigrationNotice": "Este espacio se trataba como {{provider}} por su dirección. Para conservar los ajustes propios de {{provider}}, elige \"{{provider}}\" en la lista de proveedores.",
+        "apiProtocolMigrationNoticePlan": "Este espacio se trataba como {{provider}} por su dirección. Para conservar los ajustes propios de {{provider}}, configura {{provider}} en Suscripciones y planes.",
         "apiProtocolMigrationDismiss": "Entendido",
         "apiProtocolHint": "Si usas la dirección oficial de un proveedor, elígelo directamente en la lista de proveedores; \"API personalizada\" es solo para retransmisores, servicios autoalojados y motores de inferencia locales",
         "keyAutoFilledFromModel": "La clave sigue la configuración del modelo seleccionado",

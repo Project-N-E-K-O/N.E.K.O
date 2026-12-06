@@ -27,12 +27,15 @@ so a slot is migrated at most once and a protocol the user picks later
 
 Layer 1: the slot's URL is exactly one of a built-in provider's own URLs and
 the slot would keep its key and model under that provider: the slot becomes
-that named provider (URL, key and model are left as they are).
+that named provider (URL, key and model are left as they are). The key book
+entry of that provider must hold the slot's key or nothing; when it holds
+nothing, the slot's key is written there.
 
 Layer 2: the old address rules (``legacy_endpoint_dialect``) pick a protocol:
 Anthropic's own host -> ``anthropic``; Google's Gemini hosts -> ``gemini``;
 any DashScope / Bailian address (workspace hosts and relays included) ->
-``dashscope``; Kimi Code's address -> ``anthropic`` plus a notice (its
+``dashscope``, plus a notice on a DashScope host (explicit caching needs the
+named provider); Kimi Code's address -> ``anthropic`` plus a notice (its
 User-Agent needs the named provider). Any other address the old rules gave
 special behaviour (DeepSeek, GLM, SiliconFlow, Kimi, OpenCode, the routers,
 ...) gets ``""`` and a notice naming the provider to pick; an unrecognised
@@ -115,20 +118,24 @@ def _slot_choices(prefix: str) -> list[tuple[str, dict, dict]]:
 
 
 def _named_provider_for(prefix: str, core_cfg: dict, url: str, model: str, key: str) -> str:
-    """Layer 1: the built-in provider this slot is, when it keeps its URL, key and model as that provider.
+    """Layer 1: ``(provider, key book field to fill or '')`` for the built-in provider this slot is.
 
-    A named slot takes its key from the API key book (``assist_api_key_registry``
-    field) whenever that holds one, and the settings page writes the book value
-    into the slot field; so the slot switches only when the book already holds
-    this very key. Its URL is re-pinned to the provider's saved region and, for a
-    fixed-model provider, its model is the provider's own: both must already be
-    the slot's.
+    A named slot takes its key from the API key book (``api_key_registry``
+    ``config_field``) whenever that holds one, and the settings page writes the
+    book value into the slot field. So the slot switches when the book's
+    effective key is this very key, or when the book has no key at all (the
+    caller then writes the slot's key into the book entry). A book holding
+    another key keeps the slot custom. The book's effective key includes the
+    core key the runtime derives for the core / assist provider, so filling the
+    book never replaces a key another slot already uses. The slot URL is
+    re-pinned to the provider's saved region and, for a fixed-model provider,
+    its model is the provider's own: both must already be the slot's.
     """
     from utils.api_config_loader import get_config
     from utils.http.url import same_endpoint
 
     if not (url and model and key):
-        return ''
+        return '', ''
     registry = (get_config() or {}).get('api_key_registry') or {}
     resolved = core_cfg.get('resolvedProviderUrls')
     resolved = resolved if isinstance(resolved, dict) else {}
@@ -140,7 +147,10 @@ def _named_provider_for(prefix: str, core_cfg: dict, url: str, model: str, key: 
             continue
         entry = registry.get(provider)
         book_field = _text(entry.get('config_field')) if isinstance(entry, dict) else ''
-        if not book_field or _text(core_cfg.get(book_field)) != key:
+        if not book_field:
+            continue
+        book_key = _effective_book_key(core_cfg, provider, book_field)
+        if book_key and book_key != key:
             continue
         pinned = _text(resolved.get(f'assist:{provider}'))
         primary = pinned if pinned in candidates else (candidates[0] if candidates else '')
@@ -152,8 +162,37 @@ def _named_provider_for(prefix: str, core_cfg: dict, url: str, model: str, key: 
             fixed = _text(profile.get(profile_key)) or _text(profile.get('CONVERSATION_MODEL'))
             if fixed != model:
                 continue
-        return provider
+        return provider, ('' if book_key else book_field)
+    return '', ''
+
+
+def _effective_book_key(core_cfg: dict, provider: str, book_field: str) -> str:
+    """The key the runtime reads for ``provider`` from the key book (get_core_config ``_fb``).
+
+    The stored entry, or else ``coreApiKey`` when the provider is the core or
+    assist provider and can serve as a core provider."""
+    stored = _text(core_cfg.get(book_field))
+    if stored:
+        return stored
+    from utils.api_config_loader import get_core_api_profiles
+
+    core_provider = _text(core_cfg.get('coreApi')) or 'qwen'
+    assist_provider = _text(core_cfg.get('assistApi')) or ('free' if core_provider == 'free' else 'qwen')
+    core_key = _text(core_cfg.get('coreApiKey'))
+    if core_key == 'free-access':
+        core_key = ''
+    if provider in ({core_provider, assist_provider} & set(get_core_api_profiles() or {})):
+        return core_key
     return ''
+
+
+# DashScope rows -> the provider whose explicit (body-level) caching the slot had
+# on that host; the dashscope protocol never sends body cache_control.
+_DASHSCOPE_ROW_PROVIDER = {
+    'qwen': 'qwen', 'qwen_intl': 'qwen_intl', 'qwen_us': 'qwen_intl',
+    'qwen_coding_intl': 'bailian_coding_plan', 'qwen_token_plan': 'bailian_token_plan',
+    'qwen_token_plan_intl': 'bailian_token_plan',
+}
 
 
 def _protocol_for(url: str) -> tuple[str, str]:
@@ -176,7 +215,12 @@ def _protocol_for(url: str) -> tuple[str, str]:
     if legacy_is_native_genai_url(url):
         return API_PROTOCOL_GEMINI, ''
     if legacy_dashscope_row(url):
-        return API_PROTOCOL_DASHSCOPE, ''
+        from .legacy_endpoint_dialect import legacy_cache_provider_with_match
+
+        row, host_matched = legacy_cache_provider_with_match(url)
+        # On a DashScope host the slot also had explicit caching, which only the
+        # named provider keeps: tell the user. Relays never had it.
+        return API_PROTOCOL_DASHSCOPE, (_DASHSCOPE_ROW_PROVIDER.get(row.provider_id, 'qwen') if host_matched else '')
     return API_PROTOCOL_DEFAULT, legacy_provider_hint(url)
 
 
@@ -193,8 +237,12 @@ def migrate_custom_slot_protocols(core_cfg: dict) -> bool:
         url = _text(core_cfg.get(f'{prefix}ModelUrl'))
         model = _text(core_cfg.get(f'{prefix}ModelId'))
         key = _text(core_cfg.get(f'{prefix}ModelApiKey'))
-        provider = _named_provider_for(prefix, core_cfg, url, model, key)
+        provider, book_field = _named_provider_for(prefix, core_cfg, url, model, key)
         if provider:
+            if book_field:
+                # The slot's key moves into the provider's empty key book entry,
+                # where a named slot reads it (stored as the page stores it).
+                core_cfg[book_field] = key
             core_cfg[f'{prefix}ModelProvider'] = provider
             core_cfg[field] = API_PROTOCOL_DEFAULT
         else:
