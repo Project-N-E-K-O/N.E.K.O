@@ -4824,7 +4824,7 @@
         "wardrobeMarkImageFailed": "Could not load the image. Check the reference image or choose the part again.",
         "wardrobeInvalidMarks": "The crop boxes are invalid. Check their size and number.",
         "wardrobeClose": "Close",
-        "templateLibraryEmpty": "This is the only template so far - newly imported ones will appear side by side here.",
+        "templateLibraryEmpty": "No templates yet - imported templates will appear here.",
         "templateInUse": "In use",
         "removeTemplate": "Remove",
         "templateSwitched": "Template switched",

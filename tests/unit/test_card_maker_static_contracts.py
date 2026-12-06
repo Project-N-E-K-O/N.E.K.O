@@ -571,6 +571,41 @@ def test_card_maker_selected_sticker_uses_overlay_selection_frame():
     assert "const target = (s.layer === 'below') ? below : above;" in script
 
 
+def _css_rule(styles: str, selector: str) -> tuple[int, str]:
+    match = re.search(r"(?m)^" + re.escape(selector) + r"\s*\{([^}]*)\}", styles)
+    assert match, f"card_maker.css 缺少规则 {selector}"
+    return match.start(), match.group(1)
+
+
+def _contrast_ratio(foreground: str, background: str) -> float:
+    def luminance(hex_color: str) -> float:
+        channels = [int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+        linear = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+    lighter, darker = sorted((luminance(foreground), luminance(background)), reverse=True)
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+def test_card_maker_dark_active_panel_tab_text_stays_readable():
+    styles = CARD_MAKER_CSS.read_text(encoding="utf-8")
+    hex_color = r"(#[0-9A-Fa-f]{6})\b"
+
+    _, day_active = _css_rule(styles, ".panel-tab.active")
+    background = re.search(r"background:\s*" + hex_color, day_active).group(1)
+    dark_base_at, _ = _css_rule(styles, '[data-theme="dark"] .panel-tab')
+    dark_hover_at, _ = _css_rule(styles, '[data-theme="dark"] .panel-tab:hover')
+    dark_active_at, dark_active = _css_rule(styles, '[data-theme="dark"] .panel-tab.active')
+
+    # 三条夜间规则优先级相同，只能靠先后：选中态写在前面，字色又会被常态或悬停盖回灰色
+    assert dark_active_at > max(dark_base_at, dark_hover_at)
+    dark_background = re.search(r"background:\s*" + hex_color, dark_active)
+    if dark_background:
+        background = dark_background.group(1)
+    color = re.search(r"(?<![-\w])color:\s*" + hex_color, dark_active).group(1)
+    assert _contrast_ratio(color, background) >= 4.5, (color, background)
+
+
 def test_card_maker_deleting_selected_sticker_inherits_selection():
     script = CARD_MAKER_JS.read_text(encoding="utf-8")
 
