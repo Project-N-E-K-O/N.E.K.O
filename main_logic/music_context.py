@@ -133,9 +133,10 @@ def record_music_playback(
 
 def _cut_utf16(text: str, units: int) -> str:
     """``text`` cut at ``units`` UTF-16 code units, as JavaScript's ``slice`` cuts it."""
-    # A character split in half is dropped, as the server's decoding of the
-    # lone surrogate would leave it unusable anyway.
-    return text.encode("utf-16-le", "surrogatepass")[: units * 2].decode("utf-16-le", "ignore")
+    # A character split in half is dropped, also when a transport already
+    # replaced the half with U+FFFD.
+    cut = text.encode("utf-16-le", "surrogatepass")[: units * 2].decode("utf-16-le", "ignore")
+    return cut.rstrip("\ufffd")
 
 
 def _same_track_name(handed: str, reported: str) -> bool:

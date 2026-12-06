@@ -934,6 +934,7 @@ def test_a_long_handed_name_matches_the_players_truncated_report():
     assert music_context._same_track_name(long_name, reported)
     # A JavaScript slice can leave half of an emoji, which JSON carries as a lone surrogate.
     assert music_context._same_track_name("x" * 119 + "🎵", "x" * 119 + "\ud83c")
+    assert music_context._same_track_name("x" * 119 + "🎵", "x" * 119 + "\ufffd")
     # Whitespace runs inside the cut: the player cuts first, the server collapses after.
     spaced = "A   " * 40
     assert music_context._same_track_name(spaced, " ".join(spaced[:120].split()))
