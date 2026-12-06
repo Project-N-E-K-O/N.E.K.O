@@ -1334,6 +1334,8 @@ test('app-websocket.js finalizeAssistantTurn uses spoken summary for subtitles o
     const win = {
         location: { hostname: '127.0.0.1' },
         t: (k) => k,
+        // Kept as a spy: a revived per-turn music call would show up here.
+        processMusicCommands: (text) => musicCalls.push(text),
         analyzeEmotion: async (text) => { emotions.push(text); return null; },
         translateAndShowSubtitle: async (text) => { subtitles.push(text); },
         finalizeSubtitleAsStructured: () => { structuredFinalizes.push(true); },

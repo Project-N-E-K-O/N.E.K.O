@@ -158,6 +158,8 @@ async def pick_action(llm: Any, case: dict, payload: dict) -> tuple[str, dict, s
             arguments = json.loads(call["arguments"] or "{}")
         except json.JSONDecodeError:
             return "invalid", {}, "".join(text_parts)
+        if not isinstance(arguments, dict):
+            return "invalid", {}, "".join(text_parts)
         choice = f"{str(arguments.get('component') or '').lower()}.{str(arguments.get('action') or '').lower()}"
         return choice, arguments, "".join(text_parts)
     return NONE, {}, "".join(text_parts)
@@ -167,8 +169,10 @@ def song_ok(case: dict, arguments: dict) -> bool | None:
     """Whether a play call named the expected song (None when not applicable)."""
     if case["expect"] != "music.play" or not case.get("song"):
         return None
-    named = str(arguments.get("song") or "").casefold()
-    return case["song"].casefold() in named or named in case["song"].casefold()
+    from main_logic.toolkit.music import _title_matches
+
+    # The same title rule the play action applies to search results.
+    return _title_matches(case["song"], str(arguments.get("song") or ""))
 
 
 # ---------------------------------------------------------------- the run
@@ -285,31 +289,46 @@ def _rate_limited(exc: BaseException) -> bool:
     return status == 429 or "429" in text or "rate limit" in text or "too many requests" in text
 
 
+class Pacer:
+    """The spacing shared by every paced model: one interval across all live calls."""
+
+    def __init__(self, interval: float, *, sleep=asyncio.sleep, clock=None) -> None:
+        import time
+
+        self.interval = max(0.0, interval)
+        self.sleep = sleep
+        self.clock = clock or time.monotonic
+        self.last: float | None = None
+
+    async def wait(self) -> None:
+        if self.last is not None:
+            remaining = self.interval - (self.clock() - self.last)
+            if remaining > 0:
+                await self.sleep(remaining)
+        self.last = self.clock()
+
+
 class Paced:
     """Wraps a model so calls are spaced out and 429s are retried with backoff.
 
     The turn-check judge swallows model errors as "none", so the retry must
-    happen below it, on the model itself.
+    happen below it, on the model itself. Models sharing a ``pacer`` share
+    its interval.
     """
 
-    def __init__(self, inner: Any, *, interval: float, retries: int, sleep=asyncio.sleep, clock=None) -> None:
-        import time
-
+    def __init__(
+        self, inner: Any, *, interval: float, retries: int, sleep=asyncio.sleep, clock=None,
+        pacer: "Pacer | None" = None,
+    ) -> None:
         self._inner = inner
-        self._interval = max(0.0, interval)
+        self._pacer = pacer or Pacer(interval, sleep=sleep, clock=clock)
         self._retries = max(0, retries)
         self._sleep = sleep
-        self._clock = clock or time.monotonic
-        self._last: float | None = None
         self.calls = 0
         self.rate_limited = 0
 
     async def _wait_turn(self) -> None:
-        if self._last is not None:
-            remaining = self._interval - (self._clock() - self._last)
-            if remaining > 0:
-                await self._sleep(remaining)
-        self._last = self._clock()
+        await self._pacer.wait()
         self.calls += 1
 
     async def _with_retry(self, call):
@@ -448,8 +467,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         async def _live() -> None:
             action_llm, judge_llm = await live_models()
-            action_llm = Paced(action_llm, interval=args.interval, retries=args.retries)
-            judge_llm = Paced(judge_llm, interval=args.interval, retries=args.retries)
+            pacer = Pacer(args.interval)
+            action_llm = Paced(action_llm, interval=args.interval, retries=args.retries, pacer=pacer)
+            judge_llm = Paced(judge_llm, interval=args.interval, retries=args.retries, pacer=pacer)
             await run(action_llm, judge_llm, langs=langs, repeat=max(1, args.repeat), show=args.show)
             print(
                 f"model calls: conversation {action_llm.calls}, recognition {judge_llm.calls}; "

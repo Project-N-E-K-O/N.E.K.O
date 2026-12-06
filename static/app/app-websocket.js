@@ -3173,6 +3173,9 @@
         if (typeof window.cancelQueuedMusicDispatch === 'function') {
             window.cancelQueuedMusicDispatch();
         }
+        // A toolkit play of the old connection may still be waiting out the
+        // cross-window arbitration timers (handleMusicCommandResponse).
+        _musicCommandStopGeneration++;
 
         S._conversationLanguageHydration = hydrateConversationLanguage(currentLanlanName);
         // 新连接重置模型就绪标志，等待模型重新加载

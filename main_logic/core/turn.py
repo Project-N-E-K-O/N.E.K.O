@@ -512,7 +512,11 @@ class TurnMixin:
         self._tts_done_queued_for_turn = False
         self._tts_done_pending_until_ready = False
         async with self.lock:
+            previous_speech_id = self.current_speech_id
             self.current_speech_id = str(uuid4())
+            # A response that called a tool is continued under the new id;
+            # the toolkit still counts the continuation as the same turn.
+            self._link_tool_continuation(previous_speech_id, self.current_speech_id)
 
     async def _send_spoken_only_delta_frame(
         self,

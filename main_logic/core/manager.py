@@ -329,6 +329,12 @@ class LLMSessionManager(
         # refuses calls belonging to it (TurnMixin._carry_reply_turn keeps it
         # across the rotations that start no turn).
         self._assistant_turn_speech_id = None
+        # Realtime turns that called a tool, and which turn continues which
+        # after such a call (ToolCallingMixin._link_tool_continuation).
+        self._tool_call_turn_ids = {}
+        self._tool_continued_from = {}
+        # Bumped by every toolkit music stop: a play still resolving drops.
+        self._toolkit_music_stop_generation = 0
         # When the toolkit last handed a track to the player (monotonic).
         self._toolkit_music_handed_at = None
         # The user's own words of the current turn (text input or transcript).

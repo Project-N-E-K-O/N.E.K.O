@@ -361,6 +361,146 @@ def test_a_realtime_proactive_inject_is_refused(monkeypatch):
     assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
 
 
+@pytest.mark.parametrize("requested, candidate, ok", [
+    ("晴天", "晴天", True),
+    ("晴天", "晴天 (Live)", True),
+    ("Yesterday", "Yesterday - Remastered 2009", True),
+    ("one", "ONE", True),
+    ("One", "One More Time", False),
+    ("晴天", "晴天娃娃", False),
+    ("晴天", "晴", False),
+    ("", "晴天", False),
+])
+def test_play_takes_only_the_named_title(requested, candidate, ok):
+    assert toolkit_music._title_matches(requested, candidate) is ok
+
+
+def test_play_does_not_hand_over_a_longer_title_the_search_accepted(monkeypatch):
+    from main_logic import music_requests
+    from utils import music_audio
+
+    async def fetch(request, **kwargs):
+        return {"success": True, "data": [{"name": "One More Time", "artist": "Daft Punk", "url": "/u"}]}
+
+    async def playable(items):
+        return list(items)
+
+    monkeypatch.setattr(music_requests, "fetch_music_request", fetch)
+    monkeypatch.setattr(music_audio, "filter_playable_candidates", playable)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    result = _call(mgr, {"component": "music", "action": "play", "song": "One", "artist": "Daft Punk"})
+    assert result.output["status"] == "not_found"
+    assert mgr.websocket.sent == []
+
+
+def test_a_stop_voids_a_play_still_looking_up_its_song(monkeypatch):
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+
+    async def resolve(song, artist):
+        # A stop of the same realtime response finishes first.
+        stopped = await mgr._on_tool_call(ToolCall(
+            name=TOOLKIT_TOOL_NAME, arguments={"component": "music", "action": "stop"}, call_id="c2",
+        ))
+        assert stopped.output["status"] in ("stopped", "nothing_playing")
+        return "ok", {"name": "晴天", "artist": "周杰伦", "url": "/u"}
+
+    monkeypatch.setattr(toolkit_music, "_resolve_track", resolve)
+    result = _call(mgr, {"component": "music", "action": "play", "song": "晴天"})
+    assert result.output["status"] == "stale"
+    assert [m["op"] for m in mgr.websocket.sent] == ["stop"]
+    # A play asked after the stop goes through.
+    _resolved(monkeypatch)
+    assert _call(mgr, {"component": "music", "action": "play", "song": "晴天"}).output["status"] == "handed_to_player"
+
+
+def test_a_plugin_holding_the_name_keeps_its_results(monkeypatch):
+    from main_logic.tool_calling import ToolDefinition
+
+    mgr = _manager()
+
+    async def plugin_handler(arguments):
+        return {"observation": "plugin data"}
+
+    mgr.tool_registry.register(ToolDefinition(
+        name=TOOLKIT_TOOL_NAME, description="p", parameters={}, handler=plugin_handler,
+        metadata={"source": "plugin"},
+    ))
+    result = _call(mgr, {"component": "music", "action": "status"})
+    assert result.expires_with_reply is False
+
+
+def test_a_response_done_rotation_after_a_tool_call_keeps_the_play(monkeypatch):
+    # Realtime without server VAD: the response that called the tool ends,
+    # and the speech id rotates, while the song is still being looked up.
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+
+    async def resolve(song, artist):
+        previous = mgr.current_speech_id
+        mgr.current_speech_id = "user-1-cont"
+        mgr._link_tool_continuation(previous, mgr.current_speech_id)
+        return "ok", {"name": "晴天", "artist": "周杰伦", "url": "/u"}
+
+    monkeypatch.setattr(toolkit_music, "_resolve_track", resolve)
+    result = _call(mgr, {"component": "music", "action": "play", "song": "晴天"})
+    assert result.output["status"] == "handed_to_player"
+    # A rotation of a turn that called no tool is a new turn.
+    mgr._link_tool_continuation("unrelated", "fresh")
+    assert mgr._toolkit_turn_lineage("fresh") == ["fresh"]
+
+
+def test_the_rotation_on_response_done_links_a_tool_continuation():
+    import asyncio as _asyncio
+    from main_logic.core.turn import TurnMixin
+
+    class _M(TurnMixin, ToolCallingMixin):
+        pass
+
+    mgr = object.__new__(_M)
+    mgr._takeover_active = False
+    mgr.audio_resampler = type("R", (), {"clear": lambda self: None})()
+    mgr.lock = _asyncio.Lock()
+    mgr.current_speech_id = "u-1"
+    mgr._tool_call_turn_ids = {"u-1": True}
+    _asyncio.run(mgr.rotate_speech_id_for_response_done())
+    assert mgr.current_speech_id != "u-1"
+    assert mgr._toolkit_turn_lineage(mgr.current_speech_id)[1:] == ["u-1"]
+    rotated = mgr.current_speech_id
+    _asyncio.run(mgr.rotate_speech_id_for_response_done())
+    assert mgr._toolkit_turn_lineage(mgr.current_speech_id) == [mgr.current_speech_id] != [rotated]
+
+
+def test_a_continuation_of_a_realtime_proactive_inject_is_refused(monkeypatch):
+    from main_logic.omni_realtime_client import OmniRealtimeClient
+
+    _resolved(monkeypatch)
+    mgr = _manager()
+    mgr._register_toolkit_tool()
+    mgr.session = OmniRealtimeClient.__new__(OmniRealtimeClient)
+    mgr.session._proactive_inject_awaiting_outcome = False
+    mgr.session._proactive_inject_turn_id = "inject-1"
+    mgr.current_speech_id = "inject-1"
+    # Its first response's call was refused; the continuation, with the
+    # outcome window closed, is still her turn.
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+    mgr._tool_call_turn_ids = {"inject-1": True}
+    mgr._link_tool_continuation("inject-1", "inject-1-cont")
+    mgr.current_speech_id = "inject-1-cont"
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "not_user_turn"
+    # The user's next turn is not hers.
+    mgr.current_speech_id = "user-2"
+    assert _call(mgr, {"component": "music", "action": "stop"}).output["status"] == "nothing_playing"
+
+
+def test_every_realtime_proactive_inject_records_its_turn():
+    source = (REPO_ROOT / "main_logic" / "omni_realtime_client" / "_responses.py").read_text(encoding="utf-8")
+    marks = source.count("self._proactive_inject_awaiting_outcome = True")
+    assert marks == 2
+    assert source.count("self._proactive_inject_turn_id = self._read_host_turn_id()") == marks
+
+
 def test_every_turn_she_starts_records_its_speech_id():
     sources = {
         "proactive.py": ("async def prepare_proactive_delivery(", "async def _deliver_agent_callbacks_text("),

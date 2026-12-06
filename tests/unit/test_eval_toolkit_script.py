@@ -84,6 +84,48 @@ def test_unparseable_arguments_count_as_invalid():
     assert json.dumps(script.toolkit_payload("zh"), ensure_ascii=False)
 
 
+@pytest.mark.parametrize("raw", ["null", "[]", "3", "\"play\""])
+def test_arguments_that_are_not_an_object_count_as_invalid(raw):
+    script = _script()
+
+    class Odd:
+        async def astream(self, messages, **kwargs):
+            yield type("C", (), {"content": "", "tool_call_deltas": [{"index": 0, "function": {"name": "toolkit", "arguments": raw}}]})()
+
+    case = {"user": "放一首晴天", "lang": "zh", "expect": "music.play", "song": "晴天"}
+    choice, arguments, _reply = asyncio.run(script.pick_action(Odd(), case, script.toolkit_payload("zh")))
+    assert choice == "invalid" and arguments == {}
+
+
+@pytest.mark.parametrize("named, ok", [("晴天", True), ("晴天 (Live)", True), ("", False), ("晴", False), ("晴天娃娃", False)])
+def test_a_song_counts_only_when_the_title_is_named_whole(named, ok):
+    script = _script()
+    case = {"expect": "music.play", "song": "晴天"}
+    assert script.song_ok(case, {"song": named}) is ok
+
+
+def test_models_share_one_interval():
+    script = _script()
+    slept: list[float] = []
+    now = [0.0]
+
+    async def sleep(seconds):
+        slept.append(seconds)
+        now[0] += seconds
+
+    class Model:
+        async def complete(self, tier, messages):
+            return "{}"
+
+    pacer = script.Pacer(3.0, sleep=sleep, clock=lambda: now[0])
+    first = script.Paced(Model(), interval=3.0, retries=0, pacer=pacer)
+    second = script.Paced(Model(), interval=3.0, retries=0, pacer=pacer)
+    asyncio.run(first.complete("t", []))
+    asyncio.run(second.complete("t", []))
+    assert slept == [3.0]
+    assert (first.calls, second.calls) == (1, 1)
+
+
 def test_paced_calls_are_spaced_and_429s_retried_with_backoff():
     script = _script()
     slept: list[float] = []
