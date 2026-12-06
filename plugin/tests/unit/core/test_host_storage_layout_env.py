@@ -229,11 +229,13 @@ def test_plugin_router_entry_closes_context_and_transport_before_returning(
 
 
 @pytest.mark.plugin_unit
+@pytest.mark.parametrize("sync_startup", [False, True])
 @pytest.mark.parametrize("startup_warning", [False, True])
 @pytest.mark.parametrize("resolve_failure", [False, True])
 def test_plugin_process_runner_sends_startup_ready_before_auto_custom_events(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
+    sync_startup: bool,
     startup_warning: bool,
     resolve_failure: bool,
 ) -> None:
@@ -252,10 +254,18 @@ def test_plugin_process_runner_sends_startup_ready_before_auto_custom_events(
         extra={"trigger_method": "auto"},
     )
 
-    async def _startup() -> None:
-        order.append("startup")
-        if startup_warning:
-            raise RuntimeError("startup warning")
+    if sync_startup:
+        # Plain ``def`` handlers return a non-awaitable result such as ``Ok(...)``.
+        def _startup() -> object:
+            order.append("startup")
+            if startup_warning:
+                raise RuntimeError("startup warning")
+            return SimpleNamespace(status="ready")
+    else:
+        async def _startup() -> None:
+            order.append("startup")
+            if startup_warning:
+                raise RuntimeError("startup warning")
 
     async def _auto_custom() -> None:
         order.append("auto_custom")
