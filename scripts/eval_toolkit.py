@@ -32,7 +32,7 @@ Modes::
         The whole ``live`` pipeline against scripted fake models. Proves the
         script runs; its numbers say nothing about any model.
 
-    uv run python scripts/eval_toolkit.py live [--lang zh,en] [--repeat N] [--show N]
+    uv run python scripts/eval_toolkit.py live [--lang zh,en] [--repeat N] [--show N] [--interval S]
         Real models from your own N.E.K.O. configuration:
         * the conversation slot gets each dialogue with the toolkit tool
           (OpenAI-compatible chat path) and its call is scored against the
@@ -41,6 +41,10 @@ Modes::
           the real post-turn judge on the user's words and the model's reply
           ("turn-check triggers"), and the judge cases score the scope it
           picks (``builtin`` must never be dispatched).
+
+Every live model call waits ``--interval`` seconds (default 3) after the
+previous one, and a rate-limited call (HTTP 429) is retried with exponential
+backoff up to ``--retries`` times; free lines are rate limited.
 
 What to read in the ``live`` output: ``action accuracy`` (overall and per
 locale), the ``confusion`` lines, ``turn-check triggers`` with the scope split,
@@ -66,6 +70,7 @@ if str(REPO_ROOT) not in sys.path:
 FIXTURES = REPO_ROOT / "tests" / "fixtures" / "toolkit_eval"
 LOCALES = ("zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
 ACTION_MAX_TOKENS = 400
+BACKOFF_FIRST_SECONDS = 10.0
 NONE = "none"
 
 
@@ -271,6 +276,75 @@ def print_report(report: dict) -> None:
         print(f"  judge expected {expect} got {got} x{n}")
 
 
+# ---------------------------------------------------------------- pacing
+
+
+def _rate_limited(exc: BaseException) -> bool:
+    status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+    text = str(exc).lower()
+    return status == 429 or "429" in text or "rate limit" in text or "too many requests" in text
+
+
+class Paced:
+    """Wraps a model so calls are spaced out and 429s are retried with backoff.
+
+    The turn-check judge swallows model errors as "none", so the retry must
+    happen below it, on the model itself.
+    """
+
+    def __init__(self, inner: Any, *, interval: float, retries: int, sleep=asyncio.sleep, clock=None) -> None:
+        import time
+
+        self._inner = inner
+        self._interval = max(0.0, interval)
+        self._retries = max(0, retries)
+        self._sleep = sleep
+        self._clock = clock or time.monotonic
+        self._last: float | None = None
+        self.calls = 0
+        self.rate_limited = 0
+
+    async def _wait_turn(self) -> None:
+        if self._last is not None:
+            remaining = self._interval - (self._clock() - self._last)
+            if remaining > 0:
+                await self._sleep(remaining)
+        self._last = self._clock()
+        self.calls += 1
+
+    async def _with_retry(self, call):
+        delay = BACKOFF_FIRST_SECONDS
+        for attempt in range(self._retries + 1):
+            await self._wait_turn()
+            try:
+                return await call()
+            except Exception as exc:  # noqa: BLE001 - only 429s are retried
+                if not _rate_limited(exc) or attempt == self._retries:
+                    raise
+                self.rate_limited += 1
+                await self._sleep(delay)
+                delay *= 2
+
+    async def astream(self, messages: list, **kwargs: Any) -> AsyncIterator[Any]:
+        async def collect():
+            return [chunk async for chunk in self._inner.astream(messages, **kwargs)]
+
+        for chunk in await self._with_retry(collect):
+            yield chunk
+
+    async def complete(self, tier: str, messages: list) -> str:
+        return await self._with_retry(lambda: self._inner.complete(tier, messages))
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._inner, name)
+        if name == "decide" and callable(attr):
+            async def decide(*args: Any, **kwargs: Any) -> Any:
+                return await self._with_retry(lambda: attr(*args, **kwargs))
+
+            return decide
+        return attr
+
+
 # ---------------------------------------------------------------- fakes for dry runs
 
 
@@ -360,6 +434,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--lang", default=",".join(LOCALES))
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--show", type=int, default=0)
+    parser.add_argument("--interval", type=float, default=3.0, help="seconds between live model calls")
+    parser.add_argument("--retries", type=int, default=4, help="retries of a rate-limited (429) call")
     args = parser.parse_args(argv)
     langs = tuple(lang for lang in args.lang.split(",") if lang in LOCALES)
     if args.mode == "tokens":
@@ -372,7 +448,13 @@ def main(argv: list[str] | None = None) -> int:
     else:
         async def _live() -> None:
             action_llm, judge_llm = await live_models()
+            action_llm = Paced(action_llm, interval=args.interval, retries=args.retries)
+            judge_llm = Paced(judge_llm, interval=args.interval, retries=args.retries)
             await run(action_llm, judge_llm, langs=langs, repeat=max(1, args.repeat), show=args.show)
+            print(
+                f"model calls: conversation {action_llm.calls}, recognition {judge_llm.calls}; "
+                f"rate-limited retries: {action_llm.rate_limited + judge_llm.rate_limited}"
+            )
 
         asyncio.run(_live())
     return 0

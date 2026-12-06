@@ -82,3 +82,53 @@ def test_unparseable_arguments_count_as_invalid():
     choice, arguments, _reply = asyncio.run(script.pick_action(Broken(), case, script.toolkit_payload("zh")))
     assert choice == "invalid" and arguments == {}
     assert json.dumps(script.toolkit_payload("zh"), ensure_ascii=False)
+
+
+def test_paced_calls_are_spaced_and_429s_retried_with_backoff():
+    script = _script()
+    slept: list[float] = []
+    now = [0.0]
+
+    async def sleep(seconds):
+        slept.append(seconds)
+        now[0] += seconds
+
+    class RateLimited(Exception):
+        status_code = 429
+
+    class Judge:
+        def __init__(self):
+            self.attempts = 0
+
+        async def complete(self, tier, messages):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise RateLimited("Too Many Requests")
+            return "{}"
+
+    judge = Judge()
+    paced = script.Paced(judge, interval=3.0, retries=2, sleep=sleep, clock=lambda: now[0])
+    assert asyncio.run(paced.complete("t", [])) == "{}"
+    assert judge.attempts == 2 and paced.rate_limited == 1
+    # The backoff, then the interval before the retry is already covered by it.
+    assert slept == [script.BACKOFF_FIRST_SECONDS]
+    asyncio.run(paced.complete("t", []))
+    assert slept[-1] == 3.0  # no time passed since the last call: wait the full interval
+
+    class Broken:
+        async def complete(self, tier, messages):
+            raise ValueError("bad request")
+
+    import pytest as _pytest
+
+    with _pytest.raises(ValueError):
+        asyncio.run(script.Paced(Broken(), interval=0, retries=3, sleep=sleep).complete("t", []))
+
+
+def test_paced_streams_are_replayed_whole():
+    script = _script()
+    action_llm, _judge = script.dry_models()
+    paced = script.Paced(action_llm, interval=0, retries=0)
+    case = {"user": "放一首周杰伦的晴天", "lang": "zh", "expect": "music.play", "song": "晴天"}
+    choice, arguments, _reply = asyncio.run(script.pick_action(paced, case, script.toolkit_payload("zh")))
+    assert choice == "music.play" and arguments["song"] == "晴天" and paced.calls == 1
