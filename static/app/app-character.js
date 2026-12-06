@@ -314,7 +314,7 @@
         if (event?.persisted || !failedModelRecovery) return;
         const closing = failedModelRecovery;
         _setFailedModelRecovery(null);
-        publishModelRecoveryState(closing.name, false, closing.switchRevision || 0);
+        publishModelRecoveryState(closing.name, false, closing.switchRevision || 0, 'pagehide');
     }
 
     function _setFailedModelRecovery(next) {
@@ -329,13 +329,13 @@
         }
     }
 
-    function publishModelRecoveryState(name, needsRecovery, revision = 0) {
+    function publishModelRecoveryState(name, needsRecovery, revision = 0, reason = '') {
         if (!name || typeof BroadcastChannel === 'undefined') return;
         try {
             const channel = window.appInterpage?.nekoBroadcastChannel
                 || (_recoveryBroadcastChannel || (_recoveryBroadcastChannel = new BroadcastChannel('neko_page_channel')));
             if (!channel || typeof channel.postMessage !== 'function') return;
-            channel.postMessage({
+            const payload = {
                 action: 'catgirl_switch_recovery_state',
                 source_id: MODEL_RECOVERY_SOURCE_ID,
                 catgirl_name: name,
@@ -344,7 +344,9 @@
                     ? revision
                     : (window.lanlan_config?.switch_revision || 0),
                 timestamp: Date.now(),
-            });
+            };
+            if (reason) payload.reason = reason;
+            channel.postMessage(payload);
         } catch (err) {
             console.warn('[猫娘切换] 广播模型恢复状态失败:', err);
         }
@@ -413,7 +415,7 @@
             if (failedModelRecovery?.name === name) {
                 const clearedRevision = failedModelRecovery.switchRevision || 0;
                 _setFailedModelRecovery(null);
-                publishModelRecoveryState(name, false, clearedRevision);
+                publishModelRecoveryState(name, false, clearedRevision, 'recovered');
             }
         }
     }
@@ -2422,7 +2424,7 @@
             const prevFailedRecovery = failedModelRecovery;
             _setFailedModelRecovery(null);
             if (prevFailedRecovery) {
-                publishModelRecoveryState(prevFailedRecovery.name, false, switchRevision);
+                publishModelRecoveryState(prevFailedRecovery.name, false, switchRevision, 'recovered');
             }
             const mountedType = configuredRenderer(window.lanlan_config);
             if (localModelPage && mountedType !== 'vrm') {
@@ -2805,6 +2807,7 @@
     mod.hasOtherCommittedPageModel = hasOtherCommittedPageModel;
     mod.needsModelRecovery = name => !!name && ownsLocalRenderer()
         && failedModelRecovery?.name === name && window.lanlan_config?.lanlan_name === name;
+    mod.getModelRecoverySourceId = () => MODEL_RECOVERY_SOURCE_ID;
     mod.publishCurrentModelRecoveryState = publishCurrentModelRecoveryState;
 
     // Backward-compatible window global so app.js call-sites work unchanged

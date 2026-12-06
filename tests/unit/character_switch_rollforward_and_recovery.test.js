@@ -904,19 +904,32 @@ test('Card manager review fixes: per-source recovery isolation, revision-safe sn
     tab2.postMessage({ action: 'catgirl_switch_recovery_state', source_id: 'tab-2', catgirl_name: 'CatB', needs_recovery: false, switch_revision: 12 });
     assert.equal(cardCtx.isCatgirlSwitchRetryable('CatB'), true, 'healthy tab-2 must not clear broken tab-1 recovery');
 
-    // 2. Older snapshot A/11 must NOT clear newer recovery B/12; newer snapshot C/13 MUST clear B/12.
+    // 2. Older snapshot A/11 must NOT clear newer recovery B/12; and authoritative B/12 retry
+    // advances stale cache A/11 and broadcasts retry cleanly!
     assert.equal(cardCtx.applyWorkshopCurrentCatgirlSnapshot('CatA', 11), true);
     assert.equal(cardCtx.isCatgirlSwitchRetryable('CatB'), true, 'older snapshot A/11 must not prune newer recovery B/12');
-
-    // 3. Superseded same-target retry (CatB/12 while current is CatA/11 or CatC/13) must NOT broadcast stale switch.
     sentBroadcasts.length = 0;
-    const supersededRes = await cardCtx.applyCurrentCatgirlSelection('CatB', { oldCatgirl: 'CatB', oldRevision: 12 });
-    assert.equal(supersededRes, false, 'retry for non-current target must be rejected');
-    assert.equal(sentBroadcasts.some(m => m.action === 'catgirl_switched'), false, 'must not broadcast superseded retry');
+    const retryAdvancesStaleCache = await cardCtx.applyCurrentCatgirlSelection('CatB', { oldCatgirl: 'CatB', oldRevision: 12 });
+    assert.equal(retryAdvancesStaleCache, 'requested', 'authoritative B/12 retry must advance stale cache A/11');
+    assert.equal(cardWin._workshopCurrentCatgirl, 'CatB');
+    assert.equal(cardWin._workshopCurrentCatgirlRevision, 12);
+    assert.equal(sentBroadcasts.some(m => m.action === 'catgirl_switched' && m.new_catgirl === 'CatB' && m.retry_recovery === true), true);
 
-    // Newer snapshot C/13 prunes B/12 cleanly.
+    // 3. Pagehide exit of the broken tab clears pending retry WITHOUT showing false 'success' toast!
+    cardMessages.length = 0;
+    tab1.postMessage({ action: 'catgirl_switch_recovery_state', source_id: 'tab-1', catgirl_name: 'CatB', needs_recovery: false, switch_revision: 12, reason: 'pagehide' });
+    assert.equal(cardCtx.isCatgirlSwitchRetryable('CatB'), false);
+    assert.equal(cardMessages.some(m => m.type === 'success'), false, 'pagehide must not claim model recovery succeeded');
+
+    // 4. Superseded same-target retry (B/12 after C/13 already committed) must NOT broadcast stale switch.
+    tab1.postMessage({ action: 'catgirl_switch_recovery_state', source_id: 'tab-1', catgirl_name: 'CatB', needs_recovery: true, switch_revision: 12 });
     assert.equal(cardCtx.applyWorkshopCurrentCatgirlSnapshot('CatC', 13), true);
     assert.equal(cardCtx.isCatgirlSwitchRetryable('CatB'), false, 'newer snapshot C/13 prunes older recovery B/12');
+    tab1.postMessage({ action: 'catgirl_switch_recovery_state', source_id: 'tab-1', catgirl_name: 'CatB', needs_recovery: true, switch_revision: 12 });
+    sentBroadcasts.length = 0;
+    const supersededRes = await cardCtx.applyCurrentCatgirlSelection('CatB', { oldCatgirl: 'CatB', oldRevision: 12 });
+    assert.equal(supersededRes, false, 'stale B/12 retry must be rejected against C/13');
+    assert.equal(sentBroadcasts.some(m => m.action === 'catgirl_switched'), false, 'must not broadcast superseded retry');
 
     tab1.close();
     tab2.close();
