@@ -44,7 +44,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 import platform
 import sys
 import time
@@ -89,12 +88,6 @@ def is_remote_backend_deployment() -> bool:
     OS signals / screenshots / computer_use are correct.
     """
     return _deployment_is_remote()
-
-
-# Legacy private alias — keeps in-flight callers (and tests that patch
-# the private name) working without a sweep. New code calls
-# ``is_remote_backend_deployment`` directly.
-_force_degraded_from_env = is_remote_backend_deployment
 
 
 # ── Public snapshot dataclass ───────────────────────────────────────

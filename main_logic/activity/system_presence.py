@@ -253,10 +253,6 @@ _watcher_lock = threading.Lock()
 _watcher_started = False
 
 
-def get_system_presence_state() -> SystemPresenceState:
-    return _state
-
-
 def _watcher_supported() -> bool:
     if sys.platform != 'win32':
         return False

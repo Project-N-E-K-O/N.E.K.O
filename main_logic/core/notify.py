@@ -649,14 +649,6 @@ class NotifyMixin:
         except Exception:
             return ""
 
-    def _get_translation_service(self):
-        """Get the translation service instance (lazily initialized)"""
-        if self._translation_service is None:
-            from utils.language_utils import get_translation_service
-
-            self._translation_service = get_translation_service(self._config_manager)
-        return self._translation_service
-
     def set_user_language(self, language: str):
         """
         Set the user language (reuses normalize_language_code for normalization)

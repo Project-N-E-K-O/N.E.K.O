@@ -33,7 +33,6 @@ methods at the points where signals occur:
   * ``on_ai_message()``    — when the AI's reply turn ends
   * ``on_voice_mode(active=True/False)``  — when entering / leaving voice
   * ``on_voice_rms()``     — when RMS / VAD detects user is speaking
-  * ``on_screenshot()``    — placeholder for v2 (vision-described frames)
 
 System signals (window, idle, CPU) are pulled at snapshot time from the
 collector — there's no separate update path for those.
@@ -541,17 +540,6 @@ class UserActivityTracker:
         ``VOICE_ACTIVE_WINDOW_SECONDS`` decides what counts as "current".
         """
         self._sm.update_voice_rms(now=now)
-
-    def on_screenshot(self, *, now: float | None = None) -> None:
-        """Hook for vision-described screenshots.
-
-        v1: no-op. v2 will feed a brief description into a side buffer
-        so the state-machine reasons can quote what's on screen. Left
-        as a method so the integration sites in core.py can be wired
-        now and start emitting events.
-        """
-        # Intentionally empty — v1 keeps this rules-only.
-        return None
 
     def push_external_system_signal(
         self,

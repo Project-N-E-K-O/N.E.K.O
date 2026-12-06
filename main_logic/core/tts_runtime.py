@@ -2324,10 +2324,6 @@ class TtsRuntimeMixin:
             return self.voice_id
         return None
 
-    def _resolve_realtime_free_voice(self, realtime_config: dict):
-        """Backward-compatible wrapper for older callers/tests."""
-        return self._resolve_realtime_voice(realtime_config)
-
     def _drop_free_voice_on_route_flip(self, old_core_url: str, new_core_url: str) -> bool:
         """Clear a free-catalog voice when the regional route flipped between snapshots.
 

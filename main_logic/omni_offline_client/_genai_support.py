@@ -23,13 +23,12 @@ from ._shared import (
     Optional,
     SystemMessage,
     ToolCall,
-    ToolResult,
     json,
     log_tool_leak_filtered,
     logger,
     strip_thinking_segments,
 )
-from ._lifecycle import _slop_reduced_for_genai, _suspend_dialog_slop
+from ._lifecycle import _slop_reduced_for_genai
 
 _genai = None
 

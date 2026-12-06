@@ -1320,7 +1320,6 @@ async def run_sync_connector(
     user_input_proof = None
     user_input_sources: set[str] = set()
     text_output_cache = ''  # lanlan's current message.
-    text_output_request_id = None
     text_output_proof = None
     # Raw originals use server-created identities and never normalized memory text.
     original_output = AssistantOriginalBuffer(tail_grace=LATE_TEXT_GRACE_SECONDS)
@@ -1586,7 +1585,6 @@ async def run_sync_connector(
                                 user_input_live_vision = False
                                 user_input_playing_game = None
                                 current_turn = 'assistant'
-                                text_output_request_id = message["data"].get("request_id")
                                 current_turn_start_index = len(chat_history)
                                 text_output_cache = datetime.now().strftime('[%Y%m%d %a %H:%M] ')
                                 text_output_proof = message['data'].get('chat_original_source')
@@ -1686,14 +1684,12 @@ async def run_sync_connector(
                                     chat_history.append({'role': 'system', 'content': [
                                         {'type': 'text', 'text': "网络错误，您已断开连接！"}]})
                                 text_output_cache = ''
-                                text_output_request_id = None
                                 text_output_proof = None
                             
                             elif message["data"] == "response_discarded_clear":
                                 original_output.discard()
                                 logger.debug(f"[{lanlan_name}] 收到 response_discarded_clear，清空当前输出缓存")
                                 text_output_cache = ''
-                                text_output_request_id = None
                                 text_output_proof = None
                             
                             if message["data"] == "memory flush":
@@ -1729,7 +1725,6 @@ async def run_sync_connector(
                                     chat_history.append(
                                             _assistant_history_message(text_output_cache, text_output_proof))
                                 text_output_cache = ''
-                                text_output_request_id = None
                                 text_output_proof = None
                                 current_turn_start_index = len(chat_history)
                                 # Merge unsynced consecutive proactive-chat messages.
@@ -1790,7 +1785,6 @@ async def run_sync_connector(
                                     if was_assistant_turn:
                                         original_output.discard()
                                         text_output_cache = ''
-                                        text_output_request_id = None
                                         text_output_proof = None
                                         current_turn = 'user'
                                         current_turn_start_index = len(chat_history)
@@ -1821,7 +1815,6 @@ async def run_sync_connector(
                                         )
                                     )
                                 text_output_cache = ''
-                                text_output_request_id = None
                                 text_output_proof = None
                                 user_input_live_vision = _live_vision_mark_after_turn_end(
                                     user_input_live_vision, user_input_cache,
@@ -2008,7 +2001,6 @@ async def run_sync_connector(
                                     chat_history.append(
                                         _assistant_history_message(text_output_cache, text_output_proof))
                                 text_output_cache = ''
-                                text_output_request_id = None
                                 text_output_proof = None
                                 current_turn_start_index = len(chat_history)
                                 # Merge unsynced consecutive proactive-chat messages.
@@ -2129,7 +2121,6 @@ async def run_sync_connector(
                         user_input_playing_game = None
                         user_input_sources.clear()
                         text_output_cache = ''
-                        text_output_request_id = None
                         text_output_proof = None
                         current_turn = 'user'
                         had_user_input_this_turn = False
