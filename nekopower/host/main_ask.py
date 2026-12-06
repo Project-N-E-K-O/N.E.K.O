@@ -1,0 +1,574 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The main dialogue asks one session a read-only question (``ask_task_agent``).
+
+The third task tool of the main dialogue, beside dispatch and query. She
+names the session to ask by its id, its name, or a few words describing it
+("the one in the QQ group", "the one that works on the report"), and the
+question. This module finds the session and hands the question to
+``TaskAgentManager.side_ask``: a copy of the session's record answers once,
+with no tools, and the session itself is neither woken nor changed; nothing
+is dispatched. What comes back is framed between two marker lines with a
+random nonce and said to be material, not instructions.
+
+Which session is meant
+    An id, or a name a session is called by, settles it. Otherwise the
+    description is matched with what is known of every session that may be
+    asked (its name, card, project, character, the chat platform and the
+    name of the chat, the titles of its latest commissions), as the
+    orchestrator matches a dispatched sentence (``orchestrator.rank``): the
+    share of the description's words found there, each weighed by how few
+    sessions have it. Words that say the kind of session ("group", "private
+    chat", "task") or a chat platform count as words of their own
+    (``ASK_ROUTE_CUES``). No model is asked. The best match is asked only when
+    it is clearly ahead (``ASK_TASK_AGENT_ROUTE_MIN_SCORE``,
+    ``ASK_TASK_AGENT_ROUTE_MARGIN``); otherwise nobody is asked, nothing is
+    counted, and she gets the best candidates back to ask again by id.
+
+What may be asked
+    Sessions of task agents (of a project, a member, or one commission) and
+    the dialogue sessions of external chats, group and private alike, of any
+    character, that have not expired (``Ledger.session_alive``) and whose
+    record was not cleared. Not: copies and helpers of other sessions
+    (asking them could go round in circles, and they answer for their
+    session), the dialogue session of her own conversation (``channel_kind``
+    ``main``), a dialogue session another one replaced for its chat, and a
+    session kept by another runtime (dsh), whose record cannot be copied.
+
+How often
+    Counted globally per hour in a pool of its own
+    (``ask_task_agent_max_per_hour``), the way ``side_answer`` is counted. A
+    question nobody was asked (a refusal, candidates, a session with no
+    record to copy) is not counted.
+
+Logging carries ids, statuses and times, never what was asked or answered.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import secrets
+import time
+from dataclasses import dataclass
+from typing import Any
+
+from config import nekopower_settings as settings
+from nekopower.host.ledger import SESSION_KIND_DIALOGUE, Session
+
+logger = logging.getLogger(__name__)
+
+# The kinds of session she may ask. Helpers (``child``) and copies (``fork``)
+# are left out.
+_ASKABLE_KINDS = ("project", "line", "single", SESSION_KIND_DIALOGUE)
+_KIND_TOKEN = "#kind:"
+_PLATFORM_TOKEN = "#platform:"
+
+# How sure the host is of where the question went, and what came of it.
+ANSWERED = "answered"
+CANDIDATES = "candidates"
+REFUSED = "refused"
+RATE_LIMITED = "rate_limited"
+TIMED_OUT = "timeout"
+FAILED = "failed"
+
+
+@dataclass(frozen=True, slots=True)
+class MainAskAnswer:
+    """What ``ask_task_agent`` tells her, and how it ended (for the log and the tests)."""
+
+    status: str
+    text: str
+    reason: str = ""
+    session_id: str | None = None
+    # How many model calls this made: 1 once the question was handed to a copy.
+    model_calls: int = 0
+    # Whether what is handed back came from an external chat (a group or a private chat):
+    # the main server takes dispatch away for the rest of that user input.
+    external: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class Candidate:
+    """A session she may ask, with what it is matched by."""
+
+    session: Session
+    # ``group``, ``dm`` (dialogue sessions of external chats) or ``task``.
+    kind: str
+    platform: str = ""
+    # What the chat is called (or its id where it has no name); "" for a task session.
+    chat: str = ""
+    # The titles of its latest commissions, the newest first.
+    lately: tuple[str, ...] = ()
+
+    def text(self) -> str:
+        """Return what is known of the session, as the router reads it."""
+        s = self.session
+        parts = [s.name, s.title, s.duty, s.summary, s.project or "", s.lanlan_name, self.platform, self.chat, *self.lately]
+        return "\n".join(part for part in parts if part)
+
+    def names(self) -> frozenset[str]:
+        """Return what the session is called, ignoring case: a description equal to one of these settles it."""
+        found = {self.session.id, self.session.name, self.session.title, self.chat}
+        return frozenset(" ".join(item.split()).casefold() for item in found if item and item.strip())
+
+
+@dataclass(frozen=True, slots=True)
+class Ranked:
+    """A candidate and how well the description matches it."""
+
+    candidate: Candidate
+    score: float
+    hits: int
+    # Whether it is of every kind and on every platform the description names
+    # ("the QQ group" is not a task session, nor a group on another platform).
+    meets: bool = True
+
+
+def _texts(lang: str) -> dict[str, str]:
+    from config.prompts.prompts_task_tools import ASK_TOOL_RESULTS
+    from nekopower.host.task_brain import _texts as localized
+
+    return localized(ASK_TOOL_RESULTS, lang)
+
+
+def _cue_hits(text: str, patterns: tuple[str, ...] | list[str]) -> bool:
+    for pattern in patterns:
+        try:
+            if re.search(pattern, text, re.IGNORECASE):
+                return True
+        except re.error:
+            if pattern.casefold() in text.casefold():
+                return True
+    return False
+
+
+def _platform_patterns(platform: str) -> tuple[str, ...]:
+    from config.prompts.prompts_task_tools import ASK_ROUTE_PLATFORM_ALIASES
+
+    clean = platform.casefold()
+    if not clean:
+        return ()
+    # The platform's own key as a word of its own in Latin letters ("line" is not in "online"),
+    # but next to any other script ("QQ群").
+    own = rf"(?<![a-z0-9]){re.escape(clean)}(?![a-z0-9])"
+    return (own, *ASK_ROUTE_PLATFORM_ALIASES.get(clean, ()))
+
+
+def cue_tokens(description: str, platforms: set[str]) -> frozenset[str]:
+    """Return the kinds of session and the chat platforms a description names, as router tokens.
+
+    Platforms are looked for among those the candidates are on and those
+    users are known to call by other names (``ASK_ROUTE_PLATFORM_ALIASES``),
+    so that one no candidate is on is still seen to be named.
+    """
+    from config.prompts.prompts_task_tools import ASK_ROUTE_CUES, ASK_ROUTE_PLATFORM_ALIASES
+
+    found: set[str] = set()
+    for kind, patterns in ASK_ROUTE_CUES.items():
+        if _cue_hits(description, patterns):
+            found.add(_KIND_TOKEN + kind)
+    for platform in {item.casefold() for item in platforms if item} | set(ASK_ROUTE_PLATFORM_ALIASES):
+        if _cue_hits(description, _platform_patterns(platform)):
+            found.add(_PLATFORM_TOKEN + platform)
+    return frozenset(found)
+
+
+def meets(required: frozenset[str], tokens: frozenset[str]) -> bool:
+    """Whether a candidate is of a kind and on a platform the description names.
+
+    Within each of the two, any one named will do ("the QQ group where we
+    talk about tasks" names a group and a task, and the group meets it); a
+    description that names no kind, or no platform, asks nothing of that.
+    """
+    for prefix in (_KIND_TOKEN, _PLATFORM_TOKEN):
+        named = {token for token in required if token.startswith(prefix)}
+        if named and not named & tokens:
+            return False
+    return True
+
+
+def description_tokens(description: str, platforms: set[str]) -> frozenset[str]:
+    """Return the words of a description that the router matches: its own, and the kinds and platforms it names."""
+    from nekopower.host.orchestrator import content_tokens
+
+    return frozenset(content_tokens(description)) | cue_tokens(description, platforms)
+
+
+def candidate_tokens(candidate: Candidate) -> frozenset[str]:
+    """Return what a candidate is matched by: the words of what is known of it, its kind and its platform."""
+    from nekopower.host.selection import token_set
+
+    tokens = set(token_set(candidate.text()))
+    tokens.add(_KIND_TOKEN + candidate.kind)
+    if candidate.platform:
+        tokens.add(_PLATFORM_TOKEN + candidate.platform.casefold())
+    return frozenset(tokens)
+
+
+def rank(description: str, candidates: list[Candidate]) -> list[Ranked]:
+    """Return every candidate with how well the description matches it, the best first.
+
+    The score is the share of the description's words that occur in what is
+    known of a candidate, each word weighed by how few candidates have it
+    (as BM25 weighs them; see ``orchestrator.rank``). Words no candidate has
+    are left out of the share: they tell no candidate from another. Ties go
+    to the session last in use.
+
+    A kind of session or a chat platform the description names is more
+    than a word. Those it names are hard constraints, any one of each will
+    do: a candidate of none of the kinds named, or on none of the platforms
+    named, does not meet the description (``meets``) whatever else it
+    shares with it, also when no candidate is on such a platform at all.
+    In the score the kinds named count as one word, and the platforms as
+    another.
+    """
+    import math
+
+    if not candidates:
+        return []
+    documents = [candidate_tokens(candidate) for candidate in candidates]
+    platforms = {candidate.platform for candidate in candidates}
+    words = description_tokens(description, platforms)
+    required = cue_tokens(description, platforms)
+    count = len(documents)
+    weights: dict[str, float] = {}
+    for token in words:
+        have = sum(1 for tokens in documents if token in tokens)
+        if have:
+            weights[token] = math.log((count - have + 0.5) / (have + 0.5) + 1.0)
+    # The kinds a description names count as one word, and so do its platforms: any one of
+    # them will do (``meets``), so a candidate of one kind is not short of the other's weight.
+    slots: dict[str, list[str]] = {}
+    for token in weights:
+        prefix = next((item for item in (_KIND_TOKEN, _PLATFORM_TOKEN) if token.startswith(item)), token)
+        slots.setdefault(prefix, []).append(token)
+    total = sum(max(weights[token] for token in group) for group in slots.values())
+    ranked: list[Ranked] = []
+    for candidate, tokens in zip(candidates, documents, strict=True):
+        shared = [token for token in weights if token in tokens]
+        got = sum(
+            max((weights[token] for token in group if token in tokens), default=0.0) for group in slots.values()
+        )
+        score = got / total if total > 0 else 0.0
+        ranked.append(Ranked(candidate=candidate, score=score, hits=len(shared), meets=meets(required, tokens)))
+    ranked.sort(
+        key=lambda item: (item.meets, item.score, item.hits, item.candidate.session.last_active_at), reverse=True
+    )
+    return ranked
+
+
+def settle(ranked: list[Ranked]) -> Candidate | None:
+    """Return the candidate the description settles on, or None when it does not settle it.
+
+    Only among those that meet the description: the best of them, when it
+    holds enough of the description's words and is well ahead of the next.
+    """
+    meeting = [item for item in ranked if item.meets]
+    if not meeting or meeting[0].hits == 0:
+        return None
+    best = meeting[0]
+    runner_up = meeting[1].score if len(meeting) > 1 else 0.0
+    if best.score >= settings.ASK_TASK_AGENT_ROUTE_MIN_SCORE and best.score - runner_up >= settings.ASK_TASK_AGENT_ROUTE_MARGIN:
+        return best.candidate
+    return None
+
+
+def _shown_name(session: Session) -> str:
+    """Return a session's name as it is put in what she is told outside the frame: one line, short."""
+    from utils.tokenize import truncate_to_tokens
+
+    return truncate_to_tokens(" ".join(str(session.name or session.id).split()), settings.ASK_TASK_AGENT_CANDIDATE_MAX_TOKENS)
+
+
+def _platform_and_type(channel_kind: str) -> tuple[str, str]:
+    """``ext_qq_group`` gives ``("qq", "group")``; anything else ``("", "")``."""
+    if not channel_kind.startswith("ext_"):
+        return "", ""
+    platform, _sep, chat_type = channel_kind[len("ext_") :].rpartition("_")
+    return platform, chat_type
+
+
+class MainAsk:
+    """Find the session she means, check that it may be asked, count it, and have a copy of it answer."""
+
+    def __init__(self, *, ledger: Any, task_agents: Any, governance: Any = None) -> None:
+        self._ledger = ledger
+        self._task_agents = task_agents
+        self._governance = governance
+
+    async def ask(self, target: str, question: str, *, lang: str = "en", lanlan_name: str = "") -> MainAskAnswer:
+        """Answer one ``ask_task_agent`` call. Never raises for what she asked: every outcome is a text for her."""
+        from utils.tokenize import atruncate_to_tokens
+
+        started = time.monotonic()
+        words = _texts(lang)
+        clean_question = str(question or "").strip()
+        clean_target = " ".join(str(target or "").split())
+        if not clean_question:
+            return self._done(MainAskAnswer(REFUSED, words["empty_question"], "empty_question"), started)
+        if not clean_target:
+            return self._done(MainAskAnswer(REFUSED, words["empty_target"], "empty_target"), started)
+        clean_question = await atruncate_to_tokens(clean_question, settings.ASK_TASK_AGENT_QUESTION_MAX_TOKENS)
+        clean_target = await atruncate_to_tokens(clean_target, settings.ASK_TASK_AGENT_TARGET_MAX_TOKENS)
+
+        found = await self._find(clean_target, words, lang, lanlan_name)
+        if isinstance(found, MainAskAnswer):
+            return self._done(found, started)
+        return self._done(await self._ask(found, clean_question, words), started)
+
+    # -- finding the session ------------------------------------------------
+
+    async def _find(self, target: str, words: dict[str, str], lang: str, asker: str = "") -> Candidate | MainAskAnswer:
+        bindings = {item.session_id: item for item in await self._ledger.list_channel_bindings()}
+        shown_as = await self._ledger.channel_display_names()
+        named = await self._ledger.sessions_named(target)
+        if named:
+            # An id or a name: settled, unless the name is that of several.
+            looked: list[tuple[Session, Candidate | str]] = [
+                (session, await self._candidate(session, bindings, shown_as, asker=asker)) for session in named
+            ]
+            askable = [item for _session, item in looked if isinstance(item, Candidate)]
+            if len(askable) == 1:
+                return askable[0]
+            if askable:
+                return self._candidates(askable, words, lang, "ambiguous_name")
+            session, reason = looked[0]
+            return self._refusal(session, str(reason), words)
+        pool = await self._pool(bindings, shown_as, asker)
+        if not pool:
+            return MainAskAnswer(REFUSED, words["nothing"], "nothing")
+        wanted = target.casefold()
+        same = [candidate for candidate in pool if wanted in candidate.names()]
+        if same:
+            # Equal to a title or a chat's name (an id or a session's own name was settled above):
+            # that is a description too, and a kind or platform it names must be met, as in ``rank``.
+            required = cue_tokens(target, {candidate.platform for candidate in pool})
+            same = [candidate for candidate in same if meets(required, candidate_tokens(candidate))]
+        if len(same) == 1:
+            return same[0]
+        if same:
+            return self._candidates(same, words, lang, "ambiguous_name")
+        ranked = await asyncio.to_thread(rank, target, pool)
+        chosen = settle(ranked)
+        if chosen is not None:
+            return chosen
+        matched = [item.candidate for item in ranked if item.hits > 0]
+        met = any(item.meets and item.hits > 0 for item in ranked)
+        # Nothing matched at all: the sessions last in use, for her to choose from.
+        shown = matched or sorted(pool, key=lambda item: item.session.last_active_at, reverse=True)
+        return self._candidates(shown, words, lang, "ambiguous" if met else "no_match")
+
+    async def _pool(
+        self, bindings: dict[str, Any], shown_as: dict[tuple[str, str], str], asker: str = ""
+    ) -> list[Candidate]:
+        rows = await self._ledger.find_sessions(
+            kinds=_ASKABLE_KINDS, limit=settings.ASK_TASK_AGENT_ROUTE_POOL, commissions_each=3
+        )
+        pool: list[Candidate] = []
+        for row in rows:
+            if row.session.status == "cleared":
+                continue
+            found = await self._candidate(row.session, bindings, shown_as, commissions=row.commissions, asker=asker)
+            if isinstance(found, Candidate):
+                pool.append(found)
+        return pool
+
+    async def _candidate(
+        self,
+        session: Session,
+        bindings: dict[str, Any],
+        shown_as: dict[tuple[str, str], str],
+        *,
+        commissions: tuple[Any, ...] | None = None,
+        asker: str = "",
+    ) -> Candidate | str:
+        """Return the session as a candidate, or why it may not be asked (a key of ``ASK_TOOL_RESULTS``)."""
+        from nekopower.host.runtimes import RUNTIME_DSH
+
+        if session.kind not in _ASKABLE_KINDS:
+            return "copy"
+        if session.status == "cleared":
+            return "cleared"
+        if session.runtime == RUNTIME_DSH:
+            return "other_runtime"
+        kind, platform, chat = "task", "", ""
+        if session.kind == SESSION_KIND_DIALOGUE:
+            binding = bindings.get(session.id)
+            if binding is None:
+                # Replaced for its chat (when what it may remember was narrowed): the new one is asked.
+                return "rotated"
+            platform, chat_type = _platform_and_type(str(binding.channel_kind or ""))
+            if not platform:
+                # The dialogue session of a main conversation (``channel_kind`` ``main``): her own, or
+                # that of another character, which is not a task agent's nor an external chat's.
+                own = not asker or str(session.lanlan_name or "") == asker
+                return "self" if own else "other_main"
+            kind = "dm" if chat_type == "dm" else "group"
+            chat = shown_as.get((platform, str(binding.session_key or ""))) or str(binding.session_key or "")
+        if not await self._ledger.session_alive(session):
+            return "expired"
+        if commissions is None:
+            last = await self._ledger.last_commission(session.id)
+            commissions = (last,) if last is not None else ()
+        lately = tuple(str(item.title or "") for item in commissions if item is not None and item.title)
+        return Candidate(session=session, kind=kind, platform=platform, chat=chat, lately=lately)
+
+    def _refusal(self, session: Session, reason: str, words: dict[str, str]) -> MainAskAnswer:
+        text = words.get(reason) or words["failed"]
+        return MainAskAnswer(
+            REFUSED,
+            text.format(name=_shown_name(session)),
+            reason,
+            session_id=session.id,
+        )
+
+    def _candidates(self, shown: list[Candidate], words: dict[str, str], lang: str, reason: str) -> MainAskAnswer:
+        from config.prompts.prompts_nekopower_sessions import frame
+        from config.prompts.prompts_task_tools import ASK_TOOL_SESSION_KINDS
+        from nekopower.host.task_brain import _texts as localized
+        from utils.tokenize import truncate_to_tokens
+
+        kinds = localized(ASK_TOOL_SESSION_KINDS, lang)
+        lines: list[str] = []
+        for candidate in shown[: settings.ASK_TASK_AGENT_ROUTE_CANDIDATES]:
+            s = candidate.session
+            what = kinds[candidate.kind].format(platform=candidate.platform, chat=candidate.chat).strip()
+            about = s.title or s.duty or (candidate.lately[0] if candidate.lately and candidate.kind == "task" else "")
+            line = f"{s.id} · {s.name} · {what}" + (f" · {about}" if about else "") + f" · {s.lanlan_name}"
+            lines.append(truncate_to_tokens(" ".join(line.split()), settings.ASK_TASK_AGENT_CANDIDATE_MAX_TOKENS))
+        nonce = secrets.token_hex(8)
+        text = frame(words["candidates"].format(nonce=nonce), "\n".join(lines), nonce)
+        return MainAskAnswer(CANDIDATES, text, reason)
+
+    # -- asking -------------------------------------------------------------
+
+    async def _limit(self) -> int:
+        cap = int(settings.MAIN_ASK_TASK_AGENT_PER_HOUR)
+        effective = getattr(self._governance, "effective_limit", None)
+        if callable(effective):
+            try:
+                cap = int(await effective("ask_task_agent_max_per_hour", scope_key="global"))
+            except Exception:  # noqa: BLE001 - fall back to the default
+                logger.warning("[ask_task_agent] reading the hourly limit failed; using the default", exc_info=True)
+        return max(1, cap)
+
+    async def _ask(self, chosen: Candidate, question: str, words: dict[str, str]) -> MainAskAnswer:
+        from config.prompts.prompts_nekopower_sessions import frame
+        from nekopower.host.service import HostShuttingDown
+        from nekopower.runtime.session import SessionError
+        from utils.tokenize import atruncate_to_tokens
+
+        session = chosen.session
+        name = _shown_name(session)
+        available, _why = await self._task_agents.available(session)
+        if not available:
+            return MainAskAnswer(REFUSED, words["unavailable"].format(name=name), "unavailable", session_id=session.id)
+        cap = await self._limit()
+        counted, _refusal, wait = await self._ledger.main_ask_record_and_check(
+            to_session=session.id, question=question, max_per_hour=cap
+        )
+        if counted is None:
+            minutes = max(1, int(-(-float(wait) // 60)))
+            return MainAskAnswer(
+                RATE_LIMITED,
+                words["rate_limit"].format(limit=cap, minutes=minutes),
+                "hourly_limit",
+                session_id=session.id,
+            )
+        if not await self._still_bound(chosen):
+            # Its chat went on in a new session while this was looked up: the old record is not read.
+            await self._ledger.void_main_ask(counted, "rotated")
+            return MainAskAnswer(REFUSED, words["rotated"].format(name=name), "rotated", session.id)
+        timeout = float(settings.ASK_TASK_AGENT_ANSWER_TIMEOUT_SECONDS)
+        try:
+            result = await asyncio.wait_for(
+                self._task_agents.side_ask(
+                    session.id,
+                    question,
+                    allow_tools=False,
+                    timeout=timeout,
+                    max_turns=1,
+                    max_output_tokens=settings.ASK_TASK_AGENT_ANSWER_MAX_TOKENS,
+                ),
+                timeout + 2.0,
+            )
+        except asyncio.TimeoutError:
+            return MainAskAnswer(TIMED_OUT, words["timeout"].format(name=name), "timeout", session.id, 1)
+        except HostShuttingDown:
+            await self._ledger.void_main_ask(counted, "host_shutting_down")
+            return MainAskAnswer(FAILED, words["failed"].format(name=name), "host_shutting_down", session.id)
+        except LookupError:
+            # No record to copy: nothing was asked, nothing is counted.
+            await self._ledger.void_main_ask(counted, "no_record")
+            return MainAskAnswer(REFUSED, words["no_record"].format(name=name), "no_record", session.id)
+        except (RuntimeError, ValueError) as exc:
+            # Turned down before any model was called (no model, a spent budget or quota, another runtime):
+            # every RuntimeError and ValueError ``side_ask`` raises today is raised before it prompts the copy.
+            # One raised after a model call would be given back here; keep it that way when changing side_ask.
+            await self._ledger.void_main_ask(counted, "refused")
+            logger.info("[ask_task_agent] side_ask refused session=%s (%s)", session.id, type(exc).__name__)
+            return MainAskAnswer(FAILED, words["failed"].format(name=name), "side_ask_refused", session.id)
+        except (OSError, SessionError) as exc:
+            # The copy could not be made or opened (a temporary directory, the record, the runtime session):
+            # ``side_ask`` raises these only before it prompts the copy, so no model was called.
+            await self._ledger.void_main_ask(counted, "not_opened")
+            logger.warning("[ask_task_agent] side_ask could not open a copy session=%s (%s)", session.id, type(exc).__name__)
+            return MainAskAnswer(FAILED, words["failed"].format(name=name), "copy_not_opened", session.id)
+        except Exception as exc:  # noqa: BLE001 - every outcome is a text for her, never a server error
+            logger.warning("[ask_task_agent] side_ask failed session=%s (%s)", session.id, type(exc).__name__)
+            return MainAskAnswer(FAILED, words["failed"].format(name=name), "side_ask_error", session.id, 1)
+        answer = str((result or {}).get("answer") or (result or {}).get("text") or "").strip()
+        error = str((result or {}).get("error") or "")
+        cancelled = bool((result or {}).get("cancelled"))
+        if cancelled and "timed out" in error:
+            return MainAskAnswer(TIMED_OUT, words["timeout"].format(name=name), "timeout", session.id, 1)
+        if error or cancelled:
+            # Cut off midway (a model error, a budget or quota that stopped it): what came before is
+            # not what that session would say, and is not handed on as if it were. The model was
+            # called, so it stays counted.
+            reason = "partial_answer" if answer else "side_ask_error"
+            return MainAskAnswer(FAILED, words["failed"].format(name=name), reason, session.id, 1)
+        if not answer:
+            return MainAskAnswer(FAILED, words["no_answer"].format(name=name), "no_answer", session.id, 1)
+        answer = await atruncate_to_tokens(answer, settings.ASK_TASK_AGENT_ANSWER_MAX_TOKENS)
+        # The last look, after the last await before the answer is handed on: rotated at any moment
+        # until now, what the copy read is the replaced session's, and is not handed on. The model
+        # was called, so the count stays (only what called no model is given back).
+        if not await self._still_bound(chosen):
+            return MainAskAnswer(REFUSED, words["rotated"].format(name=name), "rotated", session.id, 1)
+        nonce = secrets.token_hex(8)
+        text = frame(words["answer"].format(name=name, nonce=nonce), answer, nonce)
+        return MainAskAnswer(ANSWERED, text, "", session.id, 1, external=chosen.kind in ("group", "dm"))
+
+    async def _still_bound(self, chosen: Candidate) -> bool:
+        """Whether a chat's dialogue session is still the one bound to its chat; always True for a task session."""
+        if chosen.session.kind != SESSION_KIND_DIALOGUE:
+            return True
+        binding = await self._ledger.get_channel_binding_by_session(chosen.session.id)
+        return binding is not None and binding.session_id == chosen.session.id
+
+    @staticmethod
+    def _done(answer: MainAskAnswer, started: float) -> MainAskAnswer:
+        logger.info(
+            "[ask_task_agent] status=%s reason=%s session=%s model_calls=%d elapsed=%.2fs",
+            answer.status,
+            answer.reason or "-",
+            answer.session_id or "-",
+            answer.model_calls,
+            time.monotonic() - started,
+        )
+        return answer

@@ -326,6 +326,14 @@ class LLMSessionManager(
         self._tool_wait_bubble = False
         # The user's own words of the current turn (text input or transcript).
         self._latest_user_utterance = ''
+        # The hold on dispatch after an external chat answered (ask_task_agent; see
+        # ToolCallingMixin._asked_external_this_input). Host monotonic times: when she last said
+        # something; that, as it stood at the last turn end; that, as it stood when the user
+        # last said something (text or transcript); and when the latest external answer came back.
+        self._last_said_at = 0.0
+        self._turn_end_said_at = 0.0
+        self._utterance_after_said_at = 0.0
+        self._external_answer_at = None
         
         # Mode flag: 'audio' or 'text'.
         self.input_mode = 'audio'

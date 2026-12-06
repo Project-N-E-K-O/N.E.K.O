@@ -23,14 +23,17 @@
 
 每个智能体进程只有一个宿主。启动时只登记宿主怎么读本进程的开关（`app/agent_server/nekopower_mount.py`）；台账文件、agent runtime 和网关监听都等到第一次用到时才创建。
 
-## 两个任务工具
+## 任务工具
 
-总开关打开时，`main_logic/core/tool_calling.py` 会给主对话模型注册两个内置工具（即使键鼠、日常浏览器、静默无头浏览器、插件四个子开关全关，使魔也照常启用，需要某项已关能力时经网关的 `enable_capability` 请用户打开）。参数都是一句自然语言；这句话说的是哪一件委托，由宿主判断。`query_tasks` 另有一个可选的短 `id`：列表里不止一件委托、或者列表被截断时，每行开头是委托 id 的最短无歧义前缀（至少 6 个字符），把这个前缀传回去就能拿到那一件委托的详情（上限 1200 token）。`dispatch_task` 不带 id。工具定义在 `config/prompts/prompts_task_tools.py`。
+总开关打开时，`main_logic/core/tool_calling.py` 会给主对话模型注册三个内置工具（即使键鼠、日常浏览器、静默无头浏览器、插件四个子开关全关，使魔也照常启用，需要某项已关能力时经网关的 `enable_capability` 请用户打开）。前两个的参数都是一句自然语言；这句话说的是哪一件委托，由宿主判断。`query_tasks` 另有一个可选的短 `id`：列表里不止一件委托、或者列表被截断时，每行开头是委托 id 的最短无歧义前缀（至少 6 个字符），把这个前缀传回去就能拿到那一件委托的详情（上限 1200 token）。`dispatch_task` 不带 id。工具定义在 `config/prompts/prompts_task_tools.py`。
 
 | 工具 | 参数 | 用途 |
 |---|---|---|
 | `dispatch_task` | `task` | 派发：交办一件事。补充、改主意、叫停、转达用户对提问的回答也走它 |
 | `query_tasks` | `question`，可选 `id` | 查询：在办什么、某件委托办得怎样、某件事能不能办。留空就列出在办的事 |
+| `ask_task_agent` | `target`、`question` | 只读地问一个会话：使魔会话，或外部群聊、私聊的对话会话（#4479）。`target` 是会话 ID、名字或一句描述 |
+
+`ask_task_agent` 调用 `POST /nekopower/ask_session`，因为要等模型回答，最多等 30 秒（`ASK_TASK_AGENT_TOOL_TIMEOUT_SECONDS`）。`nekopower/host/main_ask.py` 负责找会话（ID 或名字直接命中；否则不调模型，把描述和各会话的名字、卡片、聊天平台和群名、最近委托标题做词面匹配，最高分明显领先才问，否则返回最多 5 个候选让她带 ID 再问），拒绝已过期、已清除、副本或帮手、另一运行时、她自己这边对话的会话，在单独的全局每小时额度里计数（`ask_task_agent_max_per_hour`，默认 40，可调 1–100；返回候选和拒绝都不计数），再让会话的只读副本不带工具回答（`TaskAgentManager.side_ask`，输出上限 600 token）。答案套在两行带随机标记的围栏里返回，写明是资料不是指令。不派发、不唤醒原会话。`query_tasks` 仍然不调模型。
 
 处理函数调用智能体服务器的 `POST /nekopower/dispatch` 和 `POST /nekopower/query`，整个请求最多等 2.5 秒；连不上智能体服务器、或者请求没被处理就被拒掉（4xx）时，工具结果会写明这件事没有交出去；请求发出去了却没等到回应、或者智能体服务器自己出错（5xx）时，写明不确定有没有交出去（智能体服务器可能照样在办），并让模型稍后用查询确认，不要重新派发。主动搭话的请求不带这两个工具。
 
@@ -286,6 +289,6 @@ Manager 和智能体服务器构造时这些开关均为关闭。首次真实 `g
 - **运行时**（#4293）。可选的备用模型槽（`TASK_AGENT_FALLBACK_MODEL_SLOT`，默认空）：主模型在还没有任何输出前的重试因 429（不含账单或额度耗尽）、529 或 500/502/503/504 用尽时，换备用槽试一次。`read`、`glob`、`grep`、`read_image` 可以在回复还在流式输出时就开始执行。`more_tools` 新增 `tasks` 分组（`task_create`、`task_update`、`task_list`、`task_get`；`nekopower/runtime/tools/tasks.py`），任务图存在会话或团队目录里。命令、Monitor 和 dsh 的子进程拿到的环境变量会去掉 N.E.K.O. 内部令牌（`nekopower/runtime/tools/procs.py` 的 `env_for_task_agent_subprocess`；可用 `NEKO_TASK_AGENT_ENV_SCRUB_EXTRA` 追加名字）；Windows 上用 job object 把活跃进程数限制在 `TASK_AGENT_JOB_MAX_ACTIVE_PROCESSES`（256，设 0 关闭）。
 - **控制台与 Cron**（#4296）。控制台新增 Cron 页签。使魔在 `more_tools` 的 `sessions` 分组里有按需加载的 `cron` 工具（`list`、`create`、`update`、`delete`），权限类别单独是 `cron_schedule`。计划审批提问改用八语模板，并带上计划全文和路径。日常浏览器轨可以使用 Electron 桌面壳按需拉起的隔离兜底浏览器，前提是壳提供了回环控制地址（`NEKO_ELECTRON_FALLBACK_BROWSER_URL`、`NEKO_ELECTRON_FALLBACK_BROWSER_TOKEN`；`nekopower/builtin/browser/fallback.py`）。
 - **上限与任务大脑**（#4303）。使魔一次回复最多执行 100 个工具调用（`TASK_AGENT_MAX_TOOL_CALLS_PER_TURN`），超出的调用不执行、直接返回错误结果。`query_tasks` 多了可选 `id`，事后检查区分「还在办」和「没办成」（见上文）。用户回答一个等待中的提问、同一句里又交代了无关的新事时，新事作为另一件委托派发（`also_new`）；但如果新事和一件在办的委托重复、回答没送达，或者新事没法从回答里干净地分出来，就不会另立新委托；没有能接手的能力时也不会立（`no_capability`）：没有合适的插件、也起不了使魔（这时给出的原因是插件被禁止、没装、没开，或者没有匹配的；只要有使魔能接，插件不可用本身不会让请求被拒），或者 NekoPower 已关闭，或者派发进行中用户停掉了全部事情。
-- **在对话里打开喵能力**（#4155）：`enable_nekopower`，见「两个任务工具」一节。
+- **在对话里打开喵能力**（#4155）：`enable_nekopower`，见「任务工具」一节。
 
 主会话的 `self_settings` 工具（#4390）不属于智能体系统，本页不展开。

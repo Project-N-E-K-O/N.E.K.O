@@ -70,7 +70,7 @@ Agent startup では capability state（ローカルの条件だけを見て、a
 
 ### HTTP ownership
 
-- **`:48915` Tool Server** — Agent flag/capability、メイン対話の二つのタスクツールが使う内部の dispatch / query ルート、task の参照、cancel、health、deferred 完了コールバック
+- **`:48915` Tool Server** — Agent flag/capability、メイン対話のタスクツールが使う内部の dispatch / query / ask_session ルート、task の参照、cancel、health、deferred 完了コールバック
 - **`:48916` embedded user-plugin service** — installed plugin discovery、run lifecycle、market bridge target、deferred plugin completion support
 
 Main Server は公開 `/api/agent/*` surface をこれら内部 service へ proxy します。Browser code は process-local object を呼ばず、Main Server response を authoritative state として扱います。

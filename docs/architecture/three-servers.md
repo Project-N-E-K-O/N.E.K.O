@@ -70,7 +70,7 @@ During Agent startup, the process initializes capability state (from local condi
 
 ### HTTP ownership
 
-- **`:48915` Tool Server** — Agent flags/capabilities, the internal dispatch and query routes behind the main dialogue's task tools, task inspection, cancellation, health, and the deferred-completion callback.
+- **`:48915` Tool Server** — Agent flags/capabilities, the internal dispatch, query and ask_session routes behind the main dialogue's task tools, task inspection, cancellation, health, and the deferred-completion callback.
 - **`:48916` embedded user-plugin service** — installed plugin discovery, run lifecycle, market bridge targets, and deferred plugin completion support.
 
 The Main Server proxies the public `/api/agent/*` surface to these internal services. Browser code should treat the Main Server response as authoritative rather than calling process-local objects.

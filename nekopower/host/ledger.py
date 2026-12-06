@@ -2689,6 +2689,26 @@ class Ledger:
             )
         )
 
+    async def channel_display_names(self) -> dict[tuple[str, str], str]:
+        """Return the names external chats are shown by, by ``(platform, external_chat_id)``.
+
+        Kept by the external channel adapter (``channel_policies``) in this
+        same file; empty where it never made that table. Read-only.
+        """
+
+        def work(conn: sqlite3.Connection) -> dict[tuple[str, str], str]:
+            made = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'channel_policies'"
+            ).fetchone()
+            if made is None:
+                return {}
+            rows = conn.execute(
+                "SELECT platform, external_chat_id, display_name FROM channel_policies WHERE display_name != ''"
+            ).fetchall()
+            return {(str(row["platform"]), str(row["external_chat_id"])): str(row["display_name"]) for row in rows}
+
+        return await self.run(work)
+
     def list_channel_bindings_sync(
         self, *, lanlan_name: str | None = None, channel_kind: str | None = None
     ) -> list[ChannelBinding]:
@@ -8536,6 +8556,62 @@ class Ledger:
         The cap is counted across every requester (``from_session`` is audit-only) so it matches the
         ``side_answer_max_per_hour`` limit that is registered with ``scope="global"``.
         """
+        return await self._hourly_pool_record_and_check(
+            kind="side_answer",
+            from_session=from_session,
+            from_commission=from_commission,
+            to_session="main",
+            question=question,
+            max_per_hour=max_per_hour,
+        )
+
+    async def main_ask_record_and_check(
+        self,
+        *,
+        to_session: str,
+        question: str,
+        max_per_hour: int,
+    ) -> tuple[int | None, str, float]:
+        """Enforce the GLOBAL hourly rate limit and audit the main dialogue asking a session (``main_ask``).
+
+        The pool of ``ask_task_agent_max_per_hour``: counted apart from
+        ``side_answer`` and the same way (``_hourly_pool_record_and_check``).
+        """
+        return await self._hourly_pool_record_and_check(
+            kind="main_ask",
+            from_session="main",
+            from_commission=None,
+            to_session=to_session,
+            question=question,
+            max_per_hour=max_per_hour,
+        )
+
+    async def void_main_ask(self, message_id: int, reason: str) -> None:
+        """Give back what a ``main_ask`` counted when nothing was asked after all (no model was called)."""
+
+        def work(conn: sqlite3.Connection) -> None:
+            conn.execute(
+                "UPDATE messages SET status = 'void', status_reason = ? WHERE id = ? AND kind = 'main_ask'",
+                (str(reason or "")[:80], int(message_id)),
+            )
+
+        await self.run(work)
+
+    async def _hourly_pool_record_and_check(
+        self,
+        *,
+        kind: str,
+        from_session: str,
+        from_commission: str | None,
+        to_session: str,
+        question: str,
+        max_per_hour: int,
+    ) -> tuple[int | None, str, float]:
+        """Count one call of a global hourly pool (rows of ``kind`` in ``messages``) and record it.
+
+        Returns ``(row id, "", 0.0)`` when it fits, ``(None, "hourly_limit",
+        seconds to wait)`` when it does not. What was voided counts for nothing.
+        """
         import hashlib
 
         clean_from = str(from_session or "").strip()
@@ -8548,9 +8624,9 @@ class Ledger:
             window_start = now - 3_600.0
             rows = conn.execute(
                 "SELECT created_at FROM messages "
-                "WHERE kind = 'side_answer' AND status != 'void' AND created_at > ? "
+                "WHERE kind = ? AND status != 'void' AND created_at > ? "
                 "ORDER BY created_at ASC",
-                (window_start,),
+                (kind, window_start),
             ).fetchall()
             if len(rows) >= cap:
                 # The slot that actually frees up is the (len - cap)-th oldest request: when the cap was
@@ -8562,8 +8638,8 @@ class Ledger:
                 "INSERT INTO messages "
                 "(from_session, from_commission, to_session, kind, body, body_hash, depth, "
                 "notify_when_done, status, status_reason, created_at, delivered_at) "
-                "VALUES (?, ?, 'main', 'side_answer', ?, ?, 1, 0, 'delivered', '', ?, ?)",
-                (clean_from, from_commission, clean_q, q_hash, now, now),
+                "VALUES (?, ?, ?, ?, ?, ?, 1, 0, 'delivered', '', ?, ?)",
+                (clean_from, from_commission, to_session, kind, clean_q, q_hash, now, now),
             )
             return int(cur.lastrowid or 0), "", 0.0
 

@@ -7327,6 +7327,7 @@ class TaskAgentManager(
         timeout: float = 45.0,
         max_turns: int = 4,
         model_override: Any = None,
+        max_output_tokens: int | None = None,
     ) -> dict[str, Any]:
         """Answer a read-only side question against any session without mutating parent state.
 
@@ -7337,6 +7338,10 @@ class TaskAgentManager(
         temporary directory, opens an isolated strictly read-only session framed
         with ``SIDE_CONVERSATION_BOUNDARY``, runs up to ``max_turns``, and removes
         all temporary files on exit.
+
+        ``max_output_tokens`` lowers the copy's output cap below the default
+        2,048 (the main dialogue's ``ask_task_agent`` asks for less); None keeps
+        the default. The live fast path takes no cap: its caller cuts the answer.
         """
         import shutil
         import tempfile
@@ -7395,7 +7400,11 @@ class TaskAgentManager(
         else:
             cfg = {
                 **choice.config,
-                "max_output_tokens": min(int(choice.config.get("max_output_tokens") or 2_048), 2_048),
+                "max_output_tokens": min(
+                    int(choice.config.get("max_output_tokens") or 2_048),
+                    2_048,
+                    *((max(1, int(max_output_tokens)),) if max_output_tokens is not None else ()),
+                ),
                 "request_timeout_seconds": max(5.0, float(timeout)),
                 "max_retries": 0,
             }
