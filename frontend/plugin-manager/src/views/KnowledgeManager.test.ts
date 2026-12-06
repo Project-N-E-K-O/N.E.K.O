@@ -274,6 +274,31 @@ describe('KnowledgeManager overview', () => {
     expect(api.sources).not.toHaveBeenCalled()
   })
 
+  it('refreshes the catalog opened while pack removal is pending', async () => {
+    api.packs.mockResolvedValue({ packs: [pack()] })
+    api.entries.mockResolvedValueOnce({ ok: true, total: 1, offset: 0, has_more: false, items: [
+      { pack_id: 'imp.test', title: 'Pending removal', disabled: false, material_type: 'knowledge' },
+    ] })
+    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValue('confirm' as Awaited<ReturnType<typeof ElMessageBox.confirm>>)
+    let finish!: (value: object) => void
+    api.removePack.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    const container = await mount()
+    await openTab('packs')
+    const remove = [...container.querySelectorAll<HTMLButtonElement>('.packs-table button')]
+      .find(button => button.textContent?.trim() === enUS.knowledge.remove)!
+    remove.click()
+    await flush()
+    expect(api.removePack).toHaveBeenCalledWith({ pack_id: 'imp.test' })
+    await openTab('catalog')
+    expect(container.textContent).toContain('Pending removal')
+
+    api.packs.mockResolvedValue({ packs: [] })
+    finish({ ok: true })
+    await flush()
+    expect(api.entries).toHaveBeenCalledTimes(2)
+    expect(container.textContent).not.toContain('Pending removal')
+  })
+
   it('shows broken vector data as unavailable instead of unfinished work', async () => {
     api.packs.mockResolvedValue({ packs: [{ ...pack(), broken: true, vector_state: 'unavailable',
       entries: 0, chunks_total: 0, chunks_ready: 0 }] })
