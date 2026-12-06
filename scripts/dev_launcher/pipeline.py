@@ -22,6 +22,10 @@ KIND_REPO = "repo"
 KIND_STARTUP = "startup"
 KIND_CANCELLED = "cancelled"
 
+#: Cap consecutive storage-migration relaunches during startup so a broken migration
+#: cannot spin forever.
+MAX_STARTUP_RELAUNCHES = 3
+
 
 @dataclasses.dataclass
 class RunReport:
@@ -438,27 +442,44 @@ class Pipeline:
         paths: Sequence[str],
         dry_run: bool,
     ) -> PipelineResult:
-        try:
-            backend.spawn()
-        except OSError as exc:
-            self.bus.write(f"启动失败：{exc}")
-            self.stop_dev_servers()
-            return self._fail(report, f"{exc}", tail=40)
+        relaunches = 0
+        while True:
+            try:
+                backend.spawn()
+            except OSError as exc:
+                self.bus.write(f"启动失败：{exc}")
+                self.stop_dev_servers()
+                return self._fail(report, f"{exc}", tail=40)
 
-        self.state("等待就绪", "等待后端启动完成")
-        try:
-            result = backend_mod.wait_until_ready(
-                backend,
-                config,
-                on_progress=lambda text: self.state("等待就绪", text),
-                should_stop=lambda: self.cancelled,
-            )
-        except BaseException:
-            # The wait loop should not raise, but a crash here must not leave the
-            # backend we spawned holding the ports for the next launch.
-            self.stop_backend()
-            self.stop_dev_servers()
-            raise
+            self.state("等待就绪", "等待后端启动完成")
+            try:
+                result = backend_mod.wait_until_ready(
+                    backend,
+                    config,
+                    on_progress=lambda text: self.state("等待就绪", text),
+                    should_stop=lambda: self.cancelled,
+                )
+            except BaseException:
+                # The wait loop should not raise, but a crash here must not leave the
+                # backend we spawned holding the ports for the next launch.
+                self.stop_backend()
+                self.stop_dev_servers()
+                raise
+            if result.relaunch and not self.cancelled:
+                if relaunches < MAX_STARTUP_RELAUNCHES:
+                    relaunches += 1
+                    self.bus.write("启动期间存储位置已变更，重新启动 N.E.K.O …")
+                    self.state("重启后端", "存储位置已变更，正在重新拉起 N.E.K.O …")
+                    backend = backend_mod.Backend(config, self.bus)
+                    self.backend = backend
+                    continue
+                result = backend_mod.ReadyResult(
+                    ready=False,
+                    reason="存储迁移重启次数过多，未能就绪",
+                    exit_code=result.exit_code,
+                )
+            break
+
         report.ready = result.ready
         report.attached = result.attached
         report.instance_id = result.instance_id

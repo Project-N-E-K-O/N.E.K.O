@@ -2776,3 +2776,74 @@ def test_duplicate_exit_fails_when_reuse_existing_is_disabled(
     assert result.ready is False
     assert result.attached is False
     assert "reuse_existing = false" in result.reason
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_storage_migration_restart_during_startup_relaunches_next_generation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A clean storage_migration_restart exit before readiness must spawn gen 2."""
+    _seed_, work = _seed(tmp_path)
+    spawns: list[backend_mod.Backend] = []
+
+    class ExitedCleanly:
+        returncode = 0
+
+        def poll(self):
+            return 0
+
+    def fake_spawn(self: backend_mod.Backend) -> None:
+        spawns.append(self)
+        if len(spawns) == 1:
+            self._relaunch_requested = True
+            self.process = ExitedCleanly()
+        else:
+            self.ports = {"MAIN_SERVER_PORT": 48911, "MEMORY_SERVER_PORT": 48912, "TOOL_SERVER_PORT": 48913}
+            self.instance_id = "gen-2"
+
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
+    monkeypatch.setattr(backend_mod.Backend, "spawn", fake_spawn)
+    monkeypatch.setattr(
+        backend_mod,
+        "probe_services",
+        lambda ports, timeout=1.0: backend_mod.HealthSnapshot(
+            True, "gen-2", {"MAIN_SERVER_PORT": "main"}, ()
+        ),
+    )
+
+    config = _config(work, launch=LaunchConfig(enabled=True, command=("noop",)))
+    result = Pipeline(config, LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert result.ok is True
+    assert len(spawns) == 2
+    assert result.backend is spawns[1]
+    assert result.report.instance_id == "gen-2"
+
+
+@pytest.mark.usefixtures("official_origin")
+def test_startup_relaunch_loop_is_capped(tmp_path: Path, monkeypatch) -> None:
+    """Repeated storage_migration_restart exits during startup must fail instead of looping."""
+    _seed_, work = _seed(tmp_path)
+    spawns: list[int] = []
+
+    class ExitedCleanly:
+        returncode = 0
+
+        def poll(self):
+            return 0
+
+    def fake_spawn(self: backend_mod.Backend) -> None:
+        spawns.append(1)
+        self._relaunch_requested = True
+        self.process = ExitedCleanly()
+
+    monkeypatch.setattr(frontend_mod, "frontend_outputs_missing", lambda repo: False)
+    monkeypatch.setattr(backend_mod.Backend, "try_attach", lambda self: None)
+    monkeypatch.setattr(backend_mod.Backend, "spawn", fake_spawn)
+
+    config = _config(work, launch=LaunchConfig(enabled=True, command=("noop",)))
+    result = Pipeline(config, LogBus(), state=LaunchState()).run(dry_run=False)
+
+    assert result.ok is False
+    assert len(spawns) == 4

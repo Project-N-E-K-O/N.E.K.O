@@ -361,6 +361,8 @@ class ReadyResult:
     exit_code: int | None = None
     #: Ready because another runtime that was already starting came up, not ours.
     attached: bool = False
+    #: The backend exited cleanly after requesting an owner-driven relaunch.
+    relaunch: bool = False
 
 
 def _wait_for_existing_instance(
@@ -481,6 +483,16 @@ def wait_until_ready(
             if backend.saw_failure_event():
                 return ReadyResult(
                     ready=False, reason=backend.failure_message, exit_code=backend.exit_code
+                )
+            relaunch = getattr(backend, "relaunch_requested", None)
+            if callable(relaunch) and relaunch() and backend.exit_code == 0:
+                # A storage-location migration finished during startup and asked
+                # us to spawn the next generation cleanly.
+                return ReadyResult(
+                    ready=False,
+                    reason="storage_migration_restart",
+                    exit_code=0,
+                    relaunch=True,
                 )
             owner_of = getattr(backend, "duplicate_owner", None)
             owner = owner_of() if callable(owner_of) else None
