@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 from memory import cold_store
 from memory.scopes import MemorySubject, coerce_subject, entry_matches_subject, subject_from_entry
 

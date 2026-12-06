@@ -681,8 +681,7 @@ class RenderingMixin:
         include_legacy_private: bool | None = None,
         retired_hides=None,
     ) -> list[dict]:
-        """Drop reflections whose text matches a suppressed persona entry
-        (existing semantic — see `_is_suppressed_text` callers below).
+        """Drop reflections whose text matches a suppressed persona entry.
 
         ``retired_hides`` (``retired_persona_hides``) also drops the ones
         repeating a persona line introspection retired.
@@ -1997,7 +1996,3 @@ class RenderingMixin:
             if isinstance(reflection, dict) and reflection.get('id')
         }
         return left_out, resident_reflection_ids
-
-    def _is_suppressed_text(self, persona: dict, text: str) -> bool:
-        """Check if a given text matches any suppressed entry."""
-        return bool(text) and text in self._suppressed_text_set(persona)

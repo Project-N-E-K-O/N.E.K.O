@@ -107,7 +107,6 @@ STATUSES = ("ongoing", "completed")
 SOURCE_COMPRESSION = "recent_compress"
 SOURCE_LEGACY_CLEANUP = "legacy_cleanup"
 SOURCE_CHANNEL_DIGEST = "channel_digest"
-LEGACY_CLEANUP_KEY_PREFIX = "legacy:"
 
 # Key of the optional list in the summary model's JSON answer.
 SUMMARY_EXPERIENCES_KEY = "experiences"

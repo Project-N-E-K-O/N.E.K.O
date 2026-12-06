@@ -275,11 +275,6 @@ class ForgetArchiveMixin:
         from memory import ensure_character_dir
         return os.path.join(ensure_character_dir(self._config_manager.memory_dir, name), 'facts_archive.json')
 
-    def _facts_archive_dir(self, name: str) -> str:
-        """Return the sharded searchable fact-archive directory for ``name``."""
-        from memory.archive_shards import fact_archive_dir
-        return fact_archive_dir(self._character_dir(name))
-
     async def aone_shot_archive_migration(self, lanlan_name: str) -> bool:
         """Migrate legacy flat ``facts_archive.json`` into sharded ``fact_archive/``.
 

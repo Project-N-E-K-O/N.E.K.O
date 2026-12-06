@@ -15,7 +15,6 @@
 from memory.message_sources import THEATER_MEMORY_SOURCE, is_theater_memory_message
 from utils.llm_client import (
     SQLChatMessageHistory,
-    SystemMessage,
     message_metadata,
     messages_from_dict,
     messages_to_dict,
@@ -797,20 +796,6 @@ class TimeIndexedMemory:
                         )
             logger.exception(f"初始化角色数据库引擎失败: {lanlan_name}")
             return False
-
-    async def _aensure_engine_exists(self, lanlan_name: str, db_path: str | None = None) -> bool:
-        """Async version: offload the blocking engine creation to the thread pool.
-
-        There used to be an early short-circuit here — ``if lanlan_name in self.engines and lanlan_name in self.db_paths:
-        return True`` — keeping the cache-hit check outside the sync
-        implementation. That path bypassed the path-drift self-check newly added
-        to ``_ensure_engine_exists`` (dispose & rebuild when the cached db_path
-        mismatches the expected one derived from the current memory_dir). No
-        async caller currently uses this entry, but to keep a future addition
-        from silently disabling the drift detection, the short-circuit was
-        removed and everything delegates to the sync implementation.
-        """
-        return await asyncio.to_thread(self._ensure_engine_exists, lanlan_name, db_path)
 
     def dispose_engine(
         self, lanlan_name: str, *, retain_on_failure: bool = False,
@@ -1899,9 +1884,6 @@ class TimeIndexedMemory:
             except Exception as e:
                 logger.warning(f"[TimeIndexedMemory] 创建 FTS5 表失败: {e}")
                 return False
-
-    async def a_ensure_fts_table(self, lanlan_name: str) -> None:
-        await asyncio.to_thread(self._ensure_fts_table, lanlan_name)
 
     def index_fact(
         self, lanlan_name: str, fact_id: str, content: str, *, replace: bool = False,

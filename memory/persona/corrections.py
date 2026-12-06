@@ -3912,14 +3912,6 @@ class CorrectionsMixin:
             name, ts, field='last_surfaced_at', now=now,
         )
 
-    async def _awrite_clarification_last_surfaced_at(
-        self, name: str, ts: float, *, now: float | None = None,
-    ) -> bool:
-        """Persist character-wide last actual clarification ask timestamp."""
-        return await self._awrite_clarification_cooldown_at(
-            name, ts, field='last_surfaced_at', now=now,
-        )
-
     def get_due_clarification(
         self, name: str, *, now: float | None = None,
     ) -> dict | None:

@@ -304,11 +304,6 @@ def _extract_entry_timing(entry: Mapping[str, Any] | None) -> tuple[str, tuple[s
     return ", ".join(parts), (effective_date, event_date)
 
 
-def _format_entry_timing(entry: Mapping[str, Any] | None) -> str:
-    """Format resolved event/recording dates for synthesis evidence lines."""
-    return _extract_entry_timing(entry)[0]
-
-
 def _fill_template(template: str, values: Mapping[str, str]) -> str:
     """Substitute prompt placeholders in one pass so data never re-expands."""
     return _PLACEHOLDER_RE.sub(lambda m: values.get(m.group(1), m.group(0)), template)

@@ -324,10 +324,6 @@ def rewrite_rows(directory: str, change: Callable[[dict], dict | None], *, kind:
     return touched
 
 
-async def arewrite_rows(directory: str, change: Callable[[dict], dict | None], *, kind: str = "fact") -> list[dict]:
-    return await asyncio.to_thread(rewrite_rows, directory, change, kind=kind)
-
-
 # Fields a private restored copy leaves behind: the demotion itself, and what
 # would make the copy travel in a sync snapshot as the old (cold) row.
 _RESTORE_DROPPED = ("arbitration_archived_at", "arbitration_reason", "superseded_by", "subject_archived_at",

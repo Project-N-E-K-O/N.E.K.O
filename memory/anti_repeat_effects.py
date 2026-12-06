@@ -32,7 +32,6 @@ from utils.file_utils import atomic_write_json
 from utils.logger_config import get_module_logger
 from utils.natural_expression_candidates import (
     _protected_spans,
-    _URL_RE,
     contains_code_shape,
     normalize_language,
 )

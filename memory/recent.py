@@ -983,7 +983,6 @@ def _resolve_review_sources(
 # Setup logger
 from utils.file_utils import (
     atomic_write_json_async,
-    read_json_async,
     robust_json_loads,
 )
 from utils import recent_file
@@ -2618,7 +2617,7 @@ class CompressedRecentHistoryManager:
             logger.debug(f"[RecentHistory] {lanlan_name}: 写 recent_meta 失败: {e}")
 
     def _render_message_content(self, msg):
-        from utils.tokenize import truncate_head_tail_tokens, truncate_to_tokens
+        from utils.tokenize import truncate_head_tail_tokens
 
         content = getattr(msg, 'content', '')
         if _is_memo_message(msg):

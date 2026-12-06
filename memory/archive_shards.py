@@ -987,19 +987,6 @@ def migrate_fact_archive_to_shards_sync(
     )
 
 
-async def amigrate_fact_archive_to_shards(
-    character_dir: str,
-    *,
-    legacy_path: str | None = None,
-) -> tuple[bool, int, int]:
-    """Async twin of :func:`migrate_fact_archive_to_shards_sync`."""
-    return await asyncio.to_thread(
-        migrate_fact_archive_to_shards_sync,
-        character_dir,
-        legacy_path=legacy_path,
-    )
-
-
 def clear_fact_archive_shards_sync(character_dir: str) -> None:
     """Remove all ``fact_archive/`` shard files and migration sentinel for a character."""
     folder = fact_archive_dir(character_dir)
