@@ -341,6 +341,8 @@ CREATE TABLE IF NOT EXISTS commissions (
     tokens_cache_read INTEGER NOT NULL DEFAULT 0,
     tokens_cache_write INTEGER NOT NULL DEFAULT 0,
     usage_allowed INTEGER,
+    usage_refused INTEGER NOT NULL DEFAULT 0,
+    wind_up_left INTEGER,
     origin_trust_tier TEXT NOT NULL DEFAULT 'T0'
 );
 CREATE INDEX IF NOT EXISTS commissions_by_owner ON commissions (lanlan_name, status);
@@ -680,6 +682,15 @@ class Commission:
     # is to go on; None for the setting (``TASK_AGENT_USAGE_LIMIT_TOKENS``).
     # Raised when the user allows more.
     usage_allowed: int | None = None
+    # Non-zero on the root commission once the user refuses extra usage for
+    # the current round; preserved while resting (including across host
+    # restarts) and cleared when the round ends or a new round starts.
+    usage_refused: int = 0
+    # Remaining wrap-up model requests after usage was refused for the
+    # current round; None when not winding up, 0 when wrap-up is exhausted.
+    # Preserved while resting (including across host restarts) and cleared
+    # when the round ends, a new round starts, or extra usage is allowed.
+    wind_up_left: int | None = None
     # The preset its session had when somebody last began to work on it: what it was
     # done as counts by this (``growth.py``). Written with the move to ``working``,
     # and by nothing else. None for one nobody worked on, and for one of a ledger
@@ -729,6 +740,8 @@ _ADDED_COLUMNS: tuple[tuple[str, str], ...] = (
     ("tokens_cache_read", "INTEGER NOT NULL DEFAULT 0"),
     ("tokens_cache_write", "INTEGER NOT NULL DEFAULT 0"),
     ("usage_allowed", "INTEGER"),
+    ("usage_refused", "INTEGER NOT NULL DEFAULT 0"),
+    ("wind_up_left", "INTEGER"),
     ("relation", "TEXT"),
     ("handed_by", "TEXT"),
     ("beside_leader", "TEXT"),
@@ -745,7 +758,18 @@ _TRUST_TIER_RANK: dict[str, int] = {"T0": 0, "T1": 1, "T2": 2}
 # immutable ``origin_trust_tier``.
 _UPDATABLE: frozenset[str] = (
     frozenset(_COMMISSION_COLUMNS)
-    - {"id", "status", "created_at", "host_instance", "resting_since", "usage_allowed", "preset", "origin_trust_tier"}
+    - {
+        "id",
+        "status",
+        "created_at",
+        "host_instance",
+        "resting_since",
+        "usage_allowed",
+        "usage_refused",
+        "wind_up_left",
+        "preset",
+        "origin_trust_tier",
+    }
     - frozenset(_USAGE_COLUMNS)
 )
 
@@ -1046,13 +1070,18 @@ class UsageStanding:
 
     Of the commission no task agent started (``root``): what the task
     agents it started use is its own, and it is the one the user allows
-    more for.
+    more for. ``refused`` records whether the user refused extra usage on
+    ``root`` during the current round; ``wind_up_left`` records how many
+    wrap-up requests the queried commission still has left (None if it has
+    not been told to wind up yet).
     """
 
     root: str
     used: int
     # None: nothing was allowed beyond the setting yet.
     allowed: int | None
+    refused: bool = False
+    wind_up_left: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -2713,6 +2742,7 @@ class Ledger:
             updated_at=now,
             host_instance=self.instance,
             origin_trust_tier="T0",
+            usage_refused=0,
             **{name: 0 for name in _USAGE_COLUMNS},
         )
         row.update(values)
@@ -2955,6 +2985,14 @@ class Ledger:
                 changes["preset"] = worked_as
         if status in ENDED_STATUSES:
             changes.setdefault("ended_at", now)
+        if status in ENDED_STATUSES or current.status in ENDED_STATUSES:
+            # Entering an ended status closes the current round; leaving an
+            # ended status opens a fresh round. Resting commissions move
+            # between ``working`` and ``queued`` without touching ENDED_STATUSES,
+            # so their refusal and remaining wind-up requests stay on record.
+            changes["wind_up_left"] = None
+            if current.parent_id is None:
+                changes["usage_refused"] = 0
         if status != "waiting_user":
             changes.setdefault("pending_question", None)
         # Whatever it becomes, it no longer rests: it is taken up, or over.
@@ -3388,7 +3426,13 @@ class Ledger:
             if held is not None:
                 root = _commission(self._root(conn, held.id))
                 if root is not None:
-                    standing = UsageStanding(root.id, root.tokens, root.usage_allowed)
+                    standing = UsageStanding(
+                        root.id,
+                        root.tokens,
+                        root.usage_allowed,
+                        bool(root.usage_refused),
+                        held.wind_up_left,
+                    )
             return session, held, latest, standing
 
         return await self.run(work)
@@ -6864,10 +6908,17 @@ class Ledger:
         """Return how much the work a commission belongs to has used and how much it may; None for an unknown one."""
 
         def work(conn: sqlite3.Connection) -> UsageStanding | None:
+            row = conn.execute("SELECT wind_up_left FROM commissions WHERE id = ?", (commission_id,)).fetchone()
             root = _commission(self._root(conn, commission_id))
-            if root is None:
+            if row is None or root is None:
                 return None
-            return UsageStanding(root.id, root.tokens, root.usage_allowed)
+            return UsageStanding(
+                root.id,
+                root.tokens,
+                root.usage_allowed,
+                bool(root.usage_refused),
+                row["wind_up_left"],
+            )
 
         return await self.run(work)
 
@@ -6876,7 +6927,9 @@ class Ledger:
 
         Written with the commission no task agent started, from what it
         has used when this is written: what was used while the user was
-        being asked is not taken from what they allowed.
+        being asked is not taken from what they allowed. Also clears any
+        current-round refusal on the root and wind-up countdowns on its
+        commission tree.
         """
 
         def work(conn: sqlite3.Connection) -> UsageStanding | None:
@@ -6884,9 +6937,77 @@ class Ledger:
             if root is None:
                 return None
             allowed = root.tokens + max(0, int(tokens))
-            conn.execute("UPDATE commissions SET usage_allowed = ? WHERE id = ?", (allowed, root.id))
+            conn.execute(
+                "UPDATE commissions SET usage_allowed = ?, usage_refused = 0 WHERE id = ?",
+                (allowed, root.id),
+            )
+            conn.execute(
+                "WITH RECURSIVE tree(id) AS ("
+                "SELECT ? UNION ALL "
+                "SELECT c.id FROM commissions c JOIN tree t ON c.parent_id = t.id"
+                ") UPDATE commissions SET wind_up_left = NULL WHERE id IN (SELECT id FROM tree)",
+                (root.id,),
+            )
             self._event(conn, root.id, "usage_allowed", {"used": root.tokens, "allowed": allowed})
-            return UsageStanding(root.id, root.tokens, allowed)
+            return UsageStanding(root.id, root.tokens, allowed, False, None)
+
+        return await self.run(work)
+
+    async def note_usage_refusal(
+        self, commission_id: str, *, wind_up_left: int | None = None
+    ) -> UsageStanding | None:
+        """Persist current-round usage refusal on the root and optional remaining wind-up steps on ``commission_id``.
+
+        State table for per-round usage refusal and wind-up (columns ``usage_refused``
+        and ``wind_up_left`` on ``commissions``):
+
+        - U0 working (refused=0, wind_up=NULL) --user denies--> refused=1 on root,
+          wind_up=max(0, R-1) on commission (skipped if already in ENDED_STATUSES)
+        - U1 working (wind_up=N > 0) --budget step--> wind_up=N-1 (``set_usage_wind_up``)
+        - U2 working (wind_up=0) --budget step--> status='blocked' -> U5 clears both
+        - U3 working (resting) -> queued -> working: both columns preserved across rest
+          and host restart (``_reconcile`` leaves resting commissions untouched)
+        - U4 allow_usage: raises ``usage_allowed``, clears ``usage_refused=0`` on root
+          and ``wind_up_left=NULL`` across its commission tree
+        - U5/U6 entering or leaving ``ENDED_STATUSES`` in ``_transition``: clears
+          ``wind_up_left=NULL`` on commission and ``usage_refused=0`` when root
+        """
+
+        def work(conn: sqlite3.Connection) -> UsageStanding | None:
+            row = conn.execute(
+                "SELECT id, status, wind_up_left FROM commissions WHERE id = ?",
+                (commission_id,),
+            ).fetchone()
+            root = _commission(self._root(conn, commission_id))
+            if row is None or root is None:
+                return None
+            refused = bool(root.usage_refused)
+            if root.status not in ENDED_STATUSES:
+                conn.execute("UPDATE commissions SET usage_refused = 1 WHERE id = ?", (root.id,))
+                refused = True
+            stored_left = row["wind_up_left"]
+            if wind_up_left is not None and row["status"] not in ENDED_STATUSES:
+                stored_left = max(0, int(wind_up_left))
+                conn.execute(
+                    "UPDATE commissions SET wind_up_left = ? WHERE id = ?",
+                    (stored_left, commission_id),
+                )
+            return UsageStanding(root.id, root.tokens, root.usage_allowed, refused, stored_left)
+
+        return await self.run(work)
+
+    async def set_usage_wind_up(self, commission_id: str, wind_up_left: int) -> bool:
+        """Persist the remaining wrap-up request count for a live (non-ended) commission."""
+        ended = tuple(sorted(ENDED_STATUSES))
+        marks = ", ".join("?" for _ in ended)
+        remaining = max(0, int(wind_up_left))
+
+        def work(conn: sqlite3.Connection) -> bool:
+            cursor = conn.execute(
+                f"UPDATE commissions SET wind_up_left = ? WHERE id = ? AND status NOT IN ({marks})",
+                (remaining, commission_id, *ended),
+            )
+            return cursor.rowcount > 0
 
         return await self.run(work)
 
