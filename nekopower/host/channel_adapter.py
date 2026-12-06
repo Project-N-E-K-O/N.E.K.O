@@ -171,16 +171,22 @@ _CLAIM_SELECT_SQL = (
 )
 
 
-def _rendered_first_line(items: Sequence[dict[str, Any]]) -> str:
-    """The line ``_prepare_turn`` puts right under the intro for these rows: the first message, else the first wake."""
-    ordered = sorted(items, key=lambda it: int(it["id"]))
-    regular = [it for it in ordered if not it.get("is_system_wake")]
-    first = regular[0] if regular else ordered[0]
-    if regular:
-        rendered = f"[{first['event_id']}] {first.get('sender_name') or first['sender_id']}: {first['text'] or ''}"
-    else:
-        rendered = f"[Governance update] {first['text'] or ''}"
-    return (rendered.splitlines() or [""])[0]
+def _rendered_lead_lines(items: Sequence[dict[str, Any]]) -> set[str]:
+    """Every line ``_prepare_turn`` may have put right under the intro for some of these rows.
+
+    Messages come before wakes, so the lead line is a message's first line, or a wake's when
+    the rows hold no message. As the retention ends the oldest rows, any later message may
+    have led a prompt given since, so each of them counts.
+    """
+    regular = [it for it in items if not it.get("is_system_wake")]
+    lines: set[str] = set()
+    for it in regular or list(items):
+        if regular:
+            rendered = f"[{it['event_id']}] {it.get('sender_name') or it['sender_id']}: {it['text'] or ''}"
+        else:
+            rendered = f"[Governance update] {it['text'] or ''}"
+        lines.add((rendered.splitlines() or [""])[0])
+    return lines
 
 
 class _LeaseLostError(RuntimeError):
@@ -4870,12 +4876,11 @@ class ExternalChannelAdapter:
                 }
                 for r in ended
             )
-        # The batch's first line as a prompt rendered it (``_prepare_turn``), right under the
-        # incoming section's intro line: messages come before wakes, so a batch's first message
-        # is the line the builder put there. Two renderings may have reached the record: the
-        # claim as first given (with rows the retention ended since), and the rows still in it
-        # (given again after a restart that found nothing recorded).
-        first_lines = {_rendered_first_line(members), _rendered_first_line(list(claim.items))}
+        # The batch's lead line as a prompt rendered it (``_prepare_turn``), right under the
+        # incoming section's intro line. Several renderings may have reached the record: the
+        # claim as first given, and after each restart that found nothing recorded, the rows
+        # left once the retention ended the oldest; any of their lead lines counts.
+        first_lines = _rendered_lead_lines(members)
         sample = claim.items[0]
         intro_line = CHANNEL_INCOMING_INTRO_TEMPLATE.format(chat_type=sample["chat_type"], platform=sample["platform"])
         path = Path(session_dir) / TRANSCRIPT_NAME

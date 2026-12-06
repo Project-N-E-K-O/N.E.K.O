@@ -1500,3 +1500,35 @@ async def test_a_claim_given_again_without_its_expired_first_message_is_recognis
         assert (await message_state(host2.ledger, b))["outcome"] == "replied"
     finally:
         await host2.shutdown()
+
+
+
+@pytest.mark.asyncio
+async def test_a_claim_is_recognised_from_a_prompt_led_by_a_message_that_expired_later(tmp_path: Path) -> None:
+    """A, B, C: A expired before a resume that gave B and C (led by B); B expired before the next one.
+    The prompt led by B still counts: only the note, and nothing ended is given again."""
+    root = tmp_path / "host"
+    now = [_START]
+    turns = _Turns(record="full")
+    host = await _open_host(root, now, turns)
+    try:
+        old = now[0] - float(settings.MESSENGER_OUTBOX_TTL_SECONDS) - 60.0
+        ended = {"status": "done", "outcome": "interrupted", "lease_token": "tok_three", "interruptions": 1,
+                 "created_at": old}
+        a = await store_message(host.ledger, external_message_id="m_three_a", text="first gone", **ended,
+                                **_DM_COMMON)
+        b = await store_message(host.ledger, external_message_id="m_three_b", text="second gone", **ended,
+                                **_DM_COMMON)
+        c = await store_message(host.ledger, external_message_id="m_three_c", text="third still here",
+                                lease_token="tok_three", interruptions=2, created_at=now[0], **_DM_COMMON)
+        await _seed_record(root, host, [
+            chr(10).join([_DM_INTRO, f"[M{b}] 10001: second gone", f"[M{c}] 10001: third still here"])
+        ])
+        await host.channel_adapter.kick_pending_channels()
+        await host.channel_adapter.drain_pending_dispatches()
+        assert turns.prompts == [CHANNEL_TURN_INTERRUPTED_NOTICE]
+        for msg_id in (a, b):
+            assert (await message_state(host.ledger, msg_id))["status"] == "done"
+        assert (await message_state(host.ledger, c))["outcome"] == "replied"
+    finally:
+        await host.shutdown()
