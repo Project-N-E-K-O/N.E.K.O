@@ -8,6 +8,7 @@ flushed), and a second host plus adapter open the same ledger directory.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import sqlite3
 from pathlib import Path
@@ -685,6 +686,9 @@ async def test_each_interrupted_claim_resumes_as_itself_and_replies_to_its_inbou
         session_dir.mkdir(parents=True, exist_ok=True)
         await host.ledger.update_session(session.id, session_dir=str(session_dir))
         lines = [
+            # An older prompt that mentions B in the middle of a line does not count as B's turn.
+            {"type": "message", "message": {"role": "user",
+                                            "content": f"[M1] 10001: earlier, quoting [M{b_id}] 10001: something"}},
             {"type": "message", "message": {"role": "user", "content": f"[M{a_id}] 10001: first claim text"}},
             {"type": "message", "message": {"role": "toolResult", "toolName": "search_channel_messages",
                                             "content": f"[M{b_id}] 10001: second claim text"}},
@@ -797,5 +801,174 @@ async def test_a_host_raise_lasts_until_its_window_ends_and_cannot_be_approved_a
                 "SELECT COUNT(*) FROM limit_bonuses WHERE approval_id = ?", (second[0]["id"],)
             ).fetchone()[0]
         ) == 0
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_two_interrupted_claims_parked_under_one_card_resume_apart_once_approved(tmp_path: Path) -> None:
+    """An interrupted claim that has to wait for an approval keeps its identity through T3 and T4a."""
+    root = tmp_path / "host"
+    now = [_START]
+    turns = _Turns(record="full")
+    host = await _open_host(root, now, turns)
+    try:
+        await host.governance.upsert_policy(
+            scope_kind="channel", scope_value=_DM_SLUG, action_pattern="dialogue_turn", mode="require_approval",
+            created_by="desktop_ui",
+        )
+        common = {
+            "channel_slug": _DM_SLUG, "plugin_id": "qq-bridge", "platform": "qq", "chat_type": "dm",
+            "external_chat_id": "10001", "sender_id": "10001", "lanlan_name": "Xiao8", "created_at": now[0],
+            "interruptions": 1,
+        }
+        a_id = await store_message(host.ledger, external_message_id="m_pa", text="parked first", lease_token="tok_a", **common)
+        b_id = await store_message(host.ledger, external_message_id="m_pb", text="parked second", lease_token="tok_b", **common)
+        _binding, session, _created = await host.ledger.bind_channel_session("Xiao8", "ext_qq_dm", "10001")
+        session_dir = root / "dialogue_sessions" / session.id
+        session_dir.mkdir(parents=True, exist_ok=True)
+        await host.ledger.update_session(session.id, session_dir=str(session_dir))
+        (session_dir / "transcript.jsonl").write_text(
+            json.dumps({"type": "message", "message": {"role": "user", "content": f"[M{a_id}] 10001: parked first"}})
+            + chr(10),
+            encoding="utf-8",
+        )
+        await host.channel_adapter.recover_pending_inbound()
+        await host.channel_adapter.drain_pending_dispatches()
+        parked_a = await message_state(host.ledger, a_id)
+        parked_b = await message_state(host.ledger, b_id)
+        assert parked_a["status"] == parked_b["status"] == "awaiting_approval"
+        assert parked_a["approval_id"] == parked_b["approval_id"]
+        assert turns.prompts == []
+
+        await host.governance.resolve_approval_desktop(parked_a["approval_id"], "once")
+        await host.channel_adapter.drain_pending_dispatches()
+        assert len(turns.prompts) == 2
+        assert turns.prompts[0] == CHANNEL_TURN_INTERRUPTED_NOTICE
+        assert "parked second" in turns.prompts[1] and CHANNEL_TURN_INTERRUPTED_NOTICE not in turns.prompts[1]
+        for msg_id in (a_id, b_id):
+            assert (await message_state(host.ledger, msg_id))["outcome"] == "replied"
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_prefilter_whose_settlement_keeps_failing_keeps_its_reservation_as_the_estimate(tmp_path: Path) -> None:
+    """Pass write and the charged retry both fail: the prefilter that ran is still charged (its estimate)."""
+    now = [_START]
+    turns = _Turns()
+    host = await _open_host(tmp_path / "host", now, turns)
+    try:
+        await host.channel_adapter.set_channel_policy(
+            platform="qq", external_chat_id="g1", chat_type="group", authorized=True, lanlan_name="Xiao8",
+            respond_mode="prefilter",
+        )
+
+        async def _yes(_lanlan: str, batch: Any, *, usage_sink: dict[str, Any] | None = None) -> bool:
+            if usage_sink is not None:
+                usage_sink.update({"invoked": True, "tokens_used": 7, "duration_seconds": 0.2})
+            return True
+
+        adapter = host.channel_adapter
+        adapter._prefilter_fn = _yes
+        real_settle = adapter._settle_claim_budget_conn
+
+        def _settle_fails(conn: Any, plan: Any, claim: Any, **kwargs: Any) -> None:
+            charge = kwargs.get("charge")
+            if charge is not None and charge.reference_id == "group_prefilter":
+                raise sqlite3.OperationalError("database is locked")
+            real_settle(conn, plan, claim, **kwargs)
+
+        adapter._settle_claim_budget_conn = _settle_fails  # type: ignore[method-assign]
+        await adapter.handle_inbound(
+            "qq-bridge",
+            {"platform": "qq", "chat_type": "group", "external_chat_id": "g1", "sender_id": "u1",
+             "external_message_id": "m_pf_dead", "text": "anyone"},
+        )
+        await adapter.drain_pending_dispatches()
+        state = await state_by_external(host.ledger, "m_pf_dead")
+        assert state["status"] == "pending" and turns.prompts == []
+        kept = await host.ledger.run(
+            lambda conn: [dict(r) for r in conn.execute(
+                "SELECT amount, lease_token FROM budget_usage_ledger WHERE reference_id = 'group_prefilter' "
+                "AND dimension = 'tokens'"
+            ).fetchall()]
+        )
+        assert len(kept) == 1 and kept[0]["lease_token"] == "" and kept[0]["amount"] >= 1.0
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_a_budget_change_still_wakes_the_channel_when_its_caller_is_cancelled(tmp_path: Path) -> None:
+    """The rule change and the wake run as one tracked task: cancelling the caller mid-transaction skips neither."""
+    now = [_START]
+    turns = _Turns()
+    host = await _open_host(tmp_path / "host", now, turns)
+    try:
+        woke: list[int] = []
+        host.governance._on_budget_changed = lambda: woke.append(1)
+        call = asyncio.create_task(
+            host.governance.apply_limit_bonus(
+                limit_key="channel_daily_tokens", delta=1_000.0, scope_key=_DM_SLUG, reason="raise"
+            )
+        )
+        await asyncio.sleep(0)
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+        await host.governance.aclose()
+        assert woke == [1]
+        bonuses = await host.ledger.run(lambda conn: conn.execute("SELECT COUNT(*) FROM limit_bonuses").fetchone()[0])
+        assert bonuses == 1
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_enabling_a_binding_wakes_held_wakes_even_when_its_caller_is_cancelled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The wake runs on its own: the first lookup fails and the caller is cancelled while it waits to retry."""
+    from nekopower.host import channel_adapter as adapter_module
+
+    now = [_START]
+    turns = _Turns()
+    host = await _open_host(tmp_path / "host", now, turns)
+    try:
+        await _send(host, "m_route", "hello")
+        await host.channel_adapter.drain_pending_dispatches()
+        await host.channel_adapter.bind_plugin_platform("qq-bridge", "qq", enabled=False)
+        wake_id = await store_message(
+            host.ledger, channel_slug=_DM_SLUG, plugin_id="qq-bridge", platform="qq", chat_type="dm",
+            external_chat_id="10001", external_message_id="approval_resolved:Qbind0001", direction="system",
+            sender_id="10001", sender_name="governance", text="Approval Qbind0001 (note) resolved: approved.",
+            lanlan_name="Xiao8", created_at=now[0], mentioned=True,
+        )
+        await host.channel_adapter.kick_pending_channels()
+        await host.channel_adapter.drain_pending_dispatches()
+        assert (await message_state(host.ledger, wake_id))["status"] == "pending"
+
+        real_lookup = adapter_module.channels_with_pending_conn
+        failures = {"n": 0}
+
+        def _flaky_lookup(conn: Any, *args: Any) -> Any:
+            if failures["n"] == 0:
+                failures["n"] += 1
+                raise sqlite3.OperationalError("database is locked")
+            return real_lookup(conn, *args)
+
+        monkeypatch.setattr(adapter_module, "channels_with_pending_conn", _flaky_lookup)
+        call = asyncio.create_task(host.channel_adapter.bind_plugin_platform("qq-bridge", "qq", enabled=True))
+        for _ in range(200):
+            if failures["n"]:
+                break
+            await asyncio.sleep(0.005)
+        call.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await call
+        await host.channel_adapter.drain_pending_dispatches()
+        assert failures["n"] == 1
+        assert (await message_state(host.ledger, wake_id))["outcome"] == "replied"
     finally:
         await host.shutdown()

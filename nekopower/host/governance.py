@@ -733,9 +733,26 @@ class GovernanceEngine:
         if on_budget_changed is not None:
             self._on_budget_changed = on_budget_changed
 
-    async def _notify_budget_changed_tracked(self) -> None:
-        """Run ``_notify_budget_changed`` as a tracked task, so a cancelled caller does not skip it."""
-        await asyncio.shield(self._track_bg_task(self._notify_budget_changed()))
+    async def _commit_budget_change(
+        self,
+        work: Callable[[sqlite3.Connection], Any],
+        *,
+        wake_if: Callable[[Any], bool] | None = None,
+    ) -> Any:
+        """Commit a budget rule or limit change and then wake the held-back channels, as one tracked task.
+
+        The transaction makes the waiting messages due itself (``wake_budget_waiters_conn``);
+        tracking both steps together means a caller cancelled while the transaction runs
+        cannot leave it committed without the wake.
+        """
+
+        async def _commit_and_wake() -> Any:
+            result = await self._ledger.run(work)
+            if wake_if is None or wake_if(result):
+                await self._notify_budget_changed()
+            return result
+
+        return await asyncio.shield(self._track_bg_task(_commit_and_wake()))
 
     async def _notify_budget_changed(self) -> None:
         """Tell the channel side that held-back messages were made due (``wake_budget_waiters_conn``)."""
@@ -1560,9 +1577,7 @@ class GovernanceEngine:
                 "enabled": bool(enabled),
             }
 
-        row = await self._ledger.run(work)
-        await self._notify_budget_changed_tracked()
-        return row
+        return await self._commit_budget_change(work)
 
     async def delete_budget_rule(
         self,
@@ -1609,10 +1624,7 @@ class GovernanceEngine:
                 wake_budget_waiters_conn(conn, now=now)
             return removed
 
-        removed_rule = await self._ledger.run(work)
-        if removed_rule:
-            await self._notify_budget_changed_tracked()
-        return removed_rule
+        return bool(await self._commit_budget_change(work, wake_if=bool))
 
     @staticmethod
     def actors_with_budget_rules_conn(
@@ -2063,9 +2075,7 @@ class GovernanceEngine:
                 "is_reference_only": is_reference_only,
             }
 
-        bonus = await self._ledger.run(work)
-        await self._notify_budget_changed_tracked()
-        return bonus
+        return await self._commit_budget_change(work)
 
     async def get_limit_snapshot(self, scope_key: str = "global") -> dict[str, Any]:
         """Return every registered limit with default, active bonus, effective value, and active bonus rows."""

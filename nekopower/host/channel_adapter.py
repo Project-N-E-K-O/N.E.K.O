@@ -174,6 +174,7 @@ class _Claim:
     items: list[dict[str, Any]]
     interrupted: bool = False
     model_started: bool = False
+    prefilter_unsettled: bool = False
 
     @property
     def ids(self) -> list[int]:
@@ -1231,17 +1232,9 @@ class ExternalChannelAdapter:
         res = await self._ledger.run(work)
         if enabled and not self._closed:
             # Approval wakes stored while this binding was disabled are claimable again. The
-            # binding is committed already: a failure to wake the channels never fails this call.
-            try:
-                await self.kick_pending_channels()
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:  # noqa: BLE001 - the rows stay due; startup recovery wakes them
-                logger.warning(
-                    "[Messenger] waking channels after enabling %s failed (exc_type=%s)",
-                    clean_plugin,
-                    type(exc).__name__,
-                )
+            # binding is committed already: waking the channels runs on its own, so neither a
+            # failure nor the caller being cancelled affects this call or stops the wake.
+            self._spawn_background(self.kick_pending_channels(), label=f"wake after enabling {clean_plugin}")
         return res
 
     async def unbind_plugin_platform(self, plugin_id: str) -> bool:
@@ -2191,6 +2184,25 @@ class ExternalChannelAdapter:
             "deduped": False,
             "trust_tier": trust_tier,
         }
+
+    def _spawn_background(self, coro: Awaitable[Any], *, label: str) -> None:
+        """Run ``coro`` as a background task the adapter cancels on shutdown; a failure is only logged."""
+
+        async def _guarded() -> None:
+            try:
+                await coro
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - background work must never crash the loop
+                logger.warning("[Messenger] %s failed (exc_type=%s)", label, type(exc).__name__)
+
+        try:
+            task = asyncio.get_running_loop().create_task(_guarded())
+        except RuntimeError:
+            coro.close()  # type: ignore[attr-defined]
+            return
+        self._dispatch_tasks.add(task)
+        task.add_done_callback(self._dispatch_tasks.discard)
 
     def _kick_channel(self, channel_slug: str) -> None:
         """Tell the channel's runner that rows may be due, starting a runner if none is running."""
@@ -3981,6 +3993,7 @@ class ExternalChannelAdapter:
         plan: _TurnPlan | None = None,
         charge: _Charge | None = None,
         retry_at: float | None = None,
+        keep_estimate: bool = False,
     ) -> None:
         """T7a: send the batch back to ``pending`` for a later attempt."""
         logger.info("[Messenger] batch for %s deferred for retry (%s)", claim.channel_slug, reason)
@@ -3990,6 +4003,7 @@ class ExternalChannelAdapter:
             retry_at=self._retry_at(claim) if retry_at is None else retry_at,
             plan=plan,
             charge=charge,
+            keep_estimate=keep_estimate,
         )
 
     async def _fail_claim(
@@ -4036,7 +4050,8 @@ class ExternalChannelAdapter:
                     # The model may have used tools already: never run it again (T7b).
                     await self._fail_claim(claim, reason, keep_estimate=True)
                 else:
-                    await self._retry_claim(claim, reason)
+                    # A prefilter call that already ran is charged at its estimate, never dropped.
+                    await self._retry_claim(claim, reason, keep_estimate=claim.prefilter_unsettled)
             except _LeaseLostError:
                 pass
             except Exception as close_exc:  # noqa: BLE001 - the lease expiry takes the rows back (T8)
@@ -4312,8 +4327,10 @@ class ExternalChannelAdapter:
             self._require_lease_conn(conn, claim)
             card_id = str(card.get("id") or "")
             conn.execute("DELETE FROM budget_usage_ledger WHERE lease_token = ?", (claim.lease_token,))
+            # An interrupted claim keeps its token while parked, so it resumes as itself once approved.
             conn.execute(
-                "UPDATE channel_messages SET status = 'awaiting_approval', approval_id = ?, lease_token = '', "
+                "UPDATE channel_messages SET status = 'awaiting_approval', approval_id = ?, "
+                "lease_token = CASE WHEN interruptions > 0 THEN lease_token ELSE '' END, "
                 "lease_host = '', stage = '', next_attempt_at = 0 WHERE lease_token = ? AND status = 'running'",
                 (card_id, claim.lease_token),
             )
@@ -4444,12 +4461,15 @@ class ExternalChannelAdapter:
             raise
         except Exception as exc:  # noqa: BLE001 - a failing custom prefilter is retried like a transient error
             invoked_on_exc = bool(pf_usage.get("invoked") or self._prefilter_fn is not default_group_prefilter)
+            claim.prefilter_unsettled = invoked_on_exc
             await self._retry_claim(
                 claim, f"prefilter_error_{type(exc).__name__}", plan=plan, charge=_pf_charge(invoked_on_exc)
             )
             return False
         pf_invoked = bool(pf_usage.get("invoked") or self._prefilter_fn is not default_group_prefilter)
         charge = _pf_charge(pf_invoked)
+        # Until its settlement commits, a prefilter call that ran keeps its reservation on any failure.
+        claim.prefilter_unsettled = pf_invoked
         if should_reply:
             pass_ids = claim.inbound_ids
 
@@ -4471,6 +4491,7 @@ class ExternalChannelAdapter:
                 # The prefilter ran: its usage is charged with the retry (T7a), never dropped.
                 await self._retry_claim(claim, "prefilter_settle_failed", plan=plan, charge=charge)
                 return False
+            claim.prefilter_unsettled = False
             for it in non_wake:
                 it["prefilter_passed"] = True
             return True
@@ -4765,23 +4786,25 @@ class ExternalChannelAdapter:
         regular = [it for it in claim.items if not it.get("is_system_wake")]
         first = regular[0] if regular else claim.items[0]
         if regular:
-            marker = f"[{first['event_id']}] {first.get('sender_name') or first['sender_id']}:"
+            line_start = f"[{first['event_id']}] {first.get('sender_name') or first['sender_id']}: "
         else:
-            marker = f"[Governance update] {first['text']}"
+            line_start = f"[Governance update] {str(first['text']).splitlines()[0] if first['text'] else ''}"
+        path = Path(session_dir) / TRANSCRIPT_NAME
+        max_bytes = int(settings.SESSION_RECORD_MAX_BYTES)
+
+        def scan() -> bool:
+            # Only a prompt given to the session counts, and only a line that begins the way the
+            # batch's own line does: a tool result (a channel search) or an older message that
+            # merely mentions the same id does not.
+            for text in records.prompts_given(path, max_bytes=max_bytes):
+                if any(line.startswith(line_start) for line in text.splitlines()):
+                    return True
+            return False
+
         try:
-            hits, _total = await asyncio.to_thread(
-                records.search_record,
-                Path(session_dir) / TRANSCRIPT_NAME,
-                marker,
-                hits=50,
-                excerpt_tokens=16,
-                max_bytes=int(settings.SESSION_RECORD_MAX_BYTES),
-            )
+            return await asyncio.to_thread(scan)
         except (records.RecordError, OSError):
             return False
-        # Only a prompt given to the session counts: a tool result (e.g. a channel search) may
-        # quote the same message without the turn having been taken.
-        return any(hit.label == "said to it" for hit in hits)
 
     def _uncovered_wake_ids_conn(
         self,
