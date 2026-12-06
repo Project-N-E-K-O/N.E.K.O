@@ -191,7 +191,13 @@ def ensure_node_dependencies(
     bus.write(f"{directory.name} 需要安装前端依赖，执行 {' '.join(command)} …")
     try:
         completed = subprocess.run(
-            command, cwd=str(directory), timeout=timeout, capture_output=True, text=True, encoding="utf-8"
+            command,
+            cwd=str(directory),
+            timeout=timeout,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
         )
     except (subprocess.TimeoutExpired, OSError) as exc:
         bus.write(f"{directory.name} 前端依赖安装失败：{exc}")

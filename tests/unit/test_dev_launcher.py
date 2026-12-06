@@ -942,6 +942,29 @@ def test_changed_lockfile_forces_a_reinstall(tmp_path: Path, monkeypatch) -> Non
     assert calls and calls[0][-1] == "ci"
 
 
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_npm_ci_handles_non_utf8_output(tmp_path: Path, monkeypatch, exit_code: int) -> None:
+    (tmp_path / "package-lock.json").write_text("{}", encoding="utf-8")
+    real_run = subprocess.run
+
+    def run_gbk_output(command, **kwargs):
+        assert command == ["npm", "ci"]
+        output = "不是内部或外部命令".encode("gbk")
+        return real_run(
+            [sys.executable, "-c", f"import sys; sys.stderr.buffer.write({output!r}); sys.exit({exit_code})"],
+            **kwargs,
+        )
+
+    monkeypatch.setattr(frontend_mod.shutil, "which", lambda name: "npm")
+    monkeypatch.setattr(frontend_mod.subprocess, "run", run_gbk_output)
+    bus = LogBus()
+
+    assert frontend_mod.ensure_node_dependencies(tmp_path, bus, timeout=10) is (exit_code == 0)
+    if exit_code != 0:
+        assert "前端依赖安装失败（exit 1）" in bus.text()
+        assert "\ufffd" in bus.text()
+
+
 def test_failed_install_is_remembered_for_the_next_run(tmp_path: Path, monkeypatch) -> None:
     _seed_, work = _seed(tmp_path)
     pipeline = Pipeline(_config(work), LogBus(), state=LaunchState())
