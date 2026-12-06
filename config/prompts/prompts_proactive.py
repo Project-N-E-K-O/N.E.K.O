@@ -3479,8 +3479,14 @@ def get_proactive_format_sections(
             header + "\n" + "\n".join(tag_lines) + "\n\n" + example_text
         )
     else:
-        # Without side-effect tags, no tag system is needed.
-        output_format_section = _of_none.get(lang_key, _of_none["en"])
+        # Without side-effect tags, no tag system is needed. The section still
+        # opens with the same title line as the tagged variant: the shared rule
+        # in the phase-2 template points the model at the "output format"
+        # section below by name, in both variants.
+        title = _of_header.get(lang_key, _of_header["en"]).split("\n", 1)[0]
+        output_format_section = (
+            title + "\n" + _of_none.get(lang_key, _of_none["en"])
+        )
 
     return source_instruction, output_format_section
 
