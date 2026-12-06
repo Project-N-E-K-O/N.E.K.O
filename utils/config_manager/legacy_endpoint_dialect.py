@@ -1,0 +1,198 @@
+# -*- coding: utf-8 -*-
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The pre-dialect rules that guessed a provider from the request address.
+
+Requests used to pick their provider-specific behaviour (cache headers, token
+field, memory thinking body, router model ids and efforts, Anthropic / Kimi
+Code / Gemini handling, ...) by matching the base URL against host tables.
+They now look it up by the request dialect (``config.providers``): the chosen
+provider key for built-in slots, the stored protocol for custom slots.
+
+These rules are kept, unchanged, for exactly two readers:
+  - the one-time config migration, which turns an old custom slot's address
+    into a provider or protocol choice;
+  - the tests that prove the dialect lookup reproduces what the address
+    lookup did for every built-in provider URL.
+
+Production request paths must not call anything here.
+"""
+
+from __future__ import annotations
+
+from urllib.parse import urlparse, urlsplit
+
+from config.providers import (
+    CACHE_PROVIDERS,
+    CacheProviderConfig,
+    RouterReasoningConfig,
+    _ATLASCLOUD_REASONING,
+    _LOWERCASE_MINIMAX_REASONING,
+    _MARTLLM_REASONING,
+    _OPPER_REASONING,
+    _ORCAROUTER_REASONING,
+    _REQUESTY_REASONING,
+    _TENCENT_TOKEN_PLAN_REASONING,
+)
+
+
+# ── Cache / token-field / memory-thinking rows ─────────────────────────────
+
+def legacy_cache_provider_with_match(
+    base_url: str | None,
+) -> tuple[CacheProviderConfig | None, bool]:
+    """Return ``(provider, host_matched)`` for ``base_url``.
+
+    Host/workspace matches set ``host_matched=True`` so explicit body-level
+    ``cache_control`` only fires on verified endpoints, while legacy substring
+    fallback still preserves headers, token limits, and thinking budgets on
+    path-encoded relays across all providers.
+    """
+    if not base_url:
+        return None, False
+    stripped = base_url.strip()
+    if not stripped:
+        return None, False
+    try:
+        parsed = urlsplit(stripped)
+        host = (parsed.hostname or "").lower()
+        path = (parsed.path or "").lower()
+    except ValueError:
+        host = ""
+        path = ""
+    if host:
+        for provider in CACHE_PROVIDERS.values():
+            pattern = provider.base_url_pattern.lower()
+            if "/" in pattern:
+                pat_host, _, pat_path = pattern.partition("/")
+                pat_prefix = "/" + pat_path
+                if (
+                    (host == pat_host or host.endswith("." + pat_host))
+                    and (path == pat_prefix or path.startswith(pat_prefix + "/"))
+                ):
+                    return provider, True
+            elif host == pattern or host.endswith("." + pattern):
+                return provider, True
+        if host.endswith(".maas.aliyuncs.com"):
+            labels = host[: -len(".maas.aliyuncs.com")].split(".")
+            if len(labels) == 2 and all(labels):
+                region = labels[1]
+                if region.startswith("us-"):
+                    return CACHE_PROVIDERS["qwen_us"], True
+                if region.startswith("cn-") and region != "cn-hongkong":
+                    return CACHE_PROVIDERS["qwen"], True
+                return CACHE_PROVIDERS["qwen_intl"], True
+    # Legacy substring fallback for path-encoded relays / malformed URLs: matches
+    # standard CACHE_PROVIDERS patterns (two-label maas.aliyuncs.com workspace
+    # subdomains only match by hostname above) to keep session headers,
+    # token_limit_field, and memory_thinking_extra_body intact while leaving
+    # host_matched=False so explicit cache_control never fires.
+    lower_url = stripped.lower()
+    for provider in CACHE_PROVIDERS.values():
+        if provider.base_url_pattern.lower() in lower_url:
+            return provider, False
+    return None, False
+
+
+def legacy_resolve_cache_provider(base_url: str | None) -> CacheProviderConfig | None:
+    """Identify the provider by hostname or legacy URL substring fallback."""
+    provider, _ = legacy_cache_provider_with_match(base_url)
+    return provider
+
+
+# ── Router rows ────────────────────────────────────────────────────────────
+
+LEGACY_ROUTER_REASONING_BY_HOST: dict[str, RouterReasoningConfig] = {
+    "router.requesty.ai": _REQUESTY_REASONING,
+    "router.eu.requesty.ai": _REQUESTY_REASONING,
+    "api.opper.ai": _OPPER_REASONING,
+    "api.orcarouter.ai": _ORCAROUTER_REASONING,
+    "api.atlascloud.ai": _ATLASCLOUD_REASONING,
+    "api.martllm.com": _MARTLLM_REASONING,
+    "tokenhub.tencentmaas.com": _TENCENT_TOKEN_PLAN_REASONING,
+    "ollama.com": _LOWERCASE_MINIMAX_REASONING,
+    "opencode.ai": _LOWERCASE_MINIMAX_REASONING,
+}
+
+
+def legacy_router_reasoning_config(base_url: str | None) -> RouterReasoningConfig | None:
+    """Router row for an endpoint, matched on the exact hostname."""
+    return LEGACY_ROUTER_REASONING_BY_HOST.get(urlsplit(str(base_url or "")).hostname or "")
+
+
+# ── Anthropic Messages API / Kimi Code ─────────────────────────────────────
+
+def _parse_base_url(base_url: str | None):
+    if not base_url:
+        return None
+    raw = str(base_url).strip()
+    if not raw:
+        return None
+    if "://" not in raw:
+        raw = f"//{raw}"
+    return urlparse(raw)
+
+
+def legacy_is_kimi_code_url(base_url: str | None) -> bool:
+    """Kimi Code's Anthropic-protocol coding endpoint (api.kimi.com / api.kimi.ai, /coding)."""
+    parsed = _parse_base_url(base_url)
+    if parsed is None:
+        return False
+    return (parsed.hostname or "").lower() in ("api.kimi.com", "api.kimi.ai") and parsed.path.rstrip("/") == "/coding"
+
+
+def legacy_is_official_anthropic_host(base_url: str | None) -> bool:
+    """The host is Anthropic's own ``api.anthropic.com``."""
+    parsed = _parse_base_url(base_url)
+    return parsed is not None and (parsed.hostname or "").lower() == "api.anthropic.com"
+
+
+def legacy_mentions_anthropic_host(base_url: str | None) -> bool:
+    """The substring test some call sites used (``"api.anthropic.com" in url``)."""
+    return bool(base_url) and "api.anthropic.com" in str(base_url)
+
+
+def legacy_normalize_anthropic_sdk_base_url(base_url: str | None) -> str | None:
+    """``https://api.anthropic.com/v1`` -> ``https://api.anthropic.com`` (the SDK adds /v1)."""
+    parsed = _parse_base_url(base_url)
+    if parsed is None:
+        return base_url
+    if (parsed.hostname or "").lower() == "api.anthropic.com" and parsed.path.rstrip("/") == "/v1":
+        scheme = parsed.scheme or "https"
+        return f"{scheme}://{parsed.netloc}"
+    return base_url
+
+
+def legacy_is_anthropic_endpoint(base_url: str | None, provider_type: str | None = None) -> bool:
+    """Detect endpoints that speak the Anthropic Messages API format."""
+    if provider_type and str(provider_type).lower() == "anthropic":
+        return True
+    if legacy_is_official_anthropic_host(base_url):
+        return True
+    return legacy_is_kimi_code_url(base_url)
+
+
+# ── Google Gemini ──────────────────────────────────────────────────────────
+
+LEGACY_GENAI_NATIVE_BASE_URL_HINTS: tuple[str, ...] = (
+    "generativelanguage.googleapis.com",
+    "aiplatform.googleapis.com",
+)
+
+
+def legacy_is_native_genai_url(base_url: str | None) -> bool:
+    """The address half of the old native-Gemini route test."""
+    bl = (base_url or "").lower()
+    return any(hint in bl for hint in LEGACY_GENAI_NATIVE_BASE_URL_HINTS)
