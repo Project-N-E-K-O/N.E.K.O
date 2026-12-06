@@ -283,12 +283,12 @@ function showQuestion(id: string) { opened.value = ''; emit('ask', id) }
 async function openCard(id: string) {
   opened.value = id
   await nextTick()
-  measureAsks()
+  await measureAsks()
 }
 async function focusCard(id: string) {
   await nextTick()
   if (opened.value !== id) return
-  measureAsks()
+  await measureAsks()
   await nextTick()
   if (opened.value !== id || askPlacement.value.card?.id !== id) return
   const card = [...land.value?.querySelectorAll<HTMLElement>('[data-ask-of]') ?? []].find(el => el.dataset.askOf === id)
@@ -304,7 +304,7 @@ function focusQuestionEntrance(id: string) {
 async function closeCard(id: string) {
   opened.value = ''
   await nextTick()
-  measureAsks()
+  await measureAsks()
   await nextTick()
   if (!opened.value) focusQuestionEntrance(id)
 }

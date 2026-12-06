@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Ref } from 'vue'
 
 export interface AskRect {
@@ -80,6 +80,16 @@ export function useAskPlacement(options: {
   let frame = 0
   let last = 0
   let fingerprint = ''
+  let preparation: Promise<void> | undefined
+  let disposed = false
+
+  function publish(next: Placement) {
+    const key = JSON.stringify(next)
+    if (key !== fingerprint) {
+      fingerprint = key
+      placement.value = next
+    }
+  }
 
   function local(el: Element, host: DOMRect): AskRect {
     const box = el.getBoundingClientRect()
@@ -91,9 +101,10 @@ export function useAskPlacement(options: {
     }
   }
 
-  function measure() {
+  function measure(): void | Promise<void> {
+    if (preparation) return preparation
     const host = options.land.value
-    if (!host) return
+    if (!host || disposed) return
     const rect = host.getBoundingClientRect()
     const bounds = {
       width: host.clientWidth || options.size().width,
@@ -141,6 +152,23 @@ export function useAskPlacement(options: {
     let card: Placement['card'] = null
     const id = options.opened.value
     if (id && options.asking.value.some((member) => member.id === id)) {
+      if (placement.value.card?.id !== id) {
+        const rendered = [...host.querySelectorAll<HTMLElement>('[data-ask-fallback]')].map(
+          (el) => el.dataset.askFallback
+        )
+        if (
+          rendered.length !== fallbacks.length ||
+          fallbacks.some((other) => !rendered.includes(other))
+        ) {
+          // Mount the current entrances before accepting the first card position.
+          publish({ labels, fallbacks, card: null })
+          preparation = nextTick().then(() => {
+            preparation = undefined
+            return measure()
+          })
+          return preparation
+        }
+      }
       const node = [...host.querySelectorAll<HTMLElement>('[data-ask-of]')]
         .find((el) => el.dataset.askOf === id)
         ?.querySelector<HTMLElement>('[data-ask-bubble]')
@@ -162,7 +190,8 @@ export function useAskPlacement(options: {
           '[data-cat], [data-ask-label], [data-ask-fallback], .land-name'
         ) ?? []) {
           if (
-            (other.closest('[data-territory]') !== host || other.hasAttribute('data-ask-fallback')) &&
+            (other.closest('[data-territory]') !== host ||
+              other.hasAttribute('data-ask-fallback')) &&
             other.offsetWidth &&
             getComputedStyle(other).visibility !== 'hidden'
           )
@@ -186,12 +215,7 @@ export function useAskPlacement(options: {
         } else options.noRoom(id)
       }
     }
-    const next = { labels, fallbacks, card }
-    const key = JSON.stringify(next)
-    if (key !== fingerprint) {
-      fingerprint = key
-      placement.value = next
-    }
+    publish({ labels, fallbacks, card })
   }
 
   function tick(time: number) {
@@ -219,7 +243,10 @@ export function useAskPlacement(options: {
       }
     }
   )
-  onBeforeUnmount(() => cancelAnimationFrame(frame))
+  onBeforeUnmount(() => {
+    disposed = true
+    cancelAnimationFrame(frame)
+  })
 
   function style(id: string, label: boolean) {
     const bounds = options.size()

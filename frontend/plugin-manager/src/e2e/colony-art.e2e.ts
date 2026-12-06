@@ -430,11 +430,13 @@ async function setupFocusLayout(page: Page, crowded: boolean) {
       json: {
         success: true,
         revision: 'focus',
-        projects: [project('Focus', [
-          card('top', 'worker', 'working'),
-          { ...askCard('middle'), avatar: 'worker', preset: 'worker', leader: false },
-          card('bottom', 'general', 'working'),
-        ])],
+        projects: [
+          project('Focus', [
+            card('top', 'worker', 'working'),
+            { ...askCard('middle'), avatar: 'worker', preset: 'worker', leader: false },
+            card('bottom', 'general', 'working'),
+          ]),
+        ],
         loose: [],
       },
     })
@@ -470,7 +472,9 @@ async function setFocusLayout(page: Page, crowded: boolean) {
 }
 
 for (const focused of [true, false]) {
-  test(`restoring a normal question label ${focused ? 'transfers its fallback focus' : 'does not steal unrelated focus'}`, async ({ page }) => {
+  test(`restoring a normal question label ${focused ? 'transfers its fallback focus' : 'does not steal unrelated focus'}`, async ({
+    page,
+  }) => {
     await setupFocusLayout(page, true)
     const entrance = page.locator('[data-ask-fallback="middle"]')
     const label = page.locator('[data-ask-label="middle"]')
@@ -490,7 +494,9 @@ for (const focused of [true, false]) {
 }
 
 for (const close of ['button', 'Escape']) {
-  test(`closing with ${close} restores focus to a fallback when the label becomes obstructed`, async ({ page }) => {
+  test(`closing with ${close} restores focus to a fallback when the label becomes obstructed`, async ({
+    page,
+  }) => {
     await setupFocusLayout(page, false)
     const label = page.locator('[data-ask-label="middle"]')
     await expect(label).toBeVisible()
@@ -510,49 +516,131 @@ for (const close of ['button', 'Escape']) {
   })
 }
 
-test('an overflowing card avoids its own territory fallback entrance and keeps that question actionable', async ({ page }) => {
-  await setup(page)
-  await page.emulateMedia({ reducedMotion: 'reduce' })
-  const waiter = (id: string) => ({ ...askCard(id), avatar: 'worker', preset: 'worker', leader: false })
-  await page.route('**/console/board*', (route) =>
-    route.fulfill({
-      json: {
-        success: true,
-        revision: 'overflow',
-        projects: [project('Overflow', [waiter('one'), waiter('two'), card('three', 'worker', 'working')])],
-        loose: [],
-      },
+async function waitForQuestionPlacement(page: Page, id: string) {
+  await expect
+    .poll(
+      async () =>
+        ((await page.locator(`[data-ask-label="${id}"]`).getAttribute('aria-expanded')) ===
+          'true' &&
+          (await page.locator(`[data-ask-of="${id}"] [data-ask-bubble]`).isVisible())) ||
+        (await page.getByRole('dialog').isVisible())
+    )
+    .toBe(true)
+}
+
+for (const sameRound of [false, true]) {
+  test(`an overflowing card avoids ${sameRound ? 'a same-round new' : 'its existing'} territory fallback entrance and keeps that question actionable`, async ({
+    page,
+  }) => {
+    await setup(page)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const waiter = (id: string) => ({
+      ...askCard(id),
+      avatar: 'worker',
+      preset: 'worker',
+      leader: false,
     })
-  )
-  await page.route('**/console/colony/layout*', (route) =>
-    route.fulfill({
-      json: {
-        success: true,
-        positions: { one: { x: 20, y: 65 }, two: { x: 45, y: 20 }, three: { x: 30, y: 35 } },
-      },
+    await page.route('**/console/board*', (route) =>
+      route.fulfill({
+        json: {
+          success: true,
+          revision: 'overflow',
+          projects: [
+            project('Overflow', [waiter('one'), waiter('two'), card('three', 'worker', 'working')]),
+          ],
+          loose: [],
+        },
+      })
+    )
+    await page.route('**/console/colony/layout*', (route) =>
+      route.fulfill({
+        json: {
+          success: true,
+          positions: {
+            one: { x: 20, y: 65 },
+            two: { x: 45, y: 20 },
+            three: { x: sameRound ? 81 : 30, y: 35 },
+          },
+        },
+      })
+    )
+    await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+    const entrance = page.locator('[data-ask-fallback="two"]')
+    const label = page.locator('[data-ask-label="one"]')
+    if (sameRound) {
+      await expect(page.locator('[data-ask-label="two"]')).toBeVisible()
+      await expect(entrance).toHaveCount(0)
+      // Cache the async card so it can mount in the same render as the changed layout.
+      await label.click()
+      await expect(label).toHaveAttribute('aria-expanded', 'true')
+      await expect(page.getByTestId('bubble-close')).toBeFocused()
+      await page.getByTestId('bubble-close').click()
+      await expect(label).toBeVisible()
+    } else await expect(entrance).toBeVisible()
+    const monitor = await page.evaluateHandle(() => {
+      let overlaps = 0
+      const sample = () => {
+        const bubble = document.querySelector<HTMLElement>('[data-ask-of="one"] [data-ask-bubble]')
+        const entrance = document.querySelector<HTMLElement>('[data-ask-fallback="two"]')
+        if (!bubble || !entrance || getComputedStyle(bubble).visibility === 'hidden') return
+        const box = bubble.getBoundingClientRect(),
+          other = entrance.getBoundingClientRect()
+        if (
+          box.left < other.right &&
+          box.right > other.left &&
+          box.top < other.bottom &&
+          box.bottom > other.top
+        )
+          overlaps++
+      }
+      const observer = new MutationObserver(sample)
+      observer.observe(document.querySelector('[data-testid="colony-field"]')!, {
+        childList: true,
+        attributes: true,
+        subtree: true,
+      })
+      return {
+        stop() {
+          sample()
+          observer.disconnect()
+          return overlaps
+        },
+      }
     })
-  )
-  await page.goto(`${PREVIEW_ORIGIN}/ui/`)
-  const entrance = page.locator('[data-ask-fallback="two"]')
-  await expect(entrance).toBeVisible()
-  await page.locator('[data-ask-label="one"]').click()
-  await expect.poll(async () =>
-    (await page.locator('[data-ask-bubble]').count()) + (await page.getByRole('dialog').count())
-  ).toBe(1)
-  const covered = await entrance.evaluate((el) => {
-    const box = el.getBoundingClientRect()
-    return [...el.closest('[data-territory]')!.querySelectorAll('[data-ask-bubble]')].some((bubble) => {
-      const other = bubble.getBoundingClientRect()
-      return box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top
+    if (sameRound) {
+      await page.evaluate(() => {
+        const cat = document.querySelector<HTMLElement>('[data-cat="three"]')!
+        for (let step = 0; step < 17; step++)
+          cat.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))
+        document.querySelector<HTMLButtonElement>('[data-ask-label="one"]')!.click()
+      })
+    } else await label.click()
+    await waitForQuestionPlacement(page, 'one')
+    await expect(entrance).toBeVisible()
+    const covered = await entrance.evaluate((el) => {
+      const box = el.getBoundingClientRect()
+      return [...el.closest('[data-territory]')!.querySelectorAll('[data-ask-bubble]')].some(
+        (bubble) => {
+          const other = bubble.getBoundingClientRect()
+          return (
+            box.left < other.right &&
+            box.right > other.left &&
+            box.top < other.bottom &&
+            box.bottom > other.top
+          )
+        }
+      )
     })
+    expect(covered).toBe(false)
+    expect(await monitor.evaluate((state) => state.stop())).toBe(0)
+    await monitor.dispose()
+    if (await page.getByRole('dialog').isVisible()) {
+      await page.keyboard.press('Escape')
+      await expect(page.getByRole('dialog')).toHaveCount(0)
+    }
+    await entrance.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('dialog')).toBeVisible()
+    await expect(page.getByRole('dialog').getByText('two', { exact: true })).toBeVisible()
   })
-  expect(covered).toBe(false)
-  if (await page.getByRole('dialog').isVisible()) {
-    await page.keyboard.press('Escape')
-    await expect(page.getByRole('dialog')).toHaveCount(0)
-  }
-  await entrance.focus()
-  await page.keyboard.press('Enter')
-  await expect(page.getByRole('dialog')).toBeVisible()
-  await expect(page.getByRole('dialog').getByText('two', { exact: true })).toBeVisible()
-})
+}
