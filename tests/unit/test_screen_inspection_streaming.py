@@ -828,7 +828,9 @@ def _scripted_tool_round(provider, name, call_id, arguments=None):
 
 
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
-@pytest.mark.parametrize("first", ["other_tool", "screen_captured", "screen_declined", "screen_imageless"])
+@pytest.mark.parametrize("first", [
+    "other_tool", "screen_captured", "screen_declined", "screen_imageless", "screen_then_user_message",
+])
 async def test_only_a_reply_that_captured_the_screen_gets_extra_tool_rounds(provider, first, monkeypatch):
     from main_logic.tool_calling import ToolDefinition
     from tests.unit.test_tool_calling import _GenaiChunk, _GenaiPart
@@ -839,6 +841,12 @@ async def test_only_a_reply_that_captured_the_screen_gets_extra_tool_rounds(prov
 
     async def look_up(arguments):
         lookups.append(arguments)
+        if first == "screen_then_user_message" and len(lookups) == 1:
+            # Another turn saves a user message: the request projection turns
+            # this reply's earlier screenshot into a receipt.
+            from utils.llm_client import HumanMessage
+
+            client._conversation_history.append(HumanMessage(content="synthetic later message"))
         return {"ok": True}
 
     tool = ToolDefinition(
@@ -890,6 +898,10 @@ async def test_only_a_reply_that_captured_the_screen_gets_extra_tool_rounds(prov
     await asyncio.wait_for(client.stream_text("Check a few things for me"), 5)
 
     rounds = 4 if first == "screen_captured" else 2
+    if first == "screen_then_user_message":
+        # Round 2 starts after the later message: the projected request no
+        # longer carries the screenshot, so no extra rounds.
+        rounds = 2
     assert offered_tools == [True] * rounds + [False]
-    assert len(captures) == (1 if first == "screen_captured" else 0)
+    assert len(captures) == (1 if first in ("screen_captured", "screen_then_user_message") else 0)
     assert len(lookups) == rounds - (0 if first == "other_tool" else 1)

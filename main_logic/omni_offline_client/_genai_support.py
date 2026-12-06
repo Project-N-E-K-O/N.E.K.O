@@ -536,7 +536,7 @@ class _GenaiMixin:
             await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
             if not generation_is_active():
                 return
-            if self._tool_rounds_spent(tool_iter, tool_image_slots):
+            if self._tool_rounds_spent(tool_iter, tool_image_slots, lambda: request_view(messages)):
                 break
             self._ensure_genai_client()
             system_instruction, contents = _genai_messages_to_contents(
@@ -954,7 +954,7 @@ class _GenaiMixin:
                 "(dropped nameless function_call parts); forcing final answer "
                 "without tools",
                 "zero-execution round after streaming text" if zero_exec_break
-                else f"tool iteration cap {self._tool_round_cap(tool_image_slots)} reached",
+                else f"tool iteration cap {self._tool_round_cap(tool_image_slots, lambda: request_view(messages))} reached",
             )
         elif zero_exec_break:
             # Prior successful calls followed by a zero-execution visible-text round do not
@@ -965,7 +965,7 @@ class _GenaiMixin:
                 "tool calls so far; forcing final answer without tools",
                 executed_tool_calls,
             )
-        elif self._tool_round_cap(tool_image_slots) == 1:
+        elif self._tool_round_cap(tool_image_slots, lambda: request_view(messages)) == 1:
             # cap=1 is the intended QQ single-round budget; normal recall necessarily
             # exhausts it, so log INFO, symmetric with OpenAI.
             logger.info(
@@ -975,7 +975,7 @@ class _GenaiMixin:
         else:
             logger.warning(
                 "OmniOfflineClient(genai): tool iteration cap %d reached; forcing final answer without tools",
-                self._tool_round_cap(tool_image_slots),
+                self._tool_round_cap(tool_image_slots, lambda: request_view(messages)),
             )
         # Forced-finalize matches OpenAI: remove tools and regenerate final text
         # from accumulated results, preventing total silence at caps.

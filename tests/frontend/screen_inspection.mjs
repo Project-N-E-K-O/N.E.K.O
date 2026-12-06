@@ -338,6 +338,27 @@ console.log('Frontend permission regression scenarios passed');
     assert.deepEqual(contexts.map(c=>c[1].id),[1,2]);
 }
 {
+    // Sharing a browser tab (possibly N.E.K.O's own): the mask must get the
+    // 'viewport' type proactive chat derives from the stream, or it cannot
+    // place the self-UI regions and sends the frame unmasked.
+    const f=fixture(); const contexts=[];
+    const track={id:'own-tab',getSettings:()=>({displaySurface:'browser'}),stop(){}};
+    f.state.screenCaptureStream={active:true,getVideoTracks:()=>[track]};
+    const video={videoWidth:1600,videoHeight:900,play:async()=>{},pause(){}};
+    global.document={createElement:name=>name==='video'?video:{getContext:()=>({drawImage(){}}),toDataURL:()=> 'data:image/png;base64,tab'}};
+    window.detectScreenshotCaptureType=(stream,sourceId)=>
+        !sourceId&&stream.getVideoTracks()[0].getSettings().displaySurface==='browser'?'viewport':null;
+    const avatarTypes=[]; const position=window.getAvatarScreenPosition;
+    window.getAvatarScreenPosition=type=>{avatarTypes.push(type);return position(type);};
+    window.appCaptureMask={beginMaskSession:()=>({id:1}),
+        maskFrameForModel:async(dataUrl,ctx)=>{contexts.push(ctx);return dataUrl+'#masked';}};
+    try { await run({operation:'overview',request_id:'tab'},f.state,f.socket); }
+    finally { delete window.appCaptureMask; delete window.detectScreenshotCaptureType; window.getAvatarScreenPosition=position; }
+    assert.equal(f.sent[0].data_url,'data:image/png;base64,tab#masked');
+    assert.equal(contexts[0].captureType,'viewport');
+    assert.deepEqual(avatarTypes,['viewport']);
+}
+{
     const f=fixture();
     window.appCaptureMask={beginMaskSession:()=>({}),maskFrameForModel:async()=>null};
     try { await run({operation:'overview',request_id:'mask-drop'},f.state,f.socket); }

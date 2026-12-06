@@ -224,7 +224,12 @@ export async function handleScreenInspection(request, state, socket) {
                     canvas.width = video.videoWidth; canvas.height = video.videoHeight;
                     canvas.getContext('2d').drawImage(video, 0, 0);
                     dataUrl = canvas.toDataURL('image/png');
-                    captureType = scope.restricted ? null : 'screen';
+                    // A shared browser tab is a 'viewport' capture, detected as
+                    // proactive chat does: only with that type can the self-UI
+                    // mask place N.E.K.O's own regions (e.g. its own tab shared).
+                    const detected = typeof window.detectScreenshotCaptureType === 'function'
+                        ? window.detectScreenshotCaptureType(scope.stream, null) : null;
+                    captureType = detected === 'viewport' ? 'viewport' : (scope.restricted ? null : 'screen');
                     sourceId = scope.id || scope.key;
                     title = scope.restricted ? 'Shared window' : 'Shared screen';
                     maskCtx = {captureType, sourceId: streamSourceId, via: 'stream', stream: scope.stream,
@@ -257,8 +262,9 @@ export async function handleScreenInspection(request, state, socket) {
             if (typeof dataUrl !== 'string' || dataUrl.length > MAX_DATA_URL_LENGTH) {
                 throw new Error('invalid_image');
             }
-            const avatar = captureType === 'screen' && typeof window.getAvatarScreenPosition === 'function'
-                ? window.getAvatarScreenPosition('screen') : null;
+            const avatar = (captureType === 'screen' || captureType === 'viewport')
+                && typeof window.getAvatarScreenPosition === 'function'
+                ? window.getAvatarScreenPosition(captureType) : null;
             Object.assign(reply, {success: true, data_url: dataUrl, scope: scope.key,
                 source_id: sourceId || null, title, windows, avatar_position: avatar});
         }

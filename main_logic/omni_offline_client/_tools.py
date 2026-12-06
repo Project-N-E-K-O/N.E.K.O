@@ -1265,7 +1265,7 @@ class _ToolingMixin(_TurnContextMixin):
         slots.clear()
         return replaced
 
-    def _tool_rounds_spent(self, tool_iter: int, slots) -> bool:
+    def _tool_rounds_spent(self, tool_iter: int, slots, request=None) -> bool:
         """Whether round ``tool_iter`` is past this reply's tool budget.
 
         ``max_tool_iterations`` for every reply; a reply whose request
@@ -1273,17 +1273,32 @@ class _ToolingMixin(_TurnContextMixin):
         ``screen_tool_iterations``. An imageless screen result (an invalid
         request, a text-only receipt) keeps its slot for consent rechecks and
         release but earns no extra rounds. Revoked image slots are already
-        gone from ``slots``. Shared by both tool loops.
+        gone from ``slots``. ``request`` returns the projected request: a
+        user message saved meanwhile turns earlier screen images into
+        receipts there, and a slot alone would still count them. Shared by
+        both tool loops.
         """
         if tool_iter < self.max_tool_iterations:
             return False
         if tool_iter >= getattr(self, "screen_tool_iterations", self.max_tool_iterations):
             return True
-        return not self._has_tool_image_slots(slots or ())
+        if not self._has_tool_image_slots(slots or ()):
+            return True
+        if request is None:
+            return False
+        # A released image keeps its screen marker on a text placeholder;
+        # only an image part still in the request counts.
+        return not any(
+            isinstance(message, dict) and message.get("role") == "user"
+            and _is_screen_image_message(message)
+            and self._messages_carry_images([message])
+            for message in request()
+        )
 
-    def _tool_round_cap(self, slots) -> int:
+    def _tool_round_cap(self, slots, request=None) -> int:
         """The cap that ended a tool loop, for its log line."""
-        return (self.max_tool_iterations if self._tool_rounds_spent(self.max_tool_iterations, slots)
+        return (self.max_tool_iterations
+                if self._tool_rounds_spent(self.max_tool_iterations, slots, request)
                 else getattr(self, "screen_tool_iterations", self.max_tool_iterations))
 
     @staticmethod
@@ -1626,7 +1641,7 @@ class _ToolingMixin(_TurnContextMixin):
             await self._revalidate_screen_capture_slots(tool_image_slots, tool_bus_frames)
             if not generation_is_active():
                 return
-            if self._tool_rounds_spent(tool_iter, tool_image_slots):
+            if self._tool_rounds_spent(tool_iter, tool_image_slots, lambda: request_view(messages)):
                 break
             deltas_per_chunk: list = []
             finish_reason: Optional[str] = None
@@ -1833,7 +1848,7 @@ class _ToolingMixin(_TurnContextMixin):
                 "streamed nameless tool_call fragments); forcing final answer "
                 "without tools",
                 "zero-execution round after streaming text" if zero_exec_break
-                else f"tool iteration cap {self._tool_round_cap(tool_image_slots)} reached",
+                else f"tool iteration cap {self._tool_round_cap(tool_image_slots, lambda: request_view(messages))} reached",
             )
         elif zero_exec_break:
             # Earlier rounds executed tools, final zero-execution round already streamed text: loop did not
@@ -1844,7 +1859,7 @@ class _ToolingMixin(_TurnContextMixin):
                 "executed tool calls so far; forcing final answer without tools",
                 executed_tool_calls,
             )
-        elif self._tool_round_cap(tool_image_slots) == 1:
+        elif self._tool_round_cap(tool_image_slots, lambda: request_view(messages)) == 1:
             # cap=1 is an intentional caller budget (QQ: one recall per turn); one
             # successful tool round necessarily exhausts iterations without runaway. INFO avoids
             # ordinary recalls flooding warnings and drowning real cap signals.
@@ -1855,7 +1870,7 @@ class _ToolingMixin(_TurnContextMixin):
         else:
             logger.warning(
                 "OmniOfflineClient: tool iteration cap %d reached; forcing final answer without tools",
-                self._tool_round_cap(tool_image_slots),
+                self._tool_round_cap(tool_image_slots, lambda: request_view(messages)),
             )
         # Forced finalization: after tool iteration caps, remove tools and call once more for final
         # text based on accumulated results. Otherwise weak models loop tool_calls
