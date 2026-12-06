@@ -646,27 +646,6 @@ def truncate_head_tail_tokens(
     return f"{head_str}{separator}{tail_str}"
 
 
-async def atruncate_head_tail_tokens(
-    text: str,
-    head_tokens: int,
-    tail_tokens: int,
-    *,
-    separator: str = "…[省略中段]…",
-    encoding: str = PERSONA_RENDER_ENCODING,
-) -> str:
-    """Async twin of `truncate_head_tail_tokens`."""
-    if not text:
-        return text
-    return await asyncio.to_thread(
-        truncate_head_tail_tokens,
-        text,
-        head_tokens,
-        tail_tokens,
-        separator=separator,
-        encoding=encoding,
-    )
-
-
 def _truncate_to_tokens_heuristic(text: str, max_tokens: int) -> str:
     """Heuristic prefix scan that mirrors `_count_tokens_heuristic`'s
     character-class weighting. Walks the string once and stops just before

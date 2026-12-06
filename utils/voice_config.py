@@ -45,7 +45,6 @@ from typing import Any
 SOURCE_PRESET = "preset"
 SOURCE_CLONE = "clone"
 SOURCE_DESIGN = "design"
-VALID_SOURCES = frozenset({SOURCE_PRESET, SOURCE_CLONE, SOURCE_DESIGN})
 
 
 def is_imported_voice_ref(value: object) -> bool:

@@ -280,17 +280,3 @@ def record_tutorial_choice(
         "lanlan_name": lanlan_name,
         "day": day_key,
     }
-
-
-def get_tutorial_choices_for_character(
-    lanlan_name: str,
-    *,
-    config_manager=None,
-) -> dict[str, Any]:
-    name = _clean_str(lanlan_name, limit=_NAME_LIMIT)
-    # Read under lock: load→save is a write critical section. atomic_write_json prevents torn JSON,
-    # while locking guarantees the latest complete committed snapshot, ready for future consumers.
-    with _STATE_LOCK:
-        state = load_tutorial_choices_state(config_manager)
-    character = state["characters"].get(name) if name else None
-    return character if isinstance(character, dict) else {"days": {}}

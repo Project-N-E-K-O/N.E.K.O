@@ -160,10 +160,3 @@ def normalize_stepfun_tts_voice(
     if provider is None:
         return (voice_id or "").strip(), False
     return provider.normalize(voice_id)
-
-
-def is_stepfun_tts_voice(voice_id: str | None, provider_key: str = "step") -> bool:
-    provider = get_provider(provider_key if provider_key in ("step", "free") else "step")
-    if provider is None:
-        return False
-    return provider.is_voice(voice_id)

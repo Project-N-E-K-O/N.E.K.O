@@ -95,12 +95,6 @@ def get_active_shared_http_pool_context() -> tuple[asyncio.AbstractEventLoop, in
     return _SHARED_HTTP_POOL_CONTEXT.get()
 
 
-def get_active_shared_http_pool_loop() -> asyncio.AbstractEventLoop | None:
-    """Return the event loop armed by ``create_chat_llm_async``, or ``None``."""
-    ctx = _SHARED_HTTP_POOL_CONTEXT.get()
-    return ctx[0] if ctx is not None else None
-
-
 def set_active_shared_http_pool_loop(
     loop: asyncio.AbstractEventLoop | None,
 ) -> contextvars.Token[tuple[asyncio.AbstractEventLoop, int] | None]:

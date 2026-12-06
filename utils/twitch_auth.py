@@ -144,16 +144,6 @@ class TwitchAuthService:
         user_id = _text(credential.get("user_id") if credential else "", 64)
         return credential if user_id else {}
 
-    async def followed_stream_access(self, *, force_refresh: bool = False) -> tuple[str, str, str]:
-        """Return the credential context required by ``/streams/followed``."""
-        credential = await self.followed_stream_credential(
-            force_refresh=force_refresh,
-        )
-        user_id = _text(credential.get("user_id") if credential else "", 64)
-        client_id = _client_id(credential.get("client_id") if credential else "")
-        access_token = _secret(credential, "access_token")
-        return (client_id, access_token, user_id) if client_id and access_token and user_id else ("", "", "")
-
     async def _credential_for_access(
         self,
         credential: dict[str, str],

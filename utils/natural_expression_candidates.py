@@ -24,7 +24,6 @@ candidate. Its output is intentionally incompatible with
 from __future__ import annotations
 
 import argparse
-import bisect
 import json
 import os
 import re
