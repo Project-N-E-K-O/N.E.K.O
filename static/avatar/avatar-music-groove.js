@@ -46,6 +46,8 @@
     const FIGURE_NAMES = Object.keys(FIGURES);
     const FIGURE_BEATS = 16;
     const FIGURE_FADE = 2.0;
+    const SAME_FRAME_MS = 3;
+    const HOUSEKEEPING_MS = 1000;
 
     let enabled = readEnabled();
     let source = null, sourceSelf = false, unsupported = false;
@@ -53,7 +55,7 @@
     let feedAt = 0;
     let installedOn = null, installedEntry = null;
     let speaking = 0;
-    let lastFrame = 0, frameSerial = 0, appliedSerial = -1;
+    let lastApplyAt = null, resync = false;
     // Local beat clock, locked to the server phase.
     let beat = 0, rate = 0, haveTempo = false, calmClock = 0;
     // Smoothed envelopes.
@@ -121,7 +123,8 @@
         const phase = Number(data.phase) || 0;
         if (data.mode === 'music' && bpm > 0) {
             const target = bpm / 60;
-            if (!haveTempo || Math.abs(target - rate) / Math.max(rate, 1e-3) > 0.08) {
+            if (resync || !haveTempo || Math.abs(target - rate) / Math.max(rate, 1e-3) > 0.08) {
+                resync = false;
                 // New song or a real tempo change: jump onto the new grid.
                 const whole = Math.floor(beat);
                 beat = whole + phase + (phase < (beat - whole) - 0.5 ? 1 : 0);
@@ -148,6 +151,7 @@
             app: typeof data.app === 'string' ? data.app : null
         };
         feedAt = now;
+        if (!installedOn) maybeInstall();
     }
 
     // ---- motion -----------------------------------------------------------
@@ -229,14 +233,10 @@
         offsets.ParamBodyAngleZ = side * w[3] * strength;
         offsets.ParamBodyAngleX = Math.sin(Math.PI * b / 2) * w[4] * strength;
         offsets.ParamBodyAngleY = -nod * w[5] * strength * (0.3 + 0.7 * groove);
-        return strength;
+        return { strength, wanted: playing && allowedGate(manager) > 0 };
     }
 
-    function applyOffsets(coreModel) {
-        if (!coreModel || typeof coreModel.getParameterIndex !== 'function') return;
-        // The pose hook runs before and after the core update; add once per frame.
-        if (appliedSerial === frameSerial) return;
-        appliedSerial = frameSerial;
+    function writeOffsets(coreModel) {
         for (const id in PARAMS) {
             const k = offsets[id];
             if (!k) continue;
@@ -254,12 +254,30 @@
         }
     }
 
+    // Runs inside the renderer's own frame (the pose hook), so this module
+    // never keeps a frame loop of its own and the pet window can still drop
+    // to its idle frame rate. The hook runs twice per frame (before and after
+    // the core update): the second call is skipped by its timestamp.
+    function onPoseFrame(coreModel, context) {
+        if (!coreModel || typeof coreModel.getParameterIndex !== 'function' || !installedOn) return;
+        const now = Number.isFinite(context?.now) ? context.now : performance.now();
+        if (lastApplyAt !== null && now - lastApplyAt < SAME_FRAME_MS) return;
+        const dt = lastApplyAt === null ? 1 / 60 : clamp((now - lastApplyAt) / 1000, 0, 0.1);
+        lastApplyAt = now;
+        const { strength, wanted } = step(dt, installedOn);
+        writeOffsets(coreModel);
+        if (!wanted && strength < 0.002) Promise.resolve().then(uninstall);
+    }
+
     function uninstall() {
         if (installedOn && installedEntry) {
             try { installedOn.clearTemporaryPoseOverride(SOURCE, installedEntry); } catch (_) { /* ignore */ }
         }
         installedOn = null;
         installedEntry = null;
+        amp = 0;
+        gate = 0;
+        for (const id in offsets) offsets[id] = 0;
     }
 
     function install(manager) {
@@ -267,29 +285,35 @@
             ? manager._temporaryPoseOverrides.get(SOURCE) : null;
         if (installedOn === manager && current && current === installedEntry) return;
         uninstall();
-        const ok = manager.setTemporaryPoseOverride(SOURCE, (coreModel) => applyOffsets(coreModel), { priority: PRIORITY });
+        const ok = manager.setTemporaryPoseOverride(SOURCE, onPoseFrame, { priority: PRIORITY });
         if (ok) {
             installedOn = manager;
             installedEntry = manager._temporaryPoseOverrides.get(SOURCE) || null;
+            lastApplyAt = null;
+            resync = true;
         }
     }
 
-    function frame(now) {
-        requestAnimationFrame(frame);
-        frameSerial++;
-        const dt = lastFrame ? clamp((now - lastFrame) / 1000, 0, 0.1) : 1 / 60;
-        lastFrame = now;
-        const manager = live2dManager();
-        if (!enabled || unsupported || !manager || document.hidden) {
+    function active() {
+        return enabled && !unsupported && !document.hidden ? live2dManager() : null;
+    }
+
+    function maybeInstall() {
+        const manager = active();
+        if (!manager || feed.mode !== 'music' || feed.energy <= 0.03 || allowedGate(manager) <= 0) return;
+        install(manager);
+    }
+
+    // Opens or closes the stream; cheap, so a slow timer covers model loads,
+    // model swaps and the setting without hooking each of them.
+    function housekeeping() {
+        if (!active()) {
             if (source) closeStream();
-            amp = 0; gate = 0;
             if (installedOn) uninstall();
             return;
         }
         openStream();
-        const strength = step(dt, manager);
-        if (strength > 0.002) install(manager);
-        else if (installedOn) uninstall();
+        if (installedOn && installedOn !== window.live2dManager) uninstall();
     }
 
     function onSpeech(delta) {
@@ -302,15 +326,18 @@
     window.addEventListener('neko-music-playback-change', () => { if (source) openStream(); });
     window.addEventListener('pagehide', (event) => {
         if (event.persisted) return;
+        window.clearInterval(housekeepingTimer);
         closeStream();
         uninstall();
     });
-    requestAnimationFrame(frame);
+    const housekeepingTimer = window.setInterval(housekeeping, HOUSEKEEPING_MS);
+    housekeeping();
 
     window.nekoMusicGroove = {
         setEnabled(value) {
             enabled = value !== false;
             try { window.localStorage.setItem(STORAGE_KEY, enabled ? 'true' : 'false'); } catch (_) { /* ignore */ }
+            housekeeping();
         },
         isEnabled: () => enabled,
         suppress(owner) { suppressors.add(String(owner || 'unknown')); },

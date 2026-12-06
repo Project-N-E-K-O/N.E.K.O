@@ -14,8 +14,8 @@ const RANGES = {
 };
 
 function harness({ modelType = 'live2d', audible = false, storage = {}, ranges = RANGES } = {}) {
-    let now = 1000;
-    const frames = [], listeners = {}, sources = [];
+    let now = 1000, rafCalls = 0, timer = null;
+    const listeners = {}, sources = [];
     const ids = Object.keys(ranges);
     const coreModel = {
         added: {},
@@ -52,28 +52,38 @@ function harness({ modelType = 'live2d', audible = false, storage = {}, ranges =
             getItem: key => (key in storage ? storage[key] : null),
             setItem: (key, value) => { storage[key] = String(value); }
         },
-        addEventListener(type, fn) { (listeners[type] ||= []).push(fn); }
+        addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+        setInterval(fn) { timer = fn; return 1; },
+        clearInterval() { timer = null; }
     };
     const context = {
-        window, EventSource: FakeEventSource, console, Math, JSON, Number, String, Set, Map, Object,
+        window, EventSource: FakeEventSource, console, Math, JSON, Number, String, Set, Map, Object, Promise,
         document: { hidden: false },
         performance: { now: () => now },
-        requestAnimationFrame: fn => frames.push(fn)
+        requestAnimationFrame: () => { rafCalls++; }
     };
     vm.runInNewContext(SOURCE, context);
     const h = {
         window, manager, coreModel, sources, storage, context,
+        get rafCalls() { return rafCalls; },
+        get now() { return now; },
         get api() { return window.nekoMusicGroove; },
         get stream() { return sources[sources.length - 1]; },
-        run(seconds, feed) {
+        // Simulates the renderer: 60 frames a second, the pose hook twice per
+        // frame (before and after the core update), the 1 s housekeeping timer.
+        async run(seconds, feed) {
             const steps = Math.round(seconds * 60);
             for (let i = 0; i < steps; i++) {
                 now += 1000 / 60;
                 if (feed && h.stream && !h.stream.closed && i % 3 === 0) h.stream.send(feed(now / 1000));
-                const fn = frames.shift();
-                if (fn) fn(now);
+                if (i % 60 === 59 && timer) timer();
                 const entry = manager._temporaryPoseOverrides.get('music_groove');
-                if (entry) { coreModel.added = {}; entry.apply(coreModel); entry.apply(coreModel); }
+                coreModel.added = {};
+                if (entry) {
+                    entry.apply(coreModel, { now });
+                    entry.apply(coreModel, { now: now + 1 });
+                }
+                await Promise.resolve();
             }
         },
         emit(type, detail = {}) { for (const fn of listeners[type] || []) fn({ detail }); },
@@ -85,19 +95,19 @@ function harness({ modelType = 'live2d', audible = false, storage = {}, ranges =
     return h;
 }
 
-test('nothing is written while no music app is playing', () => {
+test('nothing is written while no music app is playing', async () => {
     const h = harness();
-    h.run(1, () => ({ mode: 'idle' }));
+    await h.run(1, () => ({ mode: 'idle' }));
     assert.equal(h.sources.length, 1);
     assert.equal(h.manager._temporaryPoseOverrides.size, 0);
     assert.equal(h.api.snapshot().strength, 0);
 });
 
-test('music sways the model with bounded additive offsets at low priority', () => {
+test('music sways the model with bounded additive offsets at low priority', async () => {
     const h = harness();
     let maxZ = 0, maxBodyZ = 0;
     for (let i = 0; i < 12; i++) {
-        h.run(0.25, h.music());
+        await h.run(0.25, h.music());
         maxZ = Math.max(maxZ, Math.abs(h.coreModel.added.ParamAngleZ || 0));
         maxBodyZ = Math.max(maxBodyZ, Math.abs(h.coreModel.added.ParamBodyAngleZ || 0));
     }
@@ -113,21 +123,21 @@ test('music sways the model with bounded additive offsets at low priority', () =
     assert.ok(Math.abs(h.api.snapshot().bpm - 128) < 2);
 });
 
-test('offsets are added once per frame although the hook runs twice', () => {
+test('offsets are added once per frame although the hook runs twice', async () => {
     const h = harness();
-    h.run(3, h.music());
+    await h.run(3, h.music());
     const once = { ...h.coreModel.added };
     const offsets = h.api.snapshot().offsets;
     assert.ok(Math.abs(once.ParamAngleZ - offsets.ParamAngleZ * 8) < 1e-6);
 });
 
-test('offsets follow each model\'s own parameter range, never beyond the standard size', () => {
+test('offsets follow each model\'s own parameter range, never beyond the standard size', async () => {
     const narrow = harness({ ranges: { ...RANGES, ParamAngleZ: [-10, 10] } });
     const wide = harness({ ranges: { ...RANGES, ParamAngleZ: [-90, 90] } });
     let n = 0, w = 0;
     for (let i = 0; i < 12; i++) {
-        narrow.run(0.25, narrow.music());
-        wide.run(0.25, wide.music());
+        await narrow.run(0.25, narrow.music());
+        await wide.run(0.25, wide.music());
         n = Math.max(n, Math.abs(narrow.coreModel.added.ParamAngleZ || 0));
         w = Math.max(w, Math.abs(wide.coreModel.added.ParamAngleZ || 0));
     }
@@ -135,12 +145,12 @@ test('offsets follow each model\'s own parameter range, never beyond the standar
     assert.ok(w <= 10, `wide ${w}`);
 });
 
-test('the nod dips on the beat for a steady fast song', () => {
+test('the nod dips on the beat for a steady fast song', async () => {
     const h = harness();
-    h.run(4, h.music(120));
+    await h.run(4, h.music(120));
     const samples = [];
     for (let i = 0; i < 60; i++) {
-        h.run(1 / 60, h.music(120));
+        await h.run(1 / 60, h.music(120));
         samples.push({ y: h.api.snapshot().offsets.ParamAngleY, phase: (h.context.performance.now() / 1000 * 2) % 1 });
     }
     const lowest = samples.reduce((a, b) => (b.y < a.y ? b : a));
@@ -148,15 +158,15 @@ test('the nod dips on the beat for a steady fast song', () => {
     assert.ok(distance < 0.15, `lowest nod at phase ${lowest.phase}`);
 });
 
-test('she sways less while speaking and fully again afterwards', () => {
+test('she sways less while speaking and fully again afterwards', async () => {
     const h = harness();
-    h.run(3, h.music());
+    await h.run(3, h.music());
     assert.ok(h.api.snapshot().strength > 0.9);
     h.emit('neko-assistant-speech-start', { turnId: 't' });
-    h.run(2, h.music());
+    await h.run(2, h.music());
     assert.ok(Math.abs(h.api.snapshot().strength - 0.35) < 0.05, String(h.api.snapshot().strength));
     h.emit('neko-assistant-speech-end', { turnId: 't' });
-    h.run(2, h.music());
+    await h.run(2, h.music());
     assert.ok(h.api.snapshot().strength > 0.9);
 });
 
@@ -167,74 +177,89 @@ for (const [name, block] of [
     ['dragging', h => { h.manager._isDraggingModel = true; }],
     ['a module that takes over', h => { h.api.suppress('plugin'); }]
 ]) {
-    test(`it steps aside during ${name}`, () => {
+    test(`it steps aside during ${name}`, async () => {
         const h = harness();
-        h.run(3, h.music());
+        await h.run(3, h.music());
         assert.ok(h.manager._temporaryPoseOverrides.has('music_groove'));
         block(h);
-        h.run(3, h.music());
+        await h.run(3, h.music());
         assert.equal(h.manager._temporaryPoseOverrides.has('music_groove'), false);
     });
 }
 
-test('released suppression brings the sway back', () => {
+test('released suppression brings the sway back', async () => {
     const h = harness();
     h.api.suppress('plugin');
-    h.run(3, h.music());
+    await h.run(3, h.music());
     assert.equal(h.manager._temporaryPoseOverrides.size, 0);
     h.api.release('plugin');
-    h.run(3, h.music());
+    await h.run(3, h.music());
     assert.ok(h.manager._temporaryPoseOverrides.has('music_groove'));
 });
 
-test('stopping the music fades out and removes the pose', () => {
+test('stopping the music fades out and removes the pose', async () => {
     const h = harness();
-    h.run(3, h.music());
-    h.run(4, () => ({ mode: 'idle' }));
+    await h.run(3, h.music());
+    await h.run(4, () => ({ mode: 'idle' }));
     assert.equal(h.manager._temporaryPoseOverrides.size, 0);
 });
 
-test('a stalled stream is treated as no music', () => {
+test('a stalled stream is treated as no music', async () => {
     const h = harness();
-    h.run(3, h.music());
-    h.run(4);
+    await h.run(3, h.music());
+    await h.run(4);
     assert.equal(h.manager._temporaryPoseOverrides.size, 0);
 });
 
-test('turning it off closes the stream and is remembered', () => {
+test('turning it off closes the stream and is remembered', async () => {
     const h = harness();
-    h.run(2, h.music());
+    await h.run(2, h.music());
     h.api.setEnabled(false);
-    h.run(0.5, h.music());
+    await h.run(0.5, h.music());
     assert.equal(h.stream.closed, true);
     assert.equal(h.manager._temporaryPoseOverrides.size, 0);
     assert.equal(h.storage['neko.musicGroove.enabled'], 'false');
     const again = harness({ storage: h.storage });
-    again.run(1);
+    await again.run(1);
     assert.equal(again.sources.length, 0);
 });
 
-test('non-Live2D models never open the stream', () => {
+test('non-Live2D models never open the stream', async () => {
     const h = harness({ modelType: 'vrm' });
-    h.run(1);
+    await h.run(1);
     assert.equal(h.sources.length, 0);
 });
 
-test('an unsupported platform closes the stream for good', () => {
+test('an unsupported platform closes the stream for good', async () => {
     const h = harness();
-    h.run(0.1);
+    await h.run(0.1);
     h.stream.send({ mode: 'unsupported' });
-    h.run(2);
+    await h.run(2);
     assert.equal(h.sources.length, 1);
     assert.equal(h.stream.closed, true);
     assert.equal(h.api.snapshot().unsupported, true);
 });
 
-test('the built-in player is counted only while it is audible', () => {
+test('the built-in player is counted only while it is audible', async () => {
     const quiet = harness();
-    quiet.run(0.1);
+    await quiet.run(0.1);
     assert.equal(quiet.stream.url, '/api/music/groove/stream');
     const playing = harness({ audible: true });
-    playing.run(0.1);
+    await playing.run(0.1);
     assert.equal(playing.stream.url, '/api/music/groove/stream?include_self=true');
+});
+
+test('it never runs a frame loop of its own, so the pet window can idle', async () => {
+    const h = harness();
+    await h.run(2, () => ({ mode: 'idle' }));
+    await h.run(3, h.music());
+    await h.run(4, () => ({ mode: 'idle' }));
+    assert.equal(h.rafCalls, 0);
+});
+
+test('nothing is computed while the pose is not installed', async () => {
+    const h = harness();
+    await h.run(2, () => ({ mode: 'idle' }));
+    assert.equal(h.manager._temporaryPoseOverrides.size, 0);
+    assert.deepEqual(Object.values(h.api.snapshot().offsets).filter(Boolean), []);
 });
