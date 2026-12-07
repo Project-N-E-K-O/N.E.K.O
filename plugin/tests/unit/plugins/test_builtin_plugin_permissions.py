@@ -29,13 +29,14 @@ _ENV = "system.env:read"
 _FS_READ = "system.fs:read"
 _FS_WRITE = "system.fs:write"
 _PUSH = "plugin_sdk.main_agent.messages:push"
+_THEME_WRITE = "plugin_sdk.theme.packages:write"
 
 # Reviewed classification: permission -> (level, background).
 _EXPECTED = {
     "lifekit": {_NET: ("require", False), _ENV: ("require", False), _FS_READ: ("require", False), _PUSH: ("ask", False)},
     "mcp_adapter": {_NET: ("require", False), _SPAWN: ("require", False), _ENV: ("require", False)},
     "memo_reminder": {_PUSH: ("require", False)},
-    "neko_theme_studio": {_FS_WRITE: ("require", False)},
+    "neko_theme_studio": {_FS_WRITE: ("require", False), _THEME_WRITE: ("require", False)},
     "web_search": {_NET: ("require", False)},
 }
 
@@ -48,8 +49,9 @@ _EXPECTED = {
 _ALLOWED_POSSIBLE: dict[str, dict[str, list[tuple[str, str, str]]]] = {}
 
 # Declared uses the scan cannot see yet, as {plugin id: {permission, ...}}.
-# None at present.
-_ALLOWED_UNUSED: dict[str, set[str]] = {}
+# The theme SDK client is reached through a compatibility `getattr`, which the
+# static scan intentionally cannot follow.
+_ALLOWED_UNUSED: dict[str, set[str]] = {"neko_theme_studio": {_THEME_WRITE}}
 
 pytestmark = pytest.mark.plugin_unit
 
