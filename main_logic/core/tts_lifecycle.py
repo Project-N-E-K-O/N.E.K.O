@@ -238,8 +238,10 @@ class TtsLifecycleMixin:
                     requests = self._tts_switch_requests
                     core_config = await self._config_manager.aget_core_config()
                     disabled = bool(core_config.get('DISABLE_TTS', False))
-                    # Rechecked after that await; nothing is awaited from here to the retirement.
-                    if (self.session is not None and self.is_active
+                    # Rechecked after that await; nothing is awaited from here to the
+                    # retirement. A request saved meanwhile starts its own cooldown.
+                    if (self._tts_switch_requests == requests
+                            and self.session is not None and self.is_active
                             and self._tts_switch_turn_boundary()):
                         await self._apply_tts_switch_to_live_session(disabled)
                         if self._tts_switch_requests == requests:
@@ -257,6 +259,11 @@ class TtsLifecycleMixin:
             return False
         swap = getattr(self, "final_swap_task", None)
         if getattr(self, "is_hot_swap_imminent", False) or (swap is not None and not swap.done()):
+            return False
+        # A pending session being prepared is built from the config read when its
+        # preparation began; once it exists, the switch is applied to it too.
+        preparing = getattr(self, "background_preparation_task", None)
+        if preparing is not None and not preparing.done():
             return False
         if getattr(self, "tts_pending_chunks", None):
             return False

@@ -35,9 +35,15 @@ class _FakeThread:
 class _Config:
     def __init__(self, disabled):
         self.disabled = disabled
+        # Called while the config is being read (after the value is taken).
+        self.on_read = None
 
     async def aget_core_config(self):
-        return {"DISABLE_TTS": self.disabled}
+        value = self.disabled
+        if self.on_read is not None:
+            self.on_read()
+        await asyncio.sleep(0)
+        return {"DISABLE_TTS": value}
 
 
 class _Manager(TtsLifecycleMixin):
@@ -55,6 +61,7 @@ class _Manager(TtsLifecycleMixin):
         self._pending_tts_disabled = None
         self.final_swap_task = None
         self.is_hot_swap_imminent = False
+        self.background_preparation_task = None
         self.tts_pending_chunks = []
         self.tts_handler_task = None
         self._tts_switch_follow_task = None
@@ -183,6 +190,47 @@ def test_request_during_a_rebuild_is_followed_too():
     mgr = _run(scenario())
     assert mgr.rebuilds == [(True, False), (False, False)]
     assert not mgr.worker_disabled()
+
+
+def test_request_while_the_config_is_read_waits_its_own_cooldown():
+    async def scenario():
+        mgr = _Manager(worker_disabled=False, saved_disabled=True)
+
+        def unmute_meanwhile():
+            # The follower has taken "muted"; the user unmutes before it applies that.
+            mgr._config_manager.on_read = None
+            mgr._config_manager.disabled = False
+            mgr.follow()
+
+        mgr._config_manager.on_read = unmute_meanwhile
+        await _finish(mgr.follow())
+        return mgr
+
+    mgr = _run(scenario())
+    assert mgr.rebuilds == []
+    assert not mgr.worker_disabled()
+
+
+def test_waits_for_a_pending_session_being_prepared():
+    async def scenario():
+        mgr = _Manager(worker_disabled=False, saved_disabled=True)
+        preparing = asyncio.Event()
+        mgr.background_preparation_task = asyncio.create_task(preparing.wait())
+        task = mgr.follow()
+        await asyncio.sleep(COOLDOWN + SETTLE * 4)
+        assert mgr.rebuilds == []
+        # The preparation began before the switch was saved: built with the summary on.
+        pending = OmniOfflineClient.__new__(OmniOfflineClient)
+        pending.enable_long_response_summary = True
+        mgr.pending_session = pending
+        mgr.pending_use_tts = True
+        preparing.set()
+        await _finish(task)
+        return mgr, pending
+
+    mgr, pending = _run(scenario())
+    assert mgr.rebuilds == [(True, False)]
+    assert pending.enable_long_response_summary is False
 
 
 def test_idle_must_hold_for_the_settle_time():

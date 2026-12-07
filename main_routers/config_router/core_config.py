@@ -1255,7 +1255,9 @@ async def update_tts_mute(request: Request):
     through ``/core_api`` no page is told to reload, no session is ended and
     nothing is reloaded: each live session follows the switch by itself
     once it has stayed put for a cooldown, at a turn boundary
-    (``schedule_tts_switch_follow``). Answers with the saved value.
+    (``schedule_tts_switch_follow``). Saving the value already saved starts
+    nothing, so it does not put off a change still in its cooldown. Answers
+    with the saved value.
     """
     media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
     if media_type != "application/json":
@@ -1285,21 +1287,29 @@ async def update_tts_mute(request: Request):
     muted = fields["muted"]
 
     def _save_muted(fresh_cfg):
+        # The value before, read as get_core_config reads it into DISABLE_TTS.
+        previous = fresh_cfg.get('disableTts', False)
+        was_muted = previous if isinstance(previous, bool) else (
+            isinstance(previous, str) and previous.lower() in ('true', '1', 'yes', 'on')
+        )
         fresh_cfg['disableTts'] = muted
-        return fresh_cfg['disableTts']
+        return was_muted, fresh_cfg['disableTts']
 
     try:
         from utils.config_manager import get_config_manager
         config_manager = get_config_manager()
         # disableTts is one of the fields a /core_api save diffs against its snapshot.
         async with _core_api_save_lock:
-            saved = await config_manager.aupdate_json_config('core_config.json', _save_muted)
+            was_muted, saved = await config_manager.aupdate_json_config('core_config.json', _save_muted)
     except MaintenanceModeError:
         raise
     except Exception as e:
         logger.warning("Saving the TTS mute switch failed: %s", e)
         return {"success": False, "error": str(e)}
 
+    if was_muted == saved:
+        # Saved again as it was: the cooldown of the last change is not started over.
+        return {"success": True, "muted": saved}
     following = 0
     for lanlan_name, mgr in get_session_manager().items():
         follow = getattr(mgr, "schedule_tts_switch_follow", None)

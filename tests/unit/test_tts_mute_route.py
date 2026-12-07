@@ -126,6 +126,11 @@ def test_mute_is_saved_and_followed_without_any_reset(env):
         assert env.saved()["disableTts"] is True
         assert env.mgr.follows == 1
 
+        # Saved again as it is: the cooldown under way is not started over.
+        again = client.post("/api/config/tts_mute", json={"muted": True}, headers=_headers())
+        assert again.json() == {"success": True, "muted": True}
+        assert env.mgr.follows == 1
+
         unmuted = client.post("/api/config/tts_mute", json={"muted": False}, headers=_headers())
         assert unmuted.json() == {"success": True, "muted": False}
         assert env.saved()["disableTts"] is False
