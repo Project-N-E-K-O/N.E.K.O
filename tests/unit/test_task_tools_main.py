@@ -1176,6 +1176,36 @@ async def test_a_turn_is_sent_once_with_both_sides_and_the_hint(published):
 
 
 @pytest.mark.asyncio
+async def test_the_check_says_when_her_toolkit_is_not_the_builtin_one(published, monkeypatch):
+    from main_logic.self_settings import service as settings_service
+
+    calls, _ = published
+
+    class _Mgr:
+        def __init__(self, builtin):
+            self._builtin = builtin
+
+        def _toolkit_is_builtin(self):
+            return self._builtin
+
+    for builtin, expected in ((False, [False]), (True, [])):
+        calls.clear()
+        monkeypatch.setattr(settings_service, "resolve_session_manager", lambda _sm=None, b=builtin: {"Lan": _Mgr(b)})
+        assert await cross_server._publish_turn_check_with_fallback("Lan", "turn_end", _EXCHANGE) is True
+        assert [c["builtin_toolkit"] for c in calls if "builtin_toolkit" in c] == expected
+
+    # Unknown (no manager for her, or the lookup fails) counts as built-in: nothing is added.
+    def _boom(_sm=None):
+        raise RuntimeError("no registry")
+
+    for resolver in (lambda _sm=None: {}, _boom):
+        calls.clear()
+        monkeypatch.setattr(settings_service, "resolve_session_manager", resolver)
+        assert await cross_server._publish_turn_check_with_fallback("Lan", "turn_end", _EXCHANGE) is True
+        assert len(calls) == 1 and "builtin_toolkit" not in calls[0]
+
+
+@pytest.mark.asyncio
 async def test_publish_analyze_reliably_cleans_up_ack_waiter_on_cancellation(monkeypatch):
     import threading
     from main_logic import agent_event_bus as bus

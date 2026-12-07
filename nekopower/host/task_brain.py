@@ -2554,6 +2554,7 @@ class TaskBrain:
         event_id: str | None = None,
         settings_write_generation: int | None = None,
         user_turn_serial: int | None = None,
+        builtin_toolkit: bool = True,
     ) -> TurnCheck:
         """Check a finished turn in which she called no task tool.
 
@@ -2597,7 +2598,8 @@ class TaskBrain:
         # main_server sends the user turn's serial only when she called no
         # toolkit in it, the same condition as its NekoPower-off gate.
         builtin_candidate = (
-            isinstance(user_turn_serial, int)
+            builtin_toolkit
+            and isinstance(user_turn_serial, int)
             and not isinstance(user_turn_serial, bool)
             and looks_like_builtin_request(user_text, reply_text)
         )
@@ -2614,6 +2616,10 @@ class TaskBrain:
         task = verdict.task or user_text
         raw_scope = verdict.raw_scope
         effective_scope = verdict.scope or "external"
+        # Without the built-in toolkit (disabled, or a plugin holds its name)
+        # nothing of hers runs a "builtin" request: an agent may.
+        if effective_scope == "builtin" and not builtin_toolkit:
+            effective_scope = "external"
         promoted_by_guard = False
         if effective_scope == "external" and looks_like_strict_neko_setting(user_text, task):
             effective_scope = "settings"

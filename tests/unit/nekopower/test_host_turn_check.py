@@ -1693,6 +1693,18 @@ async def test_a_music_request_reaches_the_judge_without_any_external_capability
     assert handoff.payload["verdict"] == "unable"
 
 
+async def test_a_music_request_does_not_open_the_gate_when_her_toolkit_is_not_the_builtin_one(server, hosts, tmp_path):
+    llm = FakeDecisionLLM(turn=[{"verdict": "unable", "scope": "builtin", "task": "放一首晴天"}])
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(
+        host, "放一首晴天", "我放不了歌", external_intent=0.0, event_id="ev-b5", user_turn_serial=3, builtin_toolkit=False
+    )
+
+    assert (result.verdict, result.skipped) == ("skipped", "no_capability")
+    assert await outbox(host, "builtin_turn_check") == []
+
+
 async def test_a_music_request_she_called_the_toolkit_in_does_not_open_the_gate(server, hosts, tmp_path):
     # main_server leaves the serial out when she called the toolkit in the
     # turn: with no external capability that turn is not judged at all.
@@ -1703,6 +1715,24 @@ async def test_a_music_request_she_called_the_toolkit_in_does_not_open_the_gate(
 
     assert (result.verdict, result.skipped) == ("skipped", "no_capability")
     assert await outbox(host, "builtin_turn_check") == []
+
+
+async def test_a_builtin_verdict_is_dispatched_when_her_toolkit_is_not_the_builtin_one(server, hosts, tmp_path):
+    # Builtin tools disabled, or a plugin holds the toolkit name: nothing of hers runs the
+    # request, so a "builtin" verdict counts as "external" and goes to an agent as before.
+    _weather(server)
+    llm = FakeDecisionLLM(
+        turn=[{"verdict": "promised", "scope": "builtin", "task": "查上海明天的天气"}],
+        fine=[pick_plugin("weather", "today", {"city": "Shanghai"})],
+    )
+    host = _host(hosts, tmp_path, server, llm)
+
+    result = await _check(
+        host, "帮我查一下上海明天的天气", "好的，我这就去查", external_intent=0.8, event_id="ev-b2", builtin_toolkit=False
+    )
+
+    assert (result.verdict, result.scope, result.raw_scope, result.action) == ("promised", "external", "builtin", "dispatched")
+    assert result.skipped != "builtin"
 
 
 async def test_gate_matrix_case4_low_external_intent_enters_judge_turn_on_settings_cue(server, hosts, tmp_path):
