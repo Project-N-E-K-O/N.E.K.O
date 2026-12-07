@@ -638,7 +638,7 @@ class _StreamingMixin:
         callback: Optional[
             Callable[[str, int, int, bool, Optional[str]], Awaitable[None]]
         ] = None,
-    ) -> None:
+    ) -> bool:
         """
         Notify the upper layer that the current reply was discarded, so the frontend bubble can be cleared / the user informed
         """
@@ -646,8 +646,10 @@ class _StreamingMixin:
         if discard_callback:
             try:
                 await discard_callback(reason, attempt, max_attempts, will_retry, message)
+                return True
             except Exception as e:
                 logger.warning(f"通知 response_discarded 失败: {e}")
+        return False
 
     async def _summarize_tail_for_tts(self, prefix: str, tail: str) -> Optional[str]:
         """Small-model call for the long-reply summary path.
@@ -2772,21 +2774,14 @@ class _StreamingMixin:
                             },
                         }
                         if assistant_message_total and discard_callback:
-                            try:
-                                await self._notify_response_discarded(
-                                    f"safety_filter:{error_type}",
-                                    attempt + 1,
-                                    max_retries,
-                                    will_retry=False,
-                                    message=json.dumps(safety_payload),
-                                    callback=discard_callback,
-                                )
-                                status_reported = True
-                            except Exception as _notify_err:
-                                logger.warning(
-                                    "通知 response_discarded(safety) 失败: %s",
-                                    _notify_err,
-                                )
+                            status_reported = await self._notify_response_discarded(
+                                f"safety_filter:{error_type}",
+                                attempt + 1,
+                                max_retries,
+                                will_retry=False,
+                                message=json.dumps(safety_payload),
+                                callback=discard_callback,
+                            )
                         if not status_reported and self.on_status_message:
                             status_payload = (
                                 {**safety_payload, "code": "API_POLICY_VIOLATION_PARTIAL"}
@@ -2942,21 +2937,14 @@ class _StreamingMixin:
                     # Whole-turn decision: _total covers tool_round_persisted resetting
                     # final-segment while pre-tool text remains in frontend.
                     if assistant_message_total and discard_callback:
-                        try:
-                            await self._notify_response_discarded(
-                                f"text_gen_error:{type(e).__name__}",
-                                attempt + 1,
-                                max_retries,
-                                will_retry=False,
-                                message=json.dumps(discard_error_payload),
-                                callback=discard_callback,
-                            )
-                            status_reported = True
-                        except Exception as _notify_err:
-                            logger.warning(
-                                "通知 response_discarded(after partial) 失败: %s",
-                                _notify_err,
-                            )
+                        status_reported = await self._notify_response_discarded(
+                            f"text_gen_error:{type(e).__name__}",
+                            attempt + 1,
+                            max_retries,
+                            will_retry=False,
+                            message=json.dumps(discard_error_payload),
+                            callback=discard_callback,
+                        )
                     if not status_reported and self.on_status_message:
                         await self.on_status_message(json.dumps(status_error_payload))
                         status_reported = True

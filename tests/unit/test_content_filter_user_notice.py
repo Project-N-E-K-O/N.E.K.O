@@ -834,6 +834,59 @@ async def test_stream_text_partial_without_discard_callback_reports_partial_stat
 
 
 @pytest.mark.asyncio
+async def test_stream_text_partial_discard_callback_failure_falls_back_to_partial_status(monkeypatch):
+    from main_logic.omni_offline_client import OmniOfflineClient
+    from main_logic.omni_offline_client import _streaming as streaming_mod
+    from utils.llm_client import LLMStreamChunk
+
+    class _RetryableSafetyError(Exception):
+        pass
+
+    async def _failing_discard(*_a, **_k):
+        raise RuntimeError("discard ui failed")
+
+    # 1) Generic safety exception branch when discard callback raises
+    async def _partial_then_generic_safety(self, messages, **overrides):
+        yield LLMStreamChunk(content="Visible before generic block")
+        raise _DummySafetyError("Output blocked by content filtering policy")
+
+    monkeypatch.setattr(OmniOfflineClient, "_astream_visible_with_tools", _partial_then_generic_safety)
+    statuses_generic: list[dict] = []
+
+    async def fake_status_generic(msg):
+        statuses_generic.append(json.loads(msg))
+
+    c1 = _make_bare_offline_client()
+    c1.on_status_message = fake_status_generic
+    c1.on_response_discarded = _failing_discard
+    await c1.stream_text("hello")
+    assert [(s["code"], s["details"].get("finish_reason")) for s in statuses_generic] == [
+        ("API_POLICY_VIOLATION_PARTIAL", "content_filtering_policy"),
+    ]
+
+    # 2) Retryable safety exception branch when discard callback raises
+    monkeypatch.setattr(streaming_mod, "_llm_retry_error_types", lambda: (_RetryableSafetyError,))
+
+    async def _partial_then_retryable_safety(self, messages, **overrides):
+        yield LLMStreamChunk(content="Visible before retryable block")
+        raise _RetryableSafetyError("Upstream safety policy blocked content_filter")
+
+    monkeypatch.setattr(OmniOfflineClient, "_astream_visible_with_tools", _partial_then_retryable_safety)
+    statuses_retry: list[dict] = []
+
+    async def fake_status_retry(msg):
+        statuses_retry.append(json.loads(msg))
+
+    c2 = _make_bare_offline_client()
+    c2.on_status_message = fake_status_retry
+    c2.on_response_discarded = _failing_discard
+    await c2.stream_text("hello")
+    assert [(s["code"], s["details"].get("finish_reason")) for s in statuses_retry] == [
+        ("API_POLICY_VIOLATION_PARTIAL", "content_filter"),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_ephemeral_response_mode_reports_policy_violation_while_proactive_stays_silent(monkeypatch):
     offline = _make_bare_offline_client()
     offline._reasoning_stream_seq = 0
