@@ -4660,8 +4660,23 @@ class CorrectionsMixin:
             matched_ids: list[str] = []
             already_recorded_ids: list[str] = []
             reopened_race_ids: list[str] = []
+            ambiguous_receipt_ids: list[str] = []
             updated: list[dict] = []
             pruned_settled_rows: list[dict] = []
+            receipt_candidate_counts: dict[str, int] = {}
+            for item in raw:
+                if not _may_have_in_flight_clarification_receipt(item):
+                    continue
+                cid = _clarification_id(item)
+                receipt_cid = (
+                    str(item.get('clarification_receipt_id') or '').strip()
+                    if isinstance(item, dict) else ''
+                )
+                for tok in {t for t in (cid, receipt_cid) if t and t in wanted}:
+                    receipt_candidate_counts[tok] = receipt_candidate_counts.get(tok, 0) + 1
+            ambiguous_wanted_ids = {
+                tok for tok, count in receipt_candidate_counts.items() if count > 1
+            }
             persona = await asyncio.to_thread(self._read_persona_readonly, name)
             for item in raw:
                 cid = _clarification_id(item)
@@ -4676,6 +4691,13 @@ class CorrectionsMixin:
                 if not is_clarification_pending(item):
                     if matched_cid:
                         reopened_race_ids.append(matched_cid)
+                    updated.append(item)
+                    continue
+                if matched_cid and matched_cid in ambiguous_wanted_ids:
+                    # Multiple clarification rows share this receipt token;
+                    # avoid bumping per-item ask counts on an arbitrary or
+                    # duplicate row, and persist character-wide cooldown only.
+                    ambiguous_receipt_ids.append(matched_cid)
                     updated.append(item)
                     continue
                 ask_count = safe_int_field(item, 'clarification_ask_count')
@@ -4754,17 +4776,28 @@ class CorrectionsMixin:
                     continue
                 updated.append(item)
 
-            handled_surfaced = set(matched_ids) | set(already_recorded_ids)
+            ambiguous_receipt_ids = list(dict.fromkeys(ambiguous_receipt_ids))
+            handled_surfaced = (
+                set(matched_ids)
+                | set(already_recorded_ids)
+                | set(ambiguous_receipt_ids)
+            )
             reopened_race_ids = list(dict.fromkeys(
                 r for r in reopened_race_ids if r not in handled_surfaced
             ))
+            if ambiguous_receipt_ids:
+                logger.warning(
+                    "[Persona] %s: ambiguous clarification receipt matched multiple rows; "
+                    "recording character cooldown only ids=%s",
+                    name, ambiguous_receipt_ids,
+                )
 
             if not matched_ids:
-                if reopened_race_ids:
+                if reopened_race_ids or ambiguous_receipt_ids:
                     await self._awrite_clarification_cooldown_at(
                         name, ts, field=cooldown_field, now=ts,
                     )
-                return already_recorded_ids + reopened_race_ids
+                return already_recorded_ids + reopened_race_ids + ambiguous_receipt_ids
             if pruned_settled_rows:
                 saved_settled = await asyncio.to_thread(
                     self._record_settled_clarification_rows_sync,
@@ -4797,7 +4830,7 @@ class CorrectionsMixin:
                 "[Persona] %s: recorded clarification surfaced count=%d count_ask=%s ids=%s",
                 name, len(matched_ids), count_ask, matched_ids,
             )
-            return matched_ids + already_recorded_ids + reopened_race_ids
+            return matched_ids + already_recorded_ids + reopened_race_ids + ambiguous_receipt_ids
 
     async def aprune_settled_clarifications(
         self, name: str, *, now: float | None = None,

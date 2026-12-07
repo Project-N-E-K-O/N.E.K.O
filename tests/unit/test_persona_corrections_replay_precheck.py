@@ -1504,3 +1504,84 @@ async def test_manual_resolve_raises_conflict_on_ambiguous_duplicate_id(tmp_path
     assert texts_after == ["Original kept fact"]
     assert len(await pm.aload_pending_corrections("Xiaotian")) == 2
 
+
+@pytest.mark.asyncio
+async def test_duplicate_explicit_id_with_two_needs_confirm_rows_does_not_double_count_receipt(
+    tmp_path,
+):
+    """When a committed normal row and TWO needs_confirm rows share an explicit ID,
+    the committed row drains via 0-LLM precheck and both needs_confirm rows get fresh
+    distinct IDs; a single late amark_clarification_surfaced receipt for the old ID
+    must NOT increment clarification_ask_count on multiple needs_confirm rows, while
+    still persisting the character-wide cooldown."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(
+        pm, "Xiaotian", "Committed fact X",
+        applied_correction_id="triple_shared_x",
+        applied_correction_ids=["triple_shared_x"],
+    )
+    await _seed_master_fact(pm, "Xiaotian", "Clarify one old")
+    await _seed_master_fact(pm, "Xiaotian", "Clarify two old")
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "triple_shared_x",
+                "entity": "master",
+                "old_text": "Old fact X",
+                "new_text": "Committed fact X",
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "triple_shared_x",
+                "entity": "master",
+                "old_text": "Clarify one old",
+                "new_text": "Clarify one new",
+                "status": "needs_confirm",
+                "clarification_marked_at": 1_700_000_000.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-02T00:00:00",
+            },
+            {
+                "correction_id": "triple_shared_x",
+                "entity": "master",
+                "old_text": "Clarify two old",
+                "new_text": "Clarify two new",
+                "status": "needs_confirm",
+                "clarification_marked_at": 1_700_000_010.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-03T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    llm, calls = _make_counting_llm(
+        error=AssertionError("Committed normal row must hit zero-LLM precheck"),
+    )
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        resolved = await pm.resolve_corrections("Xiaotian")
+
+    assert resolved == 1
+    assert calls == []
+    remaining = await pm.aload_pending_corrections("Xiaotian")
+    assert len(remaining) == 2
+    assert len({r["correction_id"] for r in remaining}) == 2
+    assert all(r["correction_id"] != "triple_shared_x" for r in remaining)
+    assert all(r.get("clarification_receipt_id") == "triple_shared_x" for r in remaining)
+
+    receipt_ts = 1_700_000_900.0
+    recorded = await pm.amark_clarification_surfaced(
+        "Xiaotian", ["triple_shared_x"], count_ask=True, now=receipt_ts,
+    )
+    assert recorded == ["triple_shared_x"]
+    after_surface = await pm.aload_pending_corrections("Xiaotian")
+    assert [r["clarification_ask_count"] for r in after_surface] == [0, 0]
+    assert pm._read_clarification_last_surfaced_at("Xiaotian", now=receipt_ts) == receipt_ts
+
+
