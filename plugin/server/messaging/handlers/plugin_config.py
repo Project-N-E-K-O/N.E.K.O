@@ -4,13 +4,8 @@ import asyncio
 import copy
 import time
 from collections.abc import Callable, Coroutine, Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from plugin.core.host import (
-    HostConfigState,
-    commit_host_persisted_config_revision_locked,
-    read_host_live_config_locked,
-)
 from plugin.core.rpc import RpcContext, RpcRemoteError, owns_deadline
 from plugin.core.state import state
 from plugin.logging_config import get_logger
@@ -31,6 +26,9 @@ from plugin.server.infrastructure.config_storage import (
     ConfigCommitGuard,
 )
 from fastapi import HTTPException
+
+if TYPE_CHECKING:
+    from plugin.core.host import HostConfigState
 
 logger = get_logger("server.messaging.handlers.plugin_config")
 config_query_service = ConfigQueryService()
@@ -67,6 +65,8 @@ def _commit_host_config_revision_locked_sync(
 
     host = _get_live_host_sync(plugin_id)
     if host is not None and host is expected_host:
+        from plugin.core.host import commit_host_persisted_config_revision_locked
+
         next_rev = commit_host_persisted_config_revision_locked(host, fingerprint)
         return next_rev, full_config, fingerprint
     return None, full_config, fingerprint
@@ -78,6 +78,8 @@ def _read_host_or_disk_config_sync(plugin_id: str) -> dict[str, object]:
         host = _get_live_host_sync(plugin_id)
         rev: int | None = None
         if host is not None:
+            from plugin.core.host import read_host_live_config_locked
+
             rev, live_copy = read_host_live_config_locked(host)
             if live_copy is not None:
                 return {

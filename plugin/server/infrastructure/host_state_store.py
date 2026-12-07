@@ -475,6 +475,17 @@ class HostStateStore:
         view = self._view
         return view.path, view.state_rev, view.corrupt_locked
 
+    def loaded_switch_state(self) -> tuple[Path | None, int | None, int, bool, bool]:
+        """Return ``(loaded_path, state_rev, snapshot_epoch, corrupt_locked, checks_disabled)`` atomically."""
+        view = self._view
+        return (
+            view.path,
+            view.state_rev,
+            view.epoch,
+            view.corrupt_locked,
+            view.checks_disabled,
+        )
+
     def _resolve_config_manager(self) -> Any:
         if self._config_manager_override is not None:
             return self._config_manager_override
@@ -626,10 +637,13 @@ class HostStateStore:
             ):
                 return False
 
+            epoch_before_read = self._snapshot_epoch
             try:
                 raw = read_json_tolerating_replace(path)
                 validated = validate_host_state_document(raw)
             except (OSError, ValueError, UnicodeError) as exc:
+                if self._snapshot_epoch != epoch_before_read and self._loaded_path == path:
+                    return False
                 logger.error(
                     "host_state_store: entering corrupt_locked for {}: {}",
                     path.name,
@@ -643,6 +657,14 @@ class HostStateStore:
                     file_sig=None if retryable else sig,
                 )
                 return True
+
+            if (
+                self._snapshot_epoch != epoch_before_read
+                and self._loaded_path == path
+                and self._snapshot is not None
+            ):
+                # A re-entrant mutate() already committed a fresher snapshot on this thread.
+                return False
 
             self._loaded_path = path
             self._loaded_scope = scope

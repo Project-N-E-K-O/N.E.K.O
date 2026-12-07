@@ -77,7 +77,7 @@ class PermissionSwitchStore:
         self._lock = threading.Lock()
         self._write_lock = threading.Lock()
         self._value: bool | None = None
-        self._cache_key: tuple[Path, int] | None = None
+        self._cache_key: tuple[Path, int, int] | None = None
         self._failed_at: float | None = None
         self._effective = False
         self._generation = 0
@@ -112,21 +112,21 @@ class PermissionSwitchStore:
         """Whether checks are switched off. Never touches disk on the caller thread."""
         store = self._resolve_store()
         store_path = store.path
-        loaded_path, loaded_rev, corrupt_locked = store.loaded_cache_state()
+        loaded_path, loaded_rev, loaded_epoch, corrupt_locked, checks_disabled = (
+            store.loaded_switch_state()
+        )
         if corrupt_locked:
             return self._spawn_load_if_due(reset_cache=False)
 
         if loaded_path == store_path and loaded_rev is not None:
+            current_key = (store_path, loaded_rev, loaded_epoch)
             with self._lock:
-                if self._value is not None and self._cache_key is not None:
-                    if self._cache_key[0] == store_path and loaded_rev <= self._cache_key[1]:
-                        return self._value
-            fresh_value = store.is_permission_checks_disabled()
-            with self._lock:
-                self._value = fresh_value
-                self._cache_key = (store_path, loaded_rev)
+                if self._value is not None and self._cache_key == current_key:
+                    return self._value
+                self._value = checks_disabled
+                self._cache_key = current_key
                 self._failed_at = None
-                self._effective = fresh_value
+                self._effective = checks_disabled
                 return self._value
 
         return self._spawn_load_if_due(reset_cache=True)
@@ -143,18 +143,20 @@ class PermissionSwitchStore:
         with self._lock:
             generation, failed_before = self._generation, self._failed_at
         value: bool | None = None
-        cache_key: tuple[Path, int] | None = None
+        cache_key: tuple[Path, int, int] | None = None
         problem: str | None = None
         try:
             store = self._resolve_store()
             _ensure_store_loaded(store)
-            if store.corrupt_locked:
+            loaded_path, loaded_rev, loaded_epoch, is_corrupt, checks_disabled = (
+                store.loaded_switch_state()
+            )
+            if is_corrupt:
                 problem = store.corrupt_error.code if store.corrupt_error is not None else "corrupt_locked"
             else:
-                value = store.is_permission_checks_disabled()
-                loaded_path, loaded_rev, is_corrupt = store.loaded_cache_state()
-                if not is_corrupt and loaded_path is not None and loaded_rev is not None:
-                    cache_key = (loaded_path, loaded_rev)
+                value = checks_disabled
+                if loaded_path is not None and loaded_rev is not None:
+                    cache_key = (loaded_path, loaded_rev, loaded_epoch)
         except Exception as exc:
             problem = type(exc).__name__
 
@@ -216,8 +218,14 @@ class PermissionSwitchStore:
                     503,
                     details={"file": HOST_STATE_FILENAME, "retryable": True},
                 ) from exc
-            loaded_path, loaded_rev, is_corrupt = store.loaded_cache_state()
-            new_key = (loaded_path, loaded_rev) if not is_corrupt and loaded_path is not None and loaded_rev is not None else None
+            loaded_path, loaded_rev, loaded_epoch, is_corrupt, _checks_disabled = (
+                store.loaded_switch_state()
+            )
+            new_key = (
+                (loaded_path, loaded_rev, loaded_epoch)
+                if not is_corrupt and loaded_path is not None and loaded_rev is not None
+                else None
+            )
             with self._lock:
                 self._generation += 1
                 self._value, self._cache_key, self._failed_at, self._effective = disabled, new_key, None, disabled

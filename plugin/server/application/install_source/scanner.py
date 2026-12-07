@@ -226,9 +226,23 @@ class PluginDirectoryScanner:
             if is_symlink_or_reparse_point(abs_dir):
                 continue
             try:
-                if not abs_dir.is_dir():
-                    continue
-            except OSError:
+                is_dir_ok = abs_dir.is_dir()
+            except OSError as exc:
+                logger.warning(
+                    "PluginDirectoryScanner: cannot inspect active entry %s (%s): %s; preserving active entry",
+                    rel_posix,
+                    abs_dir,
+                    exc,
+                )
+                if catalog.is_user_managed_code_path(abs_dir):
+                    by_rel_key[rel_key] = DiscoveredPlugin(
+                        root_id="user",
+                        directory_name=rel_posix,
+                        directory_path=abs_dir,
+                        plugin_id=str(inst.get("plugin_id") or ""),
+                    )
+                continue
+            if not is_dir_ok:
                 continue
             if not catalog.is_user_managed_code_path(abs_dir):
                 continue

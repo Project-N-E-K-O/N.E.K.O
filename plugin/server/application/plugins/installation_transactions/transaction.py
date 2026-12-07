@@ -1215,8 +1215,10 @@ class PluginInstallationTransaction:
             )
 
             uninstall_perm_affected_ids: set[str] = set()
+            plugin_still_active = False
 
             def _apply_uninstall_flip(draft: dict[str, Any]) -> None:
+                nonlocal plugin_still_active
                 uninstall_perm_affected_ids.clear()
                 norm_old = normalize_rel_key(old_rel_code_path)
                 installs = draft.setdefault("installs", {})
@@ -1243,6 +1245,7 @@ class PluginInstallationTransaction:
                     )
                     if str(inst.get("plugin_id") or "").strip()
                 }
+                plugin_still_active = plugin_id in still_active_user_pids
 
                 for key in sorted(affected_ids):
                     if key in still_active_user_pids:
@@ -1316,8 +1319,9 @@ class PluginInstallationTransaction:
         # ---- Committed: purge caches, refresh registry, restart builtin, run GC ----
         with suppress(Exception):
             self._revoke_hot_reload_recovery(plugin_id)
-        with suppress(Exception):
-            await asyncio.to_thread(self._forget_consent, plugin_id)
+        if not plugin_still_active:
+            with suppress(Exception):
+                await asyncio.to_thread(self._forget_consent, plugin_id)
         with suppress(Exception):
             await asyncio.to_thread(self._forget_capability_analysis, plugin_id)
         with suppress(Exception):

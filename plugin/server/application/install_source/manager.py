@@ -847,6 +847,7 @@ class InstallSourceManager:
 
         changed = False
         removed_profile_keys: list[tuple[str, str]] = []
+        active_norm_keys: set[tuple[str, str]] = set()
         # 1. Inspect existing rows for resurrection, active refresh, or soft-delete.
         # Process active rows with exact disk matches before aliased active rows or
         # soft-deleted rows so stale rows cannot steal metadata from exact matches.
@@ -875,6 +876,7 @@ class InstallSourceManager:
             norm_key = (root_id, HostStateStore.normalize_rel_key(rel_code_path))
             disc = disc_by_norm.pop(norm_key, None)
             if disc is not None:
+                active_norm_keys.add(norm_key)
                 new_pid = disc.plugin_id or str(raw_inst.get("plugin_id") or disc.directory_name)
                 if bool(raw_inst.get("removed", False)):
                     raw_inst["removed"] = False
@@ -907,7 +909,8 @@ class InstallSourceManager:
                     removed_profile_keys.append(norm_key)
 
         # 2. Seed newly discovered directories not yet tracked in installs.
-        for disc in disc_by_norm.values():
+        for norm_key, disc in disc_by_norm.items():
+            active_norm_keys.add(norm_key)
             key = make_install_key(disc.root_id, disc.directory_name)
             channel: Channel = "builtin" if disc.root_id == "builtin" else "manual"
             installs[key] = {
@@ -934,7 +937,7 @@ class InstallSourceManager:
             changed = True
         if changed or meta.get("updated_at") is None:
             meta["updated_at"] = now
-        return removed_profile_keys
+        return [key for key in removed_profile_keys if key not in active_norm_keys]
 
     def _mutate_single_entry(
         self,

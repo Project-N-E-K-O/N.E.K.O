@@ -484,13 +484,15 @@ class PluginCliService:
 
             source_warning: str | None = None
             source_detail: dict[str, Any] | None = None
-            if install_source == "imported" and (
+            should_prepare_source_detail = (
                 eligible_for_tx
                 or (
-                    _register_generation_in_host_state
+                    install_source == "imported"
+                    and _register_generation_in_host_state
                     and resolved_target_root == policy.user_plugins_root
                 )
-            ):
+            )
+            if should_prepare_source_detail:
                 try:
                     resolved_pkg = self._resolve_package_path(package)
                     package_sha256 = await asyncio.to_thread(self._sha256_file, resolved_pkg)
@@ -499,12 +501,13 @@ class PluginCliService:
                         "package_sha256": package_sha256,
                     }
                 except Exception as exc:
-                    logger.warning(
-                        "prepare install source failed: err_type={}, err={}",
-                        type(exc).__name__,
-                        str(exc),
-                    )
-                    source_warning = f"install_source_prepare_failed: {exc}"
+                    if install_source == "imported":
+                        logger.warning(
+                            "prepare install source failed: err_type={}, err={}",
+                            type(exc).__name__,
+                            str(exc),
+                        )
+                        source_warning = f"install_source_prepare_failed: {exc}"
 
             if eligible_for_tx:
                 try:
@@ -514,9 +517,14 @@ class PluginCliService:
                 await asyncio.to_thread(policy.ensure_writable_layout)
                 catalog = self._code_catalog(user_exec_root=resolved_target_root)
                 host_store = self._host_state_store() or get_host_state_store()
+                tx_channel: Literal["imported", "manual"] = (
+                    "imported"
+                    if (install_source == "imported" or source_detail is not None)
+                    else "manual"
+                )
                 tx_request = InstallTransactionRequest(
                     plugin_id=plugin_id,
-                    channel="imported",
+                    channel=tx_channel,
                     reason="user_requested",
                     source_detail=source_detail,
                     package_id=expected_package_id,

@@ -1064,12 +1064,30 @@ class PluginGarbageCollector:
                     orphan_gen_candidates.append((gen_name, gen_path))
 
         if not abort_orphan_sweep:
+            manifest_orphan_gens_deleted: list[str] = []
             for gen_name, gen_path in orphan_gen_candidates:
+                has_manifest = False
+                try:
+                    for sub in os.scandir(to_long_path(gen_path)):
+                        if sub.is_dir(follow_symlinks=False) and (Path(sub.path) / "plugin.toml").is_file():
+                            has_manifest = True
+                            break
+                except OSError:
+                    pass
                 try:
                     if _delete_target_long(gen_path):
-                        orphan_gens_deleted.append(f"{GENERATIONS_DIR_NAME}/{gen_name}")
+                        rel_gen = f"{GENERATIONS_DIR_NAME}/{gen_name}"
+                        orphan_gens_deleted.append(rel_gen)
+                        if has_manifest:
+                            manifest_orphan_gens_deleted.append(rel_gen)
                 except (OSError, ValueError) as exc:
                     logger.warning("gc: failed to sweep orphan generation {}: {}", gen_name, exc)
+            if len(manifest_orphan_gens_deleted) > 1:
+                logger.warning(
+                    "gc: swept {} untracked manifest-bearing orphan generations: {}",
+                    len(manifest_orphan_gens_deleted),
+                    ", ".join(manifest_orphan_gens_deleted),
+                )
 
         # 3. Sweep zero-referenced .v/<vendor_key> directories & orphan vendor_refs
         orphan_vendors_deleted: list[str] = []

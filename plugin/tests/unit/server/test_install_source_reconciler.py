@@ -1055,3 +1055,50 @@ def test_reconcile_normalizes_backslash_rel_code_path_separators(
     alias_canonical_key = make_install_key("user", alias_disc_rel)
     assert doc2["installs"][alias_canonical_key]["channel"] == "imported"
     assert doc2["installs"][alias_canonical_key]["vendor_key"] == "vk-alias"
+
+
+def test_scanner_preserves_active_gen_on_transient_is_dir_oserror(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from pathlib import Path
+
+    from plugin.server.application.install_source.manager import InstallSourceManager
+    from plugin.server.application.install_source.scanner import PluginDirectoryScanner
+    from plugin.server.infrastructure.host_state_store import HostStateStore
+
+    user_root = tmp_path / "plugins"
+    builtin_root = tmp_path / "builtin_plugins"
+    gen_dir = user_root / ".g" / "12345678" / "demo"
+    gen_dir.mkdir(parents=True)
+    builtin_root.mkdir()
+    (gen_dir / "plugin.toml").write_text(
+        '[plugin]\nid = "demo"\nname = "Demo"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+
+    store = HostStateStore(path=tmp_path / "plugin_host_state.json")
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=user_root,
+        scanner=PluginDirectoryScanner(builtin_root, user_root, host_state_store=store),
+        host_state_store=store,
+    )
+    manager.record_import(
+        directory_path=gen_dir,
+        package_filename="demo.neko-plugin",
+        package_sha256="aa" * 32,
+        plugin_id="demo",
+    )
+
+    orig_is_dir = Path.is_dir
+
+    def _flaky_is_dir(self: Path) -> bool:
+        if self == gen_dir:
+            raise PermissionError("transient AV lock")
+        return orig_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", _flaky_is_dir)
+    snap = manager.reconcile()
+    assert any(not e.removed and e.directory_name == ".g/12345678/demo" for e in snap.entries)

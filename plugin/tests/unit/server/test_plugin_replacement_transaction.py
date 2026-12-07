@@ -1754,3 +1754,124 @@ async def test_b7_same_channel_fingerprint_change_resets_permissions_in_commit_f
     )
     snap_diff = store.snapshot()
     assert snap_diff["plugins"]["demo"]["permissions"]["permissions"] == {}
+
+
+@pytest.mark.asyncio
+async def test_uninstall_preserves_consent_when_another_active_generation_exists(
+    tmp_path: Path,
+) -> None:
+    _exec_root, store, catalog = _make_tx_env(tmp_path)
+    old_rel, old_dir = _seed_active_generation(catalog, store)
+    other_rel, other_dir = catalog.allocate_generation_dir("demo")
+    (other_dir / "plugin.toml").write_text(NEW_PLUGIN_MANIFEST, encoding="utf-8")
+    store.mutate(
+        lambda d: d.setdefault("installs", {}).__setitem__(
+            make_install_key("user", other_rel),
+            {
+                "plugin_id": "demo",
+                "root_id": "user",
+                "rel_code_path": other_rel,
+                "channel": "manual",
+                "reason": "user_requested",
+                "removed": False,
+            },
+        )
+    )
+
+    forgot: list[str] = []
+    tx = PluginInstallationTransaction(
+        catalog=catalog,
+        host_state_store=store,
+        forget_consent=lambda pid: forgot.append(pid),
+        refresh_registry=None,
+        check_root_separation=False,
+    )
+    await tx.uninstall(plugin_id="demo", plugin_dir=old_dir, verify_ownership=False)
+    assert forgot == []
+
+
+@pytest.mark.asyncio
+async def test_default_single_plugin_install_populates_imported_source_detail_for_upgrade(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import plugin.settings as settings
+    from plugin.neko_plugin_cli.public import pack_plugin
+    from plugin.server.application.install_source import (
+        InstallSourceManager,
+        PluginDirectoryScanner,
+        get_install_source_manager,
+    )
+    from plugin.server.application.plugin_cli import service as cli_service
+    from plugin.server.application.plugins import permission_service
+    from plugin.server.infrastructure import (
+        authoring_project_store,
+        autostart_approvals,
+        host_state_store as hss,
+    )
+    from plugin.server.infrastructure.plugin_permissions import PluginSource
+
+    user_root = tmp_path / "user"
+    builtin_root = tmp_path / "builtin"
+    packages_root = tmp_path / "packages"
+    profiles_root = tmp_path / "profiles"
+    state_root = tmp_path / "state"
+    for d in (user_root, builtin_root, packages_root, profiles_root, state_root):
+        d.mkdir(parents=True, exist_ok=True)
+
+    for key, val in (
+        ("USER_PLUGIN_CONFIG_ROOT", user_root),
+        ("BUILTIN_PLUGIN_CONFIG_ROOT", builtin_root),
+        ("USER_PLUGIN_PACKAGES_ROOT", packages_root),
+        ("USER_PACKAGE_PROFILES_ROOT", profiles_root),
+        ("PLUGIN_STATE_ROOT", state_root),
+    ):
+        monkeypatch.setattr(settings, key, val)
+    monkeypatch.setattr(settings, "get_user_plugin_exec_root", lambda **_k: user_root)
+    monkeypatch.setattr(settings, "get_plugin_state_root", lambda: state_root)
+    monkeypatch.setenv("NEKO_PLUGIN_OPERATION_LOCK_PATH", str(tmp_path / "operation.lock"))
+    monkeypatch.setenv("NEKO_PLUGIN_HOST_STATE_PATH", str(tmp_path / "plugin_host_state.json"))
+    monkeypatch.setattr(authoring_project_store, "list_records", lambda: [])
+    hss.reset_host_state_store_for_testing()
+    autostart_approvals._reset_cache_for_testing()
+
+    src = tmp_path / "src" / "default_pkg"
+    src.mkdir(parents=True)
+    (src / "plugin.toml").write_text(
+        '[plugin]\nid = "default_pkg"\nname = "Default"\nentry = "main:Plugin"\nversion = "1.0.0"\n',
+        encoding="utf-8",
+    )
+    (src / "__init__.py").write_text("V = 1\n", encoding="utf-8")
+    pkg1 = packages_root / "default_pkg_v1.neko-plugin"
+    pack_plugin(src, pkg1)
+
+    store = hss.get_host_state_store()
+    mgr = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=user_root,
+        scanner=PluginDirectoryScanner(builtin_root, user_root, host_state_store=store),
+        host_state_store=store,
+    )
+    mgr.load()
+    monkeypatch.setattr(cli_service, "get_install_source_manager", lambda: mgr)
+    monkeypatch.setattr(
+        "plugin.server.application.install_source.get_install_source_manager",
+        lambda: mgr,
+    )
+
+    svc = cli_service.PluginCliService()
+    res = await svc.install(package=str(pkg1))
+    assert res.get("install_source_warning") is None
+
+    rec = store.get_install_record("default_pkg")
+    assert rec is not None
+    assert rec["channel"] == "imported"
+    assert isinstance(rec["source_detail"], dict)
+    assert rec["source_detail"]["package_filename"] == "default_pkg_v1.neko-plugin"
+    assert len(rec["source_detail"]["package_sha256"]) == 64
+
+    permission_service._source_cache.clear()
+    src = permission_service.current_source("default_pkg")
+    assert src == PluginSource("imported", rec["source_detail"]["package_sha256"])
+    _ = get_install_source_manager()

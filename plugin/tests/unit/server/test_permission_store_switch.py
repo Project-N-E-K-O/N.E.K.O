@@ -499,6 +499,32 @@ def test_a_concurrent_reader_does_not_read_the_file_again(manager, monkeypatch):
     assert len(reads) == 1 and seen_meanwhile == [False]
 
 
+def test_switch_store_reloads_when_backup_reduces_rev_or_replaces_same_rev(manager):
+    store = _switch(manager)
+    host_store = store._resolve_store()
+    host_store.mutate(lambda d: d["permission_switch"].__setitem__("checks_disabled", True))
+    for idx in range(3):
+        host_store.mutate(
+            lambda d, i=idx: d["permission_switch"].__setitem__("updated_at", f"2026-01-0{i + 1}T00:00:00Z")
+        )
+    assert store.disabled() is True
+
+    # Simulate restoring an older backup with lower state_rev and checks_disabled=False.
+    older = host_store.snapshot()
+    older["state_rev"] = 1
+    older["permission_switch"]["checks_disabled"] = False
+    host_store.path.write_text(json.dumps(older), encoding="utf-8")
+    host_store.refresh_if_changed(force=True)
+    assert store.disabled() is False
+
+    # Simulate same-rev external replacement via epoch bump.
+    same_rev = host_store.snapshot()
+    same_rev["permission_switch"]["checks_disabled"] = True
+    host_store.path.write_text(json.dumps(same_rev), encoding="utf-8")
+    host_store.refresh_if_changed(force=True)
+    assert store.disabled() is True
+
+
 def test_checks_never_read_the_file_on_their_own_thread(manager):
     _write_host_state(manager, checks_disabled=True)
     started = []
