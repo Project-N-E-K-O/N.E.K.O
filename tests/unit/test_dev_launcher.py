@@ -2974,8 +2974,9 @@ def _write_runtime_record(directory: Path, instance_id: str, port: int = 48911) 
     return record
 
 
+@pytest.mark.parametrize("path_style", ["forward_slashes", "escaped_native"])
 def test_try_attach_respects_isolated_runtime_state_dir_in_repo_dotenv(
-    tmp_path: Path, monkeypatch
+    tmp_path: Path, monkeypatch, path_style: str
 ) -> None:
     """An isolated NEKO_RUNTIME_STATE_DIR in .env must not attach to the default dir's instance."""
     repo = tmp_path / "repo"
@@ -2984,9 +2985,14 @@ def test_try_attach_respects_isolated_runtime_state_dir_in_repo_dotenv(
     isolated_dir = tmp_path / "isolated_state"
     isolated_dir.mkdir()
     _write_runtime_record(default_dir, "default-inst")
-    (repo / ".env").write_text(f'NEKO_RUNTIME_STATE_DIR="{isolated_dir}"\n', encoding="utf-8")
+    # Double-quoted dotenv values parse escapes; raw Windows paths contain sequences
+    # such as \\t and \\n. Test the two supported ways to represent the same absolute path.
+    value = isolated_dir.as_posix() if path_style == "forward_slashes" else str(isolated_dir).replace("\\", "\\\\")
+    (repo / ".env").write_text(f'NEKO_RUNTIME_STATE_DIR="{value}"\n', encoding="utf-8")
 
     monkeypatch.delenv("NEKO_RUNTIME_STATE_DIR", raising=False)
+    monkeypatch.delenv("PYTHON_DOTENV_DISABLED", raising=False)
+    assert backend_mod.runtime_record_candidates(repo) == [isolated_dir / "launcher.json"]
     monkeypatch.setattr(backend_mod, "official_record_path", lambda: default_dir / "launcher.json")
     monkeypatch.setattr(backend_mod, "legacy_state_dirs", lambda: [])
     monkeypatch.setattr(
