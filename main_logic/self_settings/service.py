@@ -86,6 +86,7 @@ from utils.config_manager import (
     set_reserved,
     strip_generated_persona_selection_prompt,
 )
+from utils.free_route import is_free_mainland_route
 from utils.language_utils import get_global_language_full, is_supported_language_code, normalize_language_code
 from utils.logger_config import get_module_logger
 from utils.persona_presets import (
@@ -684,7 +685,9 @@ async def _collect_available_voices(cm: Any) -> dict[str, dict[str, Any]]:
                 native_cat = get_native_voice_catalog_for_ui(native_provider) or {}
                 for vid, meta in native_cat.items():
                     catalog.setdefault(str(vid), dict(meta) if isinstance(meta, dict) else {"name": str(vid)})
-        if (core_config or {}).get("CORE_API_TYPE") == "free" and "lanlan.tech" in ((core_config or {}).get("CORE_URL") or ""):
+        if is_free_mainland_route(
+            (core_config or {}).get("CORE_API_TYPE") == "free", (core_config or {}).get("CORE_URL"),
+        ):
             from utils.api_config_loader import get_free_voices
 
             free_voices = get_free_voices() or {}

@@ -288,7 +288,10 @@ async def _wardrobe_vision_config(config_manager) -> dict:
     except ValueError:
         raise WardrobeError("wardrobe_vision_unavailable") from None
     configured = config.get("model") and (config.get("api_key") or config.get("is_custom"))
-    if config.get("model") and config["model"] != "free-vision-model":
+    # A configured vision model is used as is, whatever its provider. (A model
+    # named "free-vision-model" used to skip to the image slot below; no
+    # provider profile names its vision model that, so this changes nothing.)
+    if config.get("model"):
         if configured:
             return config
         raise WardrobeError("wardrobe_vision_unavailable")

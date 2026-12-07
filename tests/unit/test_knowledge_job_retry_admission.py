@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import threading
 import uuid
 
 import pytest
@@ -137,10 +138,19 @@ async def test_retry_keeps_its_order_across_frozen_input_io(tmp_path, monkeypatc
                         staged_sha256=record.pack_sha256, archive_sha256=record.archive_sha256)
         service._remember_job(job)
         await service._persist_job(job)
+        loop_thread = threading.get_ident()
+        lookup_threads = []
         if archive_format == "zip":
             frozen = service.artifact_path(job.archive_sha256)
             assert hashlib.sha256(frozen.read_bytes()).hexdigest() == job.archive_sha256
             read = hash_file
+            lookup = service.artifact_path
+
+            def observed_lookup(artifact_id):
+                lookup_threads.append(threading.get_ident())
+                return lookup(artifact_id)
+
+            monkeypatch.setattr(service, "artifact_path", observed_lookup)
         else:
             frozen = service.root / "jobs" / (job.job_id + ".pack.json")
             frozen.write_bytes((service.root / "packs" / record.file_name).read_bytes())
@@ -173,6 +183,8 @@ async def test_retry_keeps_its_order_across_frozen_input_io(tmp_path, monkeypatc
         assert result["state"] == expected
         assert (pack_id in service._registry.packs) is (not remove_during_read)
         assert frozen.exists()
+        if archive_format == "zip":
+            assert lookup_threads and loop_thread not in lookup_threads
         assert json.loads((service.root / "jobs" / (job.job_id + ".json")).read_text())["state"] == "failed"
     finally:
         release.set()

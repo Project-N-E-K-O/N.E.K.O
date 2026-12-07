@@ -261,20 +261,6 @@ function setInputValue(elementId, value, placeholder) {
     }
 }
 
-function looksLikeLegacyGptSovitsConfig(ttsModelUrl, ttsModelId = '', ttsModelApiKey = '') {
-    const normalizedUrl = (ttsModelUrl || '').trim();
-    if (!/^https?:\/\//i.test(normalizedUrl)) return false;
-    if ((ttsModelId || '').trim() || (ttsModelApiKey || '').trim()) return false;
-
-    const lowerUrl = normalizedUrl.replace(/\/+$/, '').toLowerCase();
-    return lowerUrl === 'http://127.0.0.1:9881'
-        || lowerUrl === 'http://localhost:9881'
-        || lowerUrl.startsWith('http://127.0.0.1:')
-        || lowerUrl.startsWith('http://localhost:')
-        || lowerUrl.startsWith('https://127.0.0.1:')
-        || lowerUrl.startsWith('https://localhost:');
-}
-
 function getProviderResolvedUrl(scope, providerKey) {
     const key = `${scope}:${providerKey}`;
     return (_resolvedProviderUrls && _resolvedProviderUrls[key]) || '';
@@ -3538,7 +3524,7 @@ async function loadCurrentApiKey() {
             updateTtsVoiceFallbackHint();
 
             // 加载 GPT-SoVITS 配置：启用状态以 ttsModelProvider 下拉为准，
-            // 无下拉时回落旧 gptsovitsEnabled / localhost 启发式（兼容存量）
+            // 无下拉时回落旧 gptsovitsEnabled（兼容存量；旧的纯地址配置由后端迁移写好 provider）
             loadGptSovitsConfig(
                 data.ttsModelUrl,
                 data.ttsVoiceId,
@@ -3569,7 +3555,7 @@ async function loadCurrentApiKey() {
 
                 // GPT-SoVITS 迁到 ttsModelProvider 下拉后，「启用 GSV」= 下拉选中 gptsovits。
                 // loadGptSovitsConfig 已在前面把 _loadedGptSovitsState 解析好（含旧
-                // gptsovitsEnabled / legacy 嗅探）；这里据此把 tts 下拉钉到 gptsovits，
+                // gptsovitsEnabled）；这里据此把 tts 下拉钉到 gptsovits，
                 // 覆盖「有 URL 但无 provider → custom」的旧回退，保证存量配置正确回填。
                 if (mt === 'tts' && _loadedGptSovitsState === 'enabled') {
                     sel.value = 'gptsovits';
@@ -3651,7 +3637,9 @@ let pendingApiKey = null;
 
 /**
  * 从保存的 TTS 字段解析并加载 GPT-SoVITS v3 配置
- * 启用状态以 ttsModelProvider 下拉为准；无下拉时回落旧 gptsovitsEnabled / localhost 启发式（兼容存量）
+ * 启用状态以 ttsModelProvider 下拉为准；未选时回落旧 gptsovitsEnabled（兼容存量）。
+ * Old address-only (localhost) setups get ttsModelProvider='gptsovits' from the
+ * backend migration (utils/config_manager/gptsovits_migration.py); no address guess here.
  */
 function loadGptSovitsConfig(ttsModelUrl, ttsVoiceId, ttsModelId = '', ttsModelApiKey = '', gptsovitsEnabled = null, ttsModelProvider = '') {
     // 检查是否是禁用但保存了配置的情况
@@ -3670,25 +3658,22 @@ function loadGptSovitsConfig(ttsModelUrl, ttsVoiceId, ttsModelId = '', ttsModelA
     // 一旦「显式选了某个 TTS provider」即唯一真相——选中 gptsovits 才启用、选别家就关，
     // 旧 gptsovitsEnabled / disabled sentinel 不参与。仅当未显式选择时（provider 缺失/空串，
     // 或 follow_assist/follow_core 这两个「跟随 assist/core」默认哨兵）才回落 legacy 路径：
-    // 先认 __gptsovits_disabled__| sentinel，再回落显式旧 flag / localhost 启发式。
+    // 先认 __gptsovits_disabled__| sentinel，再回落显式旧 flag。
     // ⚠️ follow_* 必须当「未显式选」而非显式 provider，否则存量 GSV 用户（gptsovitsEnabled=true
     // + ttsModelProvider='follow_assist' 默认值）会被前端判成关、与后端分叉（Codex PR#1850 P1）。
     // 显式 provider 压过 sentinel：provider=gptsovits 共存旧 sentinel 时仍判启用，URL/voice
     // 从 sentinel 解出做迁移（CodeRabbit/Greptile PR#1850）。这也保证远程 GSV 的 dropdown-only
-    // 用户（启发式不认远程 URL）reload 仍回填，且显式切走后残留旧 flag 不会把 GSV 兜回来。
+    // 用户 reload 仍回填，且显式切走后残留旧 flag 不会把 GSV 兜回来。
     const provider = (ttsModelProvider || '').trim();
     const isFollowOrUnset = (provider === '' || provider === 'follow_assist' || provider === 'follow_core');
     const hasExplicitEnabledFlag = typeof gptsovitsEnabled === 'boolean';
-    const isLegacyEnabled = !hasExplicitEnabledFlag
-        && !isDisabledWithConfig
-        && looksLikeLegacyGptSovitsConfig(ttsModelUrl, ttsModelId, ttsModelApiKey);
     let isEnabled;
     if (!isFollowOrUnset) {
         isEnabled = (provider === 'gptsovits');
     } else if (isDisabledWithConfig) {
         isEnabled = false;
     } else {
-        isEnabled = hasExplicitEnabledFlag ? gptsovitsEnabled : isLegacyEnabled;
+        isEnabled = hasExplicitEnabledFlag ? gptsovitsEnabled : false;
     }
 
     // disabled 态仅在「未显式选 + 存量 sentinel」时成立；显式选了 provider（含 gptsovits）

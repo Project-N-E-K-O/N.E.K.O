@@ -95,10 +95,15 @@ def test_gemini_off_for_gemini_model_behind_a_proxy():
     {"realtime_config": {"api_type": "gemini"}},
     {"llm_slot_configs": ({"base_url": "https://generativelanguage.googleapis.com/v1beta", "model": "x",
                            "api_protocol": "gemini"},)},
-    {"llm_slot_configs": ({"base_url": "", "model": "gemini-2.5-pro"},)},
 ])
 def test_gemini_on_for_core_realtime_or_native_slot(overrides):
     assert _gate("gemini", _cfg(**overrides)) is True
+
+
+def test_gemini_off_for_a_gemini_model_name_alone():
+    # No URL and a Gemini model name used to count as native; only the dialect does now.
+    slot = {"base_url": "", "model": "gemini-2.5-pro"}
+    assert _gate("gemini", _cfg(llm_slot_configs=(slot,))) is False
 
 
 # --- subtitle translation --------------------------------------------------

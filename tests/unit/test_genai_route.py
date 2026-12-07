@@ -21,8 +21,10 @@ pytestmark = pytest.mark.unit
     ("x", "HTTPS://GENERATIVELANGUAGE.GOOGLEAPIS.COM", " Gemini ", True),
     ("anything", "https://generativelanguage.googleapis.com/v1beta", "", False),
     ("gemini-2.5-flash", "https://generativelanguage.googleapis.com/v1beta", "openrouter", False),
-    ("gemini-2.5-pro", "", None, True),
-    ("Gemini-2.5-Flash", None, "", True),
+    # No URL and a Gemini model name used to count as native; the name no longer decides.
+    ("gemini-2.5-pro", "", None, False),
+    ("gemini-2.5-pro", "", "gemini", True),
+    ("Gemini-2.5-Flash", None, "", False),
     ("google/gemini-2.5-flash", "https://openrouter.ai/api/v1", "openrouter", False),
     ("gemini-2.5-flash", "https://lanlan.app/v1", "free", False),
     ("gpt-4.1-mini", "", None, False),
@@ -31,3 +33,23 @@ pytestmark = pytest.mark.unit
 ])
 def test_native_genai_route_truth_table(model_name, url, dialect, native):
     assert is_native_genai_route(model_name, url, dialect=dialect) is native
+
+
+def test_built_in_providers_keep_the_old_native_genai_decision():
+    """Every built-in provider has an address, so the old model-name half never fired for them:
+    dropping it changes nothing for a provider the user picked."""
+    from config.api_profiles import DEFAULT_ASSIST_API_PROFILES
+    from utils.config_manager.legacy_endpoint_dialect import (
+        legacy_is_native_genai_model_route,
+        legacy_is_native_genai_url,
+    )
+
+    checked = 0
+    for key, profile in DEFAULT_ASSIST_API_PROFILES.items():
+        url = profile.get("OPENROUTER_URL")
+        models = {v for k, v in profile.items() if k.endswith("_MODEL") and isinstance(v, str)} | {"gemini-3.5-flash"}
+        for model in models:
+            old = legacy_is_native_genai_url(url) or legacy_is_native_genai_model_route(model, url)
+            assert is_native_genai_route(model, url, dialect=key) is old, (key, model)
+            checked += 1
+    assert checked > 20

@@ -799,15 +799,15 @@ describe('authoring workbench backed by the server project list', () => {
     expect(api.startPluginProjectPublish).not.toHaveBeenCalled()
   })
 
-  it('reads a listed version from the Market after the server forgot the task', async () => {
+  it.each(['0.2.0', 'v0.2.0'])('reads a listed Market version %s after the server forgot the task', async version => {
     api.route.query = { project: 'p1' }
     api.listPluginProjects.mockResolvedValue([listed])
     api.getPluginProjectPublishStatus.mockResolvedValue(
       publishStatus({ remote: { release: { state: 'published', missing_assets: [], workflow: 'success' as const, ready: true } } })
     )
     api.fetchMarketPluginVersions.mockResolvedValue([
-      { id: 3, plugin_id: 7, version: 'v0.1.0' },
-      { id: 4, plugin_id: 7, version: 'v0.2.0' },
+      { id: 3, plugin_id: 7, version: '0.1.0' },
+      { id: 4, plugin_id: 7, version },
     ])
     approvedSubmission()
     const container = await mount()

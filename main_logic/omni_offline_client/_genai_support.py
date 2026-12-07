@@ -342,9 +342,7 @@ def _should_use_genai_sdk(model: str, base_url: str | None, *, dialect: str | No
     Returns True only when:
       1. ``google-genai`` is importable in the running env, AND
       2. the slot's request dialect is Google's own Gemini one (the named
-         provider or the custom ``gemini`` protocol) OR
-         the model name contains "gemini" AND base_url is empty/None
-         (i.e. caller wants direct genai with no proxy).
+         provider or the custom ``gemini`` protocol).
 
     This is a transport choice, not a capability one: both paths carry
     ``tools`` to the model, so callers never have to ask which one they

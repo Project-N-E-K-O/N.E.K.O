@@ -50,6 +50,14 @@ function buildWebsocketStatusHarness(locale) {
     const turnAbandonedEnd = wsSource.indexOf('                // -------- system turn end (agent_callback', turnAbandonedStart);
     assert.ok(turnAbandonedStart >= 0 && turnAbandonedEnd > turnAbandonedStart, 'Failed to slice turn abandoned handler');
 
+    const resolveReqStart = wsSource.indexOf('    function normalizeAssistantTurnId(turnId) {');
+    const resolveReqEnd = wsSource.indexOf('    function isVisitAssistantMirrorResponse(response) {', resolveReqStart);
+    assert.ok(resolveReqStart >= 0 && resolveReqEnd > resolveReqStart, 'Failed to slice assistant requestId resolvers');
+
+    const geminiReqTrackStart = wsSource.indexOf('                    var assistantResponseRequestId = resolveAssistantRequestId(');
+    const geminiReqTrackEnd = wsSource.indexOf('                    if (!S.assistantTurnId', geminiReqTrackStart);
+    assert.ok(geminiReqTrackStart >= 0 && geminiReqTrackEnd > geminiReqTrackStart, 'Failed to slice gemini_response requestId tracking');
+
     const toasts = [];
     const appendedStatus = [];
     const outputTimeline = [];
@@ -58,6 +66,7 @@ function buildWebsocketStatusHarness(locale) {
     const S = {
         pendingTextTurnSubmitAt: 123456,
         _lastAutoCloseMicToastAt: 0,
+        assistantTurnRequestId: null,
     };
     const listeners = {};
     const window = {
@@ -135,7 +144,7 @@ function buildWebsocketStatusHarness(locale) {
     const helperFns = vm.runInNewContext(
         `${wsSource.slice(helperStart, helperEnd)}
         window.addEventListener('neko-realistic-queue-idle', function () { flushPendingPartialPolicyStatus(false); });
-        ({ flushRealisticBufferOnTurnEnd, hasPendingRealisticOutputBacklog, clearPendingPartialPolicyStatus, flushPendingPartialPolicyStatus, schedulePartialPolicyStatusMessage });`,
+        ({ flushRealisticBufferOnTurnEnd, hasPendingRealisticOutputBacklog, clearPendingPartialPolicyStatus, clearPendingPartialPolicyStatusForRequest, flushPendingPartialPolicyStatus, schedulePartialPolicyStatusMessage });`,
         helperScope,
     );
 
@@ -162,10 +171,21 @@ function buildWebsocketStatusHarness(locale) {
     );
 
     const turnAbandonedRunner = vm.runInNewContext(
-        `(function(response, clearPendingRollbackForRequest, clearPendingPartialPolicyStatus) {
+        `(function(response, clearPendingRollbackForRequest, clearPendingPartialPolicyStatusForRequest) {
             if (false) {
             ${wsSource.slice(turnAbandonedStart, turnAbandonedEnd)}
             }
+        })`,
+        {
+            window,
+            console: { log() {}, warn() {}, error() {} },
+        },
+    );
+
+    const geminiReqTrackRunner = vm.runInNewContext(
+        `${wsSource.slice(resolveReqStart, resolveReqEnd)}
+        (function(response, assistantResponseMeta, isNewMessage, sealedContinuation, S) {
+            ${wsSource.slice(geminiReqTrackStart, geminiReqTrackEnd)}
         })`,
         {
             window,
@@ -185,10 +205,11 @@ function buildWebsocketStatusHarness(locale) {
         flushRealisticBufferOnTurnEnd: helperFns.flushRealisticBufferOnTurnEnd,
         flushPendingPartialPolicyStatus: helperFns.flushPendingPartialPolicyStatus,
         getHidePreparingCount: () => hidePreparingCount,
-        runStatus(payload, requestId = 'req-1') {
+        runStatus(payload, requestId) {
+            const effectiveRequestId = arguments.length >= 2 ? requestId : 'req-1';
             const raw = JSON.stringify(payload);
             statusRunner(
-                { type: 'status', message: raw, request_id: requestId },
+                { type: 'status', message: raw, request_id: effectiveRequestId },
                 payload.code,
                 payload,
                 payload.details || null,
@@ -217,15 +238,30 @@ function buildWebsocketStatusHarness(locale) {
                 helperFns.clearPendingPartialPolicyStatus,
             );
         },
-        runTurnAbandoned(requestId = 'req-1') {
+        runTurnAbandoned(requestId) {
+            const effectiveRequestId = arguments.length >= 1 ? requestId : 'req-1';
             turnAbandonedRunner(
                 {
                     type: 'system',
                     data: 'turn abandoned',
-                    request_id: requestId,
+                    request_id: effectiveRequestId,
                 },
                 id => window.reactChatWindowHost.clearPendingRollbackDraft(id),
-                helperFns.clearPendingPartialPolicyStatus,
+                helperFns.clearPendingPartialPolicyStatusForRequest,
+            );
+        },
+        runGeminiChunkMeta({ requestId = undefined, meta = undefined, turnId = 'turn-1', isNewMessage = true, sealedContinuation = false } = {}) {
+            geminiReqTrackRunner(
+                {
+                    type: 'gemini_response',
+                    request_id: requestId,
+                    turn_id: turnId,
+                    isNewMessage,
+                },
+                meta,
+                isNewMessage,
+                sealedContinuation,
+                S,
             );
         },
     };
@@ -335,13 +371,14 @@ test('API_POLICY_VIOLATION_PARTIAL timer skips stale version and waits for long 
     assert.equal(h2.S._pendingPartialPolicyNotice, null);
 });
 
-test('turn abandoned clears pending partial policy notice even when buffer has leftover text', () => {
+test('turn abandoned clears pending partial policy notice for its request even when buffer has leftover text', () => {
     const h = buildWebsocketStatusHarness('zh-CN');
     h.window._realisticGeminiBuffer = '半句残留';
     h.window._isProcessingRealisticQueue = false;
 
     h.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, 'req-abandoned');
     assert.ok(h.S._pendingPartialPolicyNotice);
+    assert.equal(h.S._pendingPartialPolicyNotice.requestId, 'req-abandoned');
     assert.equal(h.scheduledTimers.length, 1);
 
     h.runTurnAbandoned('req-abandoned');
@@ -352,6 +389,56 @@ test('turn abandoned clears pending partial policy notice even when buffer has l
     // Firing the old timer (if somehow invoked) must stay a no-op.
     h.scheduledTimers[0].fn();
     assert.equal(h.appendedStatus.length, 0);
+});
+
+test('turn abandoned resolves owner from assistantTurnRequestId when status omits request_id and ignores other requests', () => {
+    // 1) Real backend send_status omits request_id; owner is captured via gemini_response -> S.assistantTurnRequestId.
+    const h = buildWebsocketStatusHarness('zh-CN');
+    h.runGeminiChunkMeta({ requestId: 'req-new', isNewMessage: true });
+    assert.equal(h.S.assistantTurnRequestId, 'req-new');
+    // Subsequent chunk without request_id preserves the active turn's requestId.
+    h.runGeminiChunkMeta({ requestId: undefined, isNewMessage: false });
+    assert.equal(h.S.assistantTurnRequestId, 'req-new');
+    h.window._realisticGeminiBuffer = '半句残留';
+    h.window._isProcessingRealisticQueue = false;
+
+    h.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, undefined);
+    assert.ok(h.S._pendingPartialPolicyNotice);
+    assert.equal(h.S._pendingPartialPolicyNotice.requestId, 'req-new');
+
+    // A stale turn abandoned for an older request (or missing request_id) must NOT clobber req-new's notice.
+    h.runTurnAbandoned('req-old');
+    assert.ok(h.S._pendingPartialPolicyNotice);
+    assert.equal(h.S.assistantTurnRequestId, 'req-new');
+    assert.equal(h.scheduledTimers[0].cleared, false);
+
+    h.runTurnAbandoned(undefined);
+    assert.ok(h.S._pendingPartialPolicyNotice);
+    assert.equal(h.S.assistantTurnRequestId, 'req-new');
+    assert.equal(h.scheduledTimers[0].cleared, false);
+
+    // Matching turn abandoned clears both the pending notice and assistantTurnRequestId.
+    h.runTurnAbandoned('req-new');
+    assert.equal(h.S._pendingPartialPolicyNotice, null);
+    assert.equal(h.S.assistantTurnRequestId, null);
+    assert.equal(h.scheduledTimers[0].cleared, true);
+
+    // 2) An unbound voice/proactive turn resets assistantTurnRequestId to null and is NOT cleared by a text turn abandoned.
+    const hUnbound = buildWebsocketStatusHarness('en');
+    hUnbound.runGeminiChunkMeta({ requestId: 'req-old', isNewMessage: true });
+    assert.equal(hUnbound.S.assistantTurnRequestId, 'req-old');
+    hUnbound.runGeminiChunkMeta({ requestId: null, isNewMessage: true });
+    assert.equal(hUnbound.S.assistantTurnRequestId, null);
+    hUnbound.window._realisticGeminiBuffer = 'voice fragment';
+    hUnbound.window._isProcessingRealisticQueue = false;
+
+    hUnbound.runStatus({ code: 'API_POLICY_VIOLATION_PARTIAL', details: { finish_reason: 'content_filter' } }, undefined);
+    assert.ok(hUnbound.S._pendingPartialPolicyNotice);
+    assert.equal(hUnbound.S._pendingPartialPolicyNotice.requestId, '');
+
+    hUnbound.runTurnAbandoned('req-old');
+    assert.ok(hUnbound.S._pendingPartialPolicyNotice);
+    assert.equal(hUnbound.scheduledTimers[0].cleared, false);
 });
 
 test('API_POLICY_VIOLATION_PARTIAL 30s timer waits while buffer holds un-flushed fragment and appends only after turn-end flush', () => {

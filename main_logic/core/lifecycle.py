@@ -166,12 +166,8 @@ class LifecycleMixin:
             timeout_api_type = str(
                 getattr(session_for_reason, "_api_type", "") or getattr(self, "core_api_type", "") or ""
             ).lower()
-            timeout_model = str(
-                getattr(session_for_reason, "_model_lower", "")
-                or getattr(session_for_reason, "model", "")
-                or ""
-            ).lower()
-            is_free_timeout = timeout_api_type == "free" or "free" in timeout_model
+            # The free service by its type only, never by "free" in the model name.
+            is_free_timeout = timeout_api_type == "free"
             timeout_reason_code = (
                 "free_api_silence_timeout" if is_free_timeout else "silence_timeout"
             )
