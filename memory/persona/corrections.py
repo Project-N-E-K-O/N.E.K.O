@@ -808,11 +808,12 @@ def _preserve_pruned_clarification_ambiguity(
 ) -> None:
     """Persist ambiguity onto surviving clarification rows before dropping pruned siblings.
 
-    When a pruned ``needs_confirm`` row shares a clarification token (live ID or
-    receipt alias) with a surviving clarification/reopened row, record that
-    token in ``ambiguous_clarification_receipt_ids`` on the survivor and rotate
-    any colliding live ID so late receipts stay cooldown-only while future
-    issuances match uniquely.
+    When a pruned clarification/reopened row shares a clarification token (live ID
+    or receipt alias) with a surviving clarification/reopened row, record that
+    token in ``ambiguous_clarification_receipt_ids`` on the survivor. Only rotate
+    colliding live IDs on ``needs_confirm`` rows (which can still issue future
+    clarifications); already-reopened rows keep their ``correction_id`` intact so
+    committed replay tokens continue to match during pre-LLM replay checks.
     """
     if not pruned_rows or not surviving_rows:
         return
@@ -860,7 +861,7 @@ def _preserve_pruned_clarification_ambiguity(
         updated_item = dict(item)
         for tok in sorted(shared_tokens):
             _add_clarification_receipt_id(updated_item, tok, ambiguous=True)
-        if live_cid and live_cid in shared_tokens:
+        if is_clarification_pending(updated_item) and live_cid and live_cid in shared_tokens:
             while True:
                 fresh = uuid.uuid4().hex
                 if fresh not in used_cids:
@@ -1071,11 +1072,12 @@ def _backfill_ambiguous_correction_ids(
                     )
                 row['correction_id'] = _mint_unique_cid()
                 changed = True
-    # Also persist ambiguity onto any sibling clarification row that matches a
-    # colliding token via its live ID (including legacy ``id`` without
-    # ``correction_id``) or via a receipt alias, rotating any colliding live ID
-    # to a fresh unique ID so future issuances match a single row.
-    for idx, row in enumerate(corrections):
+    # Also persist ambiguity onto any sibling clarification/reopened row that
+    # matches a colliding token via its live ID (including legacy ``id`` without
+    # ``correction_id``) or via a receipt alias. Only rotate live IDs on
+    # ``needs_confirm`` rows so future clarification issuances match uniquely
+    # without breaking committed replay IDs on already-reopened rows.
+    for row in corrections:
         if not _may_have_in_flight_clarification_receipt(row):
             continue
         existing_ambig = set(_row_ambiguous_clarification_receipt_ids(row))
@@ -1091,7 +1093,7 @@ def _backfill_ambiguous_correction_ids(
                 _add_clarification_receipt_id(row, live_cid, ambiguous=True)
                 existing_ambig.add(live_cid)
                 changed = True
-            if idx not in unresolved_explicit_indices:
+            if is_clarification_pending(row):
                 row['correction_id'] = _mint_unique_cid()
                 changed = True
         for alias in _row_clarification_receipt_ids(row):
@@ -1695,7 +1697,28 @@ class CorrectionsMixin:
                                 _add_clarification_receipt_id(
                                     existing, old_settle_cid, ambiguous=old_shared,
                                 )
-                        existing['correction_id'] = uuid.uuid4().hex
+                        used_cids = {
+                            tok
+                            for row in corrections
+                            if isinstance(row, dict)
+                            for tok in (
+                                str(row.get('correction_id') or '').strip(),
+                                str(row.get('id') or '').strip(),
+                                *_row_clarification_receipt_ids(row),
+                                *_row_ambiguous_clarification_receipt_ids(row),
+                            )
+                            if tok
+                        }
+                        while True:
+                            fresh_cid = uuid.uuid4().hex
+                            if fresh_cid not in used_cids:
+                                existing['correction_id'] = fresh_cid
+                                break
+                        # The fresh UUID is distinct from old_settle_cid, so any
+                        # prior ambiguous_replay_id flag belonged solely to the
+                        # rotated-out ID; siblings still holding old_settle_cid
+                        # retain their own ambiguous_replay_id protection.
+                        existing.pop('ambiguous_replay_id', None)
                     for clr_key in (
                         'status',
                         'clarification_marked_at',

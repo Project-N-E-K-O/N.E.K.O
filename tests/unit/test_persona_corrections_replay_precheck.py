@@ -2861,6 +2861,258 @@ async def test_reopening_pending_settle_sync_preserves_receipt_ambiguity_for_ali
     assert pm._read_clarification_last_surfaced_at("Xiaotian", now=t_late) == t_late
 
 
+@pytest.mark.asyncio
+async def test_pruning_needs_confirm_alias_sibling_preserves_committed_reopened_replay_id(
+    tmp_path,
+):
+    """Pruning a settled needs_confirm row sharing token 'x' (via legacy id or receipt alias)
+    with a committed reopened row A must record 'x' in A's ambiguous_clarification_receipt_ids
+    WITHOUT rotating A's correction_id, so pre-LLM replay still drains A without calling LLM."""
+    from config import PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(
+        pm, "Xiaotian", "Reopened committed A new",
+        applied_correction_id="keep_replay_x",
+        applied_correction_ids=["keep_replay_x"],
+    )
+    # Row B's old_text is absent from persona so row B is settled and pruned.
+    t0 = 1_700_000_000.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "keep_replay_x",
+                "entity": "master",
+                "old_text": "Reopened committed A old",
+                "new_text": "Reopened committed A new",
+                "clarification_reopened": True,
+                "seen_evidence_tokens": ["ev_1"],
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "settled_b_y",
+                "clarification_receipt_id": "keep_replay_x",
+                "entity": "master",
+                "old_text": "Settled B gone",
+                "new_text": "Settled B new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-02T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    t_prune = t0 + (PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS + 1) * 3600.0
+    assert await pm.aprune_settled_clarifications("Xiaotian", now=t_prune) == 1
+    survivors = await pm.aload_pending_corrections("Xiaotian")
+    assert len(survivors) == 1
+    assert survivors[0]["correction_id"] == "keep_replay_x"
+    assert "keep_replay_x" in (survivors[0].get("ambiguous_clarification_receipt_ids") or [])
+
+    # Pre-LLM replay check must match persona's 'keep_replay_x' and drain A without LLM.
+    llm, calls = _make_counting_llm([])
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        assert await pm.resolve_corrections("Xiaotian") == 1
+    assert calls == []
+    assert await pm.aload_pending_corrections("Xiaotian") == []
+
+
+@pytest.mark.asyncio
+async def test_backfill_does_not_rotate_committed_reopened_row_when_clarification_sibling_collides(
+    tmp_path,
+):
+    """When committed reopened row A (correction_id='x') coexists with needs_confirm row B
+    (legacy id='x') and duplicate queue rows trigger _backfill_ambiguous_correction_ids,
+    backfill must rotate B's live ID and mark 'x' ambiguous on both rows WITHOUT rotating
+    A's replay correction_id, so pre-LLM replay still drains A without invoking LLM."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(
+        pm, "Xiaotian", "Reopened bf A new",
+        applied_correction_id="bf_keep_x",
+        applied_correction_ids=["bf_keep_x"],
+    )
+    await _seed_master_fact(pm, "Xiaotian", "Clarify bf B old")
+    await _seed_master_fact(pm, "Xiaotian", "Unrelated dup old")
+    t0 = 1_700_000_000.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "bf_keep_x",
+                "entity": "master",
+                "old_text": "Reopened bf A old",
+                "new_text": "Reopened bf A new",
+                "clarification_reopened": True,
+                "seen_evidence_tokens": ["ev_1"],
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "id": "bf_keep_x",
+                "entity": "master",
+                "old_text": "Clarify bf B old",
+                "new_text": "Clarify bf B new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-02T00:00:00",
+            },
+            {
+                "correction_id": "other_dup",
+                "entity": "master",
+                "old_text": "Unrelated dup old",
+                "new_text": "Unrelated dup new 1",
+                "created_at": "2026-01-03T00:00:00",
+            },
+            {
+                "correction_id": "other_dup",
+                "entity": "master",
+                "old_text": "Unrelated dup old",
+                "new_text": "Unrelated dup new 2",
+                "created_at": "2026-01-04T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    llm, calls = _make_counting_llm([
+        {"index": 2, "action": "keep_old"},
+        {"index": 3, "action": "keep_old"},
+    ])
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        resolved = await pm.resolve_corrections("Xiaotian")
+
+    # Reopened A drained via pre-LLM replay + 2 unrelated dups resolved via LLM = 3.
+    assert resolved == 3
+    assert len(calls) == 1
+    assert "Reopened bf A old" not in calls[0]
+
+    # Surviving needs_confirm row B rotated away from 'bf_keep_x' and keeps it ambiguous.
+    remaining = await pm.aload_pending_corrections("Xiaotian")
+    assert len(remaining) == 1
+    row_b = remaining[0]
+    assert row_b["old_text"] == "Clarify bf B old"
+    assert row_b["correction_id"] != "bf_keep_x"
+    assert "bf_keep_x" in (row_b.get("ambiguous_clarification_receipt_ids") or [])
+
+    t_late = t0 + 180.0
+    assert await pm.amark_clarification_surfaced(
+        "Xiaotian", ["bf_keep_x"], count_ask=True, now=t_late,
+    ) == ["bf_keep_x"]
+    after_late = await pm.aload_pending_corrections("Xiaotian")
+    assert after_late[0]["clarification_ask_count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_reopening_second_pending_settle_sync_clears_stale_ambiguous_replay_flag(
+    tmp_path,
+):
+    """When two same-scope pending_settle_sync rows (A and B) and an unapplied normal row C
+    share old ID 'x', reopening A flags B and C with ambiguous_replay_id=True; later reopening
+    B rotates B to a fresh unique ID and clears B's stale ambiguous_replay_id flag so both A
+    and B resolve cleanly while C still holding 'x' stays protected."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(
+        pm, "Xiaotian", "Dual settle A old",
+        applied_correction_id="dual_settle_x",
+        applied_correction_ids=["dual_settle_x"],
+    )
+    await _seed_master_fact(pm, "Xiaotian", "Dual settle B old")
+    await _seed_master_fact(pm, "Xiaotian", "Dual settle C unapplied")
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "dual_settle_x",
+                "entity": "master",
+                "old_text": "Dual settle A old",
+                "new_text": "Dual settle A new",
+                "status": "pending_settle_sync",
+                "clarification_reopened": True,
+                "seen_evidence_tokens": ["ev_a1"],
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "dual_settle_x",
+                "entity": "master",
+                "old_text": "Dual settle B old",
+                "new_text": "Dual settle B new",
+                "status": "pending_settle_sync",
+                "clarification_reopened": True,
+                "seen_evidence_tokens": ["ev_b1"],
+                "created_at": "2026-01-02T00:00:00",
+            },
+            {
+                "correction_id": "dual_settle_x",
+                "entity": "master",
+                "old_text": "Dual settle C unapplied",
+                "new_text": "Dual settle C new",
+                "created_at": "2026-01-03T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    # First reopen row A -> rotates A and marks B and C ambiguous_replay_id=True.
+    await pm._aqueue_correction(
+        "Xiaotian", "Dual settle A old", "Dual settle A new", "master",
+        new_source="dialogue", new_source_id="ev_a2",
+    )
+    mid = await pm.aload_pending_corrections("Xiaotian")
+    mid_b = next(r for r in mid if r["old_text"] == "Dual settle B old")
+    mid_c = next(r for r in mid if r["old_text"] == "Dual settle C unapplied")
+    assert mid_b.get("ambiguous_replay_id") is True
+    assert mid_c.get("ambiguous_replay_id") is True
+
+    # Next reopen row B -> rotates B to a fresh unique ID and clears B's stale flag;
+    # row C still holding 'dual_settle_x' stays protected.
+    await pm._aqueue_correction(
+        "Xiaotian", "Dual settle B old", "Dual settle B new", "master",
+        new_source="dialogue", new_source_id="ev_b2",
+    )
+    after = await pm.aload_pending_corrections("Xiaotian")
+    row_a = next(r for r in after if r["old_text"] == "Dual settle A old")
+    row_b = next(r for r in after if r["old_text"] == "Dual settle B old")
+    row_c = next(r for r in after if r["old_text"] == "Dual settle C unapplied")
+    assert row_a["correction_id"] != "dual_settle_x"
+    assert row_b["correction_id"] != "dual_settle_x"
+    assert row_b["correction_id"] != row_a["correction_id"]
+    assert not row_b.get("ambiguous_replay_id")
+    assert row_c["correction_id"] == "dual_settle_x"
+    assert row_c.get("ambiguous_replay_id") is True
+
+    # Both A and B arbitrate normally while C remains queued and protected.
+    llm, calls = _make_counting_llm([
+        {"index": 0, "action": "keep_new"},
+        {"index": 1, "action": "keep_new"},
+    ])
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        resolved = await pm.resolve_corrections("Xiaotian")
+
+    assert resolved == 2
+    assert len(calls) == 1
+    assert "Dual settle A old" in calls[0]
+    assert "Dual settle B old" in calls[0]
+    assert "Dual settle C unapplied" not in calls[0]
+    rem = await pm.aload_pending_corrections("Xiaotian")
+    assert len(rem) == 1
+    assert rem[0]["old_text"] == "Dual settle C unapplied"
+    assert rem[0].get("ambiguous_replay_id") is True
+
+
+
 
 
 
