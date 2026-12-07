@@ -1026,7 +1026,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 await showAlert(window.t ? window.t('character.personaPromptVersionSaveFailed') : '切换人设版本失败');
             }
         } finally {
-            if (promptVersionToggle.isConnected && form._personalitySyncSequence === syncSequence) {
+            if (promptVersionToggle.isConnected) {
                 promptVersionToggle.disabled = false;
             }
         }
