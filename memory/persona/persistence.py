@@ -242,25 +242,38 @@ class PersistenceMixin:
         async with self._get_alock(name):
             return await self._apeek_persona_locked(name)
 
-    async def _apeek_persona_locked(self, name: str) -> dict:
-        """Read-only persona lookup for callers already holding self._get_alock(name)."""
+    async def _apeek_persona_strict_locked(self, name: str) -> dict | None:
+        """Read-only persona lookup that distinguishes missing file from read failure.
+
+        Returns ``_empty_persona()`` when ``persona.json`` does not exist, or
+        ``None`` when reading/parsing an existing file fails (e.g. transient
+        ``OSError``, truncated JSON, or non-dict root). Snapshot recovery
+        fences still propagate ``LongTermMemoryRecoveryRequired``.
+        """
         from memory.long_term_sync import require_consistent_views, consistent_view_read
         require_consistent_views(os.path.join(self._config_manager.memory_dir, name))
         if name in self._personas:
             return self._personas[name]
         path = os.path.join(str(self._config_manager.memory_dir), name, 'persona.json')
-        if not await asyncio.to_thread(os.path.exists, path):
-            return self._empty_persona()
         try:
             with consistent_view_read(path):
                 data = await read_json_async(path)
-            if isinstance(data, dict):
-                self._migrate_v1_entity_keys(data)
-                await asyncio.to_thread(self._drop_cold_copies, name, data)
-                return data
+        except FileNotFoundError:
+            return self._empty_persona()
         except (json.JSONDecodeError, OSError) as e:
             logger.warning(f"[Persona] 只读加载失败: {e}")
-        return self._empty_persona()
+            return None
+        if isinstance(data, dict):
+            self._migrate_v1_entity_keys(data)
+            await asyncio.to_thread(self._drop_cold_copies, name, data)
+            return data
+        logger.warning("[Persona] 只读加载失败: persona.json root is not an object")
+        return None
+
+    async def _apeek_persona_locked(self, name: str) -> dict:
+        """Read-only persona lookup for callers already holding self._get_alock(name)."""
+        data = await self._apeek_persona_strict_locked(name)
+        return data if data is not None else self._empty_persona()
 
     @staticmethod
     def _validate_private_persona_sections(persona: dict) -> None:

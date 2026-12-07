@@ -1029,9 +1029,8 @@ async def test_empty_queue_returns_zero_without_raising_during_snapshot_recovery
 async def test_mixed_batch_llm_error_swallows_unexpected_drain_exception_and_returns_zero(
     tmp_path, monkeypatch,
 ):
-    """Best-effort pre-applied drain after an LLM failure must swallow recovery/value errors
-    and return 0 rather than leaking exceptions out of the LLM-failure fallback."""
-    from memory.long_term_sync import LongTermMemoryRecoveryRequired
+    """Best-effort pre-applied drain after an LLM failure must swallow non-recovery
+    value/IO errors and return 0 rather than leaking exceptions out of the LLM-failure fallback."""
     from memory.persona import corrections as corrections_mod
 
     pm, _ = _install(str(tmp_path))
@@ -1050,7 +1049,7 @@ async def test_mixed_batch_llm_error_swallows_unexpected_drain_exception_and_ret
     )
 
     async def _fail_drain(*_args, **_kwargs):
-        raise LongTermMemoryRecoveryRequired()
+        raise ValueError("unexpected drain error")
 
     monkeypatch.setattr(pm, "_apply_correction_results", _fail_drain)
     llm, calls = _make_counting_llm(error=RuntimeError("upstream failure"))
@@ -3210,6 +3209,296 @@ async def test_reopening_legacy_id_pending_settle_sync_preserves_receipt_alias_a
     row_b_after = next(r for r in after_shared if r["old_text"] == "Legacy reopen shared B old")
     assert row_b_after["clarification_ask_count"] == 0
     assert pm._read_clarification_last_surfaced_at("Xiaotian", now=t_late_shared) == t_late_shared
+
+
+@pytest.mark.asyncio
+async def test_resolve_corrections_skips_backfill_and_precheck_on_persona_read_failure(
+    tmp_path, monkeypatch,
+):
+    """When persona.json is uncached and reading/parsing fails with transient OSError or
+    JSONDecodeError, resolve_corrections must NOT treat it as an empty persona, must NOT
+    run backfill or rewrite persona_corrections.json, and must leave committed ownership
+    intact once persona.json becomes readable again."""
+    from memory.persona import corrections as corrections_mod
+    from memory.persona import persistence as persistence_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(
+        pm, "Xiaotian", "Committed row 1 new",
+        applied_correction_id="io_err_dup_x",
+        applied_correction_ids=["io_err_dup_x"],
+    )
+    # Row 0 is in an unrelated section ('neko'), Row 1 is the committed 'master' row.
+    # If persona read failure returned an empty persona, backfill would keep 'io_err_dup_x'
+    # on Row 0 and mint a new UUID for Row 1 (permanent misattribution).
+    initial_rows = [
+        {
+            "correction_id": "io_err_dup_x",
+            "entity": "neko",
+            "old_text": "Unapplied neko old",
+            "new_text": "Unapplied neko new",
+            "created_at": "2026-01-01T00:00:00",
+        },
+        {
+            "correction_id": "io_err_dup_x",
+            "entity": "master",
+            "old_text": "Committed row 1 old",
+            "new_text": "Committed row 1 new",
+            "created_at": "2026-01-02T00:00:00",
+        },
+    ]
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"), initial_rows, indent=2, ensure_ascii=False,
+    )
+    # Evict memory cache so resolve_corrections reads persona.json from disk.
+    pm._personas.pop("Xiaotian", None)
+
+    real_read_json = persistence_mod.read_json_async
+
+    async def _fail_oserror(path, *args, **kwargs):
+        if str(path).endswith("persona.json"):
+            raise OSError("transient sharing violation")
+        return await real_read_json(path, *args, **kwargs)
+
+    monkeypatch.setattr(persistence_mod, "read_json_async", _fail_oserror)
+    llm, calls = _make_counting_llm([])
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        assert await pm.resolve_corrections("Xiaotian") == 0
+    assert calls == []
+    assert await pm.aload_pending_corrections("Xiaotian") == initial_rows
+
+    # Also verify corrupted/truncated JSON fails closed without rewriting the queue.
+    async def _fail_json(path, *args, **kwargs):
+        if str(path).endswith("persona.json"):
+            raise json.JSONDecodeError("truncated", "{", 1)
+        return await real_read_json(path, *args, **kwargs)
+
+    monkeypatch.setattr(persistence_mod, "read_json_async", _fail_json)
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        assert await pm.resolve_corrections("Xiaotian") == 0
+    assert calls == []
+    assert await pm.aload_pending_corrections("Xiaotian") == initial_rows
+
+    # Once persona.json is readable again, Row 1 keeps 'io_err_dup_x' and drains via
+    # pre-LLM replay while Row 0 receives a fresh UUID and goes to the LLM cleanly.
+    monkeypatch.setattr(persistence_mod, "read_json_async", real_read_json)
+    llm_ok, calls_ok = _make_counting_llm([{"index": 0, "action": "keep_old"}])
+    with patch("utils.llm_client.create_chat_llm", return_value=llm_ok):
+        assert await pm.resolve_corrections("Xiaotian") == 2
+    assert len(calls_ok) == 1
+    assert "Unapplied neko old" in calls_ok[0]
+    assert "Committed row 1 old" not in calls_ok[0]
+    assert await pm.aload_pending_corrections("Xiaotian") == []
+
+
+@pytest.mark.asyncio
+async def test_manual_keep_old_provides_safe_exit_for_ambiguous_rows_while_protecting_siblings(
+    tmp_path,
+):
+    """Mutating manual actions (keep_new/merge/keep_both) must stay 409/LookupError on
+    ambiguous rows, while ``keep_old`` (pure dismissal without modifying persona) lets the
+    user clear stuck ambiguous rows and marks surviving same-scope siblings with
+    ambiguous_replay_id=True so auto-resolve cannot silently drain them."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(
+        pm, "Xiaotian", "Committed fact",
+        applied_correction_id="stuck_dup_x",
+        applied_correction_ids=["stuck_dup_x"],
+    )
+    rows = [
+        {
+            "correction_id": "stuck_dup_x",
+            "entity": "master",
+            "old_text": "Row A old",
+            "new_text": "Row A new",
+            "created_at": "2026-01-01T00:00:00",
+        },
+        {
+            "correction_id": "stuck_dup_x",
+            "entity": "master",
+            "old_text": "Row B old",
+            "new_text": "Row B new",
+            "created_at": "2026-01-02T00:00:00",
+        },
+    ]
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"), rows, indent=2, ensure_ascii=False,
+    )
+
+    # Without content fingerprint, ambiguous cid is still rejected even for keep_old.
+    with pytest.raises(LookupError):
+        await pm.aresolve_correction_manual(
+            "Xiaotian", 0, "keep_old", correction_id="stuck_dup_x",
+        )
+    # With content fingerprint, keep_new is still rejected.
+    with pytest.raises(LookupError):
+        await pm.aresolve_correction_manual(
+            "Xiaotian", 0, "keep_new",
+            correction_id="stuck_dup_x",
+            expected_old_text="Row A old",
+            expected_new_text="Row A new",
+            expected_entity="master",
+        )
+
+    # keep_old with UI fingerprint dismisses Row A without touching persona, and stamps
+    # ambiguous_replay_id=True on surviving same-scope sibling Row B.
+    res_a = await pm.aresolve_correction_manual(
+        "Xiaotian", 0, "keep_old",
+        correction_id="stuck_dup_x",
+        expected_old_text="Row A old",
+        expected_new_text="Row A new",
+        expected_entity="master",
+    )
+    assert res_a["remaining_corrections"] == 1
+    rem = await pm.aload_pending_corrections("Xiaotian")
+    assert len(rem) == 1
+    assert rem[0]["old_text"] == "Row B old"
+    assert rem[0].get("ambiguous_replay_id") is True
+    assert [e["text"] for e in pm._get_section_facts(await pm.aensure_persona("Xiaotian"), "master")] == [
+        "Committed fact",
+    ]
+
+    # Auto-resolve must still NOT silently drain surviving Row B.
+    llm, calls = _make_counting_llm([])
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        assert await pm.resolve_corrections("Xiaotian") == 0
+    assert calls == []
+
+    # Concurrent stale dismissal of already-removed Row A must NOT drop Row B.
+    with pytest.raises(LookupError):
+        await pm.aresolve_correction_manual(
+            "Xiaotian", 0, "keep_old",
+            correction_id="stuck_dup_x",
+            expected_old_text="Row A old",
+            expected_new_text="Row A new",
+            expected_entity="master",
+        )
+
+    # User can then dismiss surviving flagged Row B via keep_old to empty the queue.
+    res_b = await pm.aresolve_correction_manual(
+        "Xiaotian", 0, "keep_old",
+        correction_id="stuck_dup_x",
+        expected_old_text="Row B old",
+        expected_new_text="Row B new",
+        expected_entity="master",
+    )
+    assert res_b["remaining_corrections"] == 0
+    assert await pm.aload_pending_corrections("Xiaotian") == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_backfill_reuses_unique_self_owned_id_for_clarification_row(tmp_path):
+    """When a legacy needs_confirm row carrying a unique ``id`` collides by legacy tuple
+    with a normal legacy sibling (no ``id``), backfill must reuse that row's own ``id``
+    as its ``correction_id`` without minting a redundant UUID or receipt alias."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Legacy dup old")
+    t0 = 1_700_000_000.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "id": "self_owned_legacy_clr_1",
+                "entity": "master",
+                "old_text": "Legacy dup old",
+                "new_text": "Legacy dup new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "entity": "master",
+                "old_text": "Legacy dup old",
+                "new_text": "Legacy dup new",
+                "created_at": "2026-01-01T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    llm, _ = _make_counting_llm([{"index": 1, "action": "keep_old"}])
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        assert await pm.resolve_corrections("Xiaotian") == 1
+
+    remaining = await pm.aload_pending_corrections("Xiaotian")
+    assert len(remaining) == 1
+    assert remaining[0]["status"] == "needs_confirm"
+    assert remaining[0]["correction_id"] == "self_owned_legacy_clr_1"
+    assert "clarification_receipt_id" not in remaining[0]
+
+
+@pytest.mark.asyncio
+async def test_llm_failure_pre_applied_drain_propagates_recovery_required_and_warns_on_oserror(
+    tmp_path, monkeypatch, caplog,
+):
+    """After an LLM error on a mixed batch, pre-applied drain must propagate
+    LongTermMemoryRecoveryRequired and log non-recovery drain failures at WARNING."""
+    import logging
+    from memory.long_term_sync import LongTermMemoryRecoveryRequired
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(
+        pm, "Xiaotian", "Already applied fact",
+        applied_correction_id="pre_done_cid",
+        applied_correction_ids=["pre_done_cid"],
+    )
+    await _seed_master_fact(pm, "Xiaotian", "Pending LLM old")
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "pre_done_cid",
+                "entity": "master",
+                "old_text": "Already applied old",
+                "new_text": "Already applied fact",
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "pending_llm_cid",
+                "entity": "master",
+                "old_text": "Pending LLM old",
+                "new_text": "Pending LLM new",
+                "created_at": "2026-01-02T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    failing_llm = MagicMock()
+    failing_llm.ainvoke = AsyncMock(side_effect=RuntimeError("llm timeout"))
+
+    # Case 1: LongTermMemoryRecoveryRequired during pre-applied drain must propagate.
+    async def _raise_recovery(*_args, **_kwargs):
+        raise LongTermMemoryRecoveryRequired()
+
+    monkeypatch.setattr(pm, "_apply_correction_results", _raise_recovery)
+    with patch("utils.llm_client.create_chat_llm", return_value=failing_llm):
+        with pytest.raises(LongTermMemoryRecoveryRequired):
+            await pm.resolve_corrections("Xiaotian")
+
+    # Case 2: OSError during pre-applied drain must log at WARNING level.
+    async def _raise_oserror(*_args, **_kwargs):
+        raise OSError("disk busy")
+
+    monkeypatch.setattr(pm, "_apply_correction_results", _raise_oserror)
+    with caplog.at_level(logging.WARNING, logger="memory.persona"):
+        with patch("utils.llm_client.create_chat_llm", return_value=failing_llm):
+            assert await pm.resolve_corrections("Xiaotian") == 0
+    assert any(
+        "pre-applied correction drain skipped after LLM error: OSError" in rec.message
+        and rec.levelno == logging.WARNING
+        for rec in caplog.records
+    )
+
 
 
 

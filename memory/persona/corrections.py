@@ -908,18 +908,22 @@ def _backfill_ambiguous_correction_ids(
     if not target_ambiguous:
         return False
 
-    used_cids = {
-        tok
-        for row in corrections
-        if isinstance(row, dict)
-        for tok in (
-            str(row.get('correction_id') or '').strip(),
-            str(row.get('id') or '').strip(),
-            *_row_clarification_receipt_ids(row),
-            *_row_ambiguous_clarification_receipt_ids(row),
-        )
-        if tok
-    }
+    used_cid_row_counts: dict[str, int] = {}
+    for row in corrections:
+        if not isinstance(row, dict):
+            continue
+        row_used = {
+            tok
+            for tok in (
+                str(row.get('correction_id') or '').strip(),
+                str(row.get('id') or '').strip(),
+                *_row_clarification_receipt_ids(row),
+                *_row_ambiguous_clarification_receipt_ids(row),
+            )
+            if tok
+        }
+        for tok in row_used:
+            used_cid_row_counts[tok] = used_cid_row_counts.get(tok, 0) + 1
     clarification_token_counts: dict[str, int] = {}
     known_ambiguous_receipt_tokens: set[str] = set()
     for row in corrections:
@@ -1018,22 +1022,31 @@ def _backfill_ambiguous_correction_ids(
             explicit_keeper_idx[cid] = matching_indices[0]
     changed = False
 
-    def _mint_unique_cid(preferred: str = '') -> str:
+    def _mint_unique_cid(
+        preferred: str = '', *, allow_self_owned: bool = False,
+    ) -> str:
         candidate = preferred.strip()
-        if candidate and candidate not in used_cids:
-            used_cids.add(candidate)
+        if candidate and (
+            candidate not in used_cid_row_counts
+            or (allow_self_owned and used_cid_row_counts.get(candidate, 0) == 1)
+        ):
+            used_cid_row_counts[candidate] = used_cid_row_counts.get(candidate, 0) + 1
             return candidate
         while True:
             fresh = uuid.uuid4().hex
-            if fresh not in used_cids:
-                used_cids.add(fresh)
+            if fresh not in used_cid_row_counts:
+                used_cid_row_counts[fresh] = 1
                 return fresh
 
     for idx, row in enumerate(corrections):
         if not isinstance(row, dict):
             continue
         identity = _correction_queue_identity(row)
-        if identity not in target_ambiguous or idx in unresolved_explicit_indices:
+        if (
+            identity not in target_ambiguous
+            or idx in unresolved_explicit_indices
+            or row.get('ambiguous_replay_id') is True
+        ):
             continue
         if identity[0] == 'legacy':
             receipt_candidate = (
@@ -1052,7 +1065,9 @@ def _backfill_ambiguous_correction_ids(
                 if receipt_candidate and not receipt_is_ambiguous
                 else ''
             )
-            minted_cid = _mint_unique_cid(preferred_legacy)
+            minted_cid = _mint_unique_cid(
+                preferred_legacy, allow_self_owned=bool(preferred_legacy),
+            )
             if receipt_candidate and minted_cid != receipt_candidate:
                 _add_clarification_receipt_id(
                     row, receipt_candidate, ambiguous=receipt_is_ambiguous,
@@ -2110,7 +2125,10 @@ class CorrectionsMixin:
             pre_applied_pairs: list[tuple[int, dict]] = []
             llm_pairs: list[tuple[int, dict]] = []
 
-            from memory.long_term_sync import require_consistent_views
+            from memory.long_term_sync import (
+                LongTermMemoryRecoveryRequired,
+                require_consistent_views,
+            )
 
             def _select_batch_pairs(
                 rows: list[dict],
@@ -2207,11 +2225,18 @@ class CorrectionsMixin:
                                     )
                                     if not pairs:
                                         break
-                            # Read persona under the snapshot consistency fence BEFORE
-                            # any queue backfill write so a pending recovery aborts
+                            # Read persona strictly under the snapshot consistency
+                            # fence BEFORE any queue backfill write so a pending
+                            # recovery or transient read/parse failure aborts
                             # without mutating persona_corrections.json.
                             if persona_view is None:
-                                persona_view = await self._apeek_persona_locked(name)
+                                persona_view = await self._apeek_persona_strict_locked(name)
+                                if persona_view is None:
+                                    logger.warning(
+                                        "[Persona] %s: persona unreadable; skipping correction backfill and pre-check this tick",
+                                        name,
+                                    )
+                                    return 0
                             # Assign durable correction_id values to ambiguous duplicate
                             # rows before calling the LLM so every row in the batch
                             # carries a non-empty, unambiguous replay token.
@@ -2405,8 +2430,10 @@ class CorrectionsMixin:
                             refresh_pending=True,
                             pre_applied_indices=pre_applied_indices,
                         )
+                    except LongTermMemoryRecoveryRequired:
+                        raise
                     except Exception as drain_exc:  # noqa: BLE001
-                        logger.debug(
+                        logger.warning(
                             "[Persona] %s: pre-applied correction drain skipped after LLM error: %s",
                             name, type(drain_exc).__name__,
                         )
@@ -3668,9 +3695,15 @@ class CorrectionsMixin:
         def _legacy_matches(cand: object) -> bool:
             if not isinstance(cand, dict):
                 return False
-            if str(cand.get("old_text") or "").strip() != str(expected_old_text or "").strip():
+            if (
+                expected_old_text is not None
+                and str(cand.get("old_text") or "").strip() != str(expected_old_text).strip()
+            ):
                 return False
-            if str(cand.get("new_text") or "").strip() != str(expected_new_text or "").strip():
+            if (
+                expected_new_text is not None
+                and str(cand.get("new_text") or "").strip() != str(expected_new_text).strip()
+            ):
                 return False
             if expected_entity is not None:
                 cand_entity = str(cand.get("entity") or "master").strip() or "master"
@@ -3692,12 +3725,45 @@ class CorrectionsMixin:
                 resolved_idx: int | None = None
                 cid = str(correction_id or "").strip()
                 if cid:
-                    for idx, cand in enumerate(corrections):
-                        if isinstance(cand, dict) and str(cand.get("correction_id") or "").strip() == cid:
-                            resolved_idx = idx
-                            break
-                    if resolved_idx is None:
+                    cid_matches = [
+                        idx for idx, cand in enumerate(corrections)
+                        if isinstance(cand, dict)
+                        and str(cand.get("correction_id") or "").strip() == cid
+                    ]
+                    if not cid_matches:
                         raise LookupError(f"Correction already resolved or removed: {cid}")
+                    if len(cid_matches) == 1:
+                        only_idx = cid_matches[0]
+                        if (
+                            corrections[only_idx].get("ambiguous_replay_id") is True
+                            and (expected_old_text is not None or expected_new_text is not None)
+                            and not _legacy_matches(corrections[only_idx])
+                        ):
+                            raise LookupError(
+                                f"Correction already resolved or modified: {cid}"
+                            )
+                        resolved_idx = only_idx
+                    elif expected_old_text is not None or expected_new_text is not None:
+                        if (
+                            correction_index is not None
+                            and correction_index in cid_matches
+                            and _legacy_matches(corrections[correction_index])
+                        ):
+                            resolved_idx = correction_index
+                        else:
+                            narrowed = [
+                                idx for idx in cid_matches
+                                if _legacy_matches(corrections[idx])
+                            ]
+                            if not narrowed:
+                                raise LookupError(
+                                    f"Correction already resolved or modified: {cid}"
+                                )
+                            resolved_idx = narrowed[0]
+                    else:
+                        raise LookupError(
+                            "Ambiguous duplicate correction identity cannot be resolved manually"
+                        )
                 elif expected_old_text is not None or expected_new_text is not None:
                     if (
                         correction_index is not None
@@ -3721,7 +3787,14 @@ class CorrectionsMixin:
                 correction_index = resolved_idx
                 ambiguous_identities = _find_ambiguous_correction_identities(corrections)
                 item_identity = _correction_queue_identity(item)
-                if item_identity is not None and item_identity in ambiguous_identities:
+                item_is_ambiguous = (
+                    item_identity is not None and item_identity in ambiguous_identities
+                )
+                # Mutating actions stay fail-closed on ambiguous rows to avoid
+                # double-applying or overwriting an already-committed fact, while
+                # ``keep_old`` (pure dismissal that never modifies persona.json)
+                # provides a safe manual escape hatch so stuck rows can be cleared.
+                if item_is_ambiguous and action != "keep_old":
                     raise LookupError(
                         "Ambiguous duplicate correction identity cannot be resolved manually"
                     )
@@ -3968,6 +4041,23 @@ class CorrectionsMixin:
                     c for i, c in enumerate(corrections) if i != correction_index
                 ]
                 removed_item = corrections[correction_index]
+                if item_is_ambiguous and item_identity is not None:
+                    removed_bucket = (entity, _handled_scope_bucket_key(item_subject))
+                    for sib_idx, sib in enumerate(remaining):
+                        if (
+                            not isinstance(sib, dict)
+                            or is_clarification_pending(sib)
+                            or _correction_queue_identity(sib) != item_identity
+                        ):
+                            continue
+                        sib_scope = _resolve_correction_item_scope(sib)
+                        if (
+                            sib_scope is not None
+                            and (sib_scope[0], _handled_scope_bucket_key(sib_scope[1])) == removed_bucket
+                        ):
+                            updated_sib = dict(sib)
+                            updated_sib["ambiguous_replay_id"] = True
+                            remaining[sib_idx] = updated_sib
                 removed_asked = _row_clarification_counted_at(removed_item)
                 removed_pass = _row_clarification_pass_at(
                     removed_item, max_valid=time.time() + 60.0,
