@@ -1573,7 +1573,7 @@ async def test_duplicate_explicit_id_with_two_needs_confirm_rows_does_not_double
     assert len(remaining) == 2
     assert len({r["correction_id"] for r in remaining}) == 2
     assert all(r["correction_id"] != "triple_shared_x" for r in remaining)
-    assert all(r.get("clarification_receipt_id") == "triple_shared_x" for r in remaining)
+    assert all("triple_shared_x" in (r.get("ambiguous_clarification_receipt_ids") or []) for r in remaining)
 
     receipt_ts = 1_700_000_900.0
     recorded = await pm.amark_clarification_surfaced(
@@ -1744,7 +1744,7 @@ async def test_duplicate_needs_confirm_rows_rotate_to_unique_ids_so_ask_cap_stil
     assert len(remaining) == 2
     assert len({r["correction_id"] for r in remaining}) == 2
     assert all(r["correction_id"] != "dup_cap_x" for r in remaining)
-    assert all(r.get("clarification_receipt_id") == "dup_cap_x" for r in remaining)
+    assert all("dup_cap_x" in (r.get("ambiguous_clarification_receipt_ids") or []) for r in remaining)
 
     due = pm.get_due_clarification("Xiaotian", now=t0 + 60.0)
     assert due is not None
@@ -1801,7 +1801,7 @@ async def test_duplicate_needs_confirm_rows_rotate_to_unique_ids_so_ask_cap_stil
     assert [r["clarification_ask_count"] for r in rotated_rows] == [0, 0]
     assert len({r["correction_id"] for r in rotated_rows}) == 2
     assert all(r["correction_id"] != "dup_only_y" for r in rotated_rows)
-    assert all(r.get("clarification_receipt_id") == "dup_only_y" for r in rotated_rows)
+    assert all("dup_only_y" in (r.get("ambiguous_clarification_receipt_ids") or []) for r in rotated_rows)
 
     # After character cooldown elapses, next issuance uses the fresh unique ID and increments ask_count.
     t2 = t1 + 65.0 + (PERSONA_CLARIFICATION_SURFACE_COOLDOWN_HOURS + 1) * 3600.0
@@ -1868,8 +1868,8 @@ async def test_ambiguous_receipt_rotation_preserves_prior_alias_without_transfer
     assert rec_pass == ["shared_rot_x"]
     after_pass = await pm.aload_pending_corrections("Xiaotian")
     assert after_pass[0]["clarification_receipt_id"] == "prior_alias_a"
-    assert after_pass[0]["clarification_receipt_ids"] == ["prior_alias_a", "shared_rot_x"]
-    assert after_pass[1]["clarification_receipt_id"] == "shared_rot_x"
+    assert after_pass[0]["ambiguous_clarification_receipt_ids"] == ["shared_rot_x"]
+    assert after_pass[1]["ambiguous_clarification_receipt_ids"] == ["shared_rot_x"]
     assert after_pass[0]["correction_id"] != "shared_rot_x"
     assert after_pass[1]["correction_id"] != "shared_rot_x"
 
@@ -2114,6 +2114,178 @@ async def test_pruning_pending_settle_sync_after_inherited_text_edit_preserves_a
     assert remaining[0]["old_text"] == "green"
     assert remaining[0]["new_text"] == "yellow"
     assert remaining[0].get("ambiguous_replay_id") is True
+
+
+@pytest.mark.asyncio
+async def test_duplicate_explicit_id_does_not_attribute_via_new_text_in_version_history(tmp_path):
+    """When row A ('red'->'orange') merged into 'blue' with ID 'x', then a manual edit changed
+    'blue'->'green' (putting 'blue' in version_history while retaining 'x'), an unapplied row B
+    ('yellow'->'blue') with the same 'x' must NOT claim 'x' solely because its new_text ('blue')
+    appears in version_history."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(
+        pm, "Xiaotian", "green",
+        applied_correction_id="hist_new_x",
+        applied_correction_ids=["hist_new_x"],
+        version_history=[
+            {"text": "blue", "replaced_at": "2026-01-02T00:00:00", "reason": "manual_correction_keep_new"},
+        ],
+    )
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "hist_new_x",
+                "entity": "master",
+                "old_text": "red",
+                "new_text": "orange",
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "hist_new_x",
+                "entity": "master",
+                "old_text": "yellow",
+                "new_text": "blue",
+                "created_at": "2026-01-03T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    llm, calls = _make_counting_llm(
+        error=AssertionError("Ambiguous pair must not attribute via new_text in version_history"),
+    )
+    with patch("utils.llm_client.create_chat_llm", return_value=llm):
+        resolved = await pm.resolve_corrections("Xiaotian")
+
+    assert resolved == 0
+    assert calls == []
+    remaining = await pm.aload_pending_corrections("Xiaotian")
+    assert len(remaining) == 2
+    assert [r["correction_id"] for r in remaining] == ["hist_new_x", "hist_new_x"]
+
+
+@pytest.mark.asyncio
+async def test_pruning_colliding_clarification_row_keeps_shared_receipt_ambiguous_for_survivor(
+    tmp_path,
+):
+    """After rows A and B sharing 'x' rotate on count_ask=False, even if row A becomes settled
+    and is pruned before the late count_ask=True receipt for 'x' arrives, surviving row B must
+    still treat 'x' as cooldown-only ambiguous and never increment its clarification_ask_count."""
+    from config import PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Row A old")
+    await _seed_master_fact(pm, "Xiaotian", "Row B old")
+    t0 = 1_700_000_000.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "prune_clr_x",
+                "entity": "master",
+                "old_text": "Row A old",
+                "new_text": "Row A new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-01T00:00:00",
+            },
+            {
+                "correction_id": "prune_clr_x",
+                "entity": "master",
+                "old_text": "Row B old",
+                "new_text": "Row B new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0 + 10.0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-02T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    assert await pm.amark_clarification_surfaced(
+        "Xiaotian", ["prune_clr_x"], count_ask=False, now=t0 + 60.0,
+    ) == ["prune_clr_x"]
+
+    # Resolve row A's underlying fact in persona so row A becomes settled and gets pruned.
+    persona = await pm.aensure_persona("Xiaotian")
+    facts = pm._get_section_facts(persona, "master")
+    facts[:] = [e for e in facts if e.get("text") != "Row A old"]
+    await pm.asave_persona("Xiaotian", persona)
+
+    t_prune = t0 + 60.0 + (PERSONA_CLARIFICATION_PASS_COOLDOWN_HOURS + 1) * 3600.0
+    assert await pm.aprune_settled_clarifications("Xiaotian", now=t_prune) == 1
+    survivors = await pm.aload_pending_corrections("Xiaotian")
+    assert len(survivors) == 1
+    assert survivors[0]["old_text"] == "Row B old"
+
+    # Late count_ask=True receipt for 'prune_clr_x' must NOT increment surviving row B.
+    t_late = t_prune + 10.0
+    assert await pm.amark_clarification_surfaced(
+        "Xiaotian", ["prune_clr_x"], count_ask=True, now=t_late,
+    ) == ["prune_clr_x"]
+    after_late = await pm.aload_pending_corrections("Xiaotian")
+    assert after_late[0]["clarification_ask_count"] == 0
+    assert pm._read_clarification_last_surfaced_at("Xiaotian", now=t_late) == t_late
+
+
+@pytest.mark.asyncio
+async def test_amark_clarification_surfaced_acknowledges_all_matching_tokens_for_single_row(
+    tmp_path,
+):
+    """When one needs_confirm row matches multiple requested tokens (e.g. aliases 'a' and 'b'),
+    amark_clarification_surfaced must increment clarification_ask_count once and return ALL
+    matching tokens both on initial delivery and on in-cooldown retries."""
+    from memory.persona import corrections as corrections_mod
+
+    pm, _ = _install(str(tmp_path))
+    await _seed_master_fact(pm, "Xiaotian", "Multi alias fact")
+    t0 = 1_700_000_000.0
+    await corrections_mod.atomic_write_json_async(
+        pm._corrections_path("Xiaotian"),
+        [
+            {
+                "correction_id": "live_z",
+                "clarification_receipt_id": "alias_a",
+                "clarification_receipt_ids": ["alias_a", "alias_b"],
+                "entity": "master",
+                "old_text": "Multi alias fact",
+                "new_text": "Multi alias fact new",
+                "status": "needs_confirm",
+                "clarification_marked_at": t0,
+                "clarification_ask_count": 0,
+                "clarification_last_surfaced_at": None,
+                "created_at": "2026-01-01T00:00:00",
+            },
+        ],
+        indent=2,
+        ensure_ascii=False,
+    )
+
+    first = await pm.amark_clarification_surfaced(
+        "Xiaotian", ["alias_a", "alias_b"], count_ask=True, now=t0 + 60.0,
+    )
+    assert set(first) == {"alias_a", "alias_b"}
+    rows_after = await pm.aload_pending_corrections("Xiaotian")
+    assert rows_after[0]["clarification_ask_count"] == 1
+
+    # Retry within item cooldown acknowledges all requested tokens without double-counting.
+    retry = await pm.amark_clarification_surfaced(
+        "Xiaotian", ["alias_a", "alias_b"], count_ask=True, now=t0 + 70.0,
+    )
+    assert set(retry) == {"alias_a", "alias_b"}
+    rows_retry = await pm.aload_pending_corrections("Xiaotian")
+    assert rows_retry[0]["clarification_ask_count"] == 1
+
 
 
 

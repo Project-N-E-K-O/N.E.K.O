@@ -101,7 +101,7 @@ _MAX_CLARIFICATION_RECEIPT_IDS = 16
 
 
 def _row_clarification_receipt_ids(item: object) -> list[str]:
-    """Return deduplicated in-flight clarification receipt alias IDs carried by a row."""
+    """Return deduplicated unambiguous in-flight clarification receipt alias IDs."""
     if not isinstance(item, dict):
         return []
     aliases: list[str] = []
@@ -118,10 +118,41 @@ def _row_clarification_receipt_ids(item: object) -> list[str]:
     return aliases
 
 
-def _add_clarification_receipt_id(row: dict, receipt_cid: str) -> None:
-    """Append a clarification receipt alias without discarding prior aliases."""
+def _row_ambiguous_clarification_receipt_ids(item: object) -> list[str]:
+    """Return deduplicated cooldown-only ambiguous receipt alias IDs carried by a row."""
+    if not isinstance(item, dict):
+        return []
+    raw_many = item.get('ambiguous_clarification_receipt_ids')
+    if not isinstance(raw_many, list):
+        return []
+    aliases: list[str] = []
+    for entry in raw_many:
+        if isinstance(entry, str) and entry.strip():
+            tok = entry.strip()
+            if tok not in aliases:
+                aliases.append(tok)
+    return aliases
+
+
+def _add_clarification_receipt_id(
+    row: dict, receipt_cid: str, *, ambiguous: bool = False,
+) -> None:
+    """Append a clarification receipt alias without discarding prior aliases.
+
+    Tokens shared across multiple clarification/reopened rows are recorded in
+    ``ambiguous_clarification_receipt_ids`` so late receipts stay cooldown-only
+    even if sibling rows are later pruned.
+    """
     tok = str(receipt_cid or '').strip()
     if not tok:
+        return
+    if ambiguous:
+        ambiguous_aliases = _row_ambiguous_clarification_receipt_ids(row)
+        if tok not in ambiguous_aliases:
+            ambiguous_aliases.append(tok)
+        if len(ambiguous_aliases) > _MAX_CLARIFICATION_RECEIPT_IDS:
+            ambiguous_aliases = ambiguous_aliases[-_MAX_CLARIFICATION_RECEIPT_IDS:]
+        row['ambiguous_clarification_receipt_ids'] = ambiguous_aliases
         return
     aliases = _row_clarification_receipt_ids(row)
     if tok not in aliases:
@@ -800,9 +831,10 @@ def _stamped_entry_matches_correction_row(
             entry_text = str(entry.get('text') or '').strip()
             if entry_text in candidates:
                 return True
-            for hist in entry.get('version_history') or []:
-                if isinstance(hist, dict) and str(hist.get('text') or '').strip() in candidates:
-                    return True
+            if old_text:
+                for hist in entry.get('version_history') or []:
+                    if isinstance(hist, dict) and str(hist.get('text') or '').strip() == old_text:
+                        return True
     return False
 
 
@@ -851,18 +883,23 @@ def _backfill_ambiguous_correction_ids(
             str(row.get('correction_id') or '').strip(),
             str(row.get('id') or '').strip(),
             *_row_clarification_receipt_ids(row),
+            *_row_ambiguous_clarification_receipt_ids(row),
         )
         if tok
     }
     clarification_token_counts: dict[str, int] = {}
+    known_ambiguous_receipt_tokens: set[str] = set()
     for row in corrections:
         if not _may_have_in_flight_clarification_receipt(row):
             continue
+        ambig_tokens = _row_ambiguous_clarification_receipt_ids(row)
+        known_ambiguous_receipt_tokens.update(ambig_tokens)
         row_tokens = {
             tok
             for tok in (
                 _clarification_id(row),
                 *_row_clarification_receipt_ids(row),
+                *ambig_tokens,
             )
             if tok
         }
@@ -973,11 +1010,15 @@ def _backfill_ambiguous_correction_ids(
                     explicit_keeper_idx[cid] = winner_idx
             else:
                 unresolved_explicit_indices.update(idx for idx, _, _ in applied_entries)
-        elif clarification_token_counts.get(cid, 0) > 1:
+        elif (
+            clarification_token_counts.get(cid, 0) > 1
+            or cid in known_ambiguous_receipt_tokens
+        ):
             # Multiple clarification/reopened rows share this token (live ID or
             # receipt alias): rotate every colliding row to a fresh unique ID
-            # while keeping the shared old ID only in clarification_receipt_id
-            # so future get_due_clarification issuances match a single row.
+            # while keeping the shared old ID only in
+            # ambiguous_clarification_receipt_ids so future issuances match a
+            # single row and late receipts remain cooldown-only even after prunes.
             pass
         elif clarification_candidates:
             # Exactly one needs_confirm row claims this token across the whole
@@ -1011,21 +1052,36 @@ def _backfill_ambiguous_correction_ids(
                 str(row.get('id') or '').strip()
                 if _may_have_in_flight_clarification_receipt(row) else ''
             )
+            receipt_is_ambiguous = bool(
+                receipt_candidate
+                and (
+                    clarification_token_counts.get(receipt_candidate, 0) > 1
+                    or receipt_candidate in known_ambiguous_receipt_tokens
+                )
+            )
             preferred_legacy = (
                 receipt_candidate
-                if receipt_candidate and clarification_token_counts.get(receipt_candidate, 0) <= 1
+                if receipt_candidate and not receipt_is_ambiguous
                 else ''
             )
             minted_cid = _mint_unique_cid(preferred_legacy)
             if receipt_candidate and minted_cid != receipt_candidate:
-                _add_clarification_receipt_id(row, receipt_candidate)
+                _add_clarification_receipt_id(
+                    row, receipt_candidate, ambiguous=receipt_is_ambiguous,
+                )
             row['correction_id'] = minted_cid
             changed = True
         else:
             existing_cid = identity[1]
             if idx != explicit_keeper_idx.get(existing_cid):
                 if _may_have_in_flight_clarification_receipt(row):
-                    _add_clarification_receipt_id(row, existing_cid)
+                    existing_is_ambiguous = (
+                        clarification_token_counts.get(existing_cid, 0) > 1
+                        or existing_cid in known_ambiguous_receipt_tokens
+                    )
+                    _add_clarification_receipt_id(
+                        row, existing_cid, ambiguous=existing_is_ambiguous,
+                    )
                 row['correction_id'] = _mint_unique_cid()
                 changed = True
     return changed
@@ -4763,18 +4819,23 @@ class CorrectionsMixin:
             updated: list[dict] = []
             pruned_settled_rows: list[dict] = []
             receipt_candidate_counts: dict[str, int] = {}
+            ambiguous_wanted_ids: set[str] = set()
             for item in raw:
                 if not _may_have_in_flight_clarification_receipt(item):
                     continue
                 cid = _clarification_id(item)
+                ambig_aliases = _row_ambiguous_clarification_receipt_ids(item)
+                for tok in ambig_aliases:
+                    if tok in wanted:
+                        ambiguous_wanted_ids.add(tok)
                 for tok in {
-                    t for t in (cid, *_row_clarification_receipt_ids(item))
+                    t for t in (cid, *_row_clarification_receipt_ids(item), *ambig_aliases)
                     if t and t in wanted
                 }:
                     receipt_candidate_counts[tok] = receipt_candidate_counts.get(tok, 0) + 1
-            ambiguous_wanted_ids = {
+            ambiguous_wanted_ids.update(
                 tok for tok, count in receipt_candidate_counts.items() if count > 1
-            }
+            )
             used_clarification_cids: set[str] = set()
             if ambiguous_wanted_ids:
                 used_clarification_cids = {
@@ -4785,6 +4846,7 @@ class CorrectionsMixin:
                         str(row.get('correction_id') or '').strip(),
                         str(row.get('id') or '').strip(),
                         *_row_clarification_receipt_ids(row),
+                        *_row_ambiguous_clarification_receipt_ids(row),
                     )
                     if tok
                 }
@@ -4800,37 +4862,51 @@ class CorrectionsMixin:
             persona = await asyncio.to_thread(self._read_persona_readonly, name)
             for item in raw:
                 cid = _clarification_id(item)
-                receipt_cids = _row_clarification_receipt_ids(item)
-                matched_receipt = next((tok for tok in receipt_cids if tok in wanted), '')
-                matched_cid = cid if cid in wanted else matched_receipt
+                row_matched_tokens = list(dict.fromkeys(
+                    tok
+                    for tok in (
+                        cid,
+                        *_row_clarification_receipt_ids(item),
+                        *_row_ambiguous_clarification_receipt_ids(item),
+                    )
+                    if tok and tok in wanted
+                ))
                 if not is_clarification_pending(item):
-                    if matched_cid:
-                        reopened_race_ids.append(matched_cid)
+                    if row_matched_tokens:
+                        reopened_race_ids.extend(row_matched_tokens)
                     updated.append(item)
                     continue
-                if matched_cid and matched_cid in ambiguous_wanted_ids:
-                    # Multiple clarification rows share this receipt token;
-                    # avoid bumping per-item ask counts on an arbitrary or
-                    # duplicate row, rotate any colliding live ID to a fresh
-                    # unique ID so future issuances match uniquely, and keep
-                    # every old token in the alias list so follow-up delivery
-                    # receipts remain ambiguous instead of collapsing onto one row.
-                    ambiguous_receipt_ids.append(matched_cid)
-                    if cid == matched_cid:
-                        rotated = dict(item)
-                        _add_clarification_receipt_id(rotated, matched_cid)
-                        rotated['correction_id'] = _mint_fresh_clarification_cid()
+                row_ambiguous_tokens = [
+                    tok for tok in row_matched_tokens if tok in ambiguous_wanted_ids
+                ]
+                row_unique_tokens = [
+                    tok for tok in row_matched_tokens if tok not in ambiguous_wanted_ids
+                ]
+                working_item = item
+                if row_ambiguous_tokens:
+                    # Multiple clarification rows share these receipt tokens (or
+                    # did before a sibling was pruned): never increment per-item
+                    # ask counts for them, rotate any colliding live ID to a
+                    # fresh unique ID, and record the shared token in
+                    # ambiguous_clarification_receipt_ids so late receipts stay
+                    # cooldown-only even after sibling rows are removed.
+                    ambiguous_receipt_ids.extend(row_ambiguous_tokens)
+                    if cid and cid in row_ambiguous_tokens:
+                        working_item = dict(working_item)
+                        _add_clarification_receipt_id(
+                            working_item, cid, ambiguous=True,
+                        )
+                        working_item['correction_id'] = _mint_fresh_clarification_cid()
                         ambiguous_reassigned = True
-                        updated.append(rotated)
-                    else:
-                        updated.append(item)
-                    continue
-                ask_count = safe_int_field(item, 'clarification_ask_count')
+                    if not row_unique_tokens:
+                        updated.append(working_item)
+                        continue
+                ask_count = safe_int_field(working_item, 'clarification_ask_count')
                 surfaced_ts = _parse_clarification_ts(
-                    item.get('clarification_last_surfaced_at')
+                    working_item.get('clarification_last_surfaced_at')
                 )
-                counted_ts = _row_clarification_counted_at(item)
-                pass_ts = _row_clarification_pass_at(item, max_valid=ts + 60.0)
+                counted_ts = _row_clarification_counted_at(working_item)
+                pass_ts = _row_clarification_pass_at(working_item, max_valid=ts + 60.0)
                 pass_in_cooldown = (
                     surfaced_ts is not None
                     and surfaced_ts <= ts + 60.0
@@ -4849,13 +4925,13 @@ class CorrectionsMixin:
                 in_prune_hold = asked_in_char_cooldown or (
                     pass_ts is not None and ts - pass_ts < pass_cooldown_seconds
                 )
-                if matched_cid:
+                if row_unique_tokens:
                     if not count_ask:
                         if pass_in_cooldown or counted_in_item_cooldown:
-                            already_recorded_ids.append(matched_cid)
-                            updated.append(item)
+                            already_recorded_ids.extend(row_unique_tokens)
+                            updated.append(working_item)
                             continue
-                        row = dict(item)
+                        row = dict(working_item)
                         # Migrate legacy row's prior counted timestamp before
                         # overwriting clarification_last_surfaced_at so a
                         # committed delivery moments later still increments
@@ -4867,21 +4943,21 @@ class CorrectionsMixin:
                         ):
                             row['clarification_last_counted_at'] = surfaced_ts
                         row['clarification_last_surfaced_at'] = ts
-                        matched_ids.append(matched_cid)
+                        matched_ids.extend(row_unique_tokens)
                         updated.append(row)
                         continue
                     if counted_in_item_cooldown:
                         # Retry of an already-counted delivery inside the active
                         # per-item cooldown window: acknowledge without double-counting.
-                        already_recorded_ids.append(matched_cid)
-                        updated.append(item)
+                        already_recorded_ids.extend(row_unique_tokens)
+                        updated.append(working_item)
                         continue
                     if ask_count < PERSONA_CLARIFICATION_MAX_ASKS:
-                        row = dict(item)
+                        row = dict(working_item)
                         row['clarification_ask_count'] = ask_count + 1
                         row['clarification_last_surfaced_at'] = ts
                         row['clarification_last_counted_at'] = ts
-                        matched_ids.append(matched_cid)
+                        matched_ids.extend(row_unique_tokens)
                         updated.append(row)
                         continue
                 # Only prune unrelated settled rows when a consistent persona
@@ -4889,18 +4965,21 @@ class CorrectionsMixin:
                 if (
                     persona is not None
                     and not in_prune_hold
+                    and not row_ambiguous_tokens
                     and _is_clarification_row_settled(
-                        item,
+                        working_item,
                         persona,
                         ts,
                         max_asks=PERSONA_CLARIFICATION_MAX_ASKS,
                         ttl_seconds=ttl_seconds,
                     )
                 ):
-                    pruned_settled_rows.append(item)
+                    pruned_settled_rows.append(working_item)
                     continue
-                updated.append(item)
+                updated.append(working_item)
 
+            matched_ids = list(dict.fromkeys(matched_ids))
+            already_recorded_ids = list(dict.fromkeys(already_recorded_ids))
             ambiguous_receipt_ids = list(dict.fromkeys(ambiguous_receipt_ids))
             handled_surfaced = (
                 set(matched_ids)
