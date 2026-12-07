@@ -1151,12 +1151,15 @@ async def test_tools_refusal_with_images_judges_the_request_after_the_consent_ch
     assert seen == [(True, False)]
 
 
+@pytest.mark.parametrize("notice", ["tab_switch", "share_stopped"])
 @pytest.mark.parametrize("provider", ["openai", "gemini"])
-async def test_shared_tab_switch_notice_releases_this_replys_screen_evidence(provider, monkeypatch):
+async def test_shared_tab_switch_notice_releases_this_replys_screen_evidence(provider, notice, monkeypatch):
     """The frontend reports an in-place tab switch with
-    proactive_vision_invalidate: the reply's capture of the former tab is no
-    longer sent, nor its snapshot reusable, from the next request on."""
+    proactive_vision_invalidate, or a stopped share (stop, then pick another
+    tab) with screen_share_stopped: the reply's capture of the former tab is
+    no longer sent, nor its snapshot reusable, from the next request on."""
     from main_logic.core.proactive import ProactiveMixin
+    from main_logic.core.streaming import StreamingMixin
     from main_logic.tool_calling import ToolDefinition
     from tests.unit.test_tool_calling import _GenaiChunk, _GenaiPart
     from tests.unit.test_offline_turn_cancellation_e2e import _text
@@ -1165,7 +1168,13 @@ async def test_shared_tab_switch_notice_releases_this_replys_screen_evidence(pro
 
     async def look_up(arguments):
         # The user switches the shared tab while another tool runs.
-        ProactiveMixin.invalidate_proactive_vision_rounds(manager)
+        if notice == "tab_switch":
+            ProactiveMixin.invalidate_proactive_vision_rounds(manager)
+        else:
+            epoch = getattr(manager, "_proactive_vision_revocation_epoch", 0)
+            StreamingMixin.handle_screen_share_stopped(manager)
+            # Stopping a share is not a consent revocation.
+            assert getattr(manager, "_proactive_vision_revocation_epoch", 0) == epoch
         return {"ok": True}
 
     tool = ToolDefinition(
