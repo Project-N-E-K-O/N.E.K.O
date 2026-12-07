@@ -734,7 +734,7 @@ async def test_shutdown_then_configure_retires_only_different_bot(tmp_path, chan
     await service.configure(app_id="999999" if changed else "123456", client_secret="new-secret",
                             sandbox=True, revision=(await service.store.get())["revision"])
     if changed:
-        service.bridge.bind_plugin_platform.assert_awaited_once_with(PLUGIN_ID, PLATFORM, enabled=False)
+        service.bridge.bind_plugin_platform.assert_awaited_once_with(PLUGIN_ID, PLATFORM, enabled=False, retire_inbound=True)
     else:
         service.bridge.bind_plugin_platform.assert_not_awaited()
 
@@ -750,5 +750,14 @@ async def test_qr_switch_retires_old_bot_before_persisting_credentials(tmp_path)
         "client_secret": "new-secret", "sandbox": False, "user_openid": "owner"}))
     service._start_locked = AsyncMock(return_value={})
     await service.qr_poll(session_id="qr")
-    assert seen == [({"enabled": False}, "123456")]
+    assert seen == [({"enabled": False, "retire_inbound": True}, "123456")]
     assert (await service.store.get())["app_id"] == "999999"
+
+@pytest.mark.asyncio
+async def test_configure_after_explicit_stop_still_retires_old_inbound(tmp_path):
+    service = await configured(tmp_path)
+    service.bridge.bound_platform_for_plugin.return_value = None
+    await service.configure(app_id="999999", client_secret="new-secret", sandbox=True,
+                            revision=(await service.store.get())["revision"])
+    service.bridge.bind_plugin_platform.assert_awaited_once_with(
+        PLUGIN_ID, PLATFORM, enabled=False, retire_inbound=True)

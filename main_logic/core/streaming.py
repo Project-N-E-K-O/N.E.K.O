@@ -760,8 +760,9 @@ class StreamingMixin:
                     platform_turn = current_platform_turn(self)
                     trusted_platform = (platform_turn is not None
                                         and platform_turn.output.request_id == message.get("request_id"))
-                    memory_text = (message.get("memory_text") if trusted_platform else
-                                   self._clean_frontend_memory_text(message.get("memory_text")))
+                    memory_text = self._clean_frontend_memory_text(message.get("memory_text"))
+                    if trusted_platform:
+                        memory_text = message.get("memory_text")
                     message_source = str(message.get("source") or "").strip()
                     record_data = memory_text or data
                     # Additional turn context (knowledge/corpus/memory): start parallel retrieval as soon as original user text arrives,

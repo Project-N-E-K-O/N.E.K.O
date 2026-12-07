@@ -246,7 +246,8 @@ async def test_desktop_and_runtime_actually_use_shared_entry(monkeypatch):
             super().__init__(client, messages, **kwargs)
 
     monkeypatch.setattr(desktop, "GenerationStream", ObservedStream)
-    monkeypatch.setattr(runtime, "GenerationStream", ObservedStream)
+    # Runtime imports lazily so loading the package does not initialize LLM SDKs.
+    monkeypatch.setattr("utils.llm_client.generation.GenerationStream", ObservedStream)
     desk_llm = Probe([LLMStreamChunk(content="desktop-reply")])
     scoped = [{"role": "user", "content": "desktop-only"}]
     desk = SimpleNamespace(llm=desk_llm)

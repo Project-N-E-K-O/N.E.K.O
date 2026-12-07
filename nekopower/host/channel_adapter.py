@@ -1245,7 +1245,11 @@ class ExternalChannelAdapter:
     # Plugin <-> Platform 1:1 bindings
     # ------------------------------------------------------------------
 
-    async def bind_plugin_platform(self, plugin_id: str, platform: str, *, enabled: bool = True) -> dict[str, Any]:
+    async def bind_plugin_platform(
+        self, plugin_id: str, platform: str, *, enabled: bool = True, retire_inbound: bool = False,
+    ) -> dict[str, Any]:
+        if retire_inbound and enabled:
+            raise ValueError("retirement_requires_disabled_binding")
         clean_plugin = str(plugin_id or "").strip()
         clean_platform = _normalize_platform(platform)
         if not clean_plugin or not clean_platform:
@@ -1271,6 +1275,23 @@ class ExternalChannelAdapter:
                 "enabled = excluded.enabled, updated_at = excluded.updated_at",
                 (clean_plugin, clean_platform, 1 if enabled else 0, now),
             )
+            if retire_inbound:
+                # Account replacement is not a reconnect. Invalidate durable
+                # leases in the same transaction as disabling the binding/outbox;
+                # old runners fail _require_lease_conn even after re-enabling it.
+                leases = conn.execute(
+                    "SELECT DISTINCT lease_token FROM channel_messages "
+                    "WHERE plugin_id = ? AND status IN ('pending', 'running') AND lease_token != ''",
+                    (clean_plugin,),
+                ).fetchall()
+                for lease in leases:
+                    keep_lease_reservations_conn(conn, lease_token=lease["lease_token"])
+                conn.execute(
+                    "UPDATE channel_messages SET status = 'done', outcome = ?, lease_token = '', "
+                    "lease_host = '', stage = '', next_attempt_at = 0 "
+                    "WHERE plugin_id = ? AND status IN ('pending', 'running')",
+                    (OUTCOME_UNAUTHORIZED, clean_plugin),
+                )
             if not enabled:
                 conn.execute(
                     "UPDATE channel_outbox SET status = 'expired', last_error = 'plugin_disabled' "
@@ -3961,17 +3982,21 @@ class ExternalChannelAdapter:
         """Check native binding, owner DM policy and character immediately before Core."""
         if self._closed:
             return False
-        owner, loaded = await self._live_owner_status(platform, sender_id)
-        if not loaded:
-            return None
-        if not owner:
-            return False
         default = ""
         if self._default_lanlan_provider is not None:
             default = self._default_lanlan_provider()
             if inspect.isawaitable(default):
                 default = await default
             default = str(default or "").strip()
+        epoch_key = (platform, sender_id)
+        epoch = self._owner_unbind_epoch.get(epoch_key, 0)
+        owner, loaded = await self._live_owner_status(platform, sender_id)
+        if self._closed or self._owner_unbind_epoch.get(epoch_key, 0) != epoch:
+            return False
+        if not loaded:
+            return None
+        if not owner:
+            return False
 
         def work(conn):
             # One SQL snapshot after trust/default-character awaits. A disabled
@@ -3989,7 +4014,9 @@ class ExternalChannelAdapter:
                 return False
             return (str(row["lanlan_name"] or "") or default) == character
 
-        return await self._ledger.run(work)
+        authorized = await self._ledger.run(work)
+        return (authorized and not self._closed
+                and self._owner_unbind_epoch.get(epoch_key, 0) == epoch)
 
     async def _channel_is_currently_authorized(
         self,

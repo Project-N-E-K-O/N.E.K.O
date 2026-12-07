@@ -20,6 +20,7 @@ class OwnerDialogueRequest:
     request_id: str
     text: str
     contents: list[dict] = field(default_factory=list)
+    memory_text: str | None = None
 
 
 def outcome(reason="", *, text="", started=False):
@@ -39,7 +40,7 @@ class OwnerDialogueGateway:
         if authorized is not True:
             return outcome("session_busy" if authorized is None else "owner_not_authorized")
         key = (request.character, request.platform, request.sender_id, request.chat_id, request.request_id)
-        fingerprint = hashlib.sha256(json.dumps([request.text, request.contents],
+        fingerprint = hashlib.sha256(json.dumps([request.text, request.contents, request.memory_text],
             ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
         now = time.monotonic()
         for old_key, (_, task, created) in list(self.entries.items()):
@@ -105,9 +106,12 @@ class OwnerDialogueGateway:
                 # PROMPT-INTEGRATION: transport media guidance is transient input;
                 # persona, memory and response orchestration belong to the shared Core.
                 turn_text, turn_images = request.text, []
-                memory_text = request.text
-                if request.contents:
-                    memory_text = "\n".join(str(c.get("text") or "") for c in request.contents).strip()
+                # Canonical words travel independently of optional media metadata,
+                # including reference-only and metadata-budget fallback batches.
+                memory_text = request.memory_text
+                if memory_text is None:
+                    memory_text = ("\n".join(str(c.get("text") or "") for c in request.contents).strip()
+                                   if request.contents else request.text)
                 if len(memory_text) > settings.PLATFORM_CORE_MAX_TEXT_CHARS:
                     return outcome("invalid_core_input")
                 if request.contents:
@@ -116,8 +120,14 @@ class OwnerDialogueGateway:
                     try:
                         media = await self.resolve_media(request.character, request.contents)
                         from utils.tokenize import truncate_to_tokens
-                        speech = [text for group in media["transcripts"] for text in group if text]
-                        resolved_memory_text = "\n".join(filter(None, [memory_text, *speech]))
+                        if len(media["transcripts"]) != len(request.contents):
+                            raise ValueError("invalid_media_transcript_count")
+                        # Preserve message order: a later correction must remain
+                        # later than the voice message it corrects.
+                        words = []
+                        for content, speech in zip(request.contents, media["transcripts"]):
+                            words.extend([str(content.get("text") or ""), *speech])
+                        resolved_memory_text = "\n".join(filter(None, words)).strip()
                         if len(resolved_memory_text) > settings.PLATFORM_CORE_MAX_TEXT_CHARS:
                             return outcome("invalid_core_input")
                         # Accepted words are never charged to the supplemental
@@ -180,7 +190,12 @@ class OwnerDialogueGateway:
                         if (started and manager.session is admitted_session
                                 and self.managers().get(request.character) is manager
                                 and getattr(manager, "_user_session_abandon_epoch", 0) == admitted_epoch):
-                            await manager._finalize_turn_after_emit()
+                            if output.ended.is_set() or admitted_session.is_idle():
+                                await manager._finalize_turn_after_emit()
+                            else:
+                                # Cancellation need not stop an independently
+                                # running provider. Defer renewal until it settles.
+                                manager._turn_wrap_up_owed = True
         except TimeoutError:
             return outcome("core_timeout" if started else "session_busy", started=started)
         except asyncio.CancelledError:

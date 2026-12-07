@@ -165,3 +165,89 @@ async def test_signed_admission_round_trip_rejects_console_and_wrong_path(tmp_pa
             await host.channel_adapter.set_channel_policy(platform=source.platform, external_chat_id="owner",
                 chat_type="dm", authorized=True, lanlan_name="Other")
             assert await main_routes._authorize(request) is False
+
+@pytest.mark.parametrize("stage", ["default", "trust", "sql", "none"])
+async def test_owner_core_authorization_fences_unbind_across_every_await(tmp_path, monkeypatch, stage):
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        args = dict(character="Neko", platform=source.platform, sender_id="owner", chat_id="owner")
+        async def revoke():
+            memory.owner = False
+            await adapter.expire_outbox_for_owner_unbind(source.platform + ":owner")
+        async def default():
+            if stage == "default":
+                await revoke()
+            return "Neko"
+        adapter._default_lanlan_provider = default
+        original_status = adapter._live_owner_status
+        async def status(*args):
+            result = await original_status(*args)
+            if stage == "trust":
+                await revoke()
+            return result
+        monkeypatch.setattr(adapter, "_live_owner_status", status)
+        original_run = host.ledger.run
+        async def run(work, *args, **kwargs):
+            result = await original_run(work, *args, **kwargs)
+            if stage == "sql" and work.__name__ == "work":
+                memory.owner = False
+                adapter._owner_unbind_epoch[(source.platform, "owner")] += 1
+            return result
+        monkeypatch.setattr(host.ledger, "run", run)
+        assert await adapter.authorize_owner_core(**args) is (stage == "none")
+
+
+@pytest.mark.parametrize("retire", [True, False])
+async def test_account_replacement_invalidates_pending_and_running_claims(tmp_path, monkeypatch, retire):
+    import asyncio
+    from unittest.mock import Mock
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        await adapter.set_channel_policy(platform=source.platform, external_chat_id="group", chat_type="group",
+            authorized=True, lanlan_name="Neko", respond_mode="mention_only")
+        entered, release = asyncio.Event(), asyncio.Event()
+        async def generate(**kwargs):
+            entered.set()
+            await release.wait()
+            return DialogueTurnResult(ok=True, fallback=False, text="old account reply")
+        host.channels.run_dialogue_turn = AsyncMock(side_effect=generate)
+        payload = dict(platform=source.platform, chat_type="group", external_chat_id="group",
+                       sender_id="member", text="hello", mentioned=True)
+        assert (await adapter.handle_platform_inbound(source, dict(payload, external_message_id="running")))["accepted"]
+        await asyncio.wait_for(entered.wait(), 5)
+        monkeypatch.setattr(adapter, "_kick_channel", Mock())
+        assert (await adapter.handle_platform_inbound(source, dict(payload, external_message_id="pending")))["accepted"]
+        await adapter.bind_plugin_platform(source.binding_id, source.platform, enabled=False, retire_inbound=retire)
+        await adapter.bind_plugin_platform(source.binding_id, source.platform)
+        release.set()
+        await adapter.drain_pending_dispatches()
+        rows = await host.ledger.run(lambda c: [dict(r) for r in c.execute(
+            "SELECT status, outcome, lease_token FROM channel_messages WHERE external_message_id IN ('running','pending')")])
+        outbox = await host.ledger.run(lambda c: c.execute("SELECT COUNT(*) FROM channel_outbox").fetchone()[0])
+        if retire:
+            assert len(rows) == 2 and all(r["status"] == "done" and r["outcome"] == "unauthorized" and not r["lease_token"] for r in rows)
+            assert outbox == 0
+        else:
+            assert outbox > 0
+
+
+@pytest.mark.parametrize("oversize", [False, True])
+async def test_reference_only_client_sends_canonical_words_outside_media_budget(tmp_path, monkeypatch, oversize):
+    import httpx
+    from types import SimpleNamespace
+    from nekopower.host import platform_core_client as client
+    from config import nekopower_settings as settings
+    post = AsyncMock(return_value=httpx.Response(200, json={"ok": True, "started": True, "text": "reply"},
+        request=httpx.Request("POST", "http://test")))
+    monkeypatch.setattr(client, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    monkeypatch.setattr(client.instance_access, "instance_key", lambda: "test-key")
+    content = {"text": "Yes, that one", "reference": {"text": "somebody else's words"}}
+    if oversize:
+        content["attachments"] = [{"type": "image", "url": "https://example.com/image"}]
+        monkeypatch.setattr(settings, "PLATFORM_MEDIA_WIRE_CHARS", 1)
+    result = await client.run_owner_core_turn(character="Neko", platform="qq_official", sender_id="owner", chat_id="owner",
+        batch=[{"id": 1, "text": 'Yes, that one [reference JSON and guidance]', "content": content}])
+    assert result.ok
+    body = post.call_args.kwargs["json"]
+    assert "contents" not in body
+    assert body["memory_text"] == "Yes, that one"

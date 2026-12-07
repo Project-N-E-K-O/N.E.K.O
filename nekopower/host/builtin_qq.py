@@ -172,12 +172,13 @@ class BuiltinQQ:
             return await self.snapshot()
 
     async def _retire_changed_account(self, current, app_id, revision):
-        """Retire old-bot outbox before credentials change, including after shutdown."""
+        """Retire old-bot inbound leases and outbox before changing credentials."""
         if revision != current["revision"]:
             raise SettingsConflict()
         if current["app_id"] and current["app_id"] != app_id:
-            if await self.bridge.bound_platform_for_plugin(PLUGIN_ID):
-                await self.bridge.bind_plugin_platform(PLUGIN_ID, PLATFORM, enabled=False)
+            # stop() already disables the binding, but its independent channel
+            # runners may still be generating. Retire even an inactive binding.
+            await self.bridge.bind_plugin_platform(PLUGIN_ID, PLATFORM, enabled=False, retire_inbound=True)
 
     async def qr_start(self, *, revision: int) -> dict:
         async with self.lock:

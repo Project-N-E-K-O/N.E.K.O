@@ -46,6 +46,7 @@ class OwnerTextBody(PlatformContentBody):
     chat_id: str = Field(min_length=1, max_length=256)
     request_id: str = Field(min_length=1, max_length=256)
     text: str = Field(min_length=1, max_length=settings.PLATFORM_CORE_MAX_TEXT_CHARS)
+    memory_text: str | None = Field(default=None, max_length=settings.PLATFORM_CORE_MAX_TEXT_CHARS)
 
 
 async def _authorize(body):

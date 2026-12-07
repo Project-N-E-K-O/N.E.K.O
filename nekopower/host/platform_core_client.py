@@ -39,6 +39,9 @@ async def run_owner_core_turn(*, character, platform, sender_id, chat_id, batch)
         logger.warning("[PlatformCore] signing failed: %s", type(exc).__name__)
         return DialogueTurnResult(ok=False, fallback=False, reason="session_busy")
     contents = [item.get("content") or {"text": str(item.get("text") or "")} for item in batch]
+    memory_text = "\n".join(str(c.get("text") or "") for c in contents).strip()
+    if len(memory_text) > settings.PLATFORM_CORE_MAX_TEXT_CHARS:
+        return DialogueTurnResult(ok=False, fallback=False, reason="invalid_core_input")
     has_media = any(c.get("attachments") for c in contents)
     media_fits = (len(contents) <= settings.PLATFORM_MEDIA_MAX_MESSAGES
                   and len(json.dumps(contents, ensure_ascii=False)) <= settings.PLATFORM_MEDIA_WIRE_CHARS)
@@ -50,7 +53,8 @@ async def run_owner_core_turn(*, character, platform, sender_id, chat_id, batch)
         response = await get_internal_http_client().post(
             f"http://127.0.0.1:{MAIN_SERVER_PORT}/internal/platform/dialogue",
             json={"character": character, "platform": platform, "sender_id": sender_id,
-                  "chat_id": chat_id, "request_id": request_id, "text": text, **media_payload},
+                  "chat_id": chat_id, "request_id": request_id, "text": text,
+                  "memory_text": memory_text, **media_payload},
             headers={instance_access.INTERNAL_SERVICE_HEADER: proof},
             timeout=settings.PLATFORM_CORE_HTTP_TIMEOUT_SECONDS,
         )

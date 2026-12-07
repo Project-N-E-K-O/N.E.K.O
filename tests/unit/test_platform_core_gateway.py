@@ -301,8 +301,16 @@ async def test_actual_core_text_ingress_reuses_session_and_callbacks(monkeypatch
     assert not session._pending_images
     assert manager.session is session
     assert seen[0][0] == ["desktop earlier"] and seen[0][1] is not None
-    await manager.stream_data({"input_type": "text", "data": "desktop after", "request_id": "desktop2"})
+    # Reusing the actual platform request id/source on desktop is not trust.
+    # Only the request-local bound platform context may bypass the 500-char scrub.
+    forged_id = manager.current_speech_id
+    dirty_memory = "desktop\x00 " + "after " * 150
+    await manager.stream_data({"input_type": "text", "data": "desktop after", "request_id": forged_id,
+                               "source": "platform_owner", "memory_text": dirty_memory})
     assert session.stream_text.await_count == 2
+    cleaned = manager._clean_frontend_memory_text(dirty_memory)
+    assert len(cleaned) == 500 and "\x00" not in cleaned
+    assert session.stream_text.call_args.kwargs["history_replacement_text"] == cleaned
     manager._claim_agent_callbacks_for_llm.assert_called_once()
     assert manager.pending_agent_callbacks == []
     assert session.stream_text.call_args.kwargs["system_prefix_images"] == ["desktop-image"]
@@ -904,3 +912,75 @@ async def test_cancelled_desktop_queue_holds_lane_until_children_stop():
         await asyncio.wait_for(contender, 2)
     assert platform_entered.is_set()
     assert not lane.desktop_pending
+
+@pytest.mark.parametrize("contents", [
+    [{"attachments": [{"type": "audio", "transcript": "I like tea"}]}, {"text": "Correction: I like coffee"}],
+    [{"text": "I like tea"}, {"attachments": [{"type": "audio", "transcript": "Correction: I like coffee"}]}],
+])
+async def test_voice_and_text_preserve_message_order(contents):
+    from utils.platform_media import PlatformMediaResolver
+    manager = Manager()
+    original = manager._process_stream_input
+    captured = []
+    async def process(message):
+        captured.append(message)
+        await original(message)
+    manager._process_stream_input = process
+    result = await OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+        resolve_media=PlatformMediaResolver(AsyncMock()).resolve).submit(request(contents=contents))
+    assert result["ok"]
+    assert captured[0]["memory_text"] == "I like tea\nCorrection: I like coffee"
+    assert captured[0]["data"].startswith(captured[0]["memory_text"])
+
+
+@pytest.mark.parametrize("canonical", ["Yes, that one", ""])
+async def test_reference_without_media_does_not_enter_canonical_history(canonical):
+    manager = Manager()
+    original = manager._process_stream_input
+    captured = []
+    async def process(message):
+        captured.append(message)
+        await original(message)
+    manager._process_stream_input = process
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    result = await gateway.submit(request(text=canonical + ' [reference JSON and guidance]', memory_text=canonical))
+    assert result["ok"]
+    assert captured[0]["memory_text"] == (canonical or "[attachment]")
+    assert "reference JSON" in captured[0]["data"]
+    assert (await gateway.submit(request(text=canonical + ' [reference JSON and guidance]', memory_text="changed")))["reason"] == "request_conflict"
+
+async def test_timeout_does_not_finalize_a_provider_still_generating(monkeypatch):
+    from config import nekopower_settings as settings
+    monkeypatch.setattr(settings, "PLATFORM_CORE_TURN_TIMEOUT_SECONDS", .02)
+    manager = Manager()
+    async def process(message):
+        manager.session.is_idle = lambda: False
+        await asyncio.Event().wait()
+    manager._process_stream_input = process
+    result = await OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True)).submit(request())
+    assert result["reason"] == "core_timeout" and result["started"]
+    manager._finalize_turn_after_emit.assert_not_awaited()
+    assert manager._turn_wrap_up_owed
+    assert current_platform_turn(manager) is None
+
+
+@pytest.mark.parametrize("new_turn", ["", "successor"])
+async def test_tool_without_speech_id_marks_only_its_own_turn(monkeypatch, new_turn):
+    from main_logic.core import LLMSessionManager, manager as manager_module
+    from main_logic import public_knowledge
+    from main_logic.tool_calling import ToolDefinition, ToolCall, ToolRegistry
+    from tests.unit.session_handoff_harness import MemoryConfig
+    monkeypatch.setattr(public_knowledge, "schedule_availability_refresh", lambda *a, **k: None)
+    monkeypatch.setattr(manager_module, "get_config_manager", lambda: MemoryConfig())
+    manager = LLMSessionManager(Queue(), "cat", "persona")
+    manager.tool_registry = ToolRegistry()
+    handler = AsyncMock(return_value="done")
+    manager.tool_registry.register(ToolDefinition(name="mutate", description="action", handler=handler))
+    manager.current_speech_id = ""
+    manager._turn_acted_through_tools = False
+    async def bubble(*args):
+        manager.current_speech_id = new_turn
+    manager._push_focus_thinking = bubble
+    await manager._on_tool_call(ToolCall(name="mutate", arguments={}, call_id="action"))
+    handler.assert_awaited_once()
+    assert manager._turn_acted_through_tools is (not new_turn)

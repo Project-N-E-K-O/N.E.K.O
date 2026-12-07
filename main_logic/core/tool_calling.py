@@ -377,9 +377,9 @@ class ToolCallingMixin:
             return self._denied_dialogue_tool_result(call)
         if provisional_entry is not None and call.name not in self_marking_names:
             self._turn_provisional_acts.discard(provisional_entry)
-            if fallback_turn_id in self._toolkit_turn_lineage(
-                str(getattr(self, "current_speech_id", "") or "")
-            ):
+            current_turn = str(getattr(self, "current_speech_id", "") or "")
+            if ((not fallback_turn_id and not current_turn)
+                    or fallback_turn_id in self._toolkit_turn_lineage(current_turn)):
                 self._turn_acted_through_tools = True
         if call.reply_owner is not None:
             from main_logic.reply_tail import reply_tail_registry

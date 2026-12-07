@@ -82,12 +82,6 @@ from nekopower.runtime.loop.tools import AgentTool
 from nekopower.runtime.protocol import ModelConfig
 from nekopower.runtime.tools.base import INVALID_ARGUMENTS_KEY
 
-from utils.llm_client.generation import (
-    GenerationCancelled as _Aborted,
-    GenerationIdleTimeout as _StreamIdleTimeoutError,
-    GenerationStream,
-)
-
 logger = logging.getLogger(__name__)
 
 # Backstop on a single text part of a request. Context management keeps the
@@ -383,6 +377,8 @@ _RETRY_AFTER_PATTERNS = re.compile(
 
 def _is_transient_stream_drop(exc: BaseException) -> bool:
     """Whether ``exc`` indicates a transport drop or stall mid-stream."""
+    from utils.llm_client.generation import GenerationIdleTimeout as _StreamIdleTimeoutError
+
     if isinstance(exc, (_StreamIdleTimeoutError, ConnectionError, TimeoutError, asyncio.TimeoutError, EOFError)):
         return True
     for cls in type(exc).__mro__:
@@ -447,6 +443,8 @@ def _retry_delay(attempt: int, exc: BaseException) -> float:
 
 
 async def _sleep_cancellable(seconds: float, signal: CancellationToken | None) -> None:
+    from utils.llm_client.generation import GenerationCancelled as _Aborted
+
     if seconds <= 0:
         return
     loop = asyncio.get_running_loop()
@@ -1072,6 +1070,8 @@ _SERVER_ERROR_RE = re.compile(
 
 def classify_model_error(exc: BaseException | str, status_code: int | None = None) -> ErrorKind:
     """Classify a model/transport failure into a structured ``ErrorKind``."""
+    from utils.llm_client.generation import GenerationIdleTimeout as _StreamIdleTimeoutError
+
     if isinstance(exc, ContextOverflowError):
         return "context_overflow"
     code = status_code
@@ -2141,6 +2141,12 @@ class LLMClientProvider:
         track_fallback_state: bool = False,
         used_fallback_out: list[bool] | None = None,
     ) -> AsyncIterator[AssistantMessageEvent]:
+        from utils.llm_client.generation import (
+            GenerationCancelled as _Aborted,
+            GenerationIdleTimeout as _StreamIdleTimeoutError,
+            GenerationStream,
+        )
+
         from config.nekopower_settings import (
             TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS,
             TASK_AGENT_STREAM_MAX_RETRIES,
