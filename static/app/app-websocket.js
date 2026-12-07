@@ -1877,12 +1877,33 @@
             && window._realisticGeminiBuffer.trim().length > 0;
     }
 
+    function normalizePartialPolicyRequestId(requestId) {
+        if (requestId === undefined || requestId === null) return '';
+        var normalized = String(requestId).trim();
+        return normalized || '';
+    }
+
     function clearPendingPartialPolicyStatus() {
         var pending = S._pendingPartialPolicyNotice;
         if (pending && pending.timer) {
             clearTimeout(pending.timer);
         }
         S._pendingPartialPolicyNotice = null;
+    }
+
+    function clearPendingPartialPolicyStatusForRequest(requestId) {
+        var normalizedRequestId = normalizePartialPolicyRequestId(requestId);
+        if (!normalizedRequestId) {
+            return;
+        }
+        if (normalizePartialPolicyRequestId(S.assistantTurnRequestId) === normalizedRequestId) {
+            S.assistantTurnRequestId = null;
+        }
+        var pending = S._pendingPartialPolicyNotice;
+        if (!pending || !pending.requestId || pending.requestId !== normalizedRequestId) {
+            return;
+        }
+        clearPendingPartialPolicyStatus();
     }
 
     function flushPendingPartialPolicyStatus(forceOnVersionMismatch) {
@@ -1904,7 +1925,7 @@
         return true;
     }
 
-    function schedulePartialPolicyStatusMessage(text) {
+    function schedulePartialPolicyStatusMessage(text, requestId) {
         if (!text) return;
         clearPendingPartialPolicyStatus();
         if (!hasPendingRealisticOutputBacklog()) {
@@ -1912,6 +1933,9 @@
             return;
         }
         var version = window._realisticGeminiVersion || 0;
+        var ownerRequestId = normalizePartialPolicyRequestId(requestId)
+            || normalizePartialPolicyRequestId(S.assistantTurnRequestId)
+            || '';
         var scheduleCheckTimer = function () {
             var pending = S._pendingPartialPolicyNotice;
             if (!pending || pending.version !== version) {
@@ -1931,6 +1955,7 @@
         S._pendingPartialPolicyNotice = {
             text: text,
             version: version,
+            requestId: ownerRequestId,
             timer: timer
         };
     }
@@ -2271,6 +2296,7 @@
         S.assistantSpeechActiveTurnId = null;
         S.assistantTurnId = null;
         window._nekoAssistantTurnId = null;
+        S.assistantTurnRequestId = null;
         S.assistantTurnCompletedId = null;
         S.assistantTurnSettledId = null;
         S.assistantTurnCompletionSource = null;
@@ -2326,6 +2352,7 @@
         window.currentGeminiMessage = null;
         window.currentTurnGeminiBubbles = [];
         window.realisticGeminiCurrentTurnId = null;
+        S.assistantTurnRequestId = null;
         clearPendingPartialPolicyStatus();
         logAssistantLifecycle('stopAssistantTextOutputOnSessionEnd', {
             source: source || 'session_end'
@@ -3825,11 +3852,15 @@
                         S.lastVoiceUserMessage = null;
                         S.lastVoiceUserMessageTime = 0;
                     }
+                    var assistantResponseRequestId = resolveAssistantRequestId(response.request_id, assistantResponseMeta);
                     if (isNewMessage || sealedContinuation) {
                         S.assistantTurnId = null;
                         window._nekoAssistantTurnId = null;
+                        S.assistantTurnRequestId = assistantResponseRequestId || null;
                         S.assistantPendingTurnServerId = normalizeAssistantTurnId(response.turn_id);
                         S.assistantTurnAwaitingBubble = true;
+                    } else if (!S.assistantTurnRequestId && assistantResponseRequestId) {
+                        S.assistantTurnRequestId = assistantResponseRequestId;
                     }
                     if (!S.assistantTurnId
                             && S.assistantTurnAwaitingBubble
@@ -3918,6 +3949,7 @@
                     emitAssistantSpeechCancel('response_discarded');
                     S.assistantTurnId = null;
                     window._nekoAssistantTurnId = null;
+                    S.assistantTurnRequestId = null;
                     clearPendingAssistantTurnStart();
                     // will_retry 时后端会再发一次 LLM 请求，对外仍然是"这一轮还在跑"——
                     // 但上面的 clearPendingAssistantTurnStart 已经把 awaitingBubble /
@@ -5030,7 +5062,7 @@
                             clearPendingPartialPolicyStatus();
                             appendAssistantStatusMessage(translatedMessage);
                         } else {
-                            schedulePartialPolicyStatusMessage(translatedMessage);
+                            schedulePartialPolicyStatusMessage(translatedMessage, response.request_id);
                         }
                     }
 
@@ -6123,11 +6155,12 @@
 
                 // -------- system turn abandoned --------
                 // The reply to this request was interrupted: release only what was
-                // held for that request (rollback draft, last-submitted marker).
+                // held for that request (rollback draft, last-submitted marker,
+                // deferred partial policy notice).
                 // Never seal a bubble here; the interrupting turn owns the current one.
                 } else if (response.type === 'system' && response.data === 'turn abandoned') {
                     clearPendingRollbackForRequest(response.request_id);
-                    clearPendingPartialPolicyStatus();
+                    clearPendingPartialPolicyStatusForRequest(response.request_id);
 
                 // -------- system turn end (agent_callback — no proactive chat) --------
                 } else if (response.type === 'system' && response.data === 'turn end agent_callback') {
@@ -6168,6 +6201,7 @@
                         logAssistantLifecycle('ws:turn_end_agent_callback:clear_pending');
                     }
                     clearPendingAssistantTurnStart();
+                    S.assistantTurnRequestId = null;
 
                     // 主动消息 / 热切换回调也产生了 AI 文本（来自 send_lanlan_response），
                     // 与正常 'turn end' 走同一套收尾（emotion + 字幕）。music 关闭——
@@ -6216,6 +6250,7 @@
                         logAssistantLifecycle('ws:turn_end:clear_pending');
                     }
                     clearPendingAssistantTurnStart();
+                    S.assistantTurnRequestId = null;
 
                     // Emotion analysis & subtitle on turn completion —— 与
                     // agent_callback 路径共用 finalizeAssistantTurn；正常轮启用 music。
