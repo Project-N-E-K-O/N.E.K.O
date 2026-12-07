@@ -336,7 +336,12 @@
             else if (event.key === 'Home') next = 0;
             else if (event.key === 'End') next = list.length - 1;
             else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); return; }
-            else if (event.key === 'Tab') { close(false); return; }
+            else if (event.key === 'Tab') {
+                // 从框接着往前或往后走：列表正在退场，焦点不能还留在里面
+                try { trigger.focus({ preventScroll: true }); } catch (_) {}
+                close(false);
+                return;
+            }
             else return;
             event.preventDefault();
             event.stopPropagation();
@@ -352,9 +357,19 @@
             document.removeEventListener('keydown', onKey, true);
             window.removeEventListener('scroll', onScroll, true);
             window.removeEventListener('resize', onResize);
+            // 退场动画期间选项还在页面上：不再接受焦点和点击
+            leaving.inert = true;
             playLeave(leaving, () => leaving.remove());
             if (returnFocus) { try { trigger.focus({ preventScroll: true }); } catch (_) {} }
         }
+
+        // 列表开着时程序改了值：选中标记跟着挪，免得回车又选回旧值
+        const markSelected = () => {
+            if (!menu) return;
+            Array.from(menu.querySelectorAll('.nk-select__option')).forEach((option, index) => {
+                option.setAttribute('aria-selected', items[index] && items[index].value === current ? 'true' : 'false');
+            });
+        };
 
         const choose = (value) => {
             const changed = value !== current;
@@ -404,6 +419,7 @@
                 attachMarquee(text, option);
                 option.addEventListener('click', (event) => {
                     event.stopPropagation();
+                    if (!menu || !menu.contains(option)) return;
                     choose(item.value);
                 });
                 menu.appendChild(option);
@@ -434,7 +450,7 @@
         return {
             element: trigger,
             getValue() { return current; },
-            setValue(value) { current = value; paint(); },
+            setValue(value) { current = value; paint(); markSelected(); },
             setOptions(next) { items = Array.isArray(next) ? next.slice() : []; close(false); paint(); },
             setDisabled(disabled) { trigger.disabled = !!disabled; if (disabled) close(false); }
         };
@@ -825,7 +841,8 @@
         };
         root.addEventListener('pointerdown', (event) => {
             if (event.pointerType === 'mouse' && event.button !== 0) return;
-            drag = { id: event.pointerId, from: current };
+            // 第二根手指接管时沿用拖动前的值：取消要回到的是存着的值，不是上一根手指的预览
+            drag = { id: event.pointerId, from: drag ? drag.from : current };
             try { root.setPointerCapture(event.pointerId); } catch (_) {}
             root.setAttribute('data-dragging', 'true');
             preview(indexAt(event.clientX));
@@ -861,7 +878,8 @@
         return {
             element: root,
             // 程序改值：不触发 onChange（那是给用户操作用的）
-            setValue(value) { current = value; render(); },
+            // 拖动途中存着的值变了：取消时回到新值
+            setValue(value) { current = value; if (drag) drag.from = value; render(); },
             getValue() { return current; },
             // 当前值是不是正好落在某一档上
             isPreset() { return values.indexOf(current) !== -1; }

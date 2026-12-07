@@ -645,6 +645,8 @@ Object.assign(AvatarButtonMixin.methods, {
             btn.addEventListener('keydown', (e) => {
                 if (e.key !== 'Enter' && e.key !== ' ') return;
                 e.preventDefault();
+                // 按住不放的自动重复不算：否则面板会跟着一开一关
+                if (e.repeat) return;
                 btn.click();
             });
 

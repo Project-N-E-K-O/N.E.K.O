@@ -222,7 +222,10 @@ def test_standalone_hub_page_uses_the_same_production_assets():
 
 def test_hub_styles_include_dark_responsive_and_reduced_motion_states():
     source = (ROOT / "static" / "css" / "social-hub.css").read_text(encoding="utf-8")
-    assert '[data-theme="dark"] .neko-social-hub-panel' in source
+    # Night colours come from theme variables re-bound on the panel, so the
+    # dark block sets variables instead of restyling the panel selector.
+    assert '[data-theme="dark"] {' in source
+    assert ".neko-social-hub-panel,\n.neko-social-hub-presence-menu {\n  /*" in source
     assert "@media (max-width: 520px)" in source
     assert "@media (prefers-reduced-motion: reduce)" in source
 

@@ -19,11 +19,11 @@ const re = new RegExp(suffix);
     const group = files.slice(i, i + per);
     const html = `<html><body style="margin:0;background:#888;font:600 15px/1.2 sans-serif">
       <div style="display:grid;grid-template-columns:repeat(${cols},${cellW}px);gap:8px;padding:8px">
-      ${group.map((f) => `<div style="position:relative;background:#fff"><img src="file:///${path.join(shotDir, f).replace(/\\/g, '/')}" style="width:${cellW}px;display:block"><div style="position:absolute;left:0;top:0;background:#e11;color:#fff;padding:3px 8px">${f.replace(/\.png$/, '')}</div></div>`).join('')}
+      ${group.map((f) => `<div style="position:relative;background:#fff"><img src="${require('url').pathToFileURL(path.resolve(shotDir, f)).href}" style="width:${cellW}px;display:block"><div style="position:absolute;left:0;top:0;background:#e11;color:#fff;padding:3px 8px">${f.replace(/\.png$/, '')}</div></div>`).join('')}
       </div></body></html>`;
     const tmp = path.join(outDir, `_tmp_${prefix}.html`);
     fs.writeFileSync(tmp, html);
-    await page.goto('file:///' + tmp.replace(/\\/g, '/'));
+    await page.goto(require('url').pathToFileURL(path.resolve(tmp)).href);
     await page.waitForTimeout(400);
     idx += 1;
     const out = path.join(outDir, `${prefix}-${String(idx).padStart(2, '0')}.jpg`);

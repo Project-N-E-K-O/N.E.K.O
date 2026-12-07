@@ -2422,7 +2422,10 @@
                     // 等应答的工夫又听得见了：不关
                     if (deps.isSilent() !== true) return null;
                     return deps.request('POST', { muted: true }).then(function (saved) {
-                        if (saved) deps.setOwned(true);
+                        if (!saved) return null;
+                        deps.setOwned(true);
+                        // 请求在路上时别的窗口取消了静音：那边看到还没记账就没去恢复，这里记完账再对一次
+                        return deps.isSilent() === true ? null : step();
                     });
                 });
             }

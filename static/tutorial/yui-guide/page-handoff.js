@@ -1021,7 +1021,10 @@
             return Promise.resolve(false);
         }
 
-        if (popup.style.display === 'flex') {
+        // 教程开始前就开着的面板可能还是快捷那一套：交给 showPopup 换成教程要的布局再定位
+        var staleLayout = typeof manager.isSettingsPopupLayoutStale === 'function'
+            && manager.isSettingsPopupLayoutStale(popup);
+        if (popup.style.display === 'flex' && !staleLayout) {
             return waitForPopupPositioned('settings', prefix);
         }
 

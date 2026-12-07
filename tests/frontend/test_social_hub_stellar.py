@@ -190,7 +190,8 @@ def _hub_look(page: Page) -> dict:
             // A friend row, not the smaller "people you may know" rows above it.
             const name = style('.neko-social-hub-friend:not(.neko-social-hub-recommendation) .neko-social-hub-name');
             const probe = document.createElement('i');
-            document.body.appendChild(probe);
+            // Inside the panel: it re-binds --nk-ink and --nk-primary-ink for the sky glass.
+            document.querySelector('.neko-social-hub-panel').appendChild(probe);
             const resolved = (token) => { probe.style.color = `var(${token})`; return getComputedStyle(probe).color; };
             return {
                 panelFont: first(panel.fontFamily) === first(root.getPropertyValue('--nk-font')),

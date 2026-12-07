@@ -397,7 +397,7 @@
             get: () => (has(widget(), 'isEnabled') ? widget().isEnabled() === true : false),
             set: (value) => {
                 if (!has(widget(), 'setEnabled')) return false;
-                return Promise.resolve(widget().setEnabled(value === true)).then(() => true);
+                return Promise.resolve(widget().setEnabled(value === true)).then((ok) => ok !== false);
             }
         },
         edgePeekStealthEnabled: {
@@ -406,7 +406,7 @@
             get: () => (has(widget(), 'isStealthEnabled') ? widget().isStealthEnabled() === true : false),
             set: (value) => {
                 if (!has(widget(), 'setStealthEnabled')) return false;
-                return Promise.resolve(widget().setStealthEnabled(value === true)).then(() => true);
+                return Promise.resolve(widget().setStealthEnabled(value === true)).then((ok) => ok !== false);
             }
         },
 

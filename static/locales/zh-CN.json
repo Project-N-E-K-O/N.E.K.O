@@ -8569,7 +8569,7 @@
             "privacy": {
                 "screenGroup": "屏幕",
                 "screenWatchHint": "她能看到你的屏幕，知道你在用哪个窗口",
-                "maskHint": "发给模型前先把聊天记录涂掉",
+                "maskHint": "尽量涂掉聊天记录再发给模型，涂不上就原样发出，输入框不涂",
                 "localSaveHint": "手动截的图同时存一份到图片文件夹",
                 "voiceIdentityHint": "让她认得出你的声音"
             },

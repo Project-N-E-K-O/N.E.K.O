@@ -8569,7 +8569,7 @@
             "privacy": {
                 "screenGroup": "Tela",
                 "screenWatchHint": "Ela vê sua tela e a janela ativa",
-                "maskHint": "Cobre o chat antes de enviar ao modelo",
+                "maskHint": "Tenta cobrir o chat antes de enviar, se não conseguir envia como está e deixa a caixa de texto visível",
                 "localSaveHint": "Copia suas capturas em Imagens",
                 "voiceIdentityHint": "Para ela reconhecer sua voz"
             },

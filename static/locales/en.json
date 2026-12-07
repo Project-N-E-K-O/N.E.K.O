@@ -8569,7 +8569,7 @@
             "privacy": {
                 "screenGroup": "Screen",
                 "screenWatchHint": "She can see your screen and active window",
-                "maskHint": "Masks the chat log before it is sent",
+                "maskHint": "Tries to mask the chat log before sending, sends the frame as is when it can't, and leaves the input box visible",
                 "localSaveHint": "Also saves your screenshots to Pictures",
                 "voiceIdentityHint": "Lets her recognize your voice"
             },

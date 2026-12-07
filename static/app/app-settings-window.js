@@ -129,7 +129,10 @@
             applyTheme(snapshot);
             state.sectionRequest = snapshot.sectionRequest;
             return waitForI18n().then(() => snapshot);
-        }).then((snapshot) => {
+        }).then((first) => {
+            // 等翻译的工夫壳可能又推了新快照（要换分区）：按最新的那份打开
+            const snapshot = (typeof provider.getSnapshot === 'function' && provider.getSnapshot()) || first;
+            state.sectionRequest = snapshot.sectionRequest;
             const section = sectionFromHash() || knownSection(snapshot.section) || 'chat';
             listen();
             open(section);

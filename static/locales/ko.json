@@ -8569,7 +8569,7 @@
             "privacy": {
                 "screenGroup": "화면",
                 "screenWatchHint": "화면과 사용 중인 창을 그녀가 볼 수 있어요",
-                "maskHint": "보내기 전에 채팅 기록을 가려요",
+                "maskHint": "보내기 전에 채팅 기록을 최대한 가리고, 못 가리면 그대로 보내며, 입력창은 가리지 않아요",
                 "localSaveHint": "찍은 스크린샷을 사진 폴더에도 저장",
                 "voiceIdentityHint": "당신의 목소리를 알아볼 수 있게 해요"
             },

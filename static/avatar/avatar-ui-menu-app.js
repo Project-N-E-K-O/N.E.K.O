@@ -490,8 +490,11 @@
                     if (action !== 'copy') {
                         if (typeof answer.hosts === 'string') state.hosts = answer.hosts;
                         state.managedKey = answer.managedKey === true;
-                        state.loaded = true;
-                        if (action !== 'rotate') field.setValue(state.hosts);
+                        // 换密钥的答复里没有域名列表：没读到过列表就别把空表单放开（保存会整份盖掉已有域名）
+                        if (action !== 'rotate') {
+                            state.loaded = true;
+                            field.setValue(state.hosts);
+                        }
                     }
                     if (DONE[action]) status.show('ok', K + DONE[action][0], DONE[action][1]);
                 } else if (answer.error_code !== 'cancelled') {

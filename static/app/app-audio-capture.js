@@ -3990,6 +3990,8 @@ if (typeof micPopup.__nekoMicScrollbarCleanup === 'function') {
                     window.removeEventListener(entry[0], entry[1]);
                 });
                 voiceWindowListeners = [];
+                // 音量控件只在下一次音量通知时才发现自己被拿掉了：这里直接退订
+                if (typeof speakerVolumeControl.dispose === 'function') speakerVolumeControl.dispose();
                 stopMicPopupLayoutTracking();
                 // Tear down the shared action state as well as its DOM. This
                 // clears an old render's pending hover-collapse timer so it

@@ -8569,7 +8569,7 @@
             "privacy": {
                 "screenGroup": "画面",
                 "screenWatchHint": "画面と、使っているウィンドウが彼女に見えます",
-                "maskHint": "送信前にチャットを隠します",
+                "maskHint": "送信前にチャット履歴をできるだけ隠し、隠せないときはそのまま送り、入力欄は隠しません",
                 "localSaveHint": "手動で撮った画像をピクチャにも保存",
                 "voiceIdentityHint": "あなたの声を聞き分けられるようにします"
             },

@@ -36,7 +36,7 @@ const seedAll = JSON.parse(fs.readFileSync(path.join(__dirname, 'ls-seed.json'),
       const page = await ctx.newPage();
       const log = [];
       if (item.injectCompact) {
-        await page.route((u) => u.pathname === item.url, async (route) => {
+        await page.route((u) => u.pathname === item.url.split('?')[0], async (route) => {
           const resp = await route.fetch();
           let body = await resp.text();
           body = body.replace('<body class="subtitle-web-host"', '<body class="subtitle-web-host" data-initial-chat-surface-mode="compact"');

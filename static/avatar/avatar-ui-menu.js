@@ -130,7 +130,9 @@
             const rowOpts = {
                 key: opts.key,
                 titleKey: config.labelKey, title: config.label,
-                hintKey: opts.hintKey || config.tooltipKey || '', hint: opts.hint || ''
+                hintKey: opts.hintKey || config.tooltipKey || '', hint: opts.hint || '',
+                // 有自己的一行说明时，旧开关的完整说明放进鼠标移上去的提示，不丢
+                tipKey: opts.hintKey && config.tooltipKey ? config.tooltipKey : ''
             };
             return opts.variant === 'master' ? switchRow(rowOpts) : checkCell(rowOpts);
         }
@@ -349,6 +351,10 @@
             // 存着的值可能在滑条默认范围之外（比如她自己把间隔调成了 5 秒），放宽范围如实显示，不改它
             slider.min = String(Math.min(opts.min, Number.isFinite(current) ? current : opts.min));
             slider.max = String(Math.max(opts.max, Number.isFinite(current) ? current : opts.max));
+            // 存着的值不在格点上（比如 47 秒）：步长放到 1，免得浏览器把它吸到最近的格点显示成近似值
+            const step = opts.step || 1;
+            const onGrid = !Number.isFinite(current) || Math.abs((current - Number(slider.min)) / step - Math.round((current - Number(slider.min)) / step)) < 1e-9;
+            slider.step = String(onGrid ? step : 1);
             if (Number.isFinite(current)) control.setValue(current);
             control.refresh();
             value.textContent = format(Number(slider.value));
@@ -712,10 +718,18 @@
         // 显示读全局变量，切换时去点快捷面板里那个，副作用只走一处。
         // 独立的设置窗口里没有快捷面板：直接按 opts.key 写
         return switchRow(Object.assign({}, opts, {
-            set: () => {
+            set: (next) => {
                 const legacy = document.getElementById(`${prefix}-toggle-${legacyId}`);
-                if (legacy) { legacy.click(); return undefined; }
-                return sset(opts.key, !sget(opts.key));
+                const checkbox = document.getElementById(`${prefix}-${legacyId}`);
+                if (legacy && checkbox) {
+                    // 快捷面板关着的时候别处改过这项，隐藏的旧勾选可能还是旧值；
+                    // 先对齐到当前值再点，点完才一定落到 next，副作用仍只走旧开关那一处
+                    const inverted = checkbox.dataset.nekoInverted === 'true';
+                    checkbox.checked = inverted ? next : !next;
+                    legacy.click();
+                    return undefined;
+                }
+                return sset(opts.key, !!next);
             }
         }));
     }
@@ -1278,14 +1292,30 @@
         syncAsr();
         // 线路能不能用独立识别、通话状态、别的窗口改了偏好，都可能在窗口开着的时候变：跟着重画。窗口关了就不再听
         const ASR_EVENTS = ['voice-input-lifecycle-changed', 'neko:voice-session-started', 'neko:core-api-capability-changed', 'neko:conversation-settings-hydrated', 'neko:voice-settings-pending-changed'];
+        // 独立设置窗里这些值由壳异步写回、整份推快照：读写层的通知也要跟着重画（本地识别那一项在不在也靠这里）
+        const ASR_KEYS = ['asrState', 'independentAsrEnabled', 'independentAsrProviderPreference', 'voiceInputResourceOptimizationEnabled'];
+        let offAsrStore = null;
         const onAsrEvent = () => {
             if (!asr.isConnected) {
                 ASR_EVENTS.forEach((type) => window.removeEventListener(type, onAsrEvent));
+                if (offAsrStore) { offAsrStore(); offAsrStore = null; }
                 return;
             }
             syncAsr();
         };
         ASR_EVENTS.forEach((type) => window.addEventListener(type, onAsrEvent));
+        if (store() && typeof store().subscribe === 'function') {
+            // 卡片是先建好、紧接着才放进页面的；过了这一拍还不在页面上，就是窗口已经关了
+            let placed = false;
+            setTimeout(() => { placed = true; }, 0);
+            offAsrStore = store().subscribe((detail) => {
+                if (!asr.isConnected) {
+                    if (placed) onAsrEvent();
+                    return;
+                }
+                if (!detail || !detail.key || ASR_KEYS.includes(detail.key)) syncAsr();
+            });
+        }
         // 这条线路用不用得上独立识别，以后端现在的回答为准（页面缓存可能还没查到）：让读写层去问一次
         if (store()) {
             store().read().then(() => { if (asr.isConnected) syncAsr(); }).catch(() => {});
@@ -1541,7 +1571,7 @@
             labelKey: 'settings.toggles.captureSelfUiMask',
             tooltipKey: 'settings.toggles.captureSelfUiMaskTooltip',
             storageKey: 'captureSelfUiMaskEnabled'
-        }, { key: 'captureSelfUiMaskEnabled', hintKey: 'avatarMenu.settings.privacy.maskHint', hint: '发给模型前先把聊天记录涂掉' }));
+        }, { key: 'captureSelfUiMaskEnabled', hintKey: 'avatarMenu.settings.privacy.maskHint', hint: '尽量涂掉聊天记录再发给模型，涂不上就原样发出，输入框不涂' }));
         const localSave = legacyToggle(manager, prefix, {
             id: 'screenshot-local-save',
             label: tr('settings.toggles.screenshotLocalSave', '保存截图到本地'),

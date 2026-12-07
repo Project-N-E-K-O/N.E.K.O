@@ -486,7 +486,12 @@ class SocialHubPresenceBrowserTests(unittest.TestCase):
     def test_animation_completion_keeps_menu_attached_to_current_anchor(self):
         self.page.emulate_media(reduced_motion='no-preference')
         self.open_menu()
-        self.page.wait_for_timeout(220)
+        # The panel's entrance length comes from the motion tokens: wait for it to end, not a fixed time.
+        self.page.evaluate('''async () => {
+            const panel = document.querySelector('.neko-social-hub-panel');
+            await Promise.all(panel.getAnimations().filter(a => !a.effect.pseudoElement).map(a => a.finished));
+            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        }''')
         self.assert_options_hit_test()
         self.assertTrue(self.page.evaluate('''() => {
             const a=document.querySelector('.neko-social-hub-presence-picker').getBoundingClientRect();

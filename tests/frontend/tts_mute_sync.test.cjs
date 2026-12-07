@@ -154,11 +154,32 @@ test('quick mute then unmute is sent in order, one request at a time', async () 
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(world.calls, ['GET', 'POST {"muted":true}']);
     world.gates.shift()();           // POST true lands
-    await first;
     await new Promise((resolve) => setImmediate(resolve));
     assert.deepEqual(world.calls, ['GET', 'POST {"muted":true}', 'POST {"muted":false}']);
     world.gates.shift()();
+    await first;
     await second;
+    assert.deepEqual(world.calls, ['GET', 'POST {"muted":true}', 'POST {"muted":false}']);
+    assert.equal(world.backendMuted, false);
+    assert.equal(world.owned, false);
+});
+
+test('another window unmuting while the mute is still out gets synthesis restored here', async () => {
+    // That window saw nothing owned yet, so it sent nothing; this window settles it after recording ownership.
+    const world = fixture({ gated: true });
+    world.silent = true;
+    const done = world.sync();
+    await Promise.resolve();
+    await Promise.resolve();
+    world.gates.shift()();           // GET answered: not muted
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(world.calls, ['GET', 'POST {"muted":true}']);
+    world.silent = false;            // the shared volume changed under it; no sync() from this window
+    world.gates.shift()();           // POST true lands
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(world.calls, ['GET', 'POST {"muted":true}', 'POST {"muted":false}']);
+    world.gates.shift()();
+    await done;
     assert.equal(world.backendMuted, false);
     assert.equal(world.owned, false);
 });

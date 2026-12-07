@@ -11,7 +11,7 @@ const { chromium } = require(require("path").join(__dirname, "..", "..", "..", "
   for (const s of shots) {
     const i = s.indexOf('='); const name = s.slice(0, i); let query = s.slice(i + 1); let full = false;
     if (query.endsWith('!full')) { full = true; query = query.slice(0, -5); }
-    await page.goto('file:///' + file.split(String.fromCharCode(92)).join('/') + (query ? '?' + query : ''));
+    await page.goto(require('url').pathToFileURL(path.resolve(file)).href + (query ? '?' + query : ''));
     await page.waitForTimeout(700);
     await page.evaluate(() => document.fonts.ready); await page.waitForTimeout(1500); await page.evaluate(() => document.fonts.ready);   // 等在线字体
     await page.screenshot({ path: path.join(outDir, name + '.png'), fullPage: full });

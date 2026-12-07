@@ -515,10 +515,12 @@
   border-radius: var(--nk-r-popup);
   box-shadow: var(--nk-shadow-2);
   cursor: default !important;
-  /* 面板自己不裁切：顶边的猫耳伸在外面。窗口太矮装不下时，滚动的是里面的 .nk-quick */
-  overflow: visible !important; flex-direction: column !important; align-items: stretch !important;
+  flex-direction: column !important; align-items: stretch !important;
   --nk-ears-fill: var(--nk-menu-glass-flat);   /* 猫耳长在面板的上边：里面是晴空上端的颜色，边是面板的描边 */
 }
+/* 快捷那一套面板自己不裁切：顶边的猫耳伸在外面。窗口太矮装不下时，滚动的是里面的 .nk-quick。
+   教程里那套旧菜单没有这层滚动区，照旧由外壳限高滚动 */
+.nk-orbs-host [id$="-popup-settings"][data-neko-settings-layout="quick"] { overflow: visible !important; }
 .nk.nk-quick {
   display: flex; flex-direction: column; gap: 12px;
   flex: 1 1 auto; min-height: 0; overflow: hidden auto;
