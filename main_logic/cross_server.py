@@ -111,6 +111,22 @@ def _snapshot_settings_write_generation(lanlan_name: str | None = None) -> int |
         return None
 
 
+def _builtin_toolkit_available(lanlan_name: str) -> bool:
+    """Whether her toolkit is the built-in one (not disabled, no plugin holding the name).
+
+    Unknown (no live session manager, or a lookup failure) counts as available.
+    """
+    try:
+        from main_logic.self_settings.service import resolve_session_manager
+
+        mapping = resolve_session_manager(None)
+        mgr = mapping.get(lanlan_name) if mapping is not None else None
+        is_builtin = getattr(mgr, "_toolkit_is_builtin", None) if mgr is not None else None
+        return bool(is_builtin()) if callable(is_builtin) else True
+    except Exception:
+        return True
+
+
 async def _publish_turn_check_with_fallback(
     lanlan_name: str,
     trigger: str,
@@ -159,6 +175,7 @@ async def _publish_turn_check_with_fallback(
                 external_intent = gate_signal_for(lanlan_name, user_text)
             except Exception:
                 external_intent = None
+        builtin_toolkit = _builtin_toolkit_available(lanlan_name)
         resolved_write_gen = (
             settings_write_generation
             if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool)
@@ -173,6 +190,7 @@ async def _publish_turn_check_with_fallback(
             conversation_id=conversation_id,
             external_intent=external_intent,
             language=language,
+            **({} if builtin_toolkit else {"builtin_toolkit": False}),
             **({"source_message_ref": source_ref} if source_ref else {}),
             **({"settings_write_generation": resolved_write_gen} if resolved_write_gen is not None else {}),
         )

@@ -29,7 +29,7 @@ from collections import deque
 from typing import Any, Callable, Optional
 from datetime import datetime
 from fastapi import WebSocketDisconnect
-from main_logic.omni_realtime_client import OmniRealtimeClient
+from main_logic.omni_realtime_client import RESPONSE_DONE_SID_ROTATION, OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
 from utils.llm_client import AIMessage
 from utils.game_route_state import get_active_game_route_generation_identity
@@ -512,7 +512,14 @@ class TurnMixin:
         self._tts_done_queued_for_turn = False
         self._tts_done_pending_until_ready = False
         async with self.lock:
+            previous_speech_id = self.current_speech_id
             self.current_speech_id = str(uuid4())
+            # A response that called a tool is continued under the new id;
+            # the toolkit still counts the continuation as the same turn.
+            # Only when a response ended: a proactive inject rotating to
+            # start its own turn continues nothing.
+            if RESPONSE_DONE_SID_ROTATION.get():
+                self._link_tool_continuation(previous_speech_id, self.current_speech_id)
 
     async def _send_spoken_only_delta_frame(
         self,
@@ -1367,8 +1374,12 @@ class TurnMixin:
         speak afterwards. getattr defaults guard managers built without
         ``__init__`` (bare test managers).
         """
-        acted = bool(getattr(self, "_turn_acted_through_tools", False))
+        acted = bool(getattr(self, "_turn_acted_through_tools", False)) or bool(
+            getattr(self, "_turn_provisional_acts", None)
+        )
         self._turn_acted_through_tools = False
+        # Provisional marks of calls still waiting (ToolCallingMixin._on_tool_call).
+        self._turn_provisional_acts = set()
         self._turn_has_spoken = False
         # The user's words belong to the turn they started. A later turn she
         # starts herself (a report, a greeting) must not hand them on with a
@@ -1630,6 +1641,14 @@ class TurnMixin:
         reply_turn = getattr(self, "_open_reply_turn", None)
         if reply_turn is not None and reply_turn.speech_id == previous_speech_id:
             reply_turn.speech_id = self.current_speech_id
+        # A turn she started herself stays hers under the new id.
+        if previous_speech_id and getattr(self, "_assistant_turn_speech_id", None) == previous_speech_id:
+            self._assistant_turn_speech_id = self.current_speech_id
+        # The same turn for the toolkit too: a play still looking up its song
+        # under the old id is not stale (ToolCallingMixin._toolkit_turn_lineage).
+        remember = getattr(self, "_remember_bounded", None)
+        if previous_speech_id and self.current_speech_id and callable(remember):
+            remember("_tool_continued_from", str(self.current_speech_id), str(previous_speech_id))
 
     def _reply_turn_is_current(self, reply_turn: _ReplyTurn) -> bool:
         """Does this reply still own the host's turn?

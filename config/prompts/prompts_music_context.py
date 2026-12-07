@@ -13,129 +13,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Listening tools: descriptions and the text of their results.
+"""The text of the toolkit's ``music.status`` results.
 
-The two tools are offered only while the character's player has a live or
-recent track (``main_logic.music_context``). Their descriptions carry the usage
-rules, so a request without music carries neither tools nor rules. The results
-are short factual lines and expire when the reply ends.
+``main_logic.music_context`` renders these short factual lines about the
+character's live or recent track; the usage rule lives in the toolkit's music
+section (``config.prompts.prompts_toolkit``). The results expire when the
+reply ends.
 """
 
 from config.prompts._locale import normalize_prompt_locale
-
-MUSIC_STATE_TOOL_NAME = "read_music_state"
-LISTENING_CONTEXT_TOOL_NAME = "read_listening_context"
-
-MUSIC_STATE_TOOL_DESCRIPTION = {
-    "zh": (
-        "读取播放器确认的当前歌曲、歌手、播放状态和歌曲情绪。只读，不会播放、暂停或换歌。"
-        "只在用户当前这句话涉及音乐、正在放的歌或播放情况时调用；以前的对话、回忆和承诺都不能当作现在的播放证据。"
-        "用户聊别的话题（吃饭、工作、睡觉、衣服等）时不要调用，回复里也不要提歌曲、歌词或播放状态，开场、过渡和结尾都不要。"
-    ),
-    "zh-TW": (
-        "讀取播放器確認的目前歌曲、歌手、播放狀態和歌曲情緒。唯讀，不會播放、暫停或換歌。"
-        "只在使用者目前這句話涉及音樂、正在播的歌或播放情況時呼叫；以前的對話、回憶和承諾都不能當作現在的播放證據。"
-        "使用者聊別的話題（吃飯、工作、睡覺、衣服等）時不要呼叫，回覆裡也不要提歌曲、歌詞或播放狀態，開場、過渡和結尾都不要。"
-    ),
-    "en": (
-        "Read the player-confirmed current track, artist, playback state and song mood. "
-        "Read-only: it never plays, pauses or changes music. Call it only when the user's current "
-        "message is about music, the song that is playing or playback; earlier dialogue, memories "
-        "and promises are not evidence of what is playing now. When the user talks about anything "
-        "else (food, work, sleep, clothes...), do not call it and do not mention songs, lyrics or "
-        "playback in the reply, not even as an opener, transition or sign-off."
-    ),
-    "ja": (
-        "プレイヤーが確認した現在の曲名、アーティスト、再生状態、曲の雰囲気を読み取る。"
-        "読み取り専用で、再生・一時停止・曲の変更はしない。ユーザーの今の発言が音楽、流れている曲、"
-        "再生状況に関するときだけ呼び出す。以前の会話、思い出、約束は今の再生の証拠にならない。"
-        "ユーザーが別の話題（食事、仕事、睡眠、服など）を話しているときは呼び出さず、返答で曲・歌詞・"
-        "再生状況に触れない。書き出し、話題転換、締めくくりでも触れない。"
-    ),
-    "ko": (
-        "플레이어가 확인한 현재 곡, 아티스트, 재생 상태, 곡 분위기를 읽는다. "
-        "읽기 전용이며 재생, 일시정지, 곡 변경을 하지 않는다. 사용자의 현재 메시지가 음악, 지금 나오는 곡, "
-        "재생 상황에 관한 것일 때만 호출한다. 이전 대화, 기억, 약속은 지금 재생 중이라는 증거가 아니다. "
-        "사용자가 다른 주제(식사, 일, 잠, 옷 등)를 이야기할 때는 호출하지 말고, 답변에서 곡, 가사, "
-        "재생 상태를 언급하지 않는다. 시작, 화제 전환, 마무리에서도 언급하지 않는다."
-    ),
-    "ru": (
-        "Читает подтверждённые плеером текущий трек, исполнителя, состояние воспроизведения и настроение песни. "
-        "Только чтение: ничего не включает, не ставит на паузу и не меняет. Вызывай, только если текущее "
-        "сообщение пользователя о музыке, о звучащей песне или о воспроизведении; прежние реплики, воспоминания "
-        "и обещания не доказывают, что играет сейчас. Если пользователь говорит о другом (еда, работа, сон, "
-        "одежда...), не вызывай и не упоминай песни, тексты или воспроизведение в ответе, даже в начале, "
-        "переходе или концовке."
-    ),
-    "es": (
-        "Lee la canción actual, el artista, el estado de reproducción y el ánimo de la canción confirmados por el "
-        "reproductor. Solo lectura: nunca reproduce, pausa ni cambia la música. Llámala solo cuando el mensaje "
-        "actual del usuario trate de música, de la canción que suena o de la reproducción; el diálogo anterior, "
-        "los recuerdos y las promesas no prueban lo que suena ahora. Si el usuario habla de otra cosa (comida, "
-        "trabajo, sueño, ropa...), no la llames ni menciones canciones, letras o reproducción en la respuesta, "
-        "tampoco al empezar, al cambiar de tema o al despedirte."
-    ),
-    "pt": (
-        "Lê a música atual, o artista, o estado de reprodução e o clima da música confirmados pelo player. "
-        "Somente leitura: nunca toca, pausa nem troca a música. Chame apenas quando a mensagem atual do usuário "
-        "for sobre música, a música que está tocando ou a reprodução; conversas anteriores, lembranças e "
-        "promessas não provam o que está tocando agora. Se o usuário falar de outra coisa (comida, trabalho, "
-        "sono, roupas...), não chame e não mencione músicas, letras ou reprodução na resposta, nem na abertura, "
-        "na transição ou na despedida."
-    ),
-}
-
-LISTENING_CONTEXT_TOOL_DESCRIPTION = {
-    "zh": (
-        "读取你刚才听歌时屏幕上实际显示的表情和动作，以及这首歌的情绪判断。只读，不会录音、播放或改变表情。"
-        "只在用户问到你刚才的表情、动作，或问这首歌听起来怎么样时调用。这描述的是你自己的形象，不是用户的心情。"
-        "和音乐无关的话题不要调用。"
-    ),
-    "zh-TW": (
-        "讀取你剛才聽歌時螢幕上實際顯示的表情和動作，以及這首歌的情緒判斷。唯讀，不會錄音、播放或改變表情。"
-        "只在使用者問到你剛才的表情、動作，或問這首歌聽起來怎麼樣時呼叫。這描述的是你自己的形象，不是使用者的心情。"
-        "和音樂無關的話題不要呼叫。"
-    ),
-    "en": (
-        "Read the expression and gestures your avatar actually showed on screen while listening just now, and "
-        "the song's mood estimate. Read-only: it never records audio, plays music or changes expressions. Call "
-        "it only when the user asks about your recent expression or gestures, or how the song feels. It "
-        "describes your own avatar, not the user's feelings. Do not call it for topics unrelated to music."
-    ),
-    "ja": (
-        "さっき曲を聴いていたとき画面に実際に表示されたあなたの表情や動作と、曲の雰囲気の推定を読み取る。"
-        "読み取り専用で、録音・再生・表情の変更はしない。ユーザーがあなたの直前の表情や動作、または曲の"
-        "雰囲気を尋ねたときだけ呼び出す。これはあなた自身の姿の記述で、ユーザーの気持ちではない。"
-        "音楽と関係ない話題では呼び出さない。"
-    ),
-    "ko": (
-        "방금 음악을 들을 때 화면에 실제로 보인 너의 표정과 동작, 그리고 곡 분위기 추정을 읽는다. "
-        "읽기 전용이며 녹음, 재생, 표정 변경을 하지 않는다. 사용자가 너의 방금 표정이나 동작, 또는 곡이 "
-        "어떤 느낌인지 물을 때만 호출한다. 이것은 너 자신의 모습에 대한 것이지 사용자의 기분이 아니다. "
-        "음악과 관계없는 주제에서는 호출하지 않는다."
-    ),
-    "ru": (
-        "Читает выражение лица и жесты, которые твой аватар действительно показывал на экране во время недавнего "
-        "прослушивания, и оценку настроения песни. Только чтение: не записывает звук, не включает музыку и не "
-        "меняет выражение. Вызывай, только если пользователь спрашивает о твоём недавнем выражении или жестах "
-        "либо о том, какое настроение у песни. Это описание твоего аватара, а не чувств пользователя. Не вызывай "
-        "в разговорах, не связанных с музыкой."
-    ),
-    "es": (
-        "Lee la expresión y los gestos que tu avatar mostró de verdad en pantalla mientras escuchabas hace un "
-        "momento, y la estimación del ánimo de la canción. Solo lectura: nunca graba audio, reproduce música ni "
-        "cambia expresiones. Llámala solo cuando el usuario pregunte por tu expresión o tus gestos recientes, o "
-        "por cómo se siente la canción. Describe tu propio avatar, no los sentimientos del usuario. No la llames "
-        "en temas que no tengan que ver con música."
-    ),
-    "pt": (
-        "Lê a expressão e os gestos que seu avatar realmente mostrou na tela enquanto você ouvia há pouco, e a "
-        "estimativa do clima da música. Somente leitura: nunca grava áudio, toca música nem muda expressões. "
-        "Chame apenas quando o usuário perguntar sobre sua expressão ou seus gestos recentes, ou sobre como a "
-        "música soa. Descreve o seu próprio avatar, não os sentimentos do usuário. Não chame em assuntos sem "
-        "relação com música."
-    ),
-}
 
 MUSIC_CONTEXT_TEXT = {
     "zh": {

@@ -1673,6 +1673,9 @@ class _ResponseMixin:
                 )
                 self._proactive_inject_outcome_token = outcome_token
                 self._proactive_inject_awaiting_outcome = True
+                # The id this inject speaks under: the toolkit refuses calls of it,
+                # and of its continuations, after the outcome window closes too.
+                self._proactive_inject_turn_id = self._read_host_turn_id()
             submit_task = asyncio.current_task()
             existing_submit_task = getattr(
                 self,
@@ -1856,6 +1859,9 @@ class _ResponseMixin:
             # when its own arbiter ticket completes or is rejected.
             self._proactive_inject_outcome_token = outcome_token
             self._proactive_inject_awaiting_outcome = True
+            # The id this inject speaks under: the toolkit refuses calls of it,
+            # and of its continuations, after the outcome window closes too.
+            self._proactive_inject_turn_id = self._read_host_turn_id()
 
         item_event: Dict[str, Any] = {
             "type": "conversation.item.create",

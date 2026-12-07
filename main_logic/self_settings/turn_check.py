@@ -1381,7 +1381,7 @@ async def run_local_self_settings_turn_check(
     if effective_scope not in ("settings", "both"):
         outcome = SelfSettingsTurnCheckOutcome(
             verdict=verdict.kind,
-            reason="external_ignored_off",
+            reason="builtin_ignored_off" if effective_scope == "builtin" else "external_ignored_off",
             model_calls=verdict.model_calls,
         )
         _log_route(
