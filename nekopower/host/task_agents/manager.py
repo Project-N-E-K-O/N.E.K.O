@@ -55,6 +55,12 @@ from nekopower.host.reports import CHANNEL_TASK_AGENT, Reporter
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH, Runtimes
 from nekopower.host.tree_work import TreeWork
 from nekopower import TASK_CONTROL_TOOLS
+from .lifecycle import (
+    ActiveSetFence,
+    CleanupScope,
+    RefCountFence,
+    cleanup_commission_state,
+)
 from .types import (
     logger,
     _FORK_REMOVE_RETRIES,
@@ -308,6 +314,10 @@ class TaskAgentManager(
         # Commissions whose closed session an answer is taking up again right
         # now; a second answer to the same question is refused meanwhile.
         self._answering_closed: set[str] = set()
+        # Ref-count backing for ``_answering_closed`` so an overlapping closed-answer
+        # handoff from a freshly opened session neither drops its accepted answer nor
+        # loses its fence when an earlier ``_answer_closed`` invocation unwinds.
+        self._answering_closed_refs: dict[str, int] = {}
         # Being queued to be taken up again, while that status is written.
         self._requeueing: set[str] = set()
         # What is taking a commission up again, or queueing it, right now
@@ -373,6 +383,9 @@ class TaskAgentManager(
         # While it is: when the quota is next asked on behalf of something
         # that waits to be woken (ledger clock).
         self._quota_asked_again_at = 0.0
+        # Monotonic counter incremented on every shared free-quota denial so
+        # stale async quota probes resolving ``True`` cannot clear a newer refusal.
+        self._quota_deny_epoch = 0
         # ``nekopower.host.wakes.SessionWakes``, or None: told when there is
         # something new to hand over, or when what was held may go now.
         self._waker: Any = None
@@ -1364,26 +1377,16 @@ class TaskAgentManager(
 
     def _spawn_persist_session_taint(self, session_id: str, tainted: bool, *, gen: int) -> None:
         """Spawn ``_persist_session_taint`` with reference-counted tracking for safe pruning."""
-        self._taint_persisting[session_id] = self._taint_persisting.get(session_id, 0) + 1
+        release_taint = RefCountFence(self._taint_persisting).acquire(
+            session_id,
+            on_zero=lambda: self._prune_idle_session_state(session_id),
+        )
         try:
             task = self._spawn(self._persist_session_taint(session_id, tainted, gen=gen))
         except BaseException:
-            left = self._taint_persisting.get(session_id, 0) - 1
-            if left <= 0:
-                self._taint_persisting.pop(session_id, None)
-            else:
-                self._taint_persisting[session_id] = left
+            release_taint()
             raise
-
-        def _done(_done_task: Any) -> None:
-            left = self._taint_persisting.get(session_id, 0) - 1
-            if left <= 0:
-                self._taint_persisting.pop(session_id, None)
-                self._prune_idle_session_state(session_id)
-            else:
-                self._taint_persisting[session_id] = left
-
-        task.add_done_callback(_done)
+        task.add_done_callback(release_taint)
 
     def _is_session_idle_for_prune(self, session_id: str) -> bool:
         """Return True when ``session_id`` has no live runtime slot, hold, compaction, or copy."""
@@ -1909,14 +1912,11 @@ class TaskAgentManager(
             # a place that came free meanwhile is taken.
             # On record as on its way into the queue for as long as anything
             # is awaited: from here to the queue nothing is.
-            self._settling_for_queue.add(commission.id)
-            try:
+            with ActiveSetFence(self._settling_for_queue).hold(commission.id):
                 await self._settle_for_the_queue(commission.id)
                 queueable = await self._still_queueable(commission.id)
                 # A raise may have run out while it was settled: read before the looks below.
                 await self._read_limit()
-            finally:
-                self._settling_for_queue.discard(commission.id)
             stopped = commission.id in self._stopped_while_settling
             self._stopped_while_settling.discard(commission.id)
             if stopped or not queueable:
@@ -3959,7 +3959,6 @@ class TaskAgentManager(
         """
         self._cancel_control_calls(commission_id)
         session = self._sessions.pop(commission_id, None)
-        self._starting_workdirs.pop(commission_id, None)
         if session is not None:
             if session.handing_back is not None and session.session_id in self._tainted_sessions:
                 # Preserve commission-level taint so ``_wake_working()`` propagates it to
@@ -3967,35 +3966,15 @@ class TaskAgentManager(
                 self._tainted_commissions.add(commission_id)
             session.first_output.set()
             self._close_answer_receipts(session)
-        self._candidates.pop(commission_id, None)
-        self._excerpts.pop(commission_id, None)
-        # Keep _voice_dispatched across transient slot discards (e.g. failed _start
-        # retried later via tell); cleared on terminal commission end or drop_excerpt.
-        # What its opening message was to tell of copies: said with the next
-        # one, should this one's not have been taken.
-        self._forks_said.pop(commission_id, None)
-        self._handed_said.pop(commission_id, None)
-        self._merged_said.pop(commission_id, None)
-        self._merged_ids.pop(commission_id, None)
+        # Drop both slot-ephemeral and round-ephemeral tables from the shared lifecycle spec;
+        # terminal-only markers (e.g. ``_voice_dispatched``, ``_tainted_commissions``) stay
+        # until ``_on_commission_change`` observes ``done`` / ``cancelled``.
+        cleanup_commission_state(self, commission_id, CleanupScope.SLOT_EPHEMERAL, CleanupScope.ROUND_EPHEMERAL)
         self._drop_search_ruling(commission_id)
-        self._open_rulings.pop(commission_id, None)
-        self._staff_rulings.pop(commission_id, None)
         desk = getattr(self, "plugin_desk", None)
         if desk is not None:
             # Not the checks it has yet to take up: it may only be waiting for the user (dropped once it is over).
             desk.forget(commission_id, checks=False)
-        getattr(self, "_cron_rulings", {}).pop(commission_id, None)
-        self._pending_space_fp.pop(commission_id, None)
-        self._pending_prefetched.pop(commission_id, None)
-        self._pending_compaction_fp.pop(commission_id, None)
-        self._pending_input_taint.pop(commission_id, None)
-        self._pending_external_calls.pop(commission_id, None)
-        self._pending_space_reads.pop(commission_id, None)
-        self._authorized_space_reads.pop(commission_id, None)
-        self._session_workdirs.pop(commission_id, None)
-        self._queued_wanted.pop(commission_id, None)
-        self._queued_ready.pop(commission_id, None)
-        self._deferred_queued.discard(commission_id)
         if self._gateway is not None:
             self._gateway.revoke(commission_id)
         session_id = session.session_id if session is not None else self._session_of.get(commission_id)
@@ -4112,17 +4091,7 @@ class TaskAgentManager(
                 # The checks it did not take up are for nobody now. (One blocked or failed may be
                 # taken up again when the user says more: its checks are kept for that.)
                 desk.forget(commission.id)
-            self._tainted_commissions.discard(commission.id)
-            # Only a commission that can never restart drops its governed request ceiling: ``failed`` /
-            # ``blocked`` ones may resume and must keep honouring the ceiling that was in force.
-            self._ask_dialogue_fork_max_requests.pop(commission.id, None)
-            self._voice_dispatched.discard(commission.id)
-            self._pending_input_taint.pop(commission.id, None)
-            self._pending_external_calls.pop(commission.id, None)
-            self._pending_compaction_fp.pop(commission.id, None)
-            self._pending_space_reads.pop(commission.id, None)
-            self._authorized_space_reads.pop(commission.id, None)
-            self._session_workdirs.pop(commission.id, None)
+            cleanup_commission_state(self, commission.id, CleanupScope.COMMISSION_TERMINAL)
             self._prune_terminal_session_of(commission.id, commission.session_id)
         if (
             commission.status in ENDED_STATUSES
@@ -4183,22 +4152,16 @@ class TaskAgentManager(
                     *self._handed_back_news.get(session.session_id, []),
                 ]
         if commission_id in self._queue or commission_id in self._requeueing:
-            # Queued to be taken up again: what was said meanwhile goes along
-            # with it, and so do its candidate plugins. It goes on holding
-            # its session (unless it already moved out of an old copy).
+            # Queued to be taken up again: drop slot-ephemeral state while keeping
+            # round-ephemeral tables (candidates, excerpts, rulings, queue predicates)
+            # for the next attempt. It goes on holding its session (unless it already
+            # moved out of an old copy).
             self._cancel_control_calls(commission_id)
             if session is not None:
                 session.first_output.set()
                 self._close_answer_receipts(session)
             self._sessions.pop(commission_id, None)
-            self._starting_workdirs.pop(commission_id, None)
-            self._pending_space_fp.pop(commission_id, None)
-            self._pending_prefetched.pop(commission_id, None)
-            self._pending_compaction_fp.pop(commission_id, None)
-            self._pending_input_taint.pop(commission_id, None)
-            self._pending_external_calls.pop(commission_id, None)
-            self._pending_space_reads.pop(commission_id, None)
-            self._authorized_space_reads.pop(commission_id, None)
+            cleanup_commission_state(self, commission_id, CleanupScope.SLOT_EPHEMERAL)
             if (
                 session is not None
                 and session.session_id
@@ -4352,18 +4315,12 @@ class TaskAgentManager(
         that change files before this was awaited, each of which is
         taken off again when it does not.
         """
-        if project:
-            self._noting[project] = self._noting.get(project, 0) + 1
+        fence = RefCountFence(self._noting).hold(project) if project else contextlib.nullcontext()
         try:
-            for other in sessions:
-                await self._note_writer(other, guessed=other in guessed, batch=True)
+            with fence:
+                for other in sessions:
+                    await self._note_writer(other, guessed=other in guessed, batch=True)
         finally:
-            if project:
-                left = self._noting.get(project, 1) - 1
-                if left > 0:
-                    self._noting[project] = left
-                else:
-                    self._noting.pop(project, None)
             # What waited is looked at once, now that all of them are noted.
             if self._queue and not self._closed:
                 self._spawn(self._start_next())
@@ -5941,6 +5898,21 @@ class TaskAgentManager(
                 ):
                     self._spawn(self._handoff_preserved_notes(commission_id))
 
+    def _claim_answering_closed(self, commission_id: str) -> Callable[[Any], None]:
+        """Claim ``commission_id`` in ``_answering_closed`` with a one-shot ref-counted release handle.
+
+        Uses ``RefCountFence`` on ``_answering_closed_refs`` with an ``on_zero``
+        discard from ``_answering_closed`` so an overlapping closed-answer handoff
+        (for example, a freshly opened session accepting ``held_answer`` and closing
+        before an earlier ``_answer_closed`` call unwinds ``_take_up_again``) neither
+        drops the accepted answer nor lets the earlier caller clear the active fence.
+        """
+        self._answering_closed.add(commission_id)
+        return RefCountFence(self._answering_closed_refs).acquire(
+            commission_id,
+            on_zero=lambda: self._answering_closed.discard(commission_id),
+        )
+
     async def _release_and_handoff_closed_answer(
         self,
         commission_id: str,
@@ -5956,25 +5928,17 @@ class TaskAgentManager(
         cancelled before entering ``_answer_closed`` / ``_answer_untaken``.
         """
         claimed = (kept is not None or unloaded is not None or untaken is not None) and not self._closed
-        claim_owned = [claimed]
-
-        def _release_claim(_done: Any = None) -> None:
-            if claim_owned[0]:
-                claim_owned[0] = False
-                self._answering_closed.discard(commission_id)
-
-        if claimed:
-            # Claimed synchronously before ``_release``, so an answer arriving
-            # before it is handed on is refused rather than taking its place.
-            self._answering_closed.add(commission_id)
+        # Claimed synchronously before ``_release``, so an answer arriving
+        # before it is handed on is refused rather than taking its place.
+        release_claim = self._claim_answering_closed(commission_id) if claimed else None
         handoff: asyncio.Task[Any] | None = None
         try:
             await self._release(commission_id)
-            if not claimed:
+            if release_claim is None:
                 return False
             if kept is not None:
                 handoff = self._spawn(
-                    self._answer_closed(commission_id, kept, claimed=True, release_claim=_release_claim)
+                    self._answer_closed(commission_id, kept, claimed=True, release_claim=release_claim)
                 )
             elif unloaded is not None:
                 handoff = self._spawn(
@@ -5982,7 +5946,7 @@ class TaskAgentManager(
                         commission_id,
                         unloaded[0],
                         claimed=True,
-                        release_claim=_release_claim,
+                        release_claim=release_claim,
                         question_id=unloaded[1],
                         selected=unloaded[2],
                         replied_in_chat=unloaded[3],
@@ -5990,13 +5954,13 @@ class TaskAgentManager(
                 )
             else:
                 handoff = self._spawn(
-                    self._answer_untaken(commission_id, str(untaken), release_claim=_release_claim)
+                    self._answer_untaken(commission_id, str(untaken), release_claim=release_claim)
                 )
-            handoff.add_done_callback(_release_claim)
+            handoff.add_done_callback(release_claim)
             return True
         except BaseException:
-            if handoff is None:
-                _release_claim()
+            if handoff is None and release_claim is not None:
+                release_claim()
             raise
 
     async def _close_session(self, session: _Session) -> None:
@@ -6700,11 +6664,8 @@ class TaskAgentManager(
             self._notes.setdefault(parent_id, []).append(message)
             _propagate_found_taint()
             return True
-        self._requeueing.add(parent_id)
-        try:
+        with ActiveSetFence(self._requeueing).hold(parent_id):
             moved = await self._ledger.transition(parent_id, "queued", reason=reason)
-        finally:
-            self._requeueing.discard(parent_id)
         if not moved.applied:
             # Not queued after all (it was stopped meanwhile, say).
             self._settle_hold_of(parent_id)
@@ -7171,14 +7132,7 @@ class TaskAgentManager(
         # Marked at once, before anything is awaited, so a sentence arriving
         # meanwhile joins this one (and a closing old session's ``_release``
         # keeps ``from_copy`` in ``_notes`` instead of discarding it).
-        requeue_owned = [True]
-
-        def _release_requeue(_done: Any = None) -> None:
-            if requeue_owned[0]:
-                requeue_owned[0] = False
-                self._requeueing.discard(commission_id)
-
-        self._requeueing.add(commission_id)
+        release_requeue = ActiveSetFence(self._requeueing).claim(commission_id)
         try:
             self._new_round_of(commission_id, same_round=same_round, excerpt=excerpt)
             if from_copy:
@@ -7188,13 +7142,13 @@ class TaskAgentManager(
                     commission_id,
                     text,
                     still_wanted=still_wanted,
-                    release_requeue=_release_requeue,
+                    release_requeue=release_requeue,
                 )
             )
         except BaseException:
-            _release_requeue()
+            release_requeue()
             raise
-        queueing.add_done_callback(_release_requeue)
+        queueing.add_done_callback(release_requeue)
         self._note_under_way(commission_id, still_wanted, queueing)
         return await asyncio.shield(queueing)
 
@@ -7407,7 +7361,7 @@ class TaskAgentManager(
             if self._closed or commission_id in self._answering_closed:
                 # Another answer is taking it up again: that one is its next work.
                 return False
-            self._answering_closed.add(commission_id)
+            release_claim = self._claim_answering_closed(commission_id)
         try:
             if self._closed:
                 return False
@@ -7435,7 +7389,7 @@ class TaskAgentManager(
         finally:
             if release_claim is not None:
                 release_claim()
-            else:
+            elif not self._answering_closed_refs.get(commission_id):
                 self._answering_closed.discard(commission_id)
 
     async def redirect(
@@ -8309,7 +8263,7 @@ class TaskAgentManager(
         finally:
             if release_claim is not None:
                 release_claim()
-            else:
+            elif not self._answering_closed_refs.get(commission_id):
                 self._answering_closed.discard(commission_id)
 
     # Returns the limit the user set on the page about the runtime, in

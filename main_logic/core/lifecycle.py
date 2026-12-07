@@ -34,6 +34,7 @@ from main_logic.session_state import session_reply_in_progress
 from main_logic.provider_failure_signals import (
     CODES_REQUIRING_MSG_DETAIL,
     classify_provider_failure_text,
+    extract_safety_violation_error_code,
 )
 from main_logic.proactive_delivery import (
     DELIVERY_RETRACTED_KEY,
@@ -376,6 +377,10 @@ class LifecycleMixin:
                 status_payload = {"code": status_code}
                 if status_code in CODES_REQUIRING_MSG_DETAIL:
                     status_payload["details"] = {"msg": message_text}
+                elif status_code == "API_POLICY_VIOLATION":
+                    safety_code = extract_safety_violation_error_code(message_text)
+                    if safety_code:
+                        status_payload["details"] = {"finish_reason": safety_code}
                 await self.send_status(json.dumps(status_payload))
         logger.info("💥 Realtime connection recovery requested.")
         # CHARACTER_DISCONNECTED makes a recording frontend restart the voice
@@ -792,6 +797,13 @@ class LifecycleMixin:
                 self._check_start_operation()
             elif 'HTTP 503' in error_str:
                 await self.send_status(json.dumps({"code": "UPSTREAM_SERVER_BUSY"}))
+                self._check_start_operation()
+            elif classify_provider_failure_text(error_str) == 'API_POLICY_VIOLATION':
+                safety_code = extract_safety_violation_error_code(error_str)
+                policy_payload = {"code": "API_POLICY_VIOLATION"}
+                if safety_code:
+                    policy_payload["details"] = {"finish_reason": safety_code}
+                await self.send_status(json.dumps(policy_payload))
                 self._check_start_operation()
             elif classify_provider_failure_text(error_str) == 'API_QUOTA_TIME':
                 # Free servers reject a spent quota with a close frame right

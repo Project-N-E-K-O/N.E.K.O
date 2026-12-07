@@ -1522,6 +1522,12 @@ class ChatAnthropic:
                 "api key",
                 "unauthorized",
                 "rate limit",
+                "data_inspection_failed",
+                "content_filter",
+                "content management policy",
+                "inappropriate content",
+                "content filtering",
+                "moderation",
             )
         ):
             return False
@@ -1637,6 +1643,7 @@ class ChatAnthropic:
                 # to contiguous 0-based tool_call_deltas indices while keeping replay_* on
                 # raw content-block indices.
                 tool_block_indices: dict[int, int] = {}
+                emitted_finish_reason = False
                 stream = self._aclient.messages.stream(**payload)
                 try:
                     async with stream as response_stream:
@@ -1725,12 +1732,21 @@ class ChatAnthropic:
                                     _remember_streamed_tool_turn(replay_blocks, replay_json, replay_context_key)
                                     replay_blocks = {}
                                 if finish_reason:
+                                    emitted_finish_reason = True
                                     mapped_reason = _anthropic_stop_reason_to_finish_reason(finish_reason)
                                     yielded_any = True
                                     yield LLMStreamChunk(content="", finish_reason=mapped_reason)
                             elif event_type == "message_stop":
                                 message = getattr(event, "message", None)
                                 _merge_anthropic_usage(usage_dict, getattr(message, "usage", None))
+                                stop_reason = getattr(message, "stop_reason", None)
+                                if stop_reason and not emitted_finish_reason:
+                                    emitted_finish_reason = True
+                                    yielded_any = True
+                                    yield LLMStreamChunk(
+                                        content="",
+                                        finish_reason=_anthropic_stop_reason_to_finish_reason(stop_reason),
+                                    )
                     if downgrade_mode is not None:
                         self._record_cache_downgrade(downgrade_mode)
                     break
