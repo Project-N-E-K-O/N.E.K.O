@@ -138,6 +138,52 @@ async function focusOutsideColony(page: Page) {
 }
 
 for (const duringDrag of [false, true]) {
+  for (const target of ['label', 'familiar', 'blurred-label']) {
+    test(`first question loading ${duringDrag ? 'during a drag' : 'normally'} respects another ${target} in its territory`, async ({
+      page,
+    }) => {
+      await setup(page, {
+        members: () => [asking(), asking('two'), card('a')],
+        positions: { one: { x: 50, y: 80 }, two: { x: 50, y: 20 }, a: { x: 20, y: 20 } },
+      })
+      const loading = await delayQuestionChunk(page)
+      await page.goto(`${PREVIEW_ORIGIN}/ui/`)
+      await expect(page.locator('[data-cat="one"] .figure.sprite')).toBeVisible()
+      await expect(page.locator('[data-cat="one"]')).toHaveAttribute('style', /top: 80%/)
+      const request = page.waitForRequest((request) =>
+        /\/assets\/AskBubble-.*\.js/.test(request.url())
+      )
+      await page.locator('[data-ask-label="one"]').click()
+      await request
+      if (duringDrag) await holdFamiliar(page)
+      const other = page.locator(
+        target === 'familiar' ? '[data-cat="two"]' : '[data-ask-label="two"]'
+      )
+      if (!duringDrag && target !== 'familiar') await page.keyboard.press('Tab')
+      else await other.focus()
+      await expect(other).toBeFocused()
+      if (target === 'blurred-label') await other.evaluate((el: HTMLElement) => el.blur())
+      loading.release()
+      if (duringDrag) {
+        await readyWhileHeld(page)
+        await page.mouse.up()
+      }
+      await expect(page.locator('[data-ask-of="one"] [data-testid="bubble-close"]')).toBeVisible()
+      await waitForPlacementSample(page)
+      if (target === 'blurred-label') {
+        expect(await page.evaluate(() => document.activeElement === document.body)).toBe(true)
+      } else {
+        await expect(other).toBeFocused()
+        if (target === 'label') {
+          await page.keyboard.press('Enter')
+          // B has no inline slot in this layout after A has been placed; Enter must open B's dialog.
+          await expect(page.getByRole('dialog', { name: 'two', exact: true })).toBeVisible()
+          await expect(page.locator('[data-ask-of="one"] [data-ask-bubble]')).toHaveCount(0)
+        }
+      }
+    })
+  }
+
   test(`first question loading ${duringDrag ? 'during a drag' : 'normally'} respects focus outside the colony`, async ({
     page,
   }) => {

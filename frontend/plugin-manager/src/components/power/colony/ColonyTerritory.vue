@@ -69,7 +69,7 @@
       <!-- Questions stay compact until explicitly opened. -->
       <button
         v-show="askPlacement.card?.id !== member.id" type="button" :style="{ ...ASK_LABEL, ...askStyle(member.id, true) }" data-testid="ask-label" :data-ask-label="member.id"
-        :aria-label="t('power.colony.askLabel', { name: member.name })" :aria-controls="opened === member.id ? `colony-question-${member.id}` : undefined" :aria-expanded="askPlacement.card?.id === member.id" @pointerdown.stop @click.stop="openCard(member.id)"
+        :aria-label="t('power.colony.askLabel', { name: member.name })" :aria-controls="opened === member.id ? `colony-question-${member.id}` : undefined" :aria-expanded="askPlacement.card?.id === member.id" @pointerdown.stop @click.stop="openCard(member.id, $event)"
       >{{ t('power.colony.waitingBubble') }}</button>
     </div>
     <!-- A local, keyboard-accessible question entrance when the ellipse has no clear label slot. -->
@@ -257,16 +257,28 @@ const heldLinks = computed(() => {
 const localOpened = ref('')
 const opened = computed({ get: () => props.openedAsk ?? localOpened.value, set: (id: string) => { localOpened.value = id; emit('openAsk', id) } })
 type QuestionIdentity = { id: string; commission: string | null | undefined; question: string | undefined }
-type InitialFocus = QuestionIdentity & { ready: boolean }
+type InitialFocus = QuestionIdentity & { ready: boolean; entrance: HTMLElement | null; dragOwner: HTMLElement | null }
 type DragFocus = QuestionIdentity & { element: HTMLElement }
 let initialFocus: InitialFocus | null = null
 let dragFocus: DragFocus | null = null
 watch(opened, id => {
   dragFocus = null
   if (initialFocus?.id === id) return
-  const member = waiting.value.find(member => member.id === id)
-  initialFocus = member ? { id, commission: member.commission, question: member.ask?.id, ready: false } : null
+  initialFocus = newInitialFocus(id, document.activeElement)
 }, { flush: 'sync', immediate: true })
+function newInitialFocus(id: string, entrance: EventTarget | null): InitialFocus | null {
+  const member = waiting.value.find(member => member.id === id)
+  const owner = entrance instanceof HTMLElement && land.value?.contains(entrance) &&
+    (entrance.dataset.askLabel === id || entrance.dataset.askFallback === id) ? entrance : null
+  return member ? { id, commission: member.commission, question: member.ask?.id, ready: false, entrance: owner, dragOwner: null } : null
+}
+function ownsInitialFocus(pending: InitialFocus, focused: EventTarget | null) {
+  return focused === document.body || focused === pending.entrance || focused === pending.dragOwner
+}
+function changedFocus(event: FocusEvent) {
+  // Once the user chooses another control, returning to body must not revive this request.
+  if (initialFocus && !ownsInitialFocus(initialFocus, event.target)) initialFocus = null
+}
 // As wide as the territory is drawn: narrower than it asks to be where the page has less room.
 const width = computed(() => drawn.value || size.value.width)
 /** How wide a card may be: no wider than the territory, where that is narrower than a card. */
@@ -301,10 +313,9 @@ function showQuestion(id: string) { initialFocus = null; dragFocus = null; opene
 function unavailableQuestion(id: string, question: string | undefined) {
   if (opened.value === id && waiting.value.some(member => member.id === id && member.ask?.id === question)) showQuestion(id)
 }
-async function openCard(id: string) {
+async function openCard(id: string, event: MouseEvent) {
   dragFocus = null
-  const member = waiting.value.find(member => member.id === id)
-  initialFocus = member ? { id, commission: member.commission, question: member.ask?.id, ready: false } : null
+  initialFocus = newInitialFocus(id, event.currentTarget)
   opened.value = id
   await nextTick()
   await measureAsks()
@@ -328,8 +339,7 @@ async function completeInitialFocus(pending: InitialFocus) {
   await measureAsks()
   await nextTick()
   if (!currentInitialFocus(pending) || askPlacement.value.card?.id !== pending.id) return
-  // An asynchronous card must not take focus back from another part of the page.
-  if (document.activeElement !== document.body && !land.value?.contains(document.activeElement)) {
+  if (!ownsInitialFocus(pending, document.activeElement)) {
     initialFocus = null
     return
   }
@@ -420,6 +430,9 @@ function grab(id: string, event: PointerEvent) {
   if (event.button !== 0) return
   if (held.value && pointer !== null && event.pointerId !== pointer) return
   const focused = document.activeElement
+  if (initialFocus?.id === id && ownsInitialFocus(initialFocus, focused) && event.currentTarget instanceof HTMLElement) {
+    initialFocus.dragOwner = event.currentTarget
+  }
   const member = waiting.value.find(member => member.id === id)
   const card = focused instanceof HTMLElement ? focused.closest<HTMLElement>('[data-ask-of]') : null
   dragFocus = member && opened.value === id && card?.dataset.askOf === id && land.value?.contains(card)
@@ -641,6 +654,7 @@ const drawn = ref(0)
 let watching: ResizeObserver | null = null
 onMounted(() => {
   document.addEventListener('keydown', escapeCard)
+  document.addEventListener('focusin', changedFocus, true)
   timer = setInterval(strollOn, STROLL_MS)
   if (!land.value || typeof ResizeObserver === 'undefined') return
   watching = new ResizeObserver(() => { drawn.value = land.value?.clientWidth ?? 0; measureAsks() })
@@ -653,6 +667,7 @@ onBeforeUnmount(() => {
   initialFocus = null
   dragFocus = null
   document.removeEventListener('keydown', escapeCard)
+  document.removeEventListener('focusin', changedFocus, true)
   if (timer) clearInterval(timer)
   watching?.disconnect()
   cancel()
