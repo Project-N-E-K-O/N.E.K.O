@@ -2662,13 +2662,11 @@ class CoreConfigMixin:
         def _on_assist_endpoint(url: object) -> str:
             """The assist provider's key while ``url`` is the assist provider's URL.
 
-            The counterpart of ``_core()`` in ``_resolved_api_dialect_for_model``.
-            ``_core()`` starts from the profile's own addresses and also accepts them
-            rewritten for the user's route; here OPENROUTER_URL already is the rewritten
-            one, so the profile's own address is accepted too, but only where the route
-            rewrite would have changed it (the free ``lanlan.tech`` host): the agent
-            tiers keep that address (see the AGENT_TIER_URL_KEYS exemption in
-            get_core_config), and it is still the assist provider's own endpoint.
+            Counterpart of ``_core()``, which takes the profile's own addresses and
+            their route-rewritten forms. OPENROUTER_URL already is the rewritten form,
+            so add the profile's own address where the rewrite changes it (the free
+            ``lanlan.tech`` host): the agent tiers stay there (AGENT_TIER_URL_KEYS
+            exemption in get_core_config) and it is still the assist provider's.
             """
             assist_key = str(core_config.get('assistApi') or '').strip()
             url = str(url or '').strip()
