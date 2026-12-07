@@ -35,6 +35,7 @@ model; the legacy bounded dialogue executor remains during core-dialogue migrati
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import logging
 from typing import Any, Callable
 from pathlib import Path
@@ -343,7 +344,7 @@ class BuiltinQQ:
             if not self.enabled():
                 raise RuntimeError("nekopower_disabled")
             if connection.is_connected():
-                result = await self.bridge.pull_outbound(PLUGIN_ID, {"limit": 1})
+                result = await self._bridge_retry(self.bridge.pull_outbound, PLUGIN_ID, {"limit": 1})
                 for item in result.get("items", []):
                     if not self.enabled():
                         raise RuntimeError("nekopower_disabled")
@@ -358,7 +359,7 @@ class BuiltinQQ:
         try:
             sender = (connection.send_group_message_segments if item["chat_type"] == "group"
                       else connection.send_private_message_segments)
-            message_id = await asyncio.wait_for(sender(item["external_chat_id"], segments, raise_errors=True), timeout=30)
+            message_id = await asyncio.wait_for(sender(item["external_chat_id"], segments, raise_errors=True, expand_cq=False), timeout=30)
             if message_id:
                 ack.update(status="delivered", external_msg_id=str(message_id))
                 self.sent += 1
@@ -368,7 +369,7 @@ class BuiltinQQ:
         except asyncio.CancelledError:
             # A cancelled in-flight send may have reached QQ. Mark uncertain rather
             # than blindly replaying it after a process restart.
-            await self._ack_item(ack)
+            await self._ack_item(ack, stopping=True)
             raise
         except Exception as exc:
             # Never display exception bodies/URLs; QQ API codes are safe numbers.
@@ -385,12 +386,34 @@ class BuiltinQQ:
             logger.warning("Built-in QQ delivery %s (%s)", ack["status"], self.last_delivery)
         await self._ack_item(ack)
 
-    async def _ack_item(self, ack: dict) -> None:
+    async def _bridge_retry(self, operation, *args):
+        delay = 0.1
+        while True:
+            try:
+                return await operation(*args)
+            except sqlite3.OperationalError:
+                if not self.enabled():
+                    raise
+                # Retry ledger work only. In particular never repeat a QQ send
+                # just because persisting its existing ACK temporarily failed.
+                await asyncio.sleep(delay)
+                delay = min(2.0, delay * 2)
+
+    async def _ack_item(self, ack: dict, *, stopping: bool = False) -> None:
         # Join the ACK even when stop cancels this worker. A detached shielded
         # task could otherwise race binding retirement or database shutdown.
-        task = asyncio.create_task(self.bridge.ack_outbound(PLUGIN_ID, ack))
+        task = asyncio.create_task(self._bridge_retry(self.bridge.ack_outbound, PLUGIN_ID, ack))
         try:
-            await asyncio.shield(task)
+            if stopping:
+                try:
+                    await asyncio.wait_for(task, timeout=2.0)
+                except Exception:
+                    logger.warning("Built-in QQ final ACK unavailable during stop")
+            else:
+                await asyncio.shield(task)
         except asyncio.CancelledError:
-            await task
+            try:
+                await asyncio.wait_for(task, timeout=2.0)
+            except Exception:
+                logger.warning("Built-in QQ final ACK unavailable during stop")
             raise

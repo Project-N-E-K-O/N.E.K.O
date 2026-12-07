@@ -127,13 +127,21 @@ async def test_cancelled_http_waiter_does_not_cancel_generation():
     manager._process_stream_input = run
     gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
     waiter = asyncio.create_task(gateway.submit(request()))
-    await entered.wait()
-    waiter.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await waiter
-    release.set()
-    assert (await gateway.submit(request()))["ok"]
-    assert manager.calls == 1
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        waiter.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await waiter
+        release.set()
+        assert (await asyncio.wait_for(gateway.submit(request()), 2))["ok"]
+        assert manager.calls == 1
+    finally:
+        release.set()
+        tasks = [waiter, *(entry[1] for entry in gateway.entries.values())]
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def test_desktop_platform_desktop_order_without_changing_desktop_barge_in():
@@ -286,6 +294,7 @@ async def test_actual_core_text_ingress_reuses_session_and_callbacks(monkeypatch
     resolve = AsyncMock(return_value={"media_texts": [""], "transcripts": [[]], "guidance": "", "images": [{"data": "actual-pixels"}]})
     gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True), resolve_media=resolve)
     contents = [{"text": canonical, "attachments": [{"type": "image", "url": "https://cdn.example/i"}]}] if with_media else []
+    manager._process_stream_input = AsyncMock(wraps=manager._process_stream_input)
     result = await gateway.submit(request(text=canonical, contents=contents))
     assert result["ok"] and result["started"]
     assert session.stream_text.call_args.kwargs["history_replacement_text"].strip() == canonical.strip()
@@ -303,7 +312,9 @@ async def test_actual_core_text_ingress_reuses_session_and_callbacks(monkeypatch
     assert seen[0][0] == ["desktop earlier"] and seen[0][1] is not None
     # Reusing the actual platform request id/source on desktop is not trust.
     # Only the request-local bound platform context may bypass the 500-char scrub.
-    forged_id = manager.current_speech_id
+    forged_id = manager._process_stream_input.call_args.args[0]["request_id"]
+    assert forged_id.startswith("platform:")
+    assert session.stream_text.call_args.kwargs["consume_pending_images"] is False
     dirty_memory = "desktop\x00 " + "after " * 150
     await manager.stream_data({"input_type": "text", "data": "desktop after", "request_id": forged_id,
                                "source": "platform_owner", "memory_text": dirty_memory})
@@ -984,3 +995,56 @@ async def test_tool_without_speech_id_marks_only_its_own_turn(monkeypatch, new_t
     await manager._on_tool_call(ToolCall(name="mutate", arguments={}, call_id="action"))
     handler.assert_awaited_once()
     assert manager._turn_acted_through_tools is (not new_turn)
+
+
+@pytest.mark.parametrize("lost", ["expired", "restart", "present"])
+async def test_recovered_execution_only_collects_original_result(monkeypatch, lost):
+    from config import nekopower_settings as settings
+    manager = Manager()
+    auth = AsyncMock(return_value=True)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, auth)
+    original = await gateway.submit(request())
+    if lost == "expired":
+        monkeypatch.setattr(settings, "PLATFORM_CORE_CACHE_TTL_SECONDS", -1)
+    elif lost == "restart":
+        gateway = OwnerDialogueGateway(lambda: {"cat": manager}, auth)
+    result = await gateway.submit(request(recover_only=True))
+    assert manager.calls == 1
+    if lost == "present":
+        assert result == original
+    else:
+        assert not result["ok"] and result["started"]
+        assert result["reason"] == "core_delivery_unknown"
+
+
+@pytest.mark.parametrize("failure", ["timeout", "error"])
+async def test_completed_reply_survives_desktop_finalize_failure(monkeypatch, failure):
+    from config import nekopower_settings as settings
+    manager = Manager()
+    async def finalize():
+        if failure == "timeout":
+            await asyncio.sleep(5)
+        raise RuntimeError("desktop finalization failed")
+    manager._finalize_turn_after_emit.side_effect = finalize
+    monkeypatch.setattr(settings, "PLATFORM_CORE_TURN_TIMEOUT_SECONDS", 0.05)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True))
+    result = await asyncio.wait_for(gateway.submit(request()), 1)
+    assert result["ok"] and result["text"] == "desktop earlier / QQ text"
+    assert manager._turn_wrap_up_owed is True
+    assert await gateway.submit(request()) == result
+    assert manager.calls == 1
+
+
+async def test_media_failure_keeps_supplied_speech_in_order_without_evidence():
+    manager = Manager()
+    manager._process_stream_input = AsyncMock(wraps=manager._process_stream_input)
+    gateway = OwnerDialogueGateway(lambda: {"cat": manager}, AsyncMock(return_value=True),
+        resolve_media=AsyncMock(side_effect=RuntimeError("unavailable")))
+    contents = [
+        {"text": "", "attachments": [{"type": "audio", "transcript": "I like tea"}]},
+        {"text": "Correction, coffee", "reference": {"text": "not my words"},
+         "attachments": [{"type": "file", "transcript": "not speech"}]},
+    ]
+    assert (await gateway.submit(request(contents=contents, memory_text="Correction, coffee")))["ok"]
+    message = manager._process_stream_input.call_args.args[0]
+    assert message["memory_text"] == "I like tea\nCorrection, coffee"

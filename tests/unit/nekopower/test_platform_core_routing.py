@@ -85,6 +85,8 @@ async def test_recovered_native_claim_keeps_request_identity_apart_from_new_pend
         await client.run_owner_core_turn(**args, batch=[{"id": first, "event_id": f"M{first}", "text": "message"}])
         await client.run_owner_core_turn(**args, batch=recovered.items)
         assert post.call_args_list[0].kwargs["json"]["request_id"] == post.call_args_list[1].kwargs["json"]["request_id"]
+        assert post.call_args_list[0].kwargs["json"]["recover_only"] is False
+        assert post.call_args_list[1].kwargs["json"]["recover_only"] is True
 
 
 async def test_qr_only_owner_does_not_receive_governance_tools(tmp_path):
@@ -251,3 +253,83 @@ async def test_reference_only_client_sends_canonical_words_outside_media_budget(
     body = post.call_args.kwargs["json"]
     assert "contents" not in body
     assert body["memory_text"] == "Yes, that one"
+
+
+@pytest.mark.parametrize("failure,retry", [("pool", True), ("proof", True), ("read", False), ("other403", False), ("server", False)])
+async def test_core_http_retry_only_when_definitely_not_started(monkeypatch, failure, retry):
+    import httpx
+    from types import SimpleNamespace
+    from nekopower.host import platform_core_client as client
+    if failure in {"pool", "read"}:
+        error = httpx.PoolTimeout("busy") if failure == "pool" else httpx.ReadTimeout("unknown")
+        post = AsyncMock(side_effect=error)
+    else:
+        post = AsyncMock(return_value=httpx.Response(500 if failure == "server" else 403,
+            json={"detail": "internal_service_required" if failure == "proof" else "other"},
+            request=httpx.Request("POST", "http://test")))
+    monkeypatch.setattr(client, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    monkeypatch.setattr(client.instance_access, "instance_key", lambda: "test-key")
+    result = await client.run_owner_core_turn(character="Neko", platform="qq_official", sender_id="owner", chat_id="owner",
+        batch=[{"id": 1, "text": "hello"}])
+    assert not result.ok
+    assert result.tool_used is (not retry)
+    assert result.reason == ("session_busy" if retry else "core_delivery_unknown")
+
+
+async def test_oversized_media_metadata_keeps_supplied_speech(monkeypatch):
+    import httpx
+    from types import SimpleNamespace
+    from nekopower.host import platform_core_client as client
+    from config import nekopower_settings as settings
+    post = AsyncMock(return_value=httpx.Response(200, json={"ok": True, "started": True, "text": "reply"},
+        request=httpx.Request("POST", "http://test")))
+    monkeypatch.setattr(client, "get_internal_http_client", lambda: SimpleNamespace(post=post))
+    monkeypatch.setattr(client.instance_access, "instance_key", lambda: "test-key")
+    monkeypatch.setattr(settings, "PLATFORM_MEDIA_WIRE_CHARS", 1)
+    batch = [
+        {"id": 1, "text": "rendered speech", "content": {"text": "", "attachments": [{"type": "audio", "transcript": "tea"}]}},
+        {"id": 2, "text": "correction", "content": {"text": "coffee", "reference": {"text": "other person's words"}}},
+    ]
+    result = await client.run_owner_core_turn(character="Neko", platform="qq_official", sender_id="owner", chat_id="owner", batch=batch)
+    assert result.ok
+    body = post.call_args.kwargs["json"]
+    assert "contents" not in body and body["memory_text"] == "tea\ncoffee"
+    post.reset_mock()
+    monkeypatch.setattr(settings, "PLATFORM_CORE_MAX_TEXT_CHARS", 100)
+    batch[0]["content"]["attachments"][0]["transcript"] = "voice" * 100
+    result = await client.run_owner_core_turn(character="Neko", platform="qq_official", sender_id="owner", chat_id="owner", batch=batch)
+    assert result.reason == "invalid_core_input"
+    post.assert_not_awaited()
+
+
+@pytest.mark.parametrize("retire", [True, False])
+async def test_account_replacement_retires_approval_waiters(tmp_path, monkeypatch, retire):
+    import time
+    from unittest.mock import Mock
+    from nekopower.host.inbound_state import resolve_approval_waiters_conn
+    async with setup(tmp_path) as (host, memory, source):
+        adapter = host.channel_adapter
+        monkeypatch.setattr(adapter, "_kick_channel", Mock())
+        await adapter.set_channel_policy(platform=source.platform, external_chat_id="group", chat_type="group",
+            authorized=True, lanlan_name="Neko", respond_mode="mention_only")
+        result = await adapter.handle_platform_inbound(source, dict(
+            platform=source.platform, chat_type="group", external_chat_id="group",
+            sender_id="member", text="hello", mentioned=True, external_message_id="approval-waiter"))
+        assert result["accepted"]
+        await host.ledger.run(lambda c: c.execute(
+            "UPDATE channel_messages SET status = 'awaiting_approval', approval_id = 'old-card', "
+            "lease_token = 'old-lease' WHERE external_message_id = 'approval-waiter'"))
+        await adapter.bind_plugin_platform(source.binding_id, source.platform, enabled=False, retire_inbound=retire)
+        await adapter.bind_plugin_platform(source.binding_id, source.platform)
+        resumed = await host.ledger.run(lambda c: resolve_approval_waiters_conn(c,
+            approval_id="old-card", action_kind="dialogue_turn", decision="approved", now=time.time()))
+        row = await host.ledger.run(lambda c: dict(c.execute(
+            "SELECT id, status, outcome, lease_token, turn_approved_by FROM channel_messages "
+            "WHERE external_message_id = 'approval-waiter'").fetchone()))
+        if retire:
+            assert resumed == []
+            assert row["status"] == "done" and row["outcome"] == "unauthorized"
+            assert not row["lease_token"]
+        else:
+            assert resumed == [row["id"]]
+            assert row["status"] == "pending" and row["turn_approved_by"] == "old-card"

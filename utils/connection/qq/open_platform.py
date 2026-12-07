@@ -1776,7 +1776,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         return expanded
 
     async def send_group_message_segments(
-        self, group_id: str, segments: list[dict[str, Any]], *, record_sent: bool = True, raise_errors: bool = False, keyboard: str = ""
+        self, group_id: str, segments: list[dict[str, Any]], *, record_sent: bool = True, raise_errors: bool = False, keyboard: str = "", expand_cq: bool = True
     ) -> Optional[str]:
         """Send segments; raise_errors opts host callers into failure reporting.
 
@@ -1787,7 +1787,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         at_user_id = ""
         image_url = ""
 
-        for seg in self._expand_cq_segments(segments):
+        for seg in (self._expand_cq_segments(segments) if expand_cq else segments):
             seg_type = str(seg.get("type") or "").strip()
             data = seg.get("data") or {}
             if seg_type == "reply":
@@ -1928,7 +1928,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         )
 
     async def send_private_message_segments(
-        self, user_id: str, segments: list[dict[str, Any]], *, record_sent: bool = True, raise_errors: bool = False
+        self, user_id: str, segments: list[dict[str, Any]], *, record_sent: bool = True, raise_errors: bool = False, expand_cq: bool = True
     ) -> Optional[str]:
         """Convert OneBot segments to QQ Open Platform private format and send.
 
@@ -1940,7 +1940,7 @@ class QQOpenPlatformConnection(QQOpenPlatformMediaMixin, ConnectionBase):
         image_url = ""
         reply_msg_id = ""
 
-        for seg in self._expand_cq_segments(segments):
+        for seg in (self._expand_cq_segments(segments) if expand_cq else segments):
             seg_type = str(seg.get("type") or "").strip()
             data = seg.get("data") or {}
             if seg_type == "text":

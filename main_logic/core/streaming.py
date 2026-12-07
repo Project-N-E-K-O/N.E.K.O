@@ -1118,6 +1118,8 @@ class StreamingMixin:
                         # PLATFORM_PROMPT_INTEGRATION: host-resolved image pixels belong
                         # to THIS owner request, never the shared next-consumer image queue.
                         # Only the task-local privileged ingress can supply this field.
+                        if trusted_platform:
+                            stream_text_kwargs["consume_pending_images"] = False
                         if message_source == "platform_owner" and message.get("platform_images"):
                             from main_logic.platform_turn import current_platform_turn
                             if current_platform_turn(self) is not None:

@@ -1281,7 +1281,7 @@ class ExternalChannelAdapter:
                 # old runners fail _require_lease_conn even after re-enabling it.
                 leases = conn.execute(
                     "SELECT DISTINCT lease_token FROM channel_messages "
-                    "WHERE plugin_id = ? AND status IN ('pending', 'running') AND lease_token != ''",
+                    "WHERE plugin_id = ? AND status IN ('pending', 'running', 'awaiting_approval') AND lease_token != ''",
                     (clean_plugin,),
                 ).fetchall()
                 for lease in leases:
@@ -1289,7 +1289,7 @@ class ExternalChannelAdapter:
                 conn.execute(
                     "UPDATE channel_messages SET status = 'done', outcome = ?, lease_token = '', "
                     "lease_host = '', stage = '', next_attempt_at = 0 "
-                    "WHERE plugin_id = ? AND status IN ('pending', 'running')",
+                    "WHERE plugin_id = ? AND status IN ('pending', 'running', 'awaiting_approval')",
                     (OUTCOME_UNAUTHORIZED, clean_plugin),
                 )
             if not enabled:

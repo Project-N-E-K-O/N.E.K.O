@@ -748,3 +748,27 @@ def test_stream_text_keeps_all_attachments_when_the_turn_fits():
         f"data:image/jpeg;base64,{plugin}",
         f"data:image/jpeg;base64,{user}",
     ]
+
+
+@pytest.mark.parametrize("own_images", [[], ["QQ_IMAGE"]])
+def test_platform_stream_does_not_consume_desktop_image_sources(own_images):
+    c, captured = _make_offline_for_stream()
+    c._pending_images = ["DESKTOP_ATTACHMENT"]
+    c._pending_plugin_images = ["DESKTOP_PLUGIN"]
+    c.set_proactive_screenshot("DESKTOP_SCREEN")
+    asyncio.run(c.stream_text("QQ input", turn_images=own_images, consume_pending_images=False))
+    msg = _last_user_message(captured)
+    urls = _image_urls(msg.content) if isinstance(msg.content, list) else []
+    assert urls == [f"data:image/jpeg;base64,{image}" for image in own_images]
+    assert c._pending_images == ["DESKTOP_ATTACHMENT"]
+    assert c._pending_plugin_images == ["DESKTOP_PLUGIN"]
+    assert c._proactive_image_to_inject == "DESKTOP_SCREEN"
+    # The next desktop input still owns its queues. Refresh only the screenshot
+    # history marker to isolate source filtering from the existing supersede rule.
+    c.set_proactive_screenshot("DESKTOP_SCREEN")
+    captured.clear()
+    asyncio.run(c.stream_text("desktop input"))
+    assert _image_urls(_last_user_message(captured).content) == [
+        "data:image/jpeg;base64,DESKTOP_SCREEN", "data:image/jpeg;base64,DESKTOP_PLUGIN",
+        "data:image/jpeg;base64,DESKTOP_ATTACHMENT"]
+    assert not c._pending_images and not c._pending_plugin_images

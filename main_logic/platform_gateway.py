@@ -21,6 +21,7 @@ class OwnerDialogueRequest:
     text: str
     contents: list[dict] = field(default_factory=list)
     memory_text: str | None = None
+    recover_only: bool = False
 
 
 def outcome(reason="", *, text="", started=False):
@@ -52,6 +53,10 @@ class OwnerDialogueGateway:
                 return outcome("request_conflict")
             task = entry[1]
         else:
+            # A recovered executing lease may already have committed history. A
+            # lost/expired cache (including Main restart) is not permission to replay.
+            if request.recover_only:
+                return outcome("core_delivery_unknown", started=True)
             if len(self.entries) >= settings.PLATFORM_CORE_CACHE_MAX_ENTRIES:
                 return outcome("session_busy")
             task = asyncio.create_task(self._run(request))
@@ -91,6 +96,7 @@ class OwnerDialogueGateway:
 
     async def _run(self, request):
         started = False
+        completed_result = None
         try:
             async with asyncio.timeout(settings.PLATFORM_CORE_TURN_TIMEOUT_SECONDS):
                 manager = self.managers().get(request.character)
@@ -112,6 +118,9 @@ class OwnerDialogueGateway:
                 if memory_text is None:
                     memory_text = ("\n".join(str(c.get("text") or "") for c in request.contents).strip()
                                    if request.contents else request.text)
+                if request.contents:
+                    from utils.platform_content import canonical_platform_words
+                    memory_text = canonical_platform_words(request.contents)
                 if len(memory_text) > settings.PLATFORM_CORE_MAX_TEXT_CHARS:
                     return outcome("invalid_core_input")
                 if request.contents:
@@ -183,7 +192,8 @@ class OwnerDialogueGateway:
                                     or self.managers().get(request.character) is not manager
                                     or getattr(manager, "_user_session_abandon_epoch", 0) != admitted_epoch):
                                 return outcome("core_session_changed", started=True)
-                        return outcome("" if text else "core_empty_reply", text=text, started=True)
+                        completed_result = outcome("" if text else "core_empty_reply", text=text, started=True)
+                        return completed_result
                     finally:
                         # Always release request-local access/output first. An abandoned
                         # session resets its debt itself; never finalize its successor.
@@ -191,15 +201,26 @@ class OwnerDialogueGateway:
                                 and self.managers().get(request.character) is manager
                                 and getattr(manager, "_user_session_abandon_epoch", 0) == admitted_epoch):
                             if output.ended.is_set() or admitted_session.is_idle():
-                                await manager._finalize_turn_after_emit()
+                                try:
+                                    await manager._finalize_turn_after_emit()
+                                except (Exception, asyncio.CancelledError):
+                                    if (manager.session is admitted_session
+                                            and self.managers().get(request.character) is manager
+                                            and getattr(manager, "_user_session_abandon_epoch", 0) == admitted_epoch):
+                                        manager._turn_wrap_up_owed = True
+                                    raise
                             else:
                                 # Cancellation need not stop an independently
                                 # running provider. Defer renewal until it settles.
                                 manager._turn_wrap_up_owed = True
         except TimeoutError:
+            if completed_result is not None:
+                return completed_result
             return outcome("core_timeout" if started else "session_busy", started=started)
         except asyncio.CancelledError:
             raise
         except Exception:
+            if completed_result is not None:
+                return completed_result
             # Pre-admission failures are retryable and never cached.
             return outcome("core_unavailable" if started else "session_busy", started=started)

@@ -159,7 +159,7 @@ async def test_delivery_anchor_and_ack(tmp_path, chat_type, method):
     await service._send_item(connection, item)
     getattr(connection, method).assert_awaited_once_with("peer", [
         {"type": "reply", "data": {"id": "incoming-1"}}, {"type": "text", "data": {"text": "喵"}},
-    ], raise_errors=True)
+    ], raise_errors=True, expand_cq=False)
     ack = service.bridge.ack_outbound.call_args.args[1]
     assert ack["status"] == "delivered" and ack["attempt_token"] == "lease"
     getattr(connection, method).return_value = None
@@ -274,7 +274,7 @@ async def test_disable_during_receive_or_pull_does_not_dispatch(tmp_path):
     connection.receive_message = receive
     with pytest.raises(RuntimeError, match="nekopower_disabled"):
         await service._receive(connection)
-    service.bridge.handle_inbound.assert_not_awaited()
+    service.bridge.handle_platform_inbound.assert_not_awaited()
 
     async def pull(*args):
         nonlocal enabled
@@ -761,3 +761,78 @@ async def test_configure_after_explicit_stop_still_retires_old_inbound(tmp_path)
                             revision=(await service.store.get())["revision"])
     service.bridge.bind_plugin_platform.assert_awaited_once_with(
         PLUGIN_ID, PLATFORM, enabled=False, retire_inbound=True)
+
+
+@pytest.mark.asyncio
+async def test_transient_pull_and_ack_failures_do_not_disconnect_or_resend(tmp_path):
+    import sqlite3
+    service = await configured(tmp_path)
+    connection = Connection()
+    connection.connected = True
+    item = {"outbox_id": 1, "attempt_token": "lease", "reply_to_message_id": "incoming",
+            "text": "reply", "external_chat_id": "peer", "chat_type": "dm"}
+    pull_calls = 0
+    async def pull(*args):
+        nonlocal pull_calls
+        pull_calls += 1
+        if pull_calls == 1:
+            raise sqlite3.OperationalError("busy")
+        return {"items": [item] if pull_calls == 2 else []}
+    service.bridge.pull_outbound.side_effect = pull
+    service.bridge.ack_outbound.side_effect = [sqlite3.OperationalError("busy"), {"ok": True}]
+    worker = asyncio.create_task(service._deliver(connection))
+    try:
+        await asyncio.wait_for(until(lambda: service.bridge.ack_outbound.await_count == 2), 3)
+        assert not worker.done() and connection.connected
+        connection.send_private_message_segments.assert_awaited_once()
+        acks = [call.args[1] for call in service.bridge.ack_outbound.call_args_list]
+        assert acks[0] == acks[1] and acks[1]["status"] == "delivered"
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_bridge_backoff_is_cancellable(tmp_path):
+    import sqlite3
+    service = await configured(tmp_path)
+    service.bridge.pull_outbound.side_effect = sqlite3.OperationalError("busy")
+    connection = Connection()
+    connection.connected = True
+    worker = asyncio.create_task(service._deliver(connection))
+    await asyncio.wait_for(until(lambda: service.bridge.pull_outbound.await_count > 0), 1)
+    worker.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(worker, 1)
+
+
+async def test_persistent_ack_failure_does_not_block_worker_stop(tmp_path):
+    import sqlite3
+    service = await configured(tmp_path)
+    entered = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def fail_ack(*args):
+        entered.set()
+        raise sqlite3.OperationalError("database is locked")
+
+    service.bridge.ack_outbound.side_effect = fail_ack
+    async def run():
+        try:
+            await service._ack_item({"outbox_id": 1, "status": "delivered"})
+        finally:
+            finished.set()
+    task = asyncio.create_task(run())
+    try:
+        await asyncio.wait_for(entered.wait(), 1)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, 3)
+        assert finished.is_set()
+        attempts = service.bridge.ack_outbound.await_count
+        await asyncio.sleep(0.2)
+        assert service.bridge.ack_outbound.await_count == attempts
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        await service.close()

@@ -871,6 +871,8 @@ class _StreamingMixin:
         system_prefix: str | None = None,
         system_prefix_images: Optional[list[str]] = None,
         turn_images: Optional[Sequence[str]] = None,
+        # Platform requests use only invocation-local attachments, never desktop queues.
+        consume_pending_images: bool = True,
         # Capture channel for this turn's turn_images ("screen" / "camera"). Independent ASR frames
         # arrive here as base64 strings with no visible screen/camera distinction; without metadata,
         # they become ordinary "user" attachments, misleading source-filtering plugins.
@@ -986,7 +988,7 @@ class _StreamingMixin:
         # Consume and copy in one synchronous step with no await: if switch_model() yields below,
         # another concurrent plain-text request can copy the same attachments, sending the same images twice;
         # later prefix deletion could then remove someone else's queue entries.
-        if own_images:
+        if own_images or not consume_pending_images:
             attachment_images = []
         else:
             attachment_images = list(self._pending_images)
@@ -997,7 +999,7 @@ class _StreamingMixin:
                 attachment_images
                 or prefix_images
                 or own_images
-                or getattr(self, "_pending_plugin_images", None)
+                or (consume_pending_images and getattr(self, "_pending_plugin_images", None))
             ):
                 text = "请分析这些图片。"
             else:
@@ -1030,7 +1032,8 @@ class _StreamingMixin:
         # ``__new__`` and wire only the fields needed for one streaming turn.
         # Treat an absent staging slot exactly like an empty slot so the optional
         # proactive-vision feature does not break those legacy construction paths.
-        proactive_image = getattr(self, "_proactive_image_to_inject", None)
+        proactive_image = (getattr(self, "_proactive_image_to_inject", None)
+                           if consume_pending_images else None)
         # A revocation during this turn's awaits (vision switch, image fit)
         # cannot reach a message that does not exist yet; re-checked once the
         # message is in history.
@@ -1079,7 +1082,7 @@ class _StreamingMixin:
             or bool(prefix_images)
             or bool(own_images)
             or bool(attachment_images)
-            or len(getattr(self, "_pending_plugin_images", None) or []) > 0
+            or (consume_pending_images and bool(getattr(self, "_pending_plugin_images", None)))
         )
         # Inject system_prefix in place, before the user content's text segment (its watermark
         # distinguishes it without another separator). Callback text persists in history with HumanMessage,
@@ -1120,12 +1123,13 @@ class _StreamingMixin:
             # Read after the model-switch await, with no suspension before cleanup below,
             # ensuring attached and cleared batches match (in-place iteration of the user list
             # naturally provides this property).
-            plugin_images = list(getattr(self, "_pending_plugin_images", None) or [])
+            plugin_images = (list(getattr(self, "_pending_plugin_images", None) or [])
+                             if consume_pending_images else [])
             # Take ownership in place: clear immediately after reading, with no await (otherwise plugin
             # images arriving during the model call are also erased, disappearing from every turn). Once taken,
             # these bytes belong to this turn and can safely undergo asynchronous compression/sampling.
             _plugin_pending = getattr(self, "_pending_plugin_images", None)
-            if _plugin_pending is not None:
+            if consume_pending_images and _plugin_pending is not None:
                 _plugin_pending.clear()
             # Order is both chronological and relevance-based (#2964 × #2835 merge):
             #   1. Proactive screenshot: screen content before the user spoke, most distant;

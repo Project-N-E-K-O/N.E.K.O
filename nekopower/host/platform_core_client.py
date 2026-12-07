@@ -12,6 +12,7 @@ from config import nekopower_settings as settings
 from nekopower.host.channel import DialogueTurnResult
 from utils.internal_http_client import get_internal_http_client
 from utils import instance_access
+from utils.platform_content import canonical_platform_words
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ async def run_owner_core_turn(*, character, platform, sender_id, chat_id, batch)
         logger.warning("[PlatformCore] signing failed: %s", type(exc).__name__)
         return DialogueTurnResult(ok=False, fallback=False, reason="session_busy")
     contents = [item.get("content") or {"text": str(item.get("text") or "")} for item in batch]
-    memory_text = "\n".join(str(c.get("text") or "") for c in contents).strip()
+    memory_text = canonical_platform_words(contents)
     if len(memory_text) > settings.PLATFORM_CORE_MAX_TEXT_CHARS:
         return DialogueTurnResult(ok=False, fallback=False, reason="invalid_core_input")
     has_media = any(c.get("attachments") for c in contents)
@@ -54,15 +55,20 @@ async def run_owner_core_turn(*, character, platform, sender_id, chat_id, batch)
             f"http://127.0.0.1:{MAIN_SERVER_PORT}/internal/platform/dialogue",
             json={"character": character, "platform": platform, "sender_id": sender_id,
                   "chat_id": chat_id, "request_id": request_id, "text": text,
-                  "memory_text": memory_text, **media_payload},
+                  "memory_text": memory_text,
+                  "recover_only": any(item.get("interruptions", 0) > 0 for item in batch), **media_payload},
             headers={instance_access.INTERNAL_SERVICE_HEADER: proof},
             timeout=settings.PLATFORM_CORE_HTTP_TIMEOUT_SECONDS,
         )
+        if (response.status_code == 403
+                and response.json() == {"detail": "internal_service_required"}):
+            # This specific denial is before Core admission, not ambiguous delivery.
+            return DialogueTurnResult(ok=False, fallback=False, reason="session_busy")
         response.raise_for_status()
         result = response.json()
         if not isinstance(result, dict) or not isinstance(result.get("started"), bool):
             raise ValueError("invalid_core_result")
-    except (httpx.ConnectError, httpx.ConnectTimeout):
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
         # Definitely not sent; let the existing inbound queue retry later.
         return DialogueTurnResult(ok=False, fallback=False, reason="session_busy")
     except Exception:
