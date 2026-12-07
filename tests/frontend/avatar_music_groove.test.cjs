@@ -39,9 +39,9 @@ function harness({ modelType = 'live2d', audible = false, storage = {}, ranges =
         }
     };
     class FakeEventSource {
-        constructor(url) { this.url = url; this.closed = false; this.handlers = {}; sources.push(this); }
+        constructor(url) { this.url = url; this.closed = false; this.readyState = 1; this.handlers = {}; sources.push(this); }
         addEventListener(type, fn) { this.handlers[type] = fn; }
-        close() { this.closed = true; }
+        close() { this.closed = true; this.readyState = 2; }
         send(data) { this.handlers.groove({ data: JSON.stringify(data) }); }
     }
     const window = {
@@ -262,4 +262,59 @@ test('nothing is computed while the pose is not installed', async () => {
     await h.run(2, () => ({ mode: 'idle' }));
     assert.equal(h.manager._temporaryPoseOverrides.size, 0);
     assert.deepEqual(Object.values(h.api.snapshot().offsets).filter(Boolean), []);
+});
+
+test('a stream the browser gave up on is opened again', async () => {
+    const h = harness();
+    await h.run(0.5, h.music());
+    // An HTTP error while the server restarts closes EventSource for good.
+    h.stream.readyState = 2;
+    await h.run(1.1);
+    assert.equal(h.sources.length, 2);
+    assert.equal(h.stream.readyState, 1);
+    await h.run(3, h.music());
+    assert.ok(h.manager._temporaryPoseOverrides.has('music_groove'));
+});
+
+test('the sway comes back after the model is reloaded in the same manager', async () => {
+    const h = harness();
+    await h.run(3, h.music());
+    assert.ok(h.manager._temporaryPoseOverrides.has('music_groove'));
+    // Loading another model rebuilds the override map.
+    h.manager._temporaryPoseOverrides = new Map();
+    await h.run(0.5, h.music());
+    assert.ok(h.manager._temporaryPoseOverrides.has('music_groove'));
+    assert.equal(h.api.snapshot().installed, true);
+});
+
+test('a module that takes over stops the writes at once', async () => {
+    const h = harness();
+    await h.run(3, h.music());
+    h.api.suppress('plugin');
+    assert.equal(h.manager._temporaryPoseOverrides.has('music_groove'), false);
+    await h.run(1 / 60, h.music());
+    assert.deepEqual(h.coreModel.added, {});
+});
+
+test('another player without a tempo yet does not inherit the old beat', async () => {
+    const h = harness();
+    await h.run(3, h.music(150));
+    assert.ok(h.api.snapshot().bpm > 140);
+    await h.run(0.5, h.music(0, { app: 'QQ Music', confidence: 0 }));
+    assert.equal(h.api.snapshot().bpm, 0);
+    await h.run(1, h.music(96, { app: 'QQ Music' }));
+    assert.ok(Math.abs(h.api.snapshot().bpm - 96) < 2, String(h.api.snapshot().bpm));
+});
+
+test('figures keep changing after a long song gives way to a loose one', async () => {
+    const h = harness();
+    await h.run(60, h.music(120));
+    // The song ends, then one without a steady beat starts.
+    await h.run(3, () => ({ mode: 'idle' }));
+    const figures = new Set();
+    for (let i = 0; i < 28; i++) {
+        await h.run(0.5, h.music(0, { confidence: 0 }));
+        figures.add(h.api.snapshot().figure);
+    }
+    assert.ok(figures.size >= 2, [...figures].join(','));
 });

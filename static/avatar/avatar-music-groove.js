@@ -60,7 +60,9 @@
     let beat = 0, rate = 0, haveTempo = false, calmClock = 0;
     // Smoothed envelopes.
     let amp = 0, gate = 0, groove = 0, energy = 0, accent = 0, lastAccentBeat = -1;
-    let figure = 'sway', figureFrom = null, figureFade = 0, figureStartBeat = 0;
+    // Figure changes count beats while there is a tempo and seconds while
+    // there is none; each clock keeps its own start.
+    let figure = 'sway', figureFrom = null, figureFade = 0, figureStartBeat = 0, figureStartCalm = 0;
     const offsets = {};
     // Modules that drive the body to music themselves (e.g. a plugin) claim it here.
     const suppressors = new Set();
@@ -86,16 +88,20 @@
 
     // ---- stream -----------------------------------------------------------
 
-    function closeStream() {
+    function closeStream(keepFeed) {
         if (source) source.close();
         source = null;
-        feed = { ...feed, mode: 'idle' };
+        if (!keepFeed) feed = { ...feed, mode: 'idle' };
     }
 
     function openStream() {
         const self = builtInPlayerAudible();
-        if (source && sourceSelf === self) return;
-        closeStream();
+        // EventSource gives up for good on an HTTP error (for example while the
+        // server restarts): a closed stream counts as no stream.
+        const alive = source && source.readyState !== 2;
+        if (alive && sourceSelf === self) return;
+        // Switching include_self keeps the last beat until the new stream speaks.
+        closeStream(alive);
         sourceSelf = self;
         try {
             source = new EventSource(STREAM_URL + (self ? '?include_self=true' : ''));
@@ -121,6 +127,12 @@
         const bpm = Number(data.bpm) || 0;
         const conf = Number(data.confidence) || 0;
         const phase = Number(data.phase) || 0;
+        const app = typeof data.app === 'string' ? data.app : null;
+        if (data.mode !== 'music' || bpm <= 0 || app !== feed.app) {
+            // No tempo yet, or another player: the old beat must not drive the
+            // motion; the first tempo of the new source starts a fresh grid.
+            haveTempo = false;
+        }
         if (data.mode === 'music' && bpm > 0) {
             const target = bpm / 60;
             if (resync || !haveTempo || Math.abs(target - rate) / Math.max(rate, 1e-3) > 0.08) {
@@ -139,8 +151,6 @@
                 beat += err * 0.12;
                 rate += (target - rate) * 0.1;
             }
-        } else if (data.mode !== 'music') {
-            haveTempo = false;
         }
         feed = {
             mode: data.mode === 'music' ? 'music' : 'idle',
@@ -148,10 +158,10 @@
             onset: clamp(Number(data.onset) || 0, 0, 1),
             punch: clamp(Number(data.punch) || 0, 0, 1),
             bpm, confidence: clamp(conf, 0, 1), phase,
-            app: typeof data.app === 'string' ? data.app : null
+            app
         };
         feedAt = now;
-        if (!installedOn) maybeInstall();
+        if (!installedHere()) maybeInstall();
     }
 
     // ---- motion -----------------------------------------------------------
@@ -195,11 +205,11 @@
         const target = haveTempo ? smoothstep(84, 100, rate * 60) * smoothstep(0.3, 0.55, feed.confidence) : 0;
         groove = approach(groove, target, dt, 1.5);
 
-        if (haveTempo && beat - figureStartBeat >= FIGURE_BEATS) {
+        if (haveTempo && (beat - figureStartBeat >= FIGURE_BEATS || beat < figureStartBeat)) {
             figureStartBeat = Math.floor(beat);
             pickFigure();
-        } else if (!haveTempo && calmClock - figureStartBeat >= 12) {
-            figureStartBeat = calmClock;
+        } else if (!haveTempo && calmClock - figureStartCalm >= 12) {
+            figureStartCalm = calmClock;
             pickFigure();
         }
         if (figureFrom) {
@@ -280,6 +290,14 @@
         for (const id in offsets) offsets[id] = 0;
     }
 
+    // The manager rebuilds its override map when it loads another model, which
+    // silently drops the entry: only the entry that is really there counts.
+    function installedHere() {
+        if (!installedOn || installedOn !== window.live2dManager) return false;
+        const map = installedOn._temporaryPoseOverrides;
+        return !(map && typeof map.get === 'function') || map.get(SOURCE) === installedEntry;
+    }
+
     function install(manager) {
         const current = manager._temporaryPoseOverrides && manager._temporaryPoseOverrides.get
             ? manager._temporaryPoseOverrides.get(SOURCE) : null;
@@ -299,6 +317,7 @@
     }
 
     function maybeInstall() {
+        if (installedOn && !installedHere()) uninstall();
         const manager = active();
         if (!manager || feed.mode !== 'music' || feed.energy <= 0.03 || allowedGate(manager) <= 0) return;
         install(manager);
@@ -313,7 +332,7 @@
             return;
         }
         openStream();
-        if (installedOn && installedOn !== window.live2dManager) uninstall();
+        if (!installedHere()) maybeInstall();
     }
 
     function onSpeech(delta) {
@@ -340,7 +359,9 @@
             housekeeping();
         },
         isEnabled: () => enabled,
-        suppress(owner) { suppressors.add(String(owner || 'unknown')); },
+        // The owner drives the body from now on: stop writing at once
+        // instead of fading out underneath it.
+        suppress(owner) { suppressors.add(String(owner || 'unknown')); uninstall(); },
         release(owner) { suppressors.delete(String(owner || 'unknown')); },
         snapshot: () => ({
             enabled, unsupported, suppressed: [...suppressors],

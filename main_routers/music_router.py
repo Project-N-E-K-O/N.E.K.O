@@ -574,7 +574,7 @@ async def music_groove_stream(request: Request, include_self: bool = Query(False
         try:
             yield "retry: 3000\n\n"
             while not await request.is_disconnected():
-                seq, snap = monitor.snapshot()
+                seq, snap = monitor.snapshot(include_self)
                 # Idle snapshots repeat; send them only when the mode changes.
                 if seq != last_seq and (snap.get("mode") == "music" or snap.get("mode") != last_mode):
                     last_seq, last_mode = seq, snap.get("mode")

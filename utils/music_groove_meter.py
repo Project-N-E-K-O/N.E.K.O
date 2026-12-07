@@ -71,16 +71,18 @@ MUSIC_APP_PROCESSES: dict[str, str] = {
     "music.ui.exe": "Groove Music",
 }
 
-# The desktop shell itself. Its built-in player counts as a music app only
-# while the page says the built-in player is audible (the same process also
-# plays the character's voice).
-SELF_APP_PROCESSES = frozenset({"n.e.k.o.exe", "electron.exe"})
+# The desktop shells of this app (packaged builds, the legacy frontend and a
+# source checkout run through plain Electron). Their built-in player counts as
+# a music app only while the page says the built-in player is audible: the
+# same process also plays the character's voice.
+SELF_APP_PROCESSES = frozenset({"n.e.k.o.exe", "lanlan_frd.exe", "xiao8.exe", "electron.exe"})
 
 SAMPLE_HZ = 60.0
 SCAN_INTERVAL = 1.0
 MIN_AUDIBLE_PEAK = 0.004   # about -48 dBFS
 HOLD_SECONDS = 1.6         # keep a briefly quiet session before switching away
 IDLE_STOP_SECONDS = 5.0    # stop the worker this long after the last subscriber
+RETRY_SECONDS = 5.0        # rebuild the meters this long after an audio error
 
 MIN_BPM = 60.0
 MAX_BPM = 180.0
@@ -391,10 +393,11 @@ class _WindowsSessionMeters:
                 pass
         self._meters = {}
 
-    def scan(self) -> list[dict[str, Any]]:
+    def scan(self, eligible: Callable[[int], bool] | None = None) -> list[dict[str, Any]]:
         """List active single-process render sessions with their current peak.
 
-        Keeps one meter per pid for ``read_peak`` until the next scan.
+        Only sessions whose pid passes ``eligible`` get a meter at all. Keeps
+        one meter per pid for ``read_peak`` until the next scan.
         """
         c, w = self._c, self._w
         self._drop_meters()
@@ -425,7 +428,7 @@ class _WindowsSessionMeters:
                     self._check(self._vcall(sessions, 3, c.POINTER(c.c_int))(sessions, c.byref(count)),
                                 "GetCount")
                     for si in range(min(count.value, 256)):
-                        self._scan_session(sessions, si, rows)
+                        self._scan_session(sessions, si, rows, eligible)
                 except OSError:
                     continue
                 finally:
@@ -437,7 +440,8 @@ class _WindowsSessionMeters:
             self._release(enum)
         return rows
 
-    def _scan_session(self, sessions, index: int, rows: list[dict[str, Any]]) -> None:
+    def _scan_session(self, sessions, index: int, rows: list[dict[str, Any]],
+                      eligible: Callable[[int], bool] | None) -> None:
         c, w = self._c, self._w
         control, control2, meter = c.c_void_p(), None, None
         try:
@@ -451,6 +455,8 @@ class _WindowsSessionMeters:
             pid = w.DWORD()
             # Non-zero success (AUDCLNT_S_NO_SINGLE_PROCESS) marks a shared session.
             if self._vcall(control2, 14, c.POINTER(w.DWORD))(control2, c.byref(pid)) != 0 or pid.value <= 4:
+                return
+            if eligible is not None and not eligible(int(pid.value)):
                 return
             meter = self._query(control, self._IID_METER)
             peak = self._read(meter)
@@ -509,6 +515,55 @@ def _process_name(pid: int, cache: dict[int, tuple[float, str]]) -> str:
         return ""
 
 
+class _Lane:
+    """One source selection, either with or without this app's own shell.
+
+    Pages that count the built-in player and pages that do not are served by
+    separate lanes, so neither ever follows a source it did not ask for.
+    """
+
+    def __init__(self, include_self: bool):
+        self.include_self = include_self
+        self.tracker = TempoTracker()
+        self.current: dict[str, Any] | None = None
+        self.last_audible = 0.0
+
+    def reset(self) -> None:
+        self.current = None
+        self.tracker.reset()
+
+    def on_scan(self, rows: list[dict[str, Any]], now: float) -> None:
+        found = pick_music_session(rows, include_self=self.include_self)
+        if found is None:
+            if self.current is not None and now - self.last_audible > HOLD_SECONDS:
+                self.reset()
+            return
+        if self.current is None or found["pid"] != self.current["pid"]:
+            # Stay on the current player while it is still audible.
+            pid = self.current["pid"] if self.current else None
+            still = next((r for r in rows if r["pid"] == pid and r["peak"] >= MIN_AUDIBLE_PEAK), None)
+            if still is None:
+                self.current = found
+                self.tracker.reset()
+        self.last_audible = now
+
+    def tick(self, meters, now: float) -> dict[str, Any]:
+        if self.current is None:
+            return MusicGrooveMonitor._idle_snapshot()
+        peak = meters.read_peak(self.current["pid"])
+        # A paused session, or the gap between two tracks, has no meter until
+        # it is active again: count it as silence so HOLD_SECONDS applies.
+        if peak is None:
+            peak = 0.0
+        if peak >= MIN_AUDIBLE_PEAK:
+            self.last_audible = now
+        self.tracker.push(peak, now)
+        if now - self.last_audible > HOLD_SECONDS:
+            self.reset()
+            return MusicGrooveMonitor._idle_snapshot()
+        return {"mode": "music", "app": self.current["label"], **self.tracker.features(now)}
+
+
 class MusicGrooveMonitor:
     """Shared background monitor; started by subscribers, stopped when idle."""
 
@@ -521,7 +576,7 @@ class MusicGrooveMonitor:
         self._idle_since: float | None = None
         self._meters_factory = meters_factory or _WindowsSessionMeters
         self._name_of = name_of or _process_name
-        self._snapshot: dict[str, Any] = self._idle_snapshot()
+        self._snapshots: dict[bool, dict[str, Any]] = {False: self._idle_snapshot(), True: self._idle_snapshot()}
         self._seq = 0
 
     @staticmethod
@@ -539,7 +594,7 @@ class MusicGrooveMonitor:
             self._self_subscribers += 1 if include_self else 0
             self._idle_since = None
             if self.supported() and (self._thread is None or not self._thread.is_alive()):
-                self._thread = threading.Thread(target=self._run, name="music-groove-meter", daemon=True)
+                self._thread = threading.Thread(target=self._worker_main, name="music-groove-meter", daemon=True)
                 self._thread.start()
 
     def unsubscribe(self, include_self: bool = False) -> None:
@@ -549,13 +604,14 @@ class MusicGrooveMonitor:
             if self._subscribers == 0:
                 self._idle_since = time.monotonic()
 
-    def snapshot(self) -> tuple[int, dict[str, Any]]:
+    def snapshot(self, include_self: bool = False) -> tuple[int, dict[str, Any]]:
+        """The latest state for pages that do (or do not) count the built-in player."""
         with self._lock:
-            return self._seq, dict(self._snapshot)
+            return self._seq, dict(self._snapshots[bool(include_self)])
 
-    def _publish(self, snap: dict[str, Any]) -> None:
+    def _publish(self, plain: dict[str, Any], with_self: dict[str, Any]) -> None:
         with self._lock:
-            self._snapshot = snap
+            self._snapshots = {False: plain, True: with_self}
             self._seq += 1
 
     def _should_stop(self) -> bool:
@@ -568,11 +624,12 @@ class MusicGrooveMonitor:
                 self._thread = None
             return stop
 
-    def _include_self(self) -> bool:
+    def _lanes_wanted(self) -> dict[bool, bool]:
+        """Which lanes have pages: keyed by whether they count the built-in player."""
         with self._lock:
-            return self._self_subscribers > 0
+            return {False: self._subscribers > self._self_subscribers, True: self._self_subscribers > 0}
 
-    def _run(self) -> None:
+    def _worker_main(self) -> None:
         winmm = None
         try:
             import ctypes
@@ -580,71 +637,71 @@ class MusicGrooveMonitor:
             winmm.timeBeginPeriod(1)
         except (OSError, AttributeError):
             winmm = None
-        meters = None
+        failing = False
         try:
-            meters = self._meters_factory()
-            self._loop(meters)
-        except Exception as exc:  # the thread must never take the server down
-            logger.warning("music groove meter stopped: %s", exc)
-            self._publish(self._idle_snapshot("error"))
-        finally:
-            if meters is not None:
+            while True:
+                meters = None
                 try:
-                    meters.close()
-                except Exception:
-                    pass
+                    meters = self._meters_factory()
+                    self._loop(meters)
+                    return
+                except Exception as exc:  # the thread must never take the server down
+                    if not failing:
+                        logger.warning("music groove meter failed, retrying: %s", exc)
+                    failing = True
+                    error = self._idle_snapshot("error")
+                    self._publish(error, dict(error))
+                finally:
+                    if meters is not None:
+                        try:
+                            meters.close()
+                        except Exception:
+                            pass
+                # Audio endpoints come and go (a headset unplugged, the audio
+                # service restarting): rebuild the meters while pages still wait.
+                deadline = time.monotonic() + RETRY_SECONDS
+                while time.monotonic() < deadline:
+                    if self._should_stop():
+                        return
+                    time.sleep(0.1)
+        finally:
             if winmm is not None:
                 winmm.timeEndPeriod(1)
             with self._lock:
                 if self._thread is threading.current_thread():
                     self._thread = None
-                if self._snapshot.get("mode") != "error":
-                    self._snapshot = self._idle_snapshot()
+                # A worker that started while this one was leaving owns the
+                # snapshots now; resetting them would make its pages stutter.
+                if self._thread is None:
+                    self._snapshots = {False: self._idle_snapshot(), True: self._idle_snapshot()}
                     self._seq += 1
 
     def _loop(self, meters) -> None:
         names: dict[int, tuple[float, str]] = {}
-        tracker = TempoTracker()
-        current: dict[str, Any] | None = None
-        last_audible = 0.0
+        lanes = {False: _Lane(False), True: _Lane(True)}
         next_scan = 0.0
         period = 1.0 / SAMPLE_HZ
         next_tick = time.monotonic()
         while not self._should_stop():
             now = time.monotonic()
+            wanted = self._lanes_wanted()
+            for key, lane in lanes.items():
+                if not wanted[key] and lane.current is not None:
+                    lane.reset()
             if now >= next_scan:
                 next_scan = now + SCAN_INTERVAL
-                rows = [dict(row, name=self._name_of(row["pid"], names)) for row in meters.scan()]
-                found = pick_music_session(rows, include_self=self._include_self())
-                if found is not None:
-                    if current is None or found["pid"] != current["pid"]:
-                        # Stay on the current player while it is still audible.
-                        still = next((r for r in rows if current and r["pid"] == current["pid"]
-                                      and r["peak"] >= MIN_AUDIBLE_PEAK), None)
-                        if still is None:
-                            current = found
-                            tracker.reset()
-                    last_audible = now
-                elif current is not None and now - last_audible > HOLD_SECONDS:
-                    current = None
-                    tracker.reset()
-            if current is not None:
-                peak = meters.read_peak(current["pid"])
-                if peak is None:
-                    current = None
-                    tracker.reset()
-                else:
-                    if peak >= MIN_AUDIBLE_PEAK:
-                        last_audible = now
-                    tracker.push(peak, now)
-                    if now - last_audible > HOLD_SECONDS:
-                        current = None
-                        tracker.reset()
-            if current is None:
-                snap = self._idle_snapshot()
-            else:
-                snap = {"mode": "music", "app": current["label"], **tracker.features(now)}
-            self._publish(snap)
+                with_self = wanted[True]
+
+                def eligible(pid: int) -> bool:
+                    return music_app_label(self._name_of(pid, names), include_self=with_self) is not None
+
+                rows = [dict(row, name=self._name_of(row["pid"], names)) for row in meters.scan(eligible)]
+                for key, lane in lanes.items():
+                    if wanted[key]:
+                        lane.on_scan(rows, now)
+            snaps = {key: lane.tick(meters, now) if wanted[key] else self._idle_snapshot()
+                     for key, lane in lanes.items()}
+            self._publish(snaps[False], snaps[True])
             next_tick += period
             delay = next_tick - time.monotonic()
             if delay < -0.5:

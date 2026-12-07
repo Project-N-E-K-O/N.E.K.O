@@ -146,12 +146,22 @@ class _FakeMeters:
     def __init__(self, rows):
         self.rows = rows
         self.closed = False
+        self.metered = set()
+        self.inactive = set()
         self.t0 = time.monotonic()
 
-    def scan(self):
-        return [{"pid": r["pid"], "peak": r["peak"]} for r in self.rows]
+    def scan(self, eligible=None):
+        out = []
+        for r in self.rows:
+            if r["pid"] in self.inactive or (eligible is not None and not eligible(r["pid"])):
+                continue
+            self.metered.add(r["pid"])
+            out.append({"pid": r["pid"], "peak": r["peak"]})
+        return out
 
     def read_peak(self, pid):
+        if pid in self.inactive:
+            return None
         t = time.monotonic() - self.t0
         return 0.1 + 0.8 * math.exp(-((t % 0.5) / 0.07))
 
@@ -159,13 +169,18 @@ class _FakeMeters:
         self.closed = True
 
 
-def _monitor(monkeypatch, rows):
+def _monitor(monkeypatch, rows, factory=None):
     monkeypatch.setattr(MusicGrooveMonitor, "supported", staticmethod(lambda: True))
     monkeypatch.setattr(groove, "IDLE_STOP_SECONDS", 0.1)
     meters = _FakeMeters(rows)
     names = {r["pid"]: r["name"] for r in rows}
-    monitor = MusicGrooveMonitor(meters_factory=lambda: meters, name_of=lambda pid, cache: names[pid])
+    monitor = MusicGrooveMonitor(meters_factory=factory or (lambda: meters), name_of=lambda pid, cache: names[pid])
     return monitor, meters
+
+
+def _stopped(worker):
+    worker.join(timeout=3)
+    return not worker.is_alive()
 
 
 def _wait(predicate, timeout=3.0):
@@ -181,10 +196,11 @@ def test_monitor_reports_music_only_for_a_music_app_and_stops_when_idle(monkeypa
     monitor, meters = _monitor(monkeypatch, [{"pid": 7, "name": "spotify.exe", "peak": 0.3}])
     assert monitor.snapshot()[1]["mode"] == "idle"
     monitor.subscribe()
+    worker = monitor._thread
     assert _wait(lambda: monitor.snapshot()[1]["mode"] == "music")
     assert monitor.snapshot()[1]["app"] == "Spotify"
     monitor.unsubscribe()
-    assert _wait(lambda: monitor._thread is None)
+    assert _stopped(worker)
     assert meters.closed
     assert monitor.snapshot()[1]["mode"] == "idle"
 
@@ -192,27 +208,110 @@ def test_monitor_reports_music_only_for_a_music_app_and_stops_when_idle(monkeypa
 def test_a_page_that_connects_after_the_worker_left_gets_a_new_one(monkeypatch):
     monitor, meters = _monitor(monkeypatch, [{"pid": 7, "name": "spotify.exe", "peak": 0.3}])
     monitor.subscribe()
+    first = monitor._thread
     assert _wait(lambda: monitor.snapshot()[1]["mode"] == "music")
     monitor.unsubscribe()
-    assert _wait(lambda: monitor._thread is None)
+    assert _stopped(first)
+    assert monitor.snapshot()[1]["mode"] == "idle"
     monitor.subscribe()
+    second = monitor._thread
     try:
-        assert monitor._thread is not None
+        assert second is not None and second is not first
         assert _wait(lambda: monitor.snapshot()[1]["mode"] == "music")
     finally:
         monitor.unsubscribe()
-    assert _wait(lambda: monitor._thread is None)
+    assert _stopped(second)
 
 
 def test_monitor_stays_idle_for_other_apps(monkeypatch):
     monitor, meters = _monitor(monkeypatch, [{"pid": 8, "name": "msedge.exe", "peak": 0.9}])
     monitor.subscribe()
+    worker = monitor._thread
     try:
         time.sleep(0.3)
         assert monitor.snapshot()[1]["mode"] == "idle"
     finally:
         monitor.unsubscribe()
-    assert _wait(lambda: monitor._thread is None)
+    assert _stopped(worker)
+    # Other apps never even get a meter.
+    assert meters.metered == set()
+
+
+def test_a_paused_player_keeps_the_beat_through_a_short_gap(monkeypatch):
+    monitor, meters = _monitor(monkeypatch, [{"pid": 7, "name": "spotify.exe", "peak": 0.3}])
+    monitor.subscribe()
+    worker = monitor._thread
+    try:
+        assert _wait(lambda: monitor.snapshot()[1]["bpm"] > 0, timeout=6.0)
+        # Between two tracks the session turns inactive and has no meter.
+        meters.inactive.add(7)
+        time.sleep(1.0)
+        snap = monitor.snapshot()[1]
+        assert snap["mode"] == "music" and snap["bpm"] > 0, snap
+        assert _wait(lambda: monitor.snapshot()[1]["mode"] == "idle", timeout=3.0)
+    finally:
+        monitor.unsubscribe()
+    assert _stopped(worker)
+
+
+def test_pages_get_the_source_they_asked_for(monkeypatch):
+    rows = [{"pid": 5, "name": "N.E.K.O.exe", "peak": 0.6}, {"pid": 7, "name": "spotify.exe", "peak": 0.2}]
+    monitor, meters = _monitor(monkeypatch, rows)
+    monitor.subscribe(include_self=True)
+    monitor.subscribe()
+    worker = monitor._thread
+    try:
+        assert _wait(lambda: monitor.snapshot(True)[1]["app"] == "N.E.K.O")
+        assert _wait(lambda: monitor.snapshot(False)[1]["app"] == "Spotify")
+    finally:
+        monitor.unsubscribe(include_self=True)
+        monitor.unsubscribe()
+    assert _stopped(worker)
+
+
+def test_the_shell_is_dropped_as_soon_as_no_page_counts_it(monkeypatch):
+    # Her own voice keeps the shell audible after the built-in player paused.
+    monitor, meters = _monitor(monkeypatch, [{"pid": 5, "name": "N.E.K.O.exe", "peak": 0.6}])
+    monitor.subscribe(include_self=True)
+    worker = monitor._thread
+    try:
+        assert _wait(lambda: monitor.snapshot(True)[1]["app"] == "N.E.K.O")
+        monitor.subscribe()
+        monitor.unsubscribe(include_self=True)
+        time.sleep(0.1)
+        seen = set()
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline:
+            seen.add(monitor.snapshot(False)[1]["mode"])
+            seen.add(monitor.snapshot(True)[1]["mode"])
+            time.sleep(0.02)
+        assert seen == {"idle"}
+    finally:
+        monitor.unsubscribe()
+    assert _stopped(worker)
+
+
+def test_the_meter_recovers_after_an_audio_error(monkeypatch):
+    monkeypatch.setattr(groove, "RETRY_SECONDS", 0.2)
+    rows = [{"pid": 7, "name": "spotify.exe", "peak": 0.3}]
+    meters = _FakeMeters(rows)
+    attempts = []
+
+    def factory():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise OSError("endpoint gone")
+        return meters
+
+    monitor, _ = _monitor(monkeypatch, rows, factory=factory)
+    monitor.subscribe()
+    worker = monitor._thread
+    try:
+        assert _wait(lambda: monitor.snapshot()[1]["mode"] == "music")
+        assert len(attempts) == 2
+    finally:
+        monitor.unsubscribe()
+    assert _stopped(worker)
 
 
 def test_monitor_never_starts_on_unsupported_platforms(monkeypatch):
@@ -273,7 +372,8 @@ def test_stream_subscribes_while_connected_and_releases_on_disconnect(monkeypatc
         def unsubscribe(self, include_self=False):
             calls.append(("unsubscribe", include_self))
 
-        def snapshot(self):
+        def snapshot(self, include_self=False):
+            calls.append(("snapshot", include_self))
             return 1, {"mode": "music", "app": "Spotify", "bpm": 120.0}
 
     monkeypatch.setattr(groove, "get_music_groove_monitor", lambda: _Monitor())
@@ -291,4 +391,5 @@ def test_stream_subscribes_while_connected_and_releases_on_disconnect(monkeypatc
     chunks = asyncio.run(read_two())
     assert chunks[0].startswith("retry:")
     assert '"app":"Spotify"' in chunks[1]
-    assert calls == [("subscribe", True), ("unsubscribe", True)]
+    assert calls[0] == ("subscribe", True) and calls[-1] == ("unsubscribe", True)
+    assert set(calls[1:-1]) == {("snapshot", True)}
