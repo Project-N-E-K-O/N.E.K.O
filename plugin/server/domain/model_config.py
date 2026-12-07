@@ -66,8 +66,8 @@ class ModelDefaults(BaseModel):
 
 
 def wire_protocol(protocol: str) -> str:
-    """The API a slot protocol is spoken over: ``chat_template`` is Chat Completions."""
-    return "openai_chat" if protocol == "chat_template" else protocol
+    """The API a slot protocol is spoken over: ``chat_template`` and ``dashscope`` are Chat Completions."""
+    return "openai_chat" if protocol in ("chat_template", "dashscope") else protocol
 
 
 class ModelSlot(BaseModel):
@@ -78,8 +78,13 @@ class ModelSlot(BaseModel):
     host_api: HostApi | None = None
     # ``chat_template`` is OpenAI Chat Completions on the wire with the thinking
     # switch in ``chat_template_kwargs`` (llama.cpp / vLLM / SGLang), see
-    # config.providers.apply_api_protocol_thinking.
-    protocol: Literal["openai_chat", "anthropic_messages", "chat_template"] = "openai_chat"
+    # config.providers.apply_api_protocol_thinking. ``dashscope`` is Chat
+    # Completions spoken the way Alibaba DashScope (Bailian) expects it.
+    protocol: Literal["openai_chat", "anthropic_messages", "chat_template", "dashscope"] = "openai_chat"
+    # Request dialect of a materialised host-follow slot: the followed tier's
+    # ``api_protocol`` (config.providers.normalize_api_dialect). Set only by
+    # materialize_host_slot; never stored or shown.
+    api_dialect: str = Field(default="", max_length=64, exclude=True)
     base_url: str = Field(default="", max_length=2048)
     model: str = Field(default="", max_length=256)
     api_key: str = Field(default="", max_length=4096, repr=False)
@@ -90,6 +95,8 @@ class ModelSlot(BaseModel):
 
     @model_validator(mode="after")
     def validate_source_fields(self) -> ModelSlot:
+        if self.api_dialect:
+            raise ValueError("api_dialect is resolved from the main app, not configured")
         if self.source == "host_follow":
             if self.host_api is None:
                 raise ValueError("A host-follow slot must select a main-app model tier")
@@ -155,6 +162,10 @@ class PluginModelsConfig(BaseModel):
     # Highest default-slot seeding generation already applied. Persisted so a
     # user-deleted default slot is never resurrected by a later list call.
     seed_version: int = Field(default=0, ge=0)
+    # Highest manual-slot protocol migration already applied
+    # (utils.config_manager.api_protocol_migration.migrate_plugin_slot_protocols):
+    # a protocol the user picks after it is never migrated again.
+    protocol_migration_version: int = Field(default=0, ge=0)
     slots: dict[SlotId, ModelSlot] = Field(default_factory=dict)
     bindings: dict[PluginId, dict[PluginModelUsageId, SlotId]] = Field(default_factory=dict)
 

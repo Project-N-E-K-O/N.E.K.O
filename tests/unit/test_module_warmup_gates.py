@@ -66,10 +66,13 @@ def test_anthropic_off_for_openai_compatible_slots():
     assert _gate("anthropic", _cfg()) is False
 
 
+# By provider type or the slot's request dialect (Claude, Kimi Code, the custom
+# anthropic protocol), not the address.
 @pytest.mark.parametrize("slot", [
     {"base_url": "https://proxy.example/v1", "provider_type": "anthropic"},
-    {"base_url": "https://api.anthropic.com/v1", "provider_type": "openai_compatible"},
-    {"base_url": "https://api.kimi.com/coding", "provider_type": None},
+    {"base_url": "https://api.anthropic.com/v1", "provider_type": "openai_compatible", "api_protocol": "claude"},
+    {"base_url": "https://api.kimi.com/coding", "provider_type": None, "api_protocol": "kimi_code"},
+    {"base_url": "https://gateway.example/v1", "provider_type": None, "api_protocol": "anthropic"},
 ])
 def test_anthropic_on_when_any_slot_speaks_messages_api(slot):
     assert _gate("anthropic", _cfg(llm_slot_configs=(_OPENAI_SLOT, slot))) is True
@@ -90,11 +93,17 @@ def test_gemini_off_for_gemini_model_behind_a_proxy():
 @pytest.mark.parametrize("overrides", [
     {"core_config": {"CORE_API_TYPE": "gemini"}},
     {"realtime_config": {"api_type": "gemini"}},
-    {"llm_slot_configs": ({"base_url": "https://generativelanguage.googleapis.com/v1beta", "model": "x"},)},
-    {"llm_slot_configs": ({"base_url": "", "model": "gemini-2.5-pro"},)},
+    {"llm_slot_configs": ({"base_url": "https://generativelanguage.googleapis.com/v1beta", "model": "x",
+                           "api_protocol": "gemini"},)},
 ])
 def test_gemini_on_for_core_realtime_or_native_slot(overrides):
     assert _gate("gemini", _cfg(**overrides)) is True
+
+
+def test_gemini_off_for_a_gemini_model_name_alone():
+    # No URL and a Gemini model name used to count as native; only the dialect does now.
+    slot = {"base_url": "", "model": "gemini-2.5-pro"}
+    assert _gate("gemini", _cfg(llm_slot_configs=(slot,))) is False
 
 
 # --- subtitle translation --------------------------------------------------

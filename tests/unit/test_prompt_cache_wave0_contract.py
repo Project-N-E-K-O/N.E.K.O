@@ -19,7 +19,7 @@ from utils.llm_client import (
     _inject_cache_control,
     _split_system_prefix_blocks_with_static,
     _strip_openai_cache_control,
-    create_chat_llm,
+    create_chat_llm as _create_chat_llm,
     reset_active_character,
     reset_dialog_slop_lang,
     set_active_character,
@@ -34,6 +34,14 @@ DASHSCOPE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 ANTHROPIC_URL = "https://api.anthropic.com"
 OPENAI_URL = "https://api.openai.com/v1"
 KIMI_CODING_URL = "https://api.kimi.com/coding"
+# Provider behaviour follows the provider a slot chose (its request dialect), not the
+# address: these endpoints stand for the built-in providers whose own URLs they are.
+_PROVIDER_OF = {DASHSCOPE_URL: "qwen", ANTHROPIC_URL: "claude", OPENAI_URL: "openai", KIMI_CODING_URL: "kimi_code"}
+
+
+def create_chat_llm(model, base_url, api_key, **kwargs):
+    kwargs.setdefault("api_protocol", _PROVIDER_OF.get(base_url))
+    return _create_chat_llm(model, base_url, api_key, **kwargs)
 EPH = {"type": "ephemeral"}
 
 

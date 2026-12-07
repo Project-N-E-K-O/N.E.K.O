@@ -57,19 +57,28 @@ class ModelConfigStore:
         try:
             raw = read_json_tolerating_replace(path)
         except FileNotFoundError:
-            return PluginModelsConfig(), False
+            from utils.config_manager.api_protocol_migration import PLUGIN_PROTOCOL_MIGRATION_VERSION
+
+            # Nothing saved before the migration existed: nothing to migrate, ever.
+            return PluginModelsConfig(protocol_migration_version=PLUGIN_PROTOCOL_MIGRATION_VERSION), False
         except (OSError, ValueError, UnicodeError) as exc:
             raise ServerDomainError(
                 "MODEL_CONFIG_READ_FAILED", "Plugin model configuration could not be read", 500
             ) from exc
         _report_retired_defaults(raw)
         try:
-            return PluginModelsConfig.model_validate(raw), True
+            config = PluginModelsConfig.model_validate(raw)
         except ValidationError as exc:
             # Never include validation inputs: this document contains credentials.
             raise ServerDomainError(
                 "MODEL_CONFIG_INVALID", "Plugin model configuration is invalid; existing file was preserved", 500
             ) from exc
+        # Old manual slots get the protocol their address implied; read in memory
+        # every time until the next save persists it (with the migration version).
+        from utils.config_manager.api_protocol_migration import migrate_plugin_slot_protocols
+
+        migrate_plugin_slot_protocols(config)
+        return config, True
 
     def _read(self, cm) -> PluginModelsConfig:
         config, _ = self._read_with_presence(cm)

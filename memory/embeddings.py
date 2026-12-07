@@ -1111,15 +1111,6 @@ class EmbeddingService:
         parts = self._id_parts()
         return build_memory_model_id(*parts) if parts is not None else None
 
-    def knowledge_model_id(self) -> str | None:
-        """Id of the raw (unprefixed, ``EmbeddingPurpose.RAW``) algorithm.
-
-        Knowledge packs are published with this id and their format check
-        requires exactly ``<profile>-<dim>d-<quantization>-mlen<n>``, so only
-        the knowledge adapter uses it, and it must keep that shape."""
-        parts = self._id_parts()
-        return build_model_id(*parts) if parts is not None else None
-
     def dim(self) -> int | None:
         return self._dim
 

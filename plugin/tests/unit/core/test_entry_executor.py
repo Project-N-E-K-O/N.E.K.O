@@ -170,6 +170,63 @@ async def test_custom_trigger_reaches_only_registered_handlers():
     assert allowed["data"] == "ok"
 
 
+@pytest.mark.parametrize(
+    ("event_type", "event_id"),
+    [
+        ("lifecycle", "startup"),
+        ("lifecycle", "shutdown"),
+        ("lifecycle", "config_change"),
+        ("timer", "tick"),
+        ("message", "on_message"),
+    ],
+)
+async def test_custom_trigger_does_not_run_host_only_handlers(event_type, event_id):
+    # ctx.plugins.call(plugin_id=..., event_type=..., event_id=...) reaches the
+    # target process as this TRIGGER_CUSTOM message.
+    ran = []
+
+    async def handler(**_kwargs):
+        ran.append(f"{event_type}.{event_id}")
+        return "handler-ran"
+
+    runtime = executor({})
+    runtime._events = {event_type: {event_id: handler}}
+    reply = await execute_entry_command(
+        runtime,
+        {
+            "type": "TRIGGER_CUSTOM",
+            "req_id": "1",
+            "event_type": event_type,
+            "event_id": event_id,
+            "args": {"_ctx": {"channel": "plugin_to_plugin"}},
+        },
+    )
+    assert ran == []
+    assert reply["success"] is False
+    assert reply["error"]["code"] == "PLUGIN_EXECUTION_FAILED"
+    assert reply["error"]["details"]["error_type"] == "PluginEntryNotFoundError"
+
+
+async def test_custom_trigger_still_reaches_custom_event_types():
+    async def handler():
+        return "ok"
+
+    runtime = executor({})
+    runtime._events = {"adapter_call": {"x": handler}}
+    reply = await execute_entry_command(
+        runtime,
+        {
+            "type": "TRIGGER_CUSTOM",
+            "req_id": "1",
+            "event_type": "adapter_call",
+            "event_id": "x",
+            "args": {},
+        },
+    )
+    assert reply["success"] is True, reply
+    assert reply["data"] == "ok"
+
+
 async def test_expired_before_execution_is_a_deadline_fault():
     async def entry():
         pytest.fail("Expired request must not execute")

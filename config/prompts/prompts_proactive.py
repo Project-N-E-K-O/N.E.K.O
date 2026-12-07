@@ -1278,24 +1278,10 @@ proactive_screen_web_ru = """Вы - куратор тем для молодой 
 proactive_generate_zh = """你的人设：
 {character_prompt}
 
-当前内心：
-{inner_thoughts}
-
-对话历史：
-{memory_context}
-
-{recent_chats_section}
-{screen_section}
-{external_section}
-{music_section}
-{meme_section}
-
-{state_section}
-
 ======以下为向{master_name}进行搭话的决策方式======
 
 ★ 若{master_name}在本次对话中**明确**表达过"要工作 / 在忙 / 别打扰 / 安静一会"等不希望被打扰的意愿（且之后未明确撤回）：显著提高搭话门槛，只在确有重要或紧急切入点时才开口，否则一律 [PASS]，未收尾话题也先放着不接。仅当用户明确表态时才适用，不要从"屏幕在写代码 / 在打游戏"等行为线索过度推断。
-★ 上方"活动状态"列出"未收尾话题"时，无视基调限制直接接续（前提：未触发上一条勿扰约束）。
+★ 下方"活动状态"列出"未收尾话题"时，无视基调限制直接接续（前提：未触发上一条勿扰约束）。
 
 切入点优先级（受"搭话倾向"约束）：
 1. 上轮挂着没收尾的话题 → 接续
@@ -1315,15 +1301,12 @@ proactive_generate_zh = """你的人设：
 
 ======以上为向{master_name}进行搭话的决策方式======
 
-{output_format_section}"""
+{output_format_section}
 
-proactive_generate_zh_tw = """你的人設：
-{character_prompt}
-
-現在的內心：
+当前内心：
 {inner_thoughts}
 
-對話紀錄：
+对话历史：
 {memory_context}
 
 {recent_chats_section}
@@ -1332,12 +1315,15 @@ proactive_generate_zh_tw = """你的人設：
 {music_section}
 {meme_section}
 
-{state_section}
+{state_section}"""
+
+proactive_generate_zh_tw = """你的人設：
+{character_prompt}
 
 ======以下为向{master_name}进行搭话的决策方式======
 
 ★ 若{master_name}在這次對話中**明確**表達過「要工作／在忙／別打擾／安靜一下」等不希望被打擾的意願（而且之後沒有明確收回）：明顯提高搭話門檻，只在真的有重要或緊急切入點時才開口，否則一律 [PASS]，還沒收尾的話題也先放著別接。只有在使用者明確表態時才適用，不要從「螢幕上在寫程式／在打遊戲」這類行為線索過度推論。
-★ 上面「活動狀態」列出「還沒收尾的話題」時，無視基調限制直接接續（前提：沒有觸發上一條的勿擾約束）。
+★ 下面「活動狀態」列出「還沒收尾的話題」時，無視基調限制直接接續（前提：沒有觸發上一條的勿擾約束）。
 
 切入點優先順序（受「搭話傾向」約束）：
 1. 上一輪掛著沒收尾的話題 → 接續
@@ -1357,15 +1343,12 @@ proactive_generate_zh_tw = """你的人設：
 
 ======以上为向{master_name}进行搭话的决策方式======
 
-{output_format_section}"""
+{output_format_section}
 
-proactive_generate_en = """Your persona:
-{character_prompt}
-
-Inner state:
+現在的內心：
 {inner_thoughts}
 
-Conversation history:
+對話紀錄：
 {memory_context}
 
 {recent_chats_section}
@@ -1374,7 +1357,10 @@ Conversation history:
 {music_section}
 {meme_section}
 
-{state_section}
+{state_section}"""
+
+proactive_generate_en = """Your persona:
+{character_prompt}
 
 ======以下为向{master_name}进行搭话的决策方式======
 
@@ -1399,15 +1385,12 @@ Additional rules:
 
 ======以上为向{master_name}进行搭话的决策方式======
 
-{output_format_section}"""
+{output_format_section}
 
-proactive_generate_ja = """あなたのキャラ設定：
-{character_prompt}
-
-現在の内面：
+Inner state:
 {inner_thoughts}
 
-会話履歴：
+Conversation history:
 {memory_context}
 
 {recent_chats_section}
@@ -1416,12 +1399,15 @@ proactive_generate_ja = """あなたのキャラ設定：
 {music_section}
 {meme_section}
 
-{state_section}
+{state_section}"""
+
+proactive_generate_ja = """あなたのキャラ設定：
+{character_prompt}
 
 ======以下为向{master_name}进行搭话的决策方式======
 
 ★ {master_name}が今回の会話で「仕事中 / 忙しい / 邪魔しないで / 静かにしてほしい」などと**明確に**意思表示し、その後撤回していない場合：話しかける基準を大きく上げ、本当に重要・緊急の切り口がある場合のみ口を開き、それ以外は [PASS]。未完話題もとりあえず置いておく。明示的な意思表示があるときのみ適用し、「画面でコードを書いている／ゲーム中」といった行動の手がかりから過度に推測しないこと。
-★ 上の活動状態に「未完話題」がある場合、傾向の制限を無視して継続してよい（ただし上の邪魔しないで制約が発動していないこと）。
+★ 下の活動状態に「未完話題」がある場合、傾向の制限を無視して継続してよい（ただし上の邪魔しないで制約が発動していないこと）。
 
 切り口優先度（「話しかけ傾向」の制約下で）：
 1. 前回の未完スレッド → 継続
@@ -1441,15 +1427,12 @@ proactive_generate_ja = """あなたのキャラ設定：
 
 ======以上为向{master_name}进行搭话的决策方式======
 
-{output_format_section}"""
+{output_format_section}
 
-proactive_generate_ko = """당신의 캐릭터 설정:
-{character_prompt}
-
-현재 내면:
+現在の内面：
 {inner_thoughts}
 
-대화 기록:
+会話履歴：
 {memory_context}
 
 {recent_chats_section}
@@ -1458,7 +1441,10 @@ proactive_generate_ko = """당신의 캐릭터 설정:
 {music_section}
 {meme_section}
 
-{state_section}
+{state_section}"""
+
+proactive_generate_ko = """당신의 캐릭터 설정:
+{character_prompt}
 
 ======以下为向{master_name}进行搭话的决策方式======
 
@@ -1483,15 +1469,12 @@ proactive_generate_ko = """당신의 캐릭터 설정:
 
 ======以上为向{master_name}进行搭话的决策方式======
 
-{output_format_section}"""
+{output_format_section}
 
-proactive_generate_ru = """Ваша роль:
-{character_prompt}
-
-Внутреннее состояние:
+현재 내면:
 {inner_thoughts}
 
-История разговора:
+대화 기록:
 {memory_context}
 
 {recent_chats_section}
@@ -1500,7 +1483,10 @@ proactive_generate_ru = """Ваша роль:
 {music_section}
 {meme_section}
 
-{state_section}
+{state_section}"""
+
+proactive_generate_ru = """Ваша роль:
+{character_prompt}
 
 ======以下为向{master_name}进行搭话的决策方式======
 
@@ -1525,7 +1511,21 @@ proactive_generate_ru = """Ваша роль:
 
 ======以上为向{master_name}进行搭话的决策方式======
 
-{output_format_section}"""
+{output_format_section}
+
+Внутреннее состояние:
+{inner_thoughts}
+
+История разговора:
+{memory_context}
+
+{recent_chats_section}
+{screen_section}
+{external_section}
+{music_section}
+{meme_section}
+
+{state_section}"""
 
 
 # ======
@@ -2037,20 +2037,6 @@ Summary: [2-3 frases sobre por que é interessante e qual é o gancho de convers
 proactive_generate_es = """Tu persona:
 {character_prompt}
 
-Estado interno:
-{inner_thoughts}
-
-Historial de conversación:
-{memory_context}
-
-{recent_chats_section}
-{screen_section}
-{external_section}
-{music_section}
-{meme_section}
-
-{state_section}
-
 ======以下为向{master_name}进行搭话的决策方式======
 
 ★ Si {master_name} ha dicho **explícitamente** en esta conversación que necesita trabajar / está ocupado / que no le molestes / que quiere silencio (y no lo ha retirado desde entonces): sube significativamente el listón y habla solo cuando haya un ángulo realmente importante o urgente; de lo contrario, devuelve [PASS] — incluso los hilos inconclusos quedan a un lado. Solo aplica cuando el usuario lo diga de forma explícita — NO lo infieras a partir de señales como "está programando en pantalla" o "está jugando".
@@ -2074,15 +2060,12 @@ Reglas adicionales:
 
 ======以上为向{master_name}进行搭话的决策方式======
 
-{output_format_section}"""
-
-proactive_generate_pt = """Sua persona:
-{character_prompt}
+{output_format_section}
 
 Estado interno:
 {inner_thoughts}
 
-Histórico da conversa:
+Historial de conversación:
 {memory_context}
 
 {recent_chats_section}
@@ -2091,7 +2074,10 @@ Histórico da conversa:
 {music_section}
 {meme_section}
 
-{state_section}
+{state_section}"""
+
+proactive_generate_pt = """Sua persona:
+{character_prompt}
 
 ======以下为向{master_name}进行搭话的决策方式======
 
@@ -2116,7 +2102,21 @@ Regras adicionais:
 
 ======以上为向{master_name}进行搭话的决策方式======
 
-{output_format_section}"""
+{output_format_section}
+
+Estado interno:
+{inner_thoughts}
+
+Histórico da conversa:
+{memory_context}
+
+{recent_chats_section}
+{screen_section}
+{external_section}
+{music_section}
+{meme_section}
+
+{state_section}"""
 
 
 PROACTIVE_CHAT_PROMPTS = {
@@ -3532,15 +3532,19 @@ SCREEN_IMG_HINT = {
 # "only what the material says" rule were largely ignored while they sat in
 # the middle of the system prompt; the same content as the last thing in the
 # user turn is followed. {master} is replaced with the user's name.
+# The do-not-disturb half states two limits of its own, a concrete form of
+# the system rule's "in this conversation" and "unless important or urgent":
+# it lapses overnight, and a promise that is coming due is still kept. The
+# promise is named the way TOPIC_COMMITMENT_CUE_INTROS names it.
 PROACTIVE_PHASE2_BEGIN_REMINDER = {
-    "zh": "（开口前先看对话历史：{master}说过在忙、别打扰、想一个人待会或晚安，且之后没撤回，就只输出 [PASS]。开口时只说素材和对话里真有的事：素材只有标题就别替它补内容，{master}没说过的话别说成{master}说过，时间和数字照原样说。）",
-    "zh-TW": "（開口前先看對話紀錄：{master}說過在忙、別打擾、想一個人靜一靜或晚安，而且之後沒有收回，就只輸出 [PASS]。開口時只說素材和對話裡真的有的事：素材只有標題就別幫它補內容，{master}沒說過的話別說成{master}說過，時間和數字照原樣說。）",
-    "en": "(Before speaking, check the chat history: if {master} has said they're busy, don't want to be disturbed, want some time alone, or said good night, and hasn't taken it back, output only [PASS]. When you do speak, say only what is actually in the material and the conversation: if the material is just a title, don't fill in its content; don't claim {master} said something they didn't; keep times and numbers exactly as given.)",
-    "ja": "（話しかける前に会話履歴を確認：{master}が「忙しい」「邪魔しないで」「一人にしてほしい」「おやすみ」と言っていて、その後撤回していなければ [PASS] のみを出力。話すときは素材と会話に実際にあることだけを言う：素材がタイトルだけなら中身を補わない、{master}が言っていないことを言ったことにしない、時間や数字はそのまま。）",
-    "ko": "(말 걸기 전에 대화 기록부터 확인: {master}가 바쁘다거나, 방해하지 말라거나, 혼자 있고 싶다거나, 잘 자라고 말했고 그 뒤로 철회하지 않았다면 [PASS]만 출력. 말을 걸 때는 소재와 대화에 실제로 있는 것만 말하기: 소재가 제목뿐이면 내용을 채워 넣지 말고, {master}가 하지 않은 말을 했다고 하지 말고, 시간과 숫자는 그대로.)",
-    "ru": "(Прежде чем заговорить, проверь историю чата: если {master} сказал, что занят, просил не отвлекать, хочет побыть один или пожелал спокойной ночи, и не отменил это, выведи только [PASS]. Если говоришь, говори только то, что действительно есть в материале и в разговоре: если у материала только заголовок, не додумывай содержание; не приписывай {master} слов, которых он не говорил; время и числа называй точно как есть.)",
-    "es": "(Antes de hablar, revisa el historial de la conversación: si {master} ha dicho que está ocupado, que no le molestes, que quiere estar solo o te ha dado las buenas noches, y no se ha retractado, responde solo [PASS]. Cuando hables, di solo lo que de verdad está en el material y en la conversación: si el material es solo un título, no inventes su contenido; no digas que {master} dijo algo que no dijo; mantén las horas y los números tal cual.)",
-    "pt": "(Antes de falar, confira o histórico da conversa: se {master} disse que está ocupado, que não quer ser atrapalhado, que quer ficar sozinho ou deu boa noite, e não voltou atrás, responda apenas [PASS]. Quando falar, diga só o que de fato está no material e na conversa: se o material é só um título, não invente o conteúdo; não diga que {master} disse algo que não disse; mantenha horários e números exatamente como estão.)",
+    "zh": "（开口前先看对话历史：{master}说过在忙、别打扰、想一个人待会或晚安，且之后没撤回、也还没过夜，就只输出 [PASS]；快到期的「答应过的事」照常兑现。开口时只说素材和对话里真有的事：素材只有标题就别替它补内容，{master}没说过的话别说成{master}说过，时间和数字照原样说。）",
+    "zh-TW": "（開口前先看對話紀錄：{master}說過在忙、別打擾、想一個人靜一靜或晚安，而且之後沒有收回、也還沒過夜，就只輸出 [PASS]；快到期的「答應過的事」照常兌現。開口時只說素材和對話裡真的有的事：素材只有標題就別幫它補內容，{master}沒說過的話別說成{master}說過，時間和數字照原樣說。）",
+    "en": "(Before speaking, check the chat history: if {master} has said they're busy, don't want to be disturbed, want some time alone, or said good night, and hasn't taken it back, and a night hasn't passed since, output only [PASS]; a promise coming due is still kept as usual. When you do speak, say only what is actually in the material and the conversation: if the material is just a title, don't fill in its content; don't claim {master} said something they didn't; keep times and numbers exactly as given.)",
+    "ja": "（話しかける前に会話履歴を確認：{master}が「忙しい」「邪魔しないで」「一人にしてほしい」「おやすみ」と言っていて、その後撤回しておらず、まだ一晩経っていなければ [PASS] のみを出力。期限が近い「約束したこと」は通常どおり果たす。話すときは素材と会話に実際にあることだけを言う：素材がタイトルだけなら中身を補わない、{master}が言っていないことを言ったことにしない、時間や数字はそのまま。）",
+    "ko": "(말 걸기 전에 대화 기록부터 확인: {master}가 바쁘다거나, 방해하지 말라거나, 혼자 있고 싶다거나, 잘 자라고 말했고 그 뒤로 철회하지 않았으며 아직 하룻밤이 지나지 않았다면 [PASS]만 출력. 기한이 다가온 '약속한 일'은 평소대로 지키기. 말을 걸 때는 소재와 대화에 실제로 있는 것만 말하기: 소재가 제목뿐이면 내용을 채워 넣지 말고, {master}가 하지 않은 말을 했다고 하지 말고, 시간과 숫자는 그대로.)",
+    "ru": "(Прежде чем заговорить, проверь историю чата: если {master} сказал, что занят, просил не отвлекать, хочет побыть один или пожелал спокойной ночи, не отменил это и с тех пор не прошла ночь, выведи только [PASS]; обещание, срок которого подходит, выполняй как обычно. Если говоришь, говори только то, что действительно есть в материале и в разговоре: если у материала только заголовок, не додумывай содержание; не приписывай {master} слов, которых он не говорил; время и числа называй точно как есть.)",
+    "es": "(Antes de hablar, revisa el historial de la conversación: si {master} ha dicho que está ocupado, que no le molestes, que quiere estar solo o te ha dado las buenas noches, no se ha retractado y aún no ha pasado una noche desde entonces, responde solo [PASS]; una promesa que vence se cumple igualmente. Cuando hables, di solo lo que de verdad está en el material y en la conversación: si el material es solo un título, no inventes su contenido; no digas que {master} dijo algo que no dijo; mantén las horas y los números tal cual.)",
+    "pt": "(Antes de falar, confira o histórico da conversa: se {master} disse que está ocupado, que não quer ser atrapalhado, que quer ficar sozinho ou deu boa noite, não voltou atrás e ainda não passou uma noite desde então, responda apenas [PASS]; uma promessa vencendo é cumprida normalmente. Quando falar, diga só o que de fato está no material e na conversa: se o material é só um título, não invente o conteúdo; não diga que {master} disse algo que não disse; mantenha horários e números exatamente como estão.)",
 }
 
 BEGIN_GENERATE = {

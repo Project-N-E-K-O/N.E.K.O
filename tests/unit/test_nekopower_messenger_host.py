@@ -3449,3 +3449,253 @@ async def test_close_cleanup_persists_usage_before_recording_prompt_taken(tmp_pa
         assert order == ["usage", "taken"]
     finally:
         await host.shutdown()
+
+
+class _TakenCapAndUsageOnCloseRuntime(_FakeDialogueRuntime):
+    """Reports ``taken``, a capability event and one more usage event while its session is being closed."""
+
+    async def close(self, session_id: str) -> None:
+        self.on_event({"type": "taken", "session_id": session_id, "inputs": 1})
+        self.on_event({"type": "model_capability", "session_id": session_id, "supports_images": True, "close": True})
+        self.on_event({"type": "usage", "session_id": session_id, "input": 10, "output": 5})
+        await super().close(session_id)
+
+
+def _hook_close_cleanup(host: NekoPowerHost, *, usage=None, cap=None) -> None:
+    """Wrap the usage and capability writes; the hooks only see the close-time events."""
+    original_record = host.task_agents.record_dialogue_usage
+    original_cap = host.task_agents.record_dialogue_model_capability
+
+    async def _record(*args: Any, **kwargs: Any) -> Any:
+        if usage is not None and kwargs.get("input_tokens") == 10 and kwargs.get("output_tokens") == 5:
+            await usage()
+        return await original_record(*args, **kwargs)
+
+    async def _cap(*args: Any, **kwargs: Any) -> Any:
+        if cap is not None and (kwargs.get("event") or {}).get("close"):
+            await cap()
+        return await original_cap(*args, **kwargs)
+
+    host.task_agents.record_dialogue_usage = _record  # type: ignore[method-assign]
+    host.task_agents.record_dialogue_model_capability = _cap  # type: ignore[method-assign]
+
+
+@pytest.mark.asyncio
+async def test_close_cleanup_persists_usage_then_capability_then_prompt_taken(tmp_path: Path) -> None:
+    host = _taken_host(tmp_path, _TakenCapAndUsageOnCloseRuntime)
+    order: list[str] = []
+
+    async def _usage() -> None:
+        order.append("usage")
+
+    async def _cap() -> None:
+        order.append("cap")
+
+    _hook_close_cleanup(host, usage=_usage, cap=_cap)
+
+    async def _on_taken(session_id: str) -> None:
+        order.append("taken")
+
+    try:
+        res = await host.channels.run_dialogue_turn(
+            lanlan_name="Xiao8", session_key="main", prompt_text="hello", on_prompt_taken=_on_taken
+        )
+        assert res.ok is True
+        assert order == ["usage", "cap", "taken"]
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_close_cleanup_failures_do_not_block_the_marker_or_the_turn(tmp_path: Path) -> None:
+    host = _taken_host(tmp_path, _TakenCapAndUsageOnCloseRuntime)
+    taken: list[str] = []
+
+    async def _boom() -> None:
+        raise RuntimeError("ledger unavailable")
+
+    _hook_close_cleanup(host, usage=_boom, cap=_boom)
+
+    async def _on_taken(session_id: str) -> None:
+        taken.append(session_id)
+
+    try:
+        res = await host.channels.run_dialogue_turn(
+            lanlan_name="Xiao8", session_key="main", prompt_text="hello", on_prompt_taken=_on_taken
+        )
+        assert res.ok is True and res.session_id
+        assert taken == [res.session_id]
+        # Cleanup still detached the listener after the failed writes.
+        assert res.session_id not in host.task_agents._dialogue_listeners
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_close_cleanup_gives_up_at_its_deadline_before_the_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(channel_mod, "_STATUS_CLEANUP_TIMEOUT_SECONDS", 0.2)
+    host = _taken_host(tmp_path, _TakenCapAndUsageOnCloseRuntime)
+    order: list[str] = []
+
+    async def _hang() -> None:
+        order.append("usage")
+        await asyncio.Event().wait()
+
+    async def _cap() -> None:
+        order.append("cap")
+
+    _hook_close_cleanup(host, usage=_hang, cap=_cap)
+
+    async def _on_taken(session_id: str) -> None:
+        order.append("taken")
+
+    try:
+        res = await asyncio.wait_for(
+            host.channels.run_dialogue_turn(
+                lanlan_name="Xiao8", session_key="main", prompt_text="hello", on_prompt_taken=_on_taken
+            ),
+            timeout=10,
+        )
+        assert res.ok is True
+        # The hung usage write used up the cleanup deadline: nothing after it in the flush ran.
+        assert order == ["usage"]
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_close_cleanup_deadline_is_shared_across_refills(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(channel_mod, "_STATUS_CLEANUP_TIMEOUT_SECONDS", 0.5)
+    host = _taken_host(tmp_path, _UsageOnCloseRuntime)
+    flushes = 0
+
+    async def _refill() -> None:
+        # Every flush is slow and queues one more close-time usage event, so the queue never runs
+        # dry: only a deadline shared by all rounds ends the cleanup.
+        nonlocal flushes
+        flushes += 1
+        await asyncio.sleep(0.05)
+        host.task_agents.dialogue_runtime().on_event(
+            {"type": "usage", "session_id": res_session[0], "input": 10, "output": 5}
+        )
+
+    res_session: list[str] = []
+    original_record = host.task_agents.record_dialogue_usage
+
+    async def _record(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("input_tokens") == 10 and kwargs.get("output_tokens") == 5:
+            if not res_session:
+                res_session.append(args[0])
+            await _refill()
+            # Skip real SQLite writes on synthetic refills so a slow runner cannot exhaust
+            # the cleanup deadline on the first round alone.
+            return True
+        return await original_record(*args, **kwargs)
+
+    host.task_agents.record_dialogue_usage = _record  # type: ignore[method-assign]
+
+    try:
+        started = time.monotonic()
+        res = await asyncio.wait_for(
+            host.channels.run_dialogue_turn(lanlan_name="Xiao8", session_key="main", prompt_text="hello"),
+            timeout=10,
+        )
+        assert res.ok is True
+        assert flushes >= 2
+        assert time.monotonic() - started < 5
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_close_cleanup_does_not_drain_usage_after_deadline_expires(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = _taken_host(tmp_path, _UsageOnCloseRuntime)
+    persisted: list[tuple[int, int]] = []
+    original_record = host.task_agents.record_dialogue_usage
+
+    async def _record(*args: Any, **kwargs: Any) -> Any:
+        persisted.append((int(kwargs.get("input_tokens") or 0), int(kwargs.get("output_tokens") or 0)))
+        return await original_record(*args, **kwargs)
+
+    host.task_agents.record_dialogue_usage = _record  # type: ignore[method-assign]
+    sink: dict[str, Any] = {}
+
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(channel_mod, "_STATUS_CLEANUP_TIMEOUT_SECONDS", 0.0)
+            res = await host.channels.run_dialogue_turn(
+                lanlan_name="Xiao8", session_key="main", prompt_text="hello", usage_sink=sink
+            )
+        assert res.ok is True
+        # Only the in-turn usage (120, 45) was persisted; the close-time usage (10, 5) must not
+        # be drained into DialogueTurnResult or usage_sink once the cleanup deadline is already spent.
+        assert persisted == [(120, 45)]
+        assert res.tokens_used == 165
+        assert sink.get("tokens_used") == 165
+        assert sink.get("started") is True
+    finally:
+        await host.shutdown()
+
+
+class _TakenMidTurnAndOnCloseRuntime(_FakeDialogueRuntime):
+    """Emits ``taken`` mid-turn without ending, then emits ``taken`` again during close."""
+
+    async def prompt(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        opening: bool = False,
+        human: bool = True,
+        serial: int | None = None,
+        images: Any = (),
+    ) -> None:
+        self.prompts.append(
+            {"session_id": session_id, "text": text, "opening": opening, "human": human, "images": list(images)}
+        )
+        self.prompt_started.set()
+        self.on_event({"type": "taken", "session_id": session_id, "inputs": 1})
+
+    async def close(self, session_id: str) -> None:
+        self.on_event({"type": "taken", "session_id": session_id, "inputs": 2})
+        await super().close(session_id)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_prompt_taken_callback_resets_flag_for_later_taken(tmp_path: Path) -> None:
+    host = _taken_host(tmp_path, _TakenMidTurnAndOnCloseRuntime)
+    first_entered = asyncio.Event()
+    attempts: list[str] = []
+    completed: list[str] = []
+
+    async def _on_taken(session_id: str) -> None:
+        attempts.append(session_id)
+        if len(attempts) == 1:
+            first_entered.set()
+            await asyncio.Event().wait()
+        completed.append(session_id)
+
+    try:
+        turn_task = asyncio.create_task(
+            host.channels.run_dialogue_turn(
+                lanlan_name="Xiao8",
+                session_key="main",
+                prompt_text="hello",
+                timeout_seconds=10.0,
+                on_prompt_taken=_on_taken,
+            )
+        )
+        await asyncio.wait_for(first_entered.wait(), timeout=10.0)
+        turn_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await turn_task
+        assert len(attempts) == 2
+        assert completed == [attempts[0]]
+    finally:
+        await host.shutdown()

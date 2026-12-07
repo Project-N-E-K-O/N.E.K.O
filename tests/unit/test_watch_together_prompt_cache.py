@@ -111,7 +111,7 @@ async def test_providers_without_body_breakpoints_send_the_same_bytes(monkeypatc
 @pytest.mark.asyncio
 async def test_dashscope_qwen_text_model_marks_only_the_system_prompt(monkeypatch):
     built, sent = _capturing_factory(monkeypatch)
-    cfg = {"model": "qwen3.8-flash", "api_key": "k", "base_url": DASHSCOPE_URL}
+    cfg = {"model": "qwen3.8-flash", "api_key": "k", "base_url": DASHSCOPE_URL, "api_protocol": "qwen"}
     await _complete(cfg)
     await _complete(cfg, cache_system_prompt=True)
     await _complete(cfg, cache_system_prompt=False)

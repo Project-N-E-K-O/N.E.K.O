@@ -68,10 +68,14 @@ def _is_current_catgirl_voice_session_starting(name: str, characters, session_ma
     mgr = session_manager.get(name) if session_manager else None
     if not mgr:
         return False
+    if not getattr(mgr, "is_starting", False):
+        return False
+    starting_mode = getattr(mgr, "starting_input_mode", None)
+    if starting_mode == "audio":
+        return True
     return bool(
-        getattr(mgr, "is_starting", False)
-        and not getattr(mgr, "is_active", False)
-        and (getattr(mgr, "starting_input_mode", None) or getattr(mgr, "input_mode", "")) == "audio"
+        not getattr(mgr, "is_active", False)
+        and (starting_mode or getattr(mgr, "input_mode", "")) == "audio"
     )
 
 

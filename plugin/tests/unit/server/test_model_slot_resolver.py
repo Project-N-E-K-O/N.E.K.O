@@ -76,7 +76,7 @@ def env(tmp_path):
     manager = Manager(tmp_path, host={
         "agent": {
             "model": "agent-model", "base_url": "https://api.kimi.com/coding/", "api_key": "sk-host",
-            "provider_type": "anthropic",
+            "provider_type": "anthropic", "api_protocol": "kimi_code",
         },
     })
     write_slots(manager, {
@@ -237,10 +237,17 @@ def test_list_shows_what_each_slot_resolves_to_without_credentials(env):
 
 
 # Not "base_url": pytest-base-url owns a session fixture by that name.
+# Kimi Code is told by the slot's request dialect; a manual slot's dialect
+# comes from its protocol (and, for anthropic_messages, its Kimi Code address).
 @pytest.mark.parametrize(("protocol", "endpoint", "expected"), [
     ("anthropic_messages", "https://api.kimi.com/coding/", {"User-Agent": "claude-code/0.1.0"}),
     ("openai_chat", "https://api.kimi.com/coding/", {}),
     ("anthropic_messages", "https://api.anthropic.com/v1", {}),
 ])
 def test_client_headers(protocol, endpoint, expected):
-    assert client_headers(protocol, endpoint) == expected
+    from plugin.server.infrastructure.host_model_slots import manual_slot_dialect
+
+    assert client_headers(protocol, manual_slot_dialect(protocol, endpoint)) == expected
+    assert client_headers(protocol, "kimi_code") == (
+        {"User-Agent": "claude-code/0.1.0"} if protocol == "anthropic_messages" else {})
+    assert client_headers(protocol, "") == {}

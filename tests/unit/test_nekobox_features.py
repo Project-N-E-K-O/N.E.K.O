@@ -701,24 +701,10 @@ def test_closing_the_window_takes_every_card_down():
 # ------------------------------------------------------------ music in replies
 
 
-def test_a_song_named_in_a_reply_is_searched_like_the_page_does_and_never_played():
-    assert ft.music_commands('好呀[play_music: {"name": "晴天", "artist": "周杰伦"}]给你') == [{"name": "晴天", "artist": "周杰伦"}]
-    assert ft.music_commands("[play_music: not json] [play_music: {\"artist\": \"x\"}]") == []
+def test_a_song_tag_left_in_a_reply_is_only_taken_out_of_the_text():
     assert ft.strip_music_commands('好呀[play_music: {"name": "晴天"}]') == "好呀"
     assert ft.strip_music_commands("半截[play_music: {\"name") == "半截"
-    tracks = [{"name": "晴天（Live）", "artist": "某翻唱", "url": TRACK_URL},
-              {"name": "晴天", "artist": "周杰伦", "url": TRACK_URL}]
-    assert ft.best_track(tracks, "晴天", "周杰伦")["artist"] == "周杰伦"
-
-    backend = Backend()
-    backend.search_results = tracks
-    features = _features(backend)
-    text, shown = _run(features.on_reply('来一首[play_music: {"name": "晴天", "artist": "周杰伦"}]', DAY1_MORNING))
-    assert text == "来一首" and "它给你选了一首《晴天》— 周杰伦要放（这台电脑一直静音，歌其实没有放出来）" in shown[0].text
-    assert backend.sent("/api/music/search")[0]["params"] == {"query": "晴天 周杰伦"}
-    backend.search_results = []
-    _text, missing = _run(features.on_reply('[play_music: {"name": "不存在的歌"}]', DAY1_MORNING))
-    assert "找不到歌曲: 不存在的歌" in missing[0].text
+    assert not hasattr(ft.Features, "on_reply")
 
 
 # ------------------------------------------------------------ page hooks
@@ -1311,47 +1297,6 @@ def test_a_song_card_counts_as_music_taken_until_it_expires_and_a_song_plays_onl
     shown2 = _run(features2.on_proactive_answer({**ANSWER, "proactive_recommendations": []}, DAY1_MORNING))
     _run(features2.press(_labels(shown2)["听听看"], DAY1_MORNING + 4))
     assert not features2.music_taken(DAY1_MORNING + 10)
-
-
-def test_a_song_search_that_fails_says_what_the_page_says():
-    backend = Backend()
-    features = _features(backend)
-    original = backend.__call__
-
-    def failing(request):
-        if request.url.path == "/api/music/search":
-            return httpx.Response(200, json={"success": False, "error": "netease down"})
-        return original(request)
-
-    features.page._http = httpx.AsyncClient(base_url=features.page.main_url, transport=httpx.MockTransport(failing))
-    _text, shown = _run(features.on_reply('[play_music: {"name": "晴天"}]', DAY1_MORNING))
-    assert "netease down" in shown[0].text and "找不到歌曲" not in shown[0].text
-
-    tried = []
-    backend.search_results = [{"name": "稻香", "artist": "周杰伦", "url": TRACK_URL}]
-
-    def first_throws(request):
-        if request.url.path == "/api/music/search":
-            tried.append(request.url.params.get("query"))
-            if len(tried) == 1:
-                raise httpx.ConnectError("gone")
-        return original(request)
-
-    features.page._http = httpx.AsyncClient(base_url=features.page.main_url, transport=httpx.MockTransport(first_throws))
-    _text, shown = _run(features.on_reply('[play_music: {"name": "晴天"}] [play_music: {"name": "稻香"}]', DAY1_MORNING))
-    # A search that throws is caught for that song alone: nothing is said of it, and the next one is searched for.
-    assert tried == ["晴天", "稻香"] and len(shown) == 1 and "稻香" in shown[0].text
-
-
-def test_a_song_a_reply_names_and_the_page_finds_takes_the_music():
-    backend = Backend()
-    backend.search_results = [{"name": "晴天", "artist": "周杰伦", "url": TRACK_URL}]
-    features = _features(backend)
-    assert not features.music_taken(DAY1_MORNING)
-    _run(features.on_reply('[play_music: {"name": "晴天", "artist": "周杰伦"}]', DAY1_MORNING))
-    # The page plays it: the next request leaves the music out, as while a card's song plays.
-    assert features.music_taken(DAY1_MORNING + 5) and features.proactive_request(DAY1_MORNING + 5)["is_music_occupied"]
-    assert not features.music_taken(DAY1_MORNING + ft.MUSIC_ASSUMED_PLAY_SECONDS + 1)
 
 
 def test_a_card_refused_while_the_store_is_full_stays_up_and_one_refused_for_good_goes():

@@ -33,6 +33,8 @@ from utils.cloudsave_runtime import MaintenanceModeError
 from utils.config_manager import ensure_default_yui_voice_for_free_api
 from utils.config_manager.core_config import custom_asr_slot_key
 from utils.config_manager.tier_renames import migrate_renamed_tier_fields
+from utils.config_manager.api_protocol_migration import migrate_custom_slot_protocols, normalize_migration_notices
+from utils.config_manager.gptsovits_migration import migrate_legacy_gptsovits_provider
 from utils.decision_client.workspace import (
     InvalidWorkspaceHostError,
     normalize_workspace_host,
@@ -42,6 +44,9 @@ from utils.decision_client.workspace import (
 from config.api_profiles import ASSIST_WORKSPACE_HOST_FIELDS, TTS_KEY_BOOK_FIELDS
 from config.providers import API_PROTOCOL_SLOT_PREFIXES, normalize_api_protocol
 
+
+# Absent-field marker (a stored value may be None).
+_MISSING = object()
 
 CORE_CONFIG_SECRET_SENTINEL = "__NEKO_SECRET_MASKED__"
 
@@ -234,6 +239,8 @@ async def get_core_config_api():
             core_cfg = await read_json_async(core_config_path)
             # Old tier names (emotion / summary) are shown under the new ones.
             migrate_renamed_tier_fields(core_cfg)
+            migrate_custom_slot_protocols(core_cfg)
+            migrate_legacy_gptsovits_provider(core_cfg)
             api_key = core_cfg.get('coreApiKey', '')
             runtime_core_config = await config_manager.aget_core_config()
         except FileNotFoundError:
@@ -393,6 +400,8 @@ async def get_core_config_api():
                 f'{prefix}ModelApiProtocol': normalize_api_protocol(core_cfg.get(f'{prefix}ModelApiProtocol'))
                 for prefix in API_PROTOCOL_SLOT_PREFIXES
             },
+            # Old custom slots whose provider the page should ask the user to pick (shown once).
+            "apiProtocolMigrationNotices": normalize_migration_notices(core_cfg.get('apiProtocolMigrationNotices')),
             "asrModelTransport": core_cfg.get('asrModelTransport', ''),
             "gptsovitsEnabled": core_cfg.get('gptsovitsEnabled'),
             "ttsProvider": core_cfg.get('ttsProvider', ''),
@@ -497,6 +506,10 @@ async def update_core_config(request: Request):
             return {"success": False, "error": "无效的数据"}
         # A settings page opened before the upgrade still posts the old tier names.
         migrate_renamed_tier_fields(data)
+        # Not migrate_custom_slot_protocols(data): a posted body carries masked secrets
+        # (the key match it needs cannot be checked) and only the fields the page sent.
+        # The saved file is migrated below (existing_core_cfg / fresh_cfg), and the
+        # page itself always posts every slot's protocol.
         
         enable_custom_api = data.get('enableCustomApi', False)
 
@@ -531,7 +544,25 @@ async def update_core_config(request: Request):
         # Everything below (connectivity targets included) reads the current tier names;
         # a partial update must see a file restored with the old ones the same way.
         migrate_renamed_tier_fields(existing_core_cfg)
+        migrate_custom_slot_protocols(existing_core_cfg)
+        _tts_provider_before_migration = existing_core_cfg.get('ttsModelProvider', _MISSING)
+        _gptsovits_migrated = migrate_legacy_gptsovits_provider(existing_core_cfg) and (
+            existing_core_cfg.get('ttsModelProvider', _MISSING) != _tts_provider_before_migration
+        )
         core_cfg = deepcopy(existing_core_cfg)
+        if _gptsovits_migrated and data.get('gptsovitsEnabled') is False and 'ttsModelProvider' not in data:
+            # This very request turns the old switch off: it wins over the provider the
+            # one-time migration just derived from the same old config. Once the provider
+            # is stored (migrated earlier or picked by the user), it decides alone, as for
+            # any explicit provider since #1830: the old switch no longer turns it off,
+            # and no client in this repository sends that switch any more.
+            # Startup already runs and persists the migration, so a normal save never
+            # gets here: this only covers a config file replaced while the app runs
+            # (or written before the migration existed) and saved by an old client.
+            if _tts_provider_before_migration is _MISSING:
+                core_cfg.pop('ttsModelProvider', None)
+            else:
+                core_cfg['ttsModelProvider'] = _tts_provider_before_migration
 
         def _incoming_provider(field, error_message):
             if field not in data:
@@ -971,6 +1002,21 @@ async def update_core_config(request: Request):
             if field in data:
                 # Unknown values are stored as the default, which rewrites nothing.
                 core_cfg[field] = normalize_api_protocol(data[field])
+        if 'apiProtocolMigrationNotices' in data:
+            # The page posts what is left to show (an empty list once the notice was seen).
+            core_cfg['apiProtocolMigrationNotices'] = data['apiProtocolMigrationNotices']
+        if 'apiProtocolMigrationNotices' in core_cfg:
+            # A notice only concerns a slot that is still custom: once the user picked
+            # a provider (e.g. the suggested one) it would be stale if the slot later
+            # went back to custom with another address.
+            notices = [
+                n for n in normalize_migration_notices(core_cfg['apiProtocolMigrationNotices'])
+                if str(core_cfg.get(f"{n['slot']}ModelProvider") or '').strip() == 'custom'
+            ]
+            if notices:
+                core_cfg['apiProtocolMigrationNotices'] = notices
+            else:
+                core_cfg.pop('apiProtocolMigrationNotices', None)
         # ChatGPT (subscription) signs in with OAuth and has an account-specific model
         # catalog: only the slots it declares, an explicit model, its fixed endpoint, no key.
         from utils.api_config_loader import get_config as _get_api_config
@@ -1065,6 +1111,8 @@ async def update_core_config(request: Request):
             # Even without changed fields, update_json_config checks the write fence and rejects maintenance-mode writes.
             # Drop the old tier field names, whatever is saved under the new ones below.
             migrate_renamed_tier_fields(fresh_cfg)
+            migrate_custom_slot_protocols(fresh_cfg)
+            migrate_legacy_gptsovits_provider(fresh_cfg)
             for key in removed_fields:
                 fresh_cfg.pop(key, None)
             fresh_cfg.update(deepcopy(changed_fields))
@@ -1188,6 +1236,100 @@ async def update_core_config(request: Request):
     finally:
         if save_lock_held:
             _core_api_save_lock.release()
+
+
+def _tts_mute_failure(error_code: str, error: str, status_code: int = 200) -> JSONResponse:
+    """A failure of ``/tts_mute``: a stable ``error_code`` for the page, ``error`` in English."""
+    return JSONResponse(
+        {"success": False, "error": error, "error_code": error_code},
+        status_code=status_code,
+    )
+
+
+@router.get("/tts_mute")
+async def get_tts_mute():
+    """Whether her voice is muted: the saved "disable TTS" switch (``disableTts``)."""
+    try:
+        from utils.config_manager import get_config_manager
+        # Strict: a file that cannot be read is a failure here, not "not muted".
+        core_config = await asyncio.to_thread(get_config_manager().get_core_config, strict=True)
+        return {"success": True, "muted": bool(core_config.get('DISABLE_TTS', False))}
+    except Exception as e:
+        return _tts_mute_failure("read_failed", str(e))
+
+
+@router.post("/tts_mute")
+async def update_tts_mute(request: Request):
+    """Save whether her voice is muted, without the reset of ``/core_api``.
+
+    Body ``{"muted": bool}``, saved as ``disableTts``: the "disable TTS"
+    switch of the API settings page and the desktop shell. Unlike a save
+    through ``/core_api`` no page is told to reload, no session is ended and
+    nothing is reloaded: each live session follows the switch by itself
+    once it has stayed put for a cooldown, at a turn boundary
+    (``schedule_tts_switch_follow``). Saving the value already saved starts
+    nothing, so it does not put off a change still in its cooldown. Answers
+    with the saved value.
+    """
+    media_type = request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+    if media_type != "application/json":
+        return _tts_mute_failure(
+            "unsupported_content_type", "Content-Type must be application/json", 415
+        )
+    try:
+        data = await request.json()
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return _tts_mute_failure("invalid_json", "invalid JSON", 400)
+    if not isinstance(data, dict):
+        return _tts_mute_failure("invalid_body", 'body must be {"muted": true|false}', 400)
+    validation_error = _validate_local_mutation_request(
+        request,
+        payload=data,
+        error_defaults={"success": False},
+    )
+    if validation_error is not None:
+        return validation_error
+    fields = {key: value for key, value in data.items() if key != "_csrf_token"}
+    if set(fields) != {"muted"} or not isinstance(fields["muted"], bool):
+        return _tts_mute_failure("invalid_body", 'body must be {"muted": true|false}', 400)
+    muted = fields["muted"]
+
+    def _save_muted(fresh_cfg):
+        # The value before, read as get_core_config reads it into DISABLE_TTS.
+        previous = fresh_cfg.get('disableTts', False)
+        was_muted = previous if isinstance(previous, bool) else (
+            isinstance(previous, str) and previous.lower() in ('true', '1', 'yes', 'on')
+        )
+        fresh_cfg['disableTts'] = muted
+        return was_muted, fresh_cfg['disableTts']
+
+    try:
+        from utils.config_manager import get_config_manager
+        config_manager = get_config_manager()
+        # disableTts is one of the fields a /core_api save diffs against its snapshot.
+        async with _core_api_save_lock:
+            was_muted, saved = await config_manager.aupdate_json_config('core_config.json', _save_muted)
+    except MaintenanceModeError:
+        raise
+    except Exception as e:
+        logger.warning("Saving the TTS mute switch failed: %s", e)
+        return _tts_mute_failure("save_failed", str(e))
+
+    if was_muted == saved:
+        # Saved again as it was: the cooldown of the last change is not started over.
+        return {"success": True, "muted": saved}
+    following = 0
+    for lanlan_name, mgr in get_session_manager().items():
+        follow = getattr(mgr, "schedule_tts_switch_follow", None)
+        if follow is None:
+            continue
+        try:
+            follow()
+            following += 1
+        except Exception as e:
+            logger.warning("Session of %s will not follow the TTS mute switch: %s", lanlan_name, e)
+    logger.info("TTS mute switch saved: muted=%s; %d session manager(s) follow it", saved, following)
+    return {"success": True, "muted": saved}
 
 
 @router.get("/api_providers")

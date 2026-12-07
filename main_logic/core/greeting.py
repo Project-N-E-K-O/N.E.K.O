@@ -369,6 +369,8 @@ class GreetingMixin:
 
             async with self.lock:
                 self.current_speech_id = str(uuid4())
+                # A turn she starts herself: the toolkit refuses calls from it.
+                self._assistant_turn_speech_id = self.current_speech_id
                 self._tts_done_queued_for_turn = False
 
             if hasattr(self.session, 'update_max_response_length'):
@@ -866,6 +868,8 @@ class GreetingMixin:
                         logger.info("[%s] trigger_greeting: preempted before sid claim, skipping", self.lanlan_name)
                         return
                     self.current_speech_id = str(uuid4())
+                    # A turn she starts herself: the toolkit refuses calls from it.
+                    self._assistant_turn_speech_id = self.current_speech_id
                     self._tts_done_queued_for_turn = False
                     self._tts_done_pending_until_ready = False
                     proactive_sid = self.current_speech_id
@@ -1108,6 +1112,8 @@ class GreetingMixin:
                         logger.info("[%s] trigger_cat_greeting: preempted before sid claim, skipping", self.lanlan_name)
                         return
                     self.current_speech_id = str(uuid4())
+                    # A turn she starts herself: the toolkit refuses calls from it.
+                    self._assistant_turn_speech_id = self.current_speech_id
                     self._tts_done_queued_for_turn = False
                     self._tts_done_pending_until_ready = False
                     proactive_sid = self.current_speech_id
@@ -1240,6 +1246,8 @@ class GreetingMixin:
                         logger.info("[%s] trigger_new_character_greeting: preempted before sid claim, skipping", self.lanlan_name)
                         return
                     self.current_speech_id = str(uuid4())
+                    # A turn she starts herself: the toolkit refuses calls from it.
+                    self._assistant_turn_speech_id = self.current_speech_id
                     self._tts_done_queued_for_turn = False
                     self._tts_done_pending_until_ready = False
                     proactive_sid = self.current_speech_id

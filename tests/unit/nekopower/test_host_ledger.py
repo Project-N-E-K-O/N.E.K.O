@@ -450,25 +450,32 @@ async def test_there_is_no_other_way_to_write_a_status():
     # A third one gives the commissions of an earlier build their sessions,
     # and names the one column it writes. A fourth notes that a commission
     # rests, and a fifth takes that back; each names the two it writes. So
-    # does the one that writes how much a commission may use, which names its
-    # one. The seventh adds up what was used: its SET list is built from the
-    # columns that are counted, and from nothing else. An eighth files the
+    # does the one that writes how much a commission may use (and clears
+    # refusal / tree wind-up countdowns), and those that note usage refusal
+    # and persist wind-up countdowns; each names only the usage columns it
+    # writes. Another adds up what was used: its SET list is built from the
+    # columns that are counted, and from nothing else. The last files the
     # commissions of sessions that become a project's members under that
     # project, and names its one column.
-    assert source.count("UPDATE commissions SET") == 8
+    assert source.count("UPDATE commissions SET") == 12
     assert source.count('"UPDATE commissions SET project = ? WHERE session_id = ? "') == 1
     assert source.count("UPDATE commissions SET session_id = ? WHERE id = ?") == 1
     assert source.count("UPDATE commissions SET resting_since = ?, updated_at = ? WHERE id = ?") == 1
     assert source.count("UPDATE commissions SET resting_since = NULL, updated_at = ? ") == 1
-    assert source.count("UPDATE commissions SET usage_allowed = ? WHERE id = ?") == 1
+    assert source.count("UPDATE commissions SET usage_allowed = ?, usage_refused = 0 WHERE id = ?") == 1
+    assert source.count("UPDATE commissions SET wind_up_left = NULL WHERE id IN (SELECT id FROM tree)") == 1
+    assert source.count("UPDATE commissions SET usage_refused = 1 WHERE id = ?") == 1
+    assert source.count("UPDATE commissions SET wind_up_left = ? WHERE id = ?") == 2
     assert source.count('f"UPDATE commissions SET {assignments} WHERE id = ?"') == 3
     assert source.count("for name, amount in zip(_USAGE_COLUMNS, amounts, strict=True)") == 1
     assert "status" not in module._UPDATABLE
     assert "host_instance" not in module._UPDATABLE
     assert "resting_since" not in module._UPDATABLE
     assert not {"status", "host_instance"} & set(module._USAGE_COLUMNS)
-    # What was used and what may be are written by their own methods only.
-    assert not ({"usage_allowed", *module._USAGE_COLUMNS} & module._UPDATABLE)
+    # What was used, what may be, and per-round refusal / wind-up state are written by their own methods only.
+    assert not (
+        {"usage_allowed", "usage_refused", "wind_up_left", "ask_max_requests", *module._USAGE_COLUMNS} & module._UPDATABLE
+    )
 
 
 # ---------------------------------------------------------------------------

@@ -595,6 +595,10 @@ Object.assign(window.Jukebox, {
           }
         }
         Jukebox.State.controlOwnerPending = keep;
+        // No deferIdleRestore here: this is the standalone window, whose idle
+        // restore is one synchronous bridge message to the pet window and
+        // cannot be abandoned by the stop request that follows. Deferring would
+        // only make the restore wait behind whatever heads serveChain.
         Jukebox.cancelActivePlayback({ silenceAudio: !cancelIsRelative });
         return;
       }
@@ -1005,7 +1009,20 @@ Object.assign(window.Jukebox, {
     if (options.silenceAudio === false) return;
     // 保留导航锚点：随后那条指令自己会处置它 —— stop 走 stopPlayback 全清，
     // play 会围绕新曲目重置随机队列，而 next / previous 正需要它。
-    Jukebox.stopPlayback({ preserveNavigationAnchor: true });
+    // deferIdleRestore: a stop command is queued right behind this cancel and
+    // bumps playRequestId again, which would abandon an idle restore started
+    // here. Leave the restore owed instead; that stop settles it once.
+    Jukebox.stopPlayback({
+      preserveNavigationAnchor: true,
+      skipIdleRestore: options.deferIdleRestore === true
+    });
+  },
+
+  // Voids a play still on its way (fuzzy search, link preflight) and leaves
+  // playRequestId alone: an idle-animation restore in progress waits on that
+  // counter and would give up for good if it moved.
+  voidPendingPlay: function() {
+    Jukebox.State.playCancelEpoch += 1;
   },
 
   isPlayCancelEpochCurrent: function(cancelEpoch) {
@@ -1526,6 +1543,9 @@ Object.assign(window.Jukebox, {
       // 接班者；若上面的待机恢复又推进了世代，以推进后的值为准。
       const requestId = Jukebox.State.playRequestId;
       const scheduledMode = Jukebox.State.playbackMode;
+      // A stop that only voids pending plays (voidPendingPlay) moves the
+      // cancel epoch, not playRequestId: it must void this auto-advance too.
+      const scheduledCancelEpoch = Jukebox.State.playCancelEpoch;
       const fromQueue = scheduledMode === 'random';
       // 上面的 stopVMD(!!nextAction) 若跳过了待机恢复，那笔账已经记在
       // State.idleRestorePending 上。下面每个放弃的出口都只管 return：接不上动画
@@ -1546,6 +1566,11 @@ Object.assign(window.Jukebox, {
         // 模式在这一个宏任务的空档里变了，这次自动续播就作废 —— 尤其是改成
         // none 之后不该再自动播下一首。
         if (Jukebox.State.playbackMode !== scheduledMode) {
+          restoreRandomQueue();
+          Jukebox.settleIdleRestore();
+          return;
+        }
+        if (!Jukebox.isPlayCancelEpochCurrent(scheduledCancelEpoch)) {
           restoreRandomQueue();
           Jukebox.settleIdleRestore();
           return;

@@ -41,6 +41,7 @@ from memory.introspection import (
 )
 
 
+from utils.asyncio_retirement import await_retirement
 from utils.cloudsave_runtime import MaintenanceModeError, assert_cloudsave_writable
 
 
@@ -86,6 +87,82 @@ def is_pending_settle_sync(item: object) -> bool:
         isinstance(item, dict)
         and item.get('status') == _CORRECTION_STATUS_PENDING_SETTLE_SYNC
     )
+
+
+def _may_have_in_flight_clarification_receipt(item: object) -> bool:
+    """Return True when a row may still receive a late clarification-surfaced receipt."""
+    return (
+        is_clarification_pending(item)
+        or (isinstance(item, dict) and bool(item.get('clarification_reopened')))
+    )
+
+
+_MAX_CLARIFICATION_RECEIPT_IDS = 16
+
+
+def _row_clarification_receipt_ids(item: object) -> list[str]:
+    """Return deduplicated unambiguous in-flight clarification receipt alias IDs."""
+    if not isinstance(item, dict):
+        return []
+    aliases: list[str] = []
+    raw_single = item.get('clarification_receipt_id')
+    if isinstance(raw_single, str) and raw_single.strip():
+        aliases.append(raw_single.strip())
+    raw_many = item.get('clarification_receipt_ids')
+    if isinstance(raw_many, list):
+        for entry in raw_many:
+            if isinstance(entry, str) and entry.strip():
+                tok = entry.strip()
+                if tok not in aliases:
+                    aliases.append(tok)
+    return aliases
+
+
+def _row_ambiguous_clarification_receipt_ids(item: object) -> list[str]:
+    """Return deduplicated cooldown-only ambiguous receipt alias IDs carried by a row."""
+    if not isinstance(item, dict):
+        return []
+    raw_many = item.get('ambiguous_clarification_receipt_ids')
+    if not isinstance(raw_many, list):
+        return []
+    aliases: list[str] = []
+    for entry in raw_many:
+        if isinstance(entry, str) and entry.strip():
+            tok = entry.strip()
+            if tok not in aliases:
+                aliases.append(tok)
+    return aliases
+
+
+def _add_clarification_receipt_id(
+    row: dict, receipt_cid: str, *, ambiguous: bool = False,
+) -> None:
+    """Append a clarification receipt alias without discarding prior aliases.
+
+    Tokens shared across multiple clarification/reopened rows are recorded in
+    ``ambiguous_clarification_receipt_ids`` so late receipts stay cooldown-only
+    even if sibling rows are later pruned.
+    """
+    tok = str(receipt_cid or '').strip()
+    if not tok:
+        return
+    if ambiguous:
+        ambiguous_aliases = _row_ambiguous_clarification_receipt_ids(row)
+        if tok not in ambiguous_aliases:
+            ambiguous_aliases.append(tok)
+        if len(ambiguous_aliases) > _MAX_CLARIFICATION_RECEIPT_IDS:
+            ambiguous_aliases = ambiguous_aliases[-_MAX_CLARIFICATION_RECEIPT_IDS:]
+        row['ambiguous_clarification_receipt_ids'] = ambiguous_aliases
+        return
+    aliases = _row_clarification_receipt_ids(row)
+    if tok not in aliases:
+        aliases.append(tok)
+    if len(aliases) > _MAX_CLARIFICATION_RECEIPT_IDS:
+        aliases = aliases[-_MAX_CLARIFICATION_RECEIPT_IDS:]
+    if not str(row.get('clarification_receipt_id') or '').strip():
+        row['clarification_receipt_id'] = aliases[0]
+    if len(aliases) > 1 or 'clarification_receipt_ids' in row:
+        row['clarification_receipt_ids'] = aliases
 
 
 def _clarification_id(item: object) -> str:
@@ -555,6 +632,507 @@ def _applied_cids(entry_obj: object) -> list[str]:
 
 
 _MAX_APPLIED_CORRECTION_IDS = 32
+_SECTION_HANDLED_CORRECTION_IDS_KEY = '_handled_correction_ids'
+_LEGACY_PRIVATE_HANDLED_SCOPE_KEY = '__legacy__'
+_MAX_SECTION_HANDLED_CORRECTION_IDS = 64
+
+
+def _resolve_correction_item_scope(item: object) -> tuple[str, object | None] | None:
+    """Resolve ``(entity, item_subject)`` for a queued correction row, or None when invalid."""
+    if not isinstance(item, dict):
+        return None
+    from memory.scopes import (
+        SCOPED_PERSONA_PREFIX,
+        MemoryScopeError,
+        MemorySubject,
+        subject_from_entry,
+    )
+
+    entity_raw = item.get('entity')
+    entity = entity_raw.strip() if isinstance(entity_raw, str) else ''
+    if not entity:
+        return None
+    item_subject = None
+    if entity.startswith(SCOPED_PERSONA_PREFIX):
+        item_subject = subject_from_entry(item)
+        if item_subject is None:
+            section_key_body = entity[len(SCOPED_PERSONA_PREFIX):]
+            kind, _, subject_id = section_key_body.partition(':')
+            try:
+                item_subject = MemorySubject.create(
+                    kind,
+                    subject_id,
+                    scope=item.get('scope') or section_key_body,
+                )
+            except MemoryScopeError:
+                return None
+    return entity, item_subject
+
+
+def _entry_matches_correction_scope(entry: object, item_subject) -> bool:
+    """Return True when a persona entry belongs to the correction item's scope."""
+    from memory.scopes import entry_matches_subject, is_legacy_private_entry
+
+    if item_subject is None:
+        if isinstance(entry, dict):
+            return is_legacy_private_entry(entry)
+        return isinstance(entry, str)
+    return isinstance(entry, dict) and entry_matches_subject(entry, item_subject)
+
+
+def _handled_scope_bucket_key(item_subject) -> str:
+    """Return the per-scope bucket key used under ``section['_handled_correction_ids']``."""
+    if item_subject is not None:
+        return item_subject.scope
+    return _LEGACY_PRIVATE_HANDLED_SCOPE_KEY
+
+
+def _has_section_handled_cid(section: object, item_subject, target_cid: str) -> bool:
+    """Return True when ``target_cid`` was recorded as a section-level no-landing marker."""
+    if not target_cid or not isinstance(section, dict):
+        return False
+    handled_map = section.get(_SECTION_HANDLED_CORRECTION_IDS_KEY)
+    if not isinstance(handled_map, dict):
+        return False
+    bucket = handled_map.get(_handled_scope_bucket_key(item_subject))
+    return isinstance(bucket, list) and target_cid in bucket
+
+
+def _record_section_handled_cid(
+    persona: dict,
+    entity: str,
+    item_subject,
+    target_cid: str,
+    *,
+    protected_cids: set[str] | frozenset[str] = frozenset(),
+) -> None:
+    """Persist a bounded, scope-isolated handled marker on ``persona[entity]`` for no-landing actions."""
+    if not target_cid or not isinstance(persona, dict) or not entity:
+        return
+    section = persona.setdefault(entity, {})
+    if not isinstance(section, dict):
+        return
+    section.setdefault('facts', [])
+    handled_map = section.get(_SECTION_HANDLED_CORRECTION_IDS_KEY)
+    if not isinstance(handled_map, dict):
+        handled_map = {}
+        section[_SECTION_HANDLED_CORRECTION_IDS_KEY] = handled_map
+    bucket_key = _handled_scope_bucket_key(item_subject)
+    raw_existing = handled_map.get(bucket_key)
+    existing = [
+        str(x) for x in raw_existing
+        if isinstance(x, str) and x
+    ] if isinstance(raw_existing, list) else []
+
+    combined: list[str] = []
+    for cid in (*existing, target_cid):
+        if cid in combined:
+            combined.remove(cid)
+        combined.append(cid)
+
+    protected = set(protected_cids)
+    protected.add(target_cid)
+    history_ids = [c for c in combined if c not in protected]
+    protected_order = [c for c in combined if c in protected]
+    history_budget = max(0, _MAX_SECTION_HANDLED_CORRECTION_IDS - len(protected_order))
+    combined = (
+        history_ids[-history_budget:] if history_budget else []
+    ) + protected_order
+    handled_map[bucket_key] = combined
+
+
+def _is_correction_already_applied(
+    persona: object,
+    entity: str,
+    item_subject,
+    target_cid: str,
+) -> bool:
+    """Read-only check whether ``target_cid`` is already stamped in ``persona`` for this scope."""
+    if not target_cid or not isinstance(persona, dict) or not entity:
+        return False
+    section = persona.get(entity)
+    if not isinstance(section, dict):
+        return False
+    if _has_section_handled_cid(section, item_subject, target_cid):
+        return True
+    facts = section.get('facts')
+    if not isinstance(facts, list):
+        return False
+    return any(
+        _entry_matches_correction_scope(entry, item_subject)
+        and _has_applied_cid(entry, target_cid)
+        for entry in facts
+    )
+
+
+def _find_ambiguous_correction_identities(
+    corrections: list[dict],
+) -> set[tuple[str, ...]]:
+    """Return all queue identities that occur more than once or carry an unresolved ambiguity flag."""
+    seen: set[tuple[str, ...]] = set()
+    ambiguous: set[tuple[str, ...]] = set()
+    for item in corrections:
+        identity = _correction_queue_identity(item)
+        if identity is None:
+            continue
+        if isinstance(item, dict) and item.get('ambiguous_replay_id') is True:
+            ambiguous.add(identity)
+        if identity in seen:
+            ambiguous.add(identity)
+        else:
+            seen.add(identity)
+    return ambiguous
+
+
+def _has_target_ambiguous_identities(
+    corrections: list[dict],
+    target_indices: set[int],
+) -> bool:
+    """Return True when any row in ``target_indices`` has a duplicated queue identity."""
+    if not corrections or not target_indices:
+        return False
+    ambiguous_all = _find_ambiguous_correction_identities(corrections)
+    if not ambiguous_all:
+        return False
+    return any(
+        0 <= idx < len(corrections)
+        and (identity := _correction_queue_identity(corrections[idx])) is not None
+        and identity in ambiguous_all
+        for idx in target_indices
+    )
+
+
+def _preserve_pruned_clarification_ambiguity(
+    pruned_rows: list[dict],
+    surviving_rows: list[dict],
+) -> None:
+    """Persist ambiguity onto surviving clarification rows before dropping pruned siblings.
+
+    When a pruned clarification/reopened row shares a clarification token (live ID
+    or receipt alias) with a surviving clarification/reopened row, record that
+    token in ``ambiguous_clarification_receipt_ids`` on the survivor. Only rotate
+    colliding live IDs on ``needs_confirm`` rows (which can still issue future
+    clarifications); already-reopened rows keep their ``correction_id`` intact so
+    committed replay tokens continue to match during pre-LLM replay checks.
+    """
+    if not pruned_rows or not surviving_rows:
+        return
+    pruned_tokens = {
+        tok
+        for row in pruned_rows
+        if isinstance(row, dict)
+        for tok in (
+            _clarification_id(row),
+            *_row_clarification_receipt_ids(row),
+            *_row_ambiguous_clarification_receipt_ids(row),
+        )
+        if tok
+    }
+    if not pruned_tokens:
+        return
+    used_cids = {
+        tok
+        for row in (*pruned_rows, *surviving_rows)
+        if isinstance(row, dict)
+        for tok in (
+            str(row.get('correction_id') or '').strip(),
+            str(row.get('id') or '').strip(),
+            *_row_clarification_receipt_ids(row),
+            *_row_ambiguous_clarification_receipt_ids(row),
+        )
+        if tok
+    }
+    for idx, item in enumerate(surviving_rows):
+        if not _may_have_in_flight_clarification_receipt(item):
+            continue
+        live_cid = _clarification_id(item)
+        item_tokens = {
+            tok
+            for tok in (
+                live_cid,
+                *_row_clarification_receipt_ids(item),
+                *_row_ambiguous_clarification_receipt_ids(item),
+            )
+            if tok
+        }
+        shared_tokens = item_tokens & pruned_tokens
+        if not shared_tokens:
+            continue
+        updated_item = dict(item)
+        for tok in sorted(shared_tokens):
+            _add_clarification_receipt_id(updated_item, tok, ambiguous=True)
+        if is_clarification_pending(updated_item) and live_cid and live_cid in shared_tokens:
+            while True:
+                fresh = uuid.uuid4().hex
+                if fresh not in used_cids:
+                    used_cids.add(fresh)
+                    updated_item['correction_id'] = fresh
+                    break
+        surviving_rows[idx] = updated_item
+
+
+def _backfill_ambiguous_correction_ids(
+    corrections: list[dict],
+    target_indices: set[int],
+    *,
+    persona: object = None,
+) -> bool:
+    """Assign unique ``correction_id`` values to ambiguous rows affecting ``target_indices``.
+
+    Unambiguous legacy rows (identity count == 1) are left untouched so they
+    continue using their deterministic ``legacy_cid_*`` replay token without
+    extra queue writes. Duplicate legacy rows (and accidentally duplicated
+    explicit IDs) get durable unique IDs before LLM invocation so every row
+    can be unambiguously matched, stamped, and replayed without extra LLM calls.
+    When an explicit ID is duplicated and already committed in ``persona``, the
+    committed row retains its original replay ID only when its owner can be
+    uniquely distinguished (including ``pending_settle_sync`` rows that already
+    stamped ``persona``); otherwise the ambiguous explicit-ID group is left
+    untouched rather than guessing by queue order. Any reassigned
+    ``needs_confirm`` or ``clarification_reopened`` row preserves the original
+    ID in ``clarification_receipt_id`` so an in-flight
+    ``amark_clarification_surfaced`` receipt still maps to the asked row.
+    """
+    if not corrections or not target_indices:
+        return False
+    ambiguous_all = _find_ambiguous_correction_identities(corrections)
+    if not ambiguous_all:
+        return False
+    target_ambiguous = {
+        identity
+        for idx in target_indices
+        if 0 <= idx < len(corrections)
+        and (identity := _correction_queue_identity(corrections[idx])) is not None
+        and identity in ambiguous_all
+    }
+    if not target_ambiguous:
+        return False
+
+    used_cid_row_counts: dict[str, int] = {}
+    for row in corrections:
+        if not isinstance(row, dict):
+            continue
+        row_used = {
+            tok
+            for tok in (
+                str(row.get('correction_id') or '').strip(),
+                str(row.get('id') or '').strip(),
+                *_row_clarification_receipt_ids(row),
+                *_row_ambiguous_clarification_receipt_ids(row),
+            )
+            if tok
+        }
+        for tok in row_used:
+            used_cid_row_counts[tok] = used_cid_row_counts.get(tok, 0) + 1
+    clarification_token_counts: dict[str, int] = {}
+    known_ambiguous_receipt_tokens: set[str] = set()
+    for row in corrections:
+        if not _may_have_in_flight_clarification_receipt(row):
+            continue
+        ambig_tokens = _row_ambiguous_clarification_receipt_ids(row)
+        known_ambiguous_receipt_tokens.update(ambig_tokens)
+        row_tokens = {
+            tok
+            for tok in (
+                _clarification_id(row),
+                *_row_clarification_receipt_ids(row),
+                *ambig_tokens,
+            )
+            if tok
+        }
+        for tok in row_tokens:
+            clarification_token_counts[tok] = clarification_token_counts.get(tok, 0) + 1
+    explicit_keeper_idx: dict[str, int] = {}
+    unresolved_explicit_indices: set[int] = set()
+    for ident in target_ambiguous:
+        if ident[0] != 'id':
+            continue
+        cid = ident[1]
+        matching_indices = [
+            idx for idx, row in enumerate(corrections)
+            if isinstance(row, dict) and _correction_queue_identity(row) == ident
+        ]
+        flagged_ambiguous_indices = {
+            idx for idx in matching_indices
+            if corrections[idx].get('ambiguous_replay_id') is True
+        }
+        applied_entries: list[tuple[int, str, object | None]] = []
+        if isinstance(persona, dict):
+            for idx in matching_indices:
+                row = corrections[idx]
+                if is_clarification_pending(row):
+                    continue
+                scope_info = _resolve_correction_item_scope(row)
+                if (
+                    scope_info is not None
+                    and _is_correction_already_applied(
+                        persona, scope_info[0], scope_info[1], cid,
+                    )
+                ):
+                    applied_entries.append((idx, scope_info[0], scope_info[1]))
+        clarification_candidates: list[tuple[float, int]] = []
+        for idx in matching_indices:
+            row = corrections[idx]
+            if is_clarification_pending(row):
+                marked_ts = _parse_clarification_ts(
+                    row.get('clarification_marked_at')
+                    or row.get('queued_at')
+                    or row.get('created_at')
+                )
+                clarification_candidates.append(
+                    (marked_ts if marked_ts is not None else 0.0, idx)
+                )
+        if flagged_ambiguous_indices:
+            # Protect only rows already flagged as ambiguous or whose own
+            # (section, scope) actually carries cid in persona; rows in other
+            # sections/scopes that cannot match the old marker still receive a
+            # fresh unique ID so they are never permanently blocked.
+            unresolved_explicit_indices.update(flagged_ambiguous_indices)
+            unresolved_explicit_indices.update(idx for idx, _, _ in applied_entries)
+        elif len(applied_entries) == 1:
+            # Exactly one non-clarification row's scope carries this committed
+            # ID (whether normal or pending_settle_sync): keep it on that row
+            # while any reassigned clarification sibling preserves the old ID
+            # in clarification_receipt_id.
+            explicit_keeper_idx[cid] = applied_entries[0][0]
+        elif len(applied_entries) > 1:
+            # Multiple non-clarification rows match a committed marker in
+            # persona: wording in persona or version_history cannot reliably
+            # prove ownership across rewrites or inherited IDs. Fail closed on
+            # the colliding applied rows while siblings in unaffected
+            # sections/scopes still receive fresh unique IDs.
+            unresolved_explicit_indices.update(idx for idx, _, _ in applied_entries)
+        elif (
+            clarification_token_counts.get(cid, 0) > 1
+            or cid in known_ambiguous_receipt_tokens
+        ):
+            # Multiple clarification/reopened rows share this token (live ID or
+            # receipt alias): rotate every colliding row to a fresh unique ID
+            # while keeping the shared old ID only in
+            # ambiguous_clarification_receipt_ids so future issuances match a
+            # single row and late receipts remain cooldown-only even after prunes.
+            pass
+        elif clarification_candidates:
+            # Exactly one needs_confirm row claims this token across the whole
+            # queue: keep the original ID on it so both in-flight and future
+            # receipts map uniquely.
+            clarification_candidates.sort()
+            explicit_keeper_idx[cid] = clarification_candidates[0][1]
+        elif matching_indices:
+            explicit_keeper_idx[cid] = matching_indices[0]
+    changed = False
+
+    def _mint_unique_cid(
+        preferred: str = '', *, allow_self_owned: bool = False,
+    ) -> str:
+        candidate = preferred.strip()
+        if candidate and (
+            candidate not in used_cid_row_counts
+            or (allow_self_owned and used_cid_row_counts.get(candidate, 0) == 1)
+        ):
+            used_cid_row_counts[candidate] = used_cid_row_counts.get(candidate, 0) + 1
+            return candidate
+        while True:
+            fresh = uuid.uuid4().hex
+            if fresh not in used_cid_row_counts:
+                used_cid_row_counts[fresh] = 1
+                return fresh
+
+    for idx, row in enumerate(corrections):
+        if not isinstance(row, dict):
+            continue
+        identity = _correction_queue_identity(row)
+        if (
+            identity not in target_ambiguous
+            or idx in unresolved_explicit_indices
+            or row.get('ambiguous_replay_id') is True
+        ):
+            continue
+        if identity[0] == 'legacy':
+            receipt_candidate = (
+                str(row.get('id') or '').strip()
+                if _may_have_in_flight_clarification_receipt(row) else ''
+            )
+            receipt_is_ambiguous = bool(
+                receipt_candidate
+                and (
+                    clarification_token_counts.get(receipt_candidate, 0) > 1
+                    or receipt_candidate in known_ambiguous_receipt_tokens
+                )
+            )
+            scope_info = (
+                _resolve_correction_item_scope(row)
+                if receipt_candidate and isinstance(persona, dict) else None
+            )
+            receipt_marked = bool(
+                scope_info is not None
+                and _is_correction_already_applied(
+                    persona, scope_info[0], scope_info[1], receipt_candidate,
+                )
+            )
+            preferred_legacy = (
+                receipt_candidate
+                if receipt_candidate and not receipt_is_ambiguous and not receipt_marked
+                else ''
+            )
+            minted_cid = _mint_unique_cid(
+                preferred_legacy, allow_self_owned=bool(preferred_legacy),
+            )
+            if receipt_candidate and minted_cid != receipt_candidate:
+                _add_clarification_receipt_id(
+                    row, receipt_candidate, ambiguous=receipt_is_ambiguous,
+                )
+            row['correction_id'] = minted_cid
+            changed = True
+        else:
+            existing_cid = identity[1]
+            if idx != explicit_keeper_idx.get(existing_cid):
+                if _may_have_in_flight_clarification_receipt(row):
+                    existing_is_ambiguous = (
+                        clarification_token_counts.get(existing_cid, 0) > 1
+                        or existing_cid in known_ambiguous_receipt_tokens
+                    )
+                    _add_clarification_receipt_id(
+                        row, existing_cid, ambiguous=existing_is_ambiguous,
+                    )
+                row['correction_id'] = _mint_unique_cid()
+                changed = True
+    # Also persist ambiguity onto any sibling clarification/reopened row that
+    # matches a colliding token via its live ID (including legacy ``id`` without
+    # ``correction_id``) or via a receipt alias. Only rotate live IDs on
+    # ``needs_confirm`` rows so future clarification issuances match uniquely
+    # without breaking committed replay IDs on already-reopened rows.
+    for row in corrections:
+        if not _may_have_in_flight_clarification_receipt(row):
+            continue
+        existing_ambig = set(_row_ambiguous_clarification_receipt_ids(row))
+        live_cid = _clarification_id(row)
+        if (
+            live_cid
+            and (
+                clarification_token_counts.get(live_cid, 0) > 1
+                or live_cid in known_ambiguous_receipt_tokens
+            )
+        ):
+            if live_cid not in existing_ambig:
+                _add_clarification_receipt_id(row, live_cid, ambiguous=True)
+                existing_ambig.add(live_cid)
+                changed = True
+            if is_clarification_pending(row):
+                row['correction_id'] = _mint_unique_cid()
+                changed = True
+        for alias in _row_clarification_receipt_ids(row):
+            if (
+                (
+                    clarification_token_counts.get(alias, 0) > 1
+                    or alias in known_ambiguous_receipt_tokens
+                )
+                and alias not in existing_ambig
+            ):
+                _add_clarification_receipt_id(row, alias, ambiguous=True)
+                existing_ambig.add(alias)
+                changed = True
+    return changed
 
 
 def _record_applied_cid(
@@ -631,12 +1209,12 @@ def _correction_replay_token(
     ambiguous_identities: set[tuple[str, ...]],
 ) -> str:
     """Return a stable replay marker for a correction row, including unambiguous legacy rows."""
-    cid = str(item.get('correction_id') or '').strip()
-    if cid:
-        return cid
     identity = _correction_queue_identity(item)
     if identity is None or identity in ambiguous_identities:
         return ''
+    cid = str(item.get('correction_id') or '').strip()
+    if cid:
+        return cid
     digest = hashlib.sha256(
         '\x1f'.join(identity).encode('utf-8')
     ).hexdigest()[:24]
@@ -1091,10 +1669,88 @@ class CorrectionsMixin:
                     )
                     if was_pending_settle_sync:
                         # The prior correction_id was already stamped onto the
-                        # kept persona entry before sidecar sync failed; mint a
-                        # fresh replay identity so the new confirmation is not
-                        # skipped as already_applied during arbitration.
-                        existing['correction_id'] = uuid.uuid4().hex
+                        # kept persona entry before sidecar sync failed. Before
+                        # minting a fresh replay identity for this reopened row,
+                        # mark any same-scope non-clarification sibling sharing
+                        # that old ID as ambiguous so it cannot later appear as
+                        # the sole owner of the stamp during pre-LLM replay.
+                        old_settle_cid = str(existing.get('correction_id') or '').strip()
+                        old_legacy_ident = (
+                            None if old_settle_cid else _correction_queue_identity(existing)
+                        )
+                        existing_scope = _resolve_correction_item_scope(existing)
+                        if (old_settle_cid or old_legacy_ident is not None) and existing_scope is not None:
+                            existing_bucket = (
+                                existing_scope[0],
+                                _handled_scope_bucket_key(existing_scope[1]),
+                            )
+                            for sibling in corrections:
+                                if (
+                                    sibling is existing
+                                    or not isinstance(sibling, dict)
+                                    or is_clarification_pending(sibling)
+                                ):
+                                    continue
+                                if old_settle_cid:
+                                    if str(sibling.get('correction_id') or '').strip() != old_settle_cid:
+                                        continue
+                                elif _correction_queue_identity(sibling) != old_legacy_ident:
+                                    continue
+                                sib_scope = _resolve_correction_item_scope(sibling)
+                                if (
+                                    sib_scope is not None
+                                    and (sib_scope[0], _handled_scope_bucket_key(sib_scope[1])) == existing_bucket
+                                ):
+                                    sibling['ambiguous_replay_id'] = True
+                        if _may_have_in_flight_clarification_receipt(existing):
+                            old_clr_cid = _clarification_id(existing)
+                            other_indices = [
+                                sib_idx for sib_idx, sib in enumerate(corrections)
+                                if sib is not existing
+                            ]
+                            other_rows = [corrections[sib_idx] for sib_idx in other_indices]
+                            if other_rows:
+                                _preserve_pruned_clarification_ambiguity([existing], other_rows)
+                                for sib_idx, updated_sib in zip(other_indices, other_rows):
+                                    corrections[sib_idx] = updated_sib
+                            if old_clr_cid:
+                                old_shared = (
+                                    old_clr_cid in _row_ambiguous_clarification_receipt_ids(existing)
+                                    or any(
+                                        _may_have_in_flight_clarification_receipt(sib)
+                                        and old_clr_cid in (
+                                            _clarification_id(sib),
+                                            *_row_clarification_receipt_ids(sib),
+                                            *_row_ambiguous_clarification_receipt_ids(sib),
+                                        )
+                                        for sib in other_rows
+                                    )
+                                )
+                                _add_clarification_receipt_id(
+                                    existing, old_clr_cid, ambiguous=old_shared,
+                                )
+                        used_cids = {
+                            tok
+                            for row in corrections
+                            if isinstance(row, dict)
+                            for tok in (
+                                str(row.get('correction_id') or '').strip(),
+                                str(row.get('id') or '').strip(),
+                                *_row_clarification_receipt_ids(row),
+                                *_row_ambiguous_clarification_receipt_ids(row),
+                            )
+                            if tok
+                        }
+                        while True:
+                            fresh_cid = uuid.uuid4().hex
+                            if fresh_cid not in used_cids:
+                                existing['correction_id'] = fresh_cid
+                                break
+                        # The fresh UUID is distinct from old_settle_cid, so any
+                        # prior ambiguous_replay_id flag belonged solely to the
+                        # rotated-out ID; siblings still holding old_settle_cid
+                        # retain their own ambiguous_replay_id protection.
+                        existing.pop('ambiguous_replay_id', None)
                     for clr_key in (
                         'status',
                         'clarification_marked_at',
@@ -1406,6 +2062,24 @@ class CorrectionsMixin:
             return []
         return []
 
+    def _load_corrections_under_fence_sync(self, name: str) -> list[dict] | None:
+        """Read ``persona_corrections.json`` inside the snapshot recovery fence off the event loop.
+
+        Returns ``None`` when the queue file does not exist on disk so callers
+        that mocked ``aload_pending_corrections`` are unaffected; raises
+        ``LongTermMemoryRecoveryRequired`` whenever recovery is pending or the
+        snapshot generation advances mid-read.
+        """
+        from memory.long_term_sync import consistent_view_read, require_consistent_views
+
+        path = self._corrections_path_readonly(name)
+        if not path or not os.path.exists(path):
+            return None
+        char_dir = os.path.dirname(path)
+        require_consistent_views(char_dir)
+        with consistent_view_read(path):
+            return self.load_pending_corrections(name)
+
     async def resolve_corrections(
         self,
         name: str,
@@ -1440,18 +2114,6 @@ class CorrectionsMixin:
 
         # ── Serialized resolution (independent lock; does not contend with the data lock) ──
         async with self._get_resolve_alock(name):
-            # ── Short critical section 1: fetch the corrections list ──
-            async with self._get_alock(name):
-                corrections = await self.aload_pending_corrections(name)
-            if not corrections:
-                return 0
-            if any(is_pending_settle_sync(c) for c in corrections):
-                await self.aprune_settled_clarifications(name)
-                async with self._get_alock(name):
-                    corrections = await self.aload_pending_corrections(name)
-                if not corrections:
-                    return 0
-
             # Merge all contradictions into one prompt. PERSONA_CORRECTION_BATCH_LIMIT
             # limits the batch: the corrections queue may build up, so process only the first N entries per call
             # and handle the remainder on the next trigger.
@@ -1466,52 +2128,209 @@ class CorrectionsMixin:
             )
             from memory.scopes import SCOPED_PERSONA_PREFIX
 
-            # Keep each batch within one isolation domain: all legacy private chats count as one domain (byte-for-byte compatible with
-            # pre-upgrade behavior); each @subject / scoped section is a separate domain.
-            # Without domain separation, memory text from different groups/private chats would appear together in one correction
-            # prompt, and irreversible keep/merge decisions could be influenced by neighboring domains'
-            # context (rewriting merged text could even mix up their wording). Entries outside this domain stay in
-            # the queue; the next resolve trigger processes whichever domain reaches the FIFO head.
-            pairs = []
+            # ── Short critical section 1: fetch queue, disambiguate duplicate legacy rows, pre-check replay tokens ──
+            corrections: list[dict] = []
+            pairs: list[tuple[int, dict]] = []
             batch_domain = None
-            for i, item in enumerate(corrections):
-                if is_clarification_pending(item) or is_pending_settle_sync(item):
-                    continue
-                if safe_int_field(item, 'resolve_attempts') >= MEMORY_LIVENESS_MAX_ATTEMPTS:
-                    continue
-                old_text = item.get('old_text', '')
-                new_text = item.get('new_text', '')
-                if old_text and new_text:
-                    entity_raw = item.get('entity')
-                    entity = (
-                        entity_raw.strip()
-                        if isinstance(entity_raw, str) else ''
-                    )
-                    if not entity:
-                        # A malformed correction with missing/empty/non-string entity is neither legacy
-                        # nor scoped: skip it for this batch and leave it queued (fail-closed,
-                        # matching how scopes.py read paths handle corrupt descriptors).
+            pre_applied_pairs: list[tuple[int, dict]] = []
+            llm_pairs: list[tuple[int, dict]] = []
+
+            from memory.long_term_sync import (
+                LongTermMemoryRecoveryRequired,
+                require_consistent_views,
+            )
+
+            def _select_batch_pairs(
+                rows: list[dict],
+                excluded_identities: set[tuple[str, ...]] | None = None,
+            ) -> tuple[list[tuple[int, dict]], object]:
+                # Keep each batch within one isolation domain: all legacy private chats count as one domain (byte-for-byte compatible with
+                # pre-upgrade behavior); each @subject / scoped section is a separate domain.
+                # Without domain separation, memory text from different groups/private chats would appear together in one correction
+                # prompt, and irreversible keep/merge decisions could be influenced by neighboring domains'
+                # context (rewriting merged text could even mix up their wording). Entries outside this domain stay in
+                # the queue; the next resolve trigger processes whichever domain reaches the FIFO head.
+                selected: list[tuple[int, dict]] = []
+                domain_selected = None
+                for i, item in enumerate(rows):
+                    if is_clarification_pending(item) or is_pending_settle_sync(item):
                         continue
-                    if entity.startswith(SCOPED_PERSONA_PREFIX):
-                        # Domain = (section key, scope): custom
-                        # scopes for the same kind/id are separate isolation domains and must not share a batch. Old queue entries without a
-                        # scope field belong to the default scope (=key).
-                        domain = (
-                            entity,
-                            item.get('scope')
-                            or entity[len(SCOPED_PERSONA_PREFIX):],
+                    if safe_int_field(item, 'resolve_attempts') >= MEMORY_LIVENESS_MAX_ATTEMPTS:
+                        continue
+                    if excluded_identities:
+                        item_ident = _correction_queue_identity(item)
+                        if item_ident is not None and item_ident in excluded_identities:
+                            continue
+                    old_text = item.get('old_text', '')
+                    new_text = item.get('new_text', '')
+                    if old_text and new_text:
+                        entity_raw = item.get('entity')
+                        entity = (
+                            entity_raw.strip()
+                            if isinstance(entity_raw, str) else ''
                         )
+                        if not entity:
+                            # A malformed correction with missing/empty/non-string entity is neither legacy
+                            # nor scoped: skip it for this batch and leave it queued (fail-closed,
+                            # matching how scopes.py read paths handle corrupt descriptors).
+                            continue
+                        if entity.startswith(SCOPED_PERSONA_PREFIX):
+                            # Domain = (section key, scope): custom
+                            # scopes for the same kind/id are separate isolation domains and must not share a batch. Old queue entries without a
+                            # scope field belong to the default scope (=key).
+                            domain = (
+                                entity,
+                                item.get('scope')
+                                or entity[len(SCOPED_PERSONA_PREFIX):],
+                            )
+                        else:
+                            domain = '__legacy__'
+                        if domain_selected is None:
+                            domain_selected = domain
+                        elif domain != domain_selected:
+                            continue
+                        selected.append((i, item))
+                    if len(selected) >= PERSONA_CORRECTION_BATCH_LIMIT:
+                        break
+                return selected, domain_selected
+
+            for _attempt in range(2):
+                needs_settle_prune = False
+                async with self._get_alock(name):
+                    corrections = await self.aload_pending_corrections(name)
+                    if not corrections:
+                        return 0
+                    if _attempt == 0 and any(is_pending_settle_sync(c) for c in corrections):
+                        needs_settle_prune = True
                     else:
-                        domain = '__legacy__'
-                    if batch_domain is None:
-                        batch_domain = domain
-                    elif domain != batch_domain:
-                        continue
-                    pairs.append((i, item))
-                if len(pairs) >= PERSONA_CORRECTION_BATCH_LIMIT:
-                    break
-            if not pairs:
+                        char_dir = os.path.join(str(self._config_manager.memory_dir), name)
+                        excluded_identities: set[tuple[str, ...]] = set()
+                        reloaded_under_fence = False
+                        backfill_changed = False
+                        persona_view = None
+                        pre_applied_pairs = []
+                        llm_pairs = []
+                        while True:
+                            pairs, batch_domain = _select_batch_pairs(
+                                corrections, excluded_identities,
+                            )
+                            if not pairs:
+                                break
+                            # Before writing backfilled IDs, re-read the queue inside the
+                            # snapshot consistency fence off the event loop so a half-recovered
+                            # view is never written back to disk.
+                            if not reloaded_under_fence and _has_target_ambiguous_identities(
+                                corrections, {i for i, _ in pairs},
+                            ):
+                                reloaded_under_fence = True
+                                fenced_corrections = await asyncio.to_thread(
+                                    self._load_corrections_under_fence_sync, name,
+                                )
+                                if fenced_corrections is not None:
+                                    corrections = fenced_corrections
+                                    if not corrections:
+                                        return 0
+                                    pairs, batch_domain = _select_batch_pairs(
+                                        corrections, excluded_identities,
+                                    )
+                                    if not pairs:
+                                        break
+                            # Read persona strictly under the snapshot consistency
+                            # fence BEFORE any queue backfill write so a pending
+                            # recovery or transient read/parse failure aborts
+                            # without mutating persona_corrections.json.
+                            if persona_view is None:
+                                persona_view = await self._apeek_persona_strict_locked(name)
+                                if persona_view is None:
+                                    logger.warning(
+                                        "[Persona] %s: persona unreadable; skipping correction backfill and pre-check this tick",
+                                        name,
+                                    )
+                                    return 0
+                            # Assign durable correction_id values to ambiguous duplicate
+                            # rows before calling the LLM so every row in the batch
+                            # carries a non-empty, unambiguous replay token.
+                            if _backfill_ambiguous_correction_ids(
+                                corrections,
+                                {i for i, _ in pairs},
+                                persona=persona_view,
+                            ):
+                                backfill_changed = True
+                            # Pre-check replay tokens against persona before invoking
+                            # the LLM so rows already committed prior to a queue-write
+                            # crash are drained without a redundant model call.
+                            ambiguous_precheck = _find_ambiguous_correction_identities(
+                                corrections
+                            )
+                            newly_excluded = {
+                                item_ident
+                                for _, item in pairs
+                                if (item_ident := _correction_queue_identity(item)) is not None
+                                and item_ident in ambiguous_precheck
+                            }
+                            if newly_excluded:
+                                # Unresolvably ambiguous duplicate explicit IDs
+                                # cannot safely be mapped by queue order; exclude
+                                # them and re-select so they stay untouched without
+                                # starving same-scope or later-scope rows.
+                                excluded_identities.update(newly_excluded)
+                                continue
+                            pre_applied_pairs = []
+                            llm_pairs = []
+                            for idx, item in pairs:
+                                replay_cid = _correction_replay_token(
+                                    item, ambiguous_precheck,
+                                )
+                                scope_info = (
+                                    _resolve_correction_item_scope(item)
+                                    if replay_cid else None
+                                )
+                                if (
+                                    replay_cid
+                                    and scope_info is not None
+                                    and _is_correction_already_applied(
+                                        persona_view, scope_info[0], scope_info[1], replay_cid,
+                                    )
+                                ):
+                                    pre_applied_pairs.append((idx, item))
+                                else:
+                                    llm_pairs.append((idx, item))
+                            break
+                        if backfill_changed:
+                            await asyncio.to_thread(require_consistent_views, char_dir)
+                            assert_cloudsave_writable(
+                                self._config_manager,
+                                operation="save",
+                                target=f"memory/{name}/persona_corrections.json",
+                            )
+                            await await_retirement(
+                                atomic_write_json_async(
+                                    self._corrections_path(name),
+                                    corrections,
+                                    indent=2,
+                                    ensure_ascii=False,
+                                )
+                            )
+                        if not pre_applied_pairs and not llm_pairs:
+                            return 0
+                if needs_settle_prune:
+                    await self.aprune_settled_clarifications(name)
+                    continue
+                break
+
+            if not pre_applied_pairs and not llm_pairs:
                 return 0
+            pre_applied_indices = {i for i, _ in pre_applied_pairs}
+            if not llm_pairs:
+                return await self._apply_correction_results(
+                    name,
+                    corrections,
+                    set(),
+                    [],
+                    refresh_pending=True,
+                    pre_applied_indices=pre_applied_indices,
+                )
+
             prompt_ui_language = None
             if prompt_locale_resolver is not None and batch_domain != '__legacy__':
                 from memory.scopes import MemoryScopeError, MemorySubject
@@ -1553,26 +2372,26 @@ class CorrectionsMixin:
             )
 
             prompt_language = _detect_correction_prompt_language(
-                pairs,
+                llm_pairs,
                 ui_language=prompt_ui_language,
             )
             old_label, new_label = get_persona_correction_pair_labels(
                 prompt_language
             )
-            pairs, kept_lines, truncated_indices = await asyncio.to_thread(
+            llm_pairs, kept_lines, truncated_indices = await asyncio.to_thread(
                 _pack_correction_pair_lines,
-                pairs,
+                llm_pairs,
                 old_label=old_label,
                 new_label=new_label,
                 max_tokens=PERSONA_MERGE_POOL_MAX_TOKENS,
             )
-            allowed_indices = {i for i, _ in pairs}
+            allowed_indices = {i for i, _ in llm_pairs}
             from utils.prompt_fence import fence_safe
 
             batch_text = fence_safe("\n".join(kept_lines))
             prompt = get_persona_correction_prompt(prompt_language).format(
                 pairs=batch_text,
-                count=len(pairs),
+                count=len(llm_pairs),
             )
 
             # ── LLM (unlocked) ──
@@ -1609,25 +2428,45 @@ class CorrectionsMixin:
                 # (e.g. safety filter, oversized prompt token limit, or payload that can never be parsed,
                 # etc.).
                 await self._abump_correction_attempts_and_dead_letter(
-                    name, [item for _, item in pairs],
+                    name, [item for _, item in llm_pairs],
                 )
+                if pre_applied_indices:
+                    try:
+                        return await self._apply_correction_results(
+                            name,
+                            corrections,
+                            set(),
+                            [],
+                            refresh_pending=True,
+                            pre_applied_indices=pre_applied_indices,
+                        )
+                    except LongTermMemoryRecoveryRequired:
+                        raise
+                    except Exception as drain_exc:  # noqa: BLE001
+                        logger.warning(
+                            "[Persona] %s: pre-applied correction drain skipped after LLM error: %s",
+                            name, type(drain_exc).__name__,
+                        )
                 return 0
 
             # ── Short critical section 2: load fresh persona + apply + save ──
             stale_prompt_indices: set[int] = set()
+            llm_resolved_indices: set[int] = set()
             resolved = await self._apply_correction_results(
                 name, corrections, allowed_indices, results,
                 refresh_pending=True,
                 stale_prompt_indices=stale_prompt_indices,
                 truncated_indices=truncated_indices,
+                pre_applied_indices=pre_applied_indices,
+                llm_resolved_indices=llm_resolved_indices,
             )
             # Symmetric with fact_dedup: the LLM returned a list, but ``_apply_correction_results_locked``
-            # consumed no corrections (all invalid indexes / all unknown actions),
-            # leaving the correction queue unchanged → the same N queue-head entries feed the same prompt next tick
+            # consumed no LLM-reviewed corrections (all invalid indexes / all unknown actions),
+            # leaving them unchanged → the same N queue-head entries feed the same prompt next tick
             # → still 0 resolved → permanent deadlock. Count one attempt.
-            if resolved == 0:
+            if not llm_resolved_indices:
                 attempted_items = [
-                    item for idx, item in pairs
+                    item for idx, item in llm_pairs
                     if idx not in stale_prompt_indices
                 ]
                 if not attempted_items:
@@ -1635,7 +2474,7 @@ class CorrectionsMixin:
                         f"[Persona] {name}: correction provenance changed "
                         f"while the model was running; left batch queued"
                     )
-                    return 0
+                    return resolved
                 logger.warning(
                     f"[Persona] {name}: summary model 输出 {len(results)} "
                     f"条 action 全部无效（invalid index / unknown action），"
@@ -1656,6 +2495,8 @@ class CorrectionsMixin:
         refresh_pending: bool = False,
         stale_prompt_indices: set[int] | None = None,
         truncated_indices: set[int] | None = None,
+        pre_applied_indices: set[int] | None = None,
+        llm_resolved_indices: set[int] | None = None,
     ) -> int:
         """The post-LLM apply phase of resolve_corrections. Runs inside the data lock."""
         async with self._get_alock(name):
@@ -1669,6 +2510,8 @@ class CorrectionsMixin:
                 fresh_corrections=fresh_corrections,
                 stale_prompt_indices=stale_prompt_indices,
                 truncated_indices=truncated_indices,
+                pre_applied_indices=pre_applied_indices,
+                llm_resolved_indices=llm_resolved_indices,
             )
 
     async def _apply_correction_results_locked(
@@ -1682,6 +2525,8 @@ class CorrectionsMixin:
         fresh_corrections: list[dict] | None = None,
         stale_prompt_indices: set[int] | None = None,
         truncated_indices: set[int] | None = None,
+        pre_applied_indices: set[int] | None = None,
+        llm_resolved_indices: set[int] | None = None,
     ) -> int:
         """Apply implementation for when the data lock is already held."""
         resolved = 0
@@ -1689,6 +2534,7 @@ class CorrectionsMixin:
         clarification_indices: set[int] = set()
         concurrently_reopened_indices: set[int] = set()
         prompt_evidence_rev_by_idx: dict[int, int] = {}
+        persona_mutated = False
         replaced_old_entries: dict[
             tuple[str, tuple[str, str, str] | None, str], dict
         ] = {}
@@ -1728,16 +2574,9 @@ class CorrectionsMixin:
                     ambiguous_fresh_identities.add(identity)
                     continue
                 fresh_by_identity[identity] = fresh_item
-        seen_batch_identities: set[tuple[str, ...]] = set()
-        ambiguous_batch_identities: set[tuple[str, ...]] = set()
-        for batch_item in corrections:
-            batch_identity = _correction_queue_identity(batch_item)
-            if batch_identity is None:
-                continue
-            if batch_identity in seen_batch_identities:
-                ambiguous_batch_identities.add(batch_identity)
-            else:
-                seen_batch_identities.add(batch_identity)
+        ambiguous_batch_identities = _find_ambiguous_correction_identities(
+            corrections,
+        )
         ambiguous_replay_identities = (
             ambiguous_fresh_identities | ambiguous_batch_identities
         )
@@ -1757,6 +2596,34 @@ class CorrectionsMixin:
                 )
                 if fresh_cid:
                     batch_recorded_cids.add(fresh_cid)
+        for idx in sorted(pre_applied_indices or ()):
+            if idx < 0 or idx >= len(corrections) or idx in resolved_indices:
+                continue
+            item = corrections[idx]
+            if fresh_by_identity is not None:
+                identity = _correction_queue_identity(item)
+                if identity in ambiguous_fresh_identities:
+                    continue
+                fresh_item = fresh_by_identity.get(identity)
+                if fresh_item is None:
+                    continue
+                item = fresh_item
+            if is_clarification_pending(item) or is_pending_settle_sync(item):
+                continue
+            scope_info = _resolve_correction_item_scope(item)
+            if scope_info is None:
+                continue
+            entity, item_subject = scope_info
+            item_cid = _correction_replay_token(
+                item, ambiguous_replay_identities,
+            )
+            if not _is_correction_already_applied(
+                persona, entity, item_subject, item_cid,
+            ):
+                continue
+            batch_recorded_cids.add(item_cid)
+            resolved += 1
+            resolved_indices.add(idx)
         for result in results:
             if not isinstance(result, dict):
                 continue
@@ -1815,13 +2682,13 @@ class CorrectionsMixin:
             if action not in _VALID_CORRECTION_ACTIONS:
                 continue
             merged_text = result.get('text', item.get('new_text', ''))
-            entity_raw = item.get('entity')
-            entity = entity_raw.strip() if isinstance(entity_raw, str) else ''
-            if not entity:
-                # Malformed-entity guard, symmetric with batch construction: never default-write into the master section —
-                # otherwise a scoped correction with a missing entity would leak into the legacy
-                # private-chat persona. Skip it and leave it queued; do not count it as resolved.
+            scope_info = _resolve_correction_item_scope(item)
+            if scope_info is None:
+                # Malformed-entity or unbuildable-subject guard, symmetric with
+                # batch construction: never default-write into master or create
+                # an empty scoped section. Skip and leave queued.
                 continue
+            entity, item_subject = scope_info
             old_text = item.get('old_text', '')
             new_text = item.get('new_text', '')
             from memory.speaker_trust import (
@@ -1868,41 +2735,14 @@ class CorrectionsMixin:
 
             # All matching/removal/creation for a scoped correction is limited to the item's own
             # subject domain: section keys omit scope, so entries with the same kind/id in different scopes
-            # coexist in one section; editing by bare text across scopes would leak data. An item without a stamp
-            # (queued before upgrade) is rebuilt using the default scope (=key); fail-closed if rebuilding fails.
-            from memory.scopes import (
-                SCOPED_PERSONA_PREFIX,
-                MemoryScopeError,
-                MemorySubject,
-                entry_matches_subject,
-                is_legacy_private_entry,
-                subject_from_entry,
-            )
-
-            item_subject = None
-            if entity.startswith(SCOPED_PERSONA_PREFIX):
-                item_subject = subject_from_entry(item)
-                if item_subject is None:
-                    section_key_body = entity[len(SCOPED_PERSONA_PREFIX):]
-                    kind, _, subject_id = section_key_body.partition(':')
-                    try:
-                        item_subject = MemorySubject.create(
-                            kind, subject_id,
-                            scope=item.get('scope') or section_key_body,
-                        )
-                    except MemoryScopeError:
-                        continue
+            # coexist in one section; editing by bare text across scopes would leak data.
             item_scope_key = (
                 (item_subject.kind, item_subject.subject_id, item_subject.scope)
                 if item_subject is not None else None
             )
 
             def _entry_in_scope(entry, _subj=item_subject) -> bool:
-                if _subj is None:
-                    if isinstance(entry, dict):
-                        return is_legacy_private_entry(entry)
-                    return isinstance(entry, str)
-                return isinstance(entry, dict) and entry_matches_subject(entry, _subj)
+                return _entry_matches_correction_scope(entry, _subj)
 
             if preference is not None:
                 old_stripped = str(old_text or '').strip()
@@ -2127,12 +2967,8 @@ class CorrectionsMixin:
             item_cid = _correction_replay_token(
                 item, ambiguous_replay_identities,
             )
-            already_applied = bool(
-                item_cid
-                and any(
-                    _entry_in_scope(e) and _has_applied_cid(e, item_cid)
-                    for e in section_facts
-                )
+            already_applied = _is_correction_already_applied(
+                persona, entity, item_subject, item_cid,
             )
             if not already_applied and action == 'needs_confirm':
                 live_old = _find_live_entry(old_text)
@@ -2594,8 +3430,24 @@ class CorrectionsMixin:
                     if isinstance(live_entry, dict):
                         _stamp_applied_cid(live_entry, item_cid)
 
+            if not already_applied and action != 'needs_confirm':
+                persona_mutated = True
+                if item_cid and not _is_correction_already_applied(
+                    persona, entity, item_subject, item_cid,
+                ):
+                    _record_section_handled_cid(
+                        persona,
+                        entity,
+                        item_subject,
+                        item_cid,
+                        protected_cids=batch_recorded_cids,
+                    )
+                    batch_recorded_cids.add(item_cid)
+
             resolved += 1
             resolved_indices.add(idx)
+            if llm_resolved_indices is not None:
+                llm_resolved_indices.add(idx)
 
         if resolved:
             consumed_indices = resolved_indices - clarification_indices
@@ -2605,7 +3457,7 @@ class CorrectionsMixin:
                     operation="save",
                     target=f"memory/{name}/persona_corrections.json",
                 )
-                if consumed_indices:
+                if consumed_indices and persona_mutated:
                     await self.asave_persona(name, persona)
             except Exception:
                 self._personas.pop(name, None)
@@ -2679,6 +3531,8 @@ class CorrectionsMixin:
                         retry_row = dict(row)
                         retry_row['status'] = _CORRECTION_STATUS_PENDING_SETTLE_SYNC
                         remaining.append(retry_row)
+                else:
+                    _preserve_pruned_clarification_ambiguity(consumed_reopened, remaining)
             if consumed_asked:
                 await self._awrite_clarification_cooldown_at(
                     name, max(consumed_asked), field='last_surfaced_at',
@@ -2753,12 +3607,15 @@ class CorrectionsMixin:
             current = await self.aload_pending_corrections(name)
             kept: list[dict] = []
             dropped = 0
+            dropped_clarification_rows: list[dict] = []
             for c in current:
                 key = _correction_queue_identity(c)
                 if key in bumped_keys:
                     new_attempts = safe_int_field(c, 'resolve_attempts') + 1
                     if new_attempts >= MEMORY_LIVENESS_MAX_ATTEMPTS:
                         dropped += 1
+                        if _may_have_in_flight_clarification_receipt(c):
+                            dropped_clarification_rows.append(c)
                         if (
                             c.get('subject_kind')
                             or c.get('subject_id')
@@ -2786,6 +3643,8 @@ class CorrectionsMixin:
                         continue
                     c['resolve_attempts'] = new_attempts
                 kept.append(c)
+            if dropped_clarification_rows:
+                _preserve_pruned_clarification_ambiguity(dropped_clarification_rows, kept)
             try:
                 assert_cloudsave_writable(
                     self._config_manager,
@@ -2846,9 +3705,15 @@ class CorrectionsMixin:
         def _legacy_matches(cand: object) -> bool:
             if not isinstance(cand, dict):
                 return False
-            if str(cand.get("old_text") or "").strip() != str(expected_old_text or "").strip():
+            if (
+                expected_old_text is not None
+                and str(cand.get("old_text") or "").strip() != str(expected_old_text).strip()
+            ):
                 return False
-            if str(cand.get("new_text") or "").strip() != str(expected_new_text or "").strip():
+            if (
+                expected_new_text is not None
+                and str(cand.get("new_text") or "").strip() != str(expected_new_text).strip()
+            ):
                 return False
             if expected_entity is not None:
                 cand_entity = str(cand.get("entity") or "master").strip() or "master"
@@ -2870,12 +3735,44 @@ class CorrectionsMixin:
                 resolved_idx: int | None = None
                 cid = str(correction_id or "").strip()
                 if cid:
-                    for idx, cand in enumerate(corrections):
-                        if isinstance(cand, dict) and str(cand.get("correction_id") or "").strip() == cid:
-                            resolved_idx = idx
-                            break
-                    if resolved_idx is None:
+                    cid_matches = [
+                        idx for idx, cand in enumerate(corrections)
+                        if isinstance(cand, dict)
+                        and str(cand.get("correction_id") or "").strip() == cid
+                    ]
+                    if not cid_matches:
                         raise LookupError(f"Correction already resolved or removed: {cid}")
+                    if len(cid_matches) == 1:
+                        only_idx = cid_matches[0]
+                        if (
+                            (expected_old_text is not None or expected_new_text is not None)
+                            and not _legacy_matches(corrections[only_idx])
+                        ):
+                            raise LookupError(
+                                f"Correction already resolved or modified: {cid}"
+                            )
+                        resolved_idx = only_idx
+                    elif expected_old_text is not None or expected_new_text is not None:
+                        if (
+                            correction_index is not None
+                            and correction_index in cid_matches
+                            and _legacy_matches(corrections[correction_index])
+                        ):
+                            resolved_idx = correction_index
+                        else:
+                            narrowed = [
+                                idx for idx in cid_matches
+                                if _legacy_matches(corrections[idx])
+                            ]
+                            if not narrowed:
+                                raise LookupError(
+                                    f"Correction already resolved or modified: {cid}"
+                                )
+                            resolved_idx = narrowed[0]
+                    else:
+                        raise LookupError(
+                            "Ambiguous duplicate correction identity cannot be resolved manually"
+                        )
                 elif expected_old_text is not None or expected_new_text is not None:
                     if (
                         correction_index is not None
@@ -2897,6 +3794,19 @@ class CorrectionsMixin:
 
                 item = corrections[resolved_idx]
                 correction_index = resolved_idx
+                ambiguous_identities = _find_ambiguous_correction_identities(corrections)
+                item_identity = _correction_queue_identity(item)
+                item_is_ambiguous = (
+                    item_identity is not None and item_identity in ambiguous_identities
+                )
+                # Mutating actions stay fail-closed on ambiguous rows to avoid
+                # double-applying or overwriting an already-committed fact, while
+                # ``keep_old`` (pure dismissal that never modifies persona.json)
+                # provides a safe manual escape hatch so stuck rows can be cleared.
+                if item_is_ambiguous and action != "keep_old":
+                    raise LookupError(
+                        "Ambiguous duplicate correction identity cannot be resolved manually"
+                    )
                 raw_entity = item.get("entity")
                 if raw_entity is None or (isinstance(raw_entity, str) and not raw_entity.strip()):
                     # Legacy queue entries without entity default to "master" to match overview rendering.
@@ -2968,6 +3878,25 @@ class CorrectionsMixin:
 
                 new_speaker_source = _build_new_speaker_source()
 
+                def _replaced_speaker(old_entry: object) -> dict:
+                    """Whose wording a history snapshot holds, stated even when
+                    nobody is known (``speaker_id: None``).
+
+                    The entry's own provenance is about to become the new
+                    speaker's. Whoever reads the history later (recall shows a
+                    corrected wording under the entry that replaced it,
+                    ``memory.recall_prior``) has to tell the same speaker's
+                    earlier wording from something another speaker said, and
+                    a snapshot that says nothing cannot be told either way.
+                    """
+                    if not isinstance(old_entry, dict):
+                        return {"speaker_id": None}
+                    if old_entry.get("speaker_provenance_mixed") is True:
+                        return {"speaker_provenance_mixed": True}
+                    raw_sid = old_entry.get("speaker_id")
+                    sid = str(raw_sid).strip() if raw_sid is not None else ""
+                    return {"speaker_id": sid or None}
+
                 def _apply_provenance_on_replace(target_entry: dict, mode: str) -> None:
                     if mode == "keep_new":
                         for key in _SPEAKER_PROVENANCE_KEYS:
@@ -3024,12 +3953,12 @@ class CorrectionsMixin:
                             raw[entry_key] = deepcopy(item[queued_key])
                     return self._normalize_entry(raw)
 
-                already_applied = bool(
-                    item_cid
-                    and any(
-                        _has_applied_cid(e, item_cid) and _matches_scope(e)
-                        for e in section_facts
-                    )
+                replay_cid = _correction_replay_token(
+                    item,
+                    ambiguous_identities,
+                )
+                already_applied = _is_correction_already_applied(
+                    persona, entity, item_subject, replay_cid,
                 )
 
                 # Unlike automated batch resolution, manual UI resolution
@@ -3037,7 +3966,12 @@ class CorrectionsMixin:
                 # _is_blocked_by_retirement so an explicit user decision can
                 # override an automated introspection retirement while leaving
                 # existing tombstones untouched.
-                if action == "keep_old" or already_applied:
+                if already_applied:
+                    logger.info(
+                        "[Persona] %s: manual correction skipped as already applied (action=%s entity=%s)",
+                        name, action, entity,
+                    )
+                elif action == "keep_old":
                     pass
                 elif action == "keep_both":
                     text_to_add = final_text or new_text
@@ -3077,6 +4011,7 @@ class CorrectionsMixin:
                                     "text": old_text,
                                     "replaced_at": now_iso,
                                     "reason": f"manual_correction_{action}",
+                                    **_replaced_speaker(existing),
                                 })
                                 existing["text"] = replacement_text
                                 existing["version_history"] = prior[-PERSONA_VERSION_HISTORY_MAX:]
@@ -3093,6 +4028,7 @@ class CorrectionsMixin:
                                     "text": old_text,
                                     "replaced_at": now_iso,
                                     "reason": f"manual_correction_{action}",
+                                    **_replaced_speaker(existing),
                                 }]
                                 section_facts[idx] = entry_obj
                             replaced = True
@@ -3144,11 +4080,92 @@ class CorrectionsMixin:
                     await self._awrite_clarification_cooldown_at(
                         name, removed_pass, field='last_pass_at',
                     )
-                await atomic_write_json_async(
-                    self._corrections_path(name),
-                    remaining,
-                    indent=2,
-                    ensure_ascii=False,
+                if _may_have_in_flight_clarification_receipt(removed_item):
+                    _preserve_pruned_clarification_ambiguity([removed_item], remaining)
+                if item_is_ambiguous and item_identity is not None:
+                    removed_replay_cid = _correction_replay_token(removed_item, set())
+                    removed_bucket = (entity, _handled_scope_bucket_key(item_subject))
+                    if (
+                        removed_replay_cid
+                        and _is_correction_already_applied(
+                            persona, entity, item_subject, removed_replay_cid,
+                        )
+                    ):
+                        used_cids = {
+                            tok
+                            for row in (*remaining, removed_item)
+                            if isinstance(row, dict)
+                            for tok in (
+                                str(row.get('correction_id') or '').strip(),
+                                str(row.get('id') or '').strip(),
+                                *_row_clarification_receipt_ids(row),
+                                *_row_ambiguous_clarification_receipt_ids(row),
+                            )
+                            if tok
+                        }
+                        clarification_token_counts: dict[str, int] = {}
+                        known_ambiguous_receipt_tokens: set[str] = set()
+                        for row in (*remaining, removed_item):
+                            if not _may_have_in_flight_clarification_receipt(row):
+                                continue
+                            ambig_tokens = _row_ambiguous_clarification_receipt_ids(row)
+                            known_ambiguous_receipt_tokens.update(ambig_tokens)
+                            for tok in {
+                                t
+                                for t in (
+                                    _clarification_id(row),
+                                    *_row_clarification_receipt_ids(row),
+                                    *ambig_tokens,
+                                )
+                                if t
+                            }:
+                                clarification_token_counts[tok] = (
+                                    clarification_token_counts.get(tok, 0) + 1
+                                )
+                        for sib_idx, sib in enumerate(remaining):
+                            if (
+                                not isinstance(sib, dict)
+                                or _correction_queue_identity(sib) != item_identity
+                            ):
+                                continue
+                            sib_scope = _resolve_correction_item_scope(sib)
+                            if (
+                                sib_scope is None
+                                or (
+                                    sib_scope[0],
+                                    _handled_scope_bucket_key(sib_scope[1]),
+                                ) != removed_bucket
+                            ):
+                                continue
+                            updated_sib = dict(sib)
+                            if is_clarification_pending(updated_sib):
+                                old_sib_clr_cid = _clarification_id(updated_sib)
+                                if old_sib_clr_cid:
+                                    old_is_ambig = (
+                                        clarification_token_counts.get(old_sib_clr_cid, 0) > 1
+                                        or old_sib_clr_cid in known_ambiguous_receipt_tokens
+                                    )
+                                    _add_clarification_receipt_id(
+                                        updated_sib, old_sib_clr_cid, ambiguous=old_is_ambig,
+                                    )
+                                while True:
+                                    fresh_cid = uuid.uuid4().hex
+                                    if fresh_cid not in used_cids:
+                                        used_cids.add(fresh_cid)
+                                        updated_sib['correction_id'] = fresh_cid
+                                        break
+                            elif not is_clarification_pending(removed_item):
+                                updated_sib["ambiguous_replay_id"] = True
+                            else:
+                                continue
+                            remaining[sib_idx] = updated_sib
+                await await_retirement(
+                    atomic_write_json_async(
+                        self._corrections_path(name),
+                        remaining,
+                        indent=2,
+                        ensure_ascii=False,
+                    )
                 )
                 return {
                     "action": action,
@@ -4069,22 +5086,111 @@ class CorrectionsMixin:
             matched_ids: list[str] = []
             already_recorded_ids: list[str] = []
             reopened_race_ids: list[str] = []
+            ambiguous_receipt_ids: list[str] = []
             updated: list[dict] = []
             pruned_settled_rows: list[dict] = []
+            receipt_candidate_counts: dict[str, int] = {}
+            ambiguous_wanted_ids: set[str] = set()
+            for item in raw:
+                if not _may_have_in_flight_clarification_receipt(item):
+                    continue
+                cid = _clarification_id(item)
+                ambig_aliases = _row_ambiguous_clarification_receipt_ids(item)
+                for tok in ambig_aliases:
+                    if tok in wanted:
+                        ambiguous_wanted_ids.add(tok)
+                for tok in {
+                    t for t in (cid, *_row_clarification_receipt_ids(item), *ambig_aliases)
+                    if t and t in wanted
+                }:
+                    receipt_candidate_counts[tok] = receipt_candidate_counts.get(tok, 0) + 1
+            ambiguous_wanted_ids.update(
+                tok for tok, count in receipt_candidate_counts.items() if count > 1
+            )
+            used_clarification_cids: set[str] = set()
+            if ambiguous_wanted_ids:
+                used_clarification_cids = {
+                    tok
+                    for row in raw
+                    if isinstance(row, dict)
+                    for tok in (
+                        str(row.get('correction_id') or '').strip(),
+                        str(row.get('id') or '').strip(),
+                        *_row_clarification_receipt_ids(row),
+                        *_row_ambiguous_clarification_receipt_ids(row),
+                    )
+                    if tok
+                }
+
+            def _mint_fresh_clarification_cid() -> str:
+                while True:
+                    fresh = uuid.uuid4().hex
+                    if fresh not in used_clarification_cids:
+                        used_clarification_cids.add(fresh)
+                        return fresh
+
+            ambiguous_reassigned = False
+            unpersisted_ambiguous_ids: set[str] = set()
             persona = await asyncio.to_thread(self._read_persona_readonly, name)
             for item in raw:
                 cid = _clarification_id(item)
+                row_matched_tokens = list(dict.fromkeys(
+                    tok
+                    for tok in (
+                        cid,
+                        *_row_clarification_receipt_ids(item),
+                        *_row_ambiguous_clarification_receipt_ids(item),
+                    )
+                    if tok and tok in wanted
+                ))
                 if not is_clarification_pending(item):
-                    if cid and cid in wanted:
-                        reopened_race_ids.append(cid)
+                    if row_matched_tokens:
+                        reopened_race_ids.extend(row_matched_tokens)
                     updated.append(item)
                     continue
-                ask_count = safe_int_field(item, 'clarification_ask_count')
+                row_ambiguous_tokens = [
+                    tok for tok in row_matched_tokens if tok in ambiguous_wanted_ids
+                ]
+                row_unique_tokens = [
+                    tok for tok in row_matched_tokens if tok not in ambiguous_wanted_ids
+                ]
+                working_item = item
+                if row_ambiguous_tokens:
+                    # Multiple clarification rows share these receipt tokens (or
+                    # did before a sibling was pruned): never increment per-item
+                    # ask counts for them, persist every ambiguous matched token
+                    # on every matching row (whether matched via live ID or alias)
+                    # so pruning a sibling cannot later re-enable per-item counting,
+                    # and rotate any colliding live ID to a fresh unique ID.
+                    ambiguous_receipt_ids.extend(row_ambiguous_tokens)
+                    existing_ambig_aliases = set(
+                        _row_ambiguous_clarification_receipt_ids(working_item)
+                    )
+                    missing_ambig_tokens = [
+                        tok for tok in row_ambiguous_tokens
+                        if tok not in existing_ambig_aliases
+                    ]
+                    needs_live_rotation = bool(cid and cid in row_ambiguous_tokens)
+                    if missing_ambig_tokens or needs_live_rotation:
+                        working_item = dict(working_item)
+                        for tok in missing_ambig_tokens:
+                            _add_clarification_receipt_id(
+                                working_item, tok, ambiguous=True,
+                            )
+                            unpersisted_ambiguous_ids.add(tok)
+                        if needs_live_rotation:
+                            working_item['correction_id'] = _mint_fresh_clarification_cid()
+                            unpersisted_ambiguous_ids.add(cid)
+                        ambiguous_reassigned = True
+                    if not row_unique_tokens:
+                        updated.append(working_item)
+                        continue
+                ask_count = safe_int_field(working_item, 'clarification_ask_count')
                 surfaced_ts = _parse_clarification_ts(
-                    item.get('clarification_last_surfaced_at')
+                    working_item.get('clarification_last_surfaced_at')
                 )
-                counted_ts = _row_clarification_counted_at(item)
-                pass_ts = _row_clarification_pass_at(item, max_valid=ts + 60.0)
+                counted_ts = _row_clarification_counted_at(working_item)
+                pass_ts = _row_clarification_pass_at(working_item, max_valid=ts + 60.0)
                 pass_in_cooldown = (
                     surfaced_ts is not None
                     and surfaced_ts <= ts + 60.0
@@ -4103,13 +5209,13 @@ class CorrectionsMixin:
                 in_prune_hold = asked_in_char_cooldown or (
                     pass_ts is not None and ts - pass_ts < pass_cooldown_seconds
                 )
-                if cid in wanted:
+                if row_unique_tokens:
                     if not count_ask:
                         if pass_in_cooldown or counted_in_item_cooldown:
-                            already_recorded_ids.append(cid)
-                            updated.append(item)
+                            already_recorded_ids.extend(row_unique_tokens)
+                            updated.append(working_item)
                             continue
-                        row = dict(item)
+                        row = dict(working_item)
                         # Migrate legacy row's prior counted timestamp before
                         # overwriting clarification_last_surfaced_at so a
                         # committed delivery moments later still increments
@@ -4121,21 +5227,21 @@ class CorrectionsMixin:
                         ):
                             row['clarification_last_counted_at'] = surfaced_ts
                         row['clarification_last_surfaced_at'] = ts
-                        matched_ids.append(cid)
+                        matched_ids.extend(row_unique_tokens)
                         updated.append(row)
                         continue
                     if counted_in_item_cooldown:
                         # Retry of an already-counted delivery inside the active
                         # per-item cooldown window: acknowledge without double-counting.
-                        already_recorded_ids.append(cid)
-                        updated.append(item)
+                        already_recorded_ids.extend(row_unique_tokens)
+                        updated.append(working_item)
                         continue
                     if ask_count < PERSONA_CLARIFICATION_MAX_ASKS:
-                        row = dict(item)
+                        row = dict(working_item)
                         row['clarification_ask_count'] = ask_count + 1
                         row['clarification_last_surfaced_at'] = ts
                         row['clarification_last_counted_at'] = ts
-                        matched_ids.append(cid)
+                        matched_ids.extend(row_unique_tokens)
                         updated.append(row)
                         continue
                 # Only prune unrelated settled rows when a consistent persona
@@ -4143,24 +5249,43 @@ class CorrectionsMixin:
                 if (
                     persona is not None
                     and not in_prune_hold
+                    and not row_ambiguous_tokens
                     and _is_clarification_row_settled(
-                        item,
+                        working_item,
                         persona,
                         ts,
                         max_asks=PERSONA_CLARIFICATION_MAX_ASKS,
                         ttl_seconds=ttl_seconds,
                     )
                 ):
-                    pruned_settled_rows.append(item)
+                    pruned_settled_rows.append(working_item)
                     continue
-                updated.append(item)
+                updated.append(working_item)
 
-            if not matched_ids:
-                if reopened_race_ids:
+            matched_ids = list(dict.fromkeys(matched_ids))
+            already_recorded_ids = list(dict.fromkeys(already_recorded_ids))
+            ambiguous_receipt_ids = list(dict.fromkeys(ambiguous_receipt_ids))
+            handled_surfaced = (
+                set(matched_ids)
+                | set(already_recorded_ids)
+                | set(ambiguous_receipt_ids)
+            )
+            reopened_race_ids = list(dict.fromkeys(
+                r for r in reopened_race_ids if r not in handled_surfaced
+            ))
+            if ambiguous_receipt_ids:
+                logger.warning(
+                    "[Persona] %s: ambiguous clarification receipt matched multiple rows; "
+                    "recording character cooldown only ids=%s",
+                    name, ambiguous_receipt_ids,
+                )
+
+            if not matched_ids and not ambiguous_reassigned:
+                if reopened_race_ids or ambiguous_receipt_ids:
                     await self._awrite_clarification_cooldown_at(
                         name, ts, field=cooldown_field, now=ts,
                     )
-                return already_recorded_ids + reopened_race_ids
+                return already_recorded_ids + reopened_race_ids + ambiguous_receipt_ids
             if pruned_settled_rows:
                 saved_settled = await asyncio.to_thread(
                     self._record_settled_clarification_rows_sync,
@@ -4171,20 +5296,35 @@ class CorrectionsMixin:
                 )
                 if not saved_settled:
                     updated.extend(pruned_settled_rows)
+                else:
+                    _preserve_pruned_clarification_ambiguity(
+                        pruned_settled_rows, updated,
+                    )
             try:
                 assert_cloudsave_writable(
                     self._config_manager,
                     operation="save",
                     target=f"memory/{name}/persona_corrections.json",
                 )
-                await atomic_write_json_async(
-                    path, updated, indent=2, ensure_ascii=False,
+                await await_retirement(
+                    atomic_write_json_async(
+                        path, updated, indent=2, ensure_ascii=False,
+                    )
                 )
             except (MaintenanceModeError, OSError) as exc:
                 logger.warning(
                     "[Persona] %s: clarification surfaced write failed: %s",
                     name, type(exc).__name__,
                 )
+                persisted_ambiguous_ids = [
+                    tok for tok in ambiguous_receipt_ids
+                    if tok not in unpersisted_ambiguous_ids
+                ]
+                if not matched_ids and (reopened_race_ids or ambiguous_receipt_ids):
+                    await self._awrite_clarification_cooldown_at(
+                        name, ts, field=cooldown_field, now=ts,
+                    )
+                    return already_recorded_ids + reopened_race_ids + persisted_ambiguous_ids
                 return already_recorded_ids
             await self._awrite_clarification_cooldown_at(
                 name, ts, field=cooldown_field, now=ts,
@@ -4193,7 +5333,7 @@ class CorrectionsMixin:
                 "[Persona] %s: recorded clarification surfaced count=%d count_ask=%s ids=%s",
                 name, len(matched_ids), count_ask, matched_ids,
             )
-            return matched_ids + already_recorded_ids + reopened_race_ids
+            return matched_ids + already_recorded_ids + reopened_race_ids + ambiguous_receipt_ids
 
     async def aprune_settled_clarifications(
         self, name: str, *, now: float | None = None,
@@ -4282,7 +5422,52 @@ class CorrectionsMixin:
                     remove_positions.update(idx for idx, _ in pruned_entries)
             if not remove_positions:
                 return 0
+            pending_remove_indices = {
+                idx for idx, _ in pending_sync_entries if idx in remove_positions
+            }
+            if pending_remove_indices and _has_target_ambiguous_identities(
+                raw, pending_remove_indices,
+            ):
+                # Disambiguate any duplicate explicit IDs shared with a pruned
+                # pending_settle_sync row BEFORE dropping that row so its
+                # already-committed persona marker cannot later match an
+                # unapplied sibling.
+                _backfill_ambiguous_correction_ids(
+                    raw, pending_remove_indices, persona=persona,
+                )
+                remaining_ambiguous = _find_ambiguous_correction_identities(raw)
+                unresolved_pruned_identities = {
+                    ident
+                    for idx in pending_remove_indices
+                    if (ident := _correction_queue_identity(raw[idx])) is not None
+                    and ident in remaining_ambiguous
+                }
+                if unresolved_pruned_identities:
+                    for idx, item in enumerate(raw):
+                        if idx in remove_positions or not isinstance(item, dict):
+                            continue
+                        item_ident = _correction_queue_identity(item)
+                        if item_ident not in unresolved_pruned_identities:
+                            continue
+                        if is_clarification_pending(item):
+                            continue
+                        scope_info = _resolve_correction_item_scope(item)
+                        item_cid = item_ident[1] if item_ident[0] == 'id' else ''
+                        if (
+                            item_cid
+                            and scope_info is not None
+                            and _is_correction_already_applied(
+                                persona, scope_info[0], scope_info[1], item_cid,
+                            )
+                        ):
+                            item['ambiguous_replay_id'] = True
             kept = [item for idx, item in enumerate(raw) if idx not in remove_positions]
+            removed_clr_rows = [
+                raw[idx] for idx in sorted(remove_positions)
+                if _may_have_in_flight_clarification_receipt(raw[idx])
+            ]
+            if removed_clr_rows:
+                _preserve_pruned_clarification_ambiguity(removed_clr_rows, kept)
             removed = len(remove_positions)
             try:
                 assert_cloudsave_writable(
@@ -4290,8 +5475,10 @@ class CorrectionsMixin:
                     operation="save",
                     target=f"memory/{name}/persona_corrections.json",
                 )
-                await atomic_write_json_async(
-                    path, kept, indent=2, ensure_ascii=False,
+                await await_retirement(
+                    atomic_write_json_async(
+                        path, kept, indent=2, ensure_ascii=False,
+                    )
                 )
             except (MaintenanceModeError, OSError) as exc:
                 logger.debug(

@@ -40,6 +40,11 @@ from utils.llm_client import (
 )
 from utils.slop_filter import resolve_dialog_slop_lang
 
+from ._shared import (
+    _clean_safety_reason_token,
+    _extract_safety_violation_error_code,
+    _is_safety_violation_signal,
+)
 from ._media import _FRAME_SOURCE_PROACTIVE
 
 # Callers that already record anti-repeat themselves using published-chunk text
@@ -600,6 +605,34 @@ class _LifecycleMixin:
         if instructions and instructions.strip():
             self._conversation_history.append(HumanMessage(content=instructions))
 
+    async def _emit_ephemeral_policy_violation(
+        self,
+        *,
+        partial: bool,
+        finish_reason: Any,
+        block_reason: Any = None,
+        error_type: Optional[str] = None,
+        prompt_tokens: Optional[int] = None,
+    ) -> None:
+        """Emit structured upstream safety-filter status for user-visible ephemeral replies."""
+        if not self.on_status_message:
+            return
+        cleaned_finish = _clean_safety_reason_token(finish_reason)
+        details: dict[str, Any] = {
+            "finish_reason": cleaned_finish if cleaned_finish is not None else finish_reason,
+            "model": getattr(self, "model", None),
+        }
+        if error_type is not None:
+            details["error_type"] = error_type
+        else:
+            cleaned_block = _clean_safety_reason_token(block_reason)
+            details["block_reason"] = (
+                cleaned_block if cleaned_block is not None else block_reason
+            )
+            details["prompt_tokens"] = prompt_tokens
+        code = "API_POLICY_VIOLATION_PARTIAL" if partial else "API_POLICY_VIOLATION"
+        await self.on_status_message(json.dumps({"code": code, "details": details}))
+
     @_tracked_reply_call
     @_with_dialog_slop
     async def prompt_ephemeral(
@@ -1028,6 +1061,7 @@ class _LifecycleMixin:
         task_cancelled = False
         observation_failed = False
         observation_completed = False
+        pending_policy_violation: Optional[dict[str, Any]] = None
         prefix_buffer = ""
         prefix_checked = True
         is_first_chunk = True
@@ -1059,6 +1093,11 @@ class _LifecycleMixin:
                     or not self._response_generation_is_active(response_generation)
                 ):
                     break
+
+                # Only clear shared reason diagnostics once this generation is still active
+                # (no await between active check and reset).
+                self._last_finish_reason = None
+                self._last_block_reason = None
 
                 try:
                     # Proactive dialogue also uses tool-aware streaming: agent-injected stage
@@ -1176,6 +1215,15 @@ class _LifecycleMixin:
 
                     observation_completed = self._response_generation_is_active(response_generation)
                     observation_failed = False
+                    if (
+                        not assistant_message_total
+                        and _is_safety_violation_signal(
+                            getattr(self, "_last_finish_reason", None),
+                            getattr(self, "_last_block_reason", None),
+                        )
+                    ):
+                        observation_failed = True
+                        break
                     break  # Stream ended normally; leave retry loop.
 
                 except _llm_retry_error_types() as e:
@@ -1199,6 +1247,22 @@ class _LifecycleMixin:
                             await self.on_status_message(json.dumps({"code": "API_KEY_REJECTED"}))
                         assistant_message = ""
                         assistant_message_total = ""
+                        break
+                    elif (safety_code := _extract_safety_violation_error_code(e)) is not None:
+                        logger.warning(f"prompt_ephemeral: 检测到安全策略拦截，终止重试: {e}")
+                        if (
+                            completion_mode == "response"
+                            and self.on_status_message
+                            and self._response_generation_is_active(response_generation)
+                        ):
+                            pending_policy_violation = {
+                                "partial": bool(emitted_any or assistant_message_total),
+                                "finish_reason": safety_code,
+                                "error_type": error_type,
+                            }
+                        if not emitted_any:
+                            assistant_message = ""
+                            assistant_message_total = ""
                         break
                     elif 'quota' in error_str_lower or 'time limit' in error_str_lower:
                         logger.warning(f"prompt_ephemeral: 检测到配额错误，上报前端: {e}")
@@ -1252,6 +1316,21 @@ class _LifecycleMixin:
                     await self.on_status_message(json.dumps({"code": "API_KEY_REJECTED"}))
                 assistant_message = ""
                 assistant_message_total = ""
+            elif (safety_code := _extract_safety_violation_error_code(e)) is not None:
+                logger.warning(f"prompt_ephemeral: 检测到安全策略拦截: {e}")
+                if (
+                    completion_mode == "response"
+                    and self.on_status_message
+                    and self._response_generation_is_active(response_generation)
+                ):
+                    pending_policy_violation = {
+                        "partial": bool(assistant_message_total),
+                        "finish_reason": safety_code,
+                        "error_type": type(e).__name__,
+                    }
+                if not assistant_message_total:
+                    assistant_message = ""
+                    assistant_message_total = ""
             else:
                 # Fallback: silently swallow non-API programming/data errors, truncating text
                 # against HTML error-page floods. Mirror the APIConnectionError-style branch above:
@@ -1326,6 +1405,22 @@ class _LifecycleMixin:
                     logger.exception(
                         "prompt_ephemeral on_committed_text callback failed"
                     )
+            if (
+                pending_policy_violation is None
+                and completion_mode == "response"
+                and not response_cancelled
+                and not task_cancelled
+                and self.on_status_message
+            ):
+                finish_reason = getattr(self, "_last_finish_reason", None)
+                block_reason = getattr(self, "_last_block_reason", None)
+                if _is_safety_violation_signal(finish_reason, block_reason):
+                    pending_policy_violation = {
+                        "partial": bool(content_committed),
+                        "finish_reason": finish_reason,
+                        "block_reason": block_reason,
+                        "prompt_tokens": getattr(self, "_last_prompt_tokens", None),
+                    }
             if (content_committed or tool_round_kept) and on_committed:
                 try:
                     on_committed()
@@ -1427,6 +1522,24 @@ class _LifecycleMixin:
                     )
                 try:
                     await self._notify_reasoning_done(_reasoning_owner_seq)
+                    if (
+                        pending_policy_violation is not None
+                        and not interrupter_owned
+                        and not response_cancelled
+                        and not task_cancelled
+                        and getattr(self, "_completion_pending_generation", None)
+                        == response_generation
+                    ):
+                        try:
+                            await self._emit_ephemeral_policy_violation(
+                                **pending_policy_violation
+                            )
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:
+                            logger.exception(
+                                "prompt_ephemeral policy violation notification failed"
+                            )
                 finally:
                     completion_taken_over = not self._take_completion(response_generation)
                 # The callback below is skipped exactly when someone else took the

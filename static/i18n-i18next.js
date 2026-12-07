@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // Refresh caches after the terminal-control locked hint text changed.
-    const LOCALE_VERSION = '2026-12-07-terminal-control-locked-hint';
+    // Refresh caches after merging the terminal-control locale keys with main's persona v2 upgrade.
+    const LOCALE_VERSION = '2026-12-07-terminal-control-persona-v2-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;
@@ -1385,7 +1385,40 @@
         // Support structured error objects: {"code": "XXX", "details": {...}}
         if (message && typeof message === 'object') {
             if (message.code && typeof message.code === 'string') {
-                return i18next.t(`errors.${message.code}`, message.details || {});
+                const details = (message.details && typeof message.details === 'object')
+                    ? message.details
+                    : {};
+                let translated = i18next.t(`errors.${message.code}`, details);
+                if (
+                    message.code === 'API_POLICY_VIOLATION' ||
+                    message.code === 'API_POLICY_VIOLATION_PARTIAL'
+                ) {
+                    const reasonTokens = [];
+                    const ignoredReasons = {
+                        STOP: true,
+                        NONE: true,
+                        NULL: true,
+                        FINISH_REASON_UNSPECIFIED: true,
+                        BLOCK_REASON_UNSPECIFIED: true,
+                        BLOCKED_REASON_UNSPECIFIED: true,
+                        TURN_COMPLETE_REASON_UNSPECIFIED: true
+                    };
+                    [details.block_reason, details.finish_reason].forEach(function (raw) {
+                        if (raw == null) return;
+                        const cleaned = String(raw)
+                            .replace(/^(?:FinishReason|BlockedReason|TurnCompleteReason)\./, '')
+                            .trim();
+                        if (!cleaned || ignoredReasons[cleaned.toUpperCase()]) return;
+                        const duplicate = reasonTokens.some(function (existing) {
+                            return existing.toLowerCase() === cleaned.toLowerCase();
+                        });
+                        if (!duplicate) reasonTokens.push(cleaned);
+                    });
+                    if (reasonTokens.length > 0) {
+                        translated += ' [' + reasonTokens.join(' / ') + ']';
+                    }
+                }
+                return translated;
             }
             if (message.message) {
                 message = message.message;

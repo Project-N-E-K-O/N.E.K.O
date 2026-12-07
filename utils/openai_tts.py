@@ -41,6 +41,9 @@ _PCM_HEADER_MAX_CHANNELS = 8
 
 # Match exact domains so SiliconFlow-specific fields never reach unrelated OpenAI-compatible services whose
 # domains merely contain the same text, such as user-controlled subdomains.
+# Only the custom TTS slot uses this module, and it names no provider, so the host is the
+# one signal left; this is a listed exception to "never recognise a provider by its address"
+# (tests/unit/test_no_address_provider_inference.py, A17).
 _SILICONFLOW_TTS_HOSTS = frozenset({
     "api.siliconflow.cn",
     "api.siliconflow.com",

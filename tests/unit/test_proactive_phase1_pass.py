@@ -548,6 +548,24 @@ def test_strip_proactive_screen_tag_leak_ignores_unknown_bracket_tags():
     assert tag == ""
 
 
+def test_strip_localized_proactive_source_labels_and_separators():
+    for prefix, expected_tag in (
+        ("[屏幕]，", "CHAT"),
+        ("[屏幕/插件]， ", "CHAT"),
+        ("\ufeff[Screen ／ 外掛]：，", "CHAT"),
+        ("[屏幕/插件]，[MUSIC]，", "MUSIC"),
+        ("插件：，", "CHAT"),
+        ("网络：、 ", "WEB"),
+        ("[網路/外掛]：", "WEB"),
+    ):
+        assert sr_parsing._strip_proactive_screen_tag_leak(
+            prefix + "要不要休息一下？"
+        ) == ("要不要休息一下？", expected_tag), prefix
+
+    for text in ("[待办/已完成] 还有一条", "[屏幕/设置](https://example.org)", "，先别急"):
+        assert sr_parsing._strip_proactive_screen_tag_leak(text) == (text, "")
+
+
 def test_strip_proactive_screen_tag_leak_removes_known_prefix_leaks():
     cases = [
         ("/chat\n你好", "你好", "CHAT"),
@@ -719,6 +737,25 @@ def test_recent_proactive_prompt_has_strong_paired_boundaries():
     assert "想不到新切入点就必须 [PASS]" in rendered
     assert "======以上为近期搭话记录" in rendered
     assert "雷同则 [PASS]" in rendered
+
+
+def test_recent_proactive_prompt_keeps_source_and_text_in_separate_fields(monkeypatch):
+    import json
+
+    now = sr.time.time()
+    message = '第一行有引号 "你好"\n第二行有 [屏幕/插件]'
+    monkeypatch.setitem(sr._proactive_chat_history, "format-test", deque([
+        (now, message, "web"),
+        (now, "旧格式记录"),
+        (now, "过期屏幕画面", "vision"),
+    ]))
+
+    rendered = sr._format_recent_proactive_chats("format-test", "zh")
+    rows = [json.loads(line) for line in rendered.splitlines() if line.startswith("{")]
+    assert rows == [
+        {"time": "刚刚", "source": "网络", "text": message},
+        {"time": "刚刚", "text": "旧格式记录"},
+    ]
 
 
 def test_recent_proactive_similarity_blocks_at_90_percent():

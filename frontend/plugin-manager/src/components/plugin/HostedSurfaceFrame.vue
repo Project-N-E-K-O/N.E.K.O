@@ -498,13 +498,8 @@ const surfaceUrl = computed(() => {
 })
 
 const shouldRenderExternalIframe = computed(() => (
-  (props.surface.mode === 'static' && Boolean(surfaceUrl.value))
-  || (
-    props.surface.mode === 'service'
-    && props.surface.available !== false
-    && isPluginRunning.value
-    && Boolean(surfaceUrl.value)
-  )
+  props.surface.available !== false && Boolean(surfaceUrl.value)
+  && (props.surface.mode === 'static' || (props.surface.mode === 'service' && isPluginRunning.value))
 ))
 
 // PR #1480 review-fix 1.30: trust boundary for postMessage between this

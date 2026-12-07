@@ -176,7 +176,8 @@ class TurnCheck:
     verdict: str
     # Why a turn was not checked: "disabled", "empty", "no_capability" or
     # "gate". Or why nothing followed its verdict: "stopped", when everything
-    # was stopped while the turn was being judged.
+    # was stopped while the turn was being judged; "builtin", when it was
+    # something she can do herself (never dispatched to an agent).
     skipped: str = ""
     # What followed: "" (nothing), "corrected" (she was told and puts it right),
     # "asked" (she said something is done right after being told what is:
@@ -2550,6 +2551,7 @@ class TaskBrain:
         external_intent: float | None = None,
         event_id: str | None = None,
         settings_write_generation: int | None = None,
+        builtin_toolkit: bool = True,
     ) -> TurnCheck:
         """Check a finished turn in which she called no task tool.
 
@@ -2598,6 +2600,10 @@ class TaskBrain:
         task = verdict.task or user_text
         raw_scope = verdict.raw_scope
         effective_scope = verdict.scope or "external"
+        # Without the built-in toolkit (disabled, or a plugin holds its name)
+        # nothing of hers runs a "builtin" request: an agent may.
+        if effective_scope == "builtin" and not builtin_toolkit:
+            effective_scope = "external"
         promoted_by_guard = False
         if effective_scope == "external" and looks_like_strict_neko_setting(user_text, task):
             effective_scope = "settings"
@@ -2622,7 +2628,11 @@ class TaskBrain:
             else ("settings_cue" if (settings_candidate and not external_gate_passed) else "external")
         )
 
-        if effective_scope == "external":
+        if effective_scope == "builtin":
+            # Something she can do herself through her toolkit: never filed
+            # for an agent. What follows such a turn is main_server's to do.
+            result.skipped = "builtin"
+        elif effective_scope == "external":
             if not has_external_cap:
                 result.skipped = "no_capability"
             elif not external_gate_passed:

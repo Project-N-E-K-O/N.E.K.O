@@ -259,7 +259,7 @@ async def test_a_song_card_left_alone_while_she_waits_is_accepted_by_the_page_an
     assert not backend.sent("/api/proactive/music_card_decision")
 
 
-async def test_a_song_named_in_a_reply_is_taken_out_of_it_and_searched_for(tmp_path):
+async def test_a_song_tag_in_a_reply_is_taken_out_of_it_and_not_searched_for(tmp_path):
     backend = Backend()
     backend.onboarding = "completed"
     backend.search_results = [{"name": "晴天", "artist": "周杰伦", "url": "https://music.example/t.mp3"}]
@@ -269,7 +269,8 @@ async def test_a_song_named_in_a_reply_is_taken_out_of_it_and_searched_for(tmp_p
     await engine._run_session(_session())
     reply = [row for row in engine.recorder.read_stream("conversation") if row["kind"] == "reply"][0]
     assert reply["text"] == "好呀" and "[play_music" in reply["raw_text"]
-    assert "它给你选了一首《晴天》— 周杰伦要放" in results(engine)[1]
+    # The page no longer acts on the tag: songs are asked for through the toolkit tool.
+    assert not backend.sent("/api/music/search")
 
 
 async def test_a_press_with_the_window_closed_or_no_label_does_nothing(tmp_path):
@@ -625,17 +626,6 @@ async def test_a_press_whose_seconds_ran_on_past_her_time_presses_nothing(tmp_pa
     assert not backend.sent("/api/icebreaker/choice")
 
 
-async def test_songs_named_in_what_a_closed_window_got_are_not_searched_for_in_the_next(tmp_path):
-    backend = Backend()
-    backend.onboarding = "completed"
-    engine, page, _ = _with_features(tmp_path, [OPEN, wait(3), leave("walk_away")], backend=backend, max_requests=None)
-    _done_with_the_icebreaker(engine)
-    # A reply the last window got as it closed named a song.
-    engine._visible('好呀 [play_music: {"name": "晴天", "artist": "周杰伦"}]', end_marker="turn end")
-    await engine._run_session(_session())
-    assert not backend.sent("/api/music/search")
-
-
 async def test_a_new_windows_timer_starts_from_the_interval_the_page_has_just_read(tmp_path):
     backend = Backend()
     backend.onboarding = "completed"
@@ -859,7 +849,7 @@ async def test_a_song_named_in_a_proactive_message_is_taken_out_and_not_searched
     _done_with_the_icebreaker(engine)
     page.proactive_text = '听这个 [play_music: {"name": "晴天", "artist": "周杰伦"}]'
     await engine._run_session(_session())
-    # The page finishes a proactive turn with enableMusic false: the command is only taken out of the text.
+    # The command is only taken out of the text.
     assert not backend.sent("/api/music/search")
     proactive = [row for row in engine.recorder.read_stream("conversation") if row["kind"] == "proactive"]
     assert proactive and proactive[0]["text"] == "听这个" and "[play_music:" in proactive[0]["raw_text"]

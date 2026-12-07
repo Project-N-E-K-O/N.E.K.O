@@ -2280,21 +2280,22 @@ async def test_turn_check_request_is_the_prompt_and_the_two_sentences(lang):
     system, user = llm.last("turn_check")
     assert system == {"role": "system", "content": TURN_CHECK_PROMPT[lang]}
     assert user == {"role": "user", "content": "USER: USER-SENTENCE\nREPLY: REPLY-SENTENCE"}
-    assert TURN_CHECK_SCOPES == ("settings", "external", "both")
+    assert TURN_CHECK_SCOPES == ("settings", "external", "builtin", "both")
     # The identifiers the answer is parsed by are in the prompt of every language.
     for needle in (*TURN_CHECK_VERDICTS, *TURN_CHECK_SCOPES, '"verdict"', '"scope"', '"task"'):
         assert needle in system["content"], f"{lang}: {needle} missing"
 
 
 _TURN_CHECK_PROMPT_MAX_TOKENS_BY_LANG = {
-    "zh": 310,
-    "zh-TW": 360,
-    "en": 320,
-    "ja": 420,
-    "ko": 375,
-    "ru": 350,
-    "es": 335,
-    "pt": 315,
+    # Raised by ~25 when the "builtin" scope was added (#4504).
+    "zh": 335,
+    "zh-TW": 385,
+    "en": 340,
+    "ja": 445,
+    "ko": 400,
+    "ru": 370,
+    "es": 355,
+    "pt": 335,
 }
 
 

@@ -776,22 +776,31 @@ async def aload_global_conversation_settings_snapshot(
     )
 
 
-def load_ui_language_override() -> Optional[str]:
-    """Load the optional UI language override from the raw global settings entry."""
+def load_ui_language_override(*, strict: bool = False) -> Optional[str]:
+    """Load the optional UI language override from the raw global settings entry.
+
+    When ``strict=True``, unreadable or malformed preference files raise instead of
+    silently returning ``None`` (a missing file or missing entry still returns ``None``).
+    """
     try:
         global PREFERENCES_FILE
         PREFERENCES_FILE = _get_active_preferences_path()
         if os.path.exists(PREFERENCES_FILE):
             with open(PREFERENCES_FILE, 'r', encoding='utf-8') as f:
                 data = json.load(f)
+            if strict:
+                if not isinstance(data, list) or any(not isinstance(item, dict) for item in data):
+                    raise ValueError(f"Expected preferences list of dicts, got {type(data).__name__}")
             if isinstance(data, list):
                 for pref in data:
-                    if pref.get('model_path') == GLOBAL_CONVERSATION_KEY:
+                    if isinstance(pref, dict) and pref.get('model_path') == GLOBAL_CONVERSATION_KEY:
                         value = pref.get('uiLanguage')
                         if isinstance(value, str):
                             value = value.strip()
                             return value or None
     except Exception as e:
+        if strict:
+            raise
         print(f"加载 UI 语言覆盖失败: {e}")
     return None
 
@@ -851,9 +860,9 @@ async def asave_ui_language_override(language: Optional[str]) -> bool:
     return await asyncio.to_thread(save_ui_language_override, language)
 
 
-async def aload_ui_language_override() -> Optional[str]:
+async def aload_ui_language_override(*, strict: bool = False) -> Optional[str]:
     """Async wrapper for ``load_ui_language_override``."""
-    return await asyncio.to_thread(load_ui_language_override)
+    return await asyncio.to_thread(load_ui_language_override, strict=strict)
 
 
 def load_global_entry_flags() -> Dict[str, Any]:

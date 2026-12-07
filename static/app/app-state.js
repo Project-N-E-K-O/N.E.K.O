@@ -208,6 +208,7 @@
         _lastSessionStartMode: null,
         voiceSessionStartEpoch: 0,
         assistantTurnId: null,
+        assistantTurnRequestId: null,
         assistantTurnStartedAt: 0,
         assistantPendingTurnServerId: null,
         assistantTurnAwaitingBubble: false,

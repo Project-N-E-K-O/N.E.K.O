@@ -316,11 +316,12 @@ def _protocol_provider(protocol: Any) -> str:
     return "anthropic" if protocol == "anthropic_messages" else "openai_compatible"
 
 
-def _protocol_api_protocol(protocol: Any) -> dict[str, str]:
-    """Return the interface protocol a slot's protocol adds on top of its provider type, if any."""
-    from config.providers import API_PROTOCOL_CHAT_TEMPLATE
+def _protocol_api_protocol(protocol: Any, base_url: Any) -> dict[str, str]:
+    """Return the request dialect a manual slot adds on top of its provider type, if any."""
+    from plugin.server.infrastructure.host_model_slots import manual_slot_dialect
 
-    return {"api_protocol": API_PROTOCOL_CHAT_TEMPLATE} if protocol == API_PROTOCOL_CHAT_TEMPLATE else {}
+    dialect = manual_slot_dialect(str(protocol or ""), str(base_url or ""))
+    return {"api_protocol": dialect} if dialect else {}
 
 
 def _note_a_write_that_failed(writing: "asyncio.Future[None]") -> None:
@@ -535,7 +536,7 @@ class RoleModels:
                 "base_url": resolved.base_url,
                 "api_key": resolved.api_key,
                 "provider_type": _protocol_provider(resolved.protocol),
-                **_protocol_api_protocol(resolved.protocol),
+                **_protocol_api_protocol(resolved.protocol, resolved.base_url),
             }
             agent = False
         if not config or not config.get("model"):

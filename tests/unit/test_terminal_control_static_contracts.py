@@ -61,6 +61,7 @@ NOT_COPIED = {
     "cozy_audio": "read-only pages play no sound",
     "game_route_speech_cancel": "cancels the controller's buffered game speech audio",
     "music_play_url": "read-only pages play no music",
+    "music_command": "the music tool sends it to the playing page and the controller itself",
     "music_allowlist_add": "read-only pages play no music",
     "jukebox_control": "read-only pages play no music",
     "game_window_state_change": "game windows open on the controller only",

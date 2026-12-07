@@ -245,21 +245,7 @@ class CallbacksMixin:
             # Give up on the runtime handle and release the slot so cold resume
             # can take over if the user already answered or answers later.
             unloaded, session.unloaded_answer = session.unloaded_answer, None
-            claimed = unloaded is not None
-            if claimed:
-                self._answering_closed.add(commission_id)
-            await self._release(commission_id)
-            if claimed and unloaded is not None:
-                self._spawn(
-                    self._answer_closed(
-                        commission_id,
-                        unloaded[0],
-                        claimed=True,
-                        question_id=unloaded[1],
-                        selected=unloaded[2],
-                        replied_in_chat=unloaded[3],
-                    )
-                )
+            await self._release_and_handoff_closed_answer(commission_id, unloaded=unloaded)
 
     async def _note_tool_answer(self, commission_id: str, question: dict[str, Any], answer: dict[str, Any]) -> None:
         """Put on record that the user answered what a tool asked (``tool_answered``), for the timeline.
