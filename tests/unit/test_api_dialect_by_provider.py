@@ -736,7 +736,10 @@ LOCAL = 'http://127.0.0.1:8081/v1'
 
 
 @pytest.mark.unit
-def test_assist_fallback_slots_carry_the_assist_provider(config_manager):
+def test_assist_fallback_slots_carry_the_assist_provider(config_manager, monkeypatch):
+    # Pin the route: the region verdict is process state, so an earlier test on the
+    # same worker could otherwise leave this one on the overseas route.
+    monkeypatch.setattr(config_manager, '_check_non_mainland', lambda: False)
     for assist, key_field in (('qwen', 'assistApiKeyQwen'), ('deepseek', 'assistApiKeyDeepseek'),
                               ('opper', 'assistApiKeyOpper'), ('claude', 'assistApiKeyClaude'),
                               ('free', None)):
@@ -748,6 +751,22 @@ def test_assist_fallback_slots_carry_the_assist_provider(config_manager):
         # Non-text slots carry no dialect.
         for tier in ('realtime', 'tts_default'):
             assert 'api_protocol' not in config_manager.get_model_api_config(tier), (assist, tier)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('custom_api', [False, True])
+@pytest.mark.parametrize('overseas,host', [(False, 'lanlan.tech'), (True, 'lanlan.app')])
+def test_free_assist_agent_tiers_keep_the_free_dialect_on_either_route(
+        config_manager, monkeypatch, custom_api, overseas, host):
+    # The assist URL is rewritten for the user's route, but the agent tiers stay on the
+    # free profile's lanlan.tech address: still the assist provider's own endpoint.
+    monkeypatch.setattr(config_manager, '_check_non_mainland', lambda: overseas)
+    _write(config_manager, assistApi='free', enableCustomApi=custom_api)
+    assert host in config_manager.get_model_api_config('conversation')['base_url']
+    for tier in ('agent', 'agent_advanced'):
+        cfg = config_manager.get_model_api_config(tier)
+        assert 'lanlan.tech' in cfg['base_url'], (tier, cfg['base_url'])
+        assert cfg.get('api_protocol') == 'free', (tier, cfg['base_url'])
 
 
 @pytest.mark.unit
