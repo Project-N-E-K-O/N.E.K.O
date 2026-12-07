@@ -29,6 +29,7 @@ from typing import Any
 from nekopower.host.ledger import ENDED_STATUSES, PROJECT_KINDS, Commission, Session, new_session_id
 from nekopower.host.permissions import CHOICES, DENIED_BY_USER, OPEN_BESIDE, PermissionAsk
 from nekopower.host.runtimes import RUNTIME_BUILTIN, RUNTIME_DSH
+from .lifecycle import RefCountFence
 from .types import (
     logger,
     _FORK_REMOVE_RETRIES,
@@ -478,16 +479,11 @@ class ForksBesideMixin:
         # Until it is on record with the copy, or back in the queue, nothing
         # else starts in the session itself: one queued behind it would
         # otherwise go first, should it come back.
-        self._handing_back_to[main] = self._handing_back_to.get(main, 0) + 1
         on_record = False
         try:
-            on_record = await self._put_on_record_with_copy(commission_id, copy, main, holder)
+            with RefCountFence(self._handing_back_to).hold(main):
+                on_record = await self._put_on_record_with_copy(commission_id, copy, main, holder)
         finally:
-            left = self._handing_back_to[main] - 1
-            if left:
-                self._handing_back_to[main] = left
-            else:
-                del self._handing_back_to[main]
             if self._queue and len(self._sessions) < self.limit and not self._closed:
                 self._spawn(self._start_next())
         if on_record:
@@ -793,15 +789,10 @@ class ForksBesideMixin:
         # started in the session itself (``_session_free_for``): the session
         # may come free meanwhile, and one handed over after this one would
         # be worked on first. Other sessions go on as ever.
-        self._handing_back_to[main] = self._handing_back_to.get(main, 0) + 1
         try:
-            await self._back_in_session(session, commission_id, copy_id, main)
+            with RefCountFence(self._handing_back_to).hold(main):
+                await self._back_in_session(session, commission_id, copy_id, main)
         finally:
-            left = self._handing_back_to[main] - 1
-            if left:
-                self._handing_back_to[main] = left
-            else:
-                del self._handing_back_to[main]
             if self._queue and len(self._sessions) < self.limit and not self._closed:
                 self._spawn(self._start_next())
 
