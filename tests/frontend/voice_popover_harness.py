@@ -9,6 +9,13 @@ ROOT = Path(__file__).resolve().parents[2]
 APP_AUDIO_CAPTURE = ROOT / "static" / "app" / "app-audio-capture.js"
 APP_SCREEN = ROOT / "static" / "app" / "app-screen.js"
 DESKTOP_CAPTURE_PROVIDER = ROOT / "static" / "app" / "desktop-capture-provider.js"
+# Shared UI component factories (switch / slider / button). The voice menu and the
+# screen-source list build their controls through window.NekoUI, so every harness
+# page that runs those production sources must load it first.
+NEKO_UI = ROOT / "static" / "neko-ui.js"
+# The components get their size and look from this stylesheet (not from inline styles),
+# so geometry-sensitive tests need it loaded just like the real pages do.
+NEKO_UI_CSS = ROOT / "static" / "css" / "neko-ui.css"
 VOICE_POPOVER_LOCAL_LISTENERS = (
     "document:pointerdown",
     "document:keydown",
@@ -16,13 +23,17 @@ VOICE_POPOVER_LOCAL_LISTENERS = (
 )
 VOICE_POPOVER_GLOBAL_LISTENERS = (
     "window:resize",
+    "window:neko:speaker-device-changed",
+    "window:neko:screen-source-changed",
+)
+# Events the panel listened to for its former "independent speech recognition"
+# row. That row moved to the settings window; the panel must not register them.
+VOICE_POPOVER_RETIRED_LISTENERS = (
     "window:voice-input-lifecycle-changed",
     "window:neko:voice-session-started",
     "window:neko:voice-settings-pending-changed",
     "window:neko:core-api-capability-changed",
     "window:neko:conversation-settings-hydrated",
-    "window:neko:speaker-device-changed",
-    "window:neko:screen-source-changed",
 )
 
 
@@ -52,6 +63,14 @@ def extract_device_change_source() -> str:
     return source[start:end].strip()
 
 
+def extract_voice_settings_pending_source() -> str:
+    """Module-level helpers persist/mark/settle plus their session listener."""
+    source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
+    start = source.index("function persistVoiceSettingChange()")
+    end = source.index("/** 为浮动弹出框渲染麦克风列表 */", start)
+    return source[start:end].strip()
+
+
 def install_voice_popover_harness(
     page: Page, *, deferred_permission: bool, desktop_bridge: bool = False
 ) -> None:
@@ -66,6 +85,9 @@ def install_voice_popover_harness(
 
     harness = r"""
 (() => {
+    // app-audio-capture.js runs in strict mode; run the extracted sources the
+    // same way so an undeclared variable throws here as it does in production.
+    'use strict';
     const listenerBalance = Object.create(null);
     const trackedListenerKeys = new Set(__TRACKED_LISTENER_KEYS__);
     let failWindowListenerType = null;
@@ -377,21 +399,14 @@ def install_voice_popover_harness(
         action: (key) => document.querySelector(
             '[data-neko-mic-main-action="' + key + '"]'
         ),
-        voiceAction: () => document.querySelector(
-            '[data-neko-mic-main-action="voice-recognition"]'
-        ),
         actionRow: (key) => document.querySelector(
             '[data-neko-mic-main-action-row="' + key + '"]'
-        ),
-        voiceToggle: () => document.querySelector(
-            '[data-neko-mic-main-action-row="voice-recognition"] '
-            + '.neko-voice-setting-toggle-input'
         ),
         screenToggle: () => document.querySelector(
             '[data-neko-mic-main-action-row="screen"] '
             + '[data-neko-screen-share-action="toggle"]'
         ),
-        panel: (key = 'voice-recognition') => document.querySelector(
+        panel: (key) => document.querySelector(
             '.neko-mic-subwindow[data-neko-mic-action-key="' + key + '"]'
         ),
         ownedPanels: () => document.querySelectorAll(
@@ -404,7 +419,11 @@ def install_voice_popover_harness(
     harness = harness.replace(
         "__TRACKED_LISTENER_KEYS__",
         json.dumps(
-            [*VOICE_POPOVER_LOCAL_LISTENERS, *VOICE_POPOVER_GLOBAL_LISTENERS]
+            [
+                *VOICE_POPOVER_LOCAL_LISTENERS,
+                *VOICE_POPOVER_GLOBAL_LISTENERS,
+                *VOICE_POPOVER_RETIRED_LISTENERS,
+            ]
         ),
     )
     harness = harness.replace(
@@ -415,5 +434,7 @@ def install_voice_popover_harness(
     )
     harness = harness.replace("__PERMISSION_SOURCE__", permission_source)
     harness = harness.replace("__RENDER_EXPRESSION__", render_expression)
+    page.add_style_tag(path=str(NEKO_UI_CSS))
+    page.add_script_tag(path=str(NEKO_UI))
     page.add_script_tag(path=str(DESKTOP_CAPTURE_PROVIDER))
     page.add_script_tag(content=harness)

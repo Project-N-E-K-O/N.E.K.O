@@ -1,0 +1,1412 @@
+/**
+ * NekoUI：通用界面组件的工厂。样式在 static/css/neko-ui.css。
+ *
+ * 为什么要有它：以前每个页面、每个面板的开关、滑条、按钮都是各自用内联样式手搭的，
+ * 同一个面板里就能看到三种开关。以后要用这几样控件，一律从这里建，不再手写样式：
+ *
+ *   NekoUI.createSwitch({ checked, onChange })            开关（胶囊）：只给少量的功能总开关
+ *   NekoUI.createCheck({ title, hint, checked, onChange }) 勾选格（盖爪印）：数量多的小开关
+ *   NekoUI.createSlider({ min, max, value, onChange })    滑块
+ *   NekoUI.enhanceSlider(input)                           把一条现成的滑条变成通用滑块
+ *   NekoUI.createVolume({ source })                       音量：静音按钮 + 滑块 + 数值，三样是同一个状态
+ *   NekoUI.createButton({ label, variant, onClick })      按钮
+ *   NekoUI.createTrack({ options, value, onChange })      档位：几档里选一档（少 / 适中 / 多）
+ *   NekoUI.createSelect({ options, value, onChange })     下拉单选：选项多、名字长短不定的（设备、语言）
+ *   NekoUI.createField({ value, type, onCommit })         输入框：要用户敲一个值的地方（域名、端口）
+ *   NekoUI.createDisclosure({ title, hint })              折叠组：很少动的一组设置先收着，点标题展开
+ *   NekoUI.createKeyRecorder({ value, parse, onRecord })  键位框：点一下，再按键，录一个快捷键
+ *   NekoUI.createMeter()                                  音量条：只给人看的一条（试麦）
+ *   NekoUI.createEars()                                   面板顶边上的一对猫耳
+ *   NekoUI.attachMarquee(text, row)                       一行放不下的文字：省略号，鼠标移上去滚动着看全
+ *   NekoUI.attachScrollHint(scroller)                     没滚到底时，底部出渐隐和小三角
+ *   NekoUI.playLeave(element, done)                       收起动效播完再做 done（比如摘掉元素）
+ *   NekoUI.leaveGhost(element)                            元素马上要被旧代码摘掉：原地留一个替身淡出
+ *   NekoUI.icon(name)                                     线性图标（static/avatar/avatar-ui-icons.js）
+ *
+ * 工厂只管「长什么样、怎么交互」，不管业务：读写哪个设置由调用方在回调里做。
+ * 返回的都是原生元素（<input>、<button>），可以照常加类名、data- 属性、事件。
+ */
+(function () {
+    'use strict';
+
+    if (typeof window === 'undefined' || window.NekoUI) return;
+
+    function translate(key, fallback) {
+        if (key && typeof window.t === 'function') {
+            try {
+                const text = window.t(key);
+                if (text && text !== key) return text;
+            } catch (_) {}
+        }
+        return fallback || '';
+    }
+
+    function addClasses(node, className) {
+        String(className || '').split(/\s+/).filter(Boolean).forEach((name) => node.classList.add(name));
+    }
+
+    function icon(name, options) {
+        if (window.NekoIcons && typeof window.NekoIcons.create === 'function') {
+            return window.NekoIcons.create(name, options);
+        }
+        return document.createElement('span');
+    }
+
+    // ── 刚刚被点亮 ──────────────────────────────────────────
+    // 一个东西被点亮的那一刻（拨开开关、选中一档、勾上一格、切到一个导航项、她身边的圆钮亮起来）动一下：
+    // 给元素加 is-just-lit，样式库按主题播各自的动画（晴窗是「漫」：铺过去、从中心漫开、星转四分之一圈；
+    // 星辉是「点」：过曝、金光散开、星迸星芒、小星点散开），播完自己摘掉。见 neko-ui.css 的 8.5 节。
+    // 只在用户操作的那一刻调；程序设值、面板刚打开时不调（不要给已经开着的东西都来一遍）。
+    // 元素自己的底得是点亮的（background: var(--nk-lit)）。「减少动效」下什么都不做。
+    const FLASH_CLASS = 'is-just-lit';
+    const UNFLASH_CLASS = 'is-just-unlit';   // 刚刚被用户取消：现在只有勾选格用它（肉垫抬起来）
+    const FLASH_TIMEOUT = 2400;   // 兜底：比两个主题里最长的那一下（星的 --nk-t-glow，900ms）长得多；体验页会把时长调大
+    function flash(element) { playMoment(element, FLASH_CLASS); }
+    // 用户刚取消的那一刻（勾选格：肉垫抬起来）。规矩和 flash 一样：只在用户操作时调
+    function flashOff(element) { playMoment(element, UNFLASH_CLASS); }
+    function playMoment(element, className) {
+        if (!element || !element.classList || !element.isConnected) return;
+        if (typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        // 连着点两下：先把上一次的摘掉、强制算一次样式，动画才会从头再播。
+        // 平时不强制算：状态（:checked、aria-current）和这个类名要在同一次样式计算里生效，过渡才会按这一下的节奏走
+        if (element._nekoFlashDone) { element._nekoFlashDone(); void element.offsetWidth; }
+        element.classList.add(className);
+        let timer = 0;
+        let finished = false;
+        const done = () => {
+            if (finished) return;
+            finished = true;
+            clearTimeout(timer);
+            element.classList.remove(className);
+            if (element._nekoFlashDone === done) element._nekoFlashDone = null;
+        };
+        timer = setTimeout(done, FLASH_TIMEOUT);
+        element._nekoFlashDone = done;
+        // 这一下里有好几个动画（元素自己的、星和小星点在伪元素上的），时长各不相同，而且跟着主题变：
+        // 等它们全部播完再摘类名。不会结束的（呼吸那一类）不等
+        if (typeof element.getAnimations === 'function') {
+            let running = [];
+            try {
+                running = element.getAnimations({ subtree: true }).filter((animation) => {
+                    const effect = animation.effect;
+                    if (!effect || effect.target !== element) return false;
+                    const timing = typeof effect.getComputedTiming === 'function' ? effect.getComputedTiming() : null;
+                    return !!timing && Number.isFinite(timing.endTime);
+                });
+            } catch (_) { running = []; }
+            if (running.length) {
+                Promise.all(running.map((animation) => animation.finished.catch(() => {}))).then(done);
+            } else {
+                // 这个元素在这一下里什么都不播（它的样式没写、或者它现在不显示）：类名不用挂着
+                setTimeout(done, 0);
+            }
+        }
+    }
+
+    // 旧开关和旧勾选格（她身边面板里的「主动搭话」「看屏幕」、设置里的话题格和进阶里的旧开关项）是旧代码建的，
+    // 不是工厂建的，没有地方替它们调 flash。在这里统一看着：用户点了一下，点之前它关着、点之后开了，就给它来一下。
+    // 程序改它们的状态不会走到这里。工厂建的开关、勾选格在各自的 change 里调，不归这里管。
+    const LEGACY_HOSTS = '.nk-toggle-row, .nk-setrow--legacy, .nk-topic, .nk-check[role="switch"]';
+    const legacyMark = (host) => host.querySelector('.nk-switch-shim') || (host.matches('.nk-topic, .nk-check[role="switch"]') ? host.querySelector('.nk-pawmark') : null);
+    const legacyIsOn = (host, mark) => mark.getAttribute('aria-checked') === 'true' || host.getAttribute('aria-checked') === 'true'
+        || (host.matches('.nk-topic') && !!host.querySelector('input:checked'));
+    if (typeof document !== 'undefined' && document.addEventListener) {
+        document.addEventListener('click', (event) => {
+            const target = event.target && typeof event.target.closest === 'function' ? event.target : null;
+            const host = target ? target.closest(LEGACY_HOSTS) : null;
+            const mark = host ? legacyMark(host) : null;
+            if (!mark) return;
+            const wasOn = legacyIsOn(host, mark);
+            // 旧代码是在点击的处理里改状态的，有的还要等一拍：过两帧再看
+            const check = () => {
+                if (!mark.isConnected) return;
+                const isOn = legacyIsOn(host, mark);
+                if (!wasOn && isOn) flash(mark);
+                else if (wasOn && !isOn && mark.classList.contains('nk-pawmark')) flashOff(mark);
+            };
+            if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(() => window.requestAnimationFrame(check));
+            else setTimeout(check, 40);
+        }, true);
+    }
+
+    // ── 开关 ────────────────────────────────────────────────
+    // 一个真的 checkbox：键盘、读屏、表单行为都是浏览器自带的，样子跟着 checked 走，不需要另外同步。
+    function createSwitch(options) {
+        const opts = options || {};
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.className = 'nk-switch';
+        addClasses(input, opts.className);
+        input.setAttribute('role', 'switch');
+        if (opts.id) input.id = opts.id;
+        input.checked = !!opts.checked;
+        const label = translate(opts.ariaLabelKey, opts.ariaLabel);
+        if (label) input.setAttribute('aria-label', label);
+        if (opts.ariaLabelKey) input.setAttribute('data-i18n-aria', opts.ariaLabelKey);
+        if (opts.disabled) input.disabled = true;
+        // change 只在用户操作时触发：拨开的那一刻扫一道光
+        input.addEventListener('change', () => {
+            if (input.checked) flash(input);
+            if (typeof opts.onChange === 'function') opts.onChange(input.checked, input);
+        });
+        return {
+            element: input,
+            input,
+            // 程序改值：不触发 onChange（那是给用户操作用的）
+            setChecked(value) { input.checked = !!value; },
+            setDisabled(disabled) { input.disabled = !!disabled; }
+        };
+    }
+
+    // ── 勾选格 ──────────────────────────────────────────────
+    // 数量多的小开关用它；少量的功能总开关才用上面的胶囊开关（负责人 2026-12-07 定）。
+    // 一格 = 左边一个盖爪印的勾选框 + 名字 + 可选的一句说明。整格是一个 <label>，里面是真的 checkbox：
+    // 点哪里都能切换，键盘、读屏是浏览器自带的。几格放进一个 class="nk-checks" 的容器里。
+    function createCheck(options) {
+        const opts = options || {};
+        const root = document.createElement('label');
+        root.className = 'nk-check';
+        addClasses(root, opts.className);
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        if (opts.id) input.id = opts.id;
+        input.checked = !!opts.checked;
+        const mark = document.createElement('i');
+        mark.className = 'nk-pawmark';
+        mark.setAttribute('aria-hidden', 'true');
+        root.appendChild(input);
+        root.appendChild(mark);
+        const title = document.createElement('span');
+        title.className = 'nk-check__title';
+        title.textContent = translate(opts.titleKey, opts.title);
+        if (opts.titleKey) title.setAttribute('data-i18n', opts.titleKey);
+        root.appendChild(title);
+        const hintText = translate(opts.hintKey, opts.hint);
+        let hint = null;
+        if (hintText) {
+            hint = document.createElement('span');
+            hint.className = 'nk-check__hint';
+            hint.textContent = hintText;
+            if (opts.hintKey) hint.setAttribute('data-i18n', opts.hintKey);
+            root.appendChild(hint);
+        }
+        const setDisabled = (disabled) => {
+            input.disabled = !!disabled;
+            root.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+        };
+        setDisabled(!!opts.disabled);
+        input.addEventListener('change', () => {
+            // 勾上：她踩了一个爪印；取消：肉垫抬起来
+            if (input.checked) flash(mark);
+            else flashOff(mark);
+            if (typeof opts.onChange === 'function') opts.onChange(input.checked, input);
+        });
+        fitChecks(root);
+        return {
+            element: root,
+            input,
+            title,
+            hint,   // 没给说明时是 null
+            // 程序改值：不触发 onChange（那是给用户操作用的）
+            setChecked(value) { input.checked = !!value; },
+            setDisabled
+        };
+    }
+
+    // 说明在半行宽里放不下一行的那一格，自己占一整行（说明只许一行，规范 7.3）。
+    // 这一块正显示着就直接量：说明折成了两行就算放不下。量不到的时候（还没显示）按字数估，估的是「超过两行」。
+    // 文字会跟着语言变，所以每次要显示这一块之前再调一次：传一个容器，里面所有的格都重新判断。
+    const CHECK_WIDE_UNITS = 40;
+    function fitChecks(scope) {
+        if (!scope) return;
+        const cells = scope.classList && scope.classList.contains('nk-check') ? [scope] : Array.from(scope.querySelectorAll('.nk-check'));
+        cells.forEach((cell) => {
+            const hint = cell.querySelector('.nk-check__hint');
+            const text = hint ? hint.textContent || '' : '';
+            let units = 0;
+            // 中日韩文字一个算一格，字母、数字、标点大约半格
+            for (const ch of text) units += ch.codePointAt(0) >= 0x2E80 ? 1 : 0.55;
+            let wide = units > CHECK_WIDE_UNITS;
+            if (!wide && hint) {
+                // 先按半行宽摆，再看说明有没有折行
+                cell.classList.remove('nk-check--wide');
+                const line = parseFloat(getComputedStyle(hint).lineHeight);
+                if (hint.offsetHeight > 0 && Number.isFinite(line) && line > 0) wide = hint.offsetHeight > line * 1.5;
+            }
+            cell.classList.toggle('nk-check--wide', wide);
+        });
+    }
+
+    // ── 一行放不下的文字 ────────────────────────────────────
+    // 设备名、窗口标题这类长短不定的字：只占一行，放不下用省略号截断，鼠标移上去（或键盘聚焦）时滚动着把后半截露出来，
+    // 移开回到开头。不许自由折行：一行变两行会把整个面板的排版顶乱（负责人 2026-12-07）。
+    // 做法和聊天输入框里的选项文字（react-neko-chat 的 composer-option-marquee）一样，速度、停顿用同一组数。
+    // text：显示文字的元素；trigger：鼠标移到谁身上就开始滚（一般是文字所在的那一行），不给就是文字自己。
+    // 滚动靠 text-indent，不往文字外面套元素：调用方以后直接给 text.textContent 赋值也不会弄坏它。
+    const MARQUEE_MIN_DISTANCE = 6;
+    const MARQUEE_END_PADDING = 28;
+    const MARQUEE_PIXELS_PER_SECOND = 96;
+    const MARQUEE_MIN_DURATION_MS = 1400;
+    const MARQUEE_MAX_DURATION_MS = 12000;
+    function attachMarquee(text, trigger) {
+        if (!text || text._nekoMarquee) return text;
+        text._nekoMarquee = true;
+        text.classList.add('nk-marquee');
+        const host = trigger || text;
+        const stop = () => {
+            text.removeAttribute('data-nk-marquee');
+            text.style.removeProperty('--nk-marquee-distance');
+            text.style.removeProperty('--nk-marquee-duration');
+        };
+        const start = () => {
+            stop();
+            const overflow = Math.ceil(text.scrollWidth - text.clientWidth);
+            if (overflow <= MARQUEE_MIN_DISTANCE) return;
+            const distance = overflow + MARQUEE_END_PADDING;
+            const duration = Math.min(
+                Math.max(Math.ceil((distance / MARQUEE_PIXELS_PER_SECOND) * 1000), MARQUEE_MIN_DURATION_MS),
+                MARQUEE_MAX_DURATION_MS
+            );
+            text.style.setProperty('--nk-marquee-distance', distance + 'px');
+            text.style.setProperty('--nk-marquee-duration', duration + 'ms');
+            text.setAttribute('data-nk-marquee', 'true');
+        };
+        host.addEventListener('pointerenter', start);
+        host.addEventListener('pointerleave', stop);
+        host.addEventListener('focusin', start);
+        host.addEventListener('focusout', stop);
+        return text;
+    }
+
+    // ── 下拉单选 ────────────────────────────────────────────
+    // 选项多、名字长短不定的单选（麦克风、播放设备、语言）：一个显示当前值的框，点开是一列选项，当前那一项后面一颗星。
+    // 两三档的单选用档位（createTrack），不用这个。
+    // options：[{ value, label, labelKey }]；value：当前值；onChange(value)：用户选了另一项时调。
+    // 返回 { element, getValue, setValue, setOptions, setDisabled }；程序改值、换选项都不触发 onChange。
+    // 选项列表浮在页面上：挂在离它最近的带 data-nk-menu-host 的祖先里，没有就挂在 body 上。
+    function createSelect(options) {
+        const opts = options || {};
+        let items = Array.isArray(opts.options) ? opts.options.slice() : [];
+        let current = opts.value;
+        let menu = null;
+
+        const trigger = document.createElement('button');
+        trigger.type = 'button';
+        trigger.className = 'nk-select';
+        addClasses(trigger, opts.className);
+        trigger.setAttribute('aria-haspopup', 'listbox');
+        trigger.setAttribute('aria-expanded', 'false');
+        const ariaLabel = translate(opts.ariaLabelKey, opts.ariaLabel);
+        if (ariaLabel) trigger.setAttribute('aria-label', ariaLabel);
+        if (opts.ariaLabelKey) trigger.setAttribute('data-i18n-aria', opts.ariaLabelKey);
+        const valueEl = document.createElement('span');
+        valueEl.className = 'nk-select__value';
+        const arrow = document.createElement('i');
+        arrow.className = 'nk-select__arrow';
+        arrow.setAttribute('aria-hidden', 'true');
+        trigger.appendChild(valueEl);
+        trigger.appendChild(arrow);
+        // 当前值可能很长（设备名）：只占一行，鼠标移上去滚动着看全
+        attachMarquee(valueEl, trigger);
+
+        const textOf = (item) => translate(item.labelKey, item.label);
+        const paint = () => {
+            const item = items.find((candidate) => candidate.value === current);
+            valueEl.textContent = item ? textOf(item) : translate(opts.placeholderKey, opts.placeholder);
+        };
+
+        const onOutside = (event) => {
+            if (!menu) return;
+            if (menu.contains(event.target) || trigger.contains(event.target)) return;
+            close(false);
+        };
+        const onScroll = (event) => {
+            // 列表自己在滚不算；外面的东西一滚，列表和框就对不上了，直接收起
+            if (menu && event.target instanceof Node && menu.contains(event.target)) return;
+            close(false);
+        };
+        const onResize = () => close(false);
+        const onKey = (event) => {
+            if (!menu) return;
+            const list = Array.from(menu.querySelectorAll('.nk-select__option'));
+            const at = list.indexOf(document.activeElement);
+            let next = -1;
+            if (event.key === 'ArrowDown') next = at < 0 ? 0 : Math.min(list.length - 1, at + 1);
+            else if (event.key === 'ArrowUp') next = at < 0 ? list.length - 1 : Math.max(0, at - 1);
+            else if (event.key === 'Home') next = 0;
+            else if (event.key === 'End') next = list.length - 1;
+            else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(true); return; }
+            else if (event.key === 'Tab') { close(false); return; }
+            else return;
+            event.preventDefault();
+            event.stopPropagation();
+            if (list[next]) list[next].focus();
+        };
+
+        function close(returnFocus) {
+            if (!menu) return;
+            const leaving = menu;
+            menu = null;
+            trigger.setAttribute('aria-expanded', 'false');
+            document.removeEventListener('pointerdown', onOutside, true);
+            document.removeEventListener('keydown', onKey, true);
+            window.removeEventListener('scroll', onScroll, true);
+            window.removeEventListener('resize', onResize);
+            playLeave(leaving, () => leaving.remove());
+            if (returnFocus) { try { trigger.focus({ preventScroll: true }); } catch (_) {} }
+        }
+
+        const choose = (value) => {
+            const changed = value !== current;
+            current = value;
+            paint();
+            close(true);
+            if (changed && typeof opts.onChange === 'function') opts.onChange(value);
+        };
+
+        // 列表默认开在框的下面、和框右边对齐；下面放不下而上面更宽裕就开在上面
+        const place = () => {
+            const rect = trigger.getBoundingClientRect();
+            menu.style.minWidth = rect.width + 'px';
+            const below = window.innerHeight - rect.bottom - 12;
+            const above = rect.top - 12;
+            const wanted = Math.min(menu.scrollHeight + 2, 280);
+            const up = below < Math.min(wanted, 150) && above > below;
+            menu.style.maxHeight = Math.max(96, Math.min(280, up ? above : below)) + 'px';
+            const width = menu.offsetWidth;
+            const left = Math.max(8, Math.min(rect.right - width, window.innerWidth - width - 8));
+            menu.style.left = left + 'px';
+            menu.style.top = (up ? rect.top - menu.offsetHeight - 6 : rect.bottom + 6) + 'px';
+            menu.setAttribute('data-nk-placement', up ? 'up' : 'down');
+        };
+
+        const open = () => {
+            if (menu || trigger.disabled) return;
+            menu = document.createElement('div');
+            menu.className = 'nk nk-select__menu nk-surface-enter';
+            menu.setAttribute('role', 'listbox');
+            if (ariaLabel) menu.setAttribute('aria-label', ariaLabel);
+            items.forEach((item) => {
+                const option = document.createElement('button');
+                option.type = 'button';
+                option.className = 'nk-select__option';
+                option.setAttribute('role', 'option');
+                option.setAttribute('aria-selected', item.value === current ? 'true' : 'false');
+                const text = document.createElement('span');
+                text.className = 'nk-select__option-text';
+                text.textContent = textOf(item);
+                option.appendChild(text);
+                const star = document.createElement('i');
+                star.className = 'nk-star';
+                star.setAttribute('aria-hidden', 'true');
+                option.appendChild(star);
+                // 选项名也可能很长：同样一行，移上去滚动
+                attachMarquee(text, option);
+                option.addEventListener('click', (event) => {
+                    event.stopPropagation();
+                    choose(item.value);
+                });
+                menu.appendChild(option);
+            });
+            (trigger.closest('[data-nk-menu-host]') || document.body).appendChild(menu);
+            place();
+            trigger.setAttribute('aria-expanded', 'true');
+            const selected = menu.querySelector('[aria-selected="true"]') || menu.firstElementChild;
+            if (selected) { try { selected.focus({ preventScroll: true }); } catch (_) {} selected.scrollIntoView({ block: 'nearest' }); }
+            document.addEventListener('pointerdown', onOutside, true);
+            document.addEventListener('keydown', onKey, true);
+            window.addEventListener('scroll', onScroll, true);
+            window.addEventListener('resize', onResize);
+        };
+
+        trigger.addEventListener('click', (event) => {
+            event.stopPropagation();
+            if (menu) close(true); else open();
+        });
+        trigger.addEventListener('keydown', (event) => {
+            if (event.key !== 'ArrowDown' || menu) return;
+            event.preventDefault();
+            open();
+        });
+
+        paint();
+        if (opts.disabled) trigger.disabled = true;
+        return {
+            element: trigger,
+            getValue() { return current; },
+            setValue(value) { current = value; paint(); },
+            setOptions(next) { items = Array.isArray(next) ? next.slice() : []; close(false); paint(); },
+            setDisabled(disabled) { trigger.disabled = !!disabled; if (disabled) close(false); }
+        };
+    }
+
+    // ── 滑块 ────────────────────────────────────────────────
+    // 走过的那一段要上色，Chromium 没有现成的伪元素，只能把进度写进 --p。
+    // 这里把写 --p 的事包起来：用户拖动时更新，程序给 .value 赋值时也更新，调用方不用管。
+    const nativeValue = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+
+    function updateSliderFill(input) {
+        const min = Number(input.min) || 0;
+        const max = input.max === '' ? 100 : Number(input.max);
+        const value = Number(nativeValue.get.call(input));
+        const percent = Math.max(0, Math.min(100, max > min ? ((value - min) / (max - min)) * 100 : 0));
+        input.style.setProperty('--p', `${percent}%`);
+        input.style.setProperty('--p-inv', fillInverse(percent));
+    }
+
+    // 点亮的渐变横跨整条槽，走过的一段只是露出它的前一截（美术稿如此）。走过的一段是按 --p 缩窄的一层，
+    // 要让渐变的终点落在整条槽的右端，得知道「整条是这一段的几倍」：100 / p。样式里没法拿百分比除百分比，这里算好写进 --p-inv。
+    function fillInverse(percent) {
+        return String(percent > 0.5 ? Math.round((100 / percent) * 1000) / 1000 : 200);
+    }
+
+    function enhanceSlider(input) {
+        if (!input || input._nekoSliderEnhanced) return input;
+        input._nekoSliderEnhanced = true;
+        input.classList.add('nk-slider');
+        Object.defineProperty(input, 'value', {
+            configurable: true,
+            enumerable: true,
+            get() { return nativeValue.get.call(input); },
+            set(next) {
+                nativeValue.set.call(input, next);
+                updateSliderFill(input);
+            }
+        });
+        input.addEventListener('input', () => updateSliderFill(input));
+        input.addEventListener('change', () => updateSliderFill(input));
+        updateSliderFill(input);
+        return input;
+    }
+
+    function createSlider(options) {
+        const opts = options || {};
+        const input = document.createElement('input');
+        input.type = 'range';
+        addClasses(input, opts.className);
+        if (opts.id) input.id = opts.id;
+        if (opts.min !== undefined) input.min = String(opts.min);
+        if (opts.max !== undefined) input.max = String(opts.max);
+        if (opts.step !== undefined) input.step = String(opts.step);
+        const label = translate(opts.ariaLabelKey, opts.ariaLabel);
+        if (label) input.setAttribute('aria-label', label);
+        if (opts.ariaLabelKey) input.setAttribute('data-i18n-aria', opts.ariaLabelKey);
+        if (opts.disabled) input.disabled = true;
+        enhanceSlider(input);
+        if (opts.value !== undefined) input.value = String(opts.value);
+        input.addEventListener('input', () => {
+            if (typeof opts.onInput === 'function') opts.onInput(Number(input.value), input);
+        });
+        input.addEventListener('change', () => {
+            if (typeof opts.onChange === 'function') opts.onChange(Number(input.value), input);
+        });
+        return {
+            element: input,
+            input,
+            setValue(value) { input.value = String(value); },
+            // min / max 改了以后重算一次进度
+            refresh() { updateSliderFill(input); },
+            setDisabled(disabled) { input.disabled = !!disabled; },
+            // 'boost'：数值进了增强区，走过的一段变暖色；传空值恢复
+            setTone(tone) {
+                if (tone) input.dataset.tone = tone;
+                else delete input.dataset.tone;
+            }
+        };
+    }
+
+    // ── 音量 ────────────────────────────────────────────────
+    // 一个静音按钮 + 一条滑块 + 一个数值，三样是同一个状态的三个面。返回三个元素，摆在哪由调用方定
+    // （快捷面板里按钮在行首，设置窗口里三样挨着，语音面板里按钮和数值在上、滑块在下）。
+    // 静音有两种来法：点按钮（音量数值留着），或者把滑块拖到 0。两种在界面上是同一个样子：
+    // 喇叭带斜杠、滑块走过的一段变灰、数值写「静音」。静音时拖滑块就取消静音；
+    // 音量是 0 时点按钮，回到上一次听得见的大小。
+    // source 是调用方给的读写口（界面不管它背后是哪条音量）：
+    //   max                 最大值（100、200）
+    //   base, knee          可选。base 是标准音量，超过它是增强区（变暖色）；knee 是 base 在轨道上的位置（0–1）
+    //   get()               现在的音量
+    //   preview(volume)     拖动途中：只让声音跟着变
+    //   commit(volume)      松手：保存
+    //   isMuted() / setMuted(bool)
+    //   subscribe(listener) 可选。别处改了音量时通知，返回取消订阅的函数。
+    //                       别处还在拖动途中（没松手）时给 listener 传 false
+    const VOLUME_TRACK_MAX = 1000;
+    const VOLUME_SNAP_RADIUS = 2;
+    // 取消静音时回到的音量至少这么大（占标准音量的比例）：不然从 1% 一格格按到 0 的，取消静音还是听不见
+    const VOLUME_RESTORE_FLOOR = 0.1;
+
+    // 最近一次操作是按在哪个元素上的鼠标（触摸），还是键盘。滑块靠它分清「拖出来的」和「键盘一格格按出来的」。
+    // 在 window 的捕获阶段听：有的面板会在半路把指针事件拦掉，滑块自己听不到 pointerdown
+    const lastGesture = { pointerTarget: null };
+    window.addEventListener('pointerdown', (event) => { lastGesture.pointerTarget = event.target; }, true);
+    window.addEventListener('keydown', () => { lastGesture.pointerTarget = null; }, true);
+
+    function createVolume(options) {
+        const opts = options || {};
+        const source = opts.source || {};
+        const max = Number(source.max) > 0 ? Number(source.max) : 100;
+        const base = Number(source.base) > 0 && Number(source.base) < max ? Number(source.base) : max;
+        const boostable = base < max;
+        const knee = boostable && Number(source.knee) > 0 && Number(source.knee) < 1 ? Number(source.knee) : (boostable ? 0.75 : 1);
+        const toTrack = (volume) => {
+            const position = volume <= base ? (volume / base) * knee : knee + ((volume - base) / (max - base)) * (1 - knee);
+            return Math.round(Math.max(0, Math.min(1, position)) * VOLUME_TRACK_MAX);
+        };
+        const toVolume = (track) => {
+            const position = track / VOLUME_TRACK_MAX;
+            return Math.round(position <= knee ? (position / knee) * base : base + ((position - knee) / (1 - knee)) * (max - base));
+        };
+        const read = () => {
+            const volume = Number(typeof source.get === 'function' ? source.get() : base);
+            return Number.isFinite(volume) ? Math.max(0, Math.min(max, volume)) : base;
+        };
+        const flagged = () => typeof source.isMuted === 'function' && source.isMuted() === true;
+
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'nk-mutebtn';
+        const control = createSlider({
+            min: 0, max: VOLUME_TRACK_MAX, step: 1,
+            id: opts.id, className: opts.className,
+            ariaLabelKey: opts.ariaLabelKey, ariaLabel: opts.ariaLabel
+        });
+        const slider = control.input;
+        const value = document.createElement('span');
+        value.className = 'nk-volume__value';
+        if (opts.valueId) value.id = opts.valueId;
+
+        // 上一次停下来时听得见的音量：音量是 0 时点按钮回到它。只在停下来时记（松手、别处改了），
+        // 拖动途中经过的值不算，不然一路拖到 0 的，记下来的是快到 0 时的那个 1%
+        let lastAudible = 0;
+        let paintedSilent = null;
+        const paint = (volume) => {
+            const silent = flagged() || volume <= 0;
+            const tone = silent ? 'muted' : (volume > base ? 'boost' : '');
+            control.setTone(tone);
+            if (tone) value.dataset.tone = tone;
+            else delete value.dataset.tone;
+            value.textContent = silent ? translate('avatarMenu.volume.muted', '静音') : `${volume}%`;
+            // 有的地方不放数值（快捷面板）：鼠标移到滑块上也能看到
+            slider.title = value.textContent;
+            if (silent === paintedSilent) return;
+            paintedSilent = silent;
+            // 按钮上写的是「点了会怎样」：没静音时是「静音」，静音时是「取消静音」
+            const labelKey = silent ? 'avatarMenu.volume.unmute' : 'avatarMenu.volume.mute';
+            const label = translate(labelKey, silent ? '取消静音' : '静音');
+            button.replaceChildren(icon(silent ? 'volume-off' : 'volume'));
+            button.setAttribute('aria-pressed', silent ? 'true' : 'false');
+            button.setAttribute('aria-label', label);
+            button.setAttribute('data-i18n-aria', labelKey);
+            button.title = label;
+            button.setAttribute('data-i18n-title', labelKey);
+        };
+
+        // 自己正在改的时候，别处发来的通知不理（那是自己引起的）：不然拖动途中滑钮会被取整后的位置拽回去
+        let busy = false;
+        const sync = (settled) => {
+            if (busy) return;
+            const volume = read();
+            if (volume > 0 && settled !== false) lastAudible = volume;
+            control.setValue(toTrack(volume));
+            paint(volume);
+        };
+        const change = (work) => {
+            busy = true;
+            try { work(); } finally { busy = false; }
+        };
+
+        const currentVolume = () => {
+            let volume = toVolume(Number(slider.value));
+            // 用鼠标拖到标准音量附近时吸过去，方便回到 100%；键盘一格一格走的不吸（不然走不出去）
+            if (boostable && lastGesture.pointerTarget === slider && Math.abs(volume - base) <= VOLUME_SNAP_RADIUS) {
+                volume = base;
+                control.setValue(toTrack(base));
+            }
+            return volume;
+        };
+        slider.addEventListener('input', () => {
+            const volume = currentVolume();
+            change(() => {
+                if (volume > 0 && flagged() && typeof source.setMuted === 'function') source.setMuted(false);
+                if (typeof source.preview === 'function') source.preview(volume);
+            });
+            paint(volume);
+        });
+        slider.addEventListener('change', () => {
+            const volume = currentVolume();
+            if (volume > 0) lastAudible = volume;
+            change(() => {
+                if (typeof source.commit === 'function') source.commit(volume);
+            });
+            paint(volume);
+        });
+        // 滑块常常放在一整行可点的容器里：点它不算点那一行
+        [slider, button].forEach((node) => node.addEventListener('click', (event) => event.stopPropagation()));
+        button.addEventListener('click', () => {
+            const volume = read();
+            change(() => {
+                if (flagged() || volume <= 0) {
+                    if (flagged() && typeof source.setMuted === 'function') source.setMuted(false);
+                    if (volume <= 0 && typeof source.commit === 'function') {
+                        source.commit(lastAudible > 0 ? Math.max(lastAudible, Math.round(base * VOLUME_RESTORE_FLOOR)) : base);
+                    }
+                } else if (typeof source.setMuted === 'function') {
+                    source.setMuted(true);
+                }
+            });
+            sync();
+        });
+
+        if (typeof source.subscribe === 'function') {
+            // 面板被摘掉以后（语音面板每次打开都重建）不再跟着重画，把订阅退掉
+            let attached = false;
+            const stop = source.subscribe((settled) => {
+                if (slider.isConnected) attached = true;
+                else if (attached) {
+                    if (typeof stop === 'function') stop();
+                    return;
+                }
+                sync(settled);
+            });
+        }
+
+        sync();
+        return {
+            button,
+            slider,
+            value,
+            sync: () => sync(),
+            // 标准音量在轨道上的位置（0–1）：有增强区的滑块可以在这里画一条刻度
+            anchor: boostable ? knee : null
+        };
+    }
+
+    // ── 按钮 ────────────────────────────────────────────────
+    // variant：primary（一屏只放一个）/ secondary（默认）/ ghost / danger
+    // size：sm / md（默认）/ lg；block：占满一行
+    function createButton(options) {
+        const opts = options || {};
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = `nk-btn nk-btn--${opts.variant || 'secondary'}`;
+        if (opts.size && opts.size !== 'md') button.classList.add(`nk-btn--${opts.size}`);
+        if (opts.block) button.classList.add('nk-btn--block');
+        addClasses(button, opts.className);
+        if (opts.id) button.id = opts.id;
+        if (opts.icon) button.appendChild(icon(opts.icon));
+        const text = document.createElement('span');
+        text.textContent = translate(opts.labelKey, opts.label);
+        if (opts.labelKey) text.setAttribute('data-i18n', opts.labelKey);
+        button.appendChild(text);
+        if (opts.disabled) button.disabled = true;
+        if (typeof opts.onClick === 'function') button.addEventListener('click', opts.onClick);
+        return button;
+    }
+
+    // ── 档位（星轨）────────────────────────────────────────
+    // 几档里选一档，档位有大小顺序时用。options：[{ value, label, labelKey }]，从小到大排。
+    // 选中的那一档是一颗星；值不在这几档里时没有星，线上按比例的位置出一个小圆环（只对数值有效）。
+    // 鼠标、触摸：点某一档，或者按住拖，星跟着吸到最近的一档，松手才报一次 onChange。
+    // 键盘：Tab 进到选中的那一档，左右方向键换档。
+    // ordered: false：几个选项没有大小顺序（日间 / 夜间），线上不画「走过的一段」。
+    function trackPosition(values, value) {
+        const exact = values.indexOf(value);
+        if (exact !== -1) return exact;
+        const number = Number(value);
+        if (value === null || value === '' || !Number.isFinite(number)) return -1;
+        for (let index = 0; index < values.length - 1; index += 1) {
+            const from = values[index];
+            const to = values[index + 1];
+            if (typeof from !== 'number' || typeof to !== 'number') continue;
+            if ((number - from) * (number - to) < 0) return index + (number - from) / (to - from);
+        }
+        return -1;
+    }
+
+    function createTrack(options) {
+        const opts = options || {};
+        const list = Array.isArray(opts.options) ? opts.options : [];
+        const values = list.map((option) => option.value);
+        const root = document.createElement('span');
+        root.className = 'nk-track';
+        const ordered = opts.ordered !== false;
+        if (!ordered) root.classList.add('nk-track--loose');
+        addClasses(root, opts.className);
+        root.setAttribute('role', 'radiogroup');
+        const label = translate(opts.ariaLabelKey, opts.ariaLabel);
+        if (label) root.setAttribute('aria-label', label);
+        if (opts.ariaLabelKey) root.setAttribute('data-i18n-aria', opts.ariaLabelKey);
+        root.style.setProperty('--nk-track-n', String(Math.max(2, list.length)));
+
+        let current = opts.value;
+        const custom = document.createElement('i');
+        custom.className = 'nk-track__custom';
+        custom.setAttribute('aria-hidden', 'true');
+        custom.hidden = true;
+
+        const render = () => {
+            const position = trackPosition(values, current);
+            const selected = Number.isInteger(position) ? position : -1;
+            root.style.setProperty('--nk-track-at', String(Math.max(0, position)));
+            custom.hidden = position < 0 || selected !== -1;
+            stops.forEach((button, index) => {
+                button.setAttribute('aria-checked', index === selected ? 'true' : 'false');
+                button.setAttribute('data-passed', ordered && position >= 0 && index < position ? 'true' : 'false');
+                // 只有一档能用 Tab 进到：选中的那一档；都没选中时是第一档
+                button.tabIndex = index === (selected === -1 ? 0 : selected) ? 0 : -1;
+            });
+        };
+        const choose = (index, focus) => {
+            if (index < 0 || index >= list.length) return;
+            const changed = values[index] !== current;
+            current = values[index];
+            render();
+            if (focus) stops[index].focus();
+            if (changed) flash(stops[index]);
+            if (typeof opts.onChange === 'function') opts.onChange(current, root);
+        };
+        const stops = list.map((option, index) => {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.setAttribute('role', 'radio');
+            const text = document.createElement('span');
+            text.textContent = translate(option.labelKey, option.label);
+            if (option.labelKey) text.setAttribute('data-i18n', option.labelKey);
+            button.appendChild(text);
+            // 键盘（回车、空格）和读屏走这里；鼠标、触摸已经在下面的拖动里处理过了
+            button.addEventListener('click', (event) => {
+                event.stopPropagation();
+                if (handledByPointer) return;
+                choose(index, false);
+            });
+            button.addEventListener('keydown', (event) => {
+                const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1
+                    : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
+                if (!step) return;
+                event.preventDefault();
+                event.stopPropagation();
+                choose(Math.max(0, Math.min(list.length - 1, index + step)), true);
+            });
+            root.appendChild(button);
+            return button;
+        });
+        root.appendChild(custom);
+
+        // 按住拖：每一档一样宽，按横坐标算出最近的是哪一档。拖的过程中只改样子，松手时值变了才报一次
+        let drag = null;
+        let handledByPointer = false;
+        const indexAt = (clientX) => {
+            const rect = root.getBoundingClientRect();
+            if (!rect.width) return 0;
+            return Math.max(0, Math.min(list.length - 1, Math.floor(((clientX - rect.left) / rect.width) * list.length)));
+        };
+        const preview = (index) => {
+            if (values[index] === current) return;
+            current = values[index];
+            render();
+        };
+        root.addEventListener('pointerdown', (event) => {
+            if (event.pointerType === 'mouse' && event.button !== 0) return;
+            drag = { id: event.pointerId, from: current };
+            try { root.setPointerCapture(event.pointerId); } catch (_) {}
+            root.setAttribute('data-dragging', 'true');
+            preview(indexAt(event.clientX));
+        });
+        root.addEventListener('pointermove', (event) => {
+            if (!drag || event.pointerId !== drag.id) return;
+            preview(indexAt(event.clientX));
+        });
+        const endDrag = (event, commit) => {
+            if (!drag || event.pointerId !== drag.id) return;
+            const from = drag.from;
+            drag = null;
+            root.removeAttribute('data-dragging');
+            try { root.releasePointerCapture(event.pointerId); } catch (_) {}
+            if (!commit) {
+                current = from;
+                render();
+                return;
+            }
+            // 这一下已经由拖动处理了：紧跟着的 click 不再处理一遍
+            handledByPointer = true;
+            setTimeout(() => { handledByPointer = false; }, 0);
+            if (current !== from) {
+                const at = values.indexOf(current);
+                if (at !== -1) flash(stops[at]);
+                if (typeof opts.onChange === 'function') opts.onChange(current, root);
+            }
+        };
+        root.addEventListener('pointerup', (event) => endDrag(event, true));
+        root.addEventListener('pointercancel', (event) => endDrag(event, false));
+
+        render();
+        return {
+            element: root,
+            // 程序改值：不触发 onChange（那是给用户操作用的）
+            setValue(value) { current = value; render(); },
+            getValue() { return current; },
+            // 当前值是不是正好落在某一档上
+            isPreset() { return values.indexOf(current) !== -1; }
+        };
+    }
+
+    // ── 猫耳 ────────────────────────────────────────────────
+    // 面板、窗口顶边上的一对小耳朵，只是装饰。放进面板里（面板要 position: relative，而且自己不能裁切内容）。
+    function createEars(options) {
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('class', 'nk-ears');
+        if (options && options.className) addClasses(svg, options.className);
+        svg.setAttribute('viewBox', '0 0 60 18');
+        svg.setAttribute('aria-hidden', 'true');
+        [
+            ['nk-ears__ear', 'M3 18 L11 4.4 Q12.6 1.8 14.3 4.4 L24 18'],
+            ['nk-ears__ear', 'M36 18 L45.7 4.4 Q47.4 1.8 49 4.4 L57 18'],
+            ['nk-ears__inner', 'M9.4 15.6 L12.6 9.4 L17 15.6Z'],
+            ['nk-ears__inner', 'M43 15.6 L47.4 9.4 L50.6 15.6Z']
+        ].forEach(([className, d]) => {
+            const path = document.createElementNS(svgNS, 'path');
+            path.setAttribute('class', className);
+            path.setAttribute('d', d);
+            svg.appendChild(path);
+        });
+        return svg;
+    }
+
+    // ── 没滚到底的提示 ──────────────────────────────────────
+    // 往可滚动的元素里放一个不占高度、粘在底边的小东西（渐隐加一个往下指的三角，三角可以点，点一下往下翻大半屏）。
+    // 下面还有内容时在元素上写 data-nk-scroll-more="true"，样式据此显示；滚到底或内容不够长时消失。
+    // 内容之后再增减也没关系：它会自己回到最后一个，并重新判断。可以重复调用。
+    // 藏起来的不到这么多像素就不提示：差一点点时，渐隐盖住的比它提醒的还多。
+    const SCROLL_HINT_MIN_HIDDEN = 12;
+    function attachScrollHint(scroller) {
+        if (!scroller) return null;
+        let hint = scroller._nekoScrollHint;
+        if (!hint) {
+            hint = document.createElement('div');
+            hint.className = 'nk-scrollhint';
+            hint.setAttribute('aria-hidden', 'true');
+            const fade = document.createElement('span');
+            fade.className = 'nk-scrollhint__fade';
+            const more = document.createElement('span');
+            more.className = 'nk-scrollhint__more';
+            more.appendChild(Object.assign(document.createElement('i'), { className: 'nk-scrollhint__arrow' }));
+            more.addEventListener('click', (event) => {
+                // 只是翻页：别让外面的面板把这一下当成点了它的某一行
+                event.preventDefault();
+                event.stopPropagation();
+                scroller.scrollBy({
+                    top: Math.max(48, Math.round(scroller.clientHeight * 0.8)),
+                    behavior: prefersReducedMotion() ? 'auto' : 'smooth'
+                });
+            });
+            fade.appendChild(more);
+            hint.appendChild(fade);
+            scroller._nekoScrollHint = hint;
+
+            const update = () => {
+                const remaining = scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+                const more = remaining >= SCROLL_HINT_MIN_HIDDEN ? 'true' : 'false';
+                // 面板刚打开（容器刚从「没显示」变成「排好了」）的这一次：提示直接到位，不走自己的渐变。
+                // 它是面板里的东西，面板自己在淡入，它跟着一起出现；原来它另外再渐变 220ms，面板都显示完了它才冒出来
+                // （负责人 2026-12-07：「向下箭头条是最后才出现的，没有跟着动画一起呈现」）。
+                // 之后滚动、内容增减引起的出现和消失照常渐变。
+                const showing = scroller.clientHeight > 0;
+                const justShown = showing && !scroller._nekoScrollHintShowing;
+                scroller._nekoScrollHintShowing = showing;
+                if (scroller.dataset.nkScrollMore === more) return;
+                if (justShown) hint.dataset.nkInstant = 'true';
+                scroller.dataset.nkScrollMore = more;
+                if (justShown) {
+                    // 先让浏览器按「不渐变」算一次样式，再把标记拿掉：这样这一次没有过渡，以后的变化仍然有
+                    void fade.offsetWidth;
+                    delete hint.dataset.nkInstant;
+                }
+            };
+            scroller._nekoScrollHintUpdate = update;
+            scroller.addEventListener('scroll', update, { passive: true });
+
+            // 下内边距可能随窗口宽度变（响应式），所以跟尺寸变化一起重量
+            const layout = () => {
+                const style = getComputedStyle(scroller);
+                const padding = parseFloat(style.paddingBottom) || 0;
+                const offset = padding > 0 ? `-${padding}px` : '';
+                // 弹性布局的行间距会算到提示头上（它是最后一个子元素），等于凭空多出一截能滚的空白：用负的上外边距抵掉
+                const gap = /flex/.test(style.display) && /column/.test(style.flexDirection) ? (parseFloat(style.rowGap) || 0) : 0;
+                const margin = gap > 0 ? `-${gap}px` : '';
+                if (hint.style.marginTop !== margin) hint.style.marginTop = margin;
+                if (hint.style.getPropertyValue('--nk-scrollhint-offset') !== offset) {
+                    if (offset) hint.style.setProperty('--nk-scrollhint-offset', offset);
+                    else hint.style.removeProperty('--nk-scrollhint-offset');
+                }
+                update();
+            };
+            scroller._nekoScrollHintLayout = layout;
+            const resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(layout) : null;
+            const watchSizes = () => {
+                if (!resizeObserver) return;
+                resizeObserver.disconnect();
+                resizeObserver.observe(scroller);
+                Array.prototype.forEach.call(scroller.children, (child) => {
+                    if (child !== hint) resizeObserver.observe(child);
+                });
+            };
+            if (typeof MutationObserver === 'function') {
+                new MutationObserver(() => {
+                    // 内容是后来才加进来的：把提示挪回最后，重新盯住各个子元素的尺寸
+                    if (scroller.lastElementChild !== hint) scroller.appendChild(hint);
+                    watchSizes();
+                    update();
+                }).observe(scroller, { childList: true });
+            }
+            scroller._nekoScrollHintWatch = watchSizes;
+        }
+        if (scroller.lastElementChild !== hint) scroller.appendChild(hint);
+        scroller._nekoScrollHintWatch();
+        scroller._nekoScrollHintLayout();
+        if (typeof requestAnimationFrame === 'function') requestAnimationFrame(scroller._nekoScrollHintLayout);
+        return hint;
+    }
+
+    // ── 弹层的离场 ──────────────────────────────────────────
+    // 进场只要加类名 nk-surface-enter；离场要等动效播完才能摘元素，所以包成两个函数。
+    function prefersReducedMotion() {
+        return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    }
+
+    // 给元素加上离场的类，播完（或超时兜底）后调 done，done 只会被调一次。
+    // options.className：离场用的类，默认 nk-surface-leave；options.timeout：兜底毫秒数。
+    function playLeave(element, done, options) {
+        const opts = options || {};
+        let finished = false;
+        const finish = () => {
+            if (finished) return;
+            finished = true;
+            if (element) {
+                element.removeEventListener('animationend', onEnd);
+                element.removeEventListener('animationcancel', onEnd);
+            }
+            if (typeof done === 'function') done();
+        };
+        const onEnd = (event) => { if (event.target === element) finish(); };
+        if (!element || !element.isConnected || prefersReducedMotion()) {
+            finish();
+            return;
+        }
+        element.classList.add(opts.className || 'nk-surface-leave');
+        element.addEventListener('animationend', onEnd);
+        element.addEventListener('animationcancel', onEnd);
+        // 兜底的定时器按这个元素收起动效实际的时长算（时长是主题变量，晴窗比星辉慢得多；原来写死 280 毫秒，
+        // 晴窗的收起要 360 毫秒，播到一多半就被它掐掉了）。读不出来时照旧 280
+        let wait = opts.timeout || 0;
+        if (!wait) {
+            const seconds = (text) => String(text || '').split(',').map((part) => {
+                const value = parseFloat(part);
+                if (!Number.isFinite(value)) return 0;
+                return /ms\s*$/.test(part.trim()) ? value : value * 1000;
+            });
+            try {
+                const own = window.getComputedStyle(element);
+                const durations = seconds(own.animationDuration);
+                const delays = seconds(own.animationDelay);
+                const longest = durations.reduce((most, duration, index) => Math.max(most, duration + (delays[index % delays.length] || 0)), 0);
+                wait = longest > 0 ? longest + 80 : 280;
+            } catch (_) { wait = 280; }
+        }
+        setTimeout(finish, wait);
+    }
+
+    // 旧代码里有些弹层是直接从页面上摘掉的，后面还跟着一串依赖「已经摘掉」的逻辑，不好改成等动效。
+    // 在它摘掉之前调这个：原地克隆一个只给人看的替身，替身淡出后自己消失，旧逻辑一行不用动。
+    // 替身不带 id、不接鼠标；options.stripAttributes / stripClasses 列出业务代码按它们找元素的属性和类名，一并去掉。
+    function leaveGhost(element, options) {
+        if (!element || !element.isConnected || prefersReducedMotion()) return null;
+        const rect = element.getBoundingClientRect();
+        if (rect.width < 1 || rect.height < 1) return null;
+        const opts = options || {};
+        const ghost = element.cloneNode(true);
+        [ghost].concat(Array.from(ghost.querySelectorAll('[id]'))).forEach((node) => node.removeAttribute('id'));
+        (opts.stripAttributes || []).forEach((name) => ghost.removeAttribute(name));
+        (opts.stripClasses || []).forEach((name) => ghost.classList.remove(name));
+        ghost.classList.remove('nk-surface-enter');
+        ghost.setAttribute('aria-hidden', 'true');
+        ghost.setAttribute('data-nk-ghost', '');
+        ghost.inert = true;
+        Object.assign(ghost.style, {
+            position: 'fixed',
+            left: `${rect.left}px`,
+            top: `${rect.top}px`,
+            right: 'auto',
+            bottom: 'auto',
+            width: `${rect.width}px`,
+            height: `${rect.height}px`,
+            margin: '0',
+            pointerEvents: 'none'
+        });
+        document.body.appendChild(ghost);
+        playLeave(ghost, () => ghost.remove());
+        return ghost;
+    }
+
+    // ── 输入框 ──────────────────────────────────────────────
+    // 设置行里要用户敲一个值的地方（域名、端口、宽高）。外面是一层带框的 <label>，里面一个真的 <input>：点框上哪里光标都进得去。
+    // type：'text'（默认）/ 'number'（只收整数，别的字符敲不进去；getValue 给出数字，空着时是 null）。
+    // min / max 只对 number 有效：值出了范围，框标成有误。只是标出来，不替用户改数。
+    // width：框的宽度（数字按像素算，也可以写 '100%'）；不给时文字框 220px、数字框 96px。
+    // onInput(value)：每敲一下；onCommit(value)：按回车或光标离开时，值和上次交出去的不一样才调。
+    // 返回 { element, input, getValue, setValue, setInvalid, setDisabled }；程序改值不触发回调。
+    function createField(options) {
+        const opts = options || {};
+        const numeric = opts.type === 'number';
+        const hasMin = numeric && typeof opts.min === 'number';
+        const hasMax = numeric && typeof opts.max === 'number';
+        const allowNegative = hasMin && opts.min < 0;
+
+        const root = document.createElement('label');
+        root.className = 'nk-field nk-field--row';
+        if (numeric) root.classList.add('nk-field--num');
+        addClasses(root, opts.className);
+        if (opts.width !== undefined && opts.width !== null) {
+            root.style.setProperty('--nk-field-width', typeof opts.width === 'number' ? `${opts.width}px` : String(opts.width));
+        }
+        const input = document.createElement('input');
+        input.type = 'text';
+        if (numeric) input.inputMode = 'numeric';
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        if (opts.id) input.id = opts.id;
+        if (opts.maxLength) input.maxLength = opts.maxLength;
+        const placeholder = translate(opts.placeholderKey, opts.placeholder);
+        if (placeholder) input.placeholder = placeholder;
+        if (opts.placeholderKey) input.setAttribute('data-i18n-placeholder', opts.placeholderKey);
+        const ariaLabel = translate(opts.ariaLabelKey, opts.ariaLabel);
+        if (ariaLabel) input.setAttribute('aria-label', ariaLabel);
+        if (opts.ariaLabelKey) input.setAttribute('data-i18n-aria', opts.ariaLabelKey);
+        root.appendChild(input);
+
+        const clean = (text) => {
+            if (!numeric) return text;
+            const digits = text.replace(/[^0-9]/g, '');
+            return allowNegative && text.trim().charAt(0) === '-' ? `-${digits}` : digits;
+        };
+        const read = () => {
+            if (!numeric) return input.value;
+            const text = input.value;
+            if (text === '' || text === '-') return null;
+            const number = Number(text);
+            return Number.isFinite(number) ? number : null;
+        };
+        const write = (value) => {
+            input.value = value === null || value === undefined ? '' : clean(String(value));
+        };
+
+        // 标成有误有两个来源：调用方说的（比如端口重复了），和数字自己出了范围的。两个都没有才算好
+        let flagged = false;
+        const paintInvalid = () => {
+            const value = read();
+            const outOfRange = numeric && value !== null && ((hasMin && value < opts.min) || (hasMax && value > opts.max));
+            const invalid = flagged || outOfRange;
+            root.classList.toggle('is-error', invalid);
+            if (invalid) input.setAttribute('aria-invalid', 'true');
+            else input.removeAttribute('aria-invalid');
+        };
+
+        write(opts.value);
+        let committed = read();
+        const commit = () => {
+            const value = read();
+            if (value === committed) return;
+            committed = value;
+            if (typeof opts.onCommit === 'function') opts.onCommit(value, input);
+        };
+        input.addEventListener('input', () => {
+            const cleaned = clean(input.value);
+            if (cleaned !== input.value) input.value = cleaned;
+            paintInvalid();
+            if (typeof opts.onInput === 'function') opts.onInput(read(), input);
+        });
+        input.addEventListener('keydown', (event) => {
+            // 输入法正在组字时的回车是「上屏」，不是交值
+            if (event.key !== 'Enter' || event.isComposing) return;
+            event.preventDefault();
+            commit();
+        });
+        input.addEventListener('blur', commit);
+
+        const setDisabled = (disabled) => {
+            input.disabled = !!disabled;
+            root.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+        };
+        setDisabled(!!opts.disabled);
+        paintInvalid();
+        return {
+            element: root,
+            input,
+            getValue: read,
+            setValue(value) { write(value); committed = read(); paintInvalid(); },
+            setInvalid(invalid) { flagged = !!invalid; paintInvalid(); },
+            setDisabled
+        };
+    }
+
+    // ── 折叠组 ──────────────────────────────────────────────
+    // 很少动的一组设置先收着：一行标题（名字、可选的一句说明、右边一个小箭头），点了在下面展开 body。
+    // 标题是一个真的 <button>（aria-expanded），键盘和读屏是浏览器自带的。往 body 里放行就行。
+    // 返回 { element, head, body, setOpen, isOpen }；setOpen 是程序改的，不触发 onToggle。
+    let disclosureSerial = 0;
+    function createDisclosure(options) {
+        const opts = options || {};
+        const root = document.createElement('div');
+        root.className = 'nk-disclosure';
+        addClasses(root, opts.className);
+
+        const head = document.createElement('button');
+        head.type = 'button';
+        head.className = 'nk-disclosure__head';
+        const title = document.createElement('span');
+        title.className = 'nk-disclosure__title';
+        title.textContent = translate(opts.titleKey, opts.title);
+        if (opts.titleKey) title.setAttribute('data-i18n', opts.titleKey);
+        head.appendChild(title);
+        const hintText = translate(opts.hintKey, opts.hint);
+        if (hintText) {
+            const hint = document.createElement('span');
+            hint.className = 'nk-disclosure__hint';
+            hint.textContent = hintText;
+            if (opts.hintKey) hint.setAttribute('data-i18n', opts.hintKey);
+            head.appendChild(hint);
+        }
+        const arrow = document.createElement('i');
+        arrow.className = 'nk-disclosure__arrow';
+        arrow.setAttribute('aria-hidden', 'true');
+        head.appendChild(arrow);
+
+        const body = document.createElement('div');
+        body.className = 'nk-disclosure__body';
+        disclosureSerial += 1;
+        body.id = opts.id || `nk-disclosure-${disclosureSerial}`;
+        head.setAttribute('aria-controls', body.id);
+
+        let open = false;
+        const paint = () => {
+            head.setAttribute('aria-expanded', open ? 'true' : 'false');
+            root.setAttribute('data-open', open ? 'true' : 'false');
+            body.hidden = !open;
+        };
+        head.addEventListener('click', (event) => {
+            event.stopPropagation();
+            open = !open;
+            paint();
+            if (typeof opts.onToggle === 'function') opts.onToggle(open);
+        });
+
+        root.appendChild(head);
+        root.appendChild(body);
+        open = !!opts.open;
+        paint();
+        return {
+            element: root,
+            head,
+            body,
+            setOpen(value) { open = !!value; paint(); },
+            isOpen() { return open; }
+        };
+    }
+
+    // ── 键位框 ──────────────────────────────────────────────
+    // 录一个快捷键：框里是现在的键位（没设时是 placeholder），点一下进入「请按键」，下一次按键就是新的键位。
+    // 按下的键怎么写成字符串由调用方的 parse(event) 定：返回字符串就录下它并退出，返回 null 表示这一下不算（只按了修饰键、不认的键），接着等。
+    // 录键期间按键不往外传（不会触发页面上别的快捷键，也不会关掉所在的窗口）：
+    //   单按 Esc 是「不录了」；单按 Tab / Shift+Tab 是「不录了，去下一个」；鼠标点到别处、窗口失去焦点也是不录了。
+    // onRecord(value)：录到了一个键，框里已经显示它；调用方不认的话自己 setValue 改回去。
+    // onFocusChange(active)：进入、退出录键时各调一次（桌面端要据此让壳放行或收回它拦着的键）。
+    // onClear()：给了它，框右边在有键位时多一个清除钮。
+    // 返回 { element, key, getValue, setValue, setInvalid, setDisabled, isRecording }；程序改值不触发回调。
+    function createKeyRecorder(options) {
+        const opts = options || {};
+        let current = typeof opts.value === 'string' ? opts.value : '';
+        let recording = false;
+
+        const root = document.createElement('span');
+        root.className = 'nk-keyrec';
+        addClasses(root, opts.className);
+        const key = document.createElement('button');
+        key.type = 'button';
+        key.className = 'nk-keyrec__key';
+        const ariaLabel = translate(opts.ariaLabelKey, opts.ariaLabel);
+        if (ariaLabel) key.setAttribute('aria-label', ariaLabel);
+        if (opts.ariaLabelKey) key.setAttribute('data-i18n-aria', opts.ariaLabelKey);
+        const text = document.createElement('span');
+        text.className = 'nk-keyrec__text';
+        key.appendChild(text);
+        root.appendChild(key);
+
+        let clear = null;
+        if (typeof opts.onClear === 'function') {
+            clear = document.createElement('button');
+            clear.type = 'button';
+            clear.className = 'nk-keyrec__clear';
+            const clearLabel = translate(opts.clearLabelKey, opts.clearLabel);
+            if (clearLabel) { clear.setAttribute('aria-label', clearLabel); clear.title = clearLabel; }
+            if (opts.clearLabelKey) {
+                clear.setAttribute('data-i18n-aria', opts.clearLabelKey);
+                clear.setAttribute('data-i18n-title', opts.clearLabelKey);
+            }
+            clear.addEventListener('click', (event) => {
+                event.stopPropagation();
+                opts.onClear();
+            });
+            root.appendChild(clear);
+        }
+
+        const paint = () => {
+            root.setAttribute('data-recording', recording ? 'true' : 'false');
+            root.setAttribute('data-empty', current ? 'false' : 'true');
+            key.setAttribute('aria-pressed', recording ? 'true' : 'false');
+            if (recording) text.textContent = translate(opts.recordingTextKey, opts.recordingText || '…');
+            else text.textContent = current || translate(opts.placeholderKey, opts.placeholder);
+            if (clear) clear.hidden = !current || recording;
+        };
+
+        // 录到键的那一下，键还按着：松开时不能再被当成一次点击（空格松开会点按钮，又进入录键）
+        const swallowNextKeyup = () => {
+            const off = () => window.removeEventListener('keyup', onKeyup, true);
+            const onKeyup = (event) => {
+                off();
+                event.preventDefault();
+                event.stopPropagation();
+            };
+            window.addEventListener('keyup', onKeyup, true);
+            setTimeout(off, 1500);
+        };
+
+        // 挂在 window 的捕获阶段：比页面上别的按键处理都早，录键期间它们一个键也收不到
+        const onKeydown = (event) => {
+            if (!recording) return;
+            if (!root.isConnected) { stop(); return; }
+            if (event.isComposing || event.keyCode === 229) return;
+            const plain = !event.ctrlKey && !event.altKey && !event.metaKey;
+            if ((event.key === 'Tab' || event.code === 'Tab') && plain) {
+                // 留给浏览器去挪焦点
+                stop();
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            event.stopImmediatePropagation();
+            // 按着回车进来的：回车还没松开时的连发不算
+            if (event.repeat) return;
+            if (event.key === 'Escape' && plain && !event.shiftKey) {
+                stop();
+                swallowNextKeyup();
+                return;
+            }
+            let value = null;
+            try { value = typeof opts.parse === 'function' ? opts.parse(event) : null; } catch (_) { value = null; }
+            if (typeof value !== 'string' || !value) return;
+            current = value;
+            stop();
+            swallowNextKeyup();
+            if (typeof opts.onRecord === 'function') opts.onRecord(value);
+        };
+        const onLeave = () => stop();
+
+        function start() {
+            if (recording || key.disabled) return;
+            recording = true;
+            try { key.focus({ preventScroll: true }); } catch (_) {}
+            window.addEventListener('keydown', onKeydown, true);
+            window.addEventListener('blur', onLeave);
+            paint();
+            if (typeof opts.onFocusChange === 'function') opts.onFocusChange(true);
+        }
+        function stop() {
+            if (!recording) return;
+            recording = false;
+            window.removeEventListener('keydown', onKeydown, true);
+            window.removeEventListener('blur', onLeave);
+            paint();
+            if (typeof opts.onFocusChange === 'function') opts.onFocusChange(false);
+        }
+
+        key.addEventListener('click', (event) => {
+            event.stopPropagation();
+            if (recording) stop(); else start();
+        });
+        key.addEventListener('blur', onLeave);
+
+        const setDisabled = (disabled) => {
+            if (disabled) stop();
+            key.disabled = !!disabled;
+            if (clear) clear.disabled = !!disabled;
+            root.setAttribute('aria-disabled', disabled ? 'true' : 'false');
+        };
+        setDisabled(!!opts.disabled);
+        paint();
+        return {
+            element: root,
+            key,
+            getValue() { return current; },
+            setValue(value) { current = typeof value === 'string' ? value : ''; paint(); },
+            setInvalid(invalid) { root.classList.toggle('is-error', !!invalid); },
+            setDisabled,
+            isRecording() { return recording; }
+        };
+    }
+
+    // ── 音量条 ──────────────────────────────────────────────
+    // 只给人看、不能拖的一条：试麦时跟着声音大小走。set(percent, tone)：0 到 100；
+    // tone：'idle'（没在测）/ 'waiting'（等声音）/ 'normal' / 'low'（太小）/ 'high'（偏大）/ 'clipping'（爆了）。
+    // 返回 { element, set }。
+    const METER_TONES = ['idle', 'waiting', 'normal', 'low', 'high', 'clipping'];
+    function createMeter(options) {
+        const opts = options || {};
+        const root = document.createElement('span');
+        root.className = 'nk-meter';
+        addClasses(root, opts.className);
+        root.setAttribute('role', 'meter');
+        root.setAttribute('aria-valuemin', '0');
+        root.setAttribute('aria-valuemax', '100');
+        const ariaLabel = translate(opts.ariaLabelKey, opts.ariaLabel);
+        if (ariaLabel) root.setAttribute('aria-label', ariaLabel);
+        if (opts.ariaLabelKey) root.setAttribute('data-i18n-aria', opts.ariaLabelKey);
+        const fill = document.createElement('i');
+        fill.className = 'nk-meter__fill';
+        fill.setAttribute('aria-hidden', 'true');
+        root.appendChild(fill);
+        const set = (percent, tone) => {
+            const number = Number(percent);
+            const level = Number.isFinite(number) ? Math.max(0, Math.min(100, number)) : 0;
+            root.style.setProperty('--p', `${level}%`);
+            root.style.setProperty('--p-inv', fillInverse(level));
+            root.setAttribute('aria-valuenow', String(Math.round(level)));
+            root.setAttribute('data-tone', METER_TONES.indexOf(tone) === -1 ? 'idle' : tone);
+        };
+        set(0, 'idle');
+        return { element: root, set };
+    }
+
+    window.NekoUI = {
+        icon,
+        createSwitch,
+        createCheck,
+        fitChecks,
+        createSlider,
+        enhanceSlider,
+        createVolume,
+        createButton,
+        createTrack,
+        createSelect,
+        createField,
+        createDisclosure,
+        createKeyRecorder,
+        createMeter,
+        createEars,
+        attachMarquee,
+        attachScrollHint,
+        flash,
+        flashOff,
+        playLeave,
+        leaveGhost
+    };
+})();

@@ -1,0 +1,529 @@
+"""The settings window fed by another source of values.
+
+The desktop app will show the settings in a window of its own. That window has no
+avatar manager and none of the page's globals (appState, saveNEKOSettings, the old
+toggle items): the same UI code has to build every section and read and write
+through whatever was swapped into NekoSettingsStore.use(). Inside the pet page this
+path is never taken, so it is exercised here against a fake source: an in-memory
+table whose writes are asynchronous and answered when the test says so.
+"""
+
+import re
+from pathlib import Path
+
+import pytest
+from playwright.sync_api import Locator, Page
+
+ROOT = Path(__file__).resolve().parents[2]
+STYLES = [
+    ROOT / "static" / "css" / "neko-ui.css",
+    ROOT / "static" / "css" / "neko-avatar-menu.css",
+]
+SCRIPTS = [
+    ROOT / "static" / "avatar" / "avatar-ui-icons.js",
+    ROOT / "static" / "neko-ui.js",
+    ROOT / "static" / "app" / "app-settings-store.js",
+    ROOT / "static" / "avatar" / "avatar-ui-menu.js",
+    # The sections below the divider register themselves from files of their own. With this
+    # fake source only "desktop" shows: shortcuts and "about" need values only the shell has.
+    ROOT / "static" / "avatar" / "avatar-ui-menu-app.js",
+    ROOT / "static" / "avatar" / "avatar-ui-menu-hotkeys.js",
+]
+
+SECTIONS = ["chat", "voice", "avatar", "privacy", "character", "appearance", "social", "advanced", "desktop"]
+
+TOPIC_KEYS = [
+    "proactiveVisionChatEnabled",
+    "proactiveNewsChatEnabled",
+    "proactiveCommunityChatEnabled",
+    "proactiveVideoChatEnabled",
+    "proactivePersonalChatEnabled",
+    "proactiveMusicEnabled",
+    "proactiveMemeEnabled",
+    "proactiveMiniGameInviteEnabled",
+    "proactiveTheaterInviteEnabled",
+]
+
+# What the fake source holds. Features the window must cope without are simply absent:
+# edge peek, the two opacities, the yarn ball, the visit crop.
+VALUES = {
+    "proactiveChatEnabled": False,
+    "proactiveChatInterval": 15,
+    **{key: False for key in TOPIC_KEYS},
+    "allowInterrupt": True,
+    "mergeMessagesEnabled": False,
+    "textGuardMaxLength": 300,
+    "focusCognitionEnabled": True,
+    "autoMemoryRecallEnabled": True,
+    "slopFilterEnabled": True,
+    "activityContextPromptEnabled": True,
+    "proactiveVisionEnabled": False,
+    "proactiveVisionInterval": 15,
+    "captureSelfUiMaskEnabled": True,
+    "avatarReactionBubbleEnabled": True,
+    "mouseTrackingEnabled": True,
+    "live2dFullscreenTrackingEnabled": False,
+    "lockedHoverFadeEnabled": True,
+    "modelClickShakeEnabled": True,
+    "renderQuality": "medium",
+    "targetFrameRate": 60,
+    "autoCatEnabled": True,
+    "gravityCatEnabled": False,
+    "catAudioEnabled": True,
+    "speakerVolume": 100,
+    "speakerMuted": False,
+    "sfxVolume": 100,
+    "sfxMuted": False,
+    "spatialAudioEnabled": True,
+    "noiseReductionEnabled": True,
+    "microphoneGainDb": 0,
+    "selectedMicrophoneId": "",
+    "selectedSpeakerId": "",
+    "independentAsrEnabled": False,
+    "voiceInputResourceOptimizationEnabled": True,
+    "independentAsrProviderPreference": "auto",
+    "asrState": {
+        "supported": True, "slotActive": False, "slotUnavailable": False, "callActive": False,
+        "pendingNextCall": False, "blockedThisCall": False, "localAsrAvailable": False,
+    },
+    "subtitleEnabled": False,
+    "userLanguage": "zh",
+    "subtitleOpacity": 95,
+    "subtitleFontSize": 26,
+    "subtitleColorScheme": "default",
+    "subtitleDanmakuMode": False,
+    "theme": "light",
+    "communityEntryHidden": False,
+    "forgeDropEffectsEnabled": True,
+    "visitEnabled": False,
+    "visitVoiceEnabled": True,
+    "autostartEnabled": False,
+    "autostartSupported": False,
+}
+
+# An in-memory source with the same shape as the page's own provider. Every write is
+# recorded; with `hold` on, a write stays unanswered until the test settles it.
+FAKE_SOURCE = """(values) => {
+    const fake = {
+        values, writes: [], previews: [], pending: [], reads: {}, hold: false,
+        settle(ok) {
+            const next = fake.pending.shift();
+            if (!next) throw new Error('no write is waiting for an answer');
+            if (ok) fake.values[next.key] = next.value;
+            next.resolve(ok);
+        },
+    };
+    fake.provider = {
+        name: 'fake',
+        keys: () => Object.keys(fake.values),
+        has: (key) => Object.prototype.hasOwnProperty.call(fake.values, key),
+        isAvailable: (key) => Object.prototype.hasOwnProperty.call(fake.values, key),
+        settlesLater: () => true,
+        get: (key) => { fake.reads[key] = (fake.reads[key] || 0) + 1; return fake.values[key]; },
+        preview: (key, value) => { fake.previews.push([key, value]); },
+        set: (key, value) => {
+            fake.writes.push([key, value]);
+            return new Promise((resolve) => {
+                fake.pending.push({ key, value, resolve });
+                if (!fake.hold) fake.settle(true);
+            });
+        },
+        read: () => Promise.resolve(Object.assign({ provider: 'fake' }, fake.values)),
+    };
+    window.__fake = fake;
+    window.NekoSettingsStore.use(fake.provider);
+}"""
+
+
+def _install(page: Page, **overrides) -> list[str]:
+    """A blank page with the styles and scripts of the settings window and nothing else of the app."""
+    errors: list[str] = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_viewport_size({"width": 1280, "height": 900})
+    page.set_content("<body></body>")
+    for style in STYLES:
+        page.add_style_tag(path=str(style))
+    for script in SCRIPTS:
+        page.add_script_tag(path=str(script))
+    # The page really is bare: this is what the code under test must not lean on.
+    assert page.evaluate(
+        "['appState', 'live2dManager', 'saveNEKOSettings', 'CHAT_MODE_CONFIG', 'appVolume'].filter((name) => name in window)"
+    ) == []
+    values = {key: value for key, value in {**VALUES, **overrides}.items() if value is not None}
+    page.evaluate(FAKE_SOURCE, values)
+    return errors
+
+
+def _open(page: Page, section: str) -> None:
+    page.evaluate("(section) => { window.NekoAvatarMenu.openSettings(null, 'live2d', section); }", section)
+    page.wait_for_selector(f".nk-set__section[data-nk-section='{section}']:not([hidden])")
+    # Let the entrance animation finish so clicks land where the rows end up. Its length is a
+    # theme variable, so wait for the animations themselves rather than a fixed time.
+    page.evaluate(
+        "() => Promise.all(Array.from(document.querySelectorAll('.nk-set-scrim, .nk-set-scrim *'))"
+        ".flatMap((node) => node.getAnimations()).filter((animation) => {"
+        " const timing = animation.effect && animation.effect.getComputedTiming();"
+        " return timing && Number.isFinite(timing.endTime); })"
+        ".map((animation) => animation.finished.catch(() => {})))"
+    )
+    page.wait_for_timeout(120)
+
+
+def _shown(page: Page) -> Locator:
+    return page.locator(".nk-set__section:not([hidden])")
+
+
+def _row(page: Page, title: str) -> Locator:
+    exact = re.compile(f"^{re.escape(title)}$")
+    return _shown(page).locator(".nk-setrow").filter(has=page.locator(".nk-setrow__title", has_text=exact))
+
+
+def _cell(page: Page, title: str) -> Locator:
+    exact = re.compile(f"^{re.escape(title)}$")
+    return _shown(page).locator(".nk-check").filter(has=page.locator(".nk-check__title", has_text=exact))
+
+
+def _titles(page: Page) -> list[str]:
+    return page.evaluate(
+        """() => Array.from(document.querySelectorAll(
+            '.nk-set__section:not([hidden]) .nk-setrow__title, .nk-set__section:not([hidden]) .nk-check__title'
+        )).filter((node) => node.getClientRects().length > 0).map((node) => node.textContent.trim())"""
+    )
+
+
+def _writes(page: Page) -> list:
+    return page.evaluate("window.__fake.writes")
+
+
+def _settle(page: Page, ok: bool) -> None:
+    page.evaluate("(ok) => window.__fake.settle(ok)", ok)
+    page.wait_for_timeout(50)
+
+
+@pytest.mark.frontend
+def test_every_section_builds_without_a_manager_and_the_app_group_sits_below_a_divider(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+    built = {}
+    for section in SECTIONS:
+        page.locator(f".nk-set__navbtn[data-nk-nav='{section}']").click()
+        page.wait_for_selector(f".nk-set__section[data-nk-section='{section}']:not([hidden])")
+        built[section] = page.evaluate(
+            "() => document.querySelector('.nk-set__section:not([hidden])').children.length"
+        )
+    assert errors == []
+    # Each section has at least its big title plus something under it.
+    assert all(count >= 2 for count in built.values()), built
+    nav = page.evaluate(
+        """() => Array.from(document.querySelector('.nk-set__nav').children).map((node) =>
+            node.classList.contains('nk-set__navsep') ? '|' : node.getAttribute('data-nk-nav'))"""
+    )
+    assert nav == ["chat", "voice", "avatar", "privacy", "character", "appearance", "social", "advanced", "|", "desktop"]
+    assert page.locator(".nk-set__navsep").get_attribute("role") == "separator"
+
+
+@pytest.mark.frontend
+def test_chat_rows_write_their_own_keys(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+
+    _row(page, "主动搭话").click()
+    assert _writes(page) == [["proactiveChatEnabled", True]]
+
+    # Without the old topic items there is one cell per topic, in the usual order.
+    topics = _shown(page).locator(".nk-topics .nk-check")
+    assert topics.count() == len(TOPIC_KEYS)
+    page.evaluate("window.__fake.writes.length = 0")
+    for index in range(len(TOPIC_KEYS)):
+        topics.nth(index).click()
+    assert _writes(page) == [[key, True] for key in TOPIC_KEYS]
+
+    page.evaluate("window.__fake.writes.length = 0")
+    _cell(page, "允许打断").click()
+    _cell(page, "合并消息").click()
+    assert _writes(page) == [["allowInterrupt", False], ["mergeMessagesEnabled", True]]
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_a_switch_shows_the_new_value_at_once_and_goes_back_when_the_write_fails(page: Page) -> None:
+    _install(page)
+    _open(page, "chat")
+    page.evaluate("window.__fake.hold = true")
+    row = _row(page, "主动搭话")
+    cell = _cell(page, "合并消息")
+    assert row.get_attribute("aria-checked") == "false"
+
+    row.click()
+    cell.click()
+    # Not answered yet: both already show what the user picked.
+    assert row.get_attribute("aria-checked") == "true"
+    assert cell.locator("input").is_checked() is True
+    assert page.evaluate("window.__fake.values.proactiveChatEnabled") is False
+
+    _settle(page, False)   # the switch: refused
+    _settle(page, True)    # the check cell: accepted
+    assert row.get_attribute("aria-checked") == "false"
+    assert cell.locator("input").is_checked() is True
+
+    row.click()
+    _settle(page, True)
+    assert row.get_attribute("aria-checked") == "true"
+    assert page.evaluate("window.__fake.values.proactiveChatEnabled") is True
+
+
+@pytest.mark.frontend
+def test_a_step_track_and_a_slider_stay_on_the_new_value_while_the_write_is_out(page: Page) -> None:
+    # Re-reading the source right after the write would snap them back to the old value until the answer comes.
+    _install(page)
+    _open(page, "advanced")
+    page.evaluate("window.__fake.hold = true")
+
+    track = _row(page, "回复长度上限")
+    track.locator(".nk-track button", has_text=re.compile("^详细$")).click()
+    assert track.locator(".nk-track button[aria-checked='true']").inner_text().strip() == "详细"
+    _settle(page, False)
+    assert track.locator(".nk-track button[aria-checked='true']").inner_text().strip() == "适中"
+
+    slider = _row(page, "感知间隔").locator("input.nk-slider")
+    slider.evaluate(
+        """(input) => {
+            input.value = '60';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+        }"""
+    )
+    assert slider.input_value() == "60"
+    assert _row(page, "感知间隔").locator(".nk-setrow__value").inner_text().strip() == "60 秒"
+    _settle(page, True)
+    assert slider.input_value() == "60"
+    assert _writes(page) == [["textGuardMaxLength", 600], ["proactiveVisionInterval", 60]]
+
+
+@pytest.mark.frontend
+def test_a_value_changed_elsewhere_redraws_its_own_row_and_no_other(page: Page) -> None:
+    _install(page)
+    _open(page, "chat")
+    merged = _cell(page, "合并消息").locator("input")
+    assert merged.is_checked() is False
+
+    reads = page.evaluate(
+        """() => {
+            const fake = window.__fake;
+            fake.values.mergeMessagesEnabled = true;
+            fake.reads = {};
+            window.NekoSettingsStore.notifyExternalChange('mergeMessagesEnabled');
+            return Object.assign({}, fake.reads);
+        }"""
+    )
+    assert merged.is_checked() is True
+    # The store reads the key once to report it, the row once to redraw. Nothing else was looked at.
+    assert set(reads) == {"mergeMessagesEnabled"}
+
+    # "Something changed, not sure what" (settings synced in from elsewhere): everything redraws.
+    reads = page.evaluate(
+        """() => {
+            const fake = window.__fake;
+            fake.values.allowInterrupt = false;
+            fake.values.proactiveChatEnabled = true;
+            fake.reads = {};
+            window.NekoSettingsStore.notifyExternalChange();
+            return Object.assign({}, fake.reads);
+        }"""
+    )
+    assert _cell(page, "允许打断").locator("input").is_checked() is False
+    assert _row(page, "主动搭话").get_attribute("aria-checked") == "true"
+    assert {"allowInterrupt", "proactiveChatEnabled", "mergeMessagesEnabled", "proactiveChatInterval"} <= set(reads)
+
+
+@pytest.mark.frontend
+def test_advanced_rows_write_their_own_keys_with_the_right_kind_of_value(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "advanced")
+
+    for title in ("凝神模式", "自动想起记忆", "自然表达"):
+        _cell(page, title).click()
+    assert _writes(page) == [
+        ["focusCognitionEnabled", False],
+        ["autoMemoryRecallEnabled", False],
+        ["slopFilterEnabled", False],
+    ]
+
+    # Subtitles: the master switch heads its card, which is dimmed while it is off.
+    page.evaluate("window.__fake.writes.length = 0")
+    master = _row(page, "字幕翻译")
+    card = master.locator("xpath=ancestor::section[contains(@class, 'nk-groupcard')]")
+    master.scroll_into_view_if_needed()
+    assert card.get_attribute("data-nk-off") == "true"
+    master.click()
+    page.wait_for_timeout(50)
+    assert card.get_attribute("data-nk-off") == "false"
+
+    _cell(page, "弹幕模式").click()
+
+    language = _row(page, "字幕语言")
+    language.locator(".nk-select").click()
+    page.locator(".nk-select__option", has_text=re.compile("^日本語$")).click()
+
+    _row(page, "字号").locator(".nk-track button", has_text=re.compile("^较大$")).click()
+
+    scheme = _row(page, "配色")
+    scheme.scroll_into_view_if_needed()
+    scheme.locator(".nk-select").click()
+    page.locator(".nk-select__option", has_text=re.compile("^蓝$")).click()
+
+    _row(page, "不透明度").locator("input.nk-slider").evaluate(
+        """(input) => {
+            input.value = '50';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.dispatchEvent(new Event('change', { bubbles: true }));
+        }"""
+    )
+    page.wait_for_timeout(50)
+
+    assert _writes(page) == [
+        ["subtitleEnabled", True],
+        ["subtitleDanmakuMode", True],
+        ["userLanguage", "ja"],
+        ["subtitleFontSize", 34],
+        ["subtitleColorScheme", "blue"],
+        ["subtitleOpacity", 50],
+    ]
+    kinds = page.evaluate("window.__fake.writes.map(([key, value]) => typeof value)")
+    assert kinds == ["boolean", "boolean", "string", "number", "string", "number"]
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_autostart_is_shown_but_cannot_be_used_where_it_is_not_supported(page: Page) -> None:
+    _install(page)
+    _open(page, "desktop")
+    row = _row(page, "开机自启")
+    hint = row.locator(".nk-setrow__hint")
+    page.wait_for_timeout(100)   # the section asks the source once for the current status
+
+    assert row.get_attribute("aria-disabled") == "true"
+    assert hint.inner_text().strip() == "只在桌面版里可用"
+    assert "nk-setrow__hint--note" in (hint.get_attribute("class") or "")
+    assert hint.evaluate("(node) => getComputedStyle(node).fontStyle") == "italic"
+    row.click(force=True)
+    assert _writes(page) == []
+
+    # The same row once the desktop shell says it can do it.
+    page.evaluate(
+        """() => {
+            window.__fake.values.autostartSupported = true;
+            window.NekoSettingsStore.notifyExternalChange('autostartSupported');
+        }"""
+    )
+    assert row.get_attribute("aria-disabled") == "false"
+    assert hint.inner_text().strip() == "开机后自动启动 N.E.K.O"
+    assert "nk-setrow__hint--note" not in (hint.get_attribute("class") or "")
+    row.click()
+    page.wait_for_timeout(50)
+    assert _writes(page) == [["autostartEnabled", True]]
+    assert row.get_attribute("aria-checked") == "true"
+
+
+@pytest.mark.frontend
+def test_rows_for_features_the_source_does_not_have_are_left_out(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "avatar")
+    avatar = _titles(page)
+    assert "跟踪鼠标" in avatar and "画质" in avatar
+    assert "贴边探身" not in avatar and "隐身模式" not in avatar
+
+    page.locator(".nk-set__navbtn[data-nk-nav='appearance']").click()
+    appearance = _titles(page)
+    assert "主题" in appearance
+    assert "菜单不透明度" not in appearance and "聊天条不透明度" not in appearance
+
+    page.locator(".nk-set__navbtn[data-nk-nav='advanced']").click()
+    assert "毛线球重量" not in _titles(page)
+
+    # "Save screenshots locally" is still read and written by the old toggle item only.
+    page.locator(".nk-set__navbtn[data-nk-nav='privacy']").click()
+    privacy = _titles(page)
+    assert "截图遮住聊天记录" in privacy
+    assert "保存截图到本地" not in privacy
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_the_same_rows_appear_once_the_source_has_the_feature(page: Page) -> None:
+    # The control for the test above: the rows are missing because of the source, not for some other reason.
+    _install(page, edgePeekEnabled=True, edgePeekStealthEnabled=False, menuOpacity=80, chatOpacity=60, yarnMass=1.0)
+    _open(page, "avatar")
+    assert {"贴边探身", "隐身模式"} <= set(_titles(page))
+    page.locator(".nk-set__navbtn[data-nk-nav='appearance']").click()
+    assert {"菜单不透明度", "聊天条不透明度"} <= set(_titles(page))
+    page.locator(".nk-set__navbtn[data-nk-nav='advanced']").click()
+    assert "毛线球重量" in _titles(page)
+
+    # Dragging previews through the source and saves on release.
+    page.locator(".nk-set__navbtn[data-nk-nav='appearance']").click()
+    slider = _row(page, "菜单不透明度").locator("input.nk-slider")
+    slider.evaluate(
+        """(input) => {
+            input.value = '40';
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        }"""
+    )
+    assert page.evaluate("window.__fake.previews") == [["menuOpacity", 40]]
+    assert _writes(page) == []
+    slider.evaluate("(input) => input.dispatchEvent(new Event('change', { bubbles: true }))")
+    assert _writes(page) == [["menuOpacity", 40]]
+
+
+@pytest.mark.frontend
+def test_volume_rows_go_through_the_source_when_the_page_has_no_playback_module(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "voice")
+    row = _row(page, "她的音量")
+    slider = row.locator("input.nk-slider")
+    assert row.locator(".nk-volume__value").inner_text().strip() == "100%"
+
+    # Mute: one write, and the readout follows once it is answered.
+    row.locator(".nk-mutebtn").click()
+    page.wait_for_timeout(50)
+    assert _writes(page) == [["speakerMuted", True]]
+    assert page.evaluate("window.__fake.values.speakerMuted") is True
+    assert slider.get_attribute("data-tone") == "muted"
+
+    sfx = _row(page, "系统音效")
+    sfx.locator(".nk-mutebtn").click()
+    page.wait_for_timeout(50)
+    assert _writes(page)[-1] == ["sfxMuted", True]
+    assert errors == []
+
+
+@pytest.mark.frontend
+def test_changes_after_the_window_is_closed_reach_nothing_and_raise_nothing(page: Page) -> None:
+    errors = _install(page)
+    _open(page, "chat")
+    page.locator(".nk-set__navbtn[data-nk-nav='advanced']").click()
+    page.evaluate("window.NekoAvatarMenu.closeSettings()")
+    page.wait_for_selector(".nk-set", state="detached")
+
+    reads = page.evaluate(
+        """() => {
+            const fake = window.__fake;
+            const store = window.NekoSettingsStore;
+            // First round: the rows notice they are off the page and stop listening.
+            store.notifyExternalChange();
+            fake.reads = {};
+            // Second round: nobody is left to read anything.
+            fake.values.mergeMessagesEnabled = true;
+            store.notifyExternalChange('mergeMessagesEnabled');
+            store.notifyExternalChange();
+            return Object.assign({}, fake.reads);
+        }"""
+    )
+    # Only the store itself reads the key it reports; no row does.
+    assert reads == {"mergeMessagesEnabled": 1}
+    assert errors == []
+
+    # And the window can be opened again afterwards.
+    _open(page, "chat")
+    assert _cell(page, "合并消息").locator("input").is_checked() is True
+    assert errors == []

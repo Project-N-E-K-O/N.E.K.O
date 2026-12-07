@@ -295,7 +295,11 @@ function _fadeOutNekoIdleSoundAudio(state, durationMs, { stopAtEnd = true } = {}
 
 function _prepareNekoIdleSound(state, src, volume) {
     if (!state || !src) return null;
-    if (!isNekoIdleCatAudioEnabled()) {
+    // 系统音效音量（设置 › 语音）：0–1 的倍数，静音时是 0，这时和关了猫猫音效一样不播。
+    // 没有播放模块的页面（模型管理等预览页）没有这个入口，按原音量播
+    let sfxGain = typeof window.getSfxGain === 'function' ? Number(window.getSfxGain()) : 1;
+    sfxGain = Number.isFinite(sfxGain) ? Math.max(0, Math.min(1, sfxGain)) : 1;
+    if (!isNekoIdleCatAudioEnabled() || sfxGain <= 0) {
         _stopNekoIdleSoundAudio(state);
         return null;
     }
@@ -304,7 +308,7 @@ function _prepareNekoIdleSound(state, src, volume) {
     try {
         const audio = new window.Audio(_buildNekoIdleSoundUrl(src));
         audio.preload = 'auto';
-        audio.volume = Math.max(0, Math.min(1, Number(volume) || 0.2));
+        audio.volume = Math.max(0, Math.min(1, Number(volume) || 0.2)) * sfxGain;
         state.audio = audio;
         audio.addEventListener('ended', () => {
             if (state.audio === audio) {

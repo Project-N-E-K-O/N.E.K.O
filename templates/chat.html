@@ -18,6 +18,8 @@
     <link rel="stylesheet" href="/static/css/subtitle.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/agent-plugin-views.css?v={{ static_asset_version }}">
     <link rel="stylesheet" href="/static/css/dark-mode.css?v={{ static_asset_version }}">
+    <!-- 「星辉」设计变量和通用组件（开关、滑块、按钮）。要排在 dark-mode.css 后面 -->
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
     {% if theme_packages_available is defined and request is defined and theme_packages_available(request) %}{% include "templates/partials/theme_package_assets.html" %}{% endif %}
     <link rel="stylesheet" href="/static/css/yui-guide.css?v={{ static_asset_version }}">
     <script>window.__NEKO_REACT_CHAT_ASSET_VERSION__={{ react_chat_asset_version | tojson }};</script>
@@ -678,6 +680,8 @@
     <script src="/static/js/microphone-input.js?v={{ static_asset_version }}"></script>
     <link rel="stylesheet" href="/static/css/voice-session-readiness.css?v={{ static_asset_version }}">
     <script src="/static/app/app-voice-readiness.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-audio-capture.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-capture-mask.js?v={{ static_asset_version }}"></script>
     <script src="/static/app/app-screen.js?v={{ static_asset_version }}"></script>

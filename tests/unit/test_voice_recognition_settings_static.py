@@ -7,9 +7,31 @@ ROOT = Path(__file__).resolve().parents[2]
 APP_STATE = ROOT / "static" / "app" / "app-state.js"
 APP_SETTINGS = ROOT / "static" / "app" / "app-settings.js"
 APP_AUDIO_CAPTURE = ROOT / "static" / "app" / "app-audio-capture.js"
+AVATAR_MENU = ROOT / "static" / "avatar" / "avatar-ui-menu.js"
+SETTINGS_STORE = ROOT / "static" / "app" / "app-settings-store.js"
 ASR_RUNTIME = ROOT / "main_logic" / "core" / "asr_runtime.py"
 LOCALE_DIR = ROOT / "static" / "locales"
 LOCALES = ("en", "es", "ja", "ko", "pt", "ru", "zh-CN", "zh-TW")
+
+
+def _settings_asr_card() -> str:
+    """The voice recognition card of the settings window's Voice section."""
+    menu = AVATAR_MENU.read_text(encoding="utf-8")
+    return menu.split("// 独立语音识别：总开关是卡头", maxsplit=1)[1].split(
+        "function buildAvatarSection(", maxsplit=1
+    )[0]
+
+
+def _store_key(name: str) -> str:
+    """One key of the settings read/write layer: what reading and writing it does.
+
+    The card only says which rows exist and when they can be clicked; what a write
+    must do (bookkeeping during a call, saving) lives here, shared with any other
+    place that changes the same setting.
+    """
+    store = SETTINGS_STORE.read_text(encoding="utf-8")
+    body = store.split(f"\n        {name}: {{\n", maxsplit=1)[1]
+    return body.split("\n        },\n", maxsplit=1)[0]
 
 
 def test_new_profile_independent_asr_defaults_off_without_becoming_authoritative() -> None:
@@ -63,26 +85,53 @@ def test_resource_optimization_uses_only_the_canonical_shared_setting_key() -> N
     assert "voice_input_resource_optimization_enabled" not in settings
 
 
-def test_voice_recognition_reuses_the_shared_mic_action_subwindow() -> None:
+def test_voice_recognition_lives_only_in_the_settings_window() -> None:
+    """The voice panel no longer carries the row or its sub-window (owner, 2026-12-07:
+    keep it in the full settings only). The settings card takes over, and what a change
+    to these settings must do stays in the capture module, shared with that card."""
     source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
+    card = _settings_asr_card()
 
-    voice_panel = source.split(
-        "function openVoiceRecognitionSubwindow()", maxsplit=1
-    )[1].split("async function openMicDeviceSubwindow()", maxsplit=1)[0]
-    voice_action = source.split(
-        "asrActionButton = createMainActionButton(", maxsplit=1
-    )[1].split("// 组装", maxsplit=1)[0]
+    for removed in (
+        "openVoiceRecognitionSubwindow",
+        "'voice-recognition'",
+        "neko-mic-voice-subwindow",
+        "neko-voice-recognition-status",
+        "asrActionRow",
+        "updateVoiceRecognitionUi",
+    ):
+        assert removed not in source
 
-    assert "createMicSubwindow(" in voice_panel
-    assert "panel._nekoMicSubwindowBody" in voice_panel
-    assert "panel.classList.add('neko-mic-voice-subwindow')" in voice_panel
-    assert "voiceStatus.setAttribute('role', 'status')" in voice_panel
-    assert "voiceStatus.setAttribute('aria-live', 'polite')" in voice_panel
-    assert "'voice-recognition'" in voice_action
-    assert "openVoiceRecognitionSubwindow" in voice_action
-    assert "createMainActionRow(" in source
-    assert "var asrActionRow = createMainActionRow(" in voice_action
-    assert "asrActionButton.replaceChild(" not in voice_action
+    # Save locally first, then publish the server sync for start_session to await.
+    assert "window.persistVoiceSettingChange = persistVoiceSettingChange;" in source
+    assert "window.appSettings.saveSettings({ skipServerSync: true });" in source
+    assert "S.pendingSettingsSyncPromise = syncPromise;" in source
+    assert "window.markVoiceSettingsPending = markVoiceSettingsPending;" in source
+    assert "window.settleVoiceSettingsPending = settleVoiceSettingsPending;" in source
+
+    assert "titleKey: 'microphone.independentAsr'" in card
+    # The card writes through the read/write layer; the layer does the bookkeeping.
+    assert "key: 'independentAsrEnabled'," in card
+    assert "key: 'voiceInputResourceOptimizationEnabled'," in card
+    store = SETTINGS_STORE.read_text(encoding="utf-8")
+    assert "const markVoicePending = (activeRoute) => call('markVoiceSettingsPending', activeRoute);" in store
+    assert "if (typeof window.persistVoiceSettingChange === 'function') window.persistVoiceSettingChange();" in store
+    write = _store_key("independentAsrEnabled")
+    # A change made during a call records which route that call is really on,
+    # before the value changes, and only then is the change marked and saved.
+    assert "S.voiceChatActive === true" in write
+    assert "S.independentAsrActive === true" in write
+    assert (
+        write.index("const activeRoute = ")
+        < write.index("S.independentAsrEnabled = value === true;")
+        < write.index("markVoicePending(activeRoute);")
+        < write.index("return persistVoice();")
+    )
+    # A line that cannot use independent recognition keeps the saved preference untouched.
+    assert write.index("if (supportsIndependentAsr() === false) return false;") < write.index("const activeRoute = ")
+    for other in ("voiceInputResourceOptimizationEnabled", "independentAsrProviderPreference"):
+        other_write = _store_key(other)
+        assert other_write.index("markVoicePending();") < other_write.index("return persistVoice();"), other
 
     for legacy_name in (
         "createVoicePanel",
@@ -134,15 +183,23 @@ def test_cross_window_voice_settings_publish_a_shared_pending_route_snapshot() -
 
 def test_voice_recognition_copy_keeps_native_and_fail_closed_routes_distinct() -> None:
     source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
+    menu = AVATAR_MENU.read_text(encoding="utf-8")
+    card = _settings_asr_card()
 
-    assert "window.t('microphone.voiceRecognitionDisabled')" in source
-    assert "window.t('microphone.voiceRecognitionDisabledHint')" in source
-    assert "window.t('microphone.voiceRecognitionUnavailable')" in source
-    assert "当前语音模型供应商是免费版，独立 ASR 相关开关不适用" in source
-    assert "当前核心使用 Omni 原生语音识别" not in source
-    assert "语音输入已关闭" not in source
-    assert "自动回退到 Omni" not in source
-    assert "自动选择其他识别服务" not in source
+    # The free line (recognition is built in) and a stopped independent route
+    # (no silent switch to another one) are two different status lines.
+    assert "'microphone.voiceRecognitionNativeCoreHint'" in card
+    assert "'avatarMenu.settings.voice.asrBlocked'" in card
+    # "Stopped in this call" comes from the capture lifecycle, read through the layer's state for this card.
+    assert "if (asrOn() && asrState().blockedThisCall === true) return ['avatarMenu.settings.voice.asrBlocked'" in card
+    assert "blockedThisCall: S.voiceInputLifecycleState === 'blocked'," in _store_key("asrState")
+    zh = json.loads((LOCALE_DIR / "zh-CN.json").read_text(encoding="utf-8"))
+    assert "不会自动换成别的识别" in zh["avatarMenu"]["settings"]["voice"]["asrBlocked"]
+    for text in (source, menu):
+        assert "当前核心使用 Omni 原生语音识别" not in text
+        assert "语音输入已关闭" not in text
+        assert "自动回退到 Omni" not in text
+        assert "自动选择其他识别服务" not in text
 
 
 def test_voice_recognition_popover_keys_match_across_all_locales() -> None:
@@ -183,15 +240,16 @@ def test_voice_recognition_popover_keys_match_across_all_locales() -> None:
 
 
 def test_native_core_hint_describes_the_free_api_in_all_locales() -> None:
+    # One short line under the card head, no technical terms (owner's copy rules, 2026-12-07).
     expected = {
-        "en": "The Voice Model Provider is the Free version, so the standalone ASR switches don't apply",
-        "es": "El Proveedor de modelo de voz actual es la versión gratuita; los controles de ASR independiente no se aplican",
-        "ja": "現在の音声モデルのプロバイダーは無料版のため、独立 ASR の設定は適用されません",
-        "ko": "현재 음성 모델 제공업체가 무료 버전이므로 독립 ASR 관련 설정이 적용되지 않습니다",
-        "pt": "O Provedor de modelo de voz atual é a versão gratuita; os controles de ASR independente não se aplicam",
-        "ru": "Провайдер голосовой модели — бесплатная версия, поэтому настройки независимого ASR неприменимы",
-        "zh-CN": "当前语音模型供应商是免费版，独立 ASR 相关开关不适用",
-        "zh-TW": "目前語音模型供應商是免費版，獨立 ASR 相關開關不適用",
+        "en": "Not used on the free line",
+        "es": "No se usa en la línea gratuita",
+        "ja": "無料回線では使いません",
+        "ko": "무료 회선에서는 쓰이지 않아요",
+        "pt": "Não é usado na linha gratuita",
+        "ru": "Не для бесплатной линии",
+        "zh-CN": "免费线路用不上这几项",
+        "zh-TW": "免費線路用不上這幾項",
     }
 
     assert set(expected) == set(LOCALES)
@@ -255,40 +313,35 @@ def test_frontend_provider_preference_values_match_the_backend_allowlist() -> No
 
 
 def test_local_asr_toggle_follows_the_independent_asr_gate() -> None:
-    source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
-    voice_panel = source.split(
-        "function openVoiceRecognitionSubwindow()", maxsplit=1
-    )[1].split("async function openMicDeviceSubwindow()", maxsplit=1)[0]
-
-    local_setting = source.split(
-        "function createLocalAsrSetting(panelBody, beforeNode)", maxsplit=1
-    )[1].split("function reconcileLocalAsrSetting()", maxsplit=1)[0]
-    offer_gate = source.split("function shouldOfferLocalAsr()", maxsplit=1)[1].split(
-        "function createLocalAsrSetting", maxsplit=1
+    card = _settings_asr_card()
+    local_setting = card.split("function ensureLocalAsr()", maxsplit=1)[1].split(
+        "syncAsr();\n        // 线路能不能用独立识别", maxsplit=1
     )[0]
-    capability_listener = source.split(
-        "function onCoreApiCapabilityChanged()", maxsplit=1
-    )[1].split("}", maxsplit=1)[0]
 
-    assert "if (shouldOfferLocalAsr())" in voice_panel
     assert "'microphone.localAsr'" in local_setting
     assert "'microphone.localAsrHint'" in local_setting
-    assert "? 'faster_whisper'" in local_setting
+    assert "enabled ? 'faster_whisper' : 'auto'" in local_setting
     # A speech-recognition slot from API settings also makes it inapplicable.
-    assert "(slotActive || !enabled) && !localAsrChosen" in source
+    assert "isDisabled: () => (slotActive() || !asrOn()) && !localAsrChosen()" in local_setting
     # A saved "on" choice can always be switched off.
-    assert "if (enabled && !localAsrChoiceActionable())" in local_setting
+    assert "if (enabled && (slotActive() || !asrOn())) return undefined;" in local_setting
+    assert "return sset('independentAsrProviderPreference', enabled ? 'faster_whisper' : 'auto');" in local_setting
+    # Only the two values the backend allows are ever stored.
+    assert "value === 'faster_whisper' ? 'faster_whisper' : 'auto'" in _store_key("independentAsrProviderPreference")
     # Hidden unless the dependency is installed or the preference is already on.
-    assert "S.localAsrAvailable === true" in offer_gate
-    assert "|| S.independentAsrProviderPreference === 'faster_whisper'" in offer_gate
-    # A capability refresh that lands while the panel is open re-reconciles it.
-    assert "reconcileLocalAsrSetting();" in capability_listener
+    assert "const offered = asrState().localAsrAvailable === true || localAsrChosen();" in local_setting
+    assert "localAsrAvailable: S.localAsrAvailable === true" in _store_key("asrState")
+    assert "if (localAsr) { localAsr.remove(); localAsr = null; }" in local_setting
+    # A capability refresh or a hydrated preference that lands while the window is open
+    # re-decides whether the option is there (every sync runs ensureLocalAsr).
+    assert "ensureLocalAsr();" in card.split("const syncAsr = () => {", maxsplit=1)[1].split("};", maxsplit=1)[0]
+    assert "'neko:core-api-capability-changed'" in card
+    assert "'neko:conversation-settings-hydrated'" in card
     assert "localAsrAvailable: null" in APP_STATE.read_text(encoding="utf-8")
     websocket = (ROOT / "static" / "app" / "app-websocket.js").read_text(
         encoding="utf-8"
     )
     assert "data.localAsrAvailable" in websocket
-    assert "faster_whisper: 'faster-whisper'" in source
 
 
 def test_dependency_missing_status_has_its_own_toast() -> None:
@@ -468,24 +521,31 @@ def test_adopted_server_provider_preference_reconciles_the_open_panel() -> None:
     assert "providerPreferenceAdoptedFromServer" not in authority
 
 
-def test_asr_slot_overrides_the_voice_panel_switches() -> None:
-    """A slot from API settings runs on every Core; the panel says so and its
+def test_asr_slot_overrides_the_voice_recognition_switches() -> None:
+    """A slot from API settings runs on every Core; the settings card says so and its
     independent-ASR switches stop looking like they choose the route."""
-    source = APP_AUDIO_CAPTURE.read_text(encoding="utf-8")
-    ui = source.split("function updateVoiceRecognitionUi()", maxsplit=1)[1].split(
-        "function onVoiceLifecycleChanged()", maxsplit=1
-    )[0]
+    card = _settings_asr_card()
 
-    assert "var slotActive = S.asrSlotActive === true;" in ui
-    assert "asrToggle.setDisabled(capabilityUnavailable || slotActive);" in ui
-    assert "optimizationToggle.setDisabled(!enabled && !slotActive);" in ui
-    assert "'microphone.asrSlotSummary'" in ui
+    assert "const slotActive = () => asrState().slotActive === true;" in card
+    assert "const slotUnavailable = () => asrState().slotUnavailable === true;" in card
+    state_for_card = _store_key("asrState")
+    assert "const slotActive = S.asrSlotActive === true;" in state_for_card
+    assert "slotUnavailable: slotActive && !!S.asrSlotAvailability && S.asrSlotAvailability !== 'implemented'," in state_for_card
+    # The master switch and the local-recognition choice do nothing while a slot is set;
+    # resource optimization still applies to the slot's route.
+    assert "isDisabled: () => independentAsrUnavailable() || slotActive()," in card
+    assert "isDisabled: () => !asrOn() && !slotActive()," in card
     # An unusable slot is reported before any other status: voice will stop.
-    assert ui.index("if (slotUnavailable)") < ui.index("'microphone.voiceRecognitionSettingsPending'")
+    assert card.index("if (slotUnavailable())") < card.index("if (slotActive()) return")
+    assert card.index("if (slotActive()) return") < card.index("'avatarMenu.settings.voice.asrPending'")
     state = APP_STATE.read_text(encoding="utf-8")
     assert "asrSlotActive: null" in state
     for locale in LOCALES:
-        strings = json.loads((LOCALE_DIR / f"{locale}.json").read_text(encoding="utf-8"))["microphone"]
-        for key in ("asrSlotSummary", "asrSlotHint", "asrSlotUnavailable", "asrSlotCustom"):
-            assert strings.get(key), (locale, key)
-        assert "{{provider}}" in strings["asrSlotSummary"], locale
+        strings = json.loads((LOCALE_DIR / f"{locale}.json").read_text(encoding="utf-8"))
+        voice = strings["avatarMenu"]["settings"]["voice"]
+        for key in ("asrSlotUnavailable", "asrSlotActive", "asrPending", "asrBlocked"):
+            assert voice.get(key), (locale, key)
+            # One short status line: no trailing full stop.
+            assert not voice[key].rstrip().endswith(("。", ".")), (locale, key)
+
+

@@ -1,0 +1,56 @@
+/*
+ * 设置页的独立窗口装法（/settings_window，桌面壳的设置窗加载它）。壳设置统一第二期。
+ *
+ * 同一套设置界面在她身边是页内浮出来的一个窗口（带一层盖住整屏的遮罩、外框居中、顶上伸出猫耳）；
+ * 在独立窗口里整页铺满：遮罩不要底色和模糊，外框撑满窗口，猫耳收起（窗口顶边外面没有地方给它），
+ * 圆角和投影去掉（窗口自己就是边）。窗口没有系统标题栏，标题栏那一条用来拖动窗口。
+ * 只管「怎么装」，不改任何控件的样子；只在 body 带 nk-settings-window 这个类时生效。
+ */
+
+html:has(> body.nk-settings-window),
+body.nk-settings-window {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  /* 界面建出来之前（等文案的那一下）先铺上面板的底色，夜间不闪白 */
+  background: var(--nk-surface-solid);
+}
+
+body.nk-settings-window .nk.nk-set-scrim {
+  padding: 0;
+  background: transparent !important;
+  -webkit-backdrop-filter: none;
+          backdrop-filter: none;
+  animation: none;
+}
+
+body.nk-settings-window .nk-set__frame {
+  width: 100%;
+  height: 100%;
+}
+
+body.nk-settings-window .nk-set__frame > .nk-ears {
+  display: none;
+}
+
+body.nk-settings-window .nk-set {
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  animation: none;
+}
+
+/* 收起时不播下沉的动效：窗口马上就关 */
+body.nk-settings-window .nk.nk-set-scrim.is-leaving,
+body.nk-settings-window .nk.nk-set-scrim.is-leaving :is(.nk-set, .nk-ears) {
+  animation: none;
+}
+
+/* 没有系统标题栏：拖标题栏那一条移动窗口；上面的按钮照常能点 */
+body.nk-settings-window .nk-set .nk-titlebar {
+  -webkit-app-region: drag;
+}
+
+body.nk-settings-window .nk-set .nk-titlebar :is(button, a, input, select, textarea, [role="button"], [tabindex]) {
+  -webkit-app-region: no-drag;
+}

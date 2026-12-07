@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<!--
+  设置页的独立窗口：桌面壳的设置窗加载这一页（壳设置统一第二期）。
+  界面和她身边的内置设置页是同一套（static/avatar/avatar-ui-menu.js），值通过壳的接口读写
+  （static/app/app-settings-shell-provider.js），启动见 static/app/app-settings-window.js。
+  浏览器里直接打开这个地址（没有壳）会回到主页。
+  下面有四个文件是第三期才加的（neko-avatar-menu-app.css、app-settings-desktop-keys.js、
+  avatar-ui-menu-app.js、avatar-ui-menu-hotkeys.js），还没有的时候加载不到，不影响别的。
+-->
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title data-i18n="avatarMenu.quick.tiles.settings">设置</title>
+    <link rel="icon" type="image/x-icon" href="/static/favicon.ico">
+    <!-- 壳的快照到之前先按系统的深浅色画；之后以快照里的 darkMode 为准 -->
+    <script>(function () {
+        try {
+            var dark = !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+        } catch (e) { /* 读不到就按日间 */ }
+    })();</script>
+    <!-- 文案：语言按地址里的 ui_lang 定（壳加载这一页时带上它自己的界面语言） -->
+    <script src="/static/i18n-i18next.js?v={{ static_asset_version }}"></script>
+    <link rel="stylesheet" href="/static/css/neko-ui.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-avatar-menu.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-avatar-menu-app.css?v={{ static_asset_version }}">
+    <link rel="stylesheet" href="/static/css/neko-settings-window.css?v={{ static_asset_version }}">
+</head>
+
+<body class="nk-settings-window">
+    <script src="/static/avatar/avatar-ui-icons.js?v={{ static_asset_version }}"></script>
+    <script src="/static/neko-ui.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-settings-store.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-settings-desktop-keys.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-settings-shell-provider.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-menu.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-menu-app.js?v={{ static_asset_version }}"></script>
+    <script src="/static/avatar/avatar-ui-menu-hotkeys.js?v={{ static_asset_version }}"></script>
+    <script src="/static/app/app-settings-window.js?v={{ static_asset_version }}"></script>
+</body>
+</html>

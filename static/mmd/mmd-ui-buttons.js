@@ -197,9 +197,15 @@ MMDManager.prototype.setupFloatingButtons = function() {
             triggerBtn.setAttribute('aria-label', 'Open popup');
 
             const iconVersion = window.APP_VERSION ? `?v=${window.APP_VERSION}` : '?v=1.0.0';
-            triggerImg = document.createElement('img');
-            triggerImg.src = '/static/icons/play_trigger_icon.png' + iconVersion;
-            triggerImg.alt = '';
+            // 展开小钮的图标：线性箭头（没有图标库时退回原来的图片）
+            const useLineTriggerIcon = !!(window.NekoIcons && window.NekoIcons.has('chev-right'));
+            triggerImg = document.createElement(useLineTriggerIcon ? 'span' : 'img');
+            if (useLineTriggerIcon) {
+                triggerImg.appendChild(window.NekoIcons.create('chev-right'));
+            } else {
+                triggerImg.src = '/static/icons/play_trigger_icon.png' + iconVersion;
+                triggerImg.alt = '';
+            }
             triggerImg.className = `mmd-trigger-icon-${config.id}`;
             Object.assign(triggerImg.style, {
                 width: '22px', height: '22px', objectFit: 'contain',
@@ -762,7 +768,11 @@ MMDManager.prototype._startUIUpdateLoop = function() {
             const visibleCount = getVisibleButtonCount();
             const baseToolbarHeight = baseButtonSize * visibleCount + baseGap * (visibleCount - 1);
             const targetToolbarHeight = modelScreenHeight / 2;
-            const scale = Math.max(0.5, Math.min(1.0, targetToolbarHeight / baseToolbarHeight));
+            // 圆钮固定大小（四种形象共用 AvatarPopupUI.getToolbarScale），不再跟着模型缩放
+            const toolbarUi = window.AvatarPopupUI;
+            const scale = toolbarUi && typeof toolbarUi.getToolbarScale === 'function'
+                ? toolbarUi.getToolbarScale(modelScreenHeight, baseToolbarHeight)
+                : Math.max(0.5, Math.min(1.0, targetToolbarHeight / baseToolbarHeight));
 
             if (buttonsContainer) {
                 if (isMobile) {
@@ -781,12 +791,22 @@ MMDManager.prototype._startUIUpdateLoop = function() {
                     buttonsContainer.style.transformOrigin = 'left top';
                     const screenWidth = window.innerWidth;
                     const screenHeight = window.innerHeight;
-                    const targetX = canvasRect.left + visibleRight * 0.8 + visibleLeft * 0.2;
+                    // 站在她外侧（公共函数按她在屏幕哪一半决定左右）
+                    const targetX = toolbarUi && typeof toolbarUi.resolveToolbarLeft === 'function'
+                        ? toolbarUi.resolveToolbarLeft(buttonsContainer, {
+                            left: canvasRect.left + visibleLeft,
+                            right: canvasRect.left + visibleRight
+                        }, screenWidth, scale)
+                        : canvasRect.left + visibleRight * 0.8 + visibleLeft * 0.2;
                     const actualToolbarHeight = baseToolbarHeight * scale;
                     const actualToolbarWidth = 80 * scale;
                     const offsetY = Math.min(modelScreenHeight * 0.1, screenHeight * 0.08);
-                    const targetY = modelCenterY - actualToolbarHeight / 2 - offsetY;
-                    const boundedY = Math.max(20, Math.min(targetY, screenHeight - actualToolbarHeight - 20));
+                    // 锁挂在栏的正下方，是这一列的一部分：居中时按「圆钮加锁」整列的高度算；下边界同样要给锁留位置
+                    const lockReserve = toolbarUi && typeof toolbarUi.getToolbarLockReserve === 'function'
+                        ? toolbarUi.getToolbarLockReserve(scale)
+                        : 0;
+                    const targetY = modelCenterY - (actualToolbarHeight + lockReserve) / 2 - offsetY;
+                    const boundedY = Math.max(20, Math.min(targetY, screenHeight - actualToolbarHeight - 20 - lockReserve));
                     const boundedX = Math.max(0, Math.min(targetX, screenWidth - actualToolbarWidth));
 
                     const rawLeft = parseFloat(buttonsContainer.style.left);
@@ -837,8 +857,12 @@ MMDManager.prototype._startUIUpdateLoop = function() {
                     buttonsContainer.style.opacity = shouldShowButtons ? '1' : '0';
 
                     if (lockIcon && !this._isInReturnState) {
-                        const lockTargetX = canvasRect.left + visibleRight * 0.7 + visibleLeft * 0.3;
-                        const lockTargetY = canvasRect.top + visibleTop * 0.3 + visibleBottom * 0.7;
+                        // 锁挂在圆钮栏正下方（公共函数给位置）；栏的位置还没定时用原来的位置兜底
+                        const lockAnchor = toolbarUi && typeof toolbarUi.resolveLockIconPosition === 'function'
+                            ? toolbarUi.resolveLockIconPosition('mmd', 32 * scale)
+                            : null;
+                        const lockTargetX = lockAnchor ? lockAnchor.left : canvasRect.left + visibleRight * 0.7 + visibleLeft * 0.3;
+                        const lockTargetY = lockAnchor ? lockAnchor.top : canvasRect.top + visibleTop * 0.3 + visibleBottom * 0.7;
 
                         lockIcon.style.transformOrigin = 'center center';
                         lockIcon.style.transform = `scale(${scale})`;

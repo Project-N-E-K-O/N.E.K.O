@@ -899,6 +899,7 @@ const CHARACTER_PROFILE_RESERVED_ROUTE_NAMES = new Set([
     'watch_together',
     'jukebox',
     'theme_studio',
+    'settings_window',
     'static',
     'user_live2d',
     'user_live2d_local',

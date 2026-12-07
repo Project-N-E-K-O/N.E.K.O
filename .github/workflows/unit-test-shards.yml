@@ -249,6 +249,7 @@ jobs:
           node --test tests/frontend/voice_preview.test.cjs
           node --test tests/frontend/voice_recovery.test.cjs
           node --test tests/frontend/computer_use_capture_lifecycle.test.cjs
+          node --test tests/frontend/settings_store.test.cjs tests/frontend/settings_desktop_keys.test.cjs tests/frontend/settings_shell_provider.test.cjs tests/frontend/tts_mute_sync.test.cjs tests/frontend/theme_palettes.test.cjs
           node --test tests/frontend/test_game_voice_control_runtime.js
           node tests/frontend/test_storage_error_messages_runtime.js
           node --test tests/frontend/vrm_guided_facing.test.cjs
