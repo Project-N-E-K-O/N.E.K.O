@@ -318,7 +318,10 @@ class ToolCallingMixin:
         self_marking_names = (self._self_settings_tool_name(), TOOLKIT_TOOL_NAME)
         provisional_entry = None
         if not self._only_looks_up(call.name) and not self._defers_acted_mark(call.name):
-            if call.name in self_marking_names:
+            # Another source's tool under the screen name is provisional too:
+            # the call is void if the built-in retakes the name while the
+            # bubble lights (below), and then it did not act.
+            if call.name in self_marking_names or call.name == "read_current_screen":
                 provisional_entry = object()
                 provisional = getattr(self, "_turn_provisional_acts", None)
                 if not isinstance(provisional, set):
@@ -385,9 +388,19 @@ class ToolCallingMixin:
             # (or skipped) above were for the other tool, so this call is void.
             from main_logic.screen_inspection import failure
 
+            provisional = getattr(self, "_turn_provisional_acts", None)
+            if provisional_entry is not None and isinstance(provisional, set):
+                provisional.discard(provisional_entry)
             rejected = failure(self, "superseded")
             return ToolResult(call_id=call.call_id, name=call.name,
                               output=rejected["output"], is_error=True)
+        if call.name == "read_current_screen" and provisional_entry is not None:
+            # The same tool runs: its provisional mark becomes the turn's, if
+            # that turn has not closed meanwhile (which cleared the entry).
+            provisional = getattr(self, "_turn_provisional_acts", None)
+            if isinstance(provisional, set) and provisional_entry in provisional:
+                provisional.discard(provisional_entry)
+                self._turn_acted_through_tools = True
         if builtin_screen_reader:
             from main_logic.screen_inspection import _owner, failure
 

@@ -1086,6 +1086,9 @@ async def test_a_plugin_tool_under_the_screen_name_takes_the_ordinary_path():
     assert isinstance(result, ToolResult) and not result.is_error, result.output
     assert result.screen_capture_owner is None
     assert calls == []
+    # Another source's tool is an action of the turn, as before.
+    assert manager._turn_acted_through_tools is True
+    assert not getattr(manager, "_turn_provisional_acts", None)
 
 
 @pytest.mark.parametrize("held_first", ["plugin", "builtin"])
@@ -1136,3 +1139,6 @@ async def test_a_screen_name_retaken_while_the_bubble_lights_voids_the_call(held
     assert isinstance(result, ToolResult) and result.is_error
     assert result.output["reason"] == "superseded"
     assert ran == [] and calls == []
+    # Nothing ran, so the call left no "acted" mark on the turn.
+    assert not getattr(manager, "_turn_acted_through_tools", False)
+    assert not getattr(manager, "_turn_provisional_acts", None)
