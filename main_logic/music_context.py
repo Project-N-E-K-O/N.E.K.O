@@ -25,18 +25,19 @@ background, as before.
 
 While that record is live (:func:`music_context_state`: playing or buffering,
 or paused / ended / failed within ``MUSIC_CONTEXT_RECENT_SECONDS``, and the
-player's connection still open), the offline client offers two read-only tools
-on each reply (:func:`music_context_tools`):
+player's connection still open), the toolkit's ``music.status`` action
+(``main_logic.toolkit.music``) reads it:
 
-* ``read_music_state``: the player-confirmed track, state and song mood;
-* ``read_listening_context``: the same plus the avatar's listening expression
-  the page observed right before this text message (bound per reply by
-  :func:`bind_listening_packet`), revalidated when the tool runs.
+* :func:`listening_observation`: the player-confirmed track, state and song
+  mood plus the avatar's listening expression the page observed right before
+  this text message (bound per reply by :func:`bind_listening_packet`),
+  revalidated when the action runs;
+* :func:`music_state_text`: the track, state and mood alone, when that
+  evidence does not hold.
 
-Without a live record neither the tools nor their usage rules (carried in the
-tool descriptions) reach the request. Tool results expire when the reply ends.
-The song mood comes from the classifier's cache only; nothing here waits for a
-classification.
+Without a live record the action reads as unavailable. Its results expire when
+the reply ends. The song mood comes from the classifier's cache only; nothing
+here waits for a classification.
 """
 
 from __future__ import annotations
@@ -78,15 +79,23 @@ def _clean(value: Any, limit: int) -> str:
 def receipt_is_routine(manager: Any, state: str) -> bool:
     """A receipt that only updates the record and is not delivered to the model.
 
-    Only text sessions read the record through the listening tools. A realtime
-    (voice) session has no such tools and keeps getting routine receipts as
-    passive background, folded into its next hot-swap prime as before.
+    Text sessions read the record through the toolkit's ``music.status``,
+    whose result expires with the reply. A realtime (voice) session can call
+    ``music.status`` too, but has no such expiry and no listening packet, so
+    it keeps getting routine receipts as passive background, folded into its
+    next hot-swap prime as before. So does a session without the built-in
+    toolkit.
     """
     if state not in _ROUTINE_STATES:
         return False
     from main_logic.omni_realtime_client import OmniRealtimeClient
 
-    return not isinstance(getattr(manager, "session", None), OmniRealtimeClient)
+    if isinstance(getattr(manager, "session", None), OmniRealtimeClient):
+        return False
+    # Without the built-in toolkit (disabled, or a plugin holds its name)
+    # there is no music.status to read the record with: deliver as before.
+    is_builtin = getattr(manager, "_toolkit_is_builtin", None)
+    return bool(callable(is_builtin) and is_builtin())
 
 
 def record_music_playback(
@@ -114,6 +123,31 @@ def record_music_playback(
         "confirmed_at": time.time(),
     }
     manager._music_playback_websocket = websocket
+    if state in ("ended", "error"):
+        handed = getattr(manager, "_toolkit_music_handed_name", None)
+        # The track the toolkit handed over has finished, failed or been
+        # closed: a later music.stop has nothing of it left to end.
+        if isinstance(handed, str) and _same_track_name(handed, name):
+            manager._toolkit_music_handed_name = None
+
+
+def _cut_utf16(text: str, units: int) -> str:
+    """``text`` cut at ``units`` UTF-16 code units, as JavaScript's ``slice`` cuts it."""
+    # A character split in half is dropped, also when a transport already
+    # replaced the half with U+FFFD.
+    cut = text.encode("utf-16-le", "surrogatepass")[: units * 2].decode("utf-16-le", "ignore")
+    return cut.rstrip("\ufffd")
+
+
+def _same_track_name(handed: str, reported: str) -> bool:
+    # The player cuts the raw name it was handed at 120 UTF-16 units
+    # (music_ui.js); the receipt is then whitespace-collapsed here. Cut the
+    # handed name the same way so both sides compare alike.
+    def _norm(text: str) -> str:
+        return " ".join(text.split()).casefold()
+
+    reported_text = _norm(_cut_utf16(reported, 120))
+    return bool(reported_text) and _norm(_cut_utf16(handed, 120)) == reported_text
 
 
 def adopt_music_playback_connection(manager: Any, websocket: Any) -> None:
@@ -177,7 +211,7 @@ def _state_lines(state: dict, text: dict, now: float) -> list[str]:
 
 
 def music_state_text(manager: Any, *, now: Optional[float] = None) -> str:
-    """The ``read_music_state`` result, or "" when there is no live record."""
+    """The track, state and song mood, or "" when there is no live record."""
     from config.prompts.prompts_music_context import get_music_context_text
     from utils.tokenize import truncate_to_tokens
 
@@ -192,7 +226,7 @@ def music_state_text(manager: Any, *, now: Optional[float] = None) -> str:
 
 
 def listening_observation(manager: Any, packet: Any, *, now: Optional[float] = None) -> str:
-    """The ``read_listening_context`` result, or "" when the evidence does not hold.
+    """The listening observation, or "" when the evidence does not hold.
 
     The packet must belong to this character and to the track the player is
     playing right now, and be captured after that state was confirmed and
@@ -274,40 +308,6 @@ def reset_listening_packet(token: contextvars.Token) -> None:
     _listening_packet.reset(token)
 
 
-def music_context_tools(manager: Any) -> tuple:
-    """The two read-only tools while the record is live, else ()."""
-    if music_context_state(manager) is None:
-        return ()
-    from config.prompts.prompts_music_context import (
-        LISTENING_CONTEXT_TOOL_DESCRIPTION,
-        LISTENING_CONTEXT_TOOL_NAME,
-        MUSIC_STATE_TOOL_DESCRIPTION,
-        MUSIC_STATE_TOOL_NAME,
-        music_prompt_locale,
-    )
-    from main_logic.omni_offline_client import ContextTool
-    from main_logic.tool_calling import ToolDefinition
-
-    lang = music_prompt_locale(_language(manager))
-
-    def read_state() -> dict:
-        text = music_state_text(manager)
-        return {"observation": text} if text else {"status": "unavailable"}
-
-    def read_listening() -> dict:
-        text = listening_observation(manager, _listening_packet.get())
-        return {"observation": text} if text else {"status": "unavailable"}
-
-    no_arguments = {"type": "object", "properties": {}}
-    return (
-        ContextTool(ToolDefinition(
-            name=MUSIC_STATE_TOOL_NAME,
-            description=MUSIC_STATE_TOOL_DESCRIPTION[lang],
-            parameters=no_arguments,
-        ), read_state),
-        ContextTool(ToolDefinition(
-            name=LISTENING_CONTEXT_TOOL_NAME,
-            description=LISTENING_CONTEXT_TOOL_DESCRIPTION[lang],
-            parameters=dict(no_arguments),
-        ), read_listening),
-    )
+def current_listening_packet() -> Optional[dict]:
+    """The listening packet bound to the running reply, or None."""
+    return _listening_packet.get()

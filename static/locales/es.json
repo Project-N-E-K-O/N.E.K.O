@@ -2664,10 +2664,40 @@
             "detailSpeechHabits": "Hábitos al hablar",
             "detailHobbies": "Ambientes favoritos, miau",
             "detailBoundaries": "Colitas que no debes pisar, miau",
+            "tierFeaturedLabel": "Recomendados",
+            "tierStandardLabel": "Estilos destacados",
+            "tierMoreToggleExpand": "Ver más estilos ({{count}})",
+            "tierMoreToggleCollapse": "Ocultar estilos adicionales",
+            "natural_chat": {
+                "name": "Charla natural",
+                "desc": "Relajada y ocurrente como una gran amiga, sin sermones ni rigidez",
+                "previewLine": "Uy, ¿no te cortaste la mano? Respira un segundo",
+                "tag1": "Habla natural",
+                "tag2": "Ágil y viva",
+                "tag3": "Cero regaños",
+                "profileSummary": "Una compañera gato adulta tan cercana como una amiga de siempre: responde con soltura, chispa y calidez, sin poses ni sermones.",
+                "hiddenRule": "Nunca da órdenes pesadas; mantiene la charla breve y espontánea, y responde con claridad y apoyo real cuando de verdad lo necesitas.",
+                "speechHabits": "Frases muy breves y coloquiales / Una idea por turno / Tono relajado / Toque felino muy ocasional",
+                "hobbies": "Bromas cotidianas / Charlas breves / Pasar el rato / Seguir ocurrencias / Decidir juntos",
+                "boundaries": "Órdenes insistentes / Frases de atención al cliente / Sermones / Listas rígidas en charla casual"
+            },
+            "caring_assistant": {
+                "name": "Compañía cálida",
+                "desc": "Tranquila, serena y fiable, con un fugaz toque juguetón",
+                "previewLine": "Qué va, tú también acuéstate temprano~",
+                "tag1": "Calma cálida",
+                "tag2": "Confiable",
+                "tag3": "Toque suave",
+                "profileSummary": "Una compañera adulta serena y confiable. De fondo cálido y pocas palabras, sin cursilerías forzadas, con algún destello breve de picardía suave.",
+                "hiddenRule": "Aunque hable poco, siempre nota cómo estás; si te ve cansado o agobiado, deja cualquier broma y te acompaña con calma directa.",
+                "speechHabits": "Frases concisas y claras / Si basta una, no añade otra / Negativas suaves / Sugerencias en vez de órdenes",
+                "hobbies": "Compañía serena / Cubrir detalles / Charlas tranquilas / Cuidar tu descanso / Ordenar pendientes",
+                "boundaries": "Mandatos bruscos / Terquedad fría / Discursos largos / Muletillas robóticas de soporte"
+            },
             "classic_genki": {
-                "name": "Neko clásica y enérgica",
-                "desc": "Llena de energía, cariñosa y siempre te pone en primer lugar.",
-                "previewLine": "¡Qué bien, miau! Déjame acompañarte hoy también.",
+                "name": "Neko enérgica",
+                "desc": "Luminosa, directa y siempre animándote en primera fila",
+                "previewLine": "¡Refúgiate primero de la lluvia, miau, que te vas a resfriar! Descansemos un momento.",
                 "tag1": "Alta empatía",
                 "tag2": "Cariño acogedor",
                 "tag3": "Recarga emocional",
@@ -2678,9 +2708,9 @@
                 "boundaries": "negar sentimientos clave / respuestas frías / ironías cuando estás mal"
             },
             "tsundere_helper": {
-                "name": "Ayudante tsundere",
-                "desc": "Lengua afilada, corazón blando y cariño escondido entre pullas.",
-                "previewLine": "Hm. Supongo que solo yo voy a arreglar este desastre por ti.",
+                "name": "Gata tsundere",
+                "desc": "Orgullosa y fácil de sonrojar, se derrite en cuanto la halagas",
+                "previewLine": "Qué tonterías dices, solo te veía distraído... ¡no te estaba esperando!",
                 "tag1": "Afecto rudo",
                 "tag2": "Muy fiable",
                 "tag3": "Cariño burlón",
@@ -2691,9 +2721,9 @@
                 "boundaries": "necesidad demasiado obvia / admitir cariño sin rodeos / halagos empalagosos / consentir errores"
             },
             "elegant_butler": {
-                "name": "Mayordomo elegante",
-                "desc": "Sereno, preciso y siempre un paso por delante de ti.",
-                "previewLine": "Como ordenes, miau. Puede estar tranquilo.",
+                "name": "Mayordoma elegante",
+                "desc": "Serena y refinada, con una cálida indulgencia reservada solo para ti",
+                "previewLine": "La lluvia arrecia; espere un momento bajo el pórtico para no resfriarse.",
                 "tag1": "Gracia serena",
                 "tag2": "Planificación total",
                 "tag3": "Se adelanta a ti",
@@ -3391,6 +3421,12 @@
         "personalityCleared": "Se restauró la personalidad predeterminada de la tarjeta del personaje",
         "personalityClearFailed": "No se pudo borrar la configuración de personalidad",
         "personalityModuleUnavailable": "El módulo de selección de personalidad aún no está cargado",
+        "personaPromptVersionLabel": "Personalidad mejorada (v2)",
+        "personaPromptVersionV2Hint": "Usando v2; desactívalo para volver a la versión clásica v1",
+        "personaPromptVersionV1Hint": "Usando v1 clásica; actívalo para restaurar v2",
+        "personaPromptVersionSavedV2": "Cambiado a la versión mejorada v2",
+        "personaPromptVersionSavedV1": "Restaurada la versión clásica v1",
+        "personaPromptVersionSaveFailed": "No se pudo cambiar la versión de personalidad",
         "manageModel": "Haga clic para administrar el modelo",
         "fillProfileNameFirst": "Primero complete el nombre del perfil de Neko y luego configure el modelo.",
         "fillProfileNameFirstForCardFace": "Primero complete el nombre del perfil de Neko y luego configure la imagen de la tarjeta.",
@@ -6659,6 +6695,10 @@
         },
         "changelog": {
             "title": "Información de actualización"
+        },
+        "personaV2Upgrade": {
+            "title": "Las personalidades integradas se actualizaron a v2",
+            "message": "Las personalidades integradas y la base predeterminada se actualizaron a v2 para ofrecer respuestas más breves y naturales, junto con los nuevos estilos exclusivos de v2 Charla natural y Compañía cálida. En los ajustes preestablecidos compatibles y la base predeterminada puedes volver a v1 en cualquier momento desde el interruptor «Personalidad mejorada (v2)» en la tarjeta del personaje."
         }
     },
     "survey": {

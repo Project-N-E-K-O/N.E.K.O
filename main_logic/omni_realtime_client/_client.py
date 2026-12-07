@@ -145,6 +145,9 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
             base_url=base_url,
             livestream_mode=bool(livestream_mode),
         )
+        # Kept for the silence-timeout notice, so it names the cause this client
+        # timed out on (see _enable_silence_timeout below).
+        self._effective_api_type = _effective_api_type
         self._realtime_dialect = resolve_realtime_dialect(
             _effective_api_type,
             self.model,
@@ -597,6 +600,8 @@ class OmniRealtimeClient(_ToolingMixin, _AudioMixin, _TransportMixin, _ResponseM
         # signal_user_activity_end) could content-match a lingering — already
         # succeeded — proactive handler and wrongly re-enqueue its cb.
         self._proactive_inject_awaiting_outcome = False
+        # Host speech id of the latest proactive inject (main_logic/core/tool_calling.py).
+        self._proactive_inject_turn_id: str | None = None
         self._proactive_inject_outcome_token: Optional[str] = None
         self._gemini_proactive_outcome: Optional[tuple] = None
         # The task currently parked inside Gemini's proactive SDK send. A new

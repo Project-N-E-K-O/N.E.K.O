@@ -532,6 +532,12 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
         if isinstance(raw_write_gen, int) and not isinstance(raw_write_gen, bool)
         else None
     )
+    raw_turn_serial = event.get("user_turn_serial")
+    user_turn_serial = (
+        raw_turn_serial
+        if isinstance(raw_turn_serial, int) and not isinstance(raw_turn_serial, bool)
+        else None
+    )
     try:
         host = await ready_host()
         result = await host.check_turn(
@@ -544,6 +550,8 @@ async def _handle_turn_check_request(event: Dict[str, Any]) -> None:
             external_intent=external_intent,
             event_id=event_id or None,
             settings_write_generation=settings_write_generation,
+            user_turn_serial=user_turn_serial,
+            builtin_toolkit=event.get("builtin_toolkit") is not False,
         )
         logger.info(
             "[TurnCheck] lanlan=%s verdict=%s scope=%s skipped=%s action=%s model_calls=%d",

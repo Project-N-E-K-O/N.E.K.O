@@ -40,7 +40,7 @@ TIER_TURN_CHECK = "turn_check"
 TURN_CHECK_NONE_WEIGHT = 0.75
 
 # Valid canonical scopes for non-"none" verdicts.
-_SCOPE_ANNOTATION_RE = re.compile(r"^(settings|external|both)(?:\s*[(（:：-][^|/]*)?$")
+_SCOPE_ANNOTATION_RE = re.compile(r"^(settings|external|builtin|both)(?:\s*[(（:：-][^|/]*)?$")
 
 _EMBEDDED_OBJECT_RE = re.compile(r"\{[^{}]*(?:\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}[^{}]*)*\}")
 _OPENING_FENCE_RE = re.compile(r"\A```[A-Za-z0-9_-]*[ \t]*\r?\n?")
@@ -56,7 +56,7 @@ class TurnVerdict:
     # The action the turn was about, in one sentence; empty for "none".
     task: str = ""
     model_calls: int = 0
-    # Normalized scope: "settings", "external", "both", or "" when kind == "none".
+    # Normalized scope: "settings", "external", "builtin", "both", or "" when kind == "none".
     scope: str = ""
     # Raw parsed scope returned by the model before defaulting/guarding ("" if absent/invalid).
     raw_scope: str = ""
@@ -264,6 +264,26 @@ def looks_like_settings_request(user_text: str, reply_text: str = "") -> bool:
     if not combined:
         return False
     return any(pattern.search(combined) for pattern in _SettingCues.gate())
+
+
+_builtin_cues: list[re.Pattern[str]] | None = None
+
+
+def _builtin_cue_patterns() -> list[re.Pattern[str]]:
+    global _builtin_cues
+    if _builtin_cues is None:
+        from config.prompts.prompts_toolkit import TOOLKIT_TURN_CHECK_CUES
+
+        _builtin_cues = _compile_cue_table(TOOLKIT_TURN_CHECK_CUES)
+    return _builtin_cues
+
+
+def looks_like_builtin_request(user_text: str, reply_text: str = "") -> bool:
+    """Zero-token pre-gate: whether this turn may be about something she can do herself (the toolkit)."""
+    combined = "\n".join(part for part in (str(user_text or "").strip(), str(reply_text or "").strip()) if part)
+    if not combined:
+        return False
+    return any(pattern.search(combined) for pattern in _builtin_cue_patterns())
 
 
 def looks_like_strict_neko_setting(user_text: str, task: str = "") -> bool:

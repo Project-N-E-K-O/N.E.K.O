@@ -1598,6 +1598,17 @@ async def _handle_agent_event(event: dict):
             )
             return
 
+        if event_type == "builtin_turn_check":
+            from main_logic.toolkit.turn_check import handle_builtin_turn_check_event
+
+            _spawn_self_settings_turn_check_task(
+                handle_builtin_turn_check_event(
+                    event,
+                    session_manager_getter=_get_session_manager,
+                )
+            )
+            return
+
         if event_type == "voice_bridge_result":
             event_id = str(event.get("event_id") or "")
             logger.debug(

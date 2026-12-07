@@ -2574,7 +2574,7 @@ class CoreConfigMixin:
                 return API_PROTOCOL_DEFAULT
 
             def _assist() -> str:
-                return _on_endpoint(core_config.get('assistApi'), [core_config.get('OPENROUTER_URL')])
+                return _on_assist_endpoint(effective_url)
 
             def _core() -> str:
                 core_key = str(core_config.get('CORE_API_TYPE') or '').strip()
@@ -2582,6 +2582,11 @@ class CoreConfigMixin:
                 if not isinstance(core_profile, dict):
                     return API_PROTOCOL_DEFAULT
                 candidates = self._provider_url_candidates(core_profile, 'OPENROUTER_URL', 'OPENROUTER_URLS')
+                # On the profile's own address no rewrite is needed (each one can log a
+                # livestream warning); the mainland, non-livestream route stops here.
+                direct = _on_endpoint(core_key, candidates)
+                if direct != API_PROTOCOL_DEFAULT:
+                    return direct
                 # The free profile's lanlan.tech address reaches the slot rewritten for the
                 # user's route (lanlan.app overseas, the livestream prefix): those are still
                 # the core provider's own endpoint. Other hosts are left as they are.
@@ -2589,7 +2594,7 @@ class CoreConfigMixin:
                     self._adjust_free_api_url(str(c or ''), True, non_mainland=overseas)
                     for c in candidates for overseas in (False, True)
                 ]
-                return _on_endpoint(core_key, [*candidates, *routed])
+                return _on_endpoint(core_key, routed)
 
             def _from_fallback() -> str:
                 fallback_type = model_type_mapping.get(target_model_type, {}).get('fallback_type')
@@ -2655,10 +2660,38 @@ class CoreConfigMixin:
         })
 
         def _on_assist_endpoint(url: object) -> str:
-            """The assist provider's key while ``url`` is the assist provider's URL."""
+            """The assist provider's key while ``url`` is the assist provider's URL.
+
+            Counterpart of ``_core()``, which takes the profile's own addresses and
+            their route-rewritten forms. OPENROUTER_URL already is the rewritten form,
+            so add the profile's own address where the rewrite changes it (the free
+            ``lanlan.tech`` host): the agent tiers stay there (AGENT_TIER_URL_KEYS
+            exemption in get_core_config) and it is still the assist provider's.
+            """
             assist_key = str(core_config.get('assistApi') or '').strip()
-            assist_url = str(core_config.get('OPENROUTER_URL') or '').strip()
-            if assist_key and assist_url and same_endpoint(str(url or '').strip(), assist_url):
+            url = str(url or '').strip()
+            if not (assist_key and url):
+                return ''
+
+            def _region_rewritten(candidate: str) -> bool:
+                # Host match, as in _adjust_free_api_url (only lanlan.tech is rewritten).
+                try:
+                    host = (urlparse(candidate).hostname or '').lower()
+                except ValueError:
+                    return False
+                return any(host == h or host.endswith('.' + h) for h in self._REGION_HOSTS_RAW)
+
+            endpoints = [core_config.get('OPENROUTER_URL')]
+            assist_profile = get_assist_api_profiles().get(assist_key)
+            if isinstance(assist_profile, dict):
+                endpoints.extend(
+                    c for c in self._provider_url_candidates(assist_profile, 'OPENROUTER_URL', 'OPENROUTER_URLS')
+                    if _region_rewritten(c)
+                )
+            if any(
+                str(endpoint or '').strip() and same_endpoint(url, str(endpoint))
+                for endpoint in endpoints
+            ):
                 return assist_key
             return ''
 

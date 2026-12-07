@@ -726,6 +726,11 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     addFieldArea.appendChild(addFieldBtn);
     form.appendChild(addFieldArea);
 
+    const V2_ONLY_PERSONA_PRESETS = {
+        natural_chat: true,
+        caring_assistant: true,
+    };
+
     function readCharacterPersonalitySelection(characterData) {
         const reserved = characterData && typeof characterData === 'object' ? characterData['_reserved'] : null;
         const override = reserved && typeof reserved === 'object' ? reserved['persona_override'] : null;
@@ -746,11 +751,36 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 displayName = fallbackName;
             }
         }
+        const meta = form._personaVersionMeta && typeof form._personaVersionMeta === 'object'
+            ? form._personaVersionMeta
+            : null;
+        const isV2OnlyPreset = !!(hasOverride && V2_ONLY_PERSONA_PRESETS[presetId]);
+        const rawOverrideVersion = override && typeof override === 'object'
+            ? String(override.prompt_version || '').trim().toLowerCase()
+            : '';
+        const rawBaseVersion = reserved && typeof reserved === 'object'
+            ? String(reserved.persona_prompt_version || '').trim().toLowerCase()
+            : '';
+        const fallbackPromptVersion = isV2OnlyPreset
+            ? 'v2'
+            : ((hasOverride ? rawOverrideVersion : rawBaseVersion) === 'v1' ? 'v1' : 'v2');
+        const promptVersion = meta && (meta.promptVersion === 'v1' || meta.promptVersion === 'v2')
+            ? (isV2OnlyPreset ? 'v2' : meta.promptVersion)
+            : fallbackPromptVersion;
+        const hasVersionMeta = !!meta;
+        const hasCustomSystemPrompt = meta ? Boolean(meta.hasCustomSystemPrompt) : false;
+        const supportsV1Fallback = meta
+            ? Boolean(meta.supportsV1Fallback)
+            : (!hasCustomSystemPrompt && !isV2OnlyPreset);
         return {
             hasOverride,
             presetId,
             profile,
             displayName: displayName,
+            promptVersion,
+            supportsV1Fallback,
+            hasCustomSystemPrompt,
+            hasVersionMeta,
         };
     }
 
@@ -758,6 +788,28 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         const reserved = cat['_reserved'] && typeof cat['_reserved'] === 'object'
             ? cat['_reserved']
             : (cat['_reserved'] = {});
+        if (selection && typeof selection === 'object') {
+            const normalizedVersion = String(selection.prompt_version || '').trim().toLowerCase() === 'v1'
+                ? 'v1'
+                : 'v2';
+            const hasMetaFields = (
+                typeof selection.supports_v1_fallback === 'boolean'
+                || typeof selection.has_custom_system_prompt === 'boolean'
+                || typeof selection.prompt_version === 'string'
+            );
+            if (hasMetaFields) {
+                form._personaVersionMeta = {
+                    promptVersion: normalizedVersion,
+                    supportsV1Fallback: typeof selection.supports_v1_fallback === 'boolean'
+                        ? selection.supports_v1_fallback
+                        : !V2_ONLY_PERSONA_PRESETS[String(selection.preset_id || '').trim()],
+                    hasCustomSystemPrompt: Boolean(selection.has_custom_system_prompt),
+                };
+            }
+            if (selection.mode !== 'override' && typeof selection.prompt_version === 'string') {
+                reserved['persona_prompt_version'] = normalizedVersion;
+            }
+        }
         if (!selection || selection.mode !== 'override') {
             delete reserved['persona_override'];
             if (!Object.keys(reserved).length) {
@@ -770,6 +822,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             preset_id: String(selection.preset_id || '').trim(),
             source: String(selection.source || '').trim(),
             selected_at: String(selection.selected_at || '').trim(),
+            prompt_version: String(selection.prompt_version || '').trim().toLowerCase() === 'v1' ? 'v1' : 'v2',
             profile: selection.profile && typeof selection.profile === 'object'
                 ? { ...selection.profile }
                 : {},
@@ -843,6 +896,44 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
         + (window.t ? window.t('character.personalityClear') : '恢复默认') + '</span>';
     form._personalitySyncSequence = 0;
     form._personalityUpdateEventSeq = 0;
+    form._lastCommittedPersonalitySyncSeq = 0;
+    form._personalitySyncFailed = false;
+
+    // 人设版本滑钮（默认 v2，支持为老预设和默认底板角色一键切回原版 v1）
+    const promptVersionRow = document.createElement('div');
+    promptVersionRow.className = 'field-row-wrapper persona-prompt-version-row';
+    promptVersionRow.dataset.testid = 'character-persona-prompt-version-row';
+
+    const promptVersionLabel = document.createElement('label');
+    promptVersionLabel.className = 'persona-prompt-version-label';
+    promptVersionLabel.dataset.i18n = 'character.personaPromptVersionLabel';
+    promptVersionLabel.textContent = window.t ? window.t('character.personaPromptVersionLabel') : '新版人设（v2）';
+    promptVersionLabel.style.fontSize = '1rem';
+
+    const promptVersionControlWrap = document.createElement('div');
+    promptVersionControlWrap.className = 'field-row persona-prompt-version-control';
+
+    const promptVersionHint = document.createElement('span');
+    promptVersionHint.className = 'persona-prompt-version-hint';
+    promptVersionHint.dataset.testid = 'character-persona-prompt-version-hint';
+
+    const promptVersionChoice = document.createElement('label');
+    promptVersionChoice.className = 'character-chat-sync-choice persona-prompt-version-choice';
+    const promptVersionToggle = document.createElement('input');
+    promptVersionToggle.type = 'checkbox';
+    promptVersionToggle.className = 'persona-prompt-version-toggle';
+    promptVersionToggle.setAttribute('role', 'switch');
+    promptVersionToggle.id = form.id + '-persona-prompt-version';
+    promptVersionToggle.dataset.testid = 'character-persona-prompt-version-toggle';
+    promptVersionLabel.htmlFor = promptVersionToggle.id;
+    const promptVersionTrack = document.createElement('span');
+    promptVersionTrack.className = 'character-chat-sync-track';
+    promptVersionTrack.setAttribute('aria-hidden', 'true');
+    promptVersionChoice.append(promptVersionToggle, promptVersionTrack);
+
+    promptVersionControlWrap.append(promptVersionHint, promptVersionChoice);
+    promptVersionRow.append(promptVersionLabel, promptVersionControlWrap);
+
     function refreshPersonalityDisplay() {
         const currentPersonality = readCharacterPersonalitySelection(cat);
         if (currentPersonality.hasOverride) {
@@ -855,7 +946,145 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 : '跟随角色卡默认设定';
         }
         personalityClearBtn.disabled = !currentPersonality.hasOverride;
+
+        const shouldShowVersionToggle = !isNew
+            && currentPersonality.hasVersionMeta
+            && !currentPersonality.hasCustomSystemPrompt
+            && Boolean(currentPersonality.supportsV1Fallback);
+        promptVersionRow.hidden = !shouldShowVersionToggle;
+        const isV2 = currentPersonality.promptVersion !== 'v1';
+        promptVersionToggle.checked = isV2;
+        const labelText = window.t ? window.t('character.personaPromptVersionLabel') : '新版人设（v2）';
+        promptVersionLabel.textContent = labelText;
+        promptVersionToggle.setAttribute('aria-label', labelText);
+        promptVersionHint.textContent = isV2
+            ? (window.t ? window.t('character.personaPromptVersionV2Hint') : '当前使用新版 v2，关闭可切回原版 v1')
+            : (window.t ? window.t('character.personaPromptVersionV1Hint') : '当前使用原版 v1，开启可恢复新版 v2');
     }
+
+    async function resyncPromptVersionFromServer() {
+        const resyncSeq = (form._personalitySyncSequence || 0) + 1;
+        form._personalitySyncSequence = resyncSeq;
+        try {
+            const resp = await fetch(`/api/characters/character/${encodeURIComponent(name)}/persona-prompt-version`, {
+                cache: 'no-store',
+            });
+            const data = await resp.json();
+            if (!resp.ok || !data || !data.success || !data.selection) {
+                throw new Error(data && data.error ? data.error : `Request failed: ${resp.status}`);
+            }
+            if (form._personalitySyncSequence !== resyncSeq) {
+                return true;
+            }
+            form._lastCommittedPersonalitySyncSeq = resyncSeq;
+            form._personalitySyncFailed = false;
+            applyCharacterPersonalitySelection(data.selection);
+            if (isPersonalityPanelAlive() && form.isConnected) {
+                refreshPersonalityDisplay();
+            }
+            return true;
+        } catch (resyncError) {
+            console.warn('重新拉取人设版本状态失败:', resyncError);
+            if (form._personalitySyncSequence === resyncSeq) {
+                form._personalitySyncFailed = true;
+            }
+            return false;
+        }
+    }
+
+    promptVersionToggle.addEventListener('change', async function () {
+        if (!name || isNew || promptVersionToggle.disabled) {
+            return;
+        }
+        const targetVersion = promptVersionToggle.checked ? 'v2' : 'v1';
+        const previousChecked = !promptVersionToggle.checked;
+        const syncSequence = (form._personalitySyncSequence || 0) + 1;
+        form._personalitySyncSequence = syncSequence;
+        promptVersionToggle.disabled = true;
+        let serverRejected = false;
+        try {
+            const currentLang = (window.i18n && typeof window.i18n.language === 'string')
+                ? window.i18n.language
+                : '';
+            const response = await fetch(
+                `/api/characters/character/${encodeURIComponent(name)}/persona-prompt-version`,
+                {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        prompt_version: targetVersion,
+                        i18n_language: currentLang,
+                    }),
+                }
+            );
+            const result = await response.json();
+            if (!response.ok || !result.success) {
+                serverRejected = true;
+                throw new Error(result && result.error ? result.error : `Request failed: ${response.status}`);
+            }
+            if (form._personalitySyncSequence !== syncSequence) {
+                return;
+            }
+            form._lastCommittedPersonalitySyncSeq = syncSequence;
+            form._personalitySyncFailed = false;
+            applyCharacterPersonalitySelection(result.selection);
+            if (isPersonalityPanelAlive() && form.isConnected) {
+                refreshPersonalityDisplay();
+            }
+            if (typeof loadCharacterCards === 'function') {
+                loadCharacterCards().catch(e => console.warn('刷新角色列表失败:', e));
+            }
+            const toastKey = targetVersion === 'v2'
+                ? 'character.personaPromptVersionSavedV2'
+                : 'character.personaPromptVersionSavedV1';
+            const toastFallback = targetVersion === 'v2'
+                ? '已切换至新版 v2 人设'
+                : '已切回原版 v1 人设';
+            showMessage(window.t ? window.t(toastKey) : toastFallback, 'success');
+            if (window.nekoCharacterProfileSync) {
+                try {
+                    await window.nekoCharacterProfileSync.afterSave(name);
+                } catch (syncError) {
+                    console.warn('同步人设版本变更失败:', syncError);
+                    showMessage(
+                        window.t ? window.t('chatSync.profileSaveFailed') : '人设同步未完成，本机保存与两份版本均保留。',
+                        'warning'
+                    );
+                }
+            }
+        } catch (e) {
+            console.error('切换人设版本失败:', e);
+            if (form._personalitySyncSequence !== syncSequence) {
+                if (form._personalitySyncFailed) {
+                    await resyncPromptVersionFromServer();
+                } else if (
+                    form._lastCommittedPersonalitySyncSeq === form._personalitySyncSequence
+                    && isPersonalityPanelAlive()
+                    && form.isConnected
+                ) {
+                    refreshPersonalityDisplay();
+                }
+                return;
+            }
+            if (serverRejected) {
+                promptVersionToggle.checked = previousChecked;
+            } else {
+                // Network/transport failure: server commit outcome is unknown.
+                // Re-read authoritative server state instead of snapping back to stale cache.
+                form._personalitySyncFailed = true;
+                await resyncPromptVersionFromServer();
+            }
+            if (typeof showAlert === 'function') {
+                await showAlert(window.t ? window.t('character.personaPromptVersionSaveFailed') : '切换人设版本失败');
+            }
+        } finally {
+            if (promptVersionToggle.isConnected) {
+                promptVersionToggle.disabled = false;
+            }
+        }
+    });
+
+    refreshPersonalityDisplay();
     personalityClearBtn.disabled = !personalitySelection.hasOverride;
     personalityClearBtn.addEventListener('click', async function () {
         if (!name || personalityClearBtn.disabled) {
@@ -873,6 +1102,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             }
             const commitSeq = (form._personalitySyncSequence || 0) + 1;
             form._personalitySyncSequence = commitSeq;
+            form._lastCommittedPersonalitySyncSeq = commitSeq;
+            form._personalitySyncFailed = false;
             applyCharacterPersonalitySelection(result.selection);
             if (isPersonalityPanelAlive() && form.isConnected) {
                 refreshPersonalityDisplay();
@@ -902,6 +1133,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             }
         } catch (e) {
             console.error('清除人格设定失败:', e);
+            form._personalitySyncFailed = true;
             if (typeof showAlert === 'function') {
                 await showAlert(window.t ? window.t('character.personalityClearFailed') : '清除人格设定失败');
             }
@@ -909,6 +1141,7 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
     });
     personalityWrapper.appendChild(personalityClearBtn);
     form.appendChild(personalityWrapper);
+    form.appendChild(promptVersionRow);
 
     // Language is a conversation behavior preference, so it sits between
     // personality and voice rather than among the editable character-card fields.
@@ -1134,6 +1367,8 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 if (form._personalitySyncSequence !== syncSequence) {
                     return;
                 }
+                form._lastCommittedPersonalitySyncSeq = syncSequence;
+                form._personalitySyncFailed = false;
                 applyCharacterPersonalitySelection(result.selection);
                 if (isPersonalityPanelAlive() && form.isConnected) {
                     refreshPersonalityDisplay();
@@ -1143,10 +1378,35 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
                 }
             } catch (e) {
                 console.warn('刷新人格设定展示失败:', e);
+                if (form._personalitySyncSequence === syncSequence) {
+                    form._personalitySyncFailed = true;
+                }
             }
         };
         form._characterPersonalityUpdateHandler = handleCharacterPersonalityUpdated;
         window.addEventListener('neko:character-personality-updated', handleCharacterPersonalityUpdated);
+
+        // 打开面板时拉取权威 persona-prompt-version 状态（含 supports_v1_fallback 与 custom system_prompt 判定）
+        const initialHydrateSeq = (form._personalitySyncSequence || 0);
+        fetch(`/api/characters/character/${encodeURIComponent(name)}/persona-prompt-version`, {
+            cache: 'no-store',
+        })
+            .then(resp => resp.json().then(data => ({ ok: resp.ok, data })))
+            .then(({ ok, data }) => {
+                if (!ok || !data || !data.success || !data.selection) {
+                    return;
+                }
+                if ((form._personalitySyncSequence || 0) !== initialHydrateSeq) {
+                    return;
+                }
+                form._lastCommittedPersonalitySyncSeq = initialHydrateSeq;
+                form._personalitySyncFailed = false;
+                applyCharacterPersonalitySelection(data.selection);
+                if (isPersonalityPanelAlive() && form.isConnected) {
+                    refreshPersonalityDisplay();
+                }
+            })
+            .catch(() => { /* Keep optimistic local display on transient load errors. */ });
     }
 
     // 绑定变化监听以显隐保存/取消按钮（新建猫娘始终显示）
@@ -1156,6 +1416,9 @@ function buildCatgirlDetailForm(name, rawData, isNew, container) {
             if (cancelButton) cancelButton.style.display = '';
         }
         form.querySelectorAll('input, textarea, select:not(.conversation-language-select)').forEach(input => {
+            if (input.classList && input.classList.contains('persona-prompt-version-toggle')) {
+                return;
+            }
             input.addEventListener('change', showCatgirlActionButtons);
             if (input.type === 'text' || input.tagName === 'TEXTAREA') {
                 input.addEventListener('input', showCatgirlActionButtons);

@@ -102,6 +102,7 @@ class StreamingMixin:
                 "details": {"wait_time": time_left}
             })))
             turn_end_msg = {'type': 'system', 'data': 'turn end'}
+            self._note_turn_toolkit_state(turn_end_msg)
             if self._close_turn_tool_state():
                 turn_end_msg['acted_through_tools'] = True
             self.sync_message_queue.put(turn_end_msg)
@@ -1122,7 +1123,7 @@ class StreamingMixin:
                                 reply_tail_registry.prepare_reply(self, reply_turn, user_text=record_data)
                             observation_token = _reply_observation_owner.set(reply_turn)
                             # The page's listening observation for this message,
-                            # read only if the reply calls read_listening_context.
+                            # read only if the reply calls toolkit music.status.
                             listening_token = bind_listening_packet(message)
                             try:
                                 await self.session.stream_text(data, **stream_text_kwargs)

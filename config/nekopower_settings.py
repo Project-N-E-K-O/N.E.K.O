@@ -106,6 +106,11 @@ SELF_SETTINGS_TURN_CHECK_TTL_SECONDS = 60.0
 """Maximum wall-clock age of a queued self-settings turn-check handoff or
 external fallback before it is dropped as stale."""
 
+TOOLKIT_TURN_CHECK_TTL_SECONDS = 60.0
+"""How long the post-turn check of something she can do herself (the
+``builtin`` scope) stays good: past it no follow-up wakes her, and the
+follow-up turn may use the toolkit only within it."""
+
 SELF_SETTINGS_CLAIMED_DONE_RECENT_SECONDS = 120.0
 """Maximum age of an applied self-settings ledger record that satisfies a
 ``claimed_done`` turn check without flagging a missing change."""

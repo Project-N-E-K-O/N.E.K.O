@@ -29,7 +29,6 @@ from websockets import exceptions as web_exceptions
 from fastapi import WebSocket, WebSocketDisconnect
 from main_logic.omni_realtime_client import OmniRealtimeClient
 from main_logic.omni_offline_client import OmniOfflineClient
-from main_logic.music_context import music_context_tools
 from main_logic.session_state import session_reply_in_progress
 from main_logic.provider_failure_signals import (
     CODES_REQUIRING_MSG_DETAIL,
@@ -162,11 +161,23 @@ class LifecycleMixin:
             # chat window leaves mgr.websocket pointing at the dead socket until
             # that disconnect's voice handover repoints it, and the silence
             # timeout can fire inside exactly that window.
+            def _timeout_session_current() -> bool:
+                # Re-evaluated after each await below: nothing here holds self.lock.
+                return expected_session is None or (
+                    expected_session is self.session
+                    or expected_session is self.pending_session
+                )
+
             session_for_reason = expected_session or self.session or self.pending_session
+            # The type the session itself enabled the timeout on (the realtime
+            # client still reads an empty type on the lanlan route as free), so
+            # the notice names the same cause. No model-name check of its own here.
             timeout_api_type = str(
-                getattr(session_for_reason, "_api_type", "") or getattr(self, "core_api_type", "") or ""
+                getattr(session_for_reason, "_effective_api_type", "")
+                or getattr(session_for_reason, "_api_type", "")
+                or getattr(self, "core_api_type", "")
+                or ""
             ).lower()
-            # The free service by its type only, never by "free" in the model name.
             is_free_timeout = timeout_api_type == "free"
             timeout_reason_code = (
                 "free_api_silence_timeout" if is_free_timeout else "silence_timeout"
@@ -194,7 +205,15 @@ class LifecycleMixin:
                 "api_type": timeout_api_type,
                 "message": f"{self.lanlan_name}检测到长时间无语音输入，已自动关闭麦克风"
             }
-            if self.websocket and hasattr(self.websocket, 'client_state') and self.websocket.client_state == self.websocket.client_state.CONNECTED:
+            # The toast above awaits without self.lock, so a replacement session
+            # can take over meanwhile; the display stops whatever microphone is
+            # live on auto_close_mic, so a stale timeout must not send it there.
+            if (
+                _timeout_session_current()
+                and self.websocket
+                and hasattr(self.websocket, 'client_state')
+                and self.websocket.client_state == self.websocket.client_state.CONNECTED
+            ):
                 try:
                     await self.websocket.send_json(auto_close_payload)
                 except WebSocketDisconnect:
@@ -226,10 +245,7 @@ class LifecycleMixin:
             # Game owner exempt, mirroring _revoke_lease_for_blocked_route.
             # (The FREE_API_AUTO_CLOSE_VOICE send_status above stays
             # current-socket-only on purpose: it is a pure toast.)
-            session_still_current = expected_session is None or (
-                expected_session is self.session
-                or expected_session is self.pending_session
-            )
+            session_still_current = _timeout_session_current()
             lease_still_current = voice_lease_identity == getattr(
                 self, "_voice_lease_connection_id", ""
             )
@@ -1813,9 +1829,6 @@ class LifecycleMixin:
             enable_long_response_summary=external_tts_enabled,
         )
         session.on_proactive_done = self.handle_proactive_complete
-        # The listening tools ride a reply only while this character has an
-        # ongoing or recent playback (main_logic.music_context).
-        session.context_tools_provider = lambda: music_context_tools(self)
         # A reply whose completion is skipped is closed by whoever took it
         # over: a displacing user reply reports it here; the owed wrap-up is
         # paid once the session goes idle (the interrupted reply's own

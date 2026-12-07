@@ -6856,3 +6856,67 @@ async def test_persona_reload_notice_uses_message_code_and_single_language_fallb
         "details": {"message": service._RELOAD_PERSONA_FALLBACK},
     }
     cards.reset_for_tests()
+
+
+@pytest.mark.asyncio
+async def test_persona_preset_v2_custom_prompt_guard_and_joint_version_rollback(isolated_env):
+    """self_settings rejects v2-only presets on v1 custom-prompt cards and skips entire rollback on concurrent version change."""
+    from utils.config_manager import delete_reserved, get_reserved, set_reserved
+    from utils.persona_presets import build_persona_override_payload
+
+    spec = resolve_setting_spec("character.persona_preset")
+    assert spec is not None
+    cm = isolated_env["cm"]
+    sm = isolated_env["sm"]
+    ledger = isolated_env["ledger"]
+    char_payload = cm.characters["\u732b\u5a18"]["Lanlan"]
+
+    # (a) Hand-written custom system_prompt card at v1 rejects v2-only preset 'natural_chat'.
+    set_reserved(char_payload, "system_prompt", "Hand-written custom prompt for Clara.")
+    set_reserved(char_payload, "persona_prompt_version", "v1")
+    delete_reserved(char_payload, "persona_override")
+    res_reject = await service._apply_setting_mutation(
+        spec,
+        "natural_chat",
+        lanlan_name="Lanlan",
+        lang="zh-CN",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_reject["success"] is False
+    assert res_reject["error"] == "custom_system_prompt_unsupported"
+    assert get_reserved(char_payload, "persona_override", default=None) is None
+    assert get_reserved(char_payload, "persona_prompt_version") == "v1"
+
+    # (b) Clearing classic_genki/v1 saves empty override + base v1; if concurrent writer toggles base to v2
+    # before init_one fails, surgical rollback skips the ENTIRE persona rollback (does not restore v1 override).
+    delete_reserved(char_payload, "system_prompt")
+    delete_reserved(char_payload, "persona_prompt_version")
+    v1_override = build_persona_override_payload(
+        "classic_genki",
+        source="user_selection",
+        selected_at="2026-12-07T00:00:00Z",
+        lang="zh-CN",
+        prompt_version="v1",
+    )
+    assert v1_override is not None
+    set_reserved(char_payload, "persona_override", v1_override)
+
+    async def _concurrent_v2_toggle_then_fail(_name, **_kwargs):
+        set_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_prompt_version", "v2")
+        raise RuntimeError("init_one boom after concurrent v2 toggle")
+
+    configure_host(get_init_one_catgirl=lambda: _concurrent_v2_toggle_then_fail)
+    res_clear = await service._apply_setting_mutation(
+        spec,
+        None,
+        lanlan_name="Lanlan",
+        lang="zh-CN",
+        via="tool",
+        session_manager=sm,
+        ledger=ledger,
+    )
+    assert res_clear["success"] is False and res_clear["error"] == "persona_preset_apply_failed"
+    assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_prompt_version") == "v2"
+    assert get_reserved(cm.characters["\u732b\u5a18"]["Lanlan"], "persona_override", default=None) is None

@@ -267,9 +267,6 @@ class OmniOfflineClient(_ToolingMixin, _GenaiMixin, _StreamingMixin, _MediaMixin
         # (main program) don't need it — their text is already on screen.
         self.on_tool_round_start: Optional[Callable[[], Awaitable[None]]] = None
         self._tool_definitions: List[ToolDefinition] = list(tool_definitions or [])
-        # Called at the start of each reply for that reply's read-only context
-        # tools (``ContextTool``); see ``_turn_context``.
-        self.context_tools_provider: Optional[Callable[[], Any]] = None
         self.max_tool_iterations = max(1, int(max_tool_iterations))
         # A reply that captured the screen may go on to a window, a crop and a
         # re-check; only such a reply gets these extra rounds.

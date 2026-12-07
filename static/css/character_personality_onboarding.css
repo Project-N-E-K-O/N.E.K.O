@@ -167,12 +167,82 @@
     margin: 24px 0 0;
 }
 
+.character-personality-tier + .character-personality-tier {
+    margin-top: 22px;
+}
+
+.character-personality-tier-label {
+    display: inline-flex;
+    align-items: center;
+    min-height: 26px;
+    margin-bottom: 12px;
+    padding: 0 12px;
+    border-radius: var(--radius-pill);
+    background: var(--jelly-blue-50);
+    border: 2px solid var(--jelly-blue-100);
+    color: var(--text-sub);
+    font-size: 12px;
+    font-weight: 800;
+}
+
+.character-personality-tier-label-featured {
+    border-color: var(--jelly-blue-300);
+    background: linear-gradient(180deg, #e0f2fe, #f0f9ff);
+    color: var(--jelly-blue-600);
+}
+
 .character-personality-grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 37.5%));
-    justify-content: space-evenly;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     column-gap: 16px;
     row-gap: 18px;
+}
+
+.character-personality-card.character-personality-card-featured {
+    border-color: var(--jelly-blue-300);
+    background: linear-gradient(180deg, #ffffff, #eaf6ff);
+    box-shadow: 0 10px 0 rgba(125, 211, 252, 0.72);
+}
+
+.character-personality-card.character-personality-card-featured::before {
+    width: 60px;
+    background: linear-gradient(90deg, var(--jelly-blue-300), var(--jelly-blue-500));
+}
+
+.character-personality-more-toggle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 40px;
+    padding: 0 20px;
+    border: 2px dashed var(--jelly-blue-200);
+    border-radius: var(--radius-pill);
+    background: var(--surface-soft);
+    color: var(--jelly-blue-600);
+    font-size: 13px;
+    font-weight: 800;
+    cursor: pointer;
+    transition:
+        border-color 160ms ease,
+        background-color 160ms ease,
+        transform 160ms ease;
+}
+
+.character-personality-more-toggle:hover,
+.character-personality-more-toggle:focus-visible {
+    border-color: var(--jelly-blue-400);
+    background: var(--jelly-blue-50);
+    transform: translateY(-1px);
+    outline: none;
+}
+
+.character-personality-collapsed-grid {
+    margin-top: 16px;
+}
+
+.character-personality-collapsed-grid[hidden] {
+    display: none !important;
 }
 
 .character-personality-card {

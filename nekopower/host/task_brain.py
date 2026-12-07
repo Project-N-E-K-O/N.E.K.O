@@ -176,13 +176,16 @@ class TurnCheck:
     verdict: str
     # Why a turn was not checked: "disabled", "empty", "no_capability" or
     # "gate". Or why nothing followed its verdict: "stopped", when everything
-    # was stopped while the turn was being judged.
+    # was stopped while the turn was being judged; "builtin", when it was
+    # something she can do herself but main_server sent no turn to hold it
+    # against (never dispatched to an agent).
     skipped: str = ""
     # What followed: "" (nothing), "corrected" (she was told and puts it right),
     # "asked" (she said something is done right after being told what is:
     # she is asked to put it right if she meant something else),
-    # "dispatched" (filed for her), or "handoff_settings" (handed to
-    # main_server's self_settings turn check).
+    # "dispatched" (filed for her), "handoff_settings" (handed to
+    # main_server's self_settings turn check), or "handoff_builtin" (a
+    # "builtin" verdict handed back to main_server).
     action: str = ""
     task: str = ""
     receipt: Receipt | None = None
@@ -2550,6 +2553,8 @@ class TaskBrain:
         external_intent: float | None = None,
         event_id: str | None = None,
         settings_write_generation: int | None = None,
+        user_turn_serial: int | None = None,
+        builtin_toolkit: bool = True,
     ) -> TurnCheck:
         """Check a finished turn in which she called no task tool.
 
@@ -2564,7 +2569,11 @@ class TaskBrain:
             TURN_CHECK_USER_TEXT_MAX_TOKENS,
         )
         from utils.tokenize import truncate_to_tokens
-        from utils.turn_check import looks_like_settings_request, looks_like_strict_neko_setting
+        from utils.turn_check import (
+            looks_like_builtin_request,
+            looks_like_settings_request,
+            looks_like_strict_neko_setting,
+        )
 
         lang = prompt_language(lang)
         # Anchor TTL at check_turn() entry BEFORE awaiting _request() or judge_turn().
@@ -2585,10 +2594,19 @@ class TaskBrain:
             external_intent, user_text, request.plugins
         )
         settings_candidate = looks_like_settings_request(user_text, reply_text)
-        if not has_external_cap and not settings_candidate:
+        # Something she can do herself through her toolkit (play a song...).
+        # main_server sends the user turn's serial only when she called no
+        # toolkit in it, the same condition as its NekoPower-off gate.
+        builtin_candidate = (
+            builtin_toolkit
+            and isinstance(user_turn_serial, int)
+            and not isinstance(user_turn_serial, bool)
+            and looks_like_builtin_request(user_text, reply_text)
+        )
+        if not has_external_cap and not settings_candidate and not builtin_candidate:
             # Nothing could take a task or setting change whatever she said.
             return TurnCheck("skipped", skipped="no_capability")
-        if has_external_cap and not external_gate_passed and not settings_candidate:
+        if has_external_cap and not external_gate_passed and not settings_candidate and not builtin_candidate:
             return TurnCheck("skipped", skipped="gate")
 
         verdict = await self._decision.judge_turn(user_text, reply_text, lang)
@@ -2598,6 +2616,10 @@ class TaskBrain:
         task = verdict.task or user_text
         raw_scope = verdict.raw_scope
         effective_scope = verdict.scope or "external"
+        # Without the built-in toolkit (disabled, or a plugin holds its name)
+        # nothing of hers runs a "builtin" request: an agent may.
+        if effective_scope == "builtin" and not builtin_toolkit:
+            effective_scope = "external"
         promoted_by_guard = False
         if effective_scope == "external" and looks_like_strict_neko_setting(user_text, task):
             effective_scope = "settings"
@@ -2622,7 +2644,37 @@ class TaskBrain:
             else ("settings_cue" if (settings_candidate and not external_gate_passed) else "external")
         )
 
-        if effective_scope == "external":
+        if effective_scope == "builtin":
+            # Something she can do herself through her toolkit: never filed
+            # for an agent. What follows is main_server's to do, which knows
+            # the toolkit calls of the turn (main_logic.toolkit.turn_check).
+            from config.nekopower_settings import TOOLKIT_TURN_CHECK_TTL_SECONDS
+
+            if self._ledger._clock() - check_started_at > TOOLKIT_TURN_CHECK_TTL_SECONDS:
+                result.skipped = "expired"
+            elif not isinstance(user_turn_serial, int) or isinstance(user_turn_serial, bool):
+                # She called the toolkit in this turn (its result told her
+                # what happened), or main_server could not name the turn.
+                result.skipped = "builtin"
+            else:
+                await self._reporter.builtin_turn_check(
+                    lanlan_name,
+                    event_id=resolved_event_id,
+                    verdict=verdict.kind,
+                    lang=lang,
+                    user_turn_serial=user_turn_serial,
+                    created_at=check_started_at,
+                )
+                result.action = "handoff_builtin"
+        elif (
+            effective_scope in ("settings", "both")
+            and not settings_candidate
+            and not external_gate_passed
+        ):
+            # Only the builtin gate let this turn in: a settings verdict is
+            # skipped as it was before that gate existed.
+            result.skipped = "no_capability" if not has_external_cap else "gate"
+        elif effective_scope == "external":
             if not has_external_cap:
                 result.skipped = "no_capability"
             elif not external_gate_passed:

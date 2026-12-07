@@ -723,6 +723,8 @@ async def publish_turn_check_reliably(
     language: Optional[str] = None,
     source_message_ref: Optional[str] = None,
     settings_write_generation: Optional[int] = None,
+    user_turn_serial: Optional[int] = None,
+    builtin_toolkit: bool = True,
 ) -> bool:
     """Reliably ask the agent process to check a finished turn: event_id + ack, with short retries.
 
@@ -765,6 +767,16 @@ async def publish_turn_check_reliably(
         event["language"] = language
     if isinstance(settings_write_generation, int) and not isinstance(settings_write_generation, bool):
         event["settings_write_generation"] = settings_write_generation
+    # Which user turn this is, handed back with a "builtin" verdict so
+    # main_server can tell whether the user has said something since. Sent
+    # only for a turn she called no toolkit in: only such a turn may get a
+    # builtin follow-up, and only such a turn opens the builtin gate.
+    if isinstance(user_turn_serial, int) and not isinstance(user_turn_serial, bool):
+        event["user_turn_serial"] = user_turn_serial
+    # Sent only when her toolkit is not the built-in one: the judge's
+    # "builtin" scope then has nothing to run it and counts as "external".
+    if not builtin_toolkit:
+        event["builtin_toolkit"] = False
 
     return await _publish_analyze_reliably(
         event_id,

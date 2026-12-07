@@ -326,6 +326,37 @@ class LLMSessionManager(
         self._turn_acted_through_tools = False
         self._turn_has_spoken = False
         self._tool_wait_bubble = False
+        # The speech id of the latest turn she started herself (proactive
+        # chat, greetings, avatar interactions, agent callbacks). The toolkit
+        # refuses calls belonging to it (TurnMixin._carry_reply_turn keeps it
+        # across the rotations that start no turn).
+        self._assistant_turn_speech_id = None
+        # Realtime turns that called a tool, and which turn continues which
+        # after such a call (ToolCallingMixin._link_tool_continuation).
+        self._tool_call_turn_ids = {}
+        # Provisional acted marks of calls under a name another source holds
+        # (ToolCallingMixin._on_tool_call); the turn counts them as acted.
+        self._turn_provisional_acts = set()
+        self._tool_continued_from = {}
+        # Bumped by every toolkit music stop: a play still resolving drops.
+        self._toolkit_music_stop_generation = 0
+        # The track the toolkit last handed to the player, until a stop or
+        # the player's ended / error receipt for it.
+        self._toolkit_music_handed_name = None
+        # Counts the user's turns (TurnMixin._note_user_turn): a post-turn
+        # follow-up is good only while no newer user turn came.
+        self._user_turn_serial = 0
+        # ("component.action", status) of each toolkit call in the current
+        # turn; moved to _last_closed_turn_toolkit (serial, calls) when the
+        # turn closes, for the builtin post-turn check.
+        self._turn_toolkit_outcomes = []
+        self._last_closed_turn_toolkit = None
+        # (user turn serial, monotonic expiry) while a builtin follow-up may
+        # use the toolkit in a turn she starts (main_logic.toolkit.turn_check).
+        self._toolkit_followup_grant = None
+        # The user turn serial the latest builtin follow-up notice was queued
+        # for: one notice per user turn (main_logic.toolkit.turn_check).
+        self._toolkit_followup_serial = None
         # The user's own words of the current turn (text input or transcript).
         self._latest_user_utterance = ''
         
