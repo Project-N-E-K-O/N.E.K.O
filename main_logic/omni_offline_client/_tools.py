@@ -890,6 +890,9 @@ class _ToolingMixin(_TurnContextMixin):
             (revoked if self._screen_slot_is_stale(slot, stale) else retained).append(slot)
         tool_image_slots[:] = retained
         if tool_bus_frames is not None:
+            # Bus frames carry no owner, so all screen frames are held back,
+            # a still-valid new capture's too: plugins miss that copy, while
+            # the model still gets the image. Stricter, never more sent.
             tool_bus_frames[:] = [
                 frame for frame in tool_bus_frames if frame[2] != "read_current_screen"
             ]

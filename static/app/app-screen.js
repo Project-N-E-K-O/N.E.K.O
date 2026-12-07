@@ -64,7 +64,9 @@
     var explicitScreenSourceSelectionTitle = null;
 
     // 调用方先写好 S.selectedScreenSourceId 再调用。
-    function markScreenSourceSelectionChanged() {
+    // options.notifyBackend === false: the same window found again under a
+    // new ID (remembered title, unique match) -- no notice to the backend.
+    function markScreenSourceSelectionChanged(options) {
         screenSourceSelectionGeneration += 1;
         if (S.selectedScreenSourceId) screenSourceChoiceGeneration += 1;
         explicitScreenSourceSelectionGeneration = null;
@@ -73,7 +75,10 @@
         // reply's frames, window list and snapshot ids) and send it on before
         // it asks here again. This message moves its revocation epoch, so
         // that evidence is released; like a shared-tab switch, it also stops
-        // proactive rounds in flight from using the screen.
+        // proactive rounds in flight from using the screen. A remap by the
+        // remembered title is the same window under a new ID: the notice
+        // would void the very screenshot a proactive round is waiting for.
+        if (options && options.notifyBackend === false) return;
         try {
             if (S.socket && S.socket.readyState === WebSocket.OPEN) {
                 S.socket.send(JSON.stringify({ action: 'proactive_vision_invalidate' }));
@@ -592,7 +597,7 @@
                 if (S.selectedScreenSourceId !== titleMatches[0].id) {
                     var previousSourceId = S.selectedScreenSourceId;
                     S.selectedScreenSourceId = titleMatches[0].id;
-                    markScreenSourceSelectionChanged();
+                    markScreenSourceSelectionChanged({ notifyBackend: false });
                     try { localStorage.setItem('selectedScreenSourceId', titleMatches[0].id); } catch (_) { }
                     rememberScreenSourceLabel(titleMatches[0], null);
                     pushSelectedSourceToMain(titleMatches[0].id);

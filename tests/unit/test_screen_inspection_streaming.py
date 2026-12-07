@@ -1165,6 +1165,11 @@ async def test_shared_tab_switch_notice_releases_this_replys_screen_evidence(pro
     from tests.unit.test_offline_turn_cancellation_e2e import _text
 
     manager, client, captures, requests = _screen_routing_client(provider, monkeypatch)
+    # The handler ran to its end: an error in it (or a failed assertion)
+    # would only reach the model as a tool error.
+    noticed = []
+    manager._discard_independent_live_frames = lambda: None
+    manager.lanlan_name = "test"
 
     async def look_up(arguments):
         # The user switches the shared tab while another tool runs.
@@ -1175,6 +1180,7 @@ async def test_shared_tab_switch_notice_releases_this_replys_screen_evidence(pro
             StreamingMixin.handle_screen_share_stopped(manager)
             # Stopping a share is not a consent revocation.
             assert getattr(manager, "_proactive_vision_revocation_epoch", 0) == epoch
+        noticed.append(notice)
         return {"ok": True}
 
     tool = ToolDefinition(
@@ -1194,6 +1200,7 @@ async def test_shared_tab_switch_notice_releases_this_replys_screen_evidence(pro
         final,
     ]
     await asyncio.wait_for(client.stream_text("Check the screen and my notes"), 5)
+    assert noticed == [notice]
     assert len(captures) == 1 and len(requests) == 3
     assert len(_screen_routing_request(requests[1], provider)[0]) == 1
     assert "snapshot_id" in str(requests[1])

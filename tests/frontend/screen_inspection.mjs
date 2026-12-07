@@ -747,4 +747,19 @@ await test('reselecting a native window sends the invalidate notice', async () =
     await f.window.selectScreenSource('window:2', 'Editor');
     assert.deepEqual(f.sent, [], 'nothing goes out on a closed connection');
 });
+// A remembered window found again by its title under a new ID (the program
+// restarted) is the same window: no notice, or a proactive round would void
+// its own screenshot. A manual reselection still sends one.
+await test('remapping the remembered window by title sends no invalidate notice', async () => {
+    const f = sharingFixture({storage: {screenSourceTitleMatchEnabled: 'true', selectedScreenWindowTitle: 'Editor'},
+        sources: [{id: 'screen:1', name: 'Screen'}, {id: 'window:2', name: 'Editor'}, {id: 'window:3', name: 'Mail'}]});
+    await f.window.selectScreenSource('window:2', 'Editor');
+    f.sent.length = 0;
+    const restarted = [{id: 'screen:1', name: 'Screen'}, {id: 'window:9', name: 'Editor'}, {id: 'window:3', name: 'Mail'}];
+    f.window.appScreen.reconcileRememberedWindowSource(restarted);
+    assert.equal(f.state.selectedScreenSourceId, 'window:9', 'remapped by title');
+    assert.deepEqual(f.sent.filter(m => m.action === 'proactive_vision_invalidate'), []);
+    await f.window.selectScreenSource('window:3', 'Mail');
+    assert.equal(f.sent.filter(m => m.action === 'proactive_vision_invalidate').length, 1);
+});
 completed = true;

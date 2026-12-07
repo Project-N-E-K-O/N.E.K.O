@@ -3118,7 +3118,10 @@ def _install_native_session(page: Page) -> None:
             };
             window.appState.socket = {
                 readyState: WebSocket.OPEN,
-                send() { native.sent += 1; },
+                // Frames only: a manual pick also sends the invalidate notice.
+                send(data) {
+                    if (JSON.parse(data).action !== 'proactive_vision_invalidate') native.sent += 1;
+                },
             };
         }"""
     )
